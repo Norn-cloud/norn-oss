@@ -418,3 +418,23 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
     };
     sources.iter().map(norn_ir::runtime::decode).collect()
 }
+
+/// The native CLI uses the same admitted declarations as the verification engines.
+#[cfg(feature = "native")]
+pub mod proof {
+    pub use norn_checker::obligations::quint::driver::{DriverMode, DriverRequest, run};
+    pub use norn_checker::obligations::translation::{Answer, Batch, classify};
+    use norn_checker::obligations::{ApprovedContract, ChallengeError, DefinitionSource};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    /// Reconstruct and lower the admitted translation challenge.
+    ///
+    /// # Errors
+    /// The declarations, retained base or challenge cannot be admitted.
+    pub fn translation(definitions: &str, base: &str) -> Result<Batch, ChallengeError> {
+        let source = DefinitionSource::parse(definitions, base)?;
+        let registry = BTreeSet::new();
+        ApprovedContract::approve(&source, &registry, json!({"expr":"norn-zen/6"}), json!({"store":"empty"}), json!({"level":"smt"}))?.translation(&source, &registry)
+    }
+}

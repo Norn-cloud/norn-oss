@@ -163,8 +163,6 @@ pub struct DefinitionsPlan {
     pub checked_objects: u64,
     /// The checker's non-blocking findings and live-data warnings.
     pub diagnostics: Vec<RefusalDiagnostic>,
-    /// Verification evidence grouped by the scope of the submitted definitions.
-    pub verification: Vec<serde_json::Value>,
     /// The candidate set's admission receipt digest.
     pub receipt_sha256: String,
     /// The approvals the change installs with the set.
@@ -360,6 +358,15 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
+fn verification_advice(engine: &str, check: &str, findings: &[serde_json::Value], scope: &serde_json::Value) -> RefusalDiagnostic {
+    RefusalDiagnostic {
+        code: "verification.analysis.advisory".into(),
+        message: format!("{engine} reported {} {check} findings", findings.len()),
+        severity: "warning".into(), law: None, span: None,
+        witness: Some(serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings})),
+    }
+}
+
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
@@ -402,6 +409,28 @@ fn candidate<E: SqlEngine>(
         .collect();
     let verification =
         kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
+    let mut diagnostics = crate::provision::placed(&admitted.diagnostics, &tenant);
+    for report in verification {
+        let checks = &report["checks"];
+        for (engine, sources) in [
+            ("redTeam", &["scopeConfinement","unauthenticatedSettlements","selfRatifiableTransitions","unconstrainedWrites","missingReadPolicies","missingWritePolicies","readScopeBroaderThanWrite","evaluationErrors","decodeErrors"][..]),
+            ("governance", &["hierarchyCoi","circularRatification","delegationSelfRatify","goalCascadeInversions","evaluationErrors"][..]),
+            ("structural", &["nonTrivialDuplicates","nearDuplicates","decodeErrors"][..]),
+            ("anchoring", &["findings"][..]), ("ontologyLint", &["findings"][..]),
+        ] {
+            for key in sources {
+                let Some(items) = checks[engine][*key].as_array().filter(|items| !items.is_empty()) else { continue };
+                diagnostics.push(verification_advice(engine, key, items, &report["scope"]));
+            }
+        }
+        if let Some(grades) = checks["derivedChecks"].as_array() {
+            for grade in grades {
+                if let Some(items) = grade["findings"].as_array().filter(|rows| !rows.is_empty()) {
+                    diagnostics.push(verification_advice("derivedChecks", grade["subject"].as_str().unwrap_or("findings"), items, &report["scope"]));
+                }
+            }
+        }
+    }
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,
@@ -454,8 +483,7 @@ fn candidate<E: SqlEngine>(
                 same,
                 new_object_types,
                 checked_objects,
-                verification,
-                diagnostics: crate::provision::placed(&admitted.diagnostics, &tenant),
+                diagnostics,
                 receipt_sha256: admitted.receipt_sha256.clone(),
                 approvals: Vec::new(),
                 ripples,

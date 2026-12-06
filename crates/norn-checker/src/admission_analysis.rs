@@ -71,6 +71,7 @@ fn analyze(
     json!({
         "redTeam": crate::red_team::analyze_red_team(pool).to_json_value(),
         "governance": governance(pool),
+        "dependencyMarkings": crate::markings::dependency_markings(pool),
         "structural": crate::structural::analyze_structural_with_base(candidates, base).to_json_value(),
         "ontologyLint": {"format":"norn-checker/ontology-lint@1","count":findings.len(),"findings":findings},
         "anchoring": crate::anchoring::analyze_anchoring(candidates, base).to_json_value(),

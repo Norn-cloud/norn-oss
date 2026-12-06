@@ -6,6 +6,7 @@ mod cell_render;
 mod cell_source;
 mod check_grades;
 mod check_render;
+mod verify;
 #[cfg(test)]
 mod cli_contract;
 mod eval;
@@ -108,6 +109,8 @@ pub(crate) struct McpArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Verify generated SMT and Quint obligations.
+    Verify(verify::VerifyArgs),
     /// Explain an action, law or concept through the shared checker.
     Explain(explain::ExplainArgs),
     /// Serve available human operations over bounded MCP stdio.
@@ -411,6 +414,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 authoring::CommandOutput::ok(format!("norn {}", env!("CARGO_PKG_VERSION")))
             }
         }
+        Command::Verify(args) => legacy_to_output(verify::execute(&args)),
         Command::Check(args) => check_render::render_run(
             run_check_args_with_boundary(&args, None),
             args.output_format(),

@@ -499,6 +499,29 @@ impl OctagonDomain {
         })
     }
 
+    /// Compute an inductive overapproximation for repeatedly applied transitions.
+    /// The transfer returns all one-step successors in the same variable layout.
+    /// A finite iteration budget yields no claim until containment is established.
+    ///
+    /// # Errors
+    /// The transfer fails or produces incompatible variables.
+    pub fn widened_fixpoint(
+        &self,
+        max_steps: usize,
+        mut transfer: impl FnMut(&Self) -> Result<Self, OctagonError>,
+    ) -> Result<Option<Self>, OctagonError> {
+        let mut current = self.clone();
+        for _ in 0..max_steps {
+            let successors = transfer(&current)?;
+            let joined = current.join(&successors)?;
+            if joined.semantically_eq(&current) {
+                return Ok(Some(current));
+            }
+            current = current.widen(&joined)?;
+        }
+        Ok(None)
+    }
+
     /// Returns whether two domains have identical tightly closed canonical
     /// matrices (semantic equivalence over integers).
     #[must_use]

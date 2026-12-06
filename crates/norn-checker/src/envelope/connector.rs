@@ -9,7 +9,7 @@ use super::helpers::{
     validate_json_object_field, validate_optional_non_empty_json_field, validate_proposal_metadata,
     validate_string_array, validate_string_array_field, validate_unique_string_array_field,
 };
-use crate::connector_path::ConnectorValuePath;
+
 
 pub(super) fn validate_connector_payload(
     value: &JsonValue,
@@ -83,7 +83,7 @@ pub(super) fn validate_connector_payload(
     );
     validate_catalog_connector_extensions(payload.get("extensions"), diagnostics, artifact_id);
     super::connector_feed::check(payload.get("extensions"), diagnostics, artifact_id);
-    validate_connector_poll_profile(
+    super::connector_feed::validate_connector_poll_profile(
         payload.get("extensions"),
         payload.get("resources"),
         diagnostics,
@@ -111,189 +111,6 @@ pub(super) fn validate_connector_payload(
     if let Some(proposal) = payload.get("proposal") {
         validate_proposal_metadata(proposal, "payload.proposal", diagnostics, artifact_id, CODE);
     }
-}
-
-fn validate_connector_poll_profile(
-    extensions: Option<&JsonValue>,
-    resources: Option<&JsonValue>,
-    diagnostics: &mut Vec<Diagnostic>,
-    artifact_id: Option<&str>,
-) {
-    const CODE: &str = "connector.validation.invalid_payload";
-    let Some(JsonValue::Object(extensions)) = extensions else {
-        return;
-    };
-    let Some(value) = extensions.get(norn_ir::connector::CONNECTOR_POLL_EXTENSION_KEY) else {
-        return;
-    };
-    let path = format!(
-        "payload.extensions.{}",
-        norn_ir::connector::CONNECTOR_POLL_EXTENSION_KEY
-    );
-    let profile = serde_json::to_string(value).ok().and_then(|text| {
-        serde_json::from_str::<norn_ir::connector::ConnectorPollProfile>(&text).ok()
-    });
-    let Some(profile) = profile else {
-        diagnostics.push(invalid_diagnostic(
-            CODE,
-            "the norn.poll/1 extension must be an ordered feed profile",
-            path,
-            artifact_id,
-        ));
-        return;
-    };
-    if profile.feeds.is_empty() || profile.feeds.len() > 32 {
-        diagnostics.push(invalid_diagnostic(
-            CODE,
-            "the poll profile must contain between 1 and 32 feeds",
-            format!("{path}.feeds"),
-            artifact_id,
-        ));
-        return;
-    }
-
-    let mut resources_by_id = BTreeMap::new();
-    if let Some(JsonValue::Array(resources)) = resources {
-        for resource in resources {
-            let JsonValue::Object(resource) = resource else {
-                continue;
-            };
-            let (Some(JsonValue::String(resource_id)), Some(JsonValue::String(kind))) =
-                (resource.get("resourceId"), resource.get("kind"))
-            else {
-                continue;
-            };
-            let endpoint = resource.get("endpoint").and_then(JsonValue::as_string);
-            resources_by_id.insert(
-                resource_id.clone(),
-                (kind.as_str(), endpoint, resource.get("queryParams")),
-            );
-        }
-    }
-
-    let poll_ctx = PollProfileContext {
-        feeds: &profile.feeds,
-        path: &path,
-        resources_by_id: &resources_by_id,
-        artifact_id,
-    };
-    let mut seen_resources = BTreeSet::new();
-    for (index, feed) in profile.feeds.iter().enumerate() {
-        validate_connector_poll_feed(&poll_ctx, index, feed, &mut seen_resources, diagnostics);
-    }
-}
-
-type PollResourceSummary<'a> = (&'a str, Option<&'a str>, Option<&'a JsonValue>);
-
-struct PollProfileContext<'a> {
-    feeds: &'a [norn_ir::connector::ConnectorPollFeed],
-    path: &'a str,
-    resources_by_id: &'a BTreeMap<String, PollResourceSummary<'a>>,
-    artifact_id: Option<&'a str>,
-}
-
-fn validate_connector_poll_feed<'a>(
-    ctx: &PollProfileContext<'_>,
-    index: usize,
-    feed: &'a norn_ir::connector::ConnectorPollFeed,
-    seen_resources: &mut BTreeSet<&'a str>,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    const CODE: &str = "connector.validation.invalid_payload";
-    let feed_path = format!("{}.feeds[{index}]", ctx.path);
-    let valid_id = !feed.resource_id.trim().is_empty()
-        && feed.resource_id.len() <= 256
-        && !feed.resource_id.chars().any(char::is_control)
-        && seen_resources.insert(feed.resource_id.as_str());
-    if !valid_id {
-        diagnostics.push(invalid_diagnostic(
-            CODE,
-            "poll feed resource ids must be non-empty and unique",
-            format!("{feed_path}.resourceId"),
-            ctx.artifact_id,
-        ));
-        return;
-    }
-    match ctx.resources_by_id.get(feed.resource_id.as_str()) {
-        Some(("cursor" | "paginated" | "delta", _, _)) => {}
-        _ => {
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                "poll feeds must reference a declared readable resource",
-                format!("{feed_path}.resourceId"),
-                ctx.artifact_id,
-            ));
-        }
-    }
-    if let Some(record_key_path) = &feed.record_key_path
-        && let Some(error) = poll_value_path_error(record_key_path)
-    {
-        diagnostics.push(invalid_diagnostic(
-            CODE,
-            format!("recordKeyPath is invalid: {error}"),
-            format!("{feed_path}.recordKeyPath"),
-            ctx.artifact_id,
-        ));
-    }
-    if let Some(fanout) = &feed.fanout {
-        if !ctx.feeds.iter().take(index).any(|parent| {
-            parent.resource_id == fanout.parent_resource_id && parent.fanout.is_none()
-        }) {
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                "a fanout parent must be an earlier feed in the profile",
-                format!("{feed_path}.fanout.parentResourceId"),
-                ctx.artifact_id,
-            ));
-        }
-        let binding = fanout.path_binding.trim();
-        let request_has_binding = ctx
-            .resources_by_id
-            .get(feed.resource_id.as_str())
-            .is_some_and(|(_, endpoint, query)| {
-                let placeholder = format!("{{{binding}}}");
-                endpoint.is_some_and(|endpoint| endpoint.contains(&placeholder))
-                    || query.and_then(JsonValue::as_object).is_some_and(|query| {
-                        query
-                            .values()
-                            .filter_map(JsonValue::as_string)
-                            .any(|value| value.contains(&placeholder))
-                    })
-            });
-        if binding != fanout.path_binding
-            || binding.is_empty()
-            || binding.len() > 128
-            || binding.chars().any(char::is_control)
-            || !request_has_binding
-        {
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                "fanout requires a valid binding name and a matching child request binding",
-                format!("{feed_path}.fanout"),
-                ctx.artifact_id,
-            ));
-        }
-        if let Some(error) = poll_value_path_error(&fanout.key_path) {
-            diagnostics.push(invalid_diagnostic(
-                CODE,
-                format!("fanout keyPath is invalid: {error}"),
-                format!("{feed_path}.fanout.keyPath"),
-                ctx.artifact_id,
-            ));
-        }
-    }
-}
-
-fn poll_value_path_error(path: &str) -> Option<String> {
-    if path.is_empty() {
-        return Some("path must not be empty".to_owned());
-    }
-    if path.len() > 1_024 {
-        return Some("path exceeds 1,024 bytes".to_owned());
-    }
-    ConnectorValuePath::parse(path)
-        .err()
-        .map(|error| error.to_string())
 }
 
 fn validate_connector_custom_step_hooks(
