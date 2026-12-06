@@ -9,7 +9,7 @@ import { admit } from "./pack.ts"
 const commandFlags: Readonly<Record<string, readonly string[]>> = {
   check: ["--org", "--env", "--forbid-unsafe-zen", "--json"],
   compile: ["--org", "--env", "--out", "--forbid-unsafe-zen", "--json"],
-  profile: ["--json"], question: ["--out", "--json"], dashboard: ["--out", "--json"],
+  profile: ["--org", "--env", "--json"], question: ["--out", "--json"], dashboard: ["--out", "--json"],
   codegen: ["--ts", "--check", "--out", "--org", "--env", "--base"],
   setup: ["--version", "--base-url", "--cache-dir", "--repo", "--help", "-h"],
   init: ["--namespace", "--org", "--env", "--template", "--no-install", "--json"],
