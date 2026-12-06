@@ -619,8 +619,8 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
         r#""extends":"demo.Parent""#,
         r#""implements":["demo.Anchor"]"#,
         r#""consumption":"affine""#,
-        r#""fromCaller":["createdBy"]"#,
-        r#""independentOf":["createdBy"]"#,
+        r#""fromCaller":["created_by"]"#,
+        r#""independentOf":["created_by"]"#,
         r#""setFields":{"reviewer":"input.reviewer"}"#,
         r#""artifactId":"demo.Sub.entity""#,
     ] {

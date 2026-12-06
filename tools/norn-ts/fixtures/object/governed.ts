@@ -6,7 +6,7 @@ import { Money } from "@norn/units"
 const Pii = Norn.marking("demo.pii")
 const Audited = defineTrait("demo.Audited", {
   version: "1.0.0",
-  fields: { createdBy: Norn.string() },
+  fields: { created_by: Norn.string() },
 })
 const Anchor = Norn.interfaceType({
   name: "demo.Anchor",
@@ -37,9 +37,9 @@ const Child = Norn.object("demo.Child", {
   implements: [Anchor, Audited],
   consumption: "affine",
   immutable: true,
-  protected: ["createdBy"],
+  protected: ["created_by"],
   immutableAfterCreate: ["code"],
-  origins: { createdBy: "caller" },
+  origins: { created_by: "caller" },
   identity: [{ name: "code_once", properties: ["code"] }],
   links: [
     {
@@ -52,7 +52,7 @@ const Child = Norn.object("demo.Child", {
   fields: {
     id: Norn.string(),
     code: Norn.string(),
-    createdBy: Norn.string(),
+    created_by: Norn.string(),
     status: Schema.Literals(["draft", "done"]),
     reviewer: Norn.string().optional(),
   },
@@ -67,11 +67,11 @@ const Child = Norn.object("demo.Child", {
       input: Schema.Struct({
         id: Schema.String,
         code: Schema.String,
-        createdBy: Schema.String,
+        created_by: Schema.String,
         status: Schema.Literals(["draft", "done"]),
         targetId: Schema.String,
       }),
-      fromCaller: ["createdBy"],
+      fromCaller: ["created_by"],
       preconditions: [ctx => ctx.input.code !== ""],
       createLinks: [{ link: "target", targetType: Target, targetIdField: "targetId" }],
     }),
@@ -81,7 +81,7 @@ const Child = Norn.object("demo.Child", {
       setFields: { reviewer: "input.reviewer" },
       input: Schema.Struct({ id: Schema.String, reviewer: Schema.String }),
       fromCaller: ["reviewer"],
-      independentOf: ["createdBy"],
+      independentOf: ["created_by"],
     }),
   },
 })
