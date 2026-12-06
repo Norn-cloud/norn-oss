@@ -16,10 +16,34 @@ use crate::read::{LedgerEntry, LedgerHead, ObjectRecord, StoreReader, to_i64, to
 use crate::system::{FACT_VALUES, GENESIS_HASH, RECEIPT, RUN, STORE_FORMAT};
 use crate::{CellStore, CommitOutcome, Model, Receipt};
 
+mod as_of_index;
 mod indexed_receipt;
 mod roots;
+pub(crate) use as_of_index::{
+    DDL as ASOF_INDEX_DDL, backfill_fact_time_index, record_fact_snapshot,
+};
 pub(crate) use indexed_receipt::IndexedReceipt;
 use indexed_receipt::ProofReceipt;
+
+#[cfg(test)]
+std::thread_local! {
+    static PROVEN_SNAPSHOT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_proven_snapshot_count() {
+    PROVEN_SNAPSHOT_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn proven_snapshot_count() -> usize {
+    PROVEN_SNAPSHOT_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn note_proven_snapshot() {
+    PROVEN_SNAPSHOT_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+}
 
 /// The commitment preimage; absence is a tombstone, not an empty live object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +199,8 @@ impl<S: SqlEngine> HistoryRead<'_, '_, S> {
         {
             return Err(unproven_snapshot());
         }
+        #[cfg(test)]
+        note_proven_snapshot();
         Ok(Some(FactVersionEvidence {
             snapshot,
             snapshot_sha256,
@@ -366,6 +392,8 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         if !receipt.matches_snapshot(&snapshot, &hash) {
             return Err(unproven_snapshot());
         }
+        #[cfg(test)]
+        note_proven_snapshot();
         Ok(snapshot)
     }
 
@@ -514,6 +542,8 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         {
             return Err(unproven_snapshot());
         }
+        #[cfg(test)]
+        note_proven_snapshot();
         Ok(FactVersionEvidence {
             snapshot,
             snapshot_sha256: hash,
@@ -848,52 +878,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         }
         let rec = self.object_at_version(world, object_type, key, version)?;
         Ok(rec.map_or(BudgetedRead::Missing, BudgetedRead::Found))
-    }
-
-    /// METRIC-SNAPSHOT-ASOF-1: every stored version of one object, oldest
-    /// first, each read through its proof; tombstones are left out. `None`
-    /// when the budget or the 4096-version bound runs out.
-    ///
-    /// # Errors
-    /// Missing/corrupt proof or engine failure.
-    pub(crate) fn object_versions_with_budget(
-        &self,
-        world: &str,
-        object_type: &str,
-        key: &str,
-        through: Option<u64>,
-        budget: &mut crate::reactive::DecodeBudget,
-    ) -> Result<Option<Vec<ObjectRecord>>, CellError> {
-        self.check_history("version history")?;
-        if through.is_some_and(|c| c > 0)
-            && let Some(r) = self.receipt_at(through.unwrap_or(0))?
-            && r.body.is_incomplete_atomic_frontier()
-        {
-            return Err(CellError::HistoricalValueUnproven(
-                "historical cutoff falls inside an incomplete atomic definition-install backfill"
-                    .to_owned(),
-            ));
-        }
-        let root = self.historical_roots(object_type)?;
-        let max = crate::engine::MAX_SAFE_INTEGER;
-        let through = through.map_or(Ok(max), |c| to_i64(c, "commit frontier"))?;
-        let rows = self.conn.query(
-            &format!("SELECT \"version\" FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND (root_type IN (SELECT value FROM json_each(?2)) OR object_type=?5) AND \"id\" = ?3 AND \"commit_seq\" <= ?4 ORDER BY \"version\" LIMIT 4097"),
-            params![world, root, key, through, object_type],
-        )?;
-        if rows.len() > 4096 {
-            return Ok(None);
-        }
-        let mut records = Vec::with_capacity(rows.len());
-        for row in rows {
-            let version = to_u64(SqlRow(row).get(0)?, "fact version")?;
-            match self.object_at_version_with_budget(world, object_type, key, version, budget)? {
-                crate::reactive::BudgetedRead::Found(record) => records.push(record),
-                crate::reactive::BudgetedRead::Missing => {}
-                crate::reactive::BudgetedRead::Exhausted => return Ok(None),
-            }
-        }
-        Ok(Some(records))
     }
 
     /// Read a pinned incarnation only if its authenticated emitting receipt was

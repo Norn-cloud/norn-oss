@@ -28,6 +28,9 @@ use crate::{
     ModelDefinitionSnapshot, Receipt,
 };
 
+mod spool;
+pub(crate) use spool::RecordSpool;
+
 /// The version of the independently verifiable export contract.
 pub const EXPORT_FORMAT: &str = "norn.cell.export/5";
 /// The atomically replaced manifest object in a dedicated export prefix.
@@ -682,39 +685,51 @@ impl<S: ExportStorage> StorageExporter<S> {
 
     /// Verify an export without access to the originating cell file.
     ///
-    /// Follows content addresses backwards, then verifies batches and the
-    /// original ledger forwards from genesis, including zero-event commits.
-    /// An unreferenced object from an interrupted upload is safely ignored.
+    /// Follows content addresses backwards into a disk-backed staging spool,
+    /// then verifies batches and the original ledger forwards from genesis in
+    /// bounded memory, including zero-event commits. An unreferenced object
+    /// from an interrupted upload is safely ignored.
     ///
     /// # Errors
     ///
     /// Missing objects, tampering, gaps, invalid versions, or storage failures.
     pub async fn verify(&mut self) -> Result<ExportManifest, ExportError> {
+        self.verify_spooled()
+            .await
+            .map(|(manifest, _spool)| manifest)
+    }
+
+    /// Verify an export prefix and retain its sequence-indexed staging spool
+    /// for bounded-memory forward replay without fetching objects twice.
+    pub(crate) async fn verify_spooled(
+        &mut self,
+    ) -> Result<(ExportManifest, RecordSpool), ExportError> {
         self.head = None;
         self.staged = None;
         let manifest = self.read_manifest().await?;
         let mut address = manifest.head_hash.clone();
         let mut expected_seq = manifest.head_commit_seq;
-        let mut records = Vec::new();
+        let mut spool = RecordSpool::new(manifest.head_commit_seq)?;
         while expected_seq != 0 {
-            let record = self.load_record(&address).await?;
+            let (record, bytes) = self.load_record_with_bytes(&address).await?;
             if record.receipt.body.commit_seq != expected_seq {
                 return Err(ExportError::SequenceMismatch);
             }
-            address.clone_from(&record.previous);
+            spool.push(expected_seq, &bytes)?;
+            address = record.previous;
             expected_seq = expected_seq
                 .checked_sub(1)
                 .ok_or_else(|| ExportError::Invalid("export sequence underflow".to_owned()))?;
-            records.push(record);
         }
         if address != GENESIS_HASH {
             return Err(ExportError::GenesisMismatch);
         }
         let mut verified = ExportManifest::default();
         let mut pending_atomic = None;
-        for record in records.iter().rev() {
+        for seq in 1..=manifest.head_commit_seq {
+            let record = spool.read(seq)?;
             verified = record.advance(&verified)?;
-            pending_atomic = advance_atomic_state(pending_atomic, record)?;
+            pending_atomic = advance_atomic_state(pending_atomic, &record)?;
         }
         if pending_atomic.is_some() {
             return Err(ExportError::Invalid(
@@ -725,7 +740,7 @@ impl<S: ExportStorage> StorageExporter<S> {
             return Err(ExportError::ManifestMismatch);
         }
         self.head = Some(verified.clone());
-        Ok(verified)
+        Ok((verified, spool))
     }
 
     /// The active retained set from an independently verified export prefix.
@@ -736,13 +751,12 @@ impl<S: ExportStorage> StorageExporter<S> {
     pub async fn active_definitions(
         &mut self,
     ) -> Result<Option<InstalledDefinitionSet>, ExportError> {
-        let manifest = self.verify().await?;
+        let (manifest, mut spool) = self.verify_spooled().await?;
         if manifest.definitions_version == 0 {
             return Ok(None);
         }
-        let mut address = manifest.head_hash;
-        for _ in 0..manifest.head_commit_seq {
-            let record = self.load_record(&address).await?;
+        for seq in (1..=manifest.head_commit_seq).rev() {
+            let record = spool.read(seq)?;
             if let Some(install) = record.definition_install {
                 if install.installed.version != manifest.definitions_version {
                     return Err(ExportError::Invalid(
@@ -751,7 +765,6 @@ impl<S: ExportStorage> StorageExporter<S> {
                 }
                 return Ok(Some(install.installed));
             }
-            address = record.previous;
         }
         Err(ExportError::Invalid(
             "active exported definitions have no installation record".to_owned(),
@@ -759,6 +772,15 @@ impl<S: ExportStorage> StorageExporter<S> {
     }
 
     pub(crate) async fn load_record(&self, hash: &str) -> Result<ExportRecord, ExportError> {
+        self.load_record_with_bytes(hash)
+            .await
+            .map(|(record, _bytes)| record)
+    }
+
+    async fn load_record_with_bytes(
+        &self,
+        hash: &str,
+    ) -> Result<(ExportRecord, Vec<u8>), ExportError> {
         let key = object_key(hash)?;
         let bytes = self
             .storage
@@ -770,7 +792,7 @@ impl<S: ExportStorage> StorageExporter<S> {
         if record.hash()? != hash || record.bytes()?.as_slice() != bytes.as_slice() {
             return Err(ExportError::ContentAddressMismatch);
         }
-        Ok(record)
+        Ok((record, bytes))
     }
 
     /// Publish one batch, then advance the manifest.

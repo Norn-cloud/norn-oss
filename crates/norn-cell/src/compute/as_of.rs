@@ -10,17 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::metric::compute::{
     QuestionPlan, UNSUPPORTED_ENGINE,
-    contribution::{Contribution, as_of, project},
+    contribution::{Contribution, project},
 };
-use norn_ir::{DataQualityFinding, RuntimeValue};
+use norn_ir::DataQualityFinding;
 
 use super::{Contributions, QueryContext, RowVisibilityRole, VisibilityGate, historical, refused};
 use crate::engine::SqlEngine;
 use crate::reactive::{BudgetedRead, DecodeBudget};
 use crate::{CellError, KnowledgeCutoff, LedgerHead, ObjectRecord, StoreReader};
-
-/// Versioned snapshots of one subject committed on or before a cutoff.
-pub(crate) type HistoricalVersions = Vec<(u64, BTreeMap<String, RuntimeValue>)>;
 
 /// Collected membership, exclusions, and contributions for one snapshot scan.
 #[derive(Default)]
@@ -77,6 +74,10 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
     }
 
     /// Bounded root-type population known on or before the cutoff frontier.
+    ///
+    /// Uses the partial `version = 1` covering index across the root's type
+    /// subtree when history is clean so objects with >10,000 revisions scan
+    /// only one row per distinct subject.
     pub(crate) fn population_ids(
         &self,
         world: &str,
@@ -84,7 +85,18 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
         max: usize,
         budget: &mut DecodeBudget,
     ) -> Result<(Vec<String>, bool), CellError> {
-        historical::history_ids(self.reader, world, kind, self.cutoff.frontier, max, budget)
+        if self.reader.has_unverified_external_writes()? {
+            return historical::history_ids(
+                self.reader,
+                world,
+                kind,
+                self.cutoff.frontier,
+                max,
+                budget,
+            );
+        }
+        self.reader
+            .subtree_distinct_ids(world, kind, self.cutoff.frontier, max, budget)
     }
 
     /// Distinct subject IDs of `kind` committed on or before the cutoff
@@ -154,11 +166,20 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
         id: &str,
         budget: &mut DecodeBudget,
     ) -> Result<BudgetedRead, CellError> {
-        historical::historical_record(
+        if self.reader.has_unverified_external_writes()? {
+            return historical::historical_record(
+                &mut self.history,
+                world,
+                kind,
+                id,
+                self.cutoff,
+                &self.model_hash,
+                budget,
+            );
+        }
+        self.reader.record_known_at_frontier(
             &mut self.history,
-            world,
-            kind,
-            id,
+            (world, kind, id),
             self.cutoff,
             &self.model_hash,
             budget,
@@ -183,32 +204,6 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
             &self.model_hash,
             budget,
         )
-    }
-
-    /// Stored incarnations of `(world, kind, id)` committed by the cutoff frontier.
-    pub(crate) fn versions(
-        &self,
-        world: &str,
-        kind: &str,
-        id: &str,
-        budget: &mut DecodeBudget,
-    ) -> Result<Option<HistoricalVersions>, CellError> {
-        let Some(versions) = self.reader.object_versions_with_budget(
-            world,
-            kind,
-            id,
-            Some(self.cutoff.frontier),
-            budget,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(
-            versions
-                .into_iter()
-                .map(|version| (version.version, version.values))
-                .collect(),
-        ))
     }
 
     /// Open quarantine findings for `record` at this cutoff, failing closed on
@@ -267,10 +262,16 @@ impl<'r, 'c, E: SqlEngine> AsOfReader<'r, 'c, E> {
                 false,
             ));
         }
-        let versions = self
-            .versions(&context.world, plan.grain().as_str(), id, budget)?
-            .ok_or_else(|| refused("core.compute.bound_exceeded"))?;
-        Ok((as_of(plan, &versions).map_err(refused)?, false))
+        self.reader
+            .as_of_contributions_with_budget(
+                plan,
+                &context.world,
+                plan.grain().as_str(),
+                id,
+                Some(self.cutoff),
+                budget,
+            )
+            .map(|entries| (entries, false))
     }
 
     /// Evaluate every subject known at this cutoff into `CollectedMembers`.
@@ -965,47 +966,20 @@ mod tests {
     use super::*;
     use crate::MAIN_WORLD;
     use crate::test_door::TestCommit as _;
+    use norn_ir::RuntimeValue;
 
     fn open_conn_store() -> (crate::CellStore<crate::engine::NativeEngine>, String) {
-        let obj_json = serde_json::json!({
-            "name": "source.Connection",
-            "properties": [
-                {"id": "status", "type": {"kind": "text"}},
-                {"id": "mapping_id", "type": {"kind": "text"}},
-                {"id": "watermark", "type": {"kind": "text"}}
-            ]
-        });
-        let def: norn_ir::ObjectTypeDef =
-            serde_json::from_value(obj_json.clone()).expect("connection type");
+        let obj_raw = r#"{"name":"source.Connection","properties":[{"id":"status","type":{"kind":"text"}},{"id":"mapping_id","type":{"kind":"text"}},{"id":"watermark","type":{"kind":"text"}}]}"#;
+        let def: norn_ir::ObjectTypeDef = serde_json::from_str(obj_raw).expect("connection type");
         let model = crate::Model::from_definitions(&[def], &[]).expect("model");
         let mut store = crate::CellStore::open_in_memory(model.clone()).expect("store");
-        let entity: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-            "irVersion": "0.1",
-            "artifactId": "source.Connection.entity",
-            "kind": "entity",
-            "name": "Connection",
-            "namespace": "source",
-            "version": "1.0.0",
-            "lifecycle": "active",
-            "dependencies": [],
-            "scope": {},
-            "provenance": {"source": "system", "sourcePath": "source.Connection.entity.json"},
-            "payload": {"entityVersion": "2.0", "objectType": obj_json}
-        }))
+        let entity: norn_ir::ArtifactEnvelope = serde_json::from_str(&format!(
+            r#"{{"irVersion":"0.1","artifactId":"source.Connection.entity","kind":"entity","name":"Connection","namespace":"source","version":"1.0.0","lifecycle":"active","dependencies":[],"scope":{{}},"provenance":{{"source":"system","sourcePath":"source.Connection.entity.json"}},"payload":{{"entityVersion":"2.0","objectType":{obj_raw}}}}}"#
+        ))
         .expect("entity artifact");
-        let mapping: norn_ir::ArtifactEnvelope = serde_json::from_value(serde_json::json!({
-            "irVersion": "0.1",
-            "artifactId": "m.mapping",
-            "kind": "mapping",
-            "name": "M",
-            "namespace": "m",
-            "version": "1.0.0",
-            "lifecycle": "active",
-            "dependencies": [],
-            "scope": {},
-            "provenance": {"source": "system", "sourcePath": "m.mapping.json"},
-            "payload": {}
-        }))
+        let mapping: norn_ir::ArtifactEnvelope = serde_json::from_str(
+            r#"{"irVersion":"0.1","artifactId":"m.mapping","kind":"mapping","name":"M","namespace":"m","version":"1.0.0","lifecycle":"active","dependencies":[],"scope":{},"provenance":{"source":"system","sourcePath":"m.mapping.json"},"payload":{}}"#,
+        )
         .expect("mapping artifact");
         let binding = super::super::freshness::mapping_binding_key(&mapping).expect("binding");
         let canonical_set = serde_json::to_string(&vec![entity, mapping]).expect("canonical_set");
@@ -1016,9 +990,7 @@ mod tests {
             admission_receipt: None,
             readmission: None,
             installed_at: 1,
-            diff: serde_json::json!({
-                "added": [], "removed": [], "changed": [], "narrowing": []
-            }),
+            diff: serde_json::json!({"added":[],"removed":[],"changed":[],"narrowing":[]}),
             layout: None,
         };
         store

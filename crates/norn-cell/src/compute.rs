@@ -39,9 +39,7 @@ use crate::{
 };
 use norn_checker::metric::compute::{
     QuestionPlan, UNSUPPORTED_ENGINE, arithmetic as math,
-    contribution::{
-        Contribution, Linked, as_of, matches_grain_predicates, project, project_linked,
-    },
+    contribution::{Contribution, Linked, matches_grain_predicates, project, project_linked},
 };
 use norn_ir::{Decimal, ObjectTypeName, RuntimeValue, UtcTimestamp};
 use norn_ir::{ResourceLimitProfile, metric::FreshnessPolicy};
@@ -856,13 +854,16 @@ pub(crate) fn subject_contributions<E: SqlEngine>(
             false,
         ));
     }
-    let versions = reader
-        .object_versions_with_budget(&context.world, plan.grain().as_str(), id, None, budget)?
-        .ok_or_else(|| refused("core.compute.bound_exceeded"))?
-        .into_iter()
-        .map(|version| (version.version, version.values))
-        .collect::<Vec<_>>();
-    Ok((as_of(plan, &versions).map_err(refused)?, false))
+    reader
+        .as_of_contributions_with_budget(
+            plan,
+            &context.world,
+            plan.grain().as_str(),
+            id,
+            None,
+            budget,
+        )
+        .map(|entries| (entries, false))
 }
 
 /// Every `(root identity, versioned contribution)` pair.

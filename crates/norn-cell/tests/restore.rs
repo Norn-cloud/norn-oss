@@ -60,6 +60,32 @@ fn semantic_model(default: &str, target: &str) -> Model {
     Model::from_definitions(&[def], &[]).expect("model")
 }
 
+async fn restore_with(
+    exporter: &mut Exporter,
+    target: &std::path::Path,
+    model: Model,
+    scope: &str,
+    bindings: &BTreeMap<String, String>,
+) -> Result<norn_cell::RestoreReport, RestoreError> {
+    CellStore::restore_from(
+        exporter,
+        target,
+        model,
+        scope,
+        bindings,
+        StoreOptions::default(),
+    )
+    .await
+}
+
+fn dir_entries(path: &std::path::Path) -> usize {
+    std::fs::read_dir(path).expect("dir").count()
+}
+
+fn blob_path(export: &std::path::Path, hash: &str) -> std::path::PathBuf {
+    export.join(object_path(hash).expect("path").as_ref())
+}
+
 async fn refuse_semantic_change(changed: Model, transition: bool) {
     let original = semantic_model("A", "approved");
     assert_eq!(original.ddl_hash(), changed.ddl_hash(), "identical DDL");
@@ -73,14 +99,12 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
         ..batch(1)
     }];
     if transition {
+        let fact = json!({
+            "op":"transition","objectType":"restore.Item","key":"a",
+            "lifecycle":"status","transition":"finish"
+        });
         inputs.push(CommitBatch {
-            facts: vec![
-                serde_json::from_value(json!({
-                    "op":"transition","objectType":"restore.Item","key":"a",
-                    "lifecycle":"status","transition":"finish"
-                }))
-                .expect("transition"),
-            ],
+            facts: vec![serde_json::from_value(fact).expect("transition")],
             ..batch(2)
         });
     }
@@ -99,53 +123,42 @@ async fn refuse_semantic_change(changed: Model, transition: bool) {
             );
             assert_ne!(actual.receipt().hash, expected.receipt().hash);
         }
-        let original_object = store
-            .read()
-            .object("main", "restore.Item", "a")
-            .expect("read");
         assert_ne!(
-            original_object,
+            store.read().object("main", "restore.Item", "a").expect("r"),
             altered
                 .read()
                 .object("main", "restore.Item", "a")
-                .expect("read")
+                .expect("r"),
         );
     }
     let mut exporter = Exporter::local(&dir.path().join("export")).expect("exporter");
     export_all(&store, &mut exporter).await;
     let manifest = exporter.verify().await.expect("verified export");
     assert_eq!(manifest.model_hash, original.model_hash());
-    assert!(matches!(
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            changed,
-            "org_demo/dev",
-            &manifest.bindings,
-            StoreOptions::default(),
-        )
-        .await,
-        Err(RestoreError::ModelDefinitionsMismatch)
-    ));
+    let res = restore_with(
+        &mut exporter,
+        &target,
+        changed,
+        "org_demo/dev",
+        &manifest.bindings,
+    )
+    .await;
+    assert!(matches!(res, Err(RestoreError::ModelDefinitionsMismatch)));
     assert!(!target.exists());
-    assert_eq!(
-        std::fs::read_dir(dir.path()).expect("no staging").count(),
-        1
-    );
-    CellStore::restore_from(
+    assert_eq!(dir_entries(dir.path()), 1);
+    restore_with(
         &mut exporter,
         &target,
         original.clone(),
         "org_demo/dev",
         &manifest.bindings,
-        StoreOptions::default(),
     )
     .await
     .expect("matching definitions restore");
     let rebuilt = CellStore::open(&target, original, StoreOptions::default()).expect("reopen");
     assert_eq!(
-        rebuilt.read().dump().expect("dump"),
-        store.read().dump().expect("dump")
+        rebuilt.read().dump().expect("d"),
+        store.read().dump().expect("d")
     );
 }
 
@@ -166,12 +179,11 @@ async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
     let target = dir.path().join("restored.sqlite");
     let record = fixture(&export).await;
     let cell_id = record.bindings["cell_id"].clone();
-    let original_manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(export.join(MANIFEST_PATH)).expect("manifest"))
-            .expect("decode");
+    let raw_manifest = std::fs::read(export.join(MANIFEST_PATH)).expect("manifest");
+    let orig_manifest: serde_json::Value = serde_json::from_slice(&raw_manifest).expect("decode");
     for (remove_hash, change_record) in [(true, false), (true, true), (false, false), (false, true)]
     {
-        let mut manifest = original_manifest.clone();
+        let mut manifest = orig_manifest.clone();
         let mut value = serde_json::to_value(&record).expect("record");
         let changed = if change_record {
             &mut value
@@ -184,11 +196,8 @@ async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
             changed["format"] = json!("norn.cell.export/2");
         }
         let address = hash(&value);
-        std::fs::write(
-            export.join(object_path(&address).expect("path").as_ref()),
-            norn_ir::canonical::canonical_json_of(&value).expect("canonical"),
-        )
-        .expect("object");
+        let bytes = norn_ir::canonical::canonical_json_of(&value).expect("canonical");
+        std::fs::write(blob_path(&export, &address), bytes).expect("object");
         manifest["headHash"] = json!(address);
         std::fs::write(
             export.join(MANIFEST_PATH),
@@ -197,7 +206,7 @@ async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
         .expect("manifest");
         let error = restore(&export, &target, &cell_id)
             .await
-            .expect_err("incompatible export");
+            .expect_err("incompatible");
         if remove_hash {
             assert!(
                 matches!(error, RestoreError::Export(ExportError::Json(_))),
@@ -210,10 +219,7 @@ async fn exports_without_model_hash_and_unsupported_versions_are_refused() {
             );
         }
         assert!(!target.exists());
-        assert_eq!(
-            std::fs::read_dir(dir.path()).expect("no staging").count(),
-            1
-        );
+        assert_eq!(dir_entries(dir.path()), 1);
     }
 }
 fn batch(seq: u64) -> CommitBatch {
@@ -508,42 +514,25 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
     let cell_id = original.bindings["cell_id"].clone();
     let mut exporter = Exporter::local(&export).expect("exporter");
     let other_model = Model::from_definitions(&[], &[]).expect("empty model");
-    assert!(matches!(
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            other_model,
-            "org_demo/dev",
-            &original.bindings,
-            StoreOptions::default(),
-        )
-        .await,
-        Err(RestoreError::ModelMismatch)
-    ));
-    assert!(matches!(
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            model(),
-            "other/dev",
-            &original.bindings,
-            StoreOptions::default(),
-        )
-        .await,
-        Err(RestoreError::IdentityMismatch)
-    ));
-    assert!(matches!(
-        CellStore::restore_from(
-            &mut exporter,
-            &target,
-            model(),
-            "org_demo/dev",
-            &BTreeMap::from([("cell_id".to_owned(), cell_id.clone())]),
-            StoreOptions::default(),
-        )
-        .await,
-        Err(RestoreError::IdentityMismatch)
-    ));
+    let r1 = restore_with(
+        &mut exporter,
+        &target,
+        other_model,
+        "org_demo/dev",
+        &original.bindings,
+    );
+    assert!(matches!(r1.await, Err(RestoreError::ModelMismatch)));
+    let r2 = restore_with(
+        &mut exporter,
+        &target,
+        model(),
+        "other/dev",
+        &original.bindings,
+    );
+    assert!(matches!(r2.await, Err(RestoreError::IdentityMismatch)));
+    let only_id = BTreeMap::from([("cell_id".to_owned(), cell_id.clone())]);
+    let r3 = restore_with(&mut exporter, &target, model(), "org_demo/dev", &only_id);
+    assert!(matches!(r3.await, Err(RestoreError::IdentityMismatch)));
     assert!(!target.exists());
     std::fs::write(&target, "keep").expect("existing");
     assert!(matches!(
@@ -557,21 +546,14 @@ async fn wrong_model_scope_bindings_existing_target_and_self_consistent_false_re
     false_receipt.receipt.hash = hash(&false_receipt.receipt.body);
     let false_export = dir.path().join("false-receipt");
     Exporter::local(&false_export)
-        .expect("exporter")
+        .expect("exp")
         .append(&false_receipt)
         .await
-        .expect("self-consistent envelope");
-    assert!(matches!(
-        restore(&false_export, &target, &cell_id).await,
-        Err(RestoreError::ReceiptMismatch(1))
-    ));
+        .expect("env");
+    let r4 = restore(&false_export, &target, &cell_id).await;
+    assert!(matches!(r4, Err(RestoreError::ReceiptMismatch(1))));
     assert!(!target.exists());
-    assert_eq!(
-        std::fs::read_dir(dir.path())
-            .expect("cleaned staging")
-            .count(),
-        2
-    );
+    assert_eq!(dir_entries(dir.path()), 2);
     let mut wrong_ddl = original;
     wrong_ddl.ddl_sql.push_str("\nDROP TABLE dangerous;");
     wrong_ddl.ddl_hash = hash(&wrong_ddl.ddl_sql);
@@ -593,12 +575,7 @@ async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_ref
     let target = dir.path().join("restored.sqlite");
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
-    let cell_id = String::from(
-        store
-            .cell_id()
-            .expect("cell identity")
-            .expect("qualified source"),
-    );
+    let cell_id = String::from(store.cell_id().expect("id").expect("qualified"));
     for seq in 1..=3 {
         store.commit(&batch(seq)).expect("commit");
     }
@@ -606,25 +583,21 @@ async fn missing_intermediate_commit_reordered_head_and_changed_manifest_are_ref
     export_all(&store, &mut exporter).await;
     let manifest = exporter.verify().await.expect("manifest");
     let middle = store.export_record(2).expect("journal").expect("middle");
-    let middle_path = export.join(
-        object_path(&middle.hash().expect("hash"))
-            .expect("path")
-            .as_ref(),
-    );
-    std::fs::remove_file(&middle_path).expect("missing intermediate commit");
+    let middle_hash = middle.hash().expect("hash");
+    std::fs::remove_file(blob_path(&export, &middle_hash)).expect("remove middle");
     assert!(matches!(
         restore(&export, &target, &cell_id).await,
         Err(RestoreError::Export(ExportError::Storage(_)))
     ));
     assert!(!target.exists());
-    write_record(&export, &middle, &middle.hash().expect("hash"));
+    write_record(&export, &middle, &middle_hash);
     let mut reordered = manifest.clone();
     reordered.head_hash = store
         .export_record(1)
-        .expect("journal")
-        .expect("first")
+        .expect("j")
+        .expect("1")
         .hash()
-        .expect("hash");
+        .expect("h");
     std::fs::write(
         export.join(MANIFEST_PATH),
         serde_json::to_vec(&reordered).expect("json"),
@@ -656,50 +629,95 @@ async fn self_consistent_export_with_wrong_timer_preimage_fails_replay_and_clean
     let target = dir.path().join("restored.sqlite");
     let mut store = CellStore::open_in_memory(model()).expect("store");
     store.bind("scope", "org_demo/dev").expect("bind");
-    let cell_id = String::from(
-        store
-            .cell_id()
-            .expect("cell identity")
-            .expect("qualified source"),
-    );
-    store
-        .commit(&CommitBatch {
-            effects: vec![EffectRow::Schedule {
-                timer: timer("consume"),
-            }],
-            ..batch(1)
-        })
-        .expect("schedule");
-    store
-        .commit(&CommitBatch {
-            consumes: Some(Consumption::Timer {
-                timer_id: "consume".to_owned(),
-                incarnation: 1,
-            }),
-            ..batch(2)
-        })
-        .expect("consume");
-    let first = store.export_record(1).expect("journal").expect("first");
-    let mut second = store.export_record(2).expect("journal").expect("second");
+    let cell_id = String::from(store.cell_id().expect("id").expect("qualified"));
+    let sched = CommitBatch {
+        effects: vec![EffectRow::Schedule {
+            timer: timer("consume"),
+        }],
+        ..batch(1)
+    };
+    store.commit(&sched).expect("schedule");
+    let cons = CommitBatch {
+        consumes: Some(Consumption::Timer {
+            timer_id: "consume".into(),
+            incarnation: 1,
+        }),
+        ..batch(2)
+    };
+    store.commit(&cons).expect("consume");
+    let first = store.export_record(1).expect("j").expect("first");
+    let mut second = store.export_record(2).expect("j").expect("second");
     second.consumed_input = Some(rv(json!({
         "kind": "timer", "commitSeq": 1,
         "timer": {"timerId": "consume", "due": 999, "timer": {"input": "timer"}}
     })));
     let mut exporter = Exporter::local(&export).expect("exporter");
     exporter.append(&first).await.expect("first");
-    exporter
-        .append(&second)
-        .await
-        .expect("self-consistent export envelope");
+    exporter.append(&second).await.expect("second");
     assert!(matches!(
         restore(&export, &target, &cell_id).await,
         Err(RestoreError::InputMismatch(2))
     ));
     assert!(!target.exists());
-    assert_eq!(
-        std::fs::read_dir(dir.path())
-            .expect("staging removed")
-            .count(),
-        1
+    assert_eq!(dir_entries(dir.path()), 1);
+}
+
+#[tokio::test]
+async fn spooled_restore_reproduces_many_commits_and_rejects_mid_chain_tamper() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (export, target) = (
+        dir.path().join("export"),
+        dir.path().join("restored.sqlite"),
     );
+    let mut store = CellStore::open_in_memory(model()).expect("store");
+    store.bind("scope", "org_demo/dev").expect("bind");
+    let mut exporter = Exporter::local(&export).expect("exporter");
+    for seq in 1..=60_u64 {
+        let vals = BTreeMap::from([(
+            "name".into(),
+            Value::from(format!("v-{seq:04}-{}", "z".repeat(512))),
+        )]);
+        store
+            .commit(&CommitBatch {
+                writes: vec![put_row("restore.Item", "k", vals)],
+                ..batch(seq)
+            })
+            .expect("c");
+        let rec = store.export_record(seq).expect("j").expect("r");
+        exporter.append(&rec).await.expect("append");
+    }
+    let manifest = exporter.verify().await.expect("verify");
+    let mut cold = Exporter::local(&export).expect("cold");
+    let report = restore_with(
+        &mut cold,
+        &target,
+        model(),
+        "org_demo/dev",
+        &manifest.bindings,
+    )
+    .await
+    .expect("restore");
+    assert_eq!(report.manifest, manifest);
+    let rebuilt = CellStore::open(&target, model(), StoreOptions::default()).expect("reopen");
+    assert_eq!(
+        rebuilt.read().dump().expect("r"),
+        store.read().dump().expect("s")
+    );
+    let mid_hash = store
+        .export_record(30)
+        .expect("j")
+        .expect("30")
+        .hash()
+        .expect("h");
+    let mid_path = blob_path(&export, &mid_hash);
+    let mut tampered = std::fs::read(&mid_path).expect("bytes");
+    tampered.push(b' ');
+    std::fs::write(&mid_path, tampered).expect("tamper");
+    let t2 = dir.path().join("restored2.sqlite");
+    let res = restore_with(&mut cold, &t2, model(), "org_demo/dev", &manifest.bindings).await;
+    assert!(matches!(
+        res,
+        Err(RestoreError::Export(ExportError::ContentAddressMismatch))
+    ));
+    assert!(!t2.exists());
 }

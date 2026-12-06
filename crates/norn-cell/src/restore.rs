@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::engine::{NativeEngine, SqlEngine, params};
 use crate::export::{ExportError, ExportManifest, ExportRecord, Exporter};
 use crate::history::restore_input;
-use crate::system::{GENESIS_HASH, META};
+use crate::system::META;
 use crate::{CellError, CellStore, CommitOutcome, LedgerHead, Model, StoreOptions};
 
 /// Restore refused or failed; a failed replay never publishes the target file.
@@ -102,14 +102,14 @@ impl CellStore<NativeEngine> {
         let expected_id = crate::cell_identity::from_bindings(bindings)
             .map_err(|_invalid_identity| RestoreError::IdentityMismatch)?
             .ok_or(RestoreError::IdentityMismatch)?;
-        let manifest = exporter.verify().await?;
+        let (manifest, mut spool) = exporter.verify_spooled().await?;
         refuse_existing(path)?;
         if manifest.head_commit_seq == 0 {
             return Err(RestoreError::EmptyExport);
         }
-        let records = load_prefix(exporter, &manifest).await?;
-        for record in &records {
-            crate::fork_evidence::verify_main_export_record(record)?;
+        for seq in 1..=manifest.head_commit_seq {
+            let record = spool.read(seq)?;
+            crate::fork_evidence::verify_main_export_record(&record)?;
             crate::engine_release::admit_export(
                 record.storage_version,
                 crate::engine_release::THIS_ENGINE,
@@ -133,7 +133,7 @@ impl CellStore<NativeEngine> {
             .unwrap_or_else(|| Path::new("."));
         let staging = tempfile::tempdir_in(parent)?;
         let file = tempfile::NamedTempFile::new_in(staging.path())?;
-        let first = records.first().ok_or(RestoreError::EmptyExport)?;
+        let first = spool.read(1)?;
         let initial = first
             .initial_model
             .as_ref()
@@ -149,6 +149,7 @@ impl CellStore<NativeEngine> {
             Model::from_retained_snapshot(initial)?,
             &expected_id,
         )?;
+        drop(first);
         store.require_cell_id(&expected_id)?;
         let mut pending_atomic: Option<crate::install_backfill::AtomicRestoreSpan> = None;
         let map_atomic = |error: CellError| {
@@ -158,11 +159,11 @@ impl CellStore<NativeEngine> {
                 RestoreError::Cell(error)
             }
         };
-        for record in &records {
+        for seq in 1..=manifest.head_commit_seq {
+            let record = spool.read(seq)?;
             for (key, value) in &record.bindings {
                 store.bind(key, value)?;
             }
-            let seq = record.receipt.body.commit_seq;
             let map_input = |error| {
                 if let CellError::HistoricalValueUnproven(_) = error {
                     RestoreError::InputMismatch(seq)
@@ -174,7 +175,7 @@ impl CellStore<NativeEngine> {
                 let deferred_atomic = crate::install_backfill::AtomicRestoreSpan::begin_install(
                     pending_atomic.as_ref(),
                     &store,
-                    record,
+                    &record,
                     &install.installed.canonical_set,
                 )
                 .map_err(map_atomic)?;
@@ -186,7 +187,7 @@ impl CellStore<NativeEngine> {
                     &record.batch.events,
                 )
                 .map_err(map_input)?;
-                let installed = store.install_retained_definitions(record)?;
+                let installed = store.install_retained_definitions(&record)?;
                 if installed != install.installed {
                     return Err(RestoreError::ReceiptMismatch(seq));
                 }
@@ -200,10 +201,10 @@ impl CellStore<NativeEngine> {
                 }
                 crate::install_backfill::AtomicRestoreSpan::check_non_install(
                     pending_atomic.as_ref(),
-                    record,
+                    &record,
                 )
                 .map_err(map_atomic)?;
-                restore_input(&mut store, record).map_err(map_input)?;
+                restore_input(&mut store, &record).map_err(map_input)?;
                 crate::export_journal::restore_late_source_evidence_with_events(
                     &store.read(),
                     seq,
@@ -212,7 +213,7 @@ impl CellStore<NativeEngine> {
                     &record.batch.events,
                 )
                 .map_err(map_input)?;
-                let outcome = store.commit_retained_batch(record)?;
+                let outcome = store.commit_retained_batch(&record)?;
                 if !matches!(outcome, CommitOutcome::Committed(_))
                     || outcome.receipt() != &record.receipt
                 {
@@ -225,10 +226,11 @@ impl CellStore<NativeEngine> {
                     Some(scope),
                 )?;
             }
-            if store.export_record(seq)?.as_ref() != Some(record) {
+            if store.export_record(seq)?.as_ref() != Some(&record) {
                 return Err(RestoreError::JournalMismatch(seq));
             }
         }
+        drop(spool);
         crate::install_backfill::AtomicRestoreSpan::ensure_closed(pending_atomic.as_ref())
             .map_err(map_atomic)?;
         store.admit_reconstructed_model()?;
@@ -543,25 +545,4 @@ fn refuse_existing(path: &Path) -> Result<(), RestoreError> {
         }
     }
     Ok(())
-}
-
-async fn load_prefix(
-    exporter: &Exporter,
-    manifest: &ExportManifest,
-) -> Result<Vec<ExportRecord>, RestoreError> {
-    let mut address = manifest.head_hash.clone();
-    let mut records = Vec::new();
-    for seq in (1..=manifest.head_commit_seq).rev() {
-        let record = exporter.load_record(&address).await?;
-        if record.receipt.body.commit_seq != seq {
-            return Err(ExportError::SequenceMismatch.into());
-        }
-        address.clone_from(&record.previous);
-        records.push(record);
-    }
-    if address != GENESIS_HASH {
-        return Err(ExportError::GenesisMismatch.into());
-    }
-    records.reverse();
-    Ok(records)
 }
