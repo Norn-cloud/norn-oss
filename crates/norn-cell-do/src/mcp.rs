@@ -563,8 +563,7 @@ fn required(arguments: &RuntimeObject, name: &str) -> Result<String, Refusal> {
 }
 
 fn typed<T: serde::de::DeserializeOwned>(arguments: RuntimeObject) -> Result<T, Refusal> {
-    norn_ir::runtime::decode(&RuntimeValue::Object(arguments))
-        .map_err(|error| Refusal::invalid(error.to_string()))
+    norn_ir::runtime::decode(&RuntimeValue::Object(arguments)).map_err(Refusal::invalid)
 }
 
 fn optional_string<'a>(
