@@ -4,15 +4,20 @@
 //! thread and never awaits; the actor ([`crate::actor`]) does every I/O.
 
 use norn_api::analytics_routes::{EngineAnswer, EngineCall};
+use norn_api::live::{LiveAuthority, LiveBatch, LiveReply, expired};
+use norn_api::scenarios::ManagedWorlds;
 use norn_api::scope::CellScope;
 use norn_cell::analytics::TenantId;
 use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
+use norn_cell_do::principal::{PrincipalResolver, RequestScope, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
 use norn_cell_do::{connect, seed, server};
+use std::sync::Arc;
 
 use crate::config::HostProfile;
 use crate::engine::RivetEngine;
+use crate::fork::{Answers, Child, Entry, Operation, RivetWorlds};
+use crate::live::changes::{Changes, Domain};
 
 enum Principals {
     Tokens(TokenPrincipals),
@@ -130,11 +135,15 @@ impl Call {
     }
 }
 
+pub(crate) type PlannedScenario = (Reply, Option<(Operation, Arc<RivetWorlds>)>, Answers);
+
 /// One opened tenant cell over a [`RivetEngine`].
 pub struct CellCore {
     tenant: Tenant<RivetEngine>,
     principals: Principals,
     connect: Option<connect::Connect>,
+    worlds: Option<Arc<RivetWorlds>>,
+    live_policy: Option<(u64, Option<u64>, bool)>,
 }
 
 impl CellCore {
@@ -215,6 +224,8 @@ impl CellCore {
             tenant,
             principals,
             connect: None,
+            worlds: None,
+            live_policy: None,
         })
     }
 
@@ -298,6 +309,95 @@ impl CellCore {
             .ok_or_else(|| "the cell is vacant".to_owned())?;
         let head = host.verified_head().map_err(|refusal| refusal.code)?;
         serde_json::to_string(&head).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn live_caller(
+        &self,
+        authorization: Option<&str>,
+        now_ms: u64,
+    ) -> Option<norn_cell_do::policy::Caller> {
+        let principals = self.principals.resolver();
+        let _scope = RequestScope::new(principals);
+        let subject = principals.resolve(authorization, now_ms / 1000)?;
+        principals
+            .caller()?
+            .current()
+            .filter(|caller| caller.subject_id == subject)
+    }
+
+    pub(crate) fn expand_changes(&self, changes: &mut Changes) {
+        if changes.touches(Domain::AllObjects) || changes.objects.is_empty() {
+            return;
+        }
+        let expanded = self
+            .tenant
+            .serving_host()
+            .and_then(|host| host.live_object_types(&changes.objects).ok());
+        match expanded {
+            Some(expanded) => changes.objects = expanded,
+            None => changes.mark(Domain::AllObjects),
+        }
+    }
+
+    pub(crate) fn live_read(
+        &mut self,
+        call: &Call,
+        (epoch, policy_epoch): (u64, u64),
+        batch: &LiveBatch,
+    ) -> Option<Arc<LiveReply>> {
+        let authorization = call.authorization.as_deref();
+        if expired(authorization, call.now_ms) {
+            return None;
+        }
+        let authority = {
+            let principals = self.principals.resolver();
+            let _scope = RequestScope::new(principals);
+            let subject = principals.resolve(authorization, call.now_ms / 1000)?;
+            let mut caller = principals.caller()?.current()?;
+            if self
+                .live_policy
+                .is_none_or(|(seen, _, _)| seen != policy_epoch)
+            {
+                let (revision, independent) = self
+                    .tenant
+                    .serving_host()
+                    .and_then(|host| host.live_policy().ok())
+                    .unwrap_or((None, false));
+                self.live_policy = Some((policy_epoch, revision, independent));
+            }
+            let (_, policy, independent) = self.live_policy?;
+            let shareable = norn_api::live::shareable_object(&call.path, &call.query);
+            let markings = if shareable {
+                self.tenant
+                    .serving_host()
+                    .map(|host| host.live_markings(&subject))
+                    .transpose()
+                    .ok()
+            } else {
+                Some(None)
+            };
+            let share = independent && shareable && markings.is_some();
+            if share {
+                caller.roles.sort_unstable();
+                caller.roles.dedup();
+            }
+            LiveAuthority {
+                scope: self.tenant.scope().key(),
+                roles: caller.roles,
+                markings: markings.flatten().unwrap_or_default(),
+                policy,
+                role_table: caller.role_table,
+                actor_kind: caller.actor_kind,
+                subject: (!share).then_some((subject, caller.accountable_person)),
+            }
+        };
+        batch.read(Some(authority), epoch, (&call.path, &call.query), || {
+            let reply = self.fetch(call);
+            LiveReply {
+                status: reply.status,
+                body: reply.body,
+            }
+        })
     }
 
     /// Serve one request.
@@ -428,7 +528,16 @@ impl CellCore {
             ));
         }
         let cell = self.tenant.next_due().map_err(|refusal| refusal.code)?;
-        Ok(earliest(cell, self.sync_next(now_ms)?))
+        self.restore_worlds().map_err(|error| error.to_string())?;
+        let scenarios = self
+            .worlds
+            .as_ref()
+            .filter(|_| self.serving())
+            .map(|worlds| worlds.next_recovery(now_ms))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        Ok(earliest(earliest(cell, self.sync_next(now_ms)?), scenarios))
     }
 
     /// TIMER-ALARM-1: run the work due at `now_ms`.
@@ -496,10 +605,101 @@ fn earliest(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 }
 
 impl CellCore {
-    pub(crate) fn enable_forks(
+    pub(crate) fn enable_forks(&mut self, worlds: Arc<RivetWorlds>) -> anyhow::Result<()> {
+        self.worlds = Some(worlds);
+        self.restore_worlds()
+    }
+
+    fn restore_worlds(&self) -> anyhow::Result<()> {
+        let (Some(worlds), Some(host)) = (&self.worlds, self.tenant.serving_host()) else {
+            return Ok(());
+        };
+        if !host.has_remote_worlds() {
+            worlds.init()?;
+            let entries = worlds
+                .entries()?
+                .into_iter()
+                .filter_map(|entry| {
+                    let (handle, deleting) = match entry.child {
+                        Child::Open { handle } => (handle, false),
+                        Child::Deleting { handle } => (handle, true),
+                        Child::Creating { .. } => return None,
+                    };
+                    Some((entry.scenario, handle, deleting))
+                })
+                .collect();
+            let concrete = Arc::clone(worlds);
+            let remote: Arc<dyn ManagedWorlds> = concrete;
+            host.restore_remote_worlds(remote, entries)
+                .map_err(|refusal| anyhow::anyhow!(refusal.message))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plan_scenario(
         &mut self,
-        worlds: std::sync::Arc<dyn norn_api::scenarios::RemoteWorlds>,
-    ) {
-        self.tenant.set_remote_worlds(worlds);
+        call: &Call,
+        answers: Answers,
+    ) -> anyhow::Result<PlannedScenario> {
+        self.restore_worlds()?;
+        let Some(worlds) = self.worlds.clone() else {
+            return Ok((self.fetch(call), None, answers));
+        };
+        let (reply, plan, answers) = worlds.capture(answers, || self.fetch(call));
+        Ok((reply, plan.map(|plan| (plan, worlds)), answers))
+    }
+
+    pub(crate) fn finish_fork(&self, id: &str, handle: &str) -> anyhow::Result<()> {
+        let worlds = self
+            .worlds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no scenario registry"))?;
+        let entry = worlds
+            .get(id)?
+            .ok_or_else(|| anyhow::anyhow!("no scenario fork admission"))?;
+        if !matches!(&entry.child, Child::Deleting { handle: staged } if staged == handle) {
+            anyhow::bail!("the scenario fork admission changed");
+        }
+        let host = self
+            .tenant
+            .serving_host()
+            .ok_or_else(|| anyhow::anyhow!("the cell is vacant"))?;
+        let entry = worlds.update(
+            &entry,
+            Child::Open {
+                handle: handle.to_owned(),
+            },
+        )?;
+        host.finish_remote_fork(entry.scenario, handle.to_owned())
+            .map_err(|refusal| anyhow::anyhow!(refusal.message))
+    }
+
+    pub(crate) fn finish_discard(&self, id: &str, handle: &str) -> anyhow::Result<()> {
+        let worlds = self
+            .worlds
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no scenario registry"))?;
+        let Some(entry) = worlds.get(id)? else {
+            return Ok(());
+        };
+        if !matches!(&entry.child, Child::Deleting { handle: staged } if staged == handle) {
+            anyhow::bail!("the scenario deletion admission changed");
+        }
+        worlds.remove(&entry)?;
+        if let Some(host) = self.tenant.serving_host() {
+            host.finish_remote_discard(id, handle)
+                .map_err(|refusal| anyhow::anyhow!(refusal.message))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn scenario_recovery(
+        &self,
+        now: u64,
+    ) -> anyhow::Result<Option<(Arc<RivetWorlds>, Vec<Entry>)>> {
+        let Some(worlds) = self.worlds.as_ref().filter(|_| self.serving()) else {
+            return Ok(None);
+        };
+        Ok(Some((Arc::clone(worlds), worlds.due(now)?)))
     }
 }

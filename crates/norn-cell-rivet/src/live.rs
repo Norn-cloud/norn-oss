@@ -2,9 +2,8 @@
 //! `norn.live.v1`): the native port of `apps/norn-cell-do/subscribe.mjs`.
 //!
 //! A subscription names a GET route of this cell. The cell answers it the way
-//! it answers that GET, as the subscriber, after every commit this actor
-//! makes; only a changed answer is sent. Nothing here reads data or decides
-//! access. A token the cell no longer admits ends the socket (4401).
+//! it answers that GET, as the subscriber, after a commit that changes one
+//! of the route's inputs; only a changed answer is sent. A token the cell no longer admits ends the socket (4401).
 //!
 //! The router ([`crate::router`]) accepts the client's socket and opens one
 //! to this actor through the engine's gateway. Its first frame is the
@@ -17,7 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use norn_api::live::{LiveRefusal, LiveServerMessage};
+use norn_api::live::{
+    Dependency, LiveBatch, LiveRefusal, LiveServerMessage, expired, expires_at, object_dependency,
+};
 use norn_api::scope::CellScope;
 use rivetkit::{Ctx, WebSocket, WsMessage};
 use serde_json::Value;
@@ -26,6 +27,8 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::actor::{CellActor, now_ms, scope_of};
 use crate::core::Call;
+pub(crate) mod changes;
+use changes::Changes;
 
 /// The subprotocol a client asks for.
 pub const PROTOCOL: &str = norn_api::live::PROTOCOL;
@@ -45,6 +48,7 @@ struct Sub {
     pathname: String,
     query: String,
     digest: String,
+    dependencies: Vec<Dependency>,
 }
 
 #[derive(Default)]
@@ -66,6 +70,7 @@ pub struct Sockets {
     next: AtomicU64,
     publishing: AtomicBool,
     dirty: AtomicBool,
+    generation: Arc<AtomicU64>,
 }
 
 impl Sockets {
@@ -75,13 +80,21 @@ impl Sockets {
         self.open.lock().map_or(true, |open| open.is_empty())
     }
 
+    pub(crate) fn generation(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.generation)
+    }
+
     fn all(&self) -> Vec<Arc<LiveSocket>> {
         self.open.lock().map_or_default(|open| open.clone())
     }
 
     fn remove(&self, id: u64) {
         if let Ok(mut open) = self.open.lock() {
+            let had_sockets = !open.is_empty();
             open.retain(|socket| socket.id != id);
+            if had_sockets && open.is_empty() {
+                self.generation.fetch_add(1, Ordering::AcqRel);
+            }
         }
     }
 }
@@ -131,6 +144,32 @@ fn subscribable(path: &str) -> Option<(String, String)> {
     ))
 }
 
+fn dependencies(path: &str, query: &str) -> Vec<Dependency> {
+    if let Some(dependency) = object_dependency(path) {
+        let mut dependencies = vec![dependency];
+        if norn_api::live::has_cursor(query) {
+            dependencies.push(Dependency::View);
+        }
+        return dependencies;
+    }
+    if path.starts_with("/v1/scenarios/") && path.ends_with(":diff") {
+        return vec![Dependency::Scenarios, Dependency::View];
+    }
+    vec![match path {
+        "/v1/inbox" => Dependency::Inbox,
+        "/v1/decisions" | "/v1/decisions:requested" => Dependency::Decisions,
+        "/v1/access"
+        | "/v1/actions"
+        | "/v1/definitions"
+        | "/v1/definitions:list"
+        | "/v1/questions:catalog" => Dependency::Policy,
+        "/v1/scenarios" => Dependency::Scenarios,
+        _ if path.starts_with("/v1/scenarios/") => Dependency::Scenarios,
+        _ if path.starts_with("/v1/runs/") => Dependency::Runs,
+        _ => Dependency::View,
+    }]
+}
+
 /// Accept one socket from the router.
 pub fn accept(actor: Arc<CellActor>, ctx: Ctx<CellActor>, ws: &WebSocket) {
     let sockets = actor.sockets();
@@ -144,6 +183,9 @@ pub fn accept(actor: Arc<CellActor>, ctx: Ctx<CellActor>, ws: &WebSocket) {
     });
     let full = match sockets.open.lock() {
         Ok(mut open) if open.len() < MAX_SOCKETS => {
+            if open.is_empty() {
+                sockets.generation.fetch_add(1, Ordering::AcqRel);
+            }
             open.push(Arc::clone(&socket));
             false
         }
@@ -275,13 +317,14 @@ async fn handle(
                 state.subs.insert(
                     id.clone(),
                     Sub {
+                        dependencies: dependencies(&pathname, &query),
                         pathname,
                         query,
                         digest: String::new(),
                     },
                 );
             }
-            evaluate(actor, socket, Some(&id)).await
+            evaluate(actor, socket, Selection::One(&id), &Arc::default()).await
         }
         Some(_) | None => {
             send(&socket.ws, &LiveRefusal::UnknownMessage.frame(Some(&id)));
@@ -320,20 +363,64 @@ async fn greet(
             .await;
         return false;
     }
+    if !actor.live_valid(authorization.to_owned()).await {
+        close_expired(socket).await;
+        return false;
+    }
     socket.state.lock().await.hello = Some((scope, authorization.to_owned()));
+    if let Some(expiry) = expires_at(authorization) {
+        let live = Arc::downgrade(socket);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                expiry.saturating_sub(now_ms()),
+            ))
+            .await;
+            if let Some(socket) = live.upgrade() {
+                close_expired(&socket).await;
+            }
+        });
+    }
     true
 }
 
-/// Answer the socket's subscriptions again and send the changed ones;
-/// whether the socket stays open. A refused token closes it (4401).
-async fn evaluate(actor: &Arc<CellActor>, socket: &Arc<LiveSocket>, only: Option<&str>) -> bool {
+enum Selection<'a> {
+    One(&'a str),
+    Changed(&'a Changes),
+}
+
+async fn close_expired(socket: &LiveSocket) {
+    socket
+        .ws
+        .close(Some(4401), Some("token expired".to_owned()))
+        .await;
+}
+
+/// Evaluate just the new subscription or the dependencies affected by a
+/// committed change. Each candidate resolves its own signed authorization.
+async fn evaluate(
+    actor: &Arc<CellActor>,
+    socket: &LiveSocket,
+    selection: Selection<'_>,
+    batch: &Arc<LiveBatch>,
+) -> bool {
     let mut state = socket.state.lock().await;
     let Attachment { hello, subs } = &mut *state;
     let Some((_, authorization)) = hello.as_ref() else {
-        return false;
+        return true;
     };
+    if expired(Some(authorization), now_ms()) {
+        close_expired(socket).await;
+        return false;
+    }
     for (id, sub) in subs.iter_mut() {
-        if only.is_some_and(|only| only != id.as_str()) {
+        let selected = match selection {
+            Selection::One(only) => only == id,
+            Selection::Changed(changes) => sub
+                .dependencies
+                .iter()
+                .any(|dependency| changes.intersects(dependency)),
+        };
+        if !selected {
             continue;
         }
         let call = Call {
@@ -344,20 +431,19 @@ async fn evaluate(actor: &Arc<CellActor>, socket: &Arc<LiveSocket>, only: Option
             now_ms: now_ms(),
             body: None,
         };
-        let Ok(reply) = actor.ask(call).await else {
+        let Ok(reply) = actor.live_read(call, Arc::clone(batch)).await else {
             socket
                 .ws
                 .close(Some(1011), Some("the cell is unavailable".to_owned()))
                 .await;
             return false;
         };
-        if reply.status == 401 {
-            socket
-                .ws
-                .close(Some(4401), Some("token expired".to_owned()))
-                .await;
+        let Some(reply) =
+            reply.filter(|reply| reply.status != 401 && !expired(Some(authorization), now_ms()))
+        else {
+            close_expired(socket).await;
             return false;
-        }
+        };
         let value = digest(reply.status, &reply.body);
         if sub.digest == value {
             continue;
@@ -365,14 +451,13 @@ async fn evaluate(actor: &Arc<CellActor>, socket: &Arc<LiveSocket>, only: Option
         sub.digest.clone_from(&value);
         send(
             &socket.ws,
-            &LiveServerMessage::snapshot(id, reply.status, &value, reply.body),
+            &LiveServerMessage::snapshot(id, reply.status, &value, reply.body.clone()),
         );
     }
     true
 }
 
-/// After a commit: answer every live subscription on this actor again,
-/// coalescing concurrent commit bursts into one active publish loop.
+/// Drain and coalesce the committed dependency changes of this actor.
 pub async fn publish(actor: &Arc<CellActor>) {
     struct PublishGuard<'a>(&'a Sockets);
     impl Drop for PublishGuard<'_> {
@@ -393,8 +478,15 @@ pub async fn publish(actor: &Arc<CellActor>) {
         }
         let guard = PublishGuard(sockets);
         while sockets.dirty.swap(false, Ordering::SeqCst) {
+            let Ok(changes) = actor.live_changes().await else {
+                break;
+            };
+            if changes.is_empty() {
+                continue;
+            }
+            let batch = Arc::default();
             for socket in sockets.all() {
-                if !evaluate(actor, &socket, None).await {
+                if !evaluate(actor, &socket, Selection::Changed(&changes), &batch).await {
                     sockets.remove(socket.id);
                 }
             }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::response::IntoResponse as _;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
@@ -26,10 +25,7 @@ const WS_HDRS: [(&str, &str); 4] = [
     ("sec-websocket-protocol", "norn.live.v1"),
 ];
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[3; 32])
-}
-fn jwt(s: &SigningKey, org: &str, kind: &str, role: &str, amr: &str, age: u64) -> String {
+fn jwt(org: &str, kind: &str, role: &str, amr: &str, age: u64, secret: u8) -> String {
     let iat = (now_ms() / 1000).saturating_sub(age);
     let exp = iat.saturating_add(290);
     let claims = format!(
@@ -37,14 +33,13 @@ fn jwt(s: &SigningKey, org: &str, kind: &str, role: &str, amr: &str, age: u64) -
     );
     let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"EdDSA","kid":"k1"}"#);
     let body = URL_SAFE_NO_PAD.encode(claims);
-    let sig = URL_SAFE_NO_PAD.encode(s.sign(format!("{head}.{body}").as_bytes()).to_bytes());
+    let key = SigningKey::from_bytes(&[secret; 32]);
+    let sig = URL_SAFE_NO_PAD.encode(key.sign(format!("{head}.{body}").as_bytes()).to_bytes());
     format!("Bearer {head}.{body}.{sig}")
 }
-fn tok(s: &SigningKey, org: &str, age: u64) -> String {
-    jwt(s, org, "user", "owner", "password", age)
-}
+
 fn token(org: &str) -> String {
-    tok(&key(), org, 10)
+    jwt(org, "user", "owner", "password", 10, 3)
 }
 
 struct Host {
@@ -81,43 +76,32 @@ async fn bind() -> (tokio::net::TcpListener, std::net::SocketAddr) {
 }
 
 async fn host(profile: HostProfile, invalid: bool, env: &str) -> Host {
-    let ((eng_l, eng_a), (iss_l, iss_a), (pub_l, pub_a)) = tokio::join!(bind(), bind(), bind());
+    let ((eng_l, eng_a), (pub_l, pub_a)) = tokio::join!(bind(), bind());
     let engine = Arc::new((AtomicUsize::new(0), Notify::new()));
-    let e = Arc::clone(&engine);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = eng_l.accept().await {
-            e.0.fetch_add(1, Ordering::SeqCst);
-            e.1.notify_one();
-            drop(stream);
-        }
-    });
     let issuer = Arc::new((AtomicUsize::new(0), AtomicBool::new(true)));
-    let iss = Arc::clone(&issuer);
-    tokio::spawn(async move {
-        let x = URL_SAFE_NO_PAD.encode(key().verifying_key().as_bytes());
-        let doc = Arc::new(format!(
-            r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"k1","x":"{x}"}}]}}"#
-        ));
-        let keys = axum::Router::new().fallback(move || {
-            let (doc, iss) = (Arc::clone(&doc), Arc::clone(&iss));
-            async move {
-                iss.0.fetch_add(1, Ordering::SeqCst);
-                let ok = iss.1.load(Ordering::SeqCst);
-                let resp = if ok {
-                    (StatusCode::OK, (*doc).clone())
-                } else {
-                    (StatusCode::INTERNAL_SERVER_ERROR, String::new())
-                };
-                resp.into_response()
-            }
+    let (counted, issuing) = (Arc::clone(&engine), Arc::clone(&issuer));
+    let x = URL_SAFE_NO_PAD.encode(SigningKey::from_bytes(&[3; 32]).verifying_key().as_bytes());
+    let services = axum::Router::new()
+        .route("/jwks", axum::routing::get(move || {
+            issuing.0.fetch_add(1, Ordering::SeqCst);
+            let result = if issuing.1.load(Ordering::SeqCst) {
+                Ok(format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","kid":"k1","x":"{x}"}}]}}"#))
+            } else {
+                Err(StatusCode::INTERNAL_SERVER_ERROR)
+            };
+            async move { result }
+        }))
+        .fallback(move || {
+            counted.0.fetch_add(1, Ordering::SeqCst);
+            counted.1.notify_one();
+            async { StatusCode::SERVICE_UNAVAILABLE }
         });
-        axum::serve(iss_l, keys).await.unwrap();
-    });
+    tokio::spawn(async move { axum::serve(eng_l, services).await.unwrap() });
     let cfg = Arc::new(HostConfig {
         profile,
         profile_invalid: invalid,
         issuer: Some(ISSUER.into()),
-        jwks_url: Some(format!("http://{iss_a}/jwks")),
+        jwks_url: Some(format!("http://{eng_a}/jwks")),
         environments: vec![env.into()],
         ..HostConfig::default()
     });
@@ -139,83 +123,78 @@ async fn refusal(r: reqwest::Response) -> (u16, String) {
 }
 
 #[tokio::test]
-async fn standard_http_gate_enforces_tokens_healthz_and_engine_admission() {
+async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() {
     let h = host(HostProfile::Standard, false, "dev").await;
-    assert_eq!(h.send("/healthz", None, None).await.status().as_u16(), 200);
-    let forger = SigningKey::from_bytes(&[9; 32]);
-    let big = MAX_PROVISION_BODY.saturating_add(1);
+    assert_eq!(
+        h.send("/healthz", None, None).await.status(),
+        StatusCode::OK
+    );
+    let ws = format!("{}/v1/subscribe?orgId=org_a&environmentId=dev", h.url);
+    let key = URL_SAFE_NO_PAD.encode([7_u8; 16]);
+    let up = |auth: Option<&str>| {
+        let mut req = h.http.get(&ws).header("sec-websocket-key", &key);
+        for (k, v) in WS_HDRS {
+            req = req.header(k, v);
+        }
+        if let Some(auth) = auth {
+            req = req.header("authorization", auth);
+        }
+        req.send()
+    };
     for (case, auth) in [
         ("no token", None),
         ("not bearer", Some("Basic dTpw".into())),
         ("garbage", Some("Bearer not.a.token".into())),
-        ("forged", Some(tok(&forger, "org_a", 10))),
+        (
+            "forged",
+            Some(jwt("org_a", "user", "owner", "password", 10, 9)),
+        ),
         ("other org", Some(token("org_b"))),
-        ("expired", Some(tok(&key(), "org_a", 3600))),
+        (
+            "expired",
+            Some(jwt("org_a", "user", "owner", "password", 3600, 3)),
+        ),
     ] {
-        let res = refusal(h.send(SCOPED, auth.as_deref(), Some(vec![b'x'; big])).await).await;
-        assert_eq!(res, (403, "authz.denied".into()), "{case}");
+        let big = vec![b'x'; MAX_PROVISION_BODY.saturating_add(1)];
+        let auth = auth.as_deref();
+        assert_eq!(
+            refusal(h.send(SCOPED, auth, Some(big)).await).await,
+            (403, "authz.denied".into()),
+            "{case}"
+        );
+        if case != "not bearer" {
+            let expected = if auth.is_none() {
+                (401, "authn.required")
+            } else {
+                (403, "authz.denied")
+            };
+            let (status, code) = refusal(up(auth).await.unwrap()).await;
+            assert_eq!((status, code.as_str()), expected, "{case}");
+        }
     }
-    let t = token("org_a");
-    for (path, auth) in [(ME_DEV, None), ("/v1/me", Some(t.as_str()))] {
-        assert_eq!(h.send(path, auth, None).await.status().as_u16(), 403);
+    let valid = token("org_a");
+    for (path, auth) in [(ME_DEV, None), ("/v1/me", Some(valid.as_str()))] {
+        assert_eq!(
+            h.send(path, auth, None).await.status(),
+            StatusCode::FORBIDDEN
+        );
     }
     assert_eq!(h.hits(), 0);
-    let ok = h.send(SCOPED, Some(&t), Some(b"{}".to_vec())).await;
-    assert!(ok.status().as_u16() == 503 && h.hits() > 0);
-}
-
-#[tokio::test]
-async fn websocket_upgrade_gate_refuses_bad_tokens_and_admits_valid() {
-    let h = host(HostProfile::Standard, false, "dev").await;
-    let sub = "/v1/subscribe?orgId=org_a&environmentId=dev";
-    let key7 = URL_SAFE_NO_PAD.encode([7_u8; 16]);
-    let up = |auth: Option<&str>| {
-        let mut req = h
-            .http
-            .get(format!("{}{sub}", h.url))
-            .header("sec-websocket-key", &key7);
-        for (k, v) in WS_HDRS {
-            req = req.header(k, v);
-        }
-        if let Some(a) = auth {
-            req = req.header("authorization", a);
-        }
-        req.send()
-    };
-    let (other, forged) = (
-        token("org_b"),
-        tok(&SigningKey::from_bytes(&[9; 32]), "org_a", 10),
+    assert_eq!(
+        up(Some(&valid)).await.unwrap().status(),
+        StatusCode::SWITCHING_PROTOCOLS
     );
-    for (auth, code) in [
-        (None, (401, "authn.required")),
-        (Some("Bearer not.a.token"), (403, "authz.denied")),
-        (Some(other.as_str()), (403, "authz.denied")),
-        (Some(forged.as_str()), (403, "authz.denied")),
-    ] {
-        let (s, c) = refusal(up(auth).await.unwrap()).await;
-        assert_eq!((s, c.as_str()), code);
-    }
-    assert_eq!(h.hits(), 0);
-    let addr = h.url.strip_prefix("http://").unwrap();
-    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let key5 = URL_SAFE_NO_PAD.encode([5_u8; 16]);
-    let mut b = http::Request::builder()
-        .uri(format!("ws://{addr}{sub}"))
-        .header("host", addr)
-        .header("sec-websocket-key", key5)
-        .header("authorization", token("org_a"));
-    for (k, v) in WS_HDRS {
-        b = b.header(k, v);
-    }
-    let (sock, resp) = tokio_tungstenite::client_async(b.body(()).unwrap(), stream)
-        .await
-        .unwrap();
-    assert_eq!(resp.status().as_u16(), 101);
     tokio::time::timeout(Duration::from_secs(5), h.engine.1.notified())
         .await
-        .expect("hit");
-    assert!(h.hits() > 0);
-    drop(sock);
+        .expect("engine hit");
+    let before = h.hits();
+    assert_eq!(
+        h.send(SCOPED, Some(&valid), Some(b"{}".to_vec()))
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(h.hits() > before);
 }
 
 #[tokio::test]
@@ -243,7 +222,7 @@ async fn jwks_unreachable_at_cold_start_backs_off_and_recovers() {
 #[tokio::test]
 async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
     let h = host(HostProfile::CellZero, false, "prod").await;
-    let (s, c) = (key(), CELL_ZERO_ORG);
+    let c = CELL_ZERO_ORG;
     let cz = format!("/v1/me?orgId={c}&environmentId=prod");
     let czs = cz.as_str();
     let rec = Some((c, "service", "cloud.reconciler", "api_key"));
@@ -257,7 +236,7 @@ async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
         ("/v1/me?orgId=org_a&environmentId=prod", rec),
         ("/v1/me", rec),
     ] {
-        let auth = claims.map(|(o, k, r, a)| jwt(&s, o, k, r, a, 10));
+        let auth = claims.map(|(o, k, r, a)| jwt(o, k, r, a, 10, 3));
         let res = refusal(h.send(path, auth.as_deref(), None).await).await;
         assert_eq!(res, (403, "authz.denied".into()), "{path} {claims:?}");
     }
@@ -266,7 +245,7 @@ async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
         ("service", "cloud.reconciler", "api_key"),
         ("user", "cloud.viewer", "password"),
     ] {
-        let (before, auth) = (h.hits(), jwt(&s, c, kind, role, amr, 10));
+        let (before, auth) = (h.hits(), jwt(c, kind, role, amr, 10, 3));
         let st = h.send(&cz, Some(&auth), None).await.status().as_u16();
         assert_eq!(st, 503, "{role}");
         assert!(h.hits() > before, "{role}");
