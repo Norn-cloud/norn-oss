@@ -202,7 +202,7 @@ fn an_unreadable_row_is_absent_from_records_counts_and_cursors() {
 
 #[test]
 fn live_object_routes_keep_refusals_opaque() {
-    let (host, _dir) = host();
+    let ((host, _dir), local) = (host(), scope());
     let get = |actor, kind, id| get_object(&host, &scope(), Some(actor), kind, id, &Mapping);
     assert_eq!(get("reader", TYPE, HIDDEN).unwrap().id, HIDDEN);
     let absent = get("reader", TYPE, "SYN-NOT-THERE").unwrap_err();
@@ -217,12 +217,12 @@ fn live_object_routes_keep_refusals_opaque() {
         assert_eq!(serde_json::to_value(refused).unwrap(), absent);
     }
     let page = |query, actor| get_object_page(&host, query, actor, TYPE, None, 10, &Mapping);
-    let denied = serde_json::to_string(&page(&scope(), None).unwrap_err()).unwrap();
+    let denied = serde_json::to_string(&page(&local, None).unwrap_err()).unwrap();
     let foreign = ScopeQuery {
         org_id: Some("org_other".into()),
         ..scope()
     };
-    for (query, actor) in [(&scope(), "stranger"), (&foreign, "reader")] {
+    for (query, actor) in [(&local, "stranger"), (&foreign, "reader")] {
         let listed = page(query, Some(actor)).unwrap_err();
         let one = get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err();
         for refused in [listed, one] {
