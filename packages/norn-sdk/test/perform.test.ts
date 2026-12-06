@@ -170,11 +170,14 @@ describe("durable perform worker boundary", () => {
     }
   })
 
-  test("canonical output matches the shared Rust Norn1 bytes", () => {
+  test("canonical output matches the shared Rust Norn1 bytes", async () => {
     for (const [source, expected] of vectors) {
       const exact = JSON.parse(source!, (_key: string, value: unknown, ctx: { source?: string }) =>
         typeof value === "number" ? JSON.rawJSON(ctx.source!) : value)
       expect(canonicalJson(exact)).toBe(expected!)
+      const wire = `{"outputs":[],"summary":{"value":${expected}}}`
+      const hash = new Bun.CryptoHasher("sha256").update(OUTPUT_MANIFEST_DOMAIN).update(wire).digest("hex")
+      expect(await computeOutputManifestDigest([], { value: exact })).toBe(`sha256:${hash}`)
     }
     expect(canonicalJson([1e-7, -0, 1e21])).toBe("[0.0000001,0,1000000000000000000000]")
     expect(() => canonicalJson({ "é": 1, "e\u0301": 2 })).toThrow("duplicate")

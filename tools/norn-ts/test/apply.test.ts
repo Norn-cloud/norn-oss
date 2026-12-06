@@ -70,7 +70,8 @@ test("project and pack JSON imports reach the checker and both HTTP requests wit
       expect(JSON.stringify(pack.artifacts)).toBe(`[${artifact}]`)
       expect(canonicalJson(pack.artifacts)).toContain("12345678901234567890.25")
       // The checker must see (and refuse) the decimal outside its 28-place runtime range.
-      if (checker) expect(() => checkPack(checker, pack.artifacts)).toThrow(numbers.split(",")[1]!)
+      const abi = checker
+      if (abi) expect(() => checkPack(abi, pack.artifacts)).toThrow(numbers.split(",")[1]!)
       const seen: string[] = []
       const result = await change({ url: "https://cell.test", org: "o", env: "e", headers: {}, fetchImpl: async (url, init) => {
         seen.push(new URL(String(url)).pathname + " " + init?.body)
@@ -155,13 +156,9 @@ test("an approval refused at apply fails the command and nothing else is sent", 
 test("credentials go only over HTTPS or to loopback", () => {
   expect(credentialsAllowed("https://studio.example/api/host")).toBe(true)
   expect(credentialsAllowed("http://127.0.0.1:8787")).toBe(true)
-  expect(credentialsAllowed("http://studio.example/api/host")).toBe(false)
-  expect(credentialsAllowed("http://localhost.example")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host?extra=1")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host#frag")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host?")).toBe(false)
-  expect(credentialsAllowed("https://studio.example/api/host#")).toBe(false)
-  expect(credentialsAllowed("https://user:pass@studio.example/api/host")).toBe(false)
+  for (const url of ["http://studio.example/api/host", "http://localhost.example", "https://studio.example/api/host?extra=1",
+    "https://studio.example/api/host#frag", "https://studio.example/api/host?", "https://studio.example/api/host#",
+    "https://user:pass@studio.example/api/host"]) expect(credentialsAllowed(url)).toBe(false)
 })
 
 test("normalizeTargetUrl rejects query strings, fragments, userinfo, and non-HTTP schemes", () => {
