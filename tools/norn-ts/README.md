@@ -58,6 +58,17 @@ The [quickstart](../../QUICK_START.md) walks through setup and local development
 `bun run typecheck` and `bun test` exercise the profile, compiler,
 builders and native/WASM checker contracts.
 
+### Scoped authoring
+
+Use `const domain = Norn.domain({ version: "0.1.0", scope: ["orgId", "environmentId"] })` with `norn-ts`.
+Its builders share the version and action scope. Add `access: () => Policy` if the policy is declared after the actions it grants.
+`domain.type` uses a declared `id` field as its primary identity when omitted. Use `identity: ["sku"]` for a different key.
+`domain.upsertAction` reuses a local type's schema, with optional `pick` or `omit` fields.
+`domain.transitionAction` reads that type as `ctx.slice.target` by default and selects an existing transition by name or by its states.
+For a type declared in another module, supply `input`, `output` and `objectIdField` when the action cannot infer the schemas.
+The [product starter](templates/starter/src/product.ts) uses these builders.
+The compiler reads these declarations statically, and inline expressions use the same closed profile as laws and native action predicates.
+
 ### Standalone typed questions
 
 `bun src/cli.ts question file.ts` emits candidate `QuestionIR` values from

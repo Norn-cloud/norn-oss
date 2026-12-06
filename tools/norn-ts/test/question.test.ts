@@ -71,9 +71,14 @@ test("typed_question_lowering uses resolved symbols and never silently drops a q
 
 test("typed_question_lowering retains a referenced object identity", () => {
  const body = source().replace('import { Norn }', 'import { Schema } from "effect"\nimport { Norn }')
-  .replace('export const Yield', 'const Conversion = Norn.type({name:"demo.Conversion",title:"Conversion",version:"1.0.0",properties:Schema.Struct({id:Schema.String}),identity:[{name:"primary",properties:["id"]}]})\nexport const Yield')
+  .replace('export const Yield', 'const Conversion = Norn.type({name:"demo.Conversion",title:"Conversion",version:"1.0.0",properties:Schema.Struct({id:Schema.String,amount:Schema.Int,day:Norn.date()}),identity:["id"]})\nexport const Yield')
   .replace('of:"demo.Conversion"','of:Conversion')
- expect(compile(body).ok).toBe(true)
+ const metric = body.replace('measure:"demo.yield"', 'measure:Norn.metricId({kind:"sum",of:Conversion,property:"amount",time:"day"})')
+ const inline = metric.replace('property:"amount",time:"day"', 'property:(self) => self.amount,time:(self) => self.day')
+ const verbose = compile(metric)
+ if (!verbose.ok) throw new Error(JSON.stringify(verbose.diagnostics))
+ expect(compile(inline)).toEqual(verbose)
+ expect(compile(inline.replace('self.amount', 'Number(self.amount)')).ok).toBe(false)
 })
 
 // The Rust exact-cell test reads this same generated golden and compares it to its admitted plan.

@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonicalJson } from "../src/canonical.ts"
 import * as C from "../src/builder/connector.ts"
-import { compileDefinitions } from "../src/native-compiler.ts"
+import { compileDefinitions, compileModule } from "../src/native-compiler.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { CHECKER_PKG_ENV, checker } from "./checker.ts"
 
@@ -78,64 +76,27 @@ test("direct data builders reject undeclared credential members through aliases"
   expect(JSON.stringify(result)).not.toContain("must-never-survive")
 })
 
-test("Norn.connector compiles pull mode, versionKind, idDecimal, and null initial id", () => {
-  const dir = mkdtempSync(join(tmpdir(), "norn-connector-pull-"))
-  try {
-    const file = join(dir, "pull.source.ts")
-    writeFileSync(file, `
-      import { Norn } from "@norn/authoring"
-      export const conn = Norn.connector({
-        id: "private.erp", title: "ERP", version: "0.1.0",
-        auth: { kind: "none" }, resources: [], mappings: [],
-        pull: {
-          source: "erp", pipeline: "erp/1",
-          feeds: [
-            {
-              dataset: "Stock", request: { method: "GET", path: "/stock" },
-              itemsPath: "/data", paging: { kind: "keyset", size: 50 },
-              idPath: "/id", versionPath: "/seq", fields: { id: "/id" },
-              initial: { version: "0", idDecimal: "9007199254740992.1" },
-              mode: "patch", versionKind: "uint64",
-            },
-            {
-              dataset: "Party", request: { method: "GET", path: "/party" },
-              itemsPath: "/data", paging: { kind: "keyset", size: 50 },
-              idPath: "/id", versionPath: "/seq", fields: { id: "/id" },
-              initial: { version: "0", id: null },
-              mode: "full_snapshot", versionKind: "int64",
-            },
-          ],
-        },
-      })
-    `)
-    const ok = compileDefinitions(file, options)
-    if (!ok.ok) throw new Error(JSON.stringify(ok.diagnostics))
-    const built = C.lowerConnector(C.connector({
-      id: "private.erp", title: "ERP", version: "0.1.0",
-      auth: { kind: "none" }, resources: [], mappings: [],
-      pull: {
-        source: "erp", pipeline: "erp/1",
-        feeds: [
-          {
-            dataset: "Stock", request: { method: "GET", path: "/stock" },
-            itemsPath: "/data", paging: { kind: "keyset", size: 50 },
-            idPath: "/id", versionPath: "/seq", fields: { id: "/id" },
-            initial: { version: "0", idDecimal: "9007199254740992.1" },
-            mode: "patch", versionKind: "uint64",
-          },
-          {
-            dataset: "Party", request: { method: "GET", path: "/party" },
-            itemsPath: "/data", paging: { kind: "keyset", size: 50 },
-            idPath: "/id", versionPath: "/seq", fields: { id: "/id" },
-            initial: { version: "0", id: null },
-            mode: "full_snapshot", versionKind: "int64",
-          },
-        ],
-      },
-    }), options)
-    if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
-    expect(canonicalJson(ok.artifacts[0])).toBe(canonicalJson(built.artifact))
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+test("connector feeds preserve request paths, pull modes and exact initial ids", () => {
+  const base = { id: "demo.erp", title: "ERP", version: "0.1.0", auth: { kind: "none" as const }, mappings: [] }
+  const feeds = ["Stock", "Party"].map((dataset, index) => {
+    const endpoint = `/${dataset.toLowerCase()}`
+    return {
+      resource: { kind: "cursor", resourceId: dataset.toLowerCase(), endpoint, itemsPath: "/data", cursorParam: "after", nextCursorPath: "/next" },
+      recordKeyPath: "/id",
+      pull: { dataset, paging: { kind: "keyset", size: 50 }, versionPath: "/seq", fields: { id: "/id" },
+        initial: index ? { version: "0", id: null } : { version: "0", idDecimal: "9007199254740992.1" },
+        mode: index ? "full_snapshot" : "patch", versionKind: index ? "int64" : "uint64" },
+    }
+  })
+  const pull = { source: "erp", pipeline: "erp/1" }
+  const compile = (spec: object) => compileModule(`import { Norn } from "@norn/authoring"; const C = Norn.connector(${JSON.stringify(spec)})`, options.scope)
+  const verbose = compile({ ...base, resources: feeds.map(({ resource }) => resource),
+    poll: { feeds: feeds.map(({ resource, recordKeyPath }) => ({ resourceId: resource.resourceId, recordKeyPath })) },
+    pull: { ...pull, feeds: feeds.map(({ resource, pull, recordKeyPath }) => ({
+      ...pull, request: { method: "GET", path: resource.endpoint }, itemsPath: resource.itemsPath, idPath: recordKeyPath,
+    })) },
+  })
+  const concise = compile({ ...base, feeds, pull })
+  if (!verbose.ok || !concise.ok) throw new Error(JSON.stringify({ verbose, concise }))
+  expect(JSON.stringify(concise.artifacts)).toBe(JSON.stringify(verbose.artifacts))
 })

@@ -409,30 +409,41 @@ export function compileFile(file: string, options: FlowCompileOptionsInput): Flo
   return first
 }
 
+function runSourceCommand(
+  command: "question" | "dashboard" | "profile",
+  file: string,
+  flags: readonly string[] = [],
+) {
+  const prepared = prepareAuthoringInput({ target: resolve(file) })
+  if (!prepared.ok) return { ok: false as const, diagnostics: [prepared.diagnostic] }
+  try {
+    const run = runNorn([command, prepared.input.target, "--tool-root", TOOL_ROOT, ...flags])
+    if (run.exitCode !== 0 && run.exitCode !== 1) {
+      throw new Error(`norn ${command} failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
+    }
+    const map = prepared.positions.get(posix(relative(process.cwd(), resolve(file))))
+    return {
+      ok: true as const, ...run,
+      diagnostics: (values: ReadonlyArray<Diagnostic>) => map
+        ? values.map((value) => ({ ...value, start: map.originalPosition(value.start), end: map.originalPosition(value.end) })) : values,
+    }
+  } finally { prepared.close() }
+}
+
 /** Compile standalone `Norn.question` declarations via native `norn question`. */
 export function compileQuestions(file: string, options: { readonly allowEmpty?: boolean } = {}): QuestionsCompileResult {
-  const run = runNorn(["question", resolve(file), "--tool-root", TOOL_ROOT, ...(options.allowEmpty ? ["--allow-empty"] : [])])
-  if (run.exitCode === 0) {
-    return { ok: true, questions: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
-  }
-  if (run.exitCode === 1) {
-    const parsed = JSON.parse(run.stdout) as { readonly diagnostics?: ReadonlyArray<Diagnostic> }
-    return { ok: false, diagnostics: parsed.diagnostics ?? [] }
-  }
-  throw new Error(`norn question failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
+  const run = runSourceCommand("question", file, options.allowEmpty ? ["--allow-empty"] : [])
+  if (!run.ok) return run
+  if (run.exitCode === 0) return { ok: true, questions: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
+  return { ok: false, diagnostics: run.diagnostics((JSON.parse(run.stdout) as { diagnostics?: Diagnostic[] }).diagnostics ?? []) }
 }
 
 /** Compile standalone `Norn.dashboard` declarations via native `norn dashboard`. */
 export function compileDashboards(file: string): DashboardsCompileResult {
-  const run = runNorn(["dashboard", resolve(file), "--tool-root", TOOL_ROOT])
-  if (run.exitCode === 0) {
-    return { ok: true, dashboards: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
-  }
-  if (run.exitCode === 1) {
-    const parsed = JSON.parse(run.stdout) as { readonly diagnostics?: ReadonlyArray<Diagnostic> }
-    return { ok: false, diagnostics: parsed.diagnostics ?? [] }
-  }
-  throw new Error(`norn dashboard failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
+  const run = runSourceCommand("dashboard", file)
+  if (!run.ok) return run
+  if (run.exitCode === 0) return { ok: true, dashboards: parseArtifactJson(run.stdout) as ReadonlyArray<Json> }
+  return { ok: false, diagnostics: run.diagnostics((JSON.parse(run.stdout) as { diagnostics?: Diagnostic[] }).diagnostics ?? []) }
 }
 
 /** Native `norn profile` wrapper preserving `FileReport` shape. */
@@ -445,25 +456,12 @@ export class ProfileChecker {
   check(files: ReadonlyArray<string>): FileReport[] {
     return files.map((file) => {
       const abs = resolve(file)
-      const run = runNorn(["profile", abs, "--tool-root", TOOL_ROOT])
-      if (run.exitCode !== 0 && run.exitCode !== 1) {
-        throw new Error(`norn profile failed (exit ${run.exitCode}): ${run.stderr || run.stdout}`)
-      }
-      const reports = JSON.parse(run.stdout) as ReadonlyArray<FileReport>
-      const first = reports[0]
-      if (!first) throw new Error(`norn profile returned no report for ${file}`)
-      return {
-        file: posix(relative(TOOL_ROOT, abs)),
-        profile: first.profile,
-        diagnostics: first.diagnostics.map((d) => ({
-          code: d.code,
-          start: { line: d.start.line, column: d.start.column },
-          end: { line: d.end.line, column: d.end.column },
-          construct: d.construct,
-          message: d.message,
-        })),
-        uses: first.uses.map((u) => ({ at: u.at, symbol: u.symbol, row: u.row })),
-      }
+      const display = posix(relative(TOOL_ROOT, abs))
+      const run = runSourceCommand("profile", abs)
+      if (!run.ok) return { file: display, profile: this.profile.profile, diagnostics: run.diagnostics, uses: [] }
+      const [report] = JSON.parse(run.stdout) as ReadonlyArray<FileReport>
+      if (!report) throw new Error(`norn profile returned no report for ${file}`)
+      return { file: display, profile: report.profile, diagnostics: run.diagnostics(report.diagnostics), uses: report.uses }
     })
   }
 }

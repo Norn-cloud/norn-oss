@@ -185,9 +185,9 @@ declare module "@norn/authoring" {
     }
 
     /** Opaque object type definition; the syntax compiler lowers the call. */
-    interface TypeDefinition<T, L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>> {
+    interface TypeDefinition<T, L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>, Key extends string = string> {
       readonly _tag: "NornType"
-      readonly __types?: { readonly type: T; readonly links?: L }
+      readonly __types?: { readonly type: T; readonly links?: L; readonly key?: Key }
     }
 
     /** Candidate QuestionIR; the host must admit it with the selected metric definitions. */
@@ -441,9 +441,10 @@ declare module "@norn/authoring" {
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
+      const Key extends string = never,
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L>
+      meta: TypeMeta<S, E, I, L> & WithIdentity<Key>,
+    ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L, Key>
 
     /** Typed L1 observation Object constructor: automatically implements `core.Observation`. */
     function observation<
@@ -788,25 +789,44 @@ declare module "@norn/authoring" {
       ): ActionDefinition<ActionInput<T, I, P, X, T>>
     }
 
+    type TransitionInput<T, Key extends string> = Pick<T, Extract<Key, keyof T>>
+    type TransitionSlice<T, S extends ReadonlyArray<ActionSliceSpec<any>>, Read extends boolean> =
+      S extends readonly [] ? Read extends false ? {} : { readonly target: T } : ActionSliceMap<S>
+
     interface TransitionBuilder<Scoped extends boolean> {
-      <T, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
-        const P extends keyof T = never, const X extends keyof T = never,
+      <T, const Key extends string, I extends Schema.Top | undefined = undefined, O extends Schema.Top = Schema.Top,
+        const P extends keyof T = never, const X extends keyof T = never, const Read extends boolean = true,
         const S extends ReadonlyArray<ActionSliceSpec<any>> = readonly [], const A extends ReadonlyArray<ActionAggregateSpec> = readonly []>(
-        target: TypeDefinition<T>,
-        options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, Partial<Pick<T, ActionIdentity<T>>>, S, A, "preconditions">> : BuilderOptions<T, I, O, P, X, Partial<Pick<T, ActionIdentity<T>>>, S, A, "preconditions">) & {
+        target: TypeDefinition<T, any, Key>,
+        options: (Scoped extends true ? DefaultVersion<BuilderOptions<T, I, O, P, X, TransitionInput<T, Key>, S, A, "preconditions" | "derive">>
+          : BuilderOptions<T, I, O, P, X, TransitionInput<T, Key>, S, A, "preconditions" | "derive">) & {
           readonly lifecycle?: keyof T & string
-          readonly read?: boolean
+          readonly read?: Read
           readonly acceptReceipt?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["acceptReceipt"]
           readonly setFields?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["setFields"]
-          readonly preconditions?: ReadonlyArray<Expression<boolean> | ((ctx: ActionExprContext<NoInfer<ActionInput<T, I, P, X, Partial<Pick<T, ActionIdentity<T>>>>>, NoInfer<S>, NoInfer<A>> & { readonly slice: { readonly target: NoInfer<T> } }) => boolean)>
+          readonly preconditions?: ReadonlyArray<Expression<boolean> | ((ctx: TransitionContext<T, Key, I, P, X, Read, S, A>) => boolean)>
+          readonly derive?: ReadonlyArray<{
+            readonly field: keyof ActionInput<T, I, P, X, TransitionInput<T, Key>> & string
+            readonly expression: Expression<unknown> | ((ctx: TransitionContext<T, Key, I, P, X, Read, S, A>) => unknown)
+            readonly inputRequired?: boolean
+          }>
         } & ({ readonly from: string; readonly to: string; readonly transition?: string } | { readonly transition: string; readonly from?: never; readonly to?: never }),
-      ): ActionDefinition<ActionInput<T, I, P, X, Partial<Pick<T, ActionIdentity<T>>>>>
+      ): ActionDefinition<ActionInput<T, I, P, X, TransitionInput<T, Key>>>
     }
+
+    type TransitionContext<T, Key extends string, I extends Schema.Top | undefined, P extends keyof T, X extends keyof T, Read extends boolean,
+      S extends ReadonlyArray<ActionSliceSpec<any>>, A extends ReadonlyArray<ActionAggregateSpec>> =
+      Omit<ActionExprContext<NoInfer<ActionInput<T, I, P, X, TransitionInput<T, Key>>>, NoInfer<S>, NoInfer<A>>, "slice"> &
+      { readonly slice: TransitionSlice<NoInfer<T>, NoInfer<S>, NoInfer<Read>> }
 
     /** Reuse the target properties as input, the primary key as output, and infer writes from writeMode. */
     const upsertAction: UpsertBuilder<false>
     /** Select a declared lifecycle transition and read the target by its primary key. */
     const transitionAction: TransitionBuilder<false>
+
+    type WithIdentity<Key extends string> = {
+      readonly identity?: ReadonlyArray<Key | { readonly name: string; readonly properties: ReadonlyArray<Key> }>
+    }
 
     interface DomainOptions {
       readonly version: string
@@ -816,7 +836,9 @@ declare module "@norn/authoring" {
     interface Domain {
       type<S extends Schema.Top, const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
         const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
-        const L extends ReadonlyArray<LinkSpec> = readonly []>(meta: DefaultVersion<TypeMeta<S, E, I, L>>): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L>
+        const L extends ReadonlyArray<LinkSpec> = readonly [], const Key extends string = "id">(
+        meta: DefaultVersion<TypeMeta<S, E, I, L>> & WithIdentity<Key>,
+      ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L, Key>
       interfaceType<S extends Schema.Top, const Parents extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
         const Links extends ReadonlyArray<InterfaceLinkSpec> = readonly []>(meta: DefaultVersion<InterfaceMeta<S> & InterfaceInvariantMeta & {
           readonly extends?: Parents; readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>; readonly links?: Links
@@ -829,7 +851,7 @@ declare module "@norn/authoring" {
       access(meta: DefaultVersion<Parameters<typeof access>[0]>): AccessDefinition
       ontologyPack(meta: DefaultVersion<OntologyPackSpec>): ReturnType<typeof ontologyPack>
       sourceSchema(meta: DefaultVersion<SourceSchemaSpec> | DefaultVersion<CompactSourceSchemaSpec>): SourceSchemaDefinition
-      connector(meta: DefaultVersion<Parameters<typeof connector>[0]>): ReturnType<typeof connector>
+      connector(meta: DefaultVersion<ConnectorSpec> | DefaultVersion<CompactConnectorSpec>): ConnectorDefinition
       mapping(meta: DefaultVersion<Parameters<typeof mapping>[0]>): ReturnType<typeof mapping>
     }
 
@@ -871,6 +893,12 @@ declare module "@norn/authoring" {
       readonly scope: { readonly dimensions: ReadonlyArray<ScopeDimension> }
       readonly allOf?: ReadonlyArray<AccessCondition>
     }
+
+    /** Declare role and resource comparisons using statically lowered predicates. */
+    function accessRule<T>(resource: TypeDefinition<T>, options: Omit<AccessRuleSpec, "resourceType"> & {
+      readonly roles?: ReadonlyArray<string>
+      readonly where?: (resource: NoInfer<T>, principal: { readonly id: string }) => boolean
+    }): AccessRuleSpec
 
     /** Opaque access policy definition; the syntax compiler lowers the call. */
     interface AccessDefinition {
@@ -1454,9 +1482,23 @@ declare module "@norn/authoring" {
         readonly token?: { readonly header: string; readonly prefix?: string }
       }
     }
+    type PullConfig = NonNullable<ConnectorSpec["pull"]>
+    type PullFeed = PullConfig["feeds"][number]
+    type PollFeed = NonNullable<ConnectorSpec["poll"]>["feeds"][number]
+    interface CompactConnectorSpec extends Omit<ConnectorSpec, "resources" | "poll" | "pull"> {
+      readonly pull?: Omit<PullConfig, "feeds">
+      readonly feeds: ReadonlyArray<{
+        readonly resource: Extract<ConnectorResource, { readonly endpoint: string }>
+        readonly recordKeyPath?: string
+        readonly fanout?: PollFeed["fanout"]
+        readonly pull?: Omit<PullFeed, "request" | "idPath" | "itemsPath"> & {
+          readonly request?: Omit<PullFeed["request"], "method" | "path">
+        }
+      }>
+    }
     interface ConnectorDefinition { readonly _tag: "NornConnector" }
     /** Declarative read-only connector; host configuration supplies endpoints and secret resolution. */
-    function connector(meta: ConnectorSpec): ConnectorDefinition
+    function connector(meta: ConnectorSpec | CompactConnectorSpec): ConnectorDefinition
 
     /** Review state of a governed setting artifact (`SettingReviewState`). */
     type SettingReviewState = "draft" | "proposed" | "approved" | "active" | "rejected" | "superseded"

@@ -35,7 +35,8 @@ const Close = Norn.action({
   preconditions: [(ctx) => ctx.slice.target.status === "open"],
 })
 const Policy = Norn.access({id: "dx.policy", title: "Policy", version: "1.0.0",
-  rules: [{ruleId: "write", resourceType: Project, actions: [Add, Close], scope: {dimensions: ["org", "environment"]}}]})
+  rules: [{ruleId: "write", resourceType: Project, actions: [Add, Close, "norn.read.slice"], scope: {dimensions: ["org", "environment"]},
+    allOf: [{role: {anyOf: ["member"]}}, {resource: {name: "id", op: "ne", value: {principalAttribute: "id"}}}]}]})
 `
 const concise = `
 const domain = Norn.defaults({version: "1.0.0", scope: ["orgId", "environmentId"], access: () => Policy})
@@ -54,8 +55,10 @@ const Close = domain.transitionAction(Project, {
   id: "dx.close", title: "Close", from: "open", to: "closed",
   preconditions: [(ctx) => ctx.slice.target.status === "open"],
 })
-const Policy = domain.access({id: "dx.policy", title: "Policy",
-  rules: [{ruleId: "write", resourceType: Project, actions: [Add, Close], scope: {dimensions: ["org", "environment"]}}]})
+const Policy = domain.access({id: "dx.policy", title: "Policy", rules: [
+  Norn.accessRule(Project, {ruleId: "write", actions: [Add, Close, "norn.read.slice"], scope: {dimensions: ["org", "environment"]},
+    roles: ["member"], where: (resource, principal) => resource.id !== principal.id}),
+]})
 `
 
 test("domain actions, identity, links and expressions preserve native artifact bytes", () => {
@@ -63,7 +66,11 @@ test("domain actions, identity, links and expressions preserve native artifact b
   if (!original.ok || !ergonomic.ok) throw new Error(JSON.stringify({ original, ergonomic }))
   expect(ergonomic.artifacts).toHaveLength(5)
   expect(JSON.stringify(ergonomic.artifacts)).toBe(JSON.stringify(original.artifacts))
-  if (checker) expect(checkPack(checker, ergonomic.artifacts).receiptSha256).toBe(checkPack(checker, original.artifacts).receiptSha256)
+  if (checker) {
+    const report = checkPack(checker, ergonomic.artifacts)
+    expect(report.receiptSha256 ?? report.diagnostics).toMatch(/^[a-f0-9]{64}$/)
+    expect(report.receiptSha256).toBe(checkPack(checker, original.artifacts).receiptSha256)
+  }
   expect(build(concise.replace('ctx.input.title', '(console.log("unexpected"), ctx.input.title)')).ok).toBe(false)
   const unsafe = build(concise.replace("() => Policy", "() => { console.log('unexpected'); return Policy }"))
   expect(unsafe.ok ? [] : unsafe.diagnostics.map((d) => d.message)).toContain("Use () => PolicyName for a lazy access reference")

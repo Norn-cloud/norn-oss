@@ -13,9 +13,10 @@ const domainMethods = new Set([
   ...objectTypes, "interfaceType", "action", "access", "upsertAction", "transitionAction",
   "ontologyPack", "sourceSchema", "connector", "mapping",
 ])
-const directMethods = new Set([...objectTypes, "action", "upsertAction", "transitionAction", "sourceSchema", "ontologyPack", "metricId"])
+const directMethods = new Set([...objectTypes, "action", "upsertAction", "transitionAction", "sourceSchema", "ontologyPack", "metricId", "access", "connector"])
 const schemaFieldTypes = new Set(["string", "text", "integer", "decimal", "boolean", "date", "datetime", "time", "duration", "json", "binary", "reference", "unknown"])
 const print = JSON.stringify
+const asText = (values: Members) => Array.from(values, ([name, value]) => [name, value.getText()] as [string, string])
 
 type Members = Map<string, ts.Expression>
 type Definition = { call: ts.CallExpression; method: string; defaults?: Members }
@@ -92,7 +93,7 @@ function render(members: Iterable<[string, string]>): string {
 }
 
 export function expandAuthoring(file: string, text: string): ExpandedSource | undefined {
-  if (!/\b(?:domain|defaults|belongsTo|hasMany|hasOne|upsertAction|transitionAction|ontologyPack|sourceSchema|access|metricId)\b/.test(text)) return
+  if (!/\b(?:domain|defaults|belongsTo|hasMany|hasOne|upsertAction|transitionAction|ontologyPack|sourceSchema|access|connector|metricId)\b/.test(text)) return
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   const intrinsic = new Set<string>()
   const schema = new Set<string>()
@@ -152,13 +153,27 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     }
     return call.arguments
   }
-  const accessRef = (input: ts.Expression): string => {
+  const accessReference = (value: ts.ArrowFunction): ts.Identifier => {
+    const body = unwrap(value.body as ts.Expression)
+    if (value.parameters.length || value.typeParameters || value.modifiers?.length || !ts.isIdentifier(body)) {
+      return refuse(value, "Use () => PolicyName for a lazy access reference")
+    }
+    return body
+  }
+
+  function accessRef(input: ts.Expression): string {
     const value = unwrap(input)
     if (!ts.isArrowFunction(value)) return input.getText()
-    if (value.parameters.length || value.typeParameters || value.modifiers?.length || !ts.isIdentifier(unwrap(value.body as ts.Expression))) {
-      return refuse(input, "Use () => PolicyName for a lazy access reference")
-    }
-    return value.body.getText()
+    const ref = accessReference(value)
+    // An imported policy can use the native direct-reference path. A local
+    // policy may mention this action, so emit its pin without a forward use.
+    if (!constants.has(ref.text)) return ref.getText()
+    const target = callOf(declaration(ref))
+    if (target?.method !== "access") return refuse(ref, "Reference a named Norn.access policy")
+    const policy = record(declaration(args(target.call, 1)[0]!))
+    const id = literal(declaration(needed(policy, "id", ref)))
+    const version = literal(declaration(policy.get("version") ?? needed(target.defaults ?? new Map(), "version", ref)))
+    return render([["artifactId", print(id + ".policy")], ["version", print(version)]])
   }
 
   for (const binding of constants.values()) {
@@ -167,14 +182,14 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     const defaults = record(args(definition.call, 1)[0]!)
     for (const [name, value] of defaults) {
       if (name === "access") {
-        accessRef(value)
         const reference = unwrap(value)
-        if (ts.isObjectLiteralExpression(reference)) {
+        if (ts.isArrowFunction(reference)) accessReference(reference)
+        else if (ts.isObjectLiteralExpression(reference)) {
           for (const [member, expression] of record(reference)) {
             if (member !== "artifactId" && member !== "version") refuse(expression, "A policy pin names artifactId and optionally version")
             literal(declaration(expression))
           }
-        } else if (!ts.isIdentifier(reference) && !ts.isArrowFunction(reference)) {
+        } else if (!ts.isIdentifier(reference)) {
           refuse(reference, "Use a policy reference, () => PolicyName, or a pinned policy artifact")
         }
       } else if (name === "version") literal(declaration(value))
@@ -275,6 +290,65 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     return distinct.values().next().value!
   }
 
+  function accessRule(expr: ts.Expression): string {
+    const rule = callOf(declaration(expr))
+    if (rule?.method !== "accessRule") return expr.getText()
+    const [target, spec] = args(rule.call, 2)
+    const members = record(declaration(spec!))
+    if (members.has("resourceType")) refuse(spec!, "Pass the resource as the first argument to Norn.accessRule")
+    const conditions = members.get("allOf")
+    const roles = members.get("roles")
+    const where = members.get("where")
+    const allOf = conditions ? array(declaration(conditions)).map((item) => item.getText()) : []
+    if (roles) allOf.push(`{role: {anyOf: ${roles.getText()}}}`)
+    if (where) allOf.push(...accessComparisons(declaration(where)))
+    for (const name of ["allOf", "roles", "where"]) members.delete(name)
+    return render([...asText(members), ["resourceType", target!.getText()], ["allOf", `[${allOf.join(", ")}]`]])
+  }
+
+  function expandFeeds(meta: Members, feeds: ts.Expression, update: (name: string, value: string) => void) {
+    if (meta.has("resources") || meta.has("poll")) refuse(feeds, "Declare resources and poll together in feeds")
+    const settings = meta.get("pull")
+    const pull = settings && record(declaration(settings))
+    if (pull?.has("feeds")) refuse(settings!, "Put the pull feed on the corresponding resource")
+    const resources: string[] = []
+    const polls: string[] = []
+    const pulls: string[] = []
+    for (const value of array(declaration(feeds))) {
+      const feed = record(declaration(value))
+      for (const [name, expr] of feed) {
+        if (!["resource", "recordKeyPath", "fanout", "pull"].includes(name)) refuse(expr, `Unknown connector feed option ${print(name)}`)
+      }
+      const resource = needed(feed, "resource", value)
+      const config = record(declaration(resource))
+      const id = needed(config, "resourceId", resource)
+      const keyPath = feed.get("recordKeyPath")
+      const fanout = feed.get("fanout")
+      resources.push(resource.getText())
+      polls.push(render([["resourceId", id.getText()], ...(keyPath ? [["recordKeyPath", keyPath.getText()] as [string, string]] : []),
+        ...(fanout ? [["fanout", fanout.getText()] as [string, string]] : [])]))
+      const input = feed.get("pull")
+      if (!input) continue
+      if (!pull) refuse(input, "Declare the connector pull source and pipeline")
+      if (!keyPath) refuse(input, "Declare recordKeyPath for this pull feed")
+      const options = record(declaration(input))
+      const request = options.get("request")
+      const requestOptions = request ? record(declaration(request)) : new Map()
+      if (requestOptions.has("path") || requestOptions.has("method") || options.has("itemsPath") || options.has("idPath")) {
+        refuse(input, "Use the resource endpoint, method, itemsPath, and recordKeyPath for this pull feed")
+      }
+      options.delete("request")
+      pulls.push(render([...asText(options),
+        ["itemsPath", needed(config, "itemsPath", resource).getText()], ["idPath", keyPath.getText()],
+        ["request", render([...asText(requestOptions),
+          ["method", config.get("method")?.getText() ?? '"GET"'], ["path", needed(config, "endpoint", resource).getText()]])],
+      ]))
+    }
+    update("resources", `[${resources.join(", ")}]`)
+    update("poll", `{feeds: [${polls.join(", ")}]}`)
+    if (pull) update("pull", render([...asText(pull), ["feeds", `[${pulls.join(", ")}]`]]))
+  }
+
   function definition(def: Definition): string | undefined {
     const { call, defaults, method } = def
     const action = method === "upsertAction" || method === "transitionAction"
@@ -292,6 +366,12 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
         ts.isPropertyAssignment(member) && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) && member.name.text === name)?.initializer
       const value = probe(method === "ontologyPack" ? "terms" : method === "sourceSchema" ? "datasets" : method === "action" ? "access" : "links")
       const raw = value && declaration(value)
+      if (method === "connector" && !probe("feeds")) return
+      if (method === "access") {
+        const rules = probe("rules")
+        const list = rules && declaration(rules)
+        if (!list || !ts.isArrayLiteralExpression(list) || !list.elements.some((entry) => callOf(declaration(entry))?.method === "accessRule")) return
+      }
       if (method === "action" && (!raw || !ts.isArrowFunction(raw))) return
       if (method === "sourceSchema" && (!raw || !ts.isObjectLiteralExpression(raw))) return
       if (objectTypes.has(method) && (!raw || !ts.isArrayLiteralExpression(raw) ||
@@ -303,8 +383,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       }))) return
     }
     const meta = record(original)
-    const printed = (values: Members) => Array.from(values, ([name, value]) => [name, value.getText()] as [string, string])
-    const props = new Map(printed(meta))
+    const props = new Map(asText(meta))
     let changed = !!defaults || action
     const update = (name: string, text: string) => { props.set(name, text); changed = true }
     if (defaults?.has("version") && !props.has("version")) update("version", defaults.get("version")!.getText())
@@ -392,7 +471,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
           const term = record(declaration(entry))
           if (term.has("semanticAuthority")) return entry.getText()
           changed = true
-          return render([...printed(term),
+          return render([...asText(term),
             ["semanticAuthority", '"semantic_only"']])
         })
         if (changed) update("terms", `[${entries.join(", ")}]`)
@@ -409,7 +488,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
         data.delete("fields")
         if (data.has("id")) refuse(dataset, "The dataset name is its id")
         const metadata = new Map([["id", print(id)], ["nativeName", print(id)], ["kind", '"table"']])
-        for (const [name, value] of printed(data)) metadata.set(name, value)
+        for (const [name, value] of asText(data)) metadata.set(name, value)
         declared.push(render(metadata))
         let ordinal = 0
         for (const [name, input] of names) {
@@ -422,6 +501,18 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       }
       update("datasets", `[${declared.join(", ")}]`)
       update("fields", print(fields))
+    }
+    if (method === "access") {
+      const rules = meta.get("rules")
+      const raw = rules && declaration(rules)
+      if (raw && ts.isArrayLiteralExpression(raw) && raw.elements.some((entry) => callOf(declaration(entry))?.method === "accessRule")) {
+        update("rules", `[${array(raw).map(accessRule).join(", ")}]`)
+      }
+    }
+    const feeds = meta.get("feeds")
+    if (method === "connector" && feeds) {
+      props.delete("feeds")
+      expandFeeds(meta, feeds, update)
     }
     if (method === "metricId") for (const name of ["property", "time"]) {
       const value = meta.get(name)
@@ -449,6 +540,10 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
   for (const binding of constants.values()) {
     const def = callOf(binding.initializer!)
     if (!def || domains.has(def.method)) continue
+    if (def.method === "accessRule") {
+      replace(def.call, accessRule(def.call))
+      continue
+    }
     if (Object.hasOwn(linkCardinality, def.method)) {
       replace(def.call, authoredLink(def.call))
       continue
@@ -486,6 +581,35 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       return { line: position.line + 1, column: position.character + 1 }
     },
   }
+}
+
+function accessComparisons(value: ts.Expression): string[] {
+  if (!ts.isArrowFunction(value) || value.modifiers?.length || value.typeParameters || value.parameters.length !== 2 ||
+      value.parameters.some((param) => !ts.isIdentifier(param.name) || param.initializer || param.dotDotDotToken) || ts.isBlock(value.body)) {
+    return refuse(value, "Use (resource, principal) => resource.field === principal.id in an access rule")
+  }
+  const [resource, principal] = value.parameters.map((param) => param.name.getText())
+  const path = (expr: ts.Expression, param: string | undefined) =>
+    ts.isPropertyAccessExpression(expr) && !expr.questionDotToken && ts.isIdentifier(expr.expression) &&
+    expr.expression.text === param ? expr.name.text : undefined
+  function conjuncts(expr: ts.Expression): string[] {
+    const test = unwrap(expr)
+    if (!ts.isBinaryExpression(test)) return refuse(expr, "Use a property comparison in the access rule")
+    const operator = test.operatorToken.kind
+    if (operator === ts.SyntaxKind.AmpersandAmpersandToken) return [...conjuncts(test.left), ...conjuncts(test.right)]
+    const property = path(unwrap(test.left), resource)
+    const right = unwrap(test.right)
+    const op = operator === ts.SyntaxKind.EqualsEqualsEqualsToken ? "eq" : operator === ts.SyntaxKind.ExclamationEqualsEqualsToken ? "ne" : undefined
+    if (!property || !op) return refuse(test, "Compare resource.field with === or !== and join conditions with &&")
+    const attribute = path(right, principal)
+    if (!attribute && !ts.isStringLiteral(right) && !ts.isNumericLiteral(right) &&
+        right.kind !== ts.SyntaxKind.TrueKeyword && right.kind !== ts.SyntaxKind.FalseKeyword) {
+      return refuse(right, "Use a literal or principal attribute in an access comparison. Calls and side effects are unsupported")
+    }
+    const operand = attribute ? `{principalAttribute: ${print(attribute)}}` : right.getText()
+    return [`{resource: {name: ${print(property)}, op: ${print(op)}, value: ${operand}}}`]
+  }
+  return conjuncts(value.body)
 }
 
 function selectProperty(lambda: ts.ArrowFunction): string {
