@@ -1,4 +1,4 @@
-//! Canonical bytes and digests must match with either serde_json map backend.
+//! Canonical bytes and digests must match with either `serde_json` map backend.
 #![allow(clippy::expect_used, reason = "integration-test crate")]
 
 use norn_canonical::{canonical_json_of, domain_hash_hex, legacy_hash_value};
