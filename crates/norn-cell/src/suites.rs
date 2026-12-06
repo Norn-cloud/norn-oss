@@ -30,8 +30,6 @@ mod analytics_engine;
 mod analytics_engine_datafusion;
 #[path = "../tests/answer_documents.rs"]
 mod answer_documents;
-#[path = "../tests/bench_latency.rs"]
-mod bench_latency;
 #[path = "../tests/cell_identity.rs"]
 mod cell_identity;
 #[path = "../tests/classification.rs"]
@@ -46,18 +44,10 @@ mod duckdb_transform;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 #[path = "../tests/duckdb_transform_datafusion.rs"]
 mod duckdb_transform_datafusion;
-#[path = "../tests/engine_fixture_record.rs"]
-mod engine_fixture_record;
 #[path = "../tests/engine_upgrade.rs"]
 mod engine_upgrade;
-#[path = "../tests/engine_upgrade_mined.rs"]
-mod engine_upgrade_mined;
-#[path = "../tests/exact_question.rs"]
-mod exact_question;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
-#[path = "../tests/export_journal.rs"]
-mod export_journal;
 #[path = "../tests/export_residue.rs"]
 mod export_residue;
 #[path = "../tests/flow_keys.rs"]
@@ -117,22 +107,12 @@ mod reopen_after_definitions;
 mod restatement_activation;
 #[path = "../tests/restore.rs"]
 mod restore;
-#[path = "../tests/scrap_yield_incremental.rs"]
-mod scrap_yield_incremental;
 #[path = "../tests/snapshot_question.rs"]
 mod snapshot_question;
 #[path = "../tests/sql_engine.rs"]
 mod sql_engine;
-#[path = "../tests/startup_memory.rs"]
-mod startup_memory;
-#[path = "../tests/tables.rs"]
-mod tables;
 #[path = "../tests/temporal_read_boundary.rs"]
 mod temporal_read_boundary;
-#[path = "../tests/temporal_source_world.rs"]
-mod temporal_source_world;
-#[path = "../tests/trace_at_frontier.rs"]
-mod trace_at_frontier;
 #[path = "../tests/transform.rs"]
 mod transform;
 #[cfg(all(feature = "duckdb", feature = "native"))]

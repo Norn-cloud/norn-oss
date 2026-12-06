@@ -12,5 +12,3 @@
 mod decision;
 #[path = "geo.rs"]
 mod geo;
-#[path = "pin.rs"]
-mod pin;

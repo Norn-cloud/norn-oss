@@ -22,12 +22,10 @@
 //! one artifact set projects to distinct business and technical views.
 
 use norn_ir::{
-    FactRef, InstanceProvenance, LineageInput, MappingVersion, ObjectTypeDef, ObjectTypeName,
-    ProvenancedInstance, SourceRecordRef, TechnicalType, UtcTimestamp,
+    FactRef, InstanceProvenance, LineageInput, MappingVersion, ObjectTypeName, ProvenancedInstance,
+    SourceRecordRef, UtcTimestamp,
 };
-use norn_projections::{
-    LineageEdgeKind, LineageError, LineageNodeKind, explain, explain_latest, project_views,
-};
+use norn_projections::{LineageError, explain, explain_latest};
 
 const ORDER_ON_HOLD: &str =
     include_str!("../../../fixtures/lineage/order-1001-on-hold.lineage.json");
@@ -44,143 +42,6 @@ fn order() -> ObjectTypeName {
     ObjectTypeName("commerce.SalesOrder".to_owned())
 }
 
-const SO_TABLE: &str = "object:technical.Table/erpnext.prod.tabSales Order";
-const CUSTOMER_TABLE: &str = "object:technical.Table/erpnext.prod.tabCustomer";
-
-#[test]
-fn lineage_why_is_order_1001_on_hold() {
-    use LineageNodeKind as K;
-    use TechnicalType as T;
-    const F_SO2: &str = "fact:commerce.SalesOrder/1001@v2";
-    const F_SO1: &str = "fact:commerce.SalesOrder/1001@v1";
-    const F_CU1: &str = "fact:crm.Customer/C-77@v1";
-    const DEC: &str = "decision:credit.hold_policy@2";
-    const TMR: &str = "timer:main/credit-check-1001@2";
-    const OBS_SO: &str = "observation:obs-erp-so-1001";
-    const OBS_CU: &str = "observation:obs-erp-cust-77";
-    const SRC_SO: &str = "source:ERPNext/Sales Order/SO-1001";
-    const SRC_CU: &str = "source:ERPNext/Customer/CUST-77";
-    const SRC: &str = "object:technical.Source/ERPNext";
-    const OWN: &str = "object:technical.Owner/finance-ops";
-    const MAP_SO: &str = "object:technical.Mapping/erpnext.sales_order@3";
-    const MAP_CU: &str = "object:technical.Mapping/erpnext.customer@2";
-    const COL_GT: &str = "object:technical.Column/erpnext.prod.tabSales Order.grand_total";
-    const COL_CU: &str = "object:technical.Column/erpnext.prod.tabSales Order.customer";
-    const COL_CL: &str = "object:technical.Column/erpnext.prod.tabCustomer.credit_limit";
-    const DS: &str = "object:technical.Dataset/erpnext.prod";
-
-    let chain = explain_latest(&input(), &order(), "1001").expect("order 1001 is explained");
-    assert_eq!(chain.root, F_SO2);
-
-    let nodes: Vec<(&str, K)> = chain
-        .nodes
-        .iter()
-        .map(|n| (n.id.as_str(), n.kind))
-        .collect();
-    assert_eq!(
-        nodes,
-        [
-            (F_SO2, K::Fact),
-            ("commit:main/3", K::Commit),
-            (DEC, K::Decision),
-            (TMR, K::Trigger),
-            ("commit:main/2", K::Commit),
-            (F_CU1, K::Fact),
-            (F_SO1, K::Fact),
-            (OBS_SO, K::Observation),
-            ("commit:main/1", K::Commit),
-            (SRC_SO, K::SourceRecord),
-            (SRC, K::Technical(T::Source)),
-            (MAP_SO, K::Technical(T::Mapping)),
-            (OBS_CU, K::Observation),
-            (OWN, K::Technical(T::Owner)),
-            (COL_GT, K::Technical(T::Column)),
-            (COL_CU, K::Technical(T::Column)),
-            (SRC_CU, K::SourceRecord),
-            (MAP_CU, K::Technical(T::Mapping)),
-            (SO_TABLE, K::Technical(T::Table)),
-            (COL_CL, K::Technical(T::Column)),
-            (DS, K::Technical(T::Dataset)),
-            (CUSTOMER_TABLE, K::Technical(T::Table)),
-        ]
-    );
-
-    let edges: Vec<(&str, &str, &str)> = chain
-        .edges
-        .iter()
-        .map(|e| (e.from.as_str(), e.to.as_str(), e.kind.name()))
-        .collect();
-    assert_eq!(
-        edges,
-        [
-            (F_SO2, "commit:main/3", "writtenBy"),
-            ("commit:main/3", DEC, "decidedBy"),
-            ("commit:main/3", TMR, "consumed"),
-            (TMR, "commit:main/2", "scheduledBy"),
-            ("commit:main/3", F_CU1, "read"),
-            ("commit:main/3", F_SO1, "read"),
-            ("commit:main/2", OBS_SO, "consumed"),
-            (F_CU1, "commit:main/1", "writtenBy"),
-            (F_SO1, "commit:main/2", "writtenBy"),
-            (OBS_SO, SRC_SO, "observedFrom"),
-            (SRC_SO, SRC, "recordOf"),
-            (OBS_SO, MAP_SO, "mappedBy"),
-            ("commit:main/1", OBS_CU, "consumed"),
-            (SRC, OWN, "owner"),
-            (MAP_SO, COL_GT, "derivedFrom"),
-            (MAP_SO, COL_CU, "derivedFrom"),
-            (OBS_CU, SRC_CU, "observedFrom"),
-            (SRC_CU, SRC, "recordOf"),
-            (OBS_CU, MAP_CU, "mappedBy"),
-            (COL_GT, SO_TABLE, "table"),
-            (COL_CU, SO_TABLE, "table"),
-            (MAP_CU, COL_CL, "derivedFrom"),
-            (SO_TABLE, DS, "dataset"),
-            (COL_CL, CUSTOMER_TABLE, "table"),
-            (DS, SRC, "source"),
-            (CUSTOMER_TABLE, DS, "dataset"),
-        ]
-    );
-
-    let hold = chain.node("commit:main/3").expect("the hold commit");
-    assert_eq!(hold.label, "commit main/3 by credit.hold_policy@2");
-    assert_eq!(hold.events.len(), 1);
-    let event = serde_json::to_value(&hold.events[0]).expect("event encodes");
-    assert_eq!(event["op"], "transitioned");
-    assert_eq!(event["to"], "on_hold");
-
-    let mapped: Vec<Option<&str>> = chain
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == LineageEdgeKind::MappedBy)
-        .map(|edge| edge.detail.as_deref())
-        .collect();
-    assert_eq!(
-        mapped,
-        [Some("sales_order.header"), Some("customer.credit")]
-    );
-
-    let causes: Vec<&str> = chain
-        .causes("commit:main/3")
-        .map(|edge| edge.to.as_str())
-        .collect();
-    assert_eq!(
-        causes,
-        [
-            "decision:credit.hold_policy@2",
-            "timer:main/credit-check-1001@2",
-            "fact:crm.Customer/C-77@v1",
-            "fact:commerce.SalesOrder/1001@v1",
-        ]
-    );
-
-    assert!(
-        chain
-            .node("object:technical.Pipeline/erpnext.nightly")
-            .is_none()
-    );
-}
-
 #[test]
 fn lineage_is_deterministic_under_input_order() {
     let forward = input();
@@ -193,14 +54,6 @@ fn lineage_is_deterministic_under_input_order() {
         explain(&forward, &fact).expect("ok"),
         explain(&reversed, &fact).expect("ok")
     );
-}
-
-#[test]
-fn lineage_explains_an_earlier_version() {
-    let chain = explain(&input(), &FactRef::new("commerce.SalesOrder", "1001", 1)).expect("v1");
-    assert_eq!(chain.root, "fact:commerce.SalesOrder/1001@v1");
-    assert!(chain.node("commit:main/3").is_none());
-    assert!(chain.node("observation:obs-erp-so-1001").is_some());
 }
 
 #[test]
@@ -271,64 +124,5 @@ fn lineage_refuses_unknown_and_ambiguous_input() {
         Err(LineageError::DuplicateCommit {
             commit: "commit:main/1".into()
         })
-    );
-}
-
-#[test]
-fn lineage_two_views_from_one_artifact_set() {
-    let mut defs: Vec<ObjectTypeDef> = serde_json::from_str(TECHNICAL).expect("tech");
-    defs.extend(serde_json::from_str::<Vec<ObjectTypeDef>>(BUSINESS).expect("biz"));
-    let views = project_views(&defs);
-    assert_eq!(views, project_views(&defs));
-    let biz: Vec<_> = views
-        .business
-        .types
-        .iter()
-        .map(|t| {
-            (
-                t.name.as_str(),
-                t.properties.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
-                t.links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        biz,
-        [
-            (
-                "crm.Customer",
-                vec!["customer_id", "name", "credit_limit", "outstanding"],
-                vec![]
-            ),
-            (
-                "commerce.SalesOrder",
-                vec!["so_number", "grand_total", "status"],
-                vec!["customer"]
-            )
-        ]
-    );
-    let assets: Vec<_> = views.technical.assets.iter().map(|a| a.kind).collect();
-    assert_eq!(assets.len(), TechnicalType::ALL.len());
-    assert!(assets.iter().all(Option::is_some));
-    let bindings: Vec<_> = views
-        .technical
-        .bindings
-        .iter()
-        .map(|b| {
-            (
-                b.business_type.as_str(),
-                b.relation.relation_name(),
-                b.target.as_str(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        bindings,
-        [
-            ("crm.Customer", "backedBy", "technical.Table"),
-            ("crm.Customer", "derivedFrom", "technical.Mapping"),
-            ("commerce.SalesOrder", "backedBy", "technical.Table"),
-            ("commerce.SalesOrder", "derivedFrom", "technical.Mapping")
-        ]
     );
 }

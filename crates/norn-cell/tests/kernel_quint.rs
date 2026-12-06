@@ -992,3 +992,96 @@ fn quantity_closed_slice_refusal_matches_pure_kernel() {
         "pure kernel refuses Terminal; cell refused {actual:?}"
     );
 }
+
+#[test]
+fn complete_contract_keeps_workflow_unknowns_and_generates_receipt_goals() {
+    use norn_checker::obligations::{ApprovedContract, DefinitionSource, quint::Bounds};
+    let source = DefinitionSource::parse(
+        include_str!("../../../fixtures/stress/purchase.json"),
+        &format!(
+            "[{},{}]",
+            include_str!("../../../registry/packs/rea/artifacts/core.Process.interface.json"),
+            include_str!("../../../registry/core/artifacts/core.units.json")
+        ),
+    )
+    .expect("source");
+    let registry = BTreeSet::new();
+    let authority = ApprovedContract::approve(
+        &source,
+        &registry,
+        json!({"expression":"norn-zen/6"}),
+        json!({"store":"empty"}),
+        json!({"level":"bounded"}),
+    )
+    .expect("admission");
+    let bounds = Bounds {
+        action: "stress.receipt.inspect.action".into(),
+        identity: "receipt-one".into(),
+        inputs: BTreeMap::from([
+            ("delivered".into(), ("1".into(), "4".into())),
+            ("accepted".into(), ("0".into(), "4".into())),
+        ]),
+        seed: 0,
+    };
+    let batch = authority
+        .quint(&source, &registry, &bounds)
+        .expect("generated inventory");
+    assert_eq!(batch.goals.iter().filter(|g| g.is_ok()).count(), 3);
+    assert!(batch.goals.iter().any(|g| {
+        g.as_ref()
+            .is_err_and(|e| e.contains("outside selected one-create pointwise relation"))
+    }));
+    let workflow = authority
+        .quint(
+            &source,
+            &registry,
+            &Bounds {
+                action: "stress.purchase.approve.action".into(),
+                ..bounds
+            },
+        )
+        .expect("workflow inventory");
+    let inventory = workflow
+        .challenge
+        .body()
+        .get("obligations")
+        .and_then(Value::as_array)
+        .expect("workflow obligations");
+    assert_eq!(workflow.goals.len(), inventory.len());
+    assert_eq!(workflow.goals.iter().filter(|goal| goal.is_ok()).count(), 0);
+    let mut lifecycle_goals = 0;
+    for (goal, result) in inventory.iter().zip(&workflow.goals) {
+        let kind = goal
+            .get("goal")
+            .and_then(|value| value.get("kind"))
+            .and_then(Value::as_str)
+            .expect("goal kind");
+        let expected = match kind {
+            "lifecycle_terminal_reachability"
+            | "lifecycle_no_stuck_non_terminal"
+            | "lifecycle_transition_non_vacuity" => {
+                lifecycle_goals += 1;
+                assert_eq!(
+                    goal.get("assessment").and_then(Value::as_str),
+                    Some("unknown")
+                );
+                assert_eq!(
+                    goal.get("reason").and_then(Value::as_str),
+                    Some(
+                        "conditional finite lifecycle goal requires a qualified bounds profile and checked result"
+                    )
+                );
+                "generated goal has no governing law identity"
+            }
+            "initialization" | "non_vacuity" | "law_semantics" | "preservation"
+            | "open_boundary" => "only create-only input writers supported",
+            other => panic!("unclassified workflow goal {other}"),
+        };
+        assert_eq!(
+            result.as_ref().err().map(String::as_str),
+            Some(expected),
+            "{goal}"
+        );
+    }
+    assert_eq!(lifecycle_goals, 6);
+}

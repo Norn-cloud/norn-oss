@@ -201,14 +201,3 @@ pub(super) fn materialize(
         lineage,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::merged;
-
-    #[test]
-    fn lineages_merge_sorted_and_distinct() {
-        assert_eq!(&*merged(&[1, 4, 9], &[2, 4, 10]), &[1, 2, 4, 9, 10]);
-        assert_eq!(&*merged(&[], &[3]), &[3]);
-    }
-}

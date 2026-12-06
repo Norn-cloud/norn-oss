@@ -18,7 +18,7 @@ use norn_cell::{CellError, CellStore, CommitBatch, CommitOutcome, StoreOptions};
 fn load(store: &mut norn_cell::CellStore) {
     store.commit(&load_batch()).expect("native fixture commit");
 }
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
 
 struct CountedEngine(NativeEngine, Rc<Cell<(usize, usize)>>);
 impl SqlEngine for CountedEngine {
@@ -36,7 +36,6 @@ impl SqlEngine for CountedEngine {
     }
 }
 
-#[allow(clippy::print_stdout, reason = "explicit bounded benchmark output")]
 fn measure_advance(members: usize, changed: bool) -> usize {
     let (base, plan, context) = fixture();
     let counts = Rc::new(Cell::new((0, 0)));
@@ -90,25 +89,17 @@ fn measure_advance(members: usize, changed: bool) -> usize {
     );
     counts.set((0, 0));
     let mut evaluated = 0usize;
-    let start = Instant::now();
-    std::hint::black_box(
-        view.advance(&store, context.clone(), |_| {
-            evaluated = evaluated.checked_add(1).expect("bounded members");
-            Ok(true)
-        })
-        .expect("delta"),
-    );
-    let elapsed = start.elapsed();
-    let (queries, findings) = counts.get();
+    view.advance(&store, context.clone(), |_| {
+        evaluated = evaluated.checked_add(1).expect("bounded members");
+        Ok(true)
+    })
+    .expect("delta");
+    let (_, findings) = counts.get();
     let mut exact = store
         .evaluate_question(&plan, context, |_| Ok(true))
         .expect("oracle");
     exact.engine = Engine::Ivm;
     assert_eq!(view.result(), &exact);
-    println!(
-        "members={members} changed={changed} elapsed_us={} evaluated={evaluated} queries={queries} finding_lookups={findings} successful_receipts=1 errors=0",
-        elapsed.as_micros()
-    );
     assert_eq!(evaluated, findings);
     findings
 }
@@ -117,16 +108,6 @@ fn measure_advance(members: usize, changed: bool) -> usize {
 fn finding_lookups_are_limited_to_changed_receipt_members() {
     assert_eq!(measure_advance(80, false), 0);
     assert_eq!(measure_advance(80, true), 1);
-}
-
-#[test]
-#[ignore = "tracked in #143: bounded release benchmark; run explicitly, compare identical harness on base"]
-fn bounded_finding_lookup_benchmark() {
-    for members in [8, 80] {
-        for changed in [false, true] {
-            measure_advance(members, changed);
-        }
-    }
 }
 
 #[test]

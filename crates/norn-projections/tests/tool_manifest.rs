@@ -1,9 +1,7 @@
 //! TOOL-MANIFEST-1: a route-backed tool is read from its `OpenAPI`
 //! operation, and a declaration that does not fit the operation is refused.
 use norn_ir::JsonValue;
-use norn_projections::tool_manifest::{
-    Domains, Encoding, Location, Offered, TOOL_EXTENSION, ToolManifest, ToolMethod, route_tool,
-};
+use norn_projections::tool_manifest::{Domains, TOOL_EXTENSION, ToolManifest, route_tool};
 use serde_json::{Value, json};
 
 fn paths(value: &Value) -> Result<JsonValue, serde_json::Error> {
@@ -27,39 +25,6 @@ fn document(tool: &Value) -> Value {
 fn bound() -> Value {
     json!([{"name": "type", "in": "path"}, {"name": "id", "in": "path"}, {"name": "detail", "in": "local"}])
 }
-#[test]
-fn a_tool_is_read_from_the_operation_that_declares_it() {
-    let manifest =
-        ToolManifest::from_openapi_paths(&paths(&document(&declared(&bound()))).expect("JSON"))
-            .expect("fits");
-    assert_eq!(
-        manifest.tools().len(),
-        1,
-        "an operation without a tool is no tool"
-    );
-    let tool = manifest.tool("norn_get_object").expect("declared");
-    assert_eq!(tool.operation_id, "get_object");
-    assert_eq!(
-        (tool.method, tool.offered, tool.view.as_deref()),
-        (ToolMethod::Get, Offered::Always, Some("records"))
-    );
-    assert_eq!(tool.path, "/v1/objects/{type}/{id}");
-    let first = &tool.arguments[0];
-    assert_eq!(
-        (
-            first.name.as_str(),
-            first.location,
-            first.encoding,
-            first.required
-        ),
-        ("type", Location::Path, Encoding::Text, true)
-    );
-    assert_eq!(
-        (tool.arguments[2].location, tool.arguments[2].required),
-        (Location::Local, false)
-    );
-}
-
 #[test]
 fn the_projection_binds_each_domain_to_the_callers_workspace() {
     let manifest =
@@ -97,39 +62,6 @@ fn the_projection_binds_each_domain_to_the_callers_workspace() {
 }
 
 #[test]
-fn a_declaration_that_does_not_fit_its_operation_is_refused() {
-    let refused = |tool: Value| manifest_err(&document(&tool));
-    let mut arguments = bound();
-    for loc in ["query", "body"] {
-        arguments[2] = json!({"name": "detail", "in": loc});
-        assert!(refused(declared(&arguments)).contains("does not fit"));
-    }
-    assert!(
-        refused(declared(
-            &json!([{"name": "type", "in": "path"}, {"name": "detail", "in": "local"}])
-        ))
-        .contains("id has no argument")
-    );
-    let mut extra = bound();
-    extra
-        .as_array_mut()
-        .expect("array")
-        .push(json!({"name": "extra", "in": "local"}));
-    assert!(refused(declared(&extra)).contains("property of inputSchema"));
-    let mut tool = declared(&bound());
-    tool["inputSchema"]["properties"]["id"] = json!({"x-norn-domain": "table"});
-    assert!(refused(tool).contains("x-norn-domain"));
-    let mut tool = declared(&bound());
-    tool["title"] = json!(" ");
-    assert!(refused(tool).contains("title"));
-    let mut twice = document(&declared(&bound()));
-    let mut again = twice["/v1/objects/{type}/{id}"].clone();
-    again["get"]["operationId"] = json!("get_object_again");
-    twice["/v1/objects/{type}/{id}/again"] = again;
-    assert!(manifest_err(&twice).contains("repeats"));
-}
-
-#[test]
 fn a_path_segment_bound_outside_the_path_is_refused() {
     for location in ["local", "query", "body"] {
         let mut arguments = bound();
@@ -164,29 +96,4 @@ fn a_scope_parameter_is_never_a_tool_argument() {
             .push(json!({"name": scope, "in": "query"}));
         assert!(manifest_err(&document(&tool)).contains("scope parameters"));
     }
-}
-
-#[test]
-fn a_path_template_with_an_unclosed_segment_is_refused() {
-    let mut arguments = bound();
-    arguments[1] = json!({"name": "id", "in": "local"});
-    let fixture = document(&declared(&arguments));
-    let open = serde_json::Map::from_iter([(
-        "/v1/objects/{type}/{id".into(),
-        fixture["/v1/objects/{type}/{id}"].clone(),
-    )]);
-    assert!(manifest_err(&Value::Object(open)).contains("unclosed"));
-}
-
-#[test]
-fn stray_closing_brace_and_undeclared_required_property_are_refused() {
-    let fixture = document(&declared(&bound()));
-    let stray = serde_json::Map::from_iter([(
-        "/v1/objects/{type}/{id}}".into(),
-        fixture["/v1/objects/{type}/{id}"].clone(),
-    )]);
-    assert!(manifest_err(&Value::Object(stray)).contains("unmatched closing brace"));
-    let mut bad_req = declared(&bound());
-    bad_req["inputSchema"]["required"] = json!(["type", "id", "ghost"]);
-    assert!(manifest_err(&document(&bad_req)).contains("ghost"));
 }

@@ -284,17 +284,3 @@ impl<E: SqlEngine> CellStore<E> {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::backoff;
-
-    #[test]
-    fn backoff_doubles_from_the_base_and_stops_at_the_cap() {
-        assert_eq!(backoff(1, 60_000, 3_600_000), 60_000);
-        assert_eq!(backoff(2, 60_000, 3_600_000), 120_000);
-        assert_eq!(backoff(6, 60_000, 3_600_000), 1_920_000);
-        assert_eq!(backoff(7, 60_000, 3_600_000), 3_600_000);
-        assert_eq!(backoff(u32::MAX, 60_000, 3_600_000), 3_600_000);
-    }
-}

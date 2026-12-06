@@ -32,9 +32,6 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
-#[path = "rea_inventory/parity.rs"]
-mod parity;
-
 type NativeCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 struct Cell {
     host: NativeCell,

@@ -12,7 +12,6 @@ use norn_cell::test_door::TestCommit as _;
 use norn_cell::transparency::checkpoint_json;
 use norn_cell::{CellStore, CommitBatch, CommitOutcome, CommitPoint, StoreOptions};
 use serde_json::json;
-use std::time::Instant;
 
 fn batch(key: &str) -> CommitBatch {
     CommitBatch {
@@ -141,48 +140,6 @@ fn another_handle_is_included_before_and_after_our_commit() {
     assert_eq!(
         second.transparency_checkpoint().expect("root").num_leaves(),
         3
-    );
-}
-
-#[test]
-#[ignore = "tracked in #143: bounded cost measurement; run explicitly with --ignored --nocapture"]
-fn measure_append_and_proofs() {
-    let mut tree =
-        ct_merkle::mem_backed_tree::MemoryBackedTree::<transparency_sha2::Sha256, String>::new();
-    let digest = "norn1:".to_owned() + &"a".repeat(64);
-    let start = Instant::now();
-    for _ in 0..4096 {
-        tree.push(digest.clone());
-    }
-    eprintln!(
-        "4096 library appends: {:?}; retained leaves: {}",
-        start.elapsed(),
-        tree.len()
-    );
-    let mut store = cell();
-    let start = Instant::now();
-    for index in 0..256 {
-        store
-            .commit(&batch(&format!("entry-{index}")))
-            .expect("commit");
-    }
-    let append = start.elapsed();
-    let start = Instant::now();
-    let proof = store
-        .transparency_inclusion(128)
-        .expect("query")
-        .expect("proof");
-    let inclusion = start.elapsed();
-    let start = Instant::now();
-    let consistency = store
-        .transparency_consistency(127)
-        .expect("query")
-        .expect("proof");
-    eprintln!(
-        "256 full SQL commits: {append:?}; inclusion: {inclusion:?}, {} bytes; consistency: {:?}, {} bytes",
-        proof.as_bytes().len(),
-        start.elapsed(),
-        consistency.as_bytes().len()
     );
 }
 

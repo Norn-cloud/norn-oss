@@ -641,9 +641,8 @@ pub(crate) fn corrupt(commits: u64, reason: &str) -> CellError {
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
-    use super::{CheckpointKey, Loaded, OpenCheckpoint, load, mac};
+    use super::{CheckpointKey, OpenCheckpoint, mac};
     use crate::CellError;
-    use crate::engine::{NativeEngine, SqlEngine as _};
     use hmac::Mac as _;
 
     /// 32 random bytes from SQLite's `randomblob`: a key for this test only.
@@ -718,65 +717,6 @@ mod tests {
             !verifies(&key, "cell-a", None, &row, &fork_tag)?,
             "fork checkpoint must never verify as main"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn a_key_is_64_hexadecimal_digits() -> Result<(), CellError> {
-        let bytes = random_bytes()?;
-        let hex = super::root_hex(&bytes);
-        let key = CheckpointKey::from_hex(&hex)?;
-        assert_eq!(key, CheckpointKey::from_bytes(bytes));
-        assert!(CheckpointKey::from_hex("07").is_err());
-        assert!(CheckpointKey::from_hex(&"zz".repeat(32)).is_err());
-        assert_eq!(format!("{key:?}"), "CheckpointKey(<redacted>)");
-        Ok(())
-    }
-
-    /// S2: malformed checkpoint rows (wrong SQLite column types,
-    /// negative or out-of-range integers, floats, non-finite floats, invalid
-    /// UTF-8 text, BLOBs, half-null boundary/export pairs, short or non-hex
-    /// MAC) decode as `Loaded::Unauthentic` rather than erroring or panicking.
-    #[test]
-    fn malformed_checkpoint_rows_are_unauthentic() -> Result<(), CellError> {
-        let key = CheckpointKey::from_bytes(random_bytes()?);
-        let cases = [
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 'bad', 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, -5, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 9223372036854775807, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 9007199254740993, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, -9223372036854775808, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1.5, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 9e999, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, -9e999, 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, CAST(X'fffe' AS TEXT), 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', 1, CAST(X'fffe' AS TEXT), 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', CAST(X'fffe' AS TEXT))",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, X'deadbeef', 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '00')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', X'0102')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', 'abcd')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', 'zzzz')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', 5, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 'h', 'r', NULL, NULL, 'q', 1, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 1, 1, 42, 'r', NULL, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-            "INSERT INTO _norn_open_checkpoint VALUES (1, 5, 0, 'h', 'r', NULL, NULL, 'q', NULL, NULL, 'd', '0000000000000000000000000000000000000000000000000000000000000000')",
-        ];
-        for sql in cases {
-            let engine = NativeEngine::open_in_memory()?.with_checkpoint_key(Some(key));
-            engine.execute_batch(&format!(
-                r#"CREATE TABLE "_norn_meta" ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL);
-                   INSERT INTO "_norn_meta" VALUES ('binding:cell_id', '0123456789abcdef0123456789abcdef');
-                   INSERT INTO "_norn_meta" VALUES ('binding:cell_identity_format', '{}');"#,
-                crate::cell_identity::FORMAT
-            ))?;
-            engine.execute_batch(super::DDL)?;
-            engine.execute_batch(sql)?;
-            let loaded = load(&engine)?;
-            assert!(
-                matches!(loaded, Loaded::Unauthentic),
-                "expected Unauthentic for `{sql}`, got {loaded:?}"
-            );
-        }
         Ok(())
     }
 

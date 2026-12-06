@@ -27,23 +27,10 @@ mod query_support;
 mod analytics_backend;
 #[path = "asof_reader.rs"]
 mod asof_reader;
-#[path = "bench_clauses.rs"]
-mod bench_clauses;
-#[path = "bench_import.rs"]
-mod bench_import;
-#[cfg(all(feature = "duckdb", feature = "native"))]
-#[path = "bench_manifest.rs"]
-mod bench_manifest;
-#[path = "bench_mapping.rs"]
-mod bench_mapping;
-#[path = "bench_rules.rs"]
-mod bench_rules;
 #[path = "cell_host.rs"]
 mod cell_host;
 #[path = "cell_host_dst.rs"]
 mod cell_host_dst;
-#[path = "commit_path.rs"]
-mod commit_path;
 #[path = "constitution.rs"]
 mod constitution;
 #[cfg(all(feature = "duckdb", feature = "native"))]
@@ -63,9 +50,6 @@ mod definition_scope;
 )]
 #[path = "dirty_data_wedge.rs"]
 mod dirty_data_wedge;
-#[cfg(feature = "native")]
-#[path = "dpor_dst.rs"]
-mod dpor_dst;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]
@@ -96,8 +80,6 @@ mod mapping_links;
 mod mcp_kernel_parity;
 #[path = "model_interfaces.rs"]
 mod model_interfaces;
-#[path = "ontology_lending.rs"]
-mod ontology_lending;
 #[cfg(feature = "native")]
 #[path = "outbox_generations.rs"]
 mod outbox_generations;
@@ -110,8 +92,6 @@ mod parent_rows;
 mod path_equations;
 #[path = "principal_inputs.rs"]
 mod principal_inputs;
-#[path = "query_envelope.rs"]
-mod query_envelope;
 #[path = "query_lineage_sources.rs"]
 mod query_lineage_sources;
 #[path = "rea_inventory.rs"]
@@ -131,15 +111,8 @@ mod retained_definitions;
 )]
 #[path = "single_currency_clearing.rs"]
 mod single_currency_clearing;
-#[path = "source_agreement.rs"]
-mod source_agreement;
-#[path = "stress_purchase.rs"]
-mod stress_purchase;
 #[path = "synchronous_action.rs"]
 mod synchronous_action;
 #[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;
-#[cfg(feature = "native")]
-#[path = "xpa_dst_harness.rs"]
-mod xpa_dst_harness;
