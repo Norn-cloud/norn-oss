@@ -162,7 +162,7 @@ fn assert_sync_failure(summary: &RunSummary, code: &str) {
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
+fn connector_packs_preserve_record_identity_and_cursor_progress() {
     use norn_api::pull::{Limits, Pull, observation};
     let profile = |path: &str| {
         let bytes = std::fs::read(root().join(path)).unwrap();
@@ -176,6 +176,27 @@ fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
         pull.next_request().unwrap();
         pull.accept(200, body.to_string().as_bytes()).unwrap().rows
     };
+    let messaging = profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
+    let page = br#"{"messages":[],"response_metadata":{"next_cursor":"expired"}}"#;
+    let dataset = messaging.feeds[0].dataset.clone();
+    let mut watermark = messaging.feeds[0].initial.clone();
+    watermark.version = "123".into();
+    for max_pages in [1, 3] {
+        let limits = Limits { max_pages, ..Limits::default() };
+        let mut pull = Pull::new(messaging.clone(), [(dataset.clone(), watermark.clone())].into(), limits);
+        let start = pull.next_request().unwrap().path;
+        let result = pull.accept(200, page);
+        if max_pages == 1 {
+            assert!(matches!(result, Err(norn_api::pull::PullError::Bound { .. })));
+        } else {
+            pull.confirm(&result.unwrap().advance);
+            assert!(pull.next_request().unwrap().path.contains("cursor=expired"));
+            let reset = pull.accept(200, br#"{"ok":false}"#).unwrap();
+            pull.confirm(&reset.advance);
+            assert_eq!(pull.watermarks()[&dataset], watermark);
+            assert_eq!(pull.next_request().unwrap().path, start);
+        }
+    }
     let stripe = profile("registry/packs/stripe/artifacts/stripe.connector.json");
     let event = |customer| {
         let page =
@@ -327,13 +348,13 @@ fn sync_pacing_and_claims_fence_live_leases() {
 fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
-        let entry = format!(
-            r#"{{"id":"erpnext.other","system":"erpnext","label":"Theirs","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"{}","environmentId":"{}","secretRefs":{}}}"#,
-            o.org_id,
-            o.environment_id,
-            serde_json::to_string(refs).unwrap()
-        );
-        c.push(serde_json::from_str(&entry).unwrap());
+        let mut entry = c[0].clone();
+        for (key, value) in [("id", "erpnext.other"), ("label", "Theirs"), ("orgId", &o.org_id), ("environmentId", &o.environment_id)] {
+            entry[key] = json!(value);
+        }
+        entry["secretRefs"] = json!(refs);
+        entry.as_object_mut().unwrap().remove("headers");
+        c.push(entry);
         Value::Array(c).to_string()
     };
     for (org, stage) in [("org_other", "dev"), ("org_demo", "prod")] {
@@ -348,13 +369,8 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             (false, "schedule", "connection:erpnext.other"),
         ] {
             let mut sel = srcs_in(&other, &cfg);
-            assert_eq!(
-                sel.connections()
-                    .iter()
-                    .map(|c| c.id.as_str())
-                    .collect::<Vec<_>>(),
-                ["erpnext.other"]
-            );
+            let [only] = sel.connections() else { panic!("expected one scoped connection") };
+            assert_eq!(only.id, "erpnext.other");
             if man {
                 assert_eq!(
                     sel.claim("erpnext.rest", Trigger::Manual, act, T0),
@@ -747,18 +763,12 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && m.manifest.data.rows == 3
             && m.manifest.held.rows == 1
     );
-    assert_eq!(
-        m.manifest.data.uri,
-        format!(
-            "s3://uploads/datasets/{}/upload.Items/{}.parquet",
-            dataset_host.scope().key(),
-            "cd".repeat(32)
-        )
-    );
-    assert_eq!(
-        m.manifest.load,
-        dataset_cache_id(&m.manifest.table, &"cd".repeat(32), &"ef".repeat(32))
-    );
+    let scope = dataset_host.scope().key();
+    let data = "cd".repeat(32);
+    let path = format!("s3://uploads/datasets/{scope}/upload.Items/{data}.parquet");
+    assert_eq!(m.manifest.data.uri, path);
+    let load = dataset_cache_id(&m.manifest.table, &data, &"ef".repeat(32));
+    assert_eq!(m.manifest.load, load);
     let (landed, stored) = (eng.landed.lock().unwrap(), eng.stored.lock().unwrap());
     assert!(
         landed.len() == 1
@@ -810,13 +820,9 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         let exp = map_pin(&rev_h);
         let acc = load_items(&rev_h, &stable, "u1", None).unwrap();
         let cur = current_manifest(&rev_h, "upload.Items").unwrap().unwrap();
-        assert!(
-            cur.hash == acc.manifest
-                && (
-                    cur.manifest.pins.definitions_version,
-                    cur.manifest.pins.mapping
-                ) == exp
-        );
+        let pins = cur.manifest.pins;
+        assert_eq!(cur.hash, acc.manifest);
+        assert_eq!((pins.definitions_version, pins.mapping), exp);
         if rev == 12 {
             break;
         }
@@ -923,14 +929,9 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
     );
     let run = record(&ah, "source.SyncRun", &format!("upload.items/{T0}"));
     assert_fields(&run, &[("run_by", "loader"), ("outcome", "partial")]);
-    assert_eq!(
-        (
-            run.get("rows_read").and_then(RuntimeValue::as_i64),
-            run.get("rows_landed").and_then(RuntimeValue::as_i64),
-            run.get("rows_quarantined").and_then(RuntimeValue::as_i64)
-        ),
-        (Some(4), Some(3), Some(1))
-    );
+    for (field, count) in [("rows_read", 4), ("rows_landed", 3), ("rows_quarantined", 1)] {
+        assert_eq!(run.get(field).and_then(RuntimeValue::as_i64), Some(count));
+    }
 
     let fh = host();
     keep_upload(
