@@ -28,6 +28,20 @@ use utoipa::{PartialSchema, Path, ToSchema};
 /// The `OpenAPI` operation extension that carries a route's tool.
 pub const TOOL_EXTENSION: &str = "x-norn-tool";
 
+/// Whether the hosted tool accepts a scenario ID for its execution world.
+#[must_use]
+pub fn supports_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "norn_call_action"
+            | "norn_query_objects"
+            | "norn_get_object"
+            | "norn_answer"
+            | "norn_evaluate"
+            | "norn_optimize"
+    )
+}
+
 /// One route and the tool declared over it.
 struct Declared {
     path: fn() -> String,
@@ -591,16 +605,7 @@ fn hosted_tool(mut tool: Value) -> Result<Value, serde_json::Error> {
             );
         }
     }
-    if matches!(
-        tool.get("name").and_then(Value::as_str),
-        Some(
-            "norn_query_objects"
-                | "norn_get_object"
-                | "norn_answer"
-                | "norn_evaluate"
-                | "norn_optimize"
-        )
-    ) {
+    if supports_scenario(name) {
         add_argument(
             &mut tool,
             "scenarioId",

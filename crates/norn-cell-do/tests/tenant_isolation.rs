@@ -483,16 +483,10 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
 }
 
 fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
-    let Ids {
-        kind,
-        object,
-        question,
-        ..
-    } = ids;
-    let action = ACTION;
+    let (kind, object, question) = (ids.kind, &ids.object, ids.question);
     let target = json!({"type": kind, "id": object});
     let trace = |q: Value| json!({"question": q, "lineageRef": object, "bucket": 0});
-    vec![
+    let mut tools = vec![
         ("norn_catalog", json!({})),
         ("norn_inbox", json!({})),
         ("norn_list_definitions", json!({})),
@@ -529,24 +523,16 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ),
         (
             "norn_call_action",
-            json!({"action": action, "input": {"id": object}}),
+            json!({"action": ACTION, "input": {"id": object}}),
         ),
         ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
         ("norn_scenario", json!({"op": "list"})),
-        ("norn_scenario", json!({"op": "get", "scenarioId": "scn-1"})),
-        (
-            "norn_scenario",
-            json!({"op": "diff", "scenarioId": "scn-1"}),
-        ),
-        (
-            "norn_scenario",
-            json!({"op": "propose", "scenarioId": "scn-1"}),
-        ),
-        (
-            "norn_scenario",
-            json!({"op": "discard", "scenarioId": "scn-1"}),
-        ),
-    ]
+    ];
+    tools.extend(
+        ["get", "diff", "propose", "discard"]
+            .map(|op| ("norn_scenario", json!({"op":op,"scenarioId":"scn-1"}))),
+    );
+    tools
 }
 
 fn mcp_probes(ids: &Ids) -> Vec<Probe> {
@@ -563,6 +549,7 @@ fn mcp_probes(ids: &Ids) -> Vec<Probe> {
             json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
         ),
         rpc("tools/list", json!({})),
+        rpc("ping", json!({})),
     ];
     for (name, arguments) in mcp_tools(ids) {
         rows.push(rpc(
@@ -844,7 +831,7 @@ fn an_outsider_at_a_cell_with_metrics_and_a_dataset_learns_nothing() {
     let scope = analytics::analytics_scope();
     let mut nowhere = vacant(&scope);
     let metrics = b.get("owner", "/v1/questions:metrics", 200);
-    assert_ne!(metrics["metrics"].as_array().unwrap(), &Vec::<Value>::new());
+    assert_ne!(metrics["metrics"].as_array().unwrap().as_slice(), []);
     let at = query(&scope);
     let owner = user(&scope.org_id, "owner");
     let grid = send(

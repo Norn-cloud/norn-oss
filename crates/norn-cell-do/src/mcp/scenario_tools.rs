@@ -1,6 +1,7 @@
 use norn_api::refusal::Refusal;
 use norn_api::scenarios::MAX_SCENARIO_NAME_CHARS;
 use norn_api::scenarios::diff::MAX_DIFF_QUESTIONS;
+use norn_api::tool_catalog::supports_scenario;
 use norn_ir::{McpTool, RuntimeValue};
 use serde_json::json;
 
@@ -130,8 +131,6 @@ pub fn needs_scenario_exchange(body: &str) -> bool {
                 params.arguments.op.as_deref(),
                 Some("fork" | "diff" | "discard")
             ),
-            "norn_call_action" | "norn_query_objects" | "norn_get_object" | "norn_answer"
-            | "norn_evaluate" | "norn_optimize" => params.arguments.scenario_id.is_some(),
-            _ => false,
+            name => supports_scenario(name) && params.arguments.scenario_id.is_some(),
         }
 }

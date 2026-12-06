@@ -636,11 +636,11 @@ impl RecordSection {
         Ok(unique)
     }
 
-    const fn route(self) -> (&'static str, &'static str) {
+    const fn path_leaf(self) -> &'static str {
         match self {
-            Self::Links => ("links", "norn_object_links"),
-            Self::Findings => ("findings", "norn_get_findings"),
-            Self::Lineage => ("lineage", "norn_trace_object"),
+            Self::Links => "links",
+            Self::Findings => "findings",
+            Self::Lineage => "lineage",
         }
     }
 }
@@ -746,9 +746,10 @@ impl<E: SqlEngine> Loopback<'_, E> {
                 ToolMethod::Post => json_text(&RuntimeValue::Object(body))?,
             },
         };
-        if tool.arguments.iter().any(|arg| arg.name == "scenarioId")
-            && let Some(scenario) = optional_string(arguments, "scenarioId")?
-        {
+        if let Some(scenario) = optional_string(arguments, "scenarioId")? {
+            if !tool.arguments.iter().any(|arg| arg.name == "scenarioId") {
+                return Err(Refusal::invalid("this tool does not accept scenarioId"));
+            }
             return in_scenario(routed, scenario);
         }
         Ok(routed)
@@ -1124,13 +1125,13 @@ impl<E: SqlEngine> Loopback<'_, E> {
         let (ok, mut value) = self.send(routed)?;
         if ok && let Some(record) = value.as_object_mut() {
             for section in sections {
-                let (key, tool) = section.route();
-                let routed = self.routed(tool, arguments)?;
-                let routed = match optional_string(arguments, "scenarioId")? {
-                    Some(id) => in_scenario(routed, id)?,
-                    None => routed,
-                };
-                let (_, document) = self.send(&routed)?;
+                let key = section.path_leaf();
+                let (_, document) = self.send(&Routed {
+                    method: "GET",
+                    path: format!("{}/{key}", routed.path),
+                    query: routed.query.clone(),
+                    body: String::new(),
+                })?;
                 record.insert(key.to_owned(), document);
             }
         }
@@ -1240,11 +1241,15 @@ impl<E: SqlEngine> Backend for Loopback<'_, E> {
                 is_error: false,
             });
         }
-        let routed = if name == "norn_scenario" {
-            typed::<ScenarioOperation>(arguments.clone())?.route(self.scope.pairs())?
-        } else {
-            self.route(name, &arguments, &metadata)?
-        };
+        if name == "norn_scenario" {
+            let routed = typed::<ScenarioOperation>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        let routed = self.route(name, &arguments, &metadata)?;
         if name == "norn_get_object" {
             return self.investigate(&arguments, &routed);
         }

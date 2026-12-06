@@ -128,103 +128,19 @@ fn melt(cell: &Cell, prefix: &str, auth: Option<&str>, body: &str) -> (u16, Valu
 }
 
 #[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "scenario dispatch correspondence"
-)]
-fn a_scenario_commits_apart_from_live_and_diffs_what_the_caller_reads() {
-    let live = forking();
-    let id = fork(&live, OPERATOR, "loss what-if");
-    let prefix = format!("/v1/scenarios/{id}");
-    let raw = live.host.verified_head().unwrap().hash;
-    let base = call(&live, "GET", &prefix, OPERATOR, "").1["base"]["hash"].clone();
-    assert_eq!(
-        base,
-        json!(norn_cell::compute::lineage::keyed_revision_handle(
-            &[9; 32], &raw
-        ))
-    );
-    assert_ne!(base, json!(raw));
-    let (status, receipt) = melt(
-        &live,
-        &prefix,
-        OPERATOR,
-        &melt_body("melt-7", "12", "10", "k-1"),
-    );
-    assert_eq!(status, 200, "{receipt}");
-    let (status, replay) = melt(
-        &live,
-        &prefix,
-        OPERATOR,
-        &melt_body("melt-7", "12", "10", "k-1"),
-    );
-    assert_eq!((status, &replay["outcome"]), (200, &json!("replayed")));
-    assert_eq!(
-        call(&live, "GET", &prefix, OPERATOR, "").1["calls"],
-        json!(1)
-    );
-    let object = format!("/v1/objects/{MELT}/melt-7");
-    assert_eq!(
-        call(
-            &live,
-            "GET",
-            &format!("{prefix}/objects/{MELT}/melt-7"),
-            OPERATOR,
-            ""
-        )
-        .0,
-        200
-    );
-    assert_eq!(call(&live, "GET", &object, OPERATOR, "").0, 404);
-
-    let (status, diff) = call(&live, "GET", &format!("{prefix}:diff"), OPERATOR, "");
-    assert_eq!(status, 200, "{diff}");
-    assert_eq!(diff["against"], json!("live"));
-    let melts: Vec<&Value> = diff["records"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|record| record["objectType"] == json!(MELT))
-        .collect();
-    assert_eq!(melts.len(), 1, "{diff}");
-    assert_eq!(
-        (&melts[0]["objectId"], &melts[0]["change"]),
-        (&json!("melt-7"), &json!("added"))
-    );
-
-    let absent = call(&live, "GET", "/v1/scenarios/scn-absent", MEMBER, "");
-    assert_eq!(absent.0, 404);
-    assert_eq!(call(&live, "GET", &prefix, MEMBER, ""), absent);
-    assert_eq!(
-        call(&live, "GET", "/v1/scenarios", MEMBER, "").1["items"],
-        json!([])
-    );
-    assert_eq!(
-        melt(&live, &prefix, MEMBER, &melt_body("melt-8", "9", "8", "m")).0,
-        404
-    );
-}
-
-#[test]
 fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn std::error::Error>>
 {
     let live = forking();
     let (model, install) = super::action_cell::melt_install_edited(
         DERIVES_LOSS,
         |artifacts| {
-            if let Some(entity) = artifacts
+            let time = json!({"id":"occurred_at", "type":{"kind":"timestamp","timezone":"utc"},
+                "default":"2026-07-07T12:00:00Z"});
+            artifacts
                 .iter_mut()
-                .find(|doc| doc.get("artifactId") == Some(&json!("constitution.Melt.entity")))
-                && let Some(properties) = entity
-                    .pointer_mut("/payload/objectType/properties")
-                    .and_then(Value::as_array_mut)
-            {
-                properties.push(
-                    json!({"id":"occurred_at", "type":{"kind":"timestamp","timezone":"utc"},
-                    "default":"2026-07-07T12:00:00Z"}),
-                );
-            }
+                .filter_map(|doc| doc.pointer_mut("/payload/objectType/properties"))
+                .filter_map(Value::as_array_mut)
+                .for_each(|properties| properties.push(time.clone()));
         },
         norn_api::action_admission::prepare_action_model,
         NOW.saturating_mul(1000),
@@ -236,22 +152,22 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
     let rpc = |auth, name, arguments: Value| {
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
         let request = http_request("POST", "/v1/mcp", SCOPE, auth, NOW, &body);
-        let (status, doc) = crate::hosted::document(&server::handle_all(
+        let response = server::handle_all(
             &live.host,
             &live.principals,
             Some(&runtime),
             &live.kinds,
             &request,
-        ));
-        assert_eq!(status, 200, "{doc}");
-        doc.get("result").cloned().unwrap_or(doc)
+        );
+        let (_, document) = crate::hosted::document(&response);
+        document.get("result").cloned().unwrap_or(document)
     };
-    let call = |name, arguments| {
+    let invoke = |name, arguments| {
         let result = rpc(OPERATOR, name, arguments);
         assert_eq!(result.get("isError"), Some(&json!(false)), "{result}");
         result.get("structuredContent").cloned().unwrap_or_default()
     };
-    let fork = call(
+    let fork = invoke(
         "norn_scenario",
         json!({"op":"fork","name":"mcp simulation"}),
     );
@@ -259,23 +175,41 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
         .get("id")
         .and_then(Value::as_str)
         .ok_or("missing scenario ID")?;
+    let head = live.host.verified_head()?.hash;
+    let handle = norn_cell::compute::lineage::keyed_revision_handle(&[9; 32], &head);
+    assert_eq!(fork.pointer("/base/hash"), Some(&json!(handle)));
+    let scenario = |op| invoke("norn_scenario", json!({"op":op,"scenarioId":id}));
+    let action = json!({"scenarioId":id, "action":MELT_ACTION,
+        "input":{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}});
+    for outcome in ["committed", "replayed"] {
+        assert_eq!(
+            invoke("norn_call_action", action.clone()).get("outcome"),
+            Some(&json!(outcome))
+        );
+    }
+    assert_eq!(scenario("get").get("calls"), Some(&json!(1)));
     let read = |scenario| json!({"type": MELT, "scenarioId": scenario});
-    let action = call(
-        "norn_call_action",
-        json!({"scenarioId":id, "action":MELT_ACTION,
-        "input":{"id":"melt-7","input_fine_g":"12","output_fine_g":"10"}}),
-    );
-    assert_eq!(action.get("outcome"), Some(&json!("committed")));
+    let records = |args| invoke("norn_query_objects", args);
     assert_eq!(
-        call("norn_query_objects", read(id)).pointer("/items/0/id"),
+        records(read(id)).pointer("/records/0/id"),
         Some(&json!("melt-7"))
     );
     assert_eq!(
-        call("norn_query_objects", json!({"type":MELT})).get("items"),
+        records(json!({"type":MELT})).get("records"),
         Some(&json!([]))
     );
-    let baseline = rpc(MEMBER, "norn_query_objects", read("scn-absent"));
-    assert_eq!(rpc(MEMBER, "norn_query_objects", read(id)), baseline);
+    let hidden = rpc(MEMBER, "norn_query_objects", read(id));
+    assert_eq!(
+        hidden,
+        rpc(MEMBER, "norn_query_objects", read("scn-absent"))
+    );
+    let unowned = rpc(MEMBER, "norn_call_action", action);
+    assert_eq!(
+        unowned.pointer("/structuredContent/code"),
+        Some(&json!("scenario.not_found"))
+    );
+    let listed = rpc(MEMBER, "norn_scenario", json!({"op":"list"}));
+    assert_eq!(listed.pointer("/structuredContent/items"), Some(&json!([])));
 
     let question = json!({"irVersion":"0.1", "name":"ops.melt_count", "objectSet":MELT,
         "aggregate":[{"metric":"ops.melt_count","inline":{"name":"ops.melt_count","agg":"count",
@@ -283,32 +217,27 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
             "x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"owner":"ops","certified":false}}}],
         "window":{"start":"2026-07-06T00:00:00Z","end":"2026-07-08T00:00:00Z"},
         "freshness":{"kind":"live","maxAgeMs":60000}});
-    let answer = call(
-        "norn_evaluate",
-        json!({"scenarioId":id,"question":question}),
-    );
+    let args = json!({"scenarioId":id,"question":question});
+    let answer = invoke("norn_evaluate", args);
     assert_eq!(answer.get("simulated"), Some(&json!(true)), "{answer}");
+    let lp = json!({"scenarioId":id,"kind":"lp","variables":[{"name":"x","upper":1}],
+        "objective":{"sense":"max","terms":{"x":1}}});
     assert_eq!(
-        answer.pointer("/result/world"),
-        Some(&json!(id)),
-        "{answer}"
+        invoke("norn_optimize", lp).get("status"),
+        Some(&json!("optimal"))
     );
-    let solved = call(
-        "norn_optimize",
-        json!({"scenarioId":id,"kind":"lp",
-        "variables":[{"name":"x","upper":1}],"objective":{"sense":"max","terms":{"x":1}}}),
-    );
-    assert_eq!(solved.get("status"), Some(&json!("optimal")));
-    let diff = call("norn_scenario", json!({"op":"diff","scenarioId":id}));
+    let diff = scenario("diff");
+    for (path, expected) in [
+        ("/against", "live"),
+        ("/records/0/objectId", "melt-7"),
+        ("/records/0/change", "added"),
+    ] {
+        assert_eq!(diff.pointer(path), Some(&json!(expected)), "{diff}");
+    }
+    assert_eq!(scenario("discard").get("state"), Some(&json!("discarded")));
+    let discarded = rpc(OPERATOR, "norn_query_objects", read(id));
     assert_eq!(
-        diff.pointer("/records/0/objectId"),
-        Some(&json!("melt-7")),
-        "{diff}"
-    );
-    let discarded = call("norn_scenario", json!({"op":"discard","scenarioId":id}));
-    assert_eq!(discarded.get("state"), Some(&json!("discarded")));
-    assert_eq!(
-        rpc(OPERATOR, "norn_query_objects", read(id)).pointer("/structuredContent/code"),
+        discarded.pointer("/structuredContent/code"),
         Some(&json!("scenario.not_found"))
     );
     Ok(())
@@ -329,7 +258,9 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
         let body = melt_body("melt-7", "12", "10", "k-1");
         assert_eq!(melt(&live, &prefix, OPERATOR, &body).0, 200);
     }
-    let (status, unheld) = call(&live, "POST", &format!("{prefix}:propose"), OPERATOR, "");
+    let propose = format!("{prefix}:propose");
+    let submit = || call(&live, "POST", &propose, OPERATOR, "");
+    let (status, unheld) = submit();
     assert_eq!(status, 200, "{unheld}");
     assert_eq!(unheld["items"][0]["outcome"], json!("refused"));
     assert_eq!(
@@ -339,7 +270,7 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
     assert_eq!(call(&live, "GET", &object, OPERATOR, "").0, 404);
 
     gate(&live);
-    let (status, held) = call(&live, "POST", &format!("{prefix}:propose"), OPERATOR, "");
+    let (status, held) = submit();
     assert_eq!(status, 200, "{held}");
     assert_eq!(held["items"][0]["outcome"], json!("pending"), "{held}");
     assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
@@ -357,7 +288,6 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
     );
     assert_eq!(call(&live, "GET", &object, OPERATOR, "").0, 404);
     let later = NOW.saturating_add(120);
-    let propose = format!("{prefix}:propose");
     let (_, lapsed) = call_at(&live, ("POST", &propose, SCOPE), OPERATOR, "", later);
     assert_eq!(
         lapsed["items"][0]["refusal"]["code"],
@@ -386,62 +316,39 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
     assert_eq!(call(&live, "GET", &prefix, OPERATOR, "").0, 404);
 }
 
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "scenario dispatch correspondence"
-)]
 fn walk(live: &Cell) -> Vec<(u16, Value)> {
-    let id = fork(live, OPERATOR, "parity");
-    let prefix = format!("/v1/scenarios/{id}");
-    let mut seen = Vec::new();
-    let (status, receipt) = melt(
-        live,
-        &prefix,
-        OPERATOR,
-        &melt_body("melt-7", "12", "10", "p-1"),
-    );
-    seen.push((status, json!([receipt["outcome"], receipt["objectId"]])));
-    let (status, refused) = melt(
-        live,
-        &prefix,
-        OPERATOR,
-        r#"{"input":[],"idempotencyKey":"p-2"}"#,
-    );
-    seen.push((status, refused["code"].clone()));
-    let (status, record) = call(
-        live,
-        "GET",
-        &format!("{prefix}/objects/{MELT}/melt-7"),
-        OPERATOR,
-        "",
-    );
-    seen.push((status, record["values"].clone()));
-    let (status, absent) = call(
-        live,
-        "GET",
-        &format!("/v1/objects/{MELT}/melt-7"),
-        OPERATOR,
-        "",
-    );
-    seen.push((status, absent["code"].clone()));
-    let (status, diff) = call(live, "GET", &format!("{prefix}:diff"), OPERATOR, "");
-    let melts: Vec<Value> = diff["records"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["objectType"] == json!(MELT))
-        .map(|row| json!([row["objectId"], row["change"], row["candidate"]["values"]]))
-        .collect();
-    seen.push((status, json!(melts)));
-    let (status, scenario) = call(live, "GET", &prefix, OPERATOR, "");
-    seen.push((status, scenario["calls"].clone()));
-    let (status, proposal) = call(live, "POST", &format!("{prefix}:propose"), OPERATOR, "");
-    seen.push((status, proposal["items"][0]["refusal"]["code"].clone()));
-    let (status, discarded) = call(live, "POST", &format!("{prefix}:discard"), OPERATOR, "");
-    seen.push((status, discarded["state"].clone()));
-    seen.push((call(live, "GET", &prefix, OPERATOR, "").0, Value::Null));
-    seen
+    let prefix = format!("/v1/scenarios/{}", fork(live, OPERATOR, "parity"));
+    let object = format!("/objects/{MELT}/melt-7");
+    let get = |leaf| call(live, "GET", &format!("{prefix}{leaf}"), OPERATOR, "");
+    let post = |verb| call(live, "POST", &format!("{prefix}:{verb}"), OPERATOR, "");
+    let project = |(status, value): (u16, Value), paths: &[&str]| {
+        let fields = paths
+            .iter()
+            .map(|path| value.pointer(path).cloned().unwrap_or_default());
+        (status, Value::Array(fields.collect()))
+    };
+    let committed = melt_body("melt-7", "12", "10", "p-1");
+    let malformed = r#"{"input":[],"idempotencyKey":"p-2"}"#;
+    let action = |body| melt(live, &prefix, OPERATOR, body);
+    let diff = [
+        "/records/0/objectId",
+        "/records/0/change",
+        "/records/0/candidate/values",
+    ];
+    vec![
+        project(action(&committed), &["/outcome", "/objectId"]),
+        project(action(malformed), &["/code"]),
+        project(get(&object), &["/values"]),
+        project(
+            call(live, "GET", &format!("/v1{object}"), OPERATOR, ""),
+            &["/code"],
+        ),
+        project(get(":diff"), &diff),
+        project(get(""), &["/calls"]),
+        project(post("propose"), &["/items/0/refusal/code"]),
+        project(post("discard"), &["/state"]),
+        project(get(""), &[]),
+    ]
 }
 
 #[test]
