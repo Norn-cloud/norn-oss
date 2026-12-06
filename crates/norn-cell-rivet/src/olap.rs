@@ -332,7 +332,9 @@ mod embedded {
             timeout: Duration,
             work: impl FnOnce(&Engine, &Cancellation) -> T + Send + 'static,
         ) -> Result<T> {
-            let deadline = tokio::time::Instant::now() + timeout;
+            let deadline = tokio::time::Instant::now()
+                .checked_add(timeout)
+                .context("analytics deadline overflowed")?;
             let tenant_permit =
                 tokio::time::timeout_at(deadline, self.tenant_queue(&tenant).acquire_owned())
                     .await??;

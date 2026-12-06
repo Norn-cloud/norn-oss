@@ -14,12 +14,25 @@ use super::{
     wake_seam,
 };
 
-fn with_headers(response: &Response, extra: &[(&str, String)]) -> Response {
-    let (status, mut headers, body) = response.to_parts();
-    for (name, value) in extra {
-        headers.insert((*name).to_owned(), value.clone());
+fn with_headers(response: ActorHttpResponse, extra: Vec<(&str, String)>) -> ActorHttpResponse {
+    let extra = extra
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value));
+    match response {
+        ActorHttpResponse::Buffered(response) => {
+            let (status, mut headers, body) = response.to_parts();
+            headers.extend(extra);
+            Response::from_parts(status, headers, body)
+                .unwrap_or_else(|_error| Response::new(Vec::new()))
+                .into()
+        }
+        ActorHttpResponse::Stream(response) => {
+            let (status, mut headers, chunks) = response.into_parts();
+            headers.extend(extra);
+            StreamingResponse::from_parts(status, headers, chunks)
+                .map_or_else(|_error| json_response(500, "{}").into(), Into::into)
+        }
     }
-    Response::from_parts(status, headers, body).unwrap_or_else(|_error| Response::new(Vec::new()))
 }
 
 /// A cell request on a conformance host.
@@ -122,17 +135,5 @@ pub async fn serve_cell(
             extra.push(("x-norn-conformance-hold-reached", reached.to_string()));
         }
     }
-    match response {
-        ActorHttpResponse::Buffered(response) => with_headers(&response, &extra).into(),
-        ActorHttpResponse::Stream(response) => {
-            let (status, mut headers, chunks) = response.into_parts();
-            headers.extend(
-                extra
-                    .into_iter()
-                    .map(|(name, value)| (name.to_owned(), value)),
-            );
-            StreamingResponse::from_parts(status, headers, chunks)
-                .map_or_else(|_| json_response(500, "{}").into(), Into::into)
-        }
-    }
+    with_headers(response, extra)
 }

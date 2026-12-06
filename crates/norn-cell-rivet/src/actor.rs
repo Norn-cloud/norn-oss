@@ -1004,7 +1004,7 @@ impl CellActor {
         }
         let settled = self.settle(call, reply).await?;
         let reply = match settled {
-            Settled::Reply(reply) => reply,
+            Settled::Reply(reply) => *reply,
             Settled::Stream(response) => return Ok(response.into()),
         };
         if call.method != "GET" && reply.status < 400 {
@@ -1018,11 +1018,11 @@ impl CellActor {
         let mut steps = 0;
         while let Some((tenant, engine)) = reply.engine.take() {
             if steps >= ENGINE_STEPS {
-                return Ok(Settled::Reply(Reply {
+                return Ok(Settled::Reply(Box::new(Reply {
                     status: 503,
                     body: json!({"format": "norn/refusal@2", "retryable": true, "reason": null, "code": "analytics.unsettled", "category": "host", "message": "the analytics engine did not settle", "explanation": "retry the request"}).to_string(),
                     ..Reply::default()
-                }));
+                })));
             }
             steps = steps.saturating_add(1);
             let (status, body) = match crate::olap::execute(
@@ -1056,7 +1056,7 @@ impl CellActor {
                 })
                 .await?;
         }
-        Ok(Settled::Reply(reply))
+        Ok(Settled::Reply(Box::new(reply)))
     }
 
     /// After a commit, every live subscription on this actor is answered again.
@@ -1175,7 +1175,7 @@ impl CellActor {
 }
 
 enum Settled {
-    Reply(Reply),
+    Reply(Box<Reply>),
     Stream(StreamingResponse),
 }
 
