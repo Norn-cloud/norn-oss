@@ -204,6 +204,35 @@ fn requested<E: SqlEngine>(
     ))
 }
 
+fn decisions_query(query: &str) -> Result<DecisionsQuery, Refusal> {
+    let mut fields = parse(
+        query,
+        &["orgId", "environmentId", "state", "flow", "cursor", "limit"],
+    )?;
+    let limit = fields
+        .remove("limit")
+        .map(|limit| {
+            limit
+                .parse::<u32>()
+                .map_err(|error| Refusal::invalid(format!("limit: {error}")))
+        })
+        .transpose()?;
+    Ok(DecisionsQuery {
+        scope: ScopeQuery {
+            org_id: fields.remove("orgId"),
+            environment_id: fields.remove("environmentId"),
+        },
+        filter: norn_api::decisions::DecisionsFilter {
+            state: fields.remove("state"),
+            flow: fields.remove("flow"),
+        },
+        page: norn_api::decisions::DecisionsPagination {
+            cursor: fields.remove("cursor"),
+            limit,
+        },
+    })
+}
+
 fn decisions<E: SqlEngine>(
     steps: &Steps<'_, E>,
     actor: Option<&str>,
@@ -217,32 +246,7 @@ fn decisions<E: SqlEngine>(
             if questions.is_none() {
                 return Err(norn_api::authz::read_denied());
             }
-            let mut fields = parse(
-                request.query,
-                &["orgId", "environmentId", "state", "flow", "cursor", "limit"],
-            )?;
-            let limit = fields
-                .remove("limit")
-                .map(|limit| {
-                    limit
-                        .parse::<u32>()
-                        .map_err(|error| Refusal::invalid(format!("limit: {error}")))
-                })
-                .transpose()?;
-            let query = DecisionsQuery {
-                scope: ScopeQuery {
-                    org_id: fields.remove("orgId"),
-                    environment_id: fields.remove("environmentId"),
-                },
-                filter: norn_api::decisions::DecisionsFilter {
-                    state: fields.remove("state"),
-                    flow: fields.remove("flow"),
-                },
-                page: norn_api::decisions::DecisionsPagination {
-                    cursor: fields.remove("cursor"),
-                    limit,
-                },
-            };
+            let query = decisions_query(request.query)?;
             Ok((
                 StatusCode::OK,
                 document_json(&list_decisions(host, &query, actor, now)?)?,
