@@ -3385,7 +3385,7 @@
           "crate::object_routes"
         ],
         "summary": "HOST-READ-3: one page of a grid query over a concept's objects.",
-        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid query\n(400 with every violation), a cursor that does not continue it (400\n`query.cursor_invalid`), a commit since the cursor (409\n`object.snapshot_moved`), a sort or filter over more visible rows than one scan\n(413), or a host failure.",
+        "description": "# Errors\nA denied gate (the opaque 403), an undeclared type (404), an invalid query\n(400 with every violation), a cursor that does not continue it (400\n`query.cursor_invalid`), a commit since the cursor (409\n`object.snapshot_moved`), a residual sort over more matches than one scan\n(413), or a host failure.",
         "operationId": "query_objects",
         "parameters": [
           {
@@ -3509,7 +3509,7 @@
             }
           },
           "413": {
-            "description": "The request was refused (`object.scan_bound_exceeded`): a sort or filter would read more than 10,000 visible rows in one scan; page without sort or filter instead, which streams by id.",
+            "description": "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.",
             "content": {
               "application/json": {
                 "schema": {
