@@ -18,7 +18,7 @@ use norn_ir::definition_catalog::{
     DefinitionCatalog, DependencyVia, LawBinding, Member, MemberRef, TypeKind, WriteVia,
 };
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -181,8 +181,7 @@ fn authored_writes_dependencies_and_installed_members() {
             false,
         ),
     ] {
-        expect!["commerce.sales_order.submit_invoice.action FireTransition commerce.SalesOrder.entity@0.1.0 transition:commerce.SalesOrder#status/invoice"]
-            .assert_eq(&writes(&projected));
+        insta::allow_duplicates! { insta::assert_snapshot!(writes(&projected), @"commerce.sales_order.submit_invoice.action FireTransition commerce.SalesOrder.entity@0.1.0 transition:commerce.SalesOrder#status/invoice"); }
         assert_eq!(
             projected
                 .artifact(ORDER_ID, "0.1.0")
@@ -218,10 +217,10 @@ fn decide_graph_writes_only_declared_members_from_candidate_and_installed_types(
             assert_eq!(row.writer.artifact_id, rule.artifact_id);
         }
         let targets = writes(&projected).replace(&format!("{} ", rule.artifact_id), "");
-        expect![[r"
+        insta::allow_duplicates! { insta::assert_snapshot!(targets, @r"
             FactObject commerce.PurchaseOrder.entity@0.1.0 type:commerce.PurchaseOrder
             FactTransition commerce.PurchaseOrder.entity@0.1.0 transition:commerce.PurchaseOrder#status/approve
-            FactTransition commerce.PurchaseOrder.entity@0.1.0 transition:commerce.PurchaseOrder#status/submit"]].assert_eq(&targets);
+            FactTransition commerce.PurchaseOrder.entity@0.1.0 transition:commerce.PurchaseOrder#status/submit"); }
     }
 }
 
@@ -274,12 +273,12 @@ fn a_mapping_observes_members_and_declares_gaps() {
         })
         .collect();
     rows.sort();
-    expect![[r"
+    insta::assert_snapshot!(rows.join("\n"), @r"
         commerce.SalesOrder.entity@0.1.0 link:commerce.SalesOrder#amended_from Gap { reason: Deferred }
         commerce.SalesOrder.entity@0.1.0 link:commerce.SalesOrder#counterparty Link
         commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#status Lifecycle
         commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#total_amount Property
-        commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder Object"]].assert_eq(&rows.join("\n"));
+        commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder Object");
     assert_eq!(catalog.writes, []);
 }
 
@@ -638,7 +637,7 @@ fn installed_supertype_pins_follow_admission_with_ambiguous_versions() {
             .expect("supertype pin")
             .candidate
     );
-    expect!["shop.approve.action FireTransition shop.Request.entity@1.0.0 transition:shop.Request#status/approve"].assert_eq(&writes(&projected));
+    insta::assert_snapshot!(writes(&projected), @"shop.approve.action FireTransition shop.Request.entity@1.0.0 transition:shop.Request#status/approve");
     let newer = ArtifactEnvelope {
         version: "2.0.0".into(),
         ..child.clone()

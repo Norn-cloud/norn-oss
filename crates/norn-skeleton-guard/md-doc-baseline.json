@@ -35,7 +35,7 @@
     "crates/norn-decisions/tests/dmn_tck/README.md": 2793,
     "crates/norn-kernel/tests/specs/lifecycle-refusals.md": 1865,
     "docs/authoring/agent-handbook.md": 5737,
-    "docs/authoring/runnable/status.md": 2852,
+    "docs/authoring/runnable/status.md": 2796,
     "docs/ci-runners.md": 7700,
     "docs/repo-settings.md": 4577,
     "fixtures/ir/metrics/README.md": 2224,

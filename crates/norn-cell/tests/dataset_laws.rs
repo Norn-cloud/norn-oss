@@ -26,8 +26,8 @@ use norn_cell::analytics::{
 use norn_cell::dataset_laws::rule_key;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
-use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, generators as gs};
+use norn_testkit::insta;
 use serde_json::json;
 
 const TYPE: &str = "bench.RetailLine";
@@ -834,14 +834,13 @@ fn parquet_instants_import_with_every_nanosecond_and_their_instant() {
                 .map(|(_, text, _)| text.expect("instant")),
         );
     }
-    expect![[r"
+    insta::assert_snapshot!(actual.join("\n"), @r"
         2026-10-01T09:30:00.123456789Z
         1969-12-31T23:59:59.999999999Z
         2026-10-01T09:30:00.500000Z
         2026-10-01T09:30:00.000000Z
         1677-09-21T00:12:43.900000000Z
-        1677-09-21T00:12:43.500000000Z"]]
-    .assert_eq(&actual.join("\n"));
+        1677-09-21T00:12:43.500000000Z");
 }
 
 #[test]

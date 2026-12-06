@@ -75,13 +75,13 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
     echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
   fi
 fi
-# In native-1, run targets in order (rust:tests-1 before scripts:runnable-status)
-# so the status check reuses already-built test artifacts in target/, matching
-# scripts:native-1 (runDepsInParallel: false) in a full run.
-if [[ $group == native-1 && ${#targets[@]} -gt 1 ]]; then
-  for target in "${targets[@]}"; do
-    moon run "$target" "$@"
-  done
-  exit 0
+# The release matrix needs every documented package even on an affected run.
+# Run the producer first so the consumer reads the freshly restored or written report.
+if [[ $group == native-1 && " ${targets[*]} " == *" scripts:runnable-status "* ]]; then
+  if [[ -n ${NORN_CI_CRATES:-} ]]; then
+    export NORN_CI_CRATES="${NORN_CI_CRATES#none} norn-cell norn-checker norn-ir"
+  fi
+  moon run rust:tests-1 "$@"
+  exec moon run scripts:runnable-status "$@"
 fi
 exec moon run "${targets[@]}" "$@"

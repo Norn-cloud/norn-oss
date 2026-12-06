@@ -129,7 +129,7 @@ pub enum TestMode {
 pub enum Paradigm {
     /// Property-based tests using Hegel.
     Hegel,
-    /// Snapshot tests using expect-test.
+    /// Snapshot tests using insta.
     ExpectTest,
     /// Dynamic partial-order reduction tests.
     Dpor,

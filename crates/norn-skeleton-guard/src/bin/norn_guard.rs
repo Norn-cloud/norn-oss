@@ -6,15 +6,17 @@ use std::process::{Command, ExitCode};
 
 use norn_skeleton_guard::ci::cache::resolve_cache_dir;
 use norn_skeleton_guard::config::Config;
+use norn_skeleton_guard::quality::QualityReport;
 use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const HELP: &str = "norn-guard [check [PATHS...] | report] [OPTIONS]
+const HELP: &str = "norn-guard [check [PATHS...] | report | quality] [OPTIONS]
   check   Run workspace guards (default)
   report  Audit clones, complexity, shape and tests
   --root PATH --base REF --config PATH --json --no-cache --top N (0=all)
   check: --only NAME,... --verbose --no-cargo --cache-dir PATH
+  quality: [--crate NAME] [--top N] [--json]
   report: --clones --complexity --shape --tests --lcov PATH --strict
   0=ok 1=violations 2=error";
 
@@ -26,6 +28,7 @@ struct Cli {
 enum CliCommand {
     Check(CheckArgs),
     Report(ReportArgs),
+    Quality(QualityArgs),
 }
 
 #[derive(Default)]
@@ -56,6 +59,12 @@ struct ReportArgs {
     base: Option<String>,
 }
 
+#[derive(Default)]
+struct QualityArgs {
+    workspace: WorkspaceArgs,
+    crate_name: Option<String>,
+}
+
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'static str>, String> {
     let mut config = None;
     let mut command = None;
@@ -74,7 +83,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             "-h" | "--help" if inline.is_none() => return Ok(Err(HELP)),
             "help" if command.is_none() && inline.is_none() => {
                 return match args.next().as_deref() {
-                    None | Some("check" | "report") => Ok(Err(HELP)),
+                    None | Some("check" | "report" | "quality") => Ok(Err(HELP)),
                     Some(other) => Err(format!("unknown command {other}")),
                 };
             }
@@ -86,6 +95,10 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 command = Some(CliCommand::Report(ReportArgs::default()));
                 continue;
             }
+            "quality" if command.is_none() && inline.is_none() => {
+                command = Some(CliCommand::Quality(QualityArgs::default()));
+                continue;
+            }
             _ => {}
         }
         if arg == "--" {
@@ -94,7 +107,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 check.paths.extend(args.map(PathBuf::from));
                 break;
             }
-            return Err("report does not accept paths".to_owned());
+            return Err("this command does not accept paths".to_owned());
         }
         if !arg.starts_with('-') {
             let cmd = command.get_or_insert_with(default_command);
@@ -102,7 +115,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 check.paths.push(PathBuf::from(arg));
                 continue;
             }
-            return Err(format!("report does not accept path {arg}"));
+            return Err(format!("unexpected path {arg}"));
         }
         if !seen.insert(flag.to_owned()) {
             return Err(format!("{flag} can only be used once"));
@@ -115,6 +128,7 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
         let workspace = match cmd {
             CliCommand::Check(check) => &mut check.workspace,
             CliCommand::Report(report) => &mut report.workspace,
+            CliCommand::Quality(quality) => &mut quality.workspace,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
@@ -127,36 +141,50 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                         .map_err(|_err| "--top requires a nonnegative integer")?,
                 );
             }
-            _ => match (command.as_mut(), flag) {
-                (Some(CliCommand::Check(check)), "--no-cargo") if inline.is_none() => {
-                    check.no_cargo = true;
-                }
-                (Some(CliCommand::Check(check)), "--verbose") if inline.is_none() => {
-                    check.verbose = true;
-                }
-                (Some(CliCommand::Check(check)), "--only") => check.only = Some(value()?),
-                (Some(CliCommand::Check(check)), "--base") => check.base = Some(value()?),
-                (Some(CliCommand::Check(check)), "--cache-dir") => {
-                    check.cache_dir = Some(value()?.into());
-                }
-                (Some(CliCommand::Report(report)), "--base") => report.base = Some(value()?),
-                (Some(CliCommand::Report(report)), "--lcov") => report.lcov = Some(value()?.into()),
-                (Some(CliCommand::Report(report)), _) if inline.is_none() => match flag {
-                    "--clones" => report.sections.clones = true,
-                    "--complexity" => report.sections.complexity = true,
-                    "--shape" => report.sections.shape = true,
-                    "--tests" => report.sections.tests = true,
-                    "--strict" => report.strict = true,
-                    _ => return Err(format!("unknown option {arg}")),
-                },
-                _ => return Err(format!("unknown option {arg}")),
-            },
+            _ => parse_command_flag(cmd, flag, inline.is_none(), &arg, value)?,
         }
     }
     Ok(Ok(Cli {
         config,
         command: command.unwrap_or_else(default_command),
     }))
+}
+
+fn parse_command_flag(
+    command: &mut CliCommand,
+    flag: &str,
+    bare: bool,
+    arg: &str,
+    mut value: impl FnMut() -> Result<String, String>,
+) -> Result<(), String> {
+    match (command, flag) {
+        (CliCommand::Check(check), "--no-cargo") if bare => {
+            check.no_cargo = true;
+        }
+        (CliCommand::Check(check), "--verbose") if bare => {
+            check.verbose = true;
+        }
+        (CliCommand::Check(check), "--only") => check.only = Some(value()?),
+        (CliCommand::Check(check), "--base") => check.base = Some(value()?),
+        (CliCommand::Check(check), "--cache-dir") => {
+            check.cache_dir = Some(value()?.into());
+        }
+        (CliCommand::Quality(quality), "--crate") => {
+            quality.crate_name = Some(value()?);
+        }
+        (CliCommand::Report(report), "--base") => report.base = Some(value()?),
+        (CliCommand::Report(report), "--lcov") => report.lcov = Some(value()?.into()),
+        (CliCommand::Report(report), _) if bare => match flag {
+            "--clones" => report.sections.clones = true,
+            "--complexity" => report.sections.complexity = true,
+            "--shape" => report.sections.shape = true,
+            "--tests" => report.sections.tests = true,
+            "--strict" => report.strict = true,
+            _ => return Err(format!("unknown option {arg}")),
+        },
+        _ => return Err(format!("unknown option {arg}")),
+    }
+    Ok(())
 }
 
 fn default_command() -> CliCommand {
@@ -316,12 +344,13 @@ fn run(cli: Cli) -> Result<bool, String> {
     let workspace = match &cli.command {
         CliCommand::Check(args) => &args.workspace,
         CliCommand::Report(args) => &args.workspace,
+        CliCommand::Quality(args) => &args.workspace,
     };
     let cwd = std::env::current_dir().map_err(|err| format!("read current directory: {err}"))?;
     let root = find_workspace_root(workspace.root.as_deref(), &cwd)?;
-    let config = Config::load(&root, cli.config.as_deref())?;
     match cli.command {
         CliCommand::Check(args) => {
+            let config = Config::load(&root, cli.config.as_deref())?;
             let cache =
                 resolve_cache_dir(&root, args.cache_dir.as_deref(), args.workspace.no_cache);
             let base = args
@@ -362,6 +391,7 @@ fn run(cli: Cli) -> Result<bool, String> {
             Ok(report.ok)
         }
         CliCommand::Report(args) => {
+            let config = Config::load(&root, cli.config.as_deref())?;
             let cache = resolve_cache_dir(&root, None, args.workspace.no_cache);
             let base = args.base.or_else(|| std::env::var("NORN_CI_BASE").ok());
             let top = args.workspace.top.unwrap_or(10);
@@ -381,6 +411,18 @@ fn run(cli: Cli) -> Result<bool, String> {
                 value.render(out, top)
             })?;
             Ok(report.ok())
+        }
+        CliCommand::Quality(args) => {
+            if cli.config.is_some() || args.workspace.no_cache {
+                return Err("quality accepts --root, --crate, --top and --json".to_owned());
+            }
+            let report = QualityReport::run(
+                &root,
+                args.crate_name.as_deref(),
+                args.workspace.top.unwrap_or(20),
+            )?;
+            write_report(&report, args.workspace.json, |value, out| value.render(out))?;
+            Ok(true)
         }
     }
 }

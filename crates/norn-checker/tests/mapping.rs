@@ -22,7 +22,7 @@ use norn_ir::{
     ArtifactDependency, ArtifactEnvelope, PropertyId, RuntimeValue, mapping::MappedRecord,
     provenance::UtcTimestamp,
 };
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use serde_json::{Value, json};
 
 const ERP: Fixture = Fixture {
@@ -281,13 +281,12 @@ fn compiled_fixtures() {
         .iter()
         .map(|a| a.action_id.as_str())
         .collect::<Vec<_>>();
-    expect![[r"
+    insta::assert_snapshot!(format!("{}\n", actions.join("\n")), @r"
         erpnext.norn_core.customer.observe
         erpnext.norn_core.sales_order.observe
         erpnext.norn_core.sales_order.status.submit
         erpnext.norn_core.sales_order.status.cancel
-    "]]
-    .assert_eq(&format!("{}\n", actions.join("\n")));
+    ");
     assert_eq!(
         check_set(
             &[models().as_slice(), compiled.action_artifacts()].concat(),
@@ -538,12 +537,12 @@ fn classified_dependencies_follow_expression_reads() {
             ["privacy.source"]
         );
     }
-    expect![[r"
+    insta::assert_snapshot!(rows.concat(), @r"
         input.customer == 'CLEAR' ? null : input.customer | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
         input.customer | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
         'C-1' | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
         null | mapping.runtime.evaluation_failed /documents/0 | mapping.runtime.evaluation_failed /documents/1
-    "]].assert_eq(&rows.concat());
+    ");
 }
 
 #[test]
@@ -766,11 +765,11 @@ fn interpretation_pin_and_member_model() {
         assert_code(&check(&changed), GAP);
     }
     rows.extend(endpoint_refusals(&complete, &base));
-    expect![[r"
+    insta::assert_snapshot!(rows.concat(), @r"
         complete interpretation | mapping.interpretation.unsupported /payload/role
         no required dependencies | mapping.interpretation.invalid_endpoint /payload/sourceLayer | mapping.interpretation.invalid_endpoint /payload/targetLayer | mapping.interpretation.unsupported /payload/role
         candidate-only endpoints | mapping.interpretation.invalid_endpoint /payload/sourceLayer | mapping.interpretation.invalid_endpoint /payload/targetLayer | core.composition.mapping_gap /payload/members | mapping.interpretation.unsupported /payload/role
-    "]].assert_eq(&rows.concat());
+    ");
 }
 
 fn endpoint_refusals(complete: &ArtifactEnvelope, base: &[ArtifactEnvelope]) -> Vec<String> {

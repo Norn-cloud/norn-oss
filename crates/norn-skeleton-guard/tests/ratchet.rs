@@ -140,35 +140,31 @@ fn seeded_violation_fails_and_removed_violation_forces_the_baseline_down() {
         Vec::<Violation>::new()
     );
 
-    seed(
-        dir.path(),
-        &format!("{two_sleeps}fn c() {{ tokio::time::sleep(D); }}\n"),
-    );
-    let more = check_ratchets(&ratchet_counts(dir.path()).expect("scan"), &baseline).expect("ok");
-    assert_eq!(rules_of(&more), ["ratchet-exceeded"], "{}", render(&more));
-    assert!(
-        more.first().is_some_and(|v| v.message.contains("allows 2")),
-        "{}",
-        render(&more)
-    );
-
-    seed(dir.path(), "fn a() { std::thread::sleep(D); }\n");
-    let fewer = check_ratchets(&ratchet_counts(dir.path()).expect("scan"), &baseline).expect("ok");
-    assert_eq!(rules_of(&fewer), ["ratchet-stale"], "{}", render(&fewer));
-    assert!(
-        fewer.first().is_some_and(|v| v.message.contains("to 1")),
-        "{}",
-        render(&fewer)
-    );
-
-    seed(dir.path(), "fn a() {}\n");
-    let gone = check_ratchets(&ratchet_counts(dir.path()).expect("scan"), &baseline).expect("ok");
-    assert_eq!(rules_of(&gone), ["ratchet-stale"], "{}", render(&gone));
-    assert!(
-        gone.first().is_some_and(|v| v.message.contains("delete")),
-        "{}",
-        render(&gone)
-    );
+    for (body, rule, detail) in [
+        (
+            format!("{two_sleeps}fn c() {{ tokio::time::sleep(D); }}\n"),
+            "ratchet-exceeded",
+            "allows 2",
+        ),
+        (
+            "fn a() { std::thread::sleep(D); }".to_owned(),
+            "ratchet-stale",
+            "to 1",
+        ),
+        ("fn a() {}".to_owned(), "ratchet-stale", "delete"),
+    ] {
+        seed(dir.path(), &body);
+        let violations = check_ratchets(&ratchet_counts(dir.path()).expect("scan"), &baseline)
+            .expect("valid baseline");
+        assert_eq!(rules_of(&violations), [rule], "{}", render(&violations));
+        assert!(
+            violations
+                .first()
+                .is_some_and(|v| v.message.contains(detail)),
+            "{}",
+            render(&violations)
+        );
+    }
 }
 
 #[test]

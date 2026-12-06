@@ -63,10 +63,10 @@ pub use runner::{
     run, run_property,
 };
 
-/// Golden snapshot assertions for test suites.
-pub use expect_test;
 /// Property and stateful tests powered by Hegel.
 pub use hegel;
+/// Golden snapshot assertions for test suites.
+pub use insta;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.
 pub use proptest;
 /// Re-exported so dependents need only `norn-testkit` in `[dev-dependencies]`.

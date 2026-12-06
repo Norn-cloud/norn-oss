@@ -33,3 +33,10 @@ priority = 100
 filter = 'test(=provision::a_fault_anywhere_in_provisioning_leaves_nothing_half_made)'
 # The sweep runs up to four independent cases at once.
 threads-required = 4
+
+[profile.ci-rest-1]
+inherits = "ci"
+
+[profile.ci-rest-1.junit]
+path = "junit.xml"
+report-skipped = "ignored"

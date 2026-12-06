@@ -23,8 +23,8 @@ use norn_kernel::{
     FactVersion, FactWrite, LogicalTime,
 };
 use norn_testkit::{
-    expect_test::expect,
     hegel::{Hegel, Settings, TestCase, generators as gs},
+    insta,
 };
 use serde_json::{Value, json};
 
@@ -383,7 +383,7 @@ fn admission_boundaries_and_posting_history() -> Result {
         .into_iter()
         .map(|account| balance(&cell, account))
         .collect::<Result<_>>()?;
-    expect!["[(-100, 0), (30, 0), (0, 0), (65, 0), (5, 0)]"].assert_eq(&format!("{balances:?}"));
+    insta::assert_snapshot!(format!("{balances:?}"), @"[(-100, 0), (30, 0), (0, 0), (65, 0), (5, 0)]");
     let posting = |cell: &Host, name| cell.store().read().quantity_posting(WORLD, "stock", name);
     let original = posting(&cell, "receive")?;
     commit(&mut cell, reverse("receive", "undo"), "undo")?;
@@ -426,8 +426,7 @@ fn admission_boundaries_and_posting_history() -> Result {
     ] {
         refusals.push(reason(reject(&mut max, req, id)?));
     }
-    expect![r#"[InsufficientAvailable { account: "lot" }, NotExpired, InvalidContract, Terminal, InvalidReversal, InvalidReversal, Expired, Expired, Overflow, InvalidContract, InsufficientAvailable { account: "lot" }, InvalidContract]"#]
-        .assert_eq(&format!("{refusals:?}"));
+    insta::assert_snapshot!(format!("{refusals:?}"), @r#"[InsufficientAvailable { account: "lot" }, NotExpired, InvalidContract, Terminal, InvalidReversal, InvalidReversal, Expired, Expired, Overflow, InvalidContract, InsufficientAvailable { account: "lot" }, InvalidContract]"#);
     assert!(serde_json::from_value::<Op>(json!({"kind":"post_reservation","reservation_id":"hold","posting_id":"bad","parameters":parameters(1)})).is_err());
     Ok(())
 }
@@ -545,7 +544,7 @@ fn projection_damage_refuses_without_repairing_the_file() -> Result {
         verify_live_refusals(&mut cell, name, &later, &reservation, &reversal)?;
         assert_eq!(snapshot(), before, "{name}");
     }
-    expect!["format downgraded, coordinated downgrade"].assert_eq(&formats.join(", "));
+    insta::assert_snapshot!(formats.join(", "), @"format downgraded, coordinated downgrade");
     Ok(())
 }
 
@@ -801,7 +800,7 @@ fn same_vector_netting_requires_both_accounts_to_opt_in() -> Result {
             outcomes.push("netted");
         }
     }
-    expect!["short short short netted"].assert_eq(&outcomes.join(" "));
+    insta::assert_snapshot!(outcomes.join(" "), @"short short short netted");
     Ok(())
 }
 

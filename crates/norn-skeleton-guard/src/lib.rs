@@ -30,6 +30,7 @@ mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
+pub mod quality;
 pub mod ratchet;
 mod raw_json;
 pub mod report;
@@ -241,12 +242,7 @@ pub const CRATES: &[CrateRule] = &[
         ring: Ring::TestSupport,
         allowed_norn: &["norn-kernel"],
         dev_only_norn: &["norn-cell", "norn-decisions", "norn-expr", "norn-ir"],
-        third_party: &[
-            "expect-test",
-            "hegeltest",
-            "proptest",
-            "proptest-state-machine",
-        ],
+        third_party: &["hegeltest", "insta", "proptest", "proptest-state-machine"],
     },
     rule("zen-engine", Ring::Vendored, &[]),
     rule("zen-expression", Ring::Vendored, &[]),
