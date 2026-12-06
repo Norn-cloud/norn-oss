@@ -128,6 +128,12 @@ pub(crate) fn resolve_profile_module(
     if declaring_file == INTRINSICS_VIRTUAL_PATH {
         return Some(intrinsics_module.to_owned());
     }
+    if let Some(&(module, _, _)) = crate::vfs::AUTHORING_MODULES
+        .iter()
+        .find(|(_, file, _)| *file == declaring_file)
+    {
+        return Some(module.to_owned());
+    }
     if let Some(prefix) = effect_dist_prefix
         && let Some(rel) = declaring_file.strip_prefix(prefix)
     {
@@ -215,6 +221,12 @@ impl AuthoringProgram {
             roots.push(INTRINSICS_VIRTUAL_PATH.to_owned());
         }
 
+        let mut requested: std::collections::BTreeSet<_> = roots.iter().cloned().collect();
+        for &(_, file, _) in crate::vfs::AUTHORING_MODULES {
+            if vfs.is_pinned_file(file) && requested.insert(file.to_owned()) {
+                roots.push(file.to_owned());
+            }
+        }
         let vfs_arc = Arc::new(vfs);
         let vfs_for_host = Arc::clone(&vfs_arc);
         let fs_dyn: Arc<dyn FS> = vfs_for_host;

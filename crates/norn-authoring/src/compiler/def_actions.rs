@@ -68,6 +68,19 @@ struct ActionPayloadSpec<'a> {
     sync_rule: Option<Value>,
 }
 
+pub(super) struct ActionParts {
+    pub id: String,
+    pub title: String,
+    pub version: String,
+    pub input_schema: ObjectSchema,
+    pub output_schema: ObjectSchema,
+    pub effect_json: Option<Value>,
+    pub owned_child_deps: Vec<DependencyPin>,
+    pub sync_rule: Option<Value>,
+    pub env_deps: Vec<Value>,
+    pub access: Option<Value>,
+}
+
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_action(
         &mut self,
@@ -89,7 +102,6 @@ impl DefinitionCompiler<'_> {
         }
         let title = self.string(checker, Self::member(&members, "title", call)?)?;
         let version = self.string(checker, Self::member(&members, "version", call)?)?;
-        let localized = self.localized(checker, &members)?;
 
         let mut input_schema =
             self.read_action_schema(checker, expansion, &members, call, "input", true)?;
@@ -109,12 +121,55 @@ impl DefinitionCompiler<'_> {
         let (env_deps, sync_rule) =
             self.collect_action_deps_and_sync_rule(checker, &members, extra_deps)?;
 
+        self.finish_action(
+            checker,
+            expansion,
+            call,
+            options,
+            &members,
+            ActionParts {
+                id,
+                title,
+                version,
+                input_schema,
+                output_schema,
+                effect_json,
+                owned_child_deps,
+                sync_rule,
+                env_deps,
+                access: None,
+            },
+        )
+    }
+
+    pub(super) fn finish_action(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+        members: &Members,
+        parts: ActionParts,
+    ) -> Result<LoweredDef, CompileError> {
+        let ActionParts {
+            id,
+            title,
+            version,
+            input_schema,
+            output_schema,
+            effect_json,
+            owned_child_deps,
+            sync_rule,
+            env_deps,
+            access,
+        } = parts;
+        let localized = self.localized(checker, members)?;
         let artifact_id = format!("{id}.action");
-        let payload = self.build_action_payload(
+        let mut payload = self.build_action_payload(
             checker,
             expansion,
             ActionPayloadSpec {
-                members: &members,
+                members,
                 id: &id,
                 title: &title,
                 artifact_id: &artifact_id,
@@ -125,6 +180,9 @@ impl DefinitionCompiler<'_> {
                 sync_rule,
             },
         )?;
+        if let (Some(access), Some(payload)) = (access, payload.as_object_mut()) {
+            payload.insert("access".to_owned(), access);
+        }
         let namespace = id.split('.').next().unwrap_or("").to_owned();
         let artifact = build_envelope_checked(
             EnvelopeMeta {
@@ -640,7 +698,7 @@ impl DefinitionCompiler<'_> {
         Ok(cls)
     }
 
-    fn read_action_schema(
+    pub(super) fn read_action_schema(
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
@@ -650,6 +708,12 @@ impl DefinitionCompiler<'_> {
         temporal_wire: bool,
     ) -> Result<ObjectSchema, CompileError> {
         let node = Self::member(members, key, call)?;
+        let target = self.deref(checker, node)?;
+        if target.kind() == Kind::CallExpression
+            && self.call_id(checker, target).as_deref() == Some("@norn/authoring#Norn.pick")
+        {
+            return self.pick_action_schema(checker, expansion, target, temporal_wire);
+        }
         let read = self.schemas.read(checker, node)?;
         let closed = self
             .schemas

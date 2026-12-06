@@ -1,3 +1,5 @@
+/// <reference path="./norn-units.d.ts" />
+/// <reference path="./norn-traits.d.ts" />
 declare module "@norn/authoring" {
   import type { Effect, Schema } from "effect"
 
@@ -40,6 +42,57 @@ declare module "@norn/authoring" {
       readonly code: string
     }
 
+    interface Marking { readonly _tag: "NornMarking" }
+    function marking(id: string): Marking
+
+    interface Field<T> {
+      readonly Type: T
+      additive(): Field<T>
+      semiAdditive(): Field<T>
+      ratio(numerator: string, denominator: string): Field<T>
+      marked(marking: Marking): Field<T>
+      optional(): Field<T | null>
+      default(value: T): Field<T>
+    }
+    function string(): Field<string>
+    function integer(): Field<number>
+    function boolean(): Field<boolean>
+    function refTo(target: TypeDefinition<unknown>): { readonly _tag: "ObjectLink" }
+    type Fields = Readonly<Record<string, { readonly Type: unknown } | { readonly _tag: "ObjectLink" }>>
+    type FieldValues<F extends Fields> = { readonly [K in keyof F as F[K] extends { readonly Type: unknown } ? K : never]:
+      F[K] extends { readonly Type: infer T } ? T : never }
+    interface ObjectLaw<T> {
+      readonly because: string
+      readonly must?: (self: T) => boolean
+      readonly never?: (self: T) => boolean
+      readonly when?: (self: T) => boolean
+      readonly severity?: "error" | "warning"
+    }
+    interface ObjectAction extends Localized {
+      readonly id?: string
+      readonly title?: string
+      readonly objectIdField?: string
+      readonly input?: Schema.Top
+      readonly output?: Schema.Top
+    }
+    function pick<T, const K extends keyof T & string>(target: TypeDefinition<T>, keys: ReadonlyArray<K>): Schema.Top
+    function create(spec: ObjectAction): ActionDefinition<unknown>
+    function update(spec: ObjectAction): ActionDefinition<unknown>
+    function transition(spec: ObjectAction & { readonly lifecycle: string; readonly transition: string }): ActionDefinition<unknown>
+    interface ObjectDefinition<T,A> extends TypeDefinition<T> { readonly actions: { readonly [K in keyof A]: A[K] & string } }
+    function object<const F extends Fields, const A extends Readonly<Record<string, ActionDefinition<unknown>>>>(
+      name: string, spec: Localized & {
+        readonly title: string
+        readonly version?: string
+        readonly fields: F
+        readonly implements?: ReadonlyArray<import("@norn/traits").Trait>
+        readonly states?: LifecycleSpec<FieldValues<F>> | ReadonlyArray<LifecycleSpec<FieldValues<F>>>
+        readonly laws?: Readonly<Record<string, ObjectLaw<FieldValues<F>>>>
+        readonly actions?: A
+        readonly security?: { readonly id?: string; readonly title?: string; readonly allow: ReadonlyArray<Omit<AccessRuleSpec, "resourceType">> }
+      }
+    ): ObjectDefinition<FieldValues<F>, A>
+
     type PropertyAdditivity =
       | { readonly kind: "undeclared" | "additive" | "semi_additive" | "non_additive" }
       | { readonly kind: "ratio"; readonly numerator: string; readonly denominator: string }
@@ -55,14 +108,14 @@ declare module "@norn/authoring" {
      * number for authoring only; on the wire it is an exact number token and
      * never a binary float. `scale` is a non-negative integer literal.
      */
-    function decimal(scale: number, options?: ({ readonly unit?: UnitRef } | { readonly currency: string } | { readonly unitSource: ReadonlyArray<string> }) & { readonly additivity?: PropertyAdditivity; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite
+    function decimal(scale: number, options?: ({ readonly unit?: UnitRef } | { readonly currency: string } | { readonly unitSource: ReadonlyArray<string> }) & { readonly additivity?: PropertyAdditivity; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite & Field<number>
 
     /** VAL-RATE: a typed currency-per-unit decimal; general compound units are not admitted. */
-    function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite
+    function rate(scale: number, options: { readonly currency: string; readonly perUnit: UnitRef; readonly rounding?: "refuse" | "toward_zero" | "half_even" | "half_away_from_zero" | "floor" }): Schema.Finite & Field<number>
 
-    function ref(name: NumericValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.Finite
-    function ref(name: TextValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.String
-    function ref<S extends Schema.Top = Schema.String>(name: string, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): S
+    function ref(name: NumericValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.Finite & Field<number>
+    function ref(name: TextValueType, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): Schema.String & Field<string>
+    function ref<S extends Schema.Top = Schema.String>(name: string, options?: { readonly additivity?: PropertyAdditivity; readonly unitSource?: ReadonlyArray<string> }): S & Field<S["Type"]>
     /**
      * The registry value types that are numbers (`registry/core`: decimal(6)),
      * so a law, guard or precondition compares and computes with them as numbers.
@@ -82,13 +135,13 @@ declare module "@norn/authoring" {
       | "iso8601.date"
 
     /** An instant with an explicit timezone policy (EntityIR `timestamp`; RFC 3339 text). */
-    function timestamp(timezone: "utc" | "offset"): Schema.String
+    function timestamp(timezone: "utc" | "offset"): Schema.String & Field<string>
 
     /** A calendar date with no time and no zone (EntityIR `date`; `YYYY-MM-DD`). */
-    function date(): Schema.String
+    function date(): Schema.String & Field<string>
 
     /** An opaque JSON entity property (EntityIR `json-ext`). Use `Schema.NullOr` to allow null. */
-    function json(): Schema.Schema<unknown>
+    function json(): Schema.Schema<unknown> & Field<unknown>
 
     /** One declared transition of a lifecycle over the states `V`. */
     interface TransitionSpec<V extends string> {
@@ -935,6 +988,8 @@ declare module "@norn/authoring" {
       readonly types?: { readonly [objectType: string]: TypeLabels }
       /** Action id → labels. */
       readonly actions?: { readonly [actionId: string]: Localized }
+      readonly laws?: { readonly [lawId: string]: Localized }
+      readonly rules?: { readonly [ruleId: string]: Localized }
     }): LabelsDefinition
 
     type TrustLevel = "native" | "proven" | "contract_checked" | "opaque"
@@ -1001,6 +1056,8 @@ declare module "@norn/authoring" {
       ) & InverseValues<Inv>
     type LawPredicate<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> = (self: SelfOf<NoInfer<D>, NoInfer<Inv>>) => boolean
     interface LawSpecBase<D, Inv extends Readonly<Record<string, TypeDefinition<any, any>>> = {}> {
+      /** Original source document, including its exact version for a reused trait law. */
+      readonly sourcePath?: string
       /** The subject: an object type or an interface (every implementation inherits the law). */
       readonly on: D
       readonly inverses?: Inv

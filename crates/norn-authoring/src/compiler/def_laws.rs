@@ -149,10 +149,34 @@ impl DefinitionCompiler<'_> {
                 "because",
                 "id",
                 "unless",
+                "sourcePath",
             ],
             &["on", "because"],
         )?;
-        let subj = self.resolve_law_v2_subject(checker, expansion, &spec, spec_arg)?;
+        let source = spec
+            .get("sourcePath")
+            .map(|node| self.string(checker, node))
+            .transpose()?;
+        self.lower_named_law(
+            checker,
+            expansion,
+            call,
+            options,
+            (&name, source.as_deref().unwrap_or(&options.source_path)),
+            &spec,
+        )
+    }
+
+    pub(super) fn lower_named_law(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+        (name, source_path): (&str, &str),
+        spec: &Members,
+    ) -> Result<LoweredDef, CompileError> {
+        let subj = self.resolve_law_v2_subject(checker, expansion, spec, call)?;
         let law_id = match spec.get("id") {
             Some(i) => self.string(checker, i)?,
             None => format!("{}.{name}", subj.subject),
@@ -161,13 +185,13 @@ impl DefinitionCompiler<'_> {
         let (rationale, payload) = self.compile_law_v2_body(
             checker,
             expansion,
-            &spec,
-            spec_arg,
+            spec,
+            call,
             &LawV2Target {
                 subj: &subj,
                 law_id: &law_id,
                 artifact_id: &artifact_id,
-                source_path: &options.source_path,
+                source_path,
             },
         )?;
         let namespace = artifact_id.split('.').next().unwrap_or("").to_owned();
@@ -291,10 +315,7 @@ impl DefinitionCompiler<'_> {
             ));
         };
         let owner = owner.to_owned();
-        let version = self.string(
-            checker,
-            Self::member(&subject_members, "version", subject_call)?,
-        )?;
+        let version = self.object_version(checker, &subject_members, subject_call)?;
         let mut seen = HashSet::new();
         let self_base = self.subject_schema(
             checker,

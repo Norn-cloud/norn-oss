@@ -252,6 +252,28 @@ impl SyntaxCompiler<'_> {
         hooks: Option<&mut (dyn DecisionHooks + '_)>,
     ) -> Result<Option<Expr>, CompileError> {
         let pa = e.as_property_access_expression();
+        if crate::checker::resolve::is_owned_action_access(
+            checker,
+            self.intrinsics_module,
+            self.effect_dist_prefix,
+            self.vfs,
+            e,
+        ) {
+            let definitions = super::def_helpers::DefinitionCompiler::new(
+                &super::def_helpers::DefCompilerConfig {
+                    intrinsics_module: self.intrinsics_module,
+                    effect_dist_prefix: self.effect_dist_prefix,
+                    vfs: self.vfs,
+                    started: self.started,
+                    limits: self.limits,
+                    tool_root: self.tool_root,
+                    forbid_unsafe_zen: self.forbid_unsafe_zen,
+                },
+            );
+            return Ok(Some(Expr::lit(Value::String(
+                definitions.action_id(checker, e)?,
+            ))));
+        }
         let resolved = resolve_symbol(
             checker,
             self.intrinsics_module,

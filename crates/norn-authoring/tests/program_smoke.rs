@@ -46,15 +46,12 @@ fn lookalike_node_modules_effect_does_not_receive_profile_id()
     let file = vfs.add_file("/app/lookalike.ts", source)?;
     let program = AuthoringProgram::new(vfs, &[file.as_str()], profile)?
         .with_effect_dist_prefix("/__norn_pinned__/effect/dist/");
-    let resolved = program.resolve_initializer_identities(file.as_str())?;
-    let find = |k: &str| {
-        resolved
-            .iter()
-            .find(|(n, _)| n == k)
-            .map(|(_, id)| id.as_ref())
-    };
-    assert!(find("spoofed").ok_or("spoofed")?.is_none());
-    let pinned = find("pinned").flatten().ok_or("pinned")?;
+    let identities: std::collections::BTreeMap<_, _> = program
+        .resolve_initializer_identities(&file)?
+        .into_iter()
+        .collect();
+    assert!(identities["spoofed"].is_none());
+    let pinned = identities["pinned"].as_ref().ok_or("pinned")?;
     assert_eq!(pinned.id, "effect/Effect#gen");
     assert_eq!(
         pinned.declaring_file,
@@ -70,25 +67,16 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
     let mut vfs = BoundedVfs::default();
 
     let reserved_effect_dts = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
-    let spoof_effect = vfs.add_file(
-        &reserved_effect_dts,
-        "export declare function gen(): void\n",
-    );
-    assert!(matches!(
-        spoof_effect,
-        Err(AuthoringError::InvalidPath { .. })
-    ));
-    assert!(!vfs.file_exists(&reserved_effect_dts));
-
-    let spoof_intrinsics = vfs.add_file(
+    for path in [
+        reserved_effect_dts.as_str(),
         "/@norn/authoring/extra.d.ts",
-        "export declare const spoof: number\n",
-    );
-    assert!(matches!(
-        spoof_intrinsics,
-        Err(AuthoringError::InvalidPath { .. })
-    ));
-    assert!(!vfs.file_exists("/@norn/authoring/extra.d.ts"));
+        "/@norn/traits/extra.d.ts",
+        "/@norn/units/extra.d.ts",
+    ] {
+        let result = vfs.add_file(path, "export declare const fake: number");
+        assert!(matches!(result, Err(AuthoringError::InvalidPath { .. })));
+        assert!(!vfs.file_exists(path));
+    }
 
     vfs.add_file(
         "/app/node_modules/effect/package.json",
@@ -129,27 +117,31 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
     Ok(())
 }
 
+fn package(dir: &std::path::Path, name: &str, version: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir.join("dist"))?;
+    std::fs::write(
+        dir.join("package.json"),
+        serde_json::json!({ "name": name, "version": version }).to_string(),
+    )?;
+    std::fs::write(
+        dir.join("dist/Effect.d.ts"),
+        "export declare function gen(): void",
+    )
+}
+
+fn fresh_dir(name: &str) -> std::io::Result<std::path::PathBuf> {
+    let path = std::env::temp_dir().join(format!("norn-authoring-{name}-{}", std::process::id()));
+    if path.exists() {
+        std::fs::remove_dir_all(&path)?;
+    }
+    Ok(path)
+}
+
 #[test]
 fn failed_pinned_effect_mount_leaves_vfs_unmodified() -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::load()?;
-    let tmp = std::env::temp_dir().join(format!(
-        "norn-authoring-atomic-mount-{}",
-        std::process::id()
-    ));
-    if tmp.exists() {
-        std::fs::remove_dir_all(&tmp)?;
-    }
-    let dist_dir = tmp.join("dist");
-    std::fs::create_dir_all(&dist_dir)?;
-    std::fs::write(
-        tmp.join("package.json"),
-        "{\"name\":\"effect\",\"version\":\"0.0.0-wrong\"}\n",
-    )?;
-    std::fs::write(
-        dist_dir.join("Effect.d.ts"),
-        "export declare function gen(): void\n",
-    )?;
-
+    let tmp = fresh_dir("atomic-mount")?;
+    package(&tmp, "effect", "0.0.0-wrong")?;
     let mut vfs = BoundedVfs::default();
     let err = vfs.mount_pinned_effect_dir(&tmp, &profile);
     std::fs::remove_dir_all(&tmp)?;
@@ -166,24 +158,12 @@ fn failed_pinned_effect_mount_leaves_vfs_unmodified() -> Result<(), Box<dyn std:
 #[cfg(unix)]
 #[test]
 fn pinned_mount_ignores_internal_symlinks() -> Result<(), Box<dyn std::error::Error>> {
-    let pid = std::process::id();
-    let base = std::env::temp_dir().join(format!("norn-authoring-symlink-mount-{pid}"));
-    if base.exists() {
-        std::fs::remove_dir_all(&base)?;
-    }
+    let base = fresh_dir("symlink-mount")?;
     let pkg_dir = base.join("pkg");
     let dist_dir = pkg_dir.join("dist");
-    std::fs::create_dir_all(&dist_dir)?;
+    package(&pkg_dir, "effect", "1.0.0")?;
     let secret = base.join("outside.d.ts");
-    std::fs::write(&secret, "export declare const leaked: string\n")?;
-    std::fs::write(
-        pkg_dir.join("package.json"),
-        "{\"name\":\"effect\",\"version\":\"1.0.0\"}\n",
-    )?;
-    std::fs::write(
-        dist_dir.join("Effect.d.ts"),
-        "export declare function gen(): void\n",
-    )?;
+    std::fs::write(&secret, "export declare const leaked: string")?;
     std::os::unix::fs::symlink(&secret, dist_dir.join("Leaked.d.ts"))?;
 
     let mut vfs = BoundedVfs::default();
@@ -207,22 +187,8 @@ fn pinned_mount_ignores_internal_symlinks() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
 -> Result<(), Box<dyn std::error::Error>> {
-    let pid = std::process::id();
-    let pkg_dir = std::env::temp_dir().join(format!("norn-authoring-overlap-{pid}"));
-    if pkg_dir.exists() {
-        std::fs::remove_dir_all(&pkg_dir)?;
-    }
-    let dist = pkg_dir.join("dist");
-    std::fs::create_dir_all(&dist)?;
-    std::fs::write(
-        pkg_dir.join("package.json"),
-        "{\"name\":\"demo\",\"version\":\"1.0.0\"}\n",
-    )?;
-    std::fs::write(
-        dist.join("Index.d.ts"),
-        "export declare const ok: boolean\n",
-    )?;
-
+    let pkg_dir = fresh_dir("overlap")?;
+    package(&pkg_dir, "demo", "1.0.0")?;
     let mut vfs = BoundedVfs::default();
 
     for forbidden in [
@@ -276,21 +242,9 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
 fn confined_effect_mount_refuses_a_package_that_resolves_outside_the_boundary()
 -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::load()?;
-    let base = std::env::temp_dir().join(format!("norn-authoring-bound-{}", std::process::id()));
-    if base.exists() {
-        std::fs::remove_dir_all(&base)?;
-    }
+    let base = fresh_dir("bound")?;
     let outside = base.join("outside-effect");
-    std::fs::create_dir_all(outside.join("dist"))?;
-    let pkg = format!(
-        "{{\"name\":\"effect\",\"version\":\"{}\"}}\n",
-        profile.pins.effect.version
-    );
-    std::fs::write(outside.join("package.json"), pkg)?;
-    std::fs::write(
-        outside.join("dist/Effect.d.ts"),
-        "export declare function gen(): void\n",
-    )?;
+    package(&outside, "effect", &profile.pins.effect.version)?;
     let workspace = base.join("ws");
     std::fs::create_dir_all(workspace.join("node_modules"))?;
     let linked = workspace.join("node_modules/effect");

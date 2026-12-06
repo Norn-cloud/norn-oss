@@ -74,46 +74,24 @@ fn standalone_definitions_and_source_schema_binding_without_effect_package()
         return Err(format!("expected defs.ts to compile, got: {:?}", outcomes.first()).into());
     };
     assert_eq!(ok_out.artifacts.len(), 3);
-    assert!(
-        ok_out.warnings.is_empty(),
-        "expected no warnings, got: {:?}",
-        ok_out.warnings
-    );
-    let source_art = ok_out
+    assert!(ok_out.warnings.is_empty(), "{:?}", ok_out.warnings);
+    let by_kind: BTreeMap<_, _> = ok_out
         .artifacts
         .iter()
-        .find(|a| a.get("kind").and_then(Value::as_str) == Some("source_schema"))
-        .ok_or("missing source_schema artifact")?;
-    let mapping_art = ok_out
-        .artifacts
-        .iter()
-        .find(|a| a.get("kind").and_then(Value::as_str) == Some("mapping"))
-        .ok_or("missing mapping artifact")?;
-    let expected_source_sha =
-        norn1_sha256(source_art).ok_or("missing norn1_sha256 for source_schema")?;
-    assert_ne!(PENDING_SOURCE_SHA256, expected_source_sha);
+        .map(|a| (a["kind"].as_str().unwrap(), a))
+        .collect();
+    let source_sha = norn1_sha256(by_kind["source_schema"]).ok_or("source hash")?;
+    assert_ne!(source_sha, PENDING_SOURCE_SHA256);
     assert_eq!(
-        mapping_art
-            .pointer("/payload/source/sha256")
-            .and_then(Value::as_str),
-        Some(expected_source_sha.as_str())
+        by_kind["mapping"]["payload"]["source"]["sha256"],
+        source_sha
     );
-    let setting_art = ok_out
-        .artifacts
-        .iter()
-        .find(|a| a.get("kind").and_then(Value::as_str) == Some("setting"))
-        .ok_or("missing setting artifact")?;
-    assert_eq!(
-        setting_art
-            .pointer("/payload/value")
-            .and_then(Value::as_str),
-        Some("0.12")
-    );
+    let setting = by_kind["setting"];
+    assert_eq!(setting["payload"]["value"], "0.12");
     assert_ne!(
-        PENDING_SOURCE_SHA256,
-        norn1_sha256(setting_art).ok_or("missing norn1_sha256 for setting")?
+        norn1_sha256(setting).ok_or("setting hash")?,
+        PENDING_SOURCE_SHA256
     );
-
     let Some(DefinitionsCompileOutcome::Err { diagnostics }) = outcomes.get(1) else {
         return Err("expected binary JS number in Norn.setting to be refused".into());
     };
@@ -590,4 +568,138 @@ fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules()
         "{diagnostics:?}"
     );
     Ok(())
+}
+
+#[test]
+fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::error::Error>> {
+    let profile = Profile::load()?;
+    let (root, mut vfs) = mount_pinned_packages(&profile)?;
+    let dir = root.join("fixtures/object");
+    let concise = std::fs::read_to_string(dir.join("concise.ts"))?;
+    let explicit = std::fs::read_to_string(dir.join("explicit.ts"))?;
+    let cases = object_parity_cases(&concise, explicit);
+    vfs.add_file("/concise.ts", concise)?;
+    let workflow = vfs.add_file(
+        "/workflow.ts",
+        std::fs::read_to_string(dir.join("workflow.ts"))?,
+    )?;
+    let example = vfs.add_file(
+        "/example.ts",
+        std::fs::read_to_string(dir.join("example.ts"))?,
+    )?;
+    let imports = vfs.add_file(
+        "/imports.ts",
+        r#"import { Money } from "@norn/units"
+import { defineTrait } from "@norn/traits"
+export const Amount = Money"#,
+    )?;
+    let checker = ProfileChecker::new(profile.clone());
+    let paths = cases
+        .into_iter()
+        .enumerate()
+        .map(|(i, src)| vfs.add_file(&format!("/case{i}.ts"), src))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut roots = refs.clone();
+    roots.extend([workflow.as_str(), example.as_str(), imports.as_str()]);
+    let program = AuthoringProgram::new(vfs, &roots, profile)?
+        .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+    let flow = compile_flow_program(
+        &checker,
+        &program,
+        &[&workflow],
+        &FlowCompileOptions::default(),
+    )?;
+    let [FlowCompileOutcome::Ok(output)] = flow.as_slice() else {
+        return Err(format!("{flow:?}").into());
+    };
+    assert!(canonical_json(&Value::Array(output.artifacts.clone()))?.contains("demo.item.approve"));
+    let probe = compile_definitions_program(&checker, &program, &[&example, &imports], |_| {
+        DefinitionsCompileOptions::default()
+    })?;
+    let [
+        DefinitionsCompileOutcome::Ok(example),
+        DefinitionsCompileOutcome::Ok(imports),
+    ] = probe.as_slice()
+    else {
+        return Err(format!("{probe:?}").into());
+    };
+    assert_eq!(example.examples[0].given["id"], "demo.item.approve");
+    assert_eq!(imports.artifacts.len(), 0);
+    let outcomes = compile_definitions_program(&checker, &program, &refs, |_| {
+        DefinitionsCompileOptions::default()
+    })?;
+    let mut expected = None;
+    for (i, outcome) in outcomes.into_iter().enumerate() {
+        if i >= 3 {
+            assert!(
+                matches!(outcome, DefinitionsCompileOutcome::Err { .. }),
+                "case {i}"
+            );
+            continue;
+        }
+        let DefinitionsCompileOutcome::Ok(output) = outcome else {
+            return Err(format!("case {i}: {outcome:?}").into());
+        };
+        let payload = |id: &str| {
+            output
+                .artifacts
+                .iter()
+                .find(|a| a["artifactId"] == id)
+                .map(|a| &a["payload"])
+                .unwrap()
+        };
+        let pins = &payload("demo.bundle")["artifacts"];
+        let labels = &payload("demo.labels")["entries"];
+        assert_eq!(labels[0]["target"]["lawId"], "demo.Item.named");
+        assert_eq!(labels[1]["target"]["ruleId"], "demo.rule");
+        assert_eq!(pins.as_array().unwrap().len(), 8);
+        assert!(
+            pins.as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["artifactId"] == "demo.Item.entity.labels" && p["version"] == "2.1.0")
+        );
+        let bytes = canonical_json(&Value::Array(output.artifacts))?;
+        assert_eq!(expected.get_or_insert_with(|| bytes.clone()), &bytes);
+    }
+    Ok(())
+}
+
+fn object_parity_cases(concise: &str, explicit: String) -> Vec<String> {
+    let mut cases = vec![
+        explicit,
+        concise.to_owned(),
+        concise.replace(
+            "marked(B).additive().default(0).marked(A).optional().marked(B)",
+            "optional().marked(A).default(0).additive().marked(B)",
+        ),
+    ];
+    for (from, to) in [
+        (".additive()", ".additive().semiAdditive()"),
+        (".optional()", ".optional().optional()"),
+        (".marked(A)", ".marked(Norn.marking('demo.a'))"),
+        (".default(0)", ".default(0.123)"),
+        (
+            r#".ratio("balance", "balance")"#,
+            r#".ratio("absent", "balance")"#,
+        ),
+        (".default(0)", ".default(0).default(1)"),
+        (".marked(A)", ".marked('demo.a')"),
+        (
+            "Money.marked(B).additive()",
+            "({ additive: () => Money }).additive()",
+        ),
+        ("currency: Norn.string()", "currency: Norn.integer()"),
+        (r#"["id"]"#, "['absent']"),
+        (
+            "id: Norn.string(), currency",
+            "id: Norn.integer(), currency",
+        ),
+        ("laws: { named: Named.laws.named }", "laws: {}"),
+        ("[Org, Item]", "[Item, Item.actions.approve]"),
+    ] {
+        cases.push(concise.replace(from, to));
+    }
+    cases
 }

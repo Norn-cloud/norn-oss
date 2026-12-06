@@ -4423,6 +4423,7 @@ dependencies = [
 name = "norn-authoring"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "norn-canonical",
  "rustix",
  "serde",

@@ -63,17 +63,38 @@ impl DefinitionCompiler<'_> {
         }
         let title = self.string(checker, Self::member(&members, "title", call)?)?;
         let version = self.string(checker, Self::member(&members, "version", call)?)?;
+        self.lower_access(
+            checker,
+            expansion,
+            call,
+            options,
+            &members,
+            (id, title, version, None),
+        )
+    }
+
+    pub(super) fn lower_access(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        call: P<Node>,
+        options: &EnvelopeOptions,
+        members: &Members,
+        identity: (String, String, String, Option<&str>),
+    ) -> Result<LoweredDef, CompileError> {
+        let (id, title, version, owner) = identity;
         let scoped_roles_node = members.get("scopedRoles");
         let scoped_roles = self.read_scoped_roles(checker, scoped_roles_node)?;
         let mut used_scoped_roles: HashSet<String> = HashSet::new();
         let mut rules_json = Vec::new();
-        for r in self.list(checker, Self::member(&members, "rules", call)?)? {
+        for r in self.list(checker, Self::member(members, "rules", call)?)? {
             rules_json.push(self.compile_access_rule(
                 checker,
                 expansion,
                 r,
                 &scoped_roles,
                 &mut used_scoped_roles,
+                owner,
             )?);
         }
         if let Some(sr_node) = scoped_roles_node {
@@ -156,12 +177,13 @@ impl DefinitionCompiler<'_> {
         r: P<Node>,
         scoped_roles: &[(String, String, String)],
         used_scoped_roles: &mut HashSet<String>,
+        owner: Option<&str>,
     ) -> Result<Value, CompileError> {
         let m = self.closed_record(
             checker,
             r,
             &["ruleId", "actions", "resourceType", "scope", "allOf"],
-            &["ruleId", "actions", "resourceType", "scope"],
+            &["ruleId", "actions", "scope"],
         )?;
         let scope_node = Self::member(&m, "scope", r)?;
         let scope = self.closed_record(checker, scope_node, &["dimensions"], &["dimensions"])?;
@@ -196,11 +218,18 @@ impl DefinitionCompiler<'_> {
         rule_obj.insert("actions".to_owned(), Value::Array(actions));
         rule_obj.insert(
             "resourceType".to_owned(),
-            Value::String(self.type_name(
-                checker,
-                Self::member(&m, "resourceType", r)?,
-                OBJECT_TYPES,
-            )?),
+            Value::String(if let Some(owner) = owner {
+                if m.has("resourceType") {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "an object-owned allow rule takes its resource from the object",
+                        r,
+                    ));
+                }
+                owner.to_owned()
+            } else {
+                self.type_name(checker, Self::member(&m, "resourceType", r)?, OBJECT_TYPES)?
+            }),
         );
         rule_obj.insert("scope".to_owned(), Value::Object(scope_obj));
         if !all_of.is_empty() {

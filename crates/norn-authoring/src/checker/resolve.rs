@@ -108,6 +108,31 @@ pub(crate) fn resolve_symbol(
     }
 }
 
+/// An owned action selection is identified by the pinned declaration of its actions member.
+pub(crate) fn is_owned_action_access(
+    checker: &mut Checker,
+    intrinsics_module: &str,
+    effect_dist_prefix: Option<&str>,
+    vfs: &BoundedVfs,
+    node: P<Node>,
+) -> bool {
+    if node.kind() != Kind::PropertyAccessExpression {
+        return false;
+    }
+    let receiver = node.as_property_access_expression().expression();
+    receiver.kind() == Kind::PropertyAccessExpression
+        && resolve_symbol(
+            checker,
+            intrinsics_module,
+            effect_dist_prefix,
+            vfs,
+            receiver.as_property_access_expression().name(),
+        )
+        .id
+        .as_deref()
+            == Some("@norn/authoring#Norn.ObjectDefinition.actions")
+}
+
 pub(crate) fn node_start(sf: P<SourceFile>, node: P<Node>) -> u32 {
     get_token_pos_of_node(node, sf, false)
 }

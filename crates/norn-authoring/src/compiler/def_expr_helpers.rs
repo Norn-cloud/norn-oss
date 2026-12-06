@@ -505,9 +505,7 @@ impl DefinitionCompiler<'_> {
         properties: &mut BTreeMap<String, ValueSchema>,
         temporal: &mut BTreeMap<String, TemporalKind>,
     ) -> Result<(), CompileError> {
-        let props_node = Self::member(members, "properties", call)?;
-        let read = self.schemas.read(checker, props_node)?;
-        for prop in self.schemas.properties(&read, expansion)? {
+        for prop in self.project_members(checker, expansion, members, call)? {
             let declared = prop.projection.prop_type;
             let resolved = match &declared {
                 PropertyType::Ref { name, .. } => registry_value_type(name).unwrap_or(declared),

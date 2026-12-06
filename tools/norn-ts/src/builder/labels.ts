@@ -179,6 +179,8 @@ export interface LabelsDef {
   readonly types?: Readonly<Record<string, TypeLabels>>
   /** Action id → labels. */
   readonly actions?: Readonly<Record<string, Localized>>
+  readonly laws?: Readonly<Record<string, Localized>>
+  readonly rules?: Readonly<Record<string, Localized>>
   /** Inline UI strings (`LEXICON-1`, #29). */
   readonly uiStrings?: ReadonlyArray<{ readonly namespace: string; readonly contentHash: string } & Localized>
   /** Locked glossary terms (`LEXICON-1`, #29). */
@@ -208,6 +210,12 @@ export function lowerCatalog(def: LabelsDef, options: EnvelopeOptions): { readon
     ...Object.entries(def.actions ?? {}).flatMap(([actionId, labels]) => labelEntries(
       { kind: "action", actionId },
       { ...labels, needsReview: labels.needsReview ?? review },
+    )),
+    ...Object.entries(def.laws ?? {}).flatMap(([lawId, labels]) => labelEntries(
+      { kind: "law", lawId }, { ...labels, needsReview: labels.needsReview ?? review },
+    )),
+    ...Object.entries(def.rules ?? {}).flatMap(([ruleId, labels]) => labelEntries(
+      { kind: "rule", ruleId }, { ...labels, needsReview: labels.needsReview ?? review },
     )),
     ...(def.uiStrings ?? []).flatMap(({ namespace, contentHash, ...labels }) =>
       labelEntries({ kind: "uiString", namespace, contentHash }, { ...labels, needsReview: labels.needsReview ?? review }),

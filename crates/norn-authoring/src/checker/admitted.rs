@@ -21,6 +21,10 @@ impl FileWalk<'_> {
     fn admitted_norn_call(&mut self, id: &str, call: P<Node>, ctx: Ctx, eff: Ctx) -> bool {
         let args = call.as_call_expression().arguments().nodes();
         match id {
+            "@norn/authoring#Norn.object" | "@norn/traits#defineTrait" => {
+                self.object_call(call, args, ctx);
+                true
+            }
             "@norn/authoring#Norn.evaluate" => {
                 if let Some(&arg1) = args.get(1) {
                     self.expr(arg1, ctx);
@@ -58,6 +62,53 @@ impl FileWalk<'_> {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn object_call(&mut self, call: P<Node>, args: &[P<Node>], ctx: Ctx) {
+        let [name, spec] = args else {
+            self.args(call, ctx);
+            return;
+        };
+        self.expr(*name, ctx);
+        let spec = unwrap_expr(*spec);
+        if spec.kind() != Kind::ObjectLiteralExpression {
+            self.expr(spec, ctx);
+            return;
+        }
+        for &prop in spec.as_object_literal_expression().properties.nodes() {
+            if prop.kind() != Kind::PropertyAssignment {
+                self.object_property_fallback(prop, ctx);
+                continue;
+            }
+            let pa = prop.as_property_assignment();
+            let init = unwrap_expr(pa.initializer());
+            if pa.name().kind() == Kind::ComputedPropertyName {
+                self.report(
+                    pa.name(),
+                    "NORN-FLOW-LITERAL",
+                    "computed object keys are not admitted",
+                );
+                continue;
+            }
+            if pa.name().text() != "laws" || init.kind() != Kind::ObjectLiteralExpression {
+                self.expr(init, ctx);
+                continue;
+            }
+            for &entry in init.as_object_literal_expression().properties.nodes() {
+                if entry.kind() != Kind::PropertyAssignment {
+                    self.object_property_fallback(entry, ctx);
+                    continue;
+                }
+                let law = unwrap_expr(entry.as_property_assignment().initializer());
+                if law.kind() == Kind::ObjectLiteralExpression {
+                    for &member in law.as_object_literal_expression().properties.nodes() {
+                        self.law_spec_property(member, call, ctx);
+                    }
+                } else {
+                    self.expr(law, ctx);
+                }
+            }
         }
     }
 

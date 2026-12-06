@@ -55,7 +55,7 @@ impl PackMember {
     }
 }
 
-fn is_exact_version(version: &str) -> bool {
+pub(super) fn is_exact_version(version: &str) -> bool {
     let (rest, build) = match version.split_once('+') {
         Some((rest, build)) => (rest, Some(build)),
         None => (version, None),
@@ -129,7 +129,7 @@ impl DefinitionCompiler<'_> {
         let artifacts_node = Self::member(&m, "artifacts", call)?;
         let mut members = Vec::new();
         for node in self.list(checker, artifacts_node)? {
-            members.push(self.pack_member(checker, expansion, node, options)?);
+            members.extend(self.pack_member(checker, expansion, node, options)?);
         }
         if members.is_empty() {
             return Err(CompileError::new(
@@ -203,17 +203,27 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         node: P<Node>,
         options: &EnvelopeOptions,
-    ) -> Result<PackMember, CompileError> {
-        let target = self.deref(checker, node)?;
-        match target.kind() {
-            Kind::ObjectLiteralExpression => self.pack_pin(checker, node),
-            Kind::CallExpression => self.pack_handle(checker, expansion, target, node, options),
-            _ => Err(CompileError::new(
-                PACK_MEMBER_CODE,
-                "a pack member is a definition handle or an exact { artifactId, version, kind } pin",
-                node,
-            )),
+    ) -> Result<Vec<PackMember>, CompileError> {
+        if let Some((owner, name, action)) = self.owned_action(checker, node)? {
+            let lowered =
+                self.compile_object_action(checker, expansion, options, owner, &name, action)?;
+            return std::iter::once(lowered.artifact)
+                .chain(lowered.labels)
+                .map(|artifact| Self::artifact_pin(&artifact, node))
+                .collect();
         }
+        let target = self.deref(checker, node)?;
+        if target.kind() == Kind::ObjectLiteralExpression {
+            return self.pack_pin(checker, node).map(|pin| vec![pin]);
+        }
+        if target.kind() == Kind::CallExpression {
+            return self.pack_handle(checker, expansion, target, node, options);
+        }
+        Err(CompileError::new(
+            PACK_MEMBER_CODE,
+            "a pack member is a definition handle or an exact { artifactId, version, kind } pin",
+            node,
+        ))
     }
 
     fn pack_pin(&self, checker: &mut Checker, node: P<Node>) -> Result<PackMember, CompileError> {
@@ -283,7 +293,7 @@ impl DefinitionCompiler<'_> {
         call: P<Node>,
         node: P<Node>,
         options: &EnvelopeOptions,
-    ) -> Result<PackMember, CompileError> {
+    ) -> Result<Vec<PackMember>, CompileError> {
         let not_a_definition = || {
             CompileError::new(
                 PACK_MEMBER_CODE,
@@ -301,12 +311,13 @@ impl DefinitionCompiler<'_> {
             let nested = self.record(checker, meta)?;
             let artifact_id = self.string(checker, Self::member(&nested, "id", call)?)?;
             let version = self.string(checker, Self::member(&nested, "version", call)?)?;
-            return Ok(PackMember {
+            require_exact_handle_version(&version, node)?;
+            return Ok(vec![PackMember {
                 artifact_id,
                 version,
                 kind: "business_pack".to_owned(),
                 node,
-            });
+            }]);
         }
         if !(is_definition_call(&id)
             || (id == APPROVAL && self.is_approval_object_type_call(checker, call)))
@@ -316,20 +327,31 @@ impl DefinitionCompiler<'_> {
         let source_map = self.source_map.len();
         let warnings = self.warnings.len();
         let deferred = self.deferred_errors.len();
-        let lowered = self.dispatch_definition(checker, expansion, &id, call, options);
+        let lowered = self.expand_definition(checker, expansion, &id, call, options);
         self.source_map.truncate(source_map);
         self.warnings.truncate(warnings);
-        self.deferred_errors.truncate(deferred);
-        let artifact = lowered?.artifact;
+        if let Some(error) = self.deferred_errors.drain(deferred..).next() {
+            return Err(error);
+        }
+        lowered?
+            .into_iter()
+            .map(|(artifact, _)| Self::artifact_pin(&artifact, node))
+            .collect()
+    }
+
+    fn artifact_pin(artifact: &Value, node: P<Node>) -> Result<PackMember, CompileError> {
         let field = |key: &str| {
             artifact
                 .get(key)
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .ok_or_else(not_a_definition)
+                .ok_or_else(|| {
+                    CompileError::new(PACK_MEMBER_CODE, "invalid definition envelope", node)
+                })
         };
         let artifact_id = field("artifactId")?;
         let version = field("version")?;
+        require_exact_handle_version(&version, node)?;
         let kind = field("kind")?;
         if !PACK_ARTIFACT_KINDS.contains(&kind.as_str()) {
             return Err(CompileError::new(
@@ -344,5 +366,17 @@ impl DefinitionCompiler<'_> {
             kind,
             node,
         })
+    }
+}
+
+fn require_exact_handle_version(version: &str, node: P<Node>) -> Result<(), CompileError> {
+    if is_exact_version(version) {
+        Ok(())
+    } else {
+        Err(CompileError::new(
+            PACK_VERSION_CODE,
+            format!("a pack member requires an exact version, got {version:?}"),
+            node,
+        ))
     }
 }

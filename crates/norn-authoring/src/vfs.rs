@@ -9,6 +9,26 @@ use crate::{AuthoringError, INTRINSICS_DTS};
 /// Canonical virtual path of the embedded `@norn/authoring` ambient declarations.
 pub const INTRINSICS_VIRTUAL_PATH: &str = "/@norn/authoring/index.d.ts";
 
+pub(crate) const AUTHORING_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "@norn/units",
+        "/@norn/authoring/norn-units.d.ts",
+        include_str!("../../../tools/norn-ts/profile/norn-units.d.ts"),
+    ),
+    (
+        "@norn/traits",
+        "/@norn/authoring/norn-traits.d.ts",
+        include_str!("../../../tools/norn-ts/profile/norn-traits.d.ts"),
+    ),
+];
+
+pub(crate) fn overlaps_authoring(prefix: &str) -> bool {
+    prefixes_overlap(prefix, INTRINSICS_VIRTUAL_PREFIX)
+        || AUTHORING_MODULES
+            .iter()
+            .any(|(module, _, _)| prefixes_overlap(prefix, &format!("/{module}/")))
+}
+
 /// Canonical virtual root reserved for `@norn/authoring` declarations.
 pub(crate) const INTRINSICS_VIRTUAL_PREFIX: &str = "/@norn/authoring/";
 
@@ -197,14 +217,23 @@ impl BoundedVfs {
         let mut reserved_prefixes = BTreeSet::new();
         reserved_prefixes.insert(INTRINSICS_VIRTUAL_PREFIX.to_owned());
         reserved_prefixes.insert(PINNED_EFFECT_VIRTUAL_PREFIX.to_owned());
+        let mut pinned_files = BTreeMap::new();
+        for &(module, file, contents) in AUTHORING_MODULES {
+            reserved_prefixes.insert(format!("/{module}/"));
+            record_ancestor_dirs(file, &mut directories);
+            pinned_files.insert(file.to_owned(), contents.to_owned());
+        }
         Self {
             limits,
             files: BTreeMap::new(),
-            pinned_files: BTreeMap::new(),
+            pinned_files,
             reserved_prefixes,
             directories,
             total_bytes: 0,
-            pinned_total_bytes: 0,
+            pinned_total_bytes: AUTHORING_MODULES
+                .iter()
+                .map(|(_, _, text)| text.len())
+                .sum(),
             include_intrinsics: true,
             quota_breached: AtomicBool::new(false),
         }
@@ -409,7 +438,7 @@ impl BoundedVfs {
         }
         let normalized = normalize_virtual_path(path)?;
         let as_prefix = format!("{normalized}/");
-        if self.include_intrinsics && prefixes_overlap(&as_prefix, INTRINSICS_VIRTUAL_PREFIX) {
+        if self.include_intrinsics && overlaps_authoring(&as_prefix) {
             return Err(AuthoringError::InvalidPath {
                 path: normalized,
                 reason: "reserved for pinned @norn/authoring declarations".to_owned(),

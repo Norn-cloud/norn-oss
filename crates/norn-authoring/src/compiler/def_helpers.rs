@@ -32,6 +32,7 @@ pub(crate) const ONTOLOGY_PACK: &str = "@norn/authoring#Norn.ontologyPack";
 pub(crate) const PACK_LINK: &str = "@norn/authoring#Norn.packLink";
 pub(crate) const PACK: &str = "@norn/authoring#Norn.pack";
 pub(crate) const MARKINGS: &str = "@norn/authoring#Norn.markings";
+pub(crate) const OBJECT: &str = "@norn/authoring#Norn.object";
 pub(crate) const TYPE: &str = "@norn/authoring#Norn.type";
 pub(crate) const OBSERVATION: &str = "@norn/authoring#Norn.observation";
 pub(crate) const ECONOMIC_EVENT: &str = "@norn/authoring#Norn.economicEvent";
@@ -68,6 +69,7 @@ pub(crate) const NORM_MEMBERS: &[&str] = &[
 ];
 pub(crate) const OBJECT_TYPES: &[&str] = &[
     TYPE,
+    OBJECT,
     OBSERVATION,
     ECONOMIC_EVENT,
     COMMITMENT,
@@ -78,6 +80,7 @@ pub(crate) const OBJECT_TYPES: &[&str] = &[
 pub(crate) const INTERFACES: &[&str] = &[INTERFACE];
 pub(crate) const ANY_TYPE: &[&str] = &[
     TYPE,
+    OBJECT,
     OBSERVATION,
     ECONOMIC_EVENT,
     COMMITMENT,
@@ -116,6 +119,7 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
             | PACK
             | MARKINGS
             | TYPE
+            | OBJECT
             | OBSERVATION
             | ECONOMIC_EVENT
             | COMMITMENT
@@ -301,6 +305,9 @@ pub(crate) struct DefinitionCompiler<'a> {
     pub(crate) limits: CompilerLimits,
     pub(crate) tool_root: &'a str,
     pub(crate) forbid_unsafe_zen: bool,
+    pub(super) object_versions: std::cell::RefCell<super::def_object::PackVersions>,
+    pub(super) fields:
+        std::collections::HashMap<P<Node>, std::rc::Rc<super::def_fields::ObjectFields>>,
     pub(crate) schemas: SchemaProjection<'a>,
     pub(crate) source_map: Vec<DefinitionSource>,
     pub(crate) warnings: Vec<ProfileDiagnostic>,
@@ -324,6 +331,8 @@ impl<'a> DefinitionCompiler<'a> {
             limits: config.limits,
             tool_root: config.tool_root,
             forbid_unsafe_zen: config.forbid_unsafe_zen,
+            fields: std::collections::HashMap::new(),
+            object_versions: std::cell::RefCell::default(),
             schemas,
             source_map: Vec::new(),
             warnings: Vec::new(),
@@ -472,6 +481,9 @@ impl<'a> DefinitionCompiler<'a> {
                 input,
             ));
         }
+        if id_str == OBJECT {
+            return Ok((call, self.object_members(checker, call)?));
+        }
         Ok((call, self.record(checker, arg0)?))
     }
 
@@ -512,8 +524,7 @@ impl<'a> DefinitionCompiler<'a> {
     ) -> Result<(String, String), CompileError> {
         let (call, members) = self.referenced(checker, input, kinds, what)?;
         let name = self.string(checker, Self::member(&members, "name", call)?)?;
-        let version = self.string(checker, Self::member(&members, "version", call)?)?;
-        Ok((name, version))
+        Ok((name, self.object_version(checker, &members, call)?))
     }
 
     pub(crate) fn type_name(
@@ -541,6 +552,12 @@ impl<'a> DefinitionCompiler<'a> {
         checker: &mut Checker,
         input: P<Node>,
     ) -> Result<String, CompileError> {
+        if let Some((owner, name, node)) = self.owned_action(checker, input)? {
+            let object = self.object_members(checker, owner)?;
+            let object_name = self.string(checker, Self::member(&object, "name", owner)?)?;
+            let (_, spec) = self.action_shorthand(checker, node)?;
+            return self.owned_id(checker, &spec, &object_name, &name, node);
+        }
         let e = self.deref(checker, input)?;
         if is_string_literal_like(e) {
             return Ok(e.text().to_owned());

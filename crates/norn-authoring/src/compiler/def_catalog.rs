@@ -16,6 +16,8 @@ use super::def_literals::build_label_entries;
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::ExpansionBudget;
 
+type Target = fn(String) -> LabelTarget;
+
 impl DefinitionCompiler<'_> {
     pub(crate) fn compile_source_schema(
         &mut self,
@@ -561,6 +563,8 @@ impl DefinitionCompiler<'_> {
                 "needsReview",
                 "types",
                 "actions",
+                "laws",
+                "rules",
             ],
         )?;
         let id = self.string(checker, Self::member(&m, "id", call)?)?;
@@ -578,13 +582,21 @@ impl DefinitionCompiler<'_> {
         if let Some(types_node) = m.get("types") {
             self.collect_type_label_entries(checker, types_node, &default_review, &mut entries)?;
         }
-        if let Some(actions_node) = m.get("actions") {
-            self.collect_action_label_entries(
-                checker,
-                actions_node,
-                &default_review,
-                &mut entries,
-            )?;
+        let groups: [(&str, Target); 3] = [
+            ("actions", LabelTarget::Action),
+            ("laws", LabelTarget::Law),
+            ("rules", LabelTarget::Rule),
+        ];
+        for (key, target) in groups {
+            if let Some(node) = m.get(key) {
+                self.collect_definition_labels(
+                    checker,
+                    node,
+                    target,
+                    &default_review,
+                    &mut entries,
+                )?;
+            }
         }
         let mut payload = Map::new();
         payload.insert("labelsVersion".to_owned(), Value::String("0.1".to_owned()));
@@ -678,14 +690,15 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    fn collect_action_label_entries(
+    fn collect_definition_labels(
         &self,
         checker: &mut Checker,
-        actions_node: P<Node>,
+        definitions: P<Node>,
+        target: fn(String) -> LabelTarget,
         default_review: &[String],
         entries: &mut Vec<Value>,
     ) -> Result<(), CompileError> {
-        for (action_id, node) in self.record(checker, actions_node)?.iter() {
+        for (id, node) in self.record(checker, definitions)?.iter() {
             let am = self.closed_record(
                 checker,
                 node,
@@ -696,11 +709,7 @@ impl DefinitionCompiler<'_> {
             if loc.needs_review.is_none() {
                 loc.needs_review = Some(default_review.to_vec());
             }
-            entries.extend(build_label_entries(
-                &LabelTarget::Action(action_id.to_owned()),
-                &loc,
-                None,
-            ));
+            entries.extend(build_label_entries(&target(id.to_owned()), &loc, None));
         }
         Ok(())
     }
