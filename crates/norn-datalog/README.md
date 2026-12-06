@@ -1,3 +1,3 @@
 # norn-datalog
 
-Portable rule AST, admission and a metered reference executor over finite facts. See the [Rust API](src/lib.rs), [contract tests](tests/contract.rs) and [crate boundary](boundary.json).
+Portable rule AST, admission and a metered reference executor over finite facts. See the [Rust API](src/lib.rs), [contract tests](tests/contract.rs) and [crate boundary](boundary.toml).

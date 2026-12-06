@@ -103,6 +103,37 @@ fn loaded(path: &Path, marked: bool) -> Cell {
     loaded_with(path, marked, "[]", &[]).0
 }
 
+/// Load the recorded scans through the tenant’s observations route.
+pub(super) fn load_scans(
+    tenant: &Tenant<NativeEngine>,
+    tokens: &TokenPrincipals,
+    sources: &str,
+    admin: &str,
+) -> (Connect, Response) {
+    let vars = json!({
+        "NORN_S3_ENDPOINT": "https://storage.example.test",
+        "NORN_S3_BUCKET": "uploads-bucket",
+        "NORN_S3_ACCESS_KEY_ID": "key-id",
+        "NORN_S3_SECRET_ACCESS_KEY": "secret",
+    });
+    let mut connect = Connect::new(tenant.scope(), sources, &vars.to_string())
+        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"));
+    let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
+        .expect("snapshot");
+    let request = http_request(
+        "POST",
+        "/v1/observations:load",
+        QUERY,
+        Some(admin),
+        NOW,
+        &scans,
+    );
+    let routed = connect
+        .route(tenant.serving_host(), tokens, &request, NOW * 1000)
+        .expect("a connect route");
+    (connect, routed.response)
+}
+
 /// [`loaded`] with the connections `sources` (`NORN_SOURCES`) and `extra`
 /// artifacts provisioned after the pack; the cell's connect module too.
 fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Cell, Connect) {
@@ -119,34 +150,8 @@ fn loaded_with(path: &Path, marked: bool, sources: &str, extra: &[Value]) -> (Ce
     let provisioned = cell.send("POST", PROVISION_PATH, &user("owner"), &body);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
 
-    let vars = json!({
-        "NORN_S3_ENDPOINT": "https://storage.example.test",
-        "NORN_S3_BUCKET": "uploads-bucket",
-        "NORN_S3_ACCESS_KEY_ID": "key-id",
-        "NORN_S3_SECRET_ACCESS_KEY": "secret",
-    });
-    let mut connect = Connect::new(&scope(), sources, &vars.to_string())
-        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"));
-    let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
-        .expect("snapshot");
-    let admin = user("admin");
-    let request = http_request(
-        "POST",
-        "/v1/observations:load",
-        QUERY,
-        Some(&admin),
-        NOW,
-        &scans,
-    );
-    let routed = connect
-        .route(
-            cell.tenant.serving_host(),
-            &cell.tokens,
-            &request,
-            NOW * 1000,
-        )
-        .expect("a connect route");
-    assert_eq!(routed.response.status, 200, "{}", routed.response.body);
+    let (connect, response) = load_scans(&cell.tenant, &cell.tokens, sources, &user("admin"));
+    assert_eq!(response.status, 200, "{}", response.body);
     (cell, connect)
 }
 

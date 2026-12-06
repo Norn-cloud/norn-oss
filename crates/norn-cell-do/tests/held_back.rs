@@ -39,7 +39,6 @@ use std::path::{Path, PathBuf};
 
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::connect::Connect;
 use norn_cell_do::principal::TokenPrincipals;
 use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
@@ -178,35 +177,8 @@ fn loaded_with(path: &Path, handle_key: Option<&[u8]>) -> Cell {
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     assert_eq!(cell.tenant.action_policy_error(), None);
 
-    let vars = json!({
-        "NORN_S3_ENDPOINT": "https://storage.example.test",
-        "NORN_S3_BUCKET": "uploads-bucket",
-        "NORN_S3_ACCESS_KEY_ID": "key-id",
-        "NORN_S3_SECRET_ACCESS_KEY": "secret",
-    });
-    let mut connect = Connect::new(&scope(), "[]", &vars.to_string())
-        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"));
-    let scans = std::fs::read_to_string(root().join("fixtures/documents/scans.snapshot.json"))
-        .expect("snapshot");
-    let admin = user("admin");
-    let request = http_request(
-        "POST",
-        "/v1/observations:load",
-        QUERY,
-        Some(&admin),
-        NOW,
-        &scans,
-    );
-    let routed = connect
-        .route(
-            cell.tenant.serving_host(),
-            &cell.tokens,
-            &request,
-            NOW * 1000,
-        )
-        .expect("a connect route");
-    assert_eq!(routed.response.status, 200, "{}", routed.response.body);
-    let landed: Value = serde_json::from_str(&routed.response.body).unwrap();
+    let (_, response) = super::inbox::load_scans(&cell.tenant, &cell.tokens, "[]", &user("admin"));
+    let landed = crate::hosted::expect_document(&response, 200);
     assert_eq!(landed["landed"], landed["rows"], "{landed}");
     cell
 }

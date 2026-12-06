@@ -225,8 +225,7 @@ fn an_ad_hoc_answer_applies_d53_per_bucket() {
         );
     }
     let viewer = evaluate(&cell, VIEWER, &question("silver"));
-    assert_eq!(viewer.status, 200, "{}", viewer.body);
-    let viewer = json_of(&viewer);
+    let viewer = crate::hosted::expect_document(&viewer, 200);
     let admin = json_of(&evaluate(&cell, ADMIN, &question("silver")));
     assert_ne!(viewer["rows"].as_object().unwrap().len(), 0);
     for (bucket, row) in viewer["rows"].as_object().unwrap() {
@@ -292,8 +291,7 @@ fn an_ungranted_metric_is_the_opaque_denial_never_a_diagnostic() {
     assert_eq!(trace.body, baseline.body);
     cell.runtime.ungranted = None;
     let refused = evaluate(&cell, ADMIN, &inadmissible);
-    assert_eq!(refused.status, 422, "{}", refused.body);
-    let refused = json_of(&refused);
+    let refused = crate::hosted::expect_document(&refused, 422);
     assert_eq!(refused["code"], "question.refused");
     let diagnostics = refused["diagnostics"].as_array().unwrap();
     assert_ne!(diagnostics.len(), 0);
@@ -357,8 +355,7 @@ fn an_undeclared_metric_is_a_diagnostic_only_for_a_caller_who_reads_every_metric
     let mut undeclared = question("gold");
     undeclared["aggregate"] = json!([{"metric": "demo.margin"}]);
     let refused = evaluate(&cell, ADMIN, &undeclared);
-    assert_eq!(refused.status, 422, "{}", refused.body);
-    let refused = json_of(&refused);
+    let refused = crate::hosted::expect_document(&refused, 422);
     assert_eq!(refused["code"], "question.refused");
     let unknown: Vec<&Value> = refused["diagnostics"]
         .as_array()
@@ -402,8 +399,7 @@ fn the_question_catalog_lists_only_what_the_caller_may_read() {
             .collect::<Vec<_>>()
     };
     let read = call(&cell, "GET", "/v1/questions:catalog", ADMIN, "");
-    assert_eq!(read.status, 200, "{}", read.body);
-    let catalog = json_of(&read);
+    let catalog = crate::hosted::expect_document(&read, 200);
     assert_eq!(
         names(&catalog),
         ["demo.input", "demo.recovered", "demo.yield"]

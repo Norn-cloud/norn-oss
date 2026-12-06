@@ -23,7 +23,7 @@ use norn_api::object_routes::{
 };
 use norn_api::privacy::DisclosedObjectQueryPage as Page;
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::CellScope;
 use norn_api::{object_facets as facets, object_profile as profile};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::{BindingIndexSpec, CellError, CellStore, FactWriteRow, ObjectRecord, StoreOptions};
@@ -39,18 +39,8 @@ use std::sync::{
 /// Rows `pop` holds Population on but not Values.
 const WITHHELD: [&str; 2] = ["R-03", "R-06"];
 
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
+use crate::cell_fixture::demo_query as scope;
+use crate::cell_fixture::demo_scope as physical;
 
 /// `full` reads everything; `pop` reads every row's existence and the values
 /// of every row but [`WITHHELD`]; `few` reads only the `R-` rows.
@@ -171,22 +161,19 @@ fn counted_host(rows: &[FactWriteRow], calls: Arc<AtomicUsize>) -> (Host, tempfi
     let path = directory.path().join("cell.sqlite");
     let object = nullable_type();
     let model = query_model();
-    let artifact = json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
+    let artifact = crate::cell_fixture::conversion_entity(&object);
     let key = physical().key();
     {
         let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&vec![artifact]).unwrap(),
-                    "synthetic-query-v1",
-                    CLOCK,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
+        crate::cell_fixture::install_fixture(
+            &mut store,
+            &model,
+            &key,
+            serde_json::to_string(&vec![artifact]).unwrap(),
+            "synthetic-query-v1",
+            CLOCK,
+        )
+        .unwrap();
         for (index, writes) in rows.chunks(48).enumerate() {
             let at = CLOCK + u64::try_from(index).unwrap();
             let batch = crate::cell_fixture::writes(key.clone(), at, writes.to_vec());

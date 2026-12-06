@@ -1,6 +1,6 @@
 //! Skeleton guard: enforces `knowledge/architecture/build-plan-2026-09-09/SKELETON.md`.
 //!
-//! Checks crate boundaries against `cargo metadata`, validates `boundary.json` layout,
+//! Checks crate boundaries against `cargo metadata`, validates `boundary.toml` layout,
 //! and enforces the shrink-only baselines.
 //! # What is checked, per dependency kind
 //!

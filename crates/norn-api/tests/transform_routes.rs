@@ -14,7 +14,6 @@ use super::hosted_read::Mapping;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::refusal::Refusal;
-use norn_api::scope::{CellScope, ScopeQuery};
 use norn_api::transform_routes::{
     NornRefresh, TransformRowsParams, get_transform_plan, get_transform_row_lineage,
     get_transform_rows, refresh_transform,
@@ -34,22 +33,8 @@ const STORED: &str = "shop.revenue_stored";
 const CLOCK: u64 = 1_792_972_800_000;
 const NOW: LogicalTime = LogicalTime::from_millis(CLOCK);
 
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
+use crate::cell_fixture::{demo_query as scope, demo_scope as physical};
 
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
-
-/// `full` reads everything; `pop` may count customer `c-north` but not read
-/// it; `noview` has no grant on the transform; `nocust` none on customers.
 struct Policy;
 impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -181,7 +166,11 @@ fn link(order: &str, customer: &str) -> LinkChange {
     }
 }
 
-fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
+fn transform_host(
+    definitions: &[Value],
+    receipt: &str,
+    batch: &CommitBatch,
+) -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let objects: Vec<ObjectTypeDef> = types()
@@ -189,47 +178,49 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
         .map(|value| serde_json::from_value(value).unwrap())
         .collect();
     let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
-    let key = physical().key();
-    let amount = |text: &str| V::from(Decimal::parse(text).unwrap());
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&definitions()).unwrap(),
-                    "synthetic-transform-v1",
-                    CLOCK,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
-        store
-            .commit(&CommitBatch {
-                writes: vec![
-                    put("shop.Customer", "c-north", &[("region", V::from("north"))]),
-                    put("shop.Customer", "c-south", &[("region", V::from("south"))]),
-                    put("shop.Order", "o1", &[("amount", amount("10.00"))]),
-                    put("shop.Order", "o2", &[("amount", amount("2.50"))]),
-                    put("shop.Order", "o3", &[("amount", amount("4.00"))]),
-                    put("shop.Order", "o4", &[("amount", amount("1.00"))]),
-                ],
-                links: vec![
-                    link("o1", "c-north"),
-                    link("o2", "c-north"),
-                    link("o3", "c-south"),
-                ],
-                ..crate::cell_fixture::main_batch(key, CLOCK)
-            })
-            .unwrap();
+        crate::cell_fixture::install_fixture(
+            &mut store,
+            &model,
+            &batch.scope,
+            serde_json::to_string(definitions).unwrap(),
+            receipt,
+            CLOCK,
+        )
+        .unwrap();
+        store.commit(batch).unwrap();
     }
     let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
     (host, directory)
+}
+
+fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
+    let amount = |text: &str| V::from(Decimal::parse(text).unwrap());
+    transform_host(
+        &definitions(),
+        "synthetic-transform-v1",
+        &CommitBatch {
+            writes: vec![
+                put("shop.Customer", "c-north", &[("region", V::from("north"))]),
+                put("shop.Customer", "c-south", &[("region", V::from("south"))]),
+                put("shop.Order", "o1", &[("amount", amount("10.00"))]),
+                put("shop.Order", "o2", &[("amount", amount("2.50"))]),
+                put("shop.Order", "o3", &[("amount", amount("4.00"))]),
+                put("shop.Order", "o4", &[("amount", amount("1.00"))]),
+            ],
+            links: vec![
+                link("o1", "c-north"),
+                link("o2", "c-north"),
+                link("o3", "c-south"),
+            ],
+            ..crate::cell_fixture::main_batch(physical().key(), CLOCK)
+        },
+    )
 }
 
 /// an id created as `shop.RushOrder`, then deleted. Its
@@ -314,16 +305,18 @@ fn params(limit: Option<&str>, after: Option<&str>) -> TransformRowsParams {
 #[test]
 fn rows_page_with_lineage_under_the_installed_plan() {
     let (host, _directory) = host();
-    let page = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &params(None, None),
-        &Mapping,
-        NOW,
-    )
-    .expect("rows");
+    let rows = |limit, after| {
+        get_transform_rows(
+            &host,
+            &scope(),
+            Some("full"),
+            TRANSFORM,
+            &params(limit, after),
+            &Mapping,
+            NOW,
+        )
+    };
+    let page = rows(None, None).expect("rows");
     assert!(page.complete);
     assert_eq!(page.grain, ["region"]);
     assert_eq!(page.total_rows, 3);
@@ -345,39 +338,12 @@ fn rows_page_with_lineage_under_the_installed_plan() {
     assert_eq!(revenue.additivity, "additive");
     assert_eq!(revenue.origins[0].property, "amount");
 
-    let first = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &params(Some("1"), None),
-        &Mapping,
-        NOW,
-    )
-    .expect("first page");
+    let first = rows(Some("1"), None).expect("first page");
     let cursor = first.next_after.as_deref().expect("more rows");
-    let second = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &params(Some("2"), Some(cursor)),
-        &Mapping,
-        NOW,
-    )
-    .expect("second page");
+    let second = rows(Some("2"), Some(cursor)).expect("second page");
     assert_eq!(second.rows.len(), 2);
     assert_eq!(second.next_after, None);
-    let forged = get_transform_rows(
-        &host,
-        &scope(),
-        Some("full"),
-        TRANSFORM,
-        &params(None, Some("0:nope")),
-        &Mapping,
-        NOW,
-    )
-    .expect_err("a cursor from another snapshot");
+    let forged = rows(None, Some("0:nope")).expect_err("a cursor from another snapshot");
     assert_eq!(forged.code, "transform.snapshot_moved");
 
     let lineage = get_transform_row_lineage(
@@ -586,62 +552,32 @@ fn host_with_dynamic_region_marking(
     filtered_id: &str,
     secret: &[u8],
 ) -> (DevHost<NativeEngine>, tempfile::TempDir) {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let objects: Vec<ObjectTypeDef> = types()
-        .into_iter()
-        .map(|value| serde_json::from_value(value).unwrap())
-        .collect();
-    let model = norn_cell::Model::from_definitions(&objects, &[]).unwrap();
-    let key = physical().key();
     let defs = dynamic_marking_definitions(filtered_id);
-    {
-        let mut store =
-            CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&defs).unwrap(),
-                    "dynamic-transform-markings-v1",
-                    CLOCK,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
-        store
-            .commit(&CommitBatch {
-                writes: vec![
-                    put("shop.Customer", "c-north", &[("region", V::from("north"))]),
-                    put(
-                        "shop.Order",
-                        "o1",
-                        &[("amount", V::from(Decimal::parse("10.00").unwrap()))],
-                    ),
-                ],
-                links: vec![link("o1", "c-north")],
-                events: vec![
-                    V::from_json(json!({
-                        "type": "observation.recorded",
-                        "mapped": [{
-                            "objectType": "shop.Customer",
-                            "key": "c-north",
-                            "propertyProvenance": {"region": {"markings": ["pii.region"]}}
-                        }]
-                    }))
-                    .unwrap(),
-                ],
-                ..crate::cell_fixture::main_batch(key, CLOCK)
-            })
-            .unwrap();
-    }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(Policy)
-        .with_pseudonym_secret(Some(secret));
-    (host, directory)
+    let batch = CommitBatch {
+        writes: vec![
+            put("shop.Customer", "c-north", &[("region", V::from("north"))]),
+            put(
+                "shop.Order",
+                "o1",
+                &[("amount", V::from(Decimal::parse("10.00").unwrap()))],
+            ),
+        ],
+        links: vec![link("o1", "c-north")],
+        events: vec![
+            V::from_json(json!({
+                "type": "observation.recorded",
+                "mapped": [{
+                    "objectType": "shop.Customer",
+                    "key": "c-north",
+                    "propertyProvenance": {"region": {"markings": ["pii.region"]}}
+                }]
+            }))
+            .unwrap(),
+        ],
+        ..crate::cell_fixture::main_batch(physical().key(), CLOCK)
+    };
+    let (host, directory) = transform_host(&defs, "dynamic-transform-markings-v1", &batch);
+    (host.with_pseudonym_secret(Some(secret)), directory)
 }
 
 #[test]

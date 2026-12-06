@@ -23,39 +23,13 @@ use super::step_cell;
 use std::collections::BTreeMap;
 
 use super::quint_itf::{int, map, str_map, traces};
-use super::step_cell::{
-    APPROVER, Cell, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, call, cell, melt_body,
-};
+use super::step_cell::{APPROVER, Cell, NAMES, NOW, OPERATOR, REVOKED, call, cell, melt_body};
 use norn_cell_do::principal::FixturePrincipals;
 use serde_json::{Value, json};
 
-const APPROVAL_ID: &str = "ops.melt_approval";
-
 /// The approval gating the melt action, deciders `admin`.
 fn gate(cell: &Cell) {
-    let mut body = json!({ "kind": "approval", "id": APPROVAL_ID, "payload": {
-        "action": MELT_ACTION,
-        "decider": { "roles": ["admin"] },
-        "question": "Convert this melt?",
-        "risk": "high",
-    }});
-    let (status, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{admitted}");
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    super::approvals::gate(cell, None);
 }
 
 /// Install `set` as the next definitions revision.
@@ -94,13 +68,7 @@ fn melt_status(cell: &Cell, c: i64) -> u16 {
 
 /// The requester makes call `c` (or retries it).
 fn request(cell: &Cell, c: i64) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/actions/{MELT_ACTION}"),
-        OPERATOR,
-        &body(c),
-    )
+    crate::step_cell::call_melt(cell, OPERATOR, &body(c))
 }
 
 fn decision_id(parked: &Value) -> String {

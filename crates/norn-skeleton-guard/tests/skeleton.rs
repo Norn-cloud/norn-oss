@@ -126,7 +126,12 @@ fn required_surface_boundary_files_are_enforced() {
         let path = dir.path().join(surface);
         std::fs::create_dir_all(&path).expect("surface");
         std::fs::write(path.join("README.md"), "").expect("README");
-        std::fs::write(path.join("boundary.json"), "").expect("boundary");
+        let file = if *surface == "tools/norn-ts" {
+            "boundary.toml"
+        } else {
+            "boundary.json"
+        };
+        std::fs::write(path.join(file), "").expect("boundary");
     }
     assert_eq!(check_layout(dir.path(), &metadata), []);
 }

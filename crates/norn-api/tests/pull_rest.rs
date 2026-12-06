@@ -132,18 +132,18 @@ fn sync<E: SqlEngine>(
     }
 }
 
-fn done(step: Step) -> RunSummary {
-    match step {
-        Step::Done(summary) => summary,
-        _ => panic!("expected completion"),
-    }
+pub(super) fn done(step: Step) -> RunSummary {
+    let Step::Done(summary) = step else {
+        panic!("expected completion: {step:?}");
+    };
+    summary
 }
 
-fn request(step: Step) -> HttpRequest {
-    match step {
-        Step::Request(request) => request,
-        _ => panic!("expected request"),
-    }
+pub(super) fn request(step: Step) -> HttpRequest {
+    let Step::Request(request) = step else {
+        panic!("expected request: {step:?}");
+    };
+    request
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
@@ -157,7 +157,7 @@ fn assert_fields(object: &RuntimeObject, fields: &[(&str, &str)]) {
     }
 }
 
-fn assert_sync_failure(summary: &RunSummary, code: &str) {
+pub(super) fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(summary.outcome, "failed");
     let error = summary.error.as_ref().expect("failed run");
     assert_eq!(error.0, code);

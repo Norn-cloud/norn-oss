@@ -174,6 +174,16 @@ mod tests {
         ]))
     }
 
+    fn full_holding(name: &str, key: &str, modified: &str) -> Value {
+        json!({
+            "name": name, "modified": modified, "custom_norn_ref": key,
+            "resource_code": "GOLD", "quantity": 10.0, "unit": "g", "location": "north",
+            "item_ref": "demo/item/gold", "owner_ref": "demo/party/owner",
+            "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
+            "cost_currency": "USD", "valuation_method": "moving_average"
+        })
+    }
+
     fn seed_erpnext_datasets(host: &DevHost<NativeEngine>, skip: Option<&str>) {
         let full_profile = rest::profile("erpnext").expect("ERPNext profile");
         let mut full_pull = Pull::new(full_profile.clone(), BTreeMap::new(), Limits::default());
@@ -347,47 +357,64 @@ mod tests {
     }
 
     #[test]
-    fn patch_omitting_one_operand_of_multi_field_expression_fails_closed() {
-        let artifacts = erpnext_artifacts();
-        let mut mapping_doc = serde_json::to_value(load_artifact(
-            "fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json",
-        ))
-        .expect("mapping json");
-        let maps = mapping_doc["payload"]["maps"].as_array_mut().expect("maps");
-        let holding_map = maps
-            .iter_mut()
-            .find(|m| m["source"]["dataset"] == "Warehouse Lot Balance")
-            .expect("holding map");
-        let props = holding_map["properties"].as_array_mut().expect("props");
-        let rc = props
-            .iter_mut()
-            .find(|p| p["property"] == "resource_code")
-            .expect("resource_code");
-        rc["value"] = json!("input.resource_code + '-' + input.location");
-        let mapping: ArtifactEnvelope = serde_json::from_value(mapping_doc).expect("mapping");
-
-        let compiled = compile_mapping_artifact(&mapping, &artifacts, &[])
-            .expect("compile multi-field mapping");
-        let partial_doc = SourceDocument::from_json(
-            "Warehouse Lot Balance",
-            &json!({
+    fn patch_omitting_an_expression_input_fails_closed() {
+        let cases = [
+            (
+                erpnext_artifacts(),
+                load_artifact("fixtures/packs/erpnext-rest/artifacts/erpnext.rest.mapping.json"),
+                "resource_code",
+                json!("GOLD"),
+            ),
+            {
+                let artifacts = erpnext_patch_artifacts();
+                let mapping = artifacts
+                    .iter()
+                    .find(|a| a.artifact_id == "erpnext.rest.mapping")
+                    .expect("repinned mapping")
+                    .clone();
+                (artifacts, mapping, "quantity", json!(10.0))
+            },
+        ];
+        for (artifacts, mapping, supplied, value) in cases {
+            let mut wire = serde_json::to_value(mapping).expect("mapping json");
+            let holding = wire["payload"]["maps"]
+                .as_array_mut()
+                .expect("maps")
+                .iter_mut()
+                .find(|m| m["source"]["dataset"] == "Warehouse Lot Balance")
+                .expect("holding map");
+            if supplied == "resource_code" {
+                let property = holding["properties"]
+                    .as_array_mut()
+                    .expect("props")
+                    .iter_mut()
+                    .find(|p| p["property"] == "resource_code")
+                    .expect("resource_code");
+                property["value"] = json!("input.resource_code + '-' + input.location");
+            } else {
+                holding["when"] = json!("input.valuation_method == null");
+            }
+            let mapping = serde_json::from_value(wire).expect("mapping");
+            let compiled =
+                compile_mapping_artifact(&mapping, &artifacts, &[]).expect("compile mapping");
+            let mut input = json!({
                 "name": "WLB-00001",
-                "custom_norn_ref": "demo/holding/owner/north/gold",
-                "resource_code": "GOLD"
-            })
-            .to_string(),
-            None,
-        )
-        .expect("doc")
-        .with_mode(FeedMode::Patch);
-        let result = compiled.apply(
-            &[partial_doc],
-            &norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-        );
-        assert!(
-            result.is_err(),
-            "patch supplying only one operand of multi-field expression must fail closed"
-        );
+                "custom_norn_ref": "demo/holding/owner/north/gold"
+            });
+            input[supplied] = value;
+            let document =
+                SourceDocument::from_json("Warehouse Lot Balance", &input.to_string(), None)
+                    .expect("doc")
+                    .with_mode(FeedMode::Patch);
+            let result = compiled.apply(
+                &[document],
+                &norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
+            );
+            assert!(
+                result.is_err(),
+                "patch supplying only {supplied} must refuse"
+            );
+        }
     }
 
     #[test]
@@ -399,14 +426,8 @@ mod tests {
         uint_full.feeds[0].version_path = "/seq".into();
         uint_patch.feeds[0].version_path = "/seq".into();
         let key = "demo/holding/uint-link-test";
-        let v99 = json!({
-            "name": "WLB-UINT-1", "seq": 99,
-            "modified": "2026-11-12 18:00:00.000000", "custom_norn_ref": key,
-            "resource_code": "GOLD", "quantity": 10.0, "unit": "g", "location": "north",
-            "item_ref": "demo/item/gold", "owner_ref": "demo/party/owner",
-            "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
-            "cost_currency": "USD", "valuation_method": "moving_average"
-        });
+        let mut v99 = full_holding("WLB-UINT-1", key, "2026-11-12 18:00:00.000000");
+        v99["seq"] = json!(99);
         assert_eq!(
             ingest_patch_row(&host, &uint_full, &v99, T0.saturating_add(1)),
             MappingOutcome::Landed
@@ -423,47 +444,6 @@ mod tests {
         assert!(
             owners.is_empty(),
             "uint64 version 100 clear must supersede version 99 link claim: {owners:?}"
-        );
-    }
-
-    #[test]
-    fn patch_omitting_nullable_guard_input_fails_closed() {
-        let artifacts = erpnext_patch_artifacts();
-        let mut mapping_doc = serde_json::to_value(
-            artifacts
-                .iter()
-                .find(|a| a.artifact_id == "erpnext.rest.mapping")
-                .expect("repinned mapping"),
-        )
-        .expect("mapping json");
-        let maps = mapping_doc["payload"]["maps"].as_array_mut().expect("maps");
-        let holding_map = maps
-            .iter_mut()
-            .find(|m| m["source"]["dataset"] == "Warehouse Lot Balance")
-            .expect("holding map");
-        holding_map["when"] = json!("input.valuation_method == null");
-        let mapping: ArtifactEnvelope = serde_json::from_value(mapping_doc).expect("mapping");
-        let compiled =
-            compile_mapping_artifact(&mapping, &artifacts, &[]).expect("compile guarded map");
-        let omitted_guard_doc = SourceDocument::from_json(
-            "Warehouse Lot Balance",
-            &json!({
-                "name": "WLB-00001",
-                "custom_norn_ref": "demo/holding/owner/north/gold",
-                "quantity": 10.0
-            })
-            .to_string(),
-            None,
-        )
-        .expect("doc")
-        .with_mode(FeedMode::Patch);
-        let result = compiled.apply(
-            &[omitted_guard_doc],
-            &norn_ir::provenance::UtcTimestamp(RECORDED_AT.into()),
-        );
-        assert!(
-            result.is_err(),
-            "patch omitting a nullable guard field must fail closed instead of defaulting to null"
         );
     }
 
@@ -491,14 +471,8 @@ mod tests {
         seed_erpnext_datasets(&host, Some("Warehouse Lot Balance"));
 
         let key = "demo/holding/declared-uint64";
-        let v99 = json!({
-            "name": "WLB-DECL-1", "seq": "99",
-            "modified": "2026-11-12 18:00:00.000000", "custom_norn_ref": key,
-            "resource_code": "GOLD", "quantity": 10.0, "unit": "g", "location": "north",
-            "item_ref": "demo/item/gold", "owner_ref": "demo/party/owner",
-            "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
-            "cost_currency": "USD", "valuation_method": "moving_average"
-        });
+        let mut v99 = full_holding("WLB-DECL-1", key, "2026-11-12 18:00:00.000000");
+        v99["seq"] = json!("99");
         let mut unbound = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
         unbound.feeds[0].version_path = "/seq".into();
         let mut unbound_pull = Pull::new(unbound.clone(), BTreeMap::new(), Limits::default());
@@ -598,14 +572,11 @@ mod tests {
         seed_full_erpnext_snapshot(&host);
         let full_profile = holding_profile(FeedMode::FullSnapshot, VersionKind::Lexicographical);
         let patch_profile = holding_profile(FeedMode::Patch, VersionKind::Lexicographical);
-        let row = json!({
-            "name": "WLB-CONF-1", "modified": "2026-11-12 21:00:00.000000",
-            "custom_norn_ref": "demo/holding/conflict-mode",
-            "resource_code": "GOLD", "quantity": 10.0, "unit": "g", "location": "north",
-            "item_ref": "demo/item/gold", "owner_ref": "demo/party/owner",
-            "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
-            "cost_currency": "USD", "valuation_method": "moving_average"
-        });
+        let row = full_holding(
+            "WLB-CONF-1",
+            "demo/holding/conflict-mode",
+            "2026-11-12 21:00:00.000000",
+        );
         assert_eq!(
             ingest_patch_row(&host, &full_profile, &row, T0.saturating_add(1)),
             MappingOutcome::Landed
@@ -646,15 +617,8 @@ mod tests {
         let mut uint_profile = holding_profile(FeedMode::FullSnapshot, VersionKind::Uint64);
         uint_profile.feeds[0].version_path = "/seq".into();
         let key = "demo/holding/conflict-canon-ver";
-        let row_99 = json!({
-            "name": "WLB-CANON-1", "seq": "99",
-            "modified": "2026-11-12 21:00:00.000000",
-            "custom_norn_ref": key,
-            "resource_code": "GOLD", "quantity": 10.0, "unit": "g", "location": "north",
-            "item_ref": "demo/item/gold", "owner_ref": "demo/party/owner",
-            "custodian_ref": "demo/party/custodian", "stock_cost": 100.0,
-            "cost_currency": "USD", "valuation_method": "moving_average"
-        });
+        let mut row_99 = full_holding("WLB-CANON-1", key, "2026-11-12 21:00:00.000000");
+        row_99["seq"] = json!("99");
         assert_eq!(
             ingest_patch_row(&host, &uint_profile, &row_99, T0.saturating_add(1)),
             MappingOutcome::Landed

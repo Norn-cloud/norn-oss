@@ -1,9 +1,0 @@
-{
-  "imports": [
-    "checker-wasm-abi",
-    "effect@4.2.0",
-    "typescript@5.9.3"
-  ],
-  "definitions_io": false,
-  "dependency_pins": "exact"
-}

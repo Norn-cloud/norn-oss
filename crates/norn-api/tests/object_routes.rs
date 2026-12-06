@@ -29,18 +29,8 @@ const QUARANTINED: &str = "SYN-MELT-15-1";
 /// The only rows `few` may read.
 const FEW: [&str; 3] = ["SYN-MELT-00-0", "SYN-MELT-05-0", "SYN-MELT-10-0"];
 
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
-fn scope() -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-    }
-}
+use crate::cell_fixture::demo_query as scope;
+use crate::cell_fixture::demo_scope as physical;
 
 /// `reader` reads every row; `partial` is denied Values on one row; `few`
 /// reads the collection and only the rows in [`FEW`].
@@ -107,23 +97,20 @@ fn host_with(hidden: usize) -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let (model, object) = quality_model();
-    let artifact = json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
+    let artifact = crate::cell_fixture::conversion_entity(&object);
     let key = physical().key();
     {
         let mut store =
             CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
-        store
-            .install_definitions(
-                model.clone(),
-                crate::cell_fixture::retained(
-                    serde_json::to_string(&vec![artifact]).unwrap(),
-                    "synthetic-quality-v1",
-                    query_support::CLOCK,
-                ),
-                Some(0),
-                &key,
-            )
-            .unwrap();
+        crate::cell_fixture::install_fixture(
+            &mut store,
+            &model,
+            &key,
+            serde_json::to_string(&vec![artifact]).unwrap(),
+            "synthetic-quality-v1",
+            query_support::CLOCK,
+        )
+        .unwrap();
         store
             .commit(&CommitBatch {
                 world: MAIN_WORLD.into(),

@@ -27,10 +27,7 @@ use norn_cell_do::server::{self, Response};
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::MetricDefinition;
-use norn_kernel::authz::{
-    self, ActorKind, AuthzSchema, CapabilityGrant, Pdp, PdpActionAuthorizer, PdpDecision,
-    ResourceInput, ScopeKey,
-};
+use norn_kernel::authz::{self, ActorKind, Pdp, PdpActionAuthorizer, PdpDecision, ResourceInput};
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, FactKey,
@@ -38,12 +35,48 @@ use norn_kernel::{
 use serde_json::{Value, json};
 
 use super::action_cell::{DERIVES_LOSS, MELT, MELT_ACTION, OMITS_LOSS, melt_body, melt_store};
+use super::step_cell::{key, melt_pdp};
 
 const OPERATOR: &str = "Bearer fixture:operator@demo";
 const VIEWER: &str = "Bearer fixture:viewer@demo";
 const NAMES: &[(&str, &[&str])] = &[("operator@demo", &["member"]), ("viewer@demo", &["viewer"])];
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 const ROUTE: &str = "/v1/actions/constitution.melt.convert";
+
+const INVALID_KEY: &str = r#"{"input":{},"idempotencyKey":""}"#;
+const UNKNOWN_ACTION: &str = "/v1/actions/constitution.melt.unknown";
+const FOREIGN_SCOPE: &str = "orgId=org_other&environmentId=dev";
+const STALE_SCOPE: &str = "orgId=org_demo&environmentId=dev&version=99";
+
+fn studio_refusals(cell: &Cell, body: &str) -> [(&'static str, (u16, Value)); 5] {
+    let bad_input = |input, output, key| {
+        post(
+            cell,
+            Some(OPERATOR),
+            &melt_body("melt-4", input, output, key),
+        )
+    };
+    [
+        ("denied", post(cell, Some(VIEWER), body)),
+        ("invalidInput", bad_input("12,5", "10", "invalid-input")),
+        ("precondition", bad_input("4", "9", "precondition")),
+        (
+            "stale",
+            send(cell, "POST", ROUTE, STALE_SCOPE, Some(OPERATOR), body),
+        ),
+        (
+            "routeNotFound",
+            send(
+                cell,
+                "GET",
+                "/v1/actions/constitution.melt.convert/history",
+                SCOPE,
+                Some(OPERATOR),
+                "",
+            ),
+        ),
+    ]
+}
 
 fn fixture_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -59,62 +92,18 @@ fn load_or_bless_fixture() -> Value {
         let (commit_status, committed) = post(&first, Some(OPERATOR), &commit_body);
         assert_eq!(commit_status, 200, "{committed}");
         let changed = melt_body("melt-1", "12", "9", "4b7a2c1e-0000-4000-8000-000000000001");
-        let (conflict_status, conflict) = post(&first, Some(OPERATOR), &changed);
-        let (invalid_key_status, invalid_key) = post(
-            &first,
-            Some(OPERATOR),
-            r#"{"input":{},"idempotencyKey":""}"#,
-        );
-
+        let refusals = [
+            ("conflict", post(&first, Some(OPERATOR), &changed)),
+            ("invalidKey", post(&first, Some(OPERATOR), INVALID_KEY)),
+        ];
         let second = cell();
-        let refusal_body = melt_body("melt-4", "12", "10", "refusals");
-        let (denied_status, denied) = post(&second, Some(VIEWER), &refusal_body);
-        let (invalid_input_status, invalid_input) = post(
-            &second,
-            Some(OPERATOR),
-            &melt_body("melt-4", "12,5", "10", "invalid-input"),
-        );
-        let (precondition_status, precondition) = post(
-            &second,
-            Some(OPERATOR),
-            &melt_body("melt-4", "4", "9", "precondition"),
-        );
-        let (stale_status, stale) = send(
-            &second,
-            "POST",
-            ROUTE,
-            "orgId=org_demo&environmentId=dev&version=99",
-            Some(OPERATOR),
-            &refusal_body,
-        );
-        let (route_not_found_status, route_not_found) = send(
-            &second,
-            "GET",
-            "/v1/actions/constitution.melt.convert/history",
-            SCOPE,
-            Some(OPERATOR),
-            "",
-        );
-
-        let document = json!({
-            "committed": normalized(committed),
-            "conflict": conflict,
-            "status": {
-                "conflict": conflict_status,
-                "invalidKey": invalid_key_status,
-                "denied": denied_status,
-                "invalidInput": invalid_input_status,
-                "precondition": precondition_status,
-                "stale": stale_status,
-                "routeNotFound": route_not_found_status,
-            },
-            "denied": denied,
-            "invalidInput": invalid_input,
-            "precondition": precondition,
-            "stale": stale,
-            "routeNotFound": route_not_found,
-            "invalidKey": invalid_key,
-        });
+        let body = melt_body("melt-4", "12", "10", "refusals");
+        let mut document = json!({"committed": normalized(committed), "status": {}});
+        for (name, (status, refusal)) in refusals.into_iter().chain(studio_refusals(&second, &body))
+        {
+            document["status"][name] = json!(status);
+            document[name] = refusal;
+        }
         let path = fixture_path();
         let text = format!("{}\n", serde_json::to_string_pretty(&document).unwrap());
         let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
@@ -122,16 +111,6 @@ fn load_or_bless_fixture() -> Value {
         std::fs::rename(&tmp, &path).unwrap();
     }
     serde_json::from_str(&std::fs::read_to_string(fixture_path()).unwrap()).unwrap()
-}
-
-fn key() -> ScopeKey {
-    ScopeKey {
-        org: "org_demo".into(),
-        environment: Some("dev".into()),
-        tenant: None,
-        workspace: None,
-        business_unit: None,
-    }
 }
 
 /// Server policy: the kernel's Cedar PDP, compiled from an `AccessIR` rule
@@ -144,51 +123,8 @@ struct CellPolicy {
 
 impl CellPolicy {
     fn compile(store: &CellStore<NativeEngine>) -> Self {
-        let types: Vec<_> = store
-            .model()
-            .object_types()
-            .filter(|object_type| object_type.name.as_str() == MELT)
-            .cloned()
-            .collect();
-        let interfaces: Vec<_> = store.model().interfaces().cloned().collect();
-        let action: norn_ir::ActionRoot = serde_json::from_value(
-            serde_json::from_str::<Value>(include_str!(
-                "../../norn-cell/tests/fixtures/constitution.json"
-            ))
-            .unwrap()["withLoss"][2]["payload"]
-                .clone(),
-        )
-        .unwrap();
-        let projection = norn_projections::project_cedar_schema(
-            &types,
-            &interfaces,
-            std::slice::from_ref(&action),
-        );
-        let host = norn_projections::project_host_access_schema(&types);
-        let schema =
-            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-                .unwrap();
-        let access: norn_ir::access::AccessIr = serde_json::from_value(json!({
-            "accessVersion": "0.1",
-            "policyId": "test.melt.access",
-            "rules": [
-                {"ruleId": "convert", "actions": [MELT_ACTION], "resourceType": MELT,
-                 "scope": {"dimensions": ["org", "environment"]}, "allOf": []},
-                {"ruleId": "read_melt", "actions": ["norn.read"], "resourceType": MELT,
-                 "scope": {"dimensions": ["org", "environment"]}, "allOf": []}
-            ]
-        }))
-        .unwrap();
-        let grants = [CapabilityGrant {
-            subject_id: "operator@demo".into(),
-            actor_kind: ActorKind::User,
-            agent_session_id: None,
-            scope: Some(key()),
-            capabilities: vec![MELT_ACTION.into(), "norn.read".into()],
-            binding: None,
-        }];
         Self {
-            pdp: Pdp::new(authz::compile(&schema, &access).unwrap(), &grants).unwrap(),
+            pdp: melt_pdp(store, "test.melt.access", &["operator@demo"]),
         }
     }
 
@@ -396,7 +332,7 @@ fn studio_call_commits_replays_and_matches_the_client_contract() {
     served(
         &fixture,
         "invalidKey",
-        &post(&cell, Some(OPERATOR), r#"{"input":{},"idempotencyKey":""}"#),
+        &post(&cell, Some(OPERATOR), INVALID_KEY),
     );
 }
 
@@ -419,49 +355,19 @@ fn studio_refusals_match_the_client_contract() {
     let fixture = load_or_bless_fixture();
     let cell = cell();
     let body = melt_body("melt-4", "12", "10", "refusals");
-    let unknown = "/v1/actions/constitution.melt.unknown";
     served(
         &fixture,
         "denied",
-        &send(&cell, "POST", unknown, SCOPE, Some(OPERATOR), &body),
+        &send(&cell, "POST", UNKNOWN_ACTION, SCOPE, Some(OPERATOR), &body),
     );
-    served(&fixture, "denied", &post(&cell, Some(VIEWER), &body));
-    let foreign = "orgId=org_other&environmentId=dev";
     served(
         &fixture,
         "denied",
-        &send(&cell, "POST", ROUTE, foreign, Some(OPERATOR), &body),
+        &send(&cell, "POST", ROUTE, FOREIGN_SCOPE, Some(OPERATOR), &body),
     );
-    let invalid = melt_body("melt-4", "12,5", "10", "invalid-input");
-    served(
-        &fixture,
-        "invalidInput",
-        &post(&cell, Some(OPERATOR), &invalid),
-    );
-    let above = melt_body("melt-4", "4", "9", "precondition");
-    served(
-        &fixture,
-        "precondition",
-        &post(&cell, Some(OPERATOR), &above),
-    );
-    let pinned = "orgId=org_demo&environmentId=dev&version=99";
-    served(
-        &fixture,
-        "stale",
-        &send(&cell, "POST", ROUTE, pinned, Some(OPERATOR), &body),
-    );
-    served(
-        &fixture,
-        "routeNotFound",
-        &send(
-            &cell,
-            "GET",
-            "/v1/actions/constitution.melt.convert/history",
-            SCOPE,
-            Some(OPERATOR),
-            "",
-        ),
-    );
+    for (name, response) in studio_refusals(&cell, &body) {
+        served(&fixture, name, &response);
+    }
     let (status, first) = post(&cell, Some(OPERATOR), &body);
     assert_eq!(
         (status, first["outcome"].as_str()),
@@ -473,38 +379,26 @@ fn studio_refusals_match_the_client_contract() {
 fn the_route_refuses_before_any_effect() {
     let cell = cell();
     let body = melt_body("melt-2", "12", "10", "refusals");
-    let denied = |(status, document): (u16, Value)| {
+    for (path, scope, auth) in [
+        (ROUTE, SCOPE, None),
+        (ROUTE, SCOPE, Some("Bearer fixture:nobody@demo")),
+        (ROUTE, FOREIGN_SCOPE, Some(OPERATOR)),
+        (UNKNOWN_ACTION, SCOPE, Some(OPERATOR)),
+    ] {
+        let (status, document) = send(&cell, "POST", path, scope, auth, &body);
         assert_eq!(status, 403, "{document}");
         assert_eq!(document["code"], "authz.denied");
-    };
-    denied(post(&cell, None, &body));
-    denied(post(&cell, Some("Bearer fixture:nobody@demo"), &body));
-    denied(send(
-        &cell,
-        "POST",
-        ROUTE,
-        "orgId=org_other&environmentId=dev",
-        Some(OPERATOR),
-        &body,
-    ));
+    }
     let unknown = |authorization| {
         send_raw(
             &cell,
             "POST",
-            "/v1/actions/constitution.melt.unknown",
+            UNKNOWN_ACTION,
             SCOPE,
             Some(authorization),
             &body,
         )
     };
-    denied(send(
-        &cell,
-        "POST",
-        "/v1/actions/constitution.melt.unknown",
-        SCOPE,
-        Some(OPERATOR),
-        &body,
-    ));
     let forbidden = send_raw(&cell, "POST", ROUTE, SCOPE, Some(VIEWER), &body);
     assert_eq!(forbidden, unknown(VIEWER));
     assert_eq!(forbidden, unknown(OPERATOR));
@@ -514,41 +408,44 @@ fn the_route_refuses_before_any_effect() {
         (status, violated["code"].as_str()),
         (422, Some("core.laws.violated"))
     );
-    let (status, stale) = send(
-        &cell,
-        "POST",
-        ROUTE,
-        "orgId=org_demo&environmentId=dev&version=99",
-        Some(OPERATOR),
-        &body,
-    );
-    assert_eq!((status, stale["code"].as_str()), (409, Some("defs.stale")));
     let oversized = format!(
         r#"{{"input":{{"id":"{}"}},"idempotencyKey":"big"}}"#,
         "x".repeat(norn_api::actions::MAX_ACTION_BODY_BYTES)
     );
-    let (status, large) = post(&cell, Some(OPERATOR), &oversized);
-    assert_eq!(
-        (status, large["code"].as_str()),
-        (413, Some("request.too_large"))
-    );
-    let (status, method) = send(&cell, "GET", ROUTE, SCOPE, Some(OPERATOR), "");
-    assert_eq!(
-        (status, method["code"].as_str()),
-        (405, Some("route.method_not_allowed"))
-    );
-    let (status, unknown) = send(
-        &cell,
-        "POST",
-        "/v1/actions/a/b",
-        SCOPE,
-        Some(OPERATOR),
-        &body,
-    );
-    assert_eq!(
-        (status, unknown["code"].as_str()),
-        (404, Some("route.not_found"))
-    );
+    for (method, path, scope, input, expected, code) in [
+        (
+            "POST",
+            ROUTE,
+            "orgId=org_demo&environmentId=dev&version=99",
+            body.as_str(),
+            409,
+            "defs.stale",
+        ),
+        (
+            "POST",
+            ROUTE,
+            SCOPE,
+            oversized.as_str(),
+            413,
+            "request.too_large",
+        ),
+        ("GET", ROUTE, SCOPE, "", 405, "route.method_not_allowed"),
+        (
+            "POST",
+            "/v1/actions/a/b",
+            SCOPE,
+            body.as_str(),
+            404,
+            "route.not_found",
+        ),
+    ] {
+        let (status, response) = send(&cell, method, path, scope, Some(OPERATOR), input);
+        assert_eq!(
+            (status, response["code"].as_str()),
+            (expected, Some(code)),
+            "{response}"
+        );
+    }
     let (status, first) = post(&cell, Some(OPERATOR), &body);
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["outcome"], "committed");

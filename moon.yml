@@ -113,6 +113,8 @@ tasks:
       mutex: native-cargo
   features:
     command: "bash scripts/ci/features.sh"
+    env:
+      CARGO_TARGET_DIR: "target/ci-features"
     inputs:
       - "group://rust-shared"
       - "group://crates-features"
@@ -123,7 +125,6 @@ tasks:
     deps:
       - "scripts:fixtures"
     options:
-      mutex: native-cargo
       runFromWorkspaceRoot: true
   duckdb:
     command: "bash scripts/ci/duckdb.sh"

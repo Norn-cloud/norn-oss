@@ -92,6 +92,7 @@ guards! {
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
     SpecLinks, "spec-links";
+    TomlFirst, "toml-first", WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -453,6 +454,7 @@ impl Workspace<'_> {
             Guard::ProofHygiene => workspace_files::proof(self.root, inputs.files, inputs.graph()),
             Guard::AlchemyOnlyIac => workspace_files::alchemy(self.root, inputs.files),
             Guard::SpecLinks => workspace_files::spec_links(self.root),
+            Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
             Guard::Perf | Guard::Money | Guard::DeadVariants | Guard::DisclosureBoundary => {
                 Ok(source_guards::check(
                     self.root,
@@ -545,7 +547,8 @@ impl Workspace<'_> {
                 | Guard::Money
                 | Guard::DeadVariants
                 | Guard::DisclosureBoundary
-                | Guard::SpecLinks => self.check_cached(spec, inputs)?,
+                | Guard::SpecLinks
+                | Guard::TomlFirst => self.check_cached(spec, inputs)?,
                 Guard::MachineBoundaries => policy::machine_boundaries(root, selected)?,
                 Guard::Ring0Boundary => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;

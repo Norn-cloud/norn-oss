@@ -80,13 +80,6 @@ mod tests {
             .unwrap()
     }
 
-    fn request(step: Step) -> norn_api::sources::HttpRequest {
-        let Step::Request(req) = step else {
-            panic!("expected request: {step:?}")
-        };
-        req
-    }
-
     fn respond<E: SqlEngine>(
         sources: &mut Sources,
         host: &DevHost<E>,
@@ -113,24 +106,13 @@ mod tests {
             .unwrap();
     }
 
-    fn done(step: Step) -> RunSummary {
-        let Step::Done(summary) = step else {
-            panic!("expected completion: {step:?}")
-        };
-        summary
-    }
-
-    fn failure(summary: RunSummary, code: &str) {
-        assert_eq!(summary.outcome, "failed");
-        assert_eq!(summary.error.unwrap().0, code);
-    }
-
     fn rest_sources(config: &str) -> Sources {
         Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS).unwrap()
     }
 
     use super::super::pull_rest::{
-        CFG as ERPNEXT_CONFIG, empty_page, profile_of, record, recorded_pages,
+        CFG as ERPNEXT_CONFIG, assert_sync_failure as failure, done, empty_page, profile_of,
+        record, recorded_pages, request,
     };
 
     fn sealed_page_for(system: &str, dataset: &str, now: u64) -> (Vec<SealedRow>, Watermark) {
@@ -286,7 +268,7 @@ mod tests {
         request(sources.step(&host, id, None, T0 + 1));
         let malformed = json!({"data": [], "pageInfo": {"hasNextPage": "false"}});
         failure(
-            done(respond(&mut sources, &host, id, T0 + 2, 200, &malformed)),
+            &done(respond(&mut sources, &host, id, T0 + 2, 200, &malformed)),
             "source.response_shape",
         );
         assert_eq!(cursors(&host, id)[&feed.dataset].cursor_json, checkpoint);
@@ -366,7 +348,7 @@ mod tests {
             .remove(dataset(&profile_of("erpnext"), &req.url))
             .unwrap();
         failure(
-            done(respond(&mut stale, &host, ERP, now + 50, status, &page)),
+            &done(respond(&mut stale, &host, ERP, now + 50, status, &page)),
             "source.lease_fenced",
         );
         assert!(!release(&host, ERP, &old));
@@ -391,7 +373,7 @@ mod tests {
             let fault = if after { ledger_fault } else { cursor_fault };
             fault.store(true, Ordering::Release);
             failure(
-                done(respond(&mut sources, &host, ERP, T0 + 1, status, &page)),
+                &done(respond(&mut sources, &host, ERP, T0 + 1, status, &page)),
                 "source.ingest",
             );
             let captured = cursors(&host, ERP);
@@ -688,7 +670,7 @@ mod tests {
         )
         .unwrap();
         claim(&mut b, ERP, T0);
-        failure(done(b.step(&host, ERP, None, T0)), "source.lease_fenced");
+        failure(&done(b.step(&host, ERP, None, T0)), "source.lease_fenced");
         assert_eq!(connection(&host, ERP, "status").as_str(), Some("syncing"));
     }
 

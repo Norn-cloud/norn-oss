@@ -75,6 +75,12 @@ pub(crate) fn json_of(response: &Response) -> Value {
 }
 
 #[track_caller]
+pub(crate) fn expect_document(response: &Response, status: u16) -> Value {
+    assert_eq!(response.status, status, "{}", response.body);
+    json_of(response)
+}
+
+#[track_caller]
 pub(crate) fn document(response: &Response) -> (u16, Value) {
     (response.status, json_of(response))
 }
