@@ -165,7 +165,8 @@ fn durable_watermark(raw: &str) -> Option<String> {
     }
     if let Ok(bound) = serde_json::from_str::<Bound<'_>>(raw) {
         return (bound.binding.len() == 64 && bound.binding.bytes().all(|c| c.is_ascii_hexdigit()))
-            .then(|| validate_cursor_json(bound.cursor.get())).flatten();
+            .then(|| validate_cursor_json(bound.cursor.get()))
+            .flatten();
     }
     validate_cursor_json(raw)
 }
@@ -176,8 +177,10 @@ fn strict_watermark_text_cursors(raw: &str) -> BTreeMap<String, String> {
     else {
         return BTreeMap::new();
     };
-    entries.into_iter().filter_map(|(ds, value)| Some((ds, validate_cursor_json(value.get())?))).collect()
-
+    entries
+        .into_iter()
+        .filter_map(|(ds, value)| Some((ds, validate_cursor_json(value.get())?)))
+        .collect()
 }
 
 /// Strict parser for `source.Connection.watermark` JSON: only accepts a map of

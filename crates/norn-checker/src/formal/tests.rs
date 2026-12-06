@@ -94,6 +94,9 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
     ] {
         assert_eq!(super::law_lock::rational_satisfiable(expr), Ok(sat));
     }
+    let concat = "input.a + input.b != input.b + input.a";
+    let unknown = std::collections::BTreeSet::new();
+    assert!(super::law_lock::declared_guard_satisfiable(concat, &unknown, &unknown).is_err());
     let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
     let (a_s, a_e, b_s, b_e) = (
         intervals.lookup_var("a_s").unwrap(),
@@ -413,13 +416,8 @@ fn predicate_law(id: &str, expr: &str, condition: Option<&str>) -> LawIR {
         "modality": {"kind": "always"},
         "response": {"kind": "predicate", "expression": expr}
     });
-    if let Some(cond) = condition
-        && let Some(obj) = doc.as_object_mut()
-    {
-        obj.insert(
-            "condition".to_owned(),
-            serde_json::Value::String(cond.to_owned()),
-        );
+    if let Some(cond) = condition {
+        doc["condition"] = cond.into();
     }
     serde_json::from_value(doc).unwrap()
 }

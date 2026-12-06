@@ -1496,7 +1496,7 @@ fn link_read_refusal(path: &[String], record: &RecordType, env: &ZenTypeEnv) -> 
     let member = path.get(1)?;
     second_hop(element, member).then(|| {
         format!(
-            "LAW-LINK-MANY-1: `self.{name}.{member}` is a second hop; a law reads an inverse role's sources' own properties only"
+            "LAW-LINK-MANY-1: `self.{name}.{member}` is a second hop; a law reads only the collection elements' own properties"
         )
     })
 }
@@ -1523,7 +1523,7 @@ fn element_read_refusal(
     let element = to_many_element(&field.ty)?;
     let Some(member) = read.first() else {
         return Some(format!(
-            "LAW-LINK-MANY-1: a closure over `self.{name}` reads a source as a whole; a law reads an inverse role's sources' own properties only (`#.amount`)"
+            "LAW-LINK-MANY-1: a closure over `self.{name}` reads a source as a whole; a law reads only the collection elements' own properties (`#.amount`)"
         ));
     };
     let own = env
@@ -1532,7 +1532,7 @@ fn element_read_refusal(
         .is_some_and(|read| matches!(read.source, FieldSource::Property { .. }));
     (!own).then(|| {
         format!(
-            "LAW-LINK-MANY-1: `self.{name}` elements' `{member}` is a second hop; a law reads an inverse role's sources' own properties only"
+            "LAW-LINK-MANY-1: `self.{name}` elements' `{member}` is a second hop; a law reads only the collection elements' own properties"
         )
     })
 }

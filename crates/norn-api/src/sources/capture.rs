@@ -336,10 +336,11 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         && host
             .legacy_cursors_match_mapping_binding(connection_id, &config.mapping, expected_binding)
             .unwrap_or(false);
-    let source_matches = !cursors.is_empty() && cursors.values().all(|record| {
-        serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
-            .is_ok_and(|stored| stored.binding == source_binding)
-    });
+    let source_matches = !cursors.is_empty()
+        && cursors.values().all(|record| {
+            serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
+                .is_ok_and(|stored| stored.binding == source_binding)
+        });
     let proven_match = source_matches
         && match bound_mapping.as_deref() {
             Some(bound) => bound == expected_binding,
@@ -381,7 +382,9 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
     let legacy = known.unwrap_or_default();
     let mut encoded = BTreeMap::new();
     for (dataset, watermark) in &legacy {
-        let cursor = watermark.cursor_json().and_then(|raw| BoundCursor::encode(source_binding.to_owned(), &raw))
+        let cursor = watermark
+            .cursor_json()
+            .and_then(|raw| BoundCursor::encode(source_binding.to_owned(), &raw))
             .map_err(|e| fail("source.ingest", e.to_string()))?;
         encoded.insert(dataset.clone(), cursor);
     }
@@ -497,7 +500,8 @@ pub(super) fn cursor_advance_spec(
         now_ms,
         expected_previous_cursor,
         next_cursor: Some(
-            BoundCursor::encode(source_binding, &next_cursor).map_err(|e| fail("source.ingest", e.to_string()))?,
+            BoundCursor::encode(source_binding, &next_cursor)
+                .map_err(|e| fail("source.ingest", e.to_string()))?,
         ),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })

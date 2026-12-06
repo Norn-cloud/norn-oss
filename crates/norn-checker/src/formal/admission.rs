@@ -380,7 +380,10 @@ impl Checks<'_> {
 }
 
 fn disjoint_equalities(left: &[RuleConditionV1], right: &[RuleConditionV1]) -> bool {
-    left.iter().any(|a| matches!(a, RuleConditionV1::Eq { field, value } if right.iter().any(|b| matches!(b, RuleConditionV1::Eq { field: other, value: v } if field == other && value != v))))
+    left.iter().any(|condition| {
+        let RuleConditionV1::Eq { field, value } = condition else { return false };
+        right.iter().any(|other| matches!(other, RuleConditionV1::Eq { field: rhs, value: literal } if field == rhs && value != literal))
+    })
 }
 
 fn condition(c: &RuleConditionV1) -> Option<String> {

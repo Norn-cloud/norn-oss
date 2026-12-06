@@ -15,7 +15,10 @@ pub(crate) struct BoundCursor<'a> {
 
 impl BoundCursor<'_> {
     pub(crate) fn encode(binding: String, raw: &str) -> Result<String, serde_json::Error> {
-        serde_json::to_string(&BoundCursor { binding, cursor: serde_json::from_str(raw)? })
+        serde_json::to_string(&BoundCursor {
+            binding,
+            cursor: serde_json::from_str(raw)?,
+        })
     }
 }
 
