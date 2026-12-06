@@ -43,3 +43,17 @@ cold_ms = 3730
 warm_rss_mib = 19.1
 cold_rss_mib = 29.0
 guards_total = 33
+
+[[snapshot]]
+label = "wave15-16vcpu-xlarge"
+pr_number = 273
+runner = "16-vcpu-xlarge"
+native_1_seconds = 321
+checks_seconds = 320
+end_to_end_seconds = 344
+cost_usd = 0.036
+guards_total = 35
+warm_guard_ms = 80
+warm_local_fast_ms = 94
+warm_rss_mib = 20.3
+script_allowlist_count = 51
