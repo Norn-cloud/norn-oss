@@ -298,6 +298,7 @@ pub(crate) struct ExpansionBudget {
     work: usize,
     output: usize,
     pending_bytes: usize,
+    required_output: usize,
 }
 
 impl ExpansionBudget {
@@ -312,6 +313,7 @@ impl ExpansionBudget {
             work: 0,
             output: 0,
             pending_bytes: 0,
+            required_output: 0,
         }
     }
 
@@ -348,6 +350,27 @@ impl ExpansionBudget {
         };
         self.work = 0;
         self.pending_bytes = 0;
+        self.required_output = 0;
+    }
+
+    pub(crate) fn isolated_module(&self) -> Self {
+        Self::with_started(self.pack_limits, self.started)
+    }
+
+    /// Accepts an independently lowered module if every byte check it made
+    /// would have the same result after the prior modules' output is charged.
+    pub(crate) fn merge_module(&mut self, module: &Self) -> bool {
+        if self.output != 0
+            && self.output.saturating_add(module.required_output) > module.limits.output_bytes
+        {
+            return false;
+        }
+        self.output = self.output.saturating_add(module.output);
+        true
+    }
+
+    fn record_output_requirement(&mut self, bytes: usize) {
+        self.required_output = self.required_output.max(self.output.saturating_add(bytes));
     }
 
     /// Returns work units charged since the last [`Self::begin_module`].
@@ -367,6 +390,7 @@ impl ExpansionBudget {
     fn charge(&mut self, cost: Cost) -> Result<(), BudgetExceeded> {
         self.check()?;
         self.work = self.cap_work(self.work.saturating_add(cost.work));
+        self.record_output_requirement(cost.bytes);
         if self.work > self.limits.work
             || cost.bytes > self.limits.output_bytes.saturating_sub(self.output)
         {
@@ -533,6 +557,7 @@ impl ExpansionBudget {
         self.check()?;
         self.work = self.cap_work(self.work.saturating_add(work));
         self.pending_bytes = self.cap_bytes(self.pending_bytes.saturating_add(bytes));
+        self.record_output_requirement(self.pending_bytes);
         if self.work > self.limits.work
             || self.pending_bytes > self.limits.output_bytes.saturating_sub(self.output)
         {
@@ -552,6 +577,7 @@ impl ExpansionBudget {
         self.pending_bytes = 0;
         let cost = self.value_cost(value, 0)?;
         self.charge(cost)?;
+        self.record_output_requirement(cost.bytes.saturating_add(1));
         self.output = self.cap_bytes(self.output.saturating_add(cost.bytes).saturating_add(1));
         if self.output > self.limits.output_bytes {
             return Err(BudgetExceeded(

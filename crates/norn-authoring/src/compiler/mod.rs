@@ -9,7 +9,8 @@
 //! `Norn.question`, `Norn.dashboard`, and exported Effect Schema value schemas
 //! directly from `tsrs` AST and type information into canonical JSON IR.
 
-pub(crate) mod canonical;
+mod batch;
+mod canonical;
 mod def_access;
 mod def_action_effects;
 mod def_actions;
@@ -66,8 +67,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use tsrs_ast::{Node, SourceFile};
 use tsrs_core::P;
-use tsrs_core::context::Context;
 
+use crate::checker::batch::CheckedProgram;
 use crate::{
     AuthoringError, AuthoringProgram, BoundedVfs, Position, ProfileChecker, ProfileDiagnostic,
 };
@@ -301,6 +302,13 @@ fn new_budget(limits: CompilerLimits, started: CompilerInstant) -> ExpansionBudg
     )
 }
 
+fn source_files(
+    program: &AuthoringProgram,
+    files: &[&str],
+) -> Result<Vec<P<SourceFile>>, AuthoringError> {
+    files.iter().map(|file| program.source_file(file)).collect()
+}
+
 /// Compiles `files` as `Norn.flow` modules inside an existing [`AuthoringProgram`].
 ///
 /// Runs [`ProfileChecker::check_program`] first; rejected files never reach
@@ -317,41 +325,37 @@ pub fn compile_flow_program(
 ) -> Result<Vec<FlowCompileOutcome>, AuthoringError> {
     let started = CompilerInstant::now();
     let limits = options.limits.clamped();
-    let reports = profile_checker.check_program(program, files)?;
-    let mut expansion = new_budget(limits, started);
-    let mut outcomes = Vec::with_capacity(files.len());
-    for (&file, report) in files.iter().zip(reports) {
-        if !report.diagnostics.is_empty() {
-            outcomes.push(FlowCompileOutcome::Err {
-                diagnostics: report.diagnostics,
-            });
-            continue;
-        }
-        let sf = program.source_file(file)?;
-        outcomes.push(compile_one_flow_file(
-            profile_checker,
-            program,
-            sf,
-            options,
-            limits,
-            started,
-            &mut expansion,
-        ));
-    }
-    Ok(outcomes)
+    let sources = source_files(program, files)?;
+    let analysis = CheckedProgram::new(profile_checker, program);
+    let diagnostics = analysis.diagnostics(&sources);
+    let jobs: Vec<_> = sources.into_iter().zip(diagnostics).collect();
+    Ok(batch::compile_ordered(
+        &jobs,
+        new_budget(limits, started),
+        |(sf, diagnostics), expansion| {
+            if diagnostics.is_empty() {
+                compile_one_flow_file(&analysis, *sf, options, started, expansion)
+            } else {
+                FlowCompileOutcome::Err {
+                    diagnostics: diagnostics.clone(),
+                }
+            }
+        },
+    ))
 }
 
 fn compile_one_flow_file(
-    profile_checker: &ProfileChecker,
-    program: &AuthoringProgram,
+    analysis: &CheckedProgram<'_>,
     sf: P<SourceFile>,
     options: &FlowCompileOptions,
-    limits: CompilerLimits,
     started: CompilerInstant,
     expansion: &mut ExpansionBudget,
 ) -> FlowCompileOutcome {
+    let program = analysis.program();
+    let profile_checker = analysis.checker();
     let raw_program = program.raw_program();
-    if let Err(err) = check_closure(raw_program, sf, limits) {
+    let limits = options.limits.clamped();
+    if let Err(err) = check_closure(analysis, sf, limits) {
         return FlowCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
         };
@@ -361,8 +365,7 @@ fn compile_one_flow_file(
         output_bytes: limits.max_output_bytes,
         millis: Some(limits.max_millis),
     });
-    let ctx = Context::default();
-    let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut checker = analysis.borrow_checker(sf);
     let mut lowering = SyntaxCompiler::new(&SyntaxConfig {
         intrinsics_module: profile_checker.profile().intrinsics_module.as_str(),
         effect_dist_prefix: program.effect_dist_prefix(),
@@ -456,28 +459,33 @@ pub fn compile_definitions_program(
     options_for: impl Fn(&str) -> DefinitionsCompileOptions,
 ) -> Result<Vec<DefinitionsCompileOutcome>, AuthoringError> {
     let started = CompilerInstant::now();
-    let reports = profile_checker.check_program(program, files)?;
-    let mut expansion = new_budget(CompilerLimits::default(), started);
-
-    let mut outcomes = Vec::with_capacity(files.len());
-    for (&file, report) in files.iter().zip(reports) {
-        if !report.diagnostics.is_empty() {
-            outcomes.push(DefinitionsCompileOutcome::Err {
-                diagnostics: report.diagnostics,
-            });
-            continue;
-        }
-        let sf = program.source_file(file)?;
-        let opts = options_for(file);
-        outcomes.push(compile_one_definitions_file(
-            profile_checker,
-            program,
-            sf,
-            &opts,
-            started,
-            &mut expansion,
-        ));
-    }
+    let sources = source_files(program, files)?;
+    let analysis = CheckedProgram::new(profile_checker, program);
+    let diagnostics = analysis.diagnostics(&sources);
+    let jobs: Vec<_> = files
+        .iter()
+        .zip(sources)
+        .zip(diagnostics)
+        .map(|((&file, source), diagnostics)| {
+            if diagnostics.is_empty() {
+                Ok((source, options_for(file)))
+            } else {
+                Err(diagnostics)
+            }
+        })
+        .collect();
+    let mut outcomes = batch::compile_ordered(
+        &jobs,
+        new_budget(CompilerLimits::default(), started),
+        |job, expansion| match job {
+            Ok((sf, opts)) => {
+                compile_one_definitions_file(&analysis, *sf, opts, started, expansion)
+            }
+            Err(diagnostics) => DefinitionsCompileOutcome::Err {
+                diagnostics: diagnostics.clone(),
+            },
+        },
+    );
 
     let mut ok_indices: Vec<usize> = Vec::new();
     let mut batches: Vec<Vec<Value>> = Vec::new();
@@ -497,16 +505,16 @@ pub fn compile_definitions_program(
 }
 
 fn compile_one_definitions_file(
-    profile_checker: &ProfileChecker,
-    program: &AuthoringProgram,
+    analysis: &CheckedProgram<'_>,
     sf: P<SourceFile>,
     opts: &DefinitionsCompileOptions,
     started: CompilerInstant,
     expansion: &mut ExpansionBudget,
 ) -> DefinitionsCompileOutcome {
-    let raw_program = program.raw_program();
+    let program = analysis.program();
+    let profile_checker = analysis.checker();
     let limits = opts.limits.clamped();
-    if let Err(err) = check_closure(raw_program, sf, limits) {
+    if let Err(err) = check_closure(analysis, sf, limits) {
         return DefinitionsCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
         };
@@ -519,8 +527,7 @@ fn compile_one_definitions_file(
     let forbid_unsafe = opts
         .forbid_unsafe_zen
         .unwrap_or_else(|| opts.envelope.registry_package_path.is_some());
-    let ctx = Context::default();
-    let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut checker = analysis.borrow_checker(sf);
     let mut compiler = DefinitionCompiler::new(&DefCompilerConfig {
         intrinsics_module: profile_checker.profile().intrinsics_module.as_str(),
         effect_dist_prefix: program.effect_dist_prefix(),
@@ -598,24 +605,20 @@ pub fn compile_questions_program(
 ) -> Result<QuestionsCompileOutcome, AuthoringError> {
     let started = CompilerInstant::now();
     let limits = limits.clamped();
-    let reports = profile_checker.check_program(program, &[file])?;
-    if let Some(report) = reports.into_iter().next()
-        && !report.diagnostics.is_empty()
-    {
-        return Ok(QuestionsCompileOutcome::Err {
-            diagnostics: report.diagnostics,
-        });
-    }
     let sf = program.source_file(file)?;
-    let raw_program = program.raw_program();
-    if let Err(err) = check_closure(raw_program, sf, limits) {
+    let analysis = CheckedProgram::new(profile_checker, program);
+    if let Some(diagnostics) = analysis.diagnostics(&[sf]).into_iter().next()
+        && !diagnostics.is_empty()
+    {
+        return Ok(QuestionsCompileOutcome::Err { diagnostics });
+    }
+    if let Err(err) = check_closure(&analysis, sf, limits) {
         return Ok(QuestionsCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
         });
     }
     let mut expansion = new_budget(limits, started);
-    let ctx = Context::default();
-    let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut checker = analysis.borrow_checker(sf);
     let mut compiler = DefinitionCompiler::new(&DefCompilerConfig {
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
@@ -667,24 +670,20 @@ pub fn compile_dashboards_program(
 ) -> Result<DashboardsCompileOutcome, AuthoringError> {
     let started = CompilerInstant::now();
     let limits = limits.clamped();
-    let reports = profile_checker.check_program(program, &[file])?;
-    if let Some(report) = reports.into_iter().next()
-        && !report.diagnostics.is_empty()
-    {
-        return Ok(DashboardsCompileOutcome::Err {
-            diagnostics: report.diagnostics,
-        });
-    }
     let sf = program.source_file(file)?;
-    let raw_program = program.raw_program();
-    if let Err(err) = check_closure(raw_program, sf, limits) {
+    let analysis = CheckedProgram::new(profile_checker, program);
+    if let Some(diagnostics) = analysis.diagnostics(&[sf]).into_iter().next()
+        && !diagnostics.is_empty()
+    {
+        return Ok(DashboardsCompileOutcome::Err { diagnostics });
+    }
+    if let Err(err) = check_closure(&analysis, sf, limits) {
         return Ok(DashboardsCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
         });
     }
     let mut expansion = new_budget(limits, started);
-    let ctx = Context::default();
-    let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut checker = analysis.borrow_checker(sf);
     let mut compiler = DefinitionCompiler::new(&DefCompilerConfig {
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
@@ -735,24 +734,20 @@ pub fn compile_value_schemas_program(
 ) -> Result<ValueSchemasCompileOutcome, AuthoringError> {
     let started = CompilerInstant::now();
     let limits = limits.clamped();
-    let reports = profile_checker.check_program(program, &[file])?;
-    if let Some(report) = reports.into_iter().next()
-        && !report.diagnostics.is_empty()
-    {
-        return Ok(ValueSchemasCompileOutcome::Err {
-            diagnostics: report.diagnostics,
-        });
-    }
     let sf = program.source_file(file)?;
-    let raw_program = program.raw_program();
-    if let Err(err) = check_closure(raw_program, sf, limits) {
+    let analysis = CheckedProgram::new(profile_checker, program);
+    if let Some(diagnostics) = analysis.diagnostics(&[sf]).into_iter().next()
+        && !diagnostics.is_empty()
+    {
+        return Ok(ValueSchemasCompileOutcome::Err { diagnostics });
+    }
+    if let Err(err) = check_closure(&analysis, sf, limits) {
         return Ok(ValueSchemasCompileOutcome::Err {
             diagnostics: vec![err.into_diagnostic()],
         });
     }
     let mut expansion = new_budget(limits, started);
-    let ctx = Context::default();
-    let mut checker = raw_program.get_type_checker_for_file_exclusive(&ctx, sf);
+    let mut checker = analysis.borrow_checker(sf);
     let mut compiler = DefinitionCompiler::new(&DefCompilerConfig {
         intrinsics_module: &profile_checker.profile().intrinsics_module,
         effect_dist_prefix: program.effect_dist_prefix(),
