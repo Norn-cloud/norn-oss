@@ -9,7 +9,6 @@
 //! the exact same [`NormExpr`] and SHA-256 digest.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
@@ -125,18 +124,7 @@ impl CanonicalNormalizer {
 /// Compute lowercase hex SHA-256 digest of bytes.
 #[must_use]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "fmt::Write for String is infallible"
-        )]
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    norn_canonical::hex::encode(&Sha256::digest(bytes))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -546,15 +546,7 @@ impl OperationKey {
     /// The key a 64-digit lowercase hex text names.
     #[must_use]
     pub fn from_hex(hex: &str) -> Option<Self> {
-        let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
-        if pairs.len() != 32 || !rest.is_empty() {
-            return None;
-        }
-        let mut bytes = [0_u8; 32];
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            *byte = nibble(*high)?.checked_mul(16)?.checked_add(nibble(*low)?)?;
-        }
-        Some(Self(bytes))
+        norn_ir::runtime::hex::decode(hex).map(Self)
     }
 
     /// The key's 32 bytes.
@@ -566,13 +558,7 @@ impl OperationKey {
     /// The key as 64 lowercase hex digits.
     #[must_use]
     pub fn to_hex(&self) -> String {
-        use std::fmt::Write as _;
-        self.0
-            .iter()
-            .fold(String::with_capacity(64), |mut text, byte| {
-                let _written = write!(text, "{byte:02x}");
-                text
-            })
+        norn_ir::runtime::hex::encode(&self.0)
     }
 }
 
@@ -594,19 +580,6 @@ impl<'de> Deserialize<'de> for OperationKey {
         Self::from_hex(&text).ok_or_else(|| {
             serde::de::Error::custom("operation key must be 64 lowercase hex digits")
         })
-    }
-}
-
-const fn nibble(digit: u8) -> Option<u8> {
-    if digit.is_ascii_digit() {
-        digit.checked_sub(b'0')
-    } else if matches!(digit, b'a'..=b'f') {
-        match digit.checked_sub(b'a') {
-            Some(offset) => offset.checked_add(10),
-            None => None,
-        }
-    } else {
-        None
     }
 }
 

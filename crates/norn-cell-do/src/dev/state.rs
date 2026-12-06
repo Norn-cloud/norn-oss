@@ -2,7 +2,7 @@
 //! reopens, the lock, the session tokens and the owner-only `.norn` files, all
 //! inside the project and never written through a symlink.
 
-use std::fmt::Write as _;
+use norn_ir::runtime::hex::encode;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,14 +131,6 @@ pub(super) fn token(named: usize) -> Result<Token, Failure> {
         getrandom::fill(bytes)
             .map_err(|error| Failure::setup("norn.dev.io", format!("no randomness: {error}")))
     };
-    let hex = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .fold(String::with_capacity(64), |mut hex, byte| {
-                let _written = write!(hex, "{byte:02x}");
-                hex
-            })
-    };
     let mut bytes = zeroize::Zeroizing::new([0_u8; 96]);
     random(&mut *bytes)?;
     let (bearers, key) = bytes.split_at(64);
@@ -149,12 +141,12 @@ pub(super) fn token(named: usize) -> Result<Token, Failure> {
         .map(|_| {
             let mut bearer = zeroize::Zeroizing::new([0_u8; 32]);
             random(&mut *bearer)?;
-            Ok(hex(&*bearer))
+            Ok(encode(&*bearer))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
     Ok(Token {
-        bearer: hex(bearer),
-        reviewer: hex(reviewer),
+        bearer: encode(bearer),
+        reviewer: encode(reviewer),
         principals,
         handle_key,
     })

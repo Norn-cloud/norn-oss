@@ -25,6 +25,7 @@ upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:a
 scenario-harness = ["native"]
 
 [dependencies]
+ipnet = { version = "2.12.0", default-features = false }
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 csv = "1.4.0"

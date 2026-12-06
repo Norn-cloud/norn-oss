@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::graph::{Direction, Graph};
+use crate::graph::{self, Graph};
 use serde::{Deserialize, Serialize};
 
 use crate::{Atom, Literal, Program, RelationKind, Rule, Term, Value};
@@ -409,48 +409,19 @@ fn graph_error<N>(error: &crate::graph::Error<N>) -> Diagnostic {
     }
 }
 
-fn components<'a>(
-    graph: &Graph<&'a str>,
-    meter: &mut Meter,
-) -> Result<Vec<BTreeSet<&'a str>>, Diagnostic> {
-    let mut assigned = BTreeSet::new();
-    let mut groups = Vec::new();
-    for node in &graph.nodes {
-        meter.charge(1)?;
-        if assigned.contains(node) {
-            continue;
-        }
-        let down = crate::graph::walk(
-            graph,
-            &[*node],
-            Direction::Downstream,
-            meter.graph_budget(graph)?,
-        )
-        .map_err(|error| graph_error(&error))?;
-        let up = crate::graph::walk(
-            graph,
-            &[*node],
-            Direction::Upstream,
-            meter.graph_budget(graph)?,
-        )
-        .map_err(|error| graph_error(&error))?;
-        let mut group = BTreeSet::new();
-        for member in down.intersection(&up) {
-            meter.charge(1)?;
-            assigned.insert(*member);
-            group.insert(*member);
-        }
-        groups.push(group);
-    }
-    Ok(groups)
-}
-
 fn stratify(
     graph: &Graph<&str>,
     negative: &BTreeSet<(&str, &str)>,
     meter: &mut Meter,
 ) -> Result<Plan, Diagnostic> {
-    let groups = components(graph, meter)?;
+    let graph_budget = graph::Budget {
+        max_nodes: graph.nodes.len(),
+        max_edges: graph.edges.len(),
+        max_steps: meter.budget.max_work.saturating_sub(meter.work),
+    };
+    let (groups, work) = graph::strongly_connected_with_work(graph, graph_budget)
+        .map_err(|error| graph_error(&error))?;
+    meter.charge(work)?;
     let mut owners = BTreeMap::new();
     for (index, members) in groups.iter().enumerate() {
         for member in members {
