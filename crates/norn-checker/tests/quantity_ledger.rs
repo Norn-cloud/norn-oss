@@ -73,66 +73,54 @@ struct FixtureLeg {
     amount: i128,
 }
 
-fn constant_amount(value: i128) -> LinearAmountIr {
-    LinearAmountIr {
-        result_scale: 0,
-        constant_unscaled: value.to_string(),
-        constant_scale: 0,
-        terms: Vec::new(),
+fn account(id: &str, units: impl IntoIterator<Item = String>) -> LedgerAccountIr {
+    LedgerAccountIr {
+        funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
+        account_id: id.into(),
+        allowed_unit_ids: units.into_iter().collect(),
+    }
+}
+
+fn layer(id: &str) -> LedgerLayerIr {
+    LedgerLayerIr {
+        layer_id: id.into(),
     }
 }
 
 fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
-    let units = case
-        .legs
-        .iter()
-        .map(|leg| leg.unit_id.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|unit_id| ledger_unit(unit_id, 0))
-        .collect();
-    let mut account_units = BTreeMap::<String, BTreeSet<String>>::new();
-    for leg in &case.legs {
-        account_units
-            .entry(leg.account.clone())
-            .or_default()
-            .insert(leg.unit_id.clone());
-    }
-    let accounts = account_units
-        .into_iter()
-        .map(|(account_id, allowed_unit_ids)| LedgerAccountIr {
-            funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-            account_id,
-            allowed_unit_ids: allowed_unit_ids.into_iter().collect(),
-        })
-        .collect();
-    let layers = case
-        .legs
-        .iter()
-        .map(|leg| leg.layer.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|layer_id| LedgerLayerIr { layer_id })
-        .collect();
+    let mut account_units = BTreeMap::<&str, BTreeSet<String>>::new();
+    let mut units = BTreeSet::new();
+    let mut layers = BTreeSet::new();
     let legs = case
         .legs
         .iter()
         .enumerate()
-        .map(|(index, leg)| LedgerLegIr {
-            leg_id: format!("leg-{index}"),
-            account_id: leg.account.clone(),
-            unit_id: leg.unit_id.clone(),
-            layer: leg.layer.clone(),
-            amount: constant_amount(leg.amount),
+        .map(|(index, leg)| {
+            account_units
+                .entry(&leg.account)
+                .or_default()
+                .insert(leg.unit_id.clone());
+            units.insert(leg.unit_id.clone());
+            layers.insert(leg.layer.as_str());
+            LedgerLegIr {
+                leg_id: format!("leg-{index}"),
+                account_id: leg.account.clone(),
+                unit_id: leg.unit_id.clone(),
+                layer: leg.layer.clone(),
+                amount: amount(0, leg.amount.to_string(), Vec::new()),
+            }
         })
         .collect();
     LedgerPackIr {
-        ir_version: LEDGER_PACK_IR_VERSION.to_string(),
+        ir_version: LEDGER_PACK_IR_VERSION.into(),
         pack_id: format!("fixture.{}", case.id),
         ontology_artifact: ontology_pin(),
-        units,
-        accounts,
-        layers,
+        units: units.into_iter().map(|id| ledger_unit(id, 0)).collect(),
+        accounts: account_units
+            .into_iter()
+            .map(|(id, units)| account(id, units))
+            .collect(),
+        layers: layers.into_iter().map(layer).collect(),
         templates: vec![LedgerTemplateIr {
             template_id: case.id.clone(),
             parameters: Vec::new(),
@@ -141,16 +129,29 @@ fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
     }
 }
 
-fn parameter_amount(coefficient: &str) -> LinearAmountIr {
+fn parameter(id: &str, scale: u8, min: &str, max: &str) -> LedgerParameterIr {
+    LedgerParameterIr {
+        parameter_id: id.into(),
+        scale,
+        min_unscaled: min.into(),
+        max_unscaled: max.into(),
+    }
+}
+
+fn amount(result_scale: u8, constant_unscaled: String, terms: Vec<LinearTermIr>) -> LinearAmountIr {
     LinearAmountIr {
-        result_scale: 2,
-        constant_unscaled: "0".to_string(),
+        result_scale,
+        constant_unscaled,
         constant_scale: 0,
-        terms: vec![LinearTermIr {
-            parameter_id: "quantity".to_string(),
-            coefficient_unscaled: coefficient.to_string(),
-            coefficient_scale: 0,
-        }],
+        terms,
+    }
+}
+
+fn term(parameter: &str, coefficient: &str) -> LinearTermIr {
+    LinearTermIr {
+        parameter_id: parameter.into(),
+        coefficient_unscaled: coefficient.into(),
+        coefficient_scale: 0,
     }
 }
 
@@ -170,25 +171,11 @@ pub(super) fn two_leg_pack(
             unit_term_id: unit_term_id.to_string(),
             ..ledger_unit("kg".to_string(), 2)
         }],
-        accounts: accounts
-            .into_iter()
-            .map(|account_id| LedgerAccountIr {
-                funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: account_id.to_string(),
-                allowed_unit_ids: vec!["kg".to_string()],
-            })
-            .collect(),
-        layers: vec![LedgerLayerIr {
-            layer_id: "posted".to_string(),
-        }],
+        accounts: accounts.map(|id| account(id, ["kg".into()])).into(),
+        layers: vec![layer("posted")],
         templates: vec![LedgerTemplateIr {
-            template_id: template_id.to_string(),
-            parameters: vec![LedgerParameterIr {
-                parameter_id: "quantity".to_string(),
-                scale: 2,
-                min_unscaled: min_unscaled.to_string(),
-                max_unscaled: "1000000".to_string(),
-            }],
+            template_id: template_id.into(),
+            parameters: vec![parameter("quantity", 2, min_unscaled, "1000000")],
             legs: [("source", "-1"), destination]
                 .into_iter()
                 .zip(accounts)
@@ -197,7 +184,7 @@ pub(super) fn two_leg_pack(
                     account_id: account_id.to_string(),
                     unit_id: "kg".to_string(),
                     layer: "posted".to_string(),
-                    amount: parameter_amount(coefficient),
+                    amount: amount(2, "0".into(), vec![term("quantity", coefficient)]),
                 })
                 .collect(),
         }],
@@ -258,89 +245,83 @@ fn symbolic_coefficients_balance_for_every_declared_parameter_value() {
     );
 }
 
-#[test]
-fn unsupported_ir_version_is_rejected_before_activation() {
-    let mut pack = symbolic_pack("1");
-    pack.ir_version = "99.0".to_string();
-    let validation = validate_ledger_pack(&pack);
-    assert!(validation.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == diagnostic_codes::UNSUPPORTED_IR_VERSION
-            && diagnostic.path.as_deref() == Some("irVersion")
-    }));
-    assert!(compile_ledger_pack(&pack).is_err());
+#[track_caller]
+fn assert_code(diagnostics: &[norn_ir::Diagnostic], code: &str, path: Option<&str>) {
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == code && path.is_none_or(|path| d.path.as_deref() == Some(path))),
+        "{code} at {path:?}: {diagnostics:#?}"
+    );
 }
 
 #[test]
-fn ontology_artifact_and_unit_dimension_bindings_fail_closed() {
-    type Attack = (fn(&mut LedgerPackIr), &'static str);
-    let base = symbolic_pack("1");
-    let attacks: [Attack; 11] = [
+fn rejects_bad_ontology_pins_and_unit_bindings() {
+    use diagnostic_codes::{
+        DUPLICATE_UNIT_TERM, EMPTY_ONTOLOGY_ARTIFACT_ID, EMPTY_ONTOLOGY_ARTIFACT_VERSION,
+        EMPTY_QUANTITY_KIND_TERM, EMPTY_UNIT_TERM, INCONSISTENT_DIMENSION_BINDING,
+        INVALID_ONTOLOGY_ARTIFACT_SHA256, INVALID_QUANTITY_KIND_TERM, INVALID_UNIT_TERM,
+        NON_EXACT_ONTOLOGY_ARTIFACT_ID, NON_EXACT_ONTOLOGY_ARTIFACT_VERSION,
+    };
+    let base = serde_json::to_value(symbolic_pack("1")).expect("pack encodes");
+    for (pointer, value, code) in [
         (
-            |p| p.ontology_artifact.artifact_id.clear(),
-            diagnostic_codes::EMPTY_ONTOLOGY_ARTIFACT_ID,
+            "/ontologyArtifact/artifactId",
+            "",
+            EMPTY_ONTOLOGY_ARTIFACT_ID,
         ),
         (
-            |p| p.ontology_artifact.artifact_id = "*".to_string(),
-            diagnostic_codes::NON_EXACT_ONTOLOGY_ARTIFACT_ID,
+            "/ontologyArtifact/artifactId",
+            "*",
+            NON_EXACT_ONTOLOGY_ARTIFACT_ID,
         ),
         (
-            |p| p.ontology_artifact.artifact_version.clear(),
-            diagnostic_codes::EMPTY_ONTOLOGY_ARTIFACT_VERSION,
+            "/ontologyArtifact/artifactVersion",
+            "",
+            EMPTY_ONTOLOGY_ARTIFACT_VERSION,
         ),
         (
-            |p| p.ontology_artifact.artifact_version = "^0.1".to_string(),
-            diagnostic_codes::NON_EXACT_ONTOLOGY_ARTIFACT_VERSION,
+            "/ontologyArtifact/artifactVersion",
+            "^0.1",
+            NON_EXACT_ONTOLOGY_ARTIFACT_VERSION,
         ),
         (
-            |p| p.ontology_artifact.artifact_sha256 = "ABC".to_string(),
-            diagnostic_codes::INVALID_ONTOLOGY_ARTIFACT_SHA256,
+            "/ontologyArtifact/artifactSha256",
+            "ABC",
+            INVALID_ONTOLOGY_ARTIFACT_SHA256,
+        ),
+        ("/units/0/unitTermId", "", EMPTY_UNIT_TERM),
+        ("/units/0/unitTermId", "unit wildcard *", INVALID_UNIT_TERM),
+        ("/units/0/quantityKindTermId", "", EMPTY_QUANTITY_KIND_TERM),
+        (
+            "/units/0/quantityKindTermId",
+            "dimension *",
+            INVALID_QUANTITY_KIND_TERM,
         ),
         (
-            |p| p.units[0].unit_term_id.clear(),
-            diagnostic_codes::EMPTY_UNIT_TERM,
+            "/units/0/quantityKindTermId",
+            "norn.measure.unit.kg",
+            INCONSISTENT_DIMENSION_BINDING,
         ),
-        (
-            |p| p.units[0].unit_term_id = "unit wildcard *".to_string(),
-            diagnostic_codes::INVALID_UNIT_TERM,
-        ),
-        (
-            |p| p.units[0].quantity_kind_term_id.clear(),
-            diagnostic_codes::EMPTY_QUANTITY_KIND_TERM,
-        ),
-        (
-            |p| p.units[0].quantity_kind_term_id = "dimension *".to_string(),
-            diagnostic_codes::INVALID_QUANTITY_KIND_TERM,
-        ),
-        (
-            |p| p.units[0].quantity_kind_term_id = p.units[0].unit_term_id.clone(),
-            diagnostic_codes::INCONSISTENT_DIMENSION_BINDING,
-        ),
-        (
-            |p| {
-                let mut dup = ledger_unit("gram".to_string(), 2);
-                dup.unit_term_id = p.units[0].unit_term_id.clone();
-                p.units.push(dup);
-            },
-            diagnostic_codes::DUPLICATE_UNIT_TERM,
-        ),
-    ];
-    for (mutate, expected_code) in attacks {
-        let mut candidate = base.clone();
-        mutate(&mut candidate);
-        let v = validate_ledger_pack(&candidate);
-        assert!(
-            !v.ok && v.certificates.is_empty(),
-            "attack {expected_code} must reject"
-        );
-        assert!(
-            v.diagnostics.iter().any(|d| d.code == expected_code),
-            "missing {expected_code}: {:#?}",
-            v.diagnostics
-        );
+    ] {
+        let mut wire = base.clone();
+        *wire.pointer_mut(pointer).expect(pointer) = value.into();
+        let pack = serde_json::from_value(wire).expect("well-formed wire");
+        let refusal = validate_ledger_pack(&pack);
+        assert!(!refusal.ok && refusal.certificates.is_empty(), "{code}");
+        assert_code(&refusal.diagnostics, code, None);
     }
-    let mut encoded = serde_json::to_value(base).expect("closed pack must encode");
-    encoded["units"][0]["conversionFactor"] = serde_json::json!(1000);
-    serde_json::from_value::<LedgerPackIr>(encoded)
+    let mut pack = symbolic_pack("1");
+    let mut dup = ledger_unit("gram".into(), 2);
+    dup.unit_term_id = pack.units[0].unit_term_id.clone();
+    pack.units.push(dup);
+    let refusal = validate_ledger_pack(&pack);
+    assert!(!refusal.ok && refusal.certificates.is_empty());
+    assert_code(&refusal.diagnostics, DUPLICATE_UNIT_TERM, None);
+
+    let mut wire = base;
+    wire["units"][0]["conversionFactor"] = 1000.into();
+    serde_json::from_value::<LedgerPackIr>(wire)
         .expect_err("conversion field outside closed surface");
 }
 
@@ -373,18 +354,22 @@ fn different_dimensions_cannot_balance_or_substitute_after_sealing() {
             .any(|diagnostic| { diagnostic.code == diagnostic_codes::UNBALANCED_COEFFICIENT })
     );
 
-    let mut substituted = original.clone();
-    substituted.units[0].quantity_kind_term_id = "norn.measure.quantity-kind.duration".to_string();
-    assert_ne!(
-        ledger_pack_sha256(&original),
-        ledger_pack_sha256(&substituted)
-    );
-    assert_ne!(
-        ledger_unit_bindings_sha256(&original),
-        ledger_unit_bindings_sha256(&substituted)
-    );
-    verify_conservation_certificate(&substituted, &certificate)
-        .expect_err("a certificate cannot be reused after dimension substitution");
+    for kind in ["count", "duration", "ratio"] {
+        let mut substituted = original.clone();
+        substituted.units[0].quantity_kind_term_id = format!("norn.measure.quantity-kind.{kind}");
+        assert_ne!(
+            ledger_pack_sha256(&original),
+            ledger_pack_sha256(&substituted),
+            "{kind}"
+        );
+        assert_ne!(
+            ledger_unit_bindings_sha256(&original),
+            ledger_unit_bindings_sha256(&substituted),
+            "{kind}"
+        );
+        verify_conservation_certificate(&substituted, &certificate)
+            .expect_err("a certificate cannot be reused after dimension substitution");
+    }
 }
 
 #[test]
@@ -427,286 +412,181 @@ fn account_registry_binds_every_leg_to_an_allowed_unit() {
 }
 
 #[test]
-fn exact_runtime_evaluator_uses_sealed_bounds_scale_and_normalized_coefficients() {
-    let compiled =
-        compile_ledger_pack(&symbolic_pack("1")).expect("symbolically balanced pack must compile");
-    let evaluation = evaluate_ledger_template(
-        &compiled,
-        "move",
-        &[LedgerParameterValue {
-            parameter_id: "quantity".to_string(),
-            scale: 2,
-            unscaled: "12345".to_string(),
-        }],
-    )
-    .expect("in-bound exact input must evaluate");
-
-    assert_eq!(evaluation.legs.len(), 2);
-    assert_eq!(evaluation.legs[0].amount_unscaled, "-12345");
-    assert_eq!(evaluation.legs[1].amount_unscaled, "12345");
-    assert!(evaluation.legs.iter().all(|leg| leg.unit_precision == 2));
-}
-
-#[test]
-fn runtime_evaluator_rejects_wrong_scale_and_out_of_bounds_values() {
-    let compiled =
-        compile_ledger_pack(&symbolic_pack("1")).expect("symbolically balanced pack must compile");
-    for (scale, unscaled, code) in [
-        (1, "123", diagnostic_codes::INPUT_SCALE_MISMATCH),
-        (2, "1000001", diagnostic_codes::INPUT_OUT_OF_BOUNDS),
-    ] {
-        let errors = evaluate_ledger_template(
+fn runtime_evaluator_uses_sealed_bounds_scale_and_coefficients() {
+    let compiled = compile_ledger_pack(&symbolic_pack("1")).expect("balanced pack compiles");
+    let evaluate = |scale, unscaled: &str| {
+        evaluate_ledger_template(
             &compiled,
             "move",
             &[LedgerParameterValue {
-                parameter_id: "quantity".to_string(),
+                parameter_id: "quantity".into(),
                 scale,
-                unscaled: unscaled.to_string(),
+                unscaled: unscaled.into(),
             }],
         )
-        .expect_err("invalid runtime input must fail");
-        assert!(errors.iter().any(|d| d.code == code), "{code}: {errors:?}");
+    };
+    let result = evaluate(2, "12345").expect("in-bound exact input evaluates");
+    assert_eq!(result.legs.len(), 2);
+    for (leg, amount) in result.legs.iter().zip(["-12345", "12345"]) {
+        assert_eq!(leg.amount_unscaled, amount);
+        assert_eq!(leg.unit_precision, 2);
+    }
+    for (scale, value, code) in [
+        (1, "123", diagnostic_codes::INPUT_SCALE_MISMATCH),
+        (2, "1000001", diagnostic_codes::INPUT_OUT_OF_BOUNDS),
+    ] {
+        assert_code(
+            &evaluate(scale, value).expect_err("invalid runtime input"),
+            code,
+            None,
+        );
     }
 }
 
 #[test]
-fn duplicate_legs_and_undeclared_layers_fail_closed() {
+fn rejects_bad_version_numbers_scales_and_leg_metadata() {
+    use diagnostic_codes::{
+        BOUND_OVERFLOW, DUPLICATE_LEG, INVALID_INTEGER, NON_CANONICAL_INTEGER,
+        TERM_SCALE_EXCEEDS_RESULT, UNKNOWN_LAYER, UNSUPPORTED_IR_VERSION,
+    };
+    let base = serde_json::to_value(symbolic_pack("1")).expect("pack encodes");
+    for (pointer, value, code, path) in [
+        (
+            "/irVersion",
+            serde_json::json!("99.0"),
+            UNSUPPORTED_IR_VERSION,
+            Some("irVersion"),
+        ),
+        (
+            "/templates/0/legs/0/amount/terms/0/coefficientScale",
+            serde_json::json!(1),
+            TERM_SCALE_EXCEEDS_RESULT,
+            Some("templates[0].legs[0].amount.terms[0].coefficientScale"),
+        ),
+        (
+            "/templates/0/legs/0/amount/constantUnscaled",
+            serde_json::json!("not-an-integer"),
+            INVALID_INTEGER,
+            None,
+        ),
+    ] {
+        let mut wire = base.clone();
+        *wire.pointer_mut(pointer).expect(pointer) = value;
+        let pack: LedgerPackIr = serde_json::from_value(wire).expect("well-formed wire");
+        let findings = validate_ledger_pack(&pack).diagnostics;
+        assert_code(&findings, code, path);
+        if code == UNSUPPORTED_IR_VERSION {
+            assert!(compile_ledger_pack(&pack).is_err());
+        }
+        if code == INVALID_INTEGER {
+            assert!(!findings.iter().any(|d| d.code == BOUND_OVERFLOW));
+        }
+    }
     let mut pack = symbolic_pack("1");
-    pack.templates[0].legs[1].leg_id = "source".to_string();
-    pack.templates[0].legs[1].layer = "undeclared".to_string();
-    let validation = validate_ledger_pack(&pack);
-    let codes = validation
-        .diagnostics
-        .iter()
-        .map(|diagnostic| diagnostic.code.as_str())
-        .collect::<BTreeSet<_>>();
-    assert!(codes.contains(diagnostic_codes::DUPLICATE_LEG));
-    assert!(codes.contains(diagnostic_codes::UNKNOWN_LAYER));
+    assert_eq!(
+        serde_json::from_value::<LedgerPackIr>(base).expect("pack round-trip"),
+        pack
+    );
+    pack.templates[0].parameters[0] = parameter("quantity", 2, "-00", "-1");
+    assert_code(
+        &validate_ledger_pack(&pack).diagnostics,
+        NON_CANONICAL_INTEGER,
+        Some("templates[0].parameters[0].minUnscaled"),
+    );
+    pack.templates[0].legs[1].leg_id = "source".into();
+    pack.templates[0].legs[1].layer = "undeclared".into();
+    let findings = validate_ledger_pack(&pack).diagnostics;
+    for code in [DUPLICATE_LEG, UNKNOWN_LAYER] {
+        assert_code(&findings, code, None);
+    }
 }
 
 #[test]
 fn one_coefficient_perturbation_is_rejected_symbolically() {
-    let validation = validate_ledger_pack(&symbolic_pack("2"));
-    assert!(!validation.ok);
-    assert_eq!(validation.certificates, []);
-    assert!(validation.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == diagnostic_codes::UNBALANCED_COEFFICIENT
-            && diagnostic.message.contains("parameter `quantity`")
-            && diagnostic.path.as_deref() == Some("templates[0]")
+    let refusal = validate_ledger_pack(&symbolic_pack("2"));
+    assert!(!refusal.ok && refusal.certificates.is_empty());
+    assert!(refusal.diagnostics.iter().any(|d| {
+        d.code == diagnostic_codes::UNBALANCED_COEFFICIENT
+            && d.message.contains("parameter `quantity`")
+            && d.path.as_deref() == Some("templates[0]")
     }));
 }
 
-#[test]
-fn scale_that_requires_division_is_rejected_without_rounding() {
-    let mut pack = symbolic_pack("1");
-    pack.templates[0].legs[0].amount.terms[0].coefficient_scale = 1;
-    let validation = validate_ledger_pack(&pack);
-    assert!(validation.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == diagnostic_codes::TERM_SCALE_EXCEEDS_RESULT
-            && diagnostic.path.as_deref()
-                == Some("templates[0].legs[0].amount.terms[0].coefficientScale")
-    }));
-}
+type LegTerms<'a> = (&'a str, &'a [(&'a str, i128)]);
 
-#[test]
-fn declared_bounds_that_allow_i128_overflow_are_rejected() {
-    let mut pack = symbolic_pack("1");
-    pack.units[0].precision = 0;
-    pack.templates[0].parameters[0].scale = 0;
-    pack.templates[0].parameters[0].min_unscaled = i128::MAX.to_string();
-    pack.templates[0].parameters[0].max_unscaled = i128::MAX.to_string();
-    for leg in &mut pack.templates[0].legs {
-        leg.amount.result_scale = 0;
-    }
-    pack.templates[0].legs[1].amount.terms[0].coefficient_unscaled = "2".to_string();
-
-    let validation = validate_ledger_pack(&pack);
-    assert!(
-        validation
-            .diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.code == diagnostic_codes::BOUND_OVERFLOW })
-    );
-}
-
-fn fixed_param(id: &str) -> LedgerParameterIr {
-    LedgerParameterIr {
-        parameter_id: id.to_string(),
-        scale: 0,
-        min_unscaled: "1".to_string(),
-        max_unscaled: "1".to_string(),
-    }
-}
-
-fn each_pack(
-    pack_id: &str,
-    accounts: &[&str],
-    template_id: &str,
-    params: &[&str],
-    legs: Vec<LedgerLegIr>,
-) -> LedgerPackIr {
+pub(super) fn fixed_pack(parameters: &[&str], legs: &[LegTerms<'_>]) -> LedgerPackIr {
+    let legs = legs
+        .iter()
+        .map(|(id, terms)| LedgerLegIr {
+            leg_id: (*id).into(),
+            account_id: format!("account-{id}"),
+            unit_id: "each".into(),
+            layer: "posted".into(),
+            amount: amount(
+                0,
+                "0".into(),
+                terms
+                    .iter()
+                    .map(|(id, coeff)| term(id, &coeff.to_string()))
+                    .collect(),
+            ),
+        })
+        .collect::<Vec<_>>();
     LedgerPackIr {
-        ir_version: LEDGER_PACK_IR_VERSION.to_string(),
-        pack_id: pack_id.to_string(),
+        ir_version: LEDGER_PACK_IR_VERSION.into(),
+        pack_id: "pack.bounds".into(),
         ontology_artifact: ontology_pin(),
-        units: vec![ledger_unit("each".to_string(), 0)],
-        accounts: accounts
+        units: vec![ledger_unit("each".into(), 0)],
+        layers: vec![layer("posted")],
+        accounts: legs
             .iter()
-            .map(|a| LedgerAccountIr {
-                funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: (*a).to_string(),
-                allowed_unit_ids: vec!["each".to_string()],
-            })
+            .map(|leg| account(&leg.account_id, ["each".into()]))
             .collect(),
-        layers: vec![LedgerLayerIr {
-            layer_id: "posted".to_string(),
-        }],
         templates: vec![LedgerTemplateIr {
-            template_id: template_id.to_string(),
-            parameters: params.iter().map(|p| fixed_param(p)).collect(),
+            template_id: "move".into(),
+            parameters: parameters
+                .iter()
+                .map(|id| parameter(id, 0, "1", "1"))
+                .collect(),
             legs,
         }],
     }
 }
 
-fn each_leg(id: &str, account: &str, terms: Vec<(&str, String)>) -> LedgerLegIr {
-    LedgerLegIr {
-        leg_id: id.to_string(),
-        account_id: account.to_string(),
-        unit_id: "each".to_string(),
-        layer: "posted".to_string(),
-        amount: LinearAmountIr {
-            result_scale: 0,
-            constant_unscaled: "0".to_string(),
-            constant_scale: 0,
-            terms: terms
-                .into_iter()
-                .map(|(p, c)| LinearTermIr {
-                    parameter_id: p.to_string(),
-                    coefficient_unscaled: c,
-                    coefficient_scale: 0,
-                })
-                .collect(),
-        },
-    }
-}
-
 #[test]
-fn seal_bound_analysis_uses_the_exact_sorted_runtime_parameter_order() {
-    let (max, neg) = (i128::MAX.to_string(), (-i128::MAX).to_string());
-    let pack = each_pack(
-        "pack.order-adversary",
-        &["left", "right"],
-        "ordered-overflow",
+fn seal_checks_bounds_in_sorted_runtime_parameter_order() {
+    let max = i128::MAX;
+    let pack = fixed_pack(
         &["a", "b", "c"],
-        vec![
-            each_leg(
-                "left",
-                "left",
-                vec![
-                    ("a", max.clone()),
-                    ("c", neg.clone()),
-                    ("b", "1".to_string()),
-                ],
-            ),
-            each_leg(
-                "right",
-                "right",
-                vec![("a", neg), ("c", max), ("b", "-1".to_string())],
-            ),
+        &[
+            ("left", &[("a", max), ("c", -max), ("b", 1)]),
+            ("right", &[("a", -max), ("c", max), ("b", -1)]),
         ],
     );
-    let v = validate_ledger_pack(&pack);
+    let refusal = validate_ledger_pack(&pack);
+    assert!(!refusal.ok && refusal.certificates.is_empty());
     assert!(
-        v.diagnostics
+        refusal
+            .diagnostics
             .iter()
             .any(|d| d.code == diagnostic_codes::BOUND_OVERFLOW
                 && d.message.contains("compiled runtime evaluation order"))
     );
     assert!(compile_ledger_pack(&pack).is_err());
-}
-
-#[test]
-fn seal_rejects_cross_leg_runtime_partition_prefix_overflow() {
-    let pack = each_pack(
-        "pack.cross-leg-prefix-overflow",
+    let max = max.to_string();
+    let mut bounds = fixed_pack(
+        &["quantity"],
         &[
-            "account-first",
-            "account-second",
-            "account-third",
-            "account-fourth",
-        ],
-        "unsafe-prefix",
-        &["alpha", "zeta"],
-        vec![
-            each_leg(
-                "first",
-                "account-first",
-                vec![("alpha", i128::MAX.to_string())],
-            ),
-            each_leg("second", "account-second", vec![("zeta", "1".to_string())]),
-            each_leg(
-                "third",
-                "account-third",
-                vec![("alpha", (-i128::MAX).to_string())],
-            ),
-            each_leg("fourth", "account-fourth", vec![("zeta", "-1".to_string())]),
+            ("source", &[("quantity", -1)]),
+            ("target", &[("quantity", 2)]),
         ],
     );
-    let v = validate_ledger_pack(&pack);
-    assert!(!v.ok && v.certificates.is_empty());
-    assert!(v.diagnostics.iter().any(|d| {
-        d.code == diagnostic_codes::BOUND_OVERFLOW
-            && d.message
-                .contains("runtime partition prefix through leg `second`")
-    }));
-    assert!(compile_ledger_pack(&pack).is_err());
-}
-
-#[test]
-fn numeric_wire_encoding_is_canonical_and_diagnostics_are_stable() {
-    let mut pack = symbolic_pack("1");
-    pack.templates[0].parameters[0].min_unscaled = "-00".to_string();
-    pack.templates[0].parameters[0].max_unscaled = "-1".to_string();
-
-    let validation = validate_ledger_pack(&pack);
-    let diagnostic = validation
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.code == diagnostic_codes::NON_CANONICAL_INTEGER)
-        .expect("non-canonical integer must produce its stable diagnostic");
-    assert_eq!(
-        diagnostic.path.as_deref(),
-        Some("templates[0].parameters[0].minUnscaled")
+    bounds.templates[0].parameters[0] = parameter("quantity", 0, &max, &max);
+    assert_code(
+        &validate_ledger_pack(&bounds).diagnostics,
+        diagnostic_codes::BOUND_OVERFLOW,
+        None,
     );
-}
-
-#[test]
-fn malformed_constant_reports_numeric_error_without_derived_bound_noise() {
-    let mut pack = symbolic_pack("1");
-    pack.templates[0].legs[0].amount.constant_unscaled = "not-an-integer".to_string();
-
-    let validation = validate_ledger_pack(&pack);
-    assert!(
-        validation
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == diagnostic_codes::INVALID_INTEGER)
-    );
-    assert!(
-        !validation
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == diagnostic_codes::BOUND_OVERFLOW)
-    );
-}
-
-#[test]
-fn checker_wire_types_roundtrip_losslessly() {
-    let pack = symbolic_pack("1");
-    let encoded = serde_json::to_string(&pack).expect("pack must serialize");
-    let decoded: LedgerPackIr = serde_json::from_str(&encoded).expect("pack must deserialize");
-    assert_eq!(decoded, pack);
 }
 
 #[test]

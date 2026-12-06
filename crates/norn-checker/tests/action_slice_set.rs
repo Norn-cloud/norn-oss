@@ -153,46 +153,44 @@ fn unrelated_slice_does_not_inflate_input_or_flat_alias_expression_cost() {
     }
 }
 
+#[track_caller]
+fn assert_finding(
+    findings: &[norn_checker::Diagnostic],
+    code: &str,
+    pointer: &str,
+    expression: bool,
+) {
+    assert!(
+        findings.iter().any(|d| d.code == code
+            && d.span.as_ref().is_some_and(
+                |span| span.pointer == pointer && (!expression || span.expression.is_some())
+            )),
+        "{code} at {pointer}: {findings:?}"
+    );
+}
+
 #[test]
 fn duplicated_input_aliases_and_costly_slices_still_exceed_decide_fuel() {
     let input = ["len(input.body)"; 16].join(" + ");
     let alias = ["len(body)"; 16].join(" + ");
-    for with_slice in [false, true] {
-        let found = findings(cost_documents(
-            &format!("({input}) > 0 and ({alias}) > 0"),
-            with_slice,
-        ));
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding.code == "expr.cost.exceeds_budget"
-                    && finding
-                        .span
-                        .as_ref()
-                        .is_some_and(|span| span.pointer == "/payload/preconditions/0"
-                            && span.expression.is_some())),
-            "aliases, with_slice={with_slice}: {found:?}"
-        );
-    }
-    for expression in [
-        ["len(slice.product.code)"; 4].join(" + "),
-        format!(
-            "{} + {}",
-            ["len(slice.product.code)"; 3].join(" + "),
-            ["len(input.body)"; 7].join(" + ")
-        ),
+    let double = format!("({input}) > 0 and ({alias}) > 0");
+    let slice = ["len(slice.product.code)"; 4].join(" + ");
+    let mixed = format!(
+        "{} + {}",
+        ["len(slice.product.code)"; 3].join(" + "),
+        ["len(input.body)"; 7].join(" + ")
+    );
+    for (expression, with_slice) in [
+        (double.clone(), false),
+        (double, true),
+        (format!("{slice} > 0"), true),
+        (format!("{mixed} > 0"), true),
     ] {
-        let found = findings(cost_documents(&format!("{expression} > 0"), true));
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding.code == "expr.cost.exceeds_budget"
-                    && finding
-                        .span
-                        .as_ref()
-                        .is_some_and(|span| span.pointer == "/payload/preconditions/0"
-                            && span.expression.is_some())),
-            "slice and input costs: {found:?}"
+        assert_finding(
+            &findings(cost_documents(&expression, with_slice)),
+            "expr.cost.exceeds_budget",
+            "/payload/preconditions/0",
+            true,
         );
     }
 }
@@ -224,16 +222,11 @@ fn slice_preconditions_reject_unknown_fields_nonbooleans_and_implicit_links() {
     ] {
         let mut documents = documents();
         documents[4]["payload"]["preconditions"] = json!([expression]);
-        let findings = findings(documents);
-        assert!(
-            findings.iter().any(
-                |finding| finding.code == "action.validation.invalid_payload"
-                    && finding
-                        .span
-                        .as_ref()
-                        .is_some_and(|span| span.pointer == "/payload/preconditions/0")
-            ),
-            "{expression}: {findings:?}"
+        assert_finding(
+            &findings(documents),
+            "action.validation.invalid_payload",
+            "/payload/preconditions/0",
+            false,
         );
     }
 }
@@ -344,16 +337,11 @@ fn optional_slice_sources_require_optional_property_descendants_but_not_links() 
         documents[4]["payload"]["slice"][1]["optional"] = json!(true);
         documents[4]["payload"]["slice"][3]["optional"] = json!(true);
         documents[4]["payload"]["slice"][entry]["optional"] = json!(false);
-        let findings = findings(documents.clone());
-        assert!(
-            findings.iter().any(|finding| {
-                finding.code == "artifact_set.action.invalid_slice"
-                    && finding
-                        .span
-                        .as_ref()
-                        .is_some_and(|span| span.pointer == pointer)
-            }),
-            "{pointer}: {findings:?}"
+        assert_finding(
+            &findings(documents.clone()),
+            "artifact_set.action.invalid_slice",
+            pointer,
+            false,
         );
     }
 
@@ -367,18 +355,12 @@ fn nullable_source_properties_require_optional_children_and_null_safe_conditions
     documents[3]["payload"]["objectType"]["properties"][0]["constraints"] =
         json!({ "nullable": true });
 
-    let required_child = findings(documents.clone());
-    assert!(
-        required_child.iter().any(|finding| {
-            finding.code == "artifact_set.action.invalid_slice"
-                && finding
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| span.pointer == "/payload/slice/1/key/property")
-        }),
-        "{required_child:?}"
+    assert_finding(
+        &findings(documents.clone()),
+        "artifact_set.action.invalid_slice",
+        "/payload/slice/1/key/property",
+        false,
     );
-
     documents[4]["payload"]["slice"][1]["optional"] = json!(true);
     documents[4]["payload"]["preconditions"] = json!([
         "slice.brand == null or slice.brand != null",

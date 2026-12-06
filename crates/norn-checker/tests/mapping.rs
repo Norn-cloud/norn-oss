@@ -79,19 +79,6 @@ fn models() -> Vec<ArtifactEnvelope> {
         .collect()
 }
 
-fn patch(document: &mut Value, path: &str, value: Value) {
-    if let Some(existing) = document.pointer_mut(path) {
-        *existing = value;
-    } else {
-        let (parent, key) = path.rsplit_once('/').expect("member pointer");
-        let object = document
-            .pointer_mut(parent)
-            .and_then(Value::as_object_mut)
-            .expect("fixture object");
-        drop(object.insert(key.to_owned(), value));
-    }
-}
-
 fn array<'a>(document: &'a mut Value, path: &str) -> &'a mut Vec<Value> {
     document
         .pointer_mut(path)
@@ -318,8 +305,8 @@ fn link_and_key_model() {
         for has_link in [false, true] {
             let mut payload = ERP.payload();
             if !has_link {
-                patch(&mut payload, "/maps/1/links", json!([]));
-                patch(
+                ir::set_member(&mut payload, "/maps/1/links", json!([]));
+                ir::set_member(
                     &mut payload,
                     "/maps/1/gaps",
                     json!([{"member":"counterparty","reason":"deferred"}]),
@@ -354,7 +341,7 @@ fn link_and_key_model() {
             .and_then(Value::as_array_mut)
             .expect("event roles");
         let mut role = links.first().expect("first role").clone();
-        patch(&mut role, "/id", json!("second_party"));
+        ir::set_member(&mut role, "/id", json!("second_party"));
         links.push(role);
     });
     let compiled = ERP.compile(payload, &schema, pool);

@@ -75,9 +75,11 @@ where
     T: serde::Serialize,
 {
     let mut value = value.clone();
-    let (parent, key) = pointer.rsplit_once('/').expect("field pointer");
-    value.pointer_mut(parent).expect("wire parent")[key] =
-        serde_json::to_value(replacement).expect("wire fixture");
+    ir::set_member(
+        &mut value,
+        pointer,
+        serde_json::to_value(replacement).expect("wire fixture"),
+    );
     value
 }
 
@@ -123,13 +125,6 @@ fn pack_ref(id: &str, pack: &ArtifactEnvelope) -> PackInstanceRef {
     }
 }
 
-fn instance_ref(node: &PackInstance) -> PackInstanceRef {
-    PackInstanceRef {
-        instance_id: node.instance_id.clone(),
-        pack: node.pack.clone(),
-    }
-}
-
 fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     let mut base: Vec<ArtifactEnvelope> = [
         include_str!("fixtures/mapping/model/core.order.interface.json"),
@@ -170,12 +165,6 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
     };
     let root = pack("toy.root", CONTRACT, None);
     let leaf = pack("toy.leaf", ORDER, None);
-    let [app, left, right, leaf_ref] = [
-        pack_ref("app-root", &root),
-        pack_ref("left", &root),
-        pack_ref("right", &root),
-        pack_ref("leaf", &leaf),
-    ];
     let node = |reference: PackInstanceRef, imports, instances| PackInstance {
         instance_id: reference.instance_id,
         scope: law.scope.clone(),
@@ -183,9 +172,11 @@ fn membership_case() -> (ArtifactEnvelope, Vec<ArtifactEnvelope>) {
         imports,
         instances,
     };
+    let [left, right] = ["left", "right"].map(|id| pack_ref(id, &root));
+    let leaf_ref = pack_ref("leaf", &leaf);
     let nodes = vec![
         node(
-            app,
+            pack_ref("app-root", &root),
             BTreeMap::from([
                 ("left".into(), left.clone()),
                 ("right".into(), right.clone()),
@@ -212,6 +203,13 @@ fn update_instances(owner: &mut ArtifactEnvelope, edit: impl FnOnce(&mut Vec<Pac
     let mut definition: CompositionPackRoot = root(owner);
     edit(definition.instances.as_mut().expect("pack instances"));
     owner.payload = payload(&ArtifactKind::BusinessPack, &definition);
+}
+
+fn instance_ref(node: &PackInstance) -> PackInstanceRef {
+    PackInstanceRef {
+        instance_id: node.instance_id.clone(),
+        pack: node.pack.clone(),
+    }
 }
 
 #[test]

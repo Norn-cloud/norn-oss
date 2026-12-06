@@ -5,14 +5,7 @@
     reason = "integration-test crate"
 )]
 
-//! Ontology lint (): every registered rule
-//! has a positive fixture that emits its code with the registered severity
-//! and a negative fixture that does not.
-//!
-//! Fixtures live in `fixtures/ir/lint/<rule id>/{positive,negative}.json`.
-//! Each is `{ "artifacts": [envelope], "base": [envelope], "coverage":
-//! [coverage] }` (`base` and `coverage` optional); coverage uses the JSON
-//! shape decoded by [`Coverage`] below.
+//! Each lint rule has positive and negative fixtures under `fixtures/ir/lint/`.
 
 use std::{fs, path::PathBuf};
 
@@ -197,39 +190,24 @@ fn every_rule_has_a_positive_and_a_negative_fixture() {
         let registered = codes::lookup(rule.code)
             .unwrap_or_else(|| panic!("{} code {} is unregistered", rule.id, rule.code));
 
-        let positive = lint_fixture(rule.id, "positive");
-        let hits: Vec<&Diagnostic> = positive
-            .iter()
-            .filter(|finding| finding.code == rule.code)
-            .collect();
-        assert_ne!(
-            hits.len(),
-            0,
-            "{} positive fixture emits no {}; got {positive:#?}",
-            rule.id,
-            rule.code
-        );
-        for hit in hits {
-            assert_eq!(hit.severity, registered.severity, "{}", rule.id);
-            assert!(
-                hit.artifact_id.is_some(),
-                "{} finding has no artifact",
+        for (polarity, expected) in [("positive", true), ("negative", false)] {
+            let findings = lint_fixture(rule.id, polarity);
+            let mut matching = findings.iter().filter(|d| d.code == rule.code).peekable();
+            assert_eq!(
+                matching.peek().is_some(),
+                expected,
+                "{} {polarity}: {findings:#?}",
                 rule.id
             );
+            for finding in matching {
+                assert_eq!(finding.severity, registered.severity, "{}", rule.id);
+                assert!(
+                    finding.artifact_id.is_some(),
+                    "{} finding has no artifact",
+                    rule.id
+                );
+            }
         }
-
-        let negative = lint_fixture(rule.id, "negative");
-        let misses: Vec<&Diagnostic> = negative
-            .iter()
-            .filter(|finding| finding.code == rule.code)
-            .collect();
-        assert_eq!(
-            misses.len(),
-            0,
-            "{} negative fixture emits {}: {misses:#?}",
-            rule.id,
-            rule.code
-        );
     }
 }
 
@@ -260,37 +238,53 @@ fn mapping_requiredness_uses_the_effective_model() {
 
 #[test]
 fn smells_follow_their_thresholds() {
-    let has =
-        |findings: &[Diagnostic], code: &str| findings.iter().any(|finding| finding.code == code);
-    let loose = LintThresholds {
-        mega_object_max_members: 41,
-        ..LintThresholds::default()
-    };
-    assert!(has(
-        &lint_fixture("NORN-OBJ-002", "positive"),
-        "ontology.lint.mega_object"
-    ));
-    assert!(!has(
-        &lint_fixture_with("NORN-OBJ-002", "positive", &loose),
-        "ontology.lint.mega_object"
-    ));
-    let strict = LintThresholds {
-        deep_hierarchy_max_depth: 2,
-        ..LintThresholds::default()
-    };
-    assert!(has(
-        &lint_fixture_with("NORN-OBJ-003", "negative", &strict),
-        "ontology.lint.deep_hierarchy"
-    ));
-    let four = LintThresholds {
-        source_mirror_min_shared: 4,
-        source_mirror_min_percent: 60,
-        ..LintThresholds::default()
-    };
-    assert!(has(
-        &lint_fixture_with("NORN-SRC-003", "negative", &four),
-        "ontology.lint.source_mirroring"
-    ));
+    for (rule, polarity, code, threshold, expected) in [
+        (
+            "NORN-OBJ-002",
+            "positive",
+            "ontology.lint.mega_object",
+            LintThresholds::default(),
+            true,
+        ),
+        (
+            "NORN-OBJ-002",
+            "positive",
+            "ontology.lint.mega_object",
+            LintThresholds {
+                mega_object_max_members: 41,
+                ..LintThresholds::default()
+            },
+            false,
+        ),
+        (
+            "NORN-OBJ-003",
+            "negative",
+            "ontology.lint.deep_hierarchy",
+            LintThresholds {
+                deep_hierarchy_max_depth: 2,
+                ..LintThresholds::default()
+            },
+            true,
+        ),
+        (
+            "NORN-SRC-003",
+            "negative",
+            "ontology.lint.source_mirroring",
+            LintThresholds {
+                source_mirror_min_shared: 4,
+                source_mirror_min_percent: 60,
+                ..LintThresholds::default()
+            },
+            true,
+        ),
+    ] {
+        let findings = lint_fixture_with(rule, polarity, &threshold);
+        assert_eq!(
+            findings.iter().any(|d| d.code == code),
+            expected,
+            "{findings:?}"
+        );
+    }
 }
 
 #[test]

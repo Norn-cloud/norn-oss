@@ -60,11 +60,20 @@ fn intent(pack_sha256: &str) -> QuantityPostingIntent {
     }
 }
 
+fn sealed() -> norn_checker::quantity_ledger::LedgerPackSeal {
+    seal_ledger_pack(&pack()).expect("valid pack must seal")
+}
+
 fn commitment() -> QuantityPostingCommitment {
-    let pack = pack();
-    let seal = seal_ledger_pack(&pack).expect("valid pack must seal");
-    prepare_quantity_posting(&seal, &intent(seal.pack_sha256()))
-        .expect("valid intent must produce a posting commitment")
+    let seal = sealed();
+    prepare_quantity_posting(&seal, &intent(seal.pack_sha256())).expect("valid intent must prepare")
+}
+
+fn assert_code(errors: &[norn_ir::Diagnostic], expected: &str) {
+    assert!(
+        errors.iter().any(|error| error.code == expected),
+        "{expected}: {errors:?}"
+    );
 }
 
 fn complete_observation(
@@ -120,28 +129,32 @@ fn certificate_identity_binds_exact_pack_checker_unit_and_layer() {
     verify_conservation_certificate(&original, certificate)
         .expect("checker-produced certificate must replay");
 
-    let mut semantically_different = original.clone();
-    semantically_different.units[0].unit_id = "lb".to_string();
-    for leg in &mut semantically_different.templates[0].legs {
-        leg.unit_id = "lb".to_string();
+    let mut different_unit = original.clone();
+    different_unit.units[0].unit_id = "lb".into();
+    for leg in &mut different_unit.templates[0].legs {
+        leg.unit_id = "lb".into();
     }
+    let mut different_funding = original.clone();
+    different_funding.accounts[0].funding = norn_ir::quantity_ledger::LedgerFundingPolicy::Net;
+    for changed in [different_unit, different_funding] {
+        assert_ne!(ledger_pack_sha256(&original), ledger_pack_sha256(&changed));
+        assert_code(
+            &verify_conservation_certificate(&changed, certificate).expect_err("pack differs"),
+            diagnostic_codes::CERTIFICATE_PACK_MISMATCH,
+        );
+    }
+    let mut reordered = original.clone();
+    reordered.accounts.reverse();
     assert_ne!(
         ledger_pack_sha256(&original),
-        ledger_pack_sha256(&semantically_different)
-    );
-    let errors = verify_conservation_certificate(&semantically_different, certificate)
-        .expect_err("certificate reuse across pack identities must fail");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == diagnostic_codes::CERTIFICATE_PACK_MISMATCH)
+        ledger_pack_sha256(&reordered)
     );
 }
 
 #[test]
 fn recomputing_a_tampered_certificate_hash_does_not_forge_checker_agreement() {
     let pack = pack();
-    let seal = seal_ledger_pack(&pack).expect("valid pack must seal");
+    let seal = sealed();
     let original = seal.certificates()[0].clone();
     for attack in 0..2 {
         let mut forged = original.clone();
@@ -155,18 +168,13 @@ fn recomputing_a_tampered_certificate_hash_does_not_forge_checker_agreement() {
 
         let errors = verify_conservation_certificate(&pack, &forged)
             .expect_err("self-consistent forged claims must not replace checker output");
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.code == diagnostic_codes::CERTIFICATE_CLAIM_MISMATCH)
-        );
+        assert_code(&errors, diagnostic_codes::CERTIFICATE_CLAIM_MISMATCH);
     }
 }
 
 #[test]
 fn posting_commitment_binds_runtime_evaluation_and_deterministic_outbox_identity() {
-    let pack = pack();
-    let seal = seal_ledger_pack(&pack).expect("valid pack must seal");
+    let seal = sealed();
     let posting_intent = intent(seal.pack_sha256());
     let first = prepare_quantity_posting(&seal, &posting_intent).expect("intent must prepare");
     let second =
@@ -206,19 +214,14 @@ fn posting_commitment_binds_runtime_evaluation_and_deterministic_outbox_identity
 
 #[test]
 fn stale_pack_or_checker_reference_fails_before_runtime_posting() {
-    let pack = pack();
-    let seal = seal_ledger_pack(&pack).expect("valid pack must seal");
+    let seal = sealed();
     for mut bad_intent in [intent("wrong-pack-hash"), intent(seal.pack_sha256())] {
         if bad_intent.pack_sha256 == seal.pack_sha256() {
             bad_intent.checker_version = "future-checker".to_string();
         }
         let errors = prepare_quantity_posting(&seal, &bad_intent)
             .expect_err("stale proof references must fail closed");
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.code == diagnostic_codes::POSTING_REFERENCE_MISMATCH)
-        );
+        assert_code(&errors, diagnostic_codes::POSTING_REFERENCE_MISMATCH);
     }
 }
 
@@ -230,12 +233,9 @@ fn idempotency_replay_returns_stable_result_and_changed_input_conflicts() {
         QuantityReplayDecision::New
     );
 
-    let record = QuantityIdempotencyRecord {
-        scope_key: commitment.scope_key.clone(),
-        idempotency_key: commitment.idempotency_key.clone(),
-        posting_input_sha256: commitment.posting_input_sha256.clone(),
-        stable_result_sha256: STABLE_RESULT_SHA256.to_string(),
-    };
+    let record = complete_observation(&commitment)
+        .idempotency_result
+        .unwrap();
     assert_eq!(
         classify_quantity_replay(&commitment, Some(&record)).unwrap(),
         QuantityReplayDecision::Replay {
@@ -271,41 +271,21 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
         }
     );
 
-    const ALL_RECORDS: u16 = 0b111_1111_1111;
-    for presence in 1_u16..ALL_RECORDS {
-        let partial = QuantityAuthorityCommitObservation {
-            quantity_transaction_input_sha256: (presence & 0b0_0000_0001 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            entries_input_sha256: (presence & 0b0_0000_0010 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            balance_heads_input_sha256: (presence & 0b0_0000_0100 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            balance_history_input_sha256: (presence & 0b0_0000_1000 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            entity_events_input_sha256: (presence & 0b0_0001_0000 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            owner_version: (presence & 0b0_0010_0000 != 0)
-                .then(|| commitment.expected_owner_version.checked_add(1))
-                .flatten(),
-            business_effect_input_sha256: (presence & 0b0_0100_0000 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            canonical_event_input_sha256: (presence & 0b0_1000_0000 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            checkpoint_input_sha256: (presence & 0b1_0000_0000 != 0)
-                .then(|| commitment.posting_input_sha256.clone()),
-            idempotency_result: (presence & 0b10_0000_0000 != 0)
-                .then(|| complete.idempotency_result.clone())
-                .flatten(),
-            outbox: (presence & 0b100_0000_0000 != 0)
-                .then(|| complete.outbox.clone())
-                .flatten(),
-        };
-        let errors = verify_quantity_commit_observation(&commitment, &partial)
-            .expect_err("every nonempty partial durable state must fail closed");
-        assert!(
-            errors
-                .iter()
-                .any(|error| error.code == diagnostic_codes::PARTIAL_COMMIT_EVIDENCE)
+    let wire = serde_json::to_value(&complete).unwrap();
+    let fields = wire.as_object().unwrap();
+    assert_eq!(fields.len(), 11);
+    for presence in 1..(1 << fields.len()) - 1 {
+        let partial = fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| presence & (1 << index) != 0)
+            .map(|(_, (field, value))| (field.clone(), value.clone()))
+            .collect();
+        let partial = serde_json::from_value(serde_json::Value::Object(partial)).unwrap();
+        assert_code(
+            &verify_quantity_commit_observation(&commitment, &partial)
+                .expect_err("nonempty partial durable state"),
+            diagnostic_codes::PARTIAL_COMMIT_EVIDENCE,
         );
     }
 }
@@ -341,39 +321,13 @@ fn cross_wired_outbox_or_idempotency_evidence_is_rejected() {
         mutate(&mut observation);
         let errors = verify_quantity_commit_observation(&commitment, &observation)
             .expect_err("mismatched durable evidence must fail");
-        assert!(
-            errors.iter().any(|error| error.code == code),
-            "{code}: {errors:?}"
-        );
+        assert_code(&errors, code);
     }
 }
 
 #[test]
-fn pack_identity_binds_every_field_including_funding() {
-    let gross = pack();
-    let mut net = gross.clone();
-    net.accounts[0].funding = norn_ir::quantity_ledger::LedgerFundingPolicy::Net;
-    assert_ne!(ledger_pack_sha256(&gross), ledger_pack_sha256(&net));
-    let certificate = seal_ledger_pack(&gross)
-        .expect("valid pack must seal")
-        .certificates()[0]
-        .clone();
-    let errors = verify_conservation_certificate(&net, &certificate)
-        .expect_err("a certificate never transfers across funding policies");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == diagnostic_codes::CERTIFICATE_PACK_MISMATCH)
-    );
-    let mut reordered = gross.clone();
-    reordered.accounts.reverse();
-    assert_ne!(ledger_pack_sha256(&gross), ledger_pack_sha256(&reordered));
-}
-
-#[test]
 fn boundary_hashes_are_versioned_golden_vectors() {
-    let pack = pack();
-    let seal = seal_ledger_pack(&pack).expect("valid pack must seal");
+    let seal = sealed();
     let commitment = prepare_quantity_posting(&seal, &intent(seal.pack_sha256()))
         .expect("valid intent must prepare");
     assert_eq!(

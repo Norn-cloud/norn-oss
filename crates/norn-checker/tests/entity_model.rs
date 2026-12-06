@@ -90,18 +90,15 @@ fn run(candidate: &Layer, base: &Layer, tenant: Option<&str>) -> Vec<(String, St
 }
 
 fn row(label: &str, findings: &[(String, String)]) -> String {
-    let fields = findings
+    if findings.is_empty() {
+        return format!("{label}: clean\n");
+    }
+    let findings = findings
         .iter()
         .map(|(code, pointer)| format!("{code} {pointer}"))
-        .collect::<Vec<_>>();
-    format!(
-        "{label}: {}\n",
-        if fields.is_empty() {
-            "clean".to_owned()
-        } else {
-            fields.join(" | ")
-        }
-    )
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("{label}: {findings}\n")
 }
 
 #[test]

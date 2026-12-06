@@ -169,3 +169,44 @@ fn fields<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
 }
+
+pub(crate) fn decision_table_graph(name: &str, facts: &Value) -> Value {
+    let outputs = ["facts", "commands", "timers"]
+        .map(|field| json!({"id": format!("out_{field}"), "name": field, "field": field}));
+    json!({
+        "contentType": "application/vnd.gorules.decision",
+        "nodes": [
+            {"id": "in", "type": "inputNode", "name": "input"},
+            {"id": "decision", "type": "decisionTableNode", "name": name, "content": {
+                "hitPolicy": "first",
+                "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
+                "outputs": outputs,
+                "rules": [{"_id": "row_0", "condition": "", "out_facts": facts,
+                    "out_commands": "[]", "out_timers": "[]"}]
+            }},
+            {"id": "out", "type": "outputNode", "name": "output"}
+        ],
+        "edges": [
+            {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
+            {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
+        ]
+    })
+}
+
+#[track_caller]
+#[allow(
+    clippy::expect_used,
+    reason = "a fixture must contain the object being edited"
+)]
+pub(crate) fn set_member(document: &mut Value, pointer: &str, value: Value) {
+    if let Some(existing) = document.pointer_mut(pointer) {
+        *existing = value;
+    } else {
+        let (parent, key) = pointer.rsplit_once('/').expect("member pointer");
+        document
+            .pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .expect("fixture object")
+            .insert(key.to_owned(), value);
+    }
+}

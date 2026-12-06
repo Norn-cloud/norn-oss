@@ -5,15 +5,8 @@
     reason = "integration-test crate"
 )]
 
-//! `EntityIR` v1 → v2 lowering goldens.
-//!
-//! Every valid v1 `entity` and `relation` fixture under `fixtures/ir/` has a
-//! golden lowering in `fixtures/ir/entity-v2/lowered/<fixture file name>`:
-//! the lowered `EntityRootV2` for an entity, and `{ source, link }` for a
-//! relation. Regenerate with
-//! `NORN_CHECKER_UPDATE_GOLDENS=1 cargo test -p norn-checker --test suites entity_lowering::`.
-
-use crate::core_preservation_fixtures::read_json;
+//! `EntityIR` v1 → v2 lowering coverage and goldens.
+use crate::core_preservation_fixtures::{read_json, repo_root};
 use crate::ir_fixture as ir;
 use std::{
     collections::BTreeSet,
@@ -35,17 +28,6 @@ use norn_ir::{
 use serde_json::{Value, json};
 
 const UPDATE_ENV: &str = "NORN_CHECKER_UPDATE_GOLDENS";
-
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crate sits two levels below the repo root")
-}
-
-fn lowered_dir() -> PathBuf {
-    repo_root().join("fixtures/ir/entity-v2/lowered")
-}
 
 fn json_files(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).expect("fixture directory should be readable") {
@@ -72,71 +54,62 @@ fn envelope(path: &Path, value: &Value) -> ArtifactEnvelope {
         .unwrap_or_else(|diagnostics| panic!("{}: {diagnostics:?}", path.display()))
 }
 
-/// Every valid v1 `entity` and `relation` envelope fixture under
-/// `fixtures/ir/` (the lowered goldens themselves are payloads, not
-/// envelopes), with its lowering.
-fn lowerings() -> Vec<(String, Value)> {
+fn lowerings(dir: &Path) -> Vec<(String, Value)> {
     let mut files = Vec::new();
     json_files(&repo_root().join("fixtures/ir"), &mut files);
     files.sort();
-    let lowered = lowered_dir();
-    let mut out = Vec::new();
-    for path in files {
-        if path.starts_with(&lowered) {
-            continue;
-        }
-        let value = read_json(&path);
-        let (Some(kind), Some(payload)) = (value.get("kind"), value.get("payload")) else {
-            continue;
-        };
-        let name = path
-            .file_name()
-            .expect("fixture file name")
-            .to_string_lossy()
-            .into_owned();
-        match kind.as_str() {
-            Some("entity") if payload.get("entityVersion").is_none() => {
-                let artifact = envelope(&path, &value);
+    files
+        .into_iter()
+        .filter(|path| !path.starts_with(dir))
+        .filter_map(|path| {
+            let value = read_json(&path);
+            let kind = value.get("kind")?.as_str()?;
+            let payload = value.get("payload")?;
+            if kind != "relation" && (kind != "entity" || payload.get("entityVersion").is_some()) {
+                return None;
+            }
+            let artifact = envelope(&path, &value);
+            let lowered = if kind == "entity" {
                 let ArtifactPayload::Entity(payload) = &artifact.payload else {
-                    panic!("{name} is not an entity payload");
+                    panic!("{} is not an entity", path.display());
                 };
-                let lowered = entity_object_type(payload)
-                    .expect("a valid v1 entity lowers")
-                    .expect("a v1 entity defines an object type");
-                assert_eq!(lowered.form, EntityForm::V1, "{name}");
-                out.push((
-                    name,
-                    serde_json::to_value(&lowered.root).expect("lowered root serializes"),
-                ));
-            }
-            Some("relation") => {
-                let artifact = envelope(&path, &value);
+                let entity = entity_object_type(payload)
+                    .expect("v1 entity lowers")
+                    .expect("object type");
+                assert_eq!(entity.form, EntityForm::V1, "{}", path.display());
+                serde_json::to_value(&entity.root).expect("lowered root serializes")
+            } else {
                 let ArtifactPayload::Relation(payload) = &artifact.payload else {
-                    panic!("{name} is not a relation payload");
+                    panic!("{} is not a relation", path.display());
                 };
-                let lowered = relation_link(&artifact.name, payload).expect("a relation lowers");
-                out.push((
-                    name,
-                    json!({ "source": lowered.source, "link": lowered.link }),
-                ));
-            }
-            _ => {}
-        }
-    }
-    out
+                let relation = relation_link(&artifact.name, payload).expect("relation lowers");
+                json!({ "source": relation.source, "link": relation.link })
+            };
+            Some((
+                path.file_name()
+                    .expect("fixture name")
+                    .to_string_lossy()
+                    .into_owned(),
+                lowered,
+            ))
+        })
+        .collect()
 }
 
 #[test]
 fn every_v1_entity_and_relation_fixture_has_a_current_lowering_golden() {
-    let lowerings = lowerings();
-    let names: BTreeSet<&str> = lowerings.iter().map(|(name, _)| name.as_str()).collect();
-    assert!(
-        names.contains("retail-sku.entity.json")
-            && names.contains("retail-sku-supplier.relation.json"),
-        "the v1 entity and relation fixtures were not discovered: {names:?}"
-    );
-
-    let dir = lowered_dir();
+    let dir = repo_root().join("fixtures/ir/entity-v2/lowered");
+    let lowerings = lowerings(&dir);
+    let names: BTreeSet<_> = lowerings.iter().map(|(name, _)| name.clone()).collect();
+    for required in [
+        "retail-sku.entity.json",
+        "retail-sku-supplier.relation.json",
+    ] {
+        assert!(
+            names.contains(required),
+            "fixture {required} was not discovered"
+        );
+    }
     let update = std::env::var_os(UPDATE_ENV).is_some();
     if update {
         fs::create_dir_all(&dir).expect("lowered golden directory should be creatable");
@@ -167,9 +140,8 @@ fn every_v1_entity_and_relation_fixture_has_a_current_lowering_golden() {
                 .into_owned()
         })
         .collect();
-    let expected: BTreeSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(
-        on_disk, expected,
+        on_disk, names,
         "fixtures/ir/entity-v2/lowered has stale goldens"
     );
 }
@@ -186,32 +158,21 @@ fn v1_type_and_field_markings_survive_lowering_and_accumulate_effectively() {
     }))
     .expect("marked V1 entity decodes");
     let lowered = lower_entity_v1(&v1);
-    assert_eq!(
-        lowered.object_type.markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())]
-    );
+    let contact = norn_ir::MarkingId("pii.contact".into());
+    let identity = norn_ir::MarkingId("pii.identity".into());
+    assert_eq!(lowered.object_type.markings, std::slice::from_ref(&contact));
     assert_eq!(
         lowered.object_type.properties[0].markings,
-        [norn_ir::MarkingId("pii.identity".to_owned())]
+        std::slice::from_ref(&identity)
     );
-    let effective = EffectiveObjectType::standalone(&lowered.object_type)
-        .expect("lowered V1 type resolves standalone");
+    let effective = EffectiveObjectType::standalone(&lowered.object_type).expect("standalone type");
     assert_eq!(
-        effective
-            .property("email")
-            .expect("email is effective")
-            .markings,
-        [
-            norn_ir::MarkingId("pii.contact".to_owned()),
-            norn_ir::MarkingId("pii.identity".to_owned())
-        ]
+        effective.property("email").expect("email").markings,
+        [contact.clone(), identity]
     );
     assert_eq!(
-        effective
-            .property("name")
-            .expect("name is effective")
-            .markings,
-        [norn_ir::MarkingId("pii.contact".to_owned())]
+        effective.property("name").expect("name").markings,
+        [contact]
     );
 }
 
@@ -260,47 +221,19 @@ fn every_v1_field_type_and_requiredness_lowers() {
 
 #[test]
 fn only_lowered_json_types_read_back_as_json_ext_primitives() {
-    let required = Some(true);
-    for (field, expected) in [
-        (
-            EntityFieldV1::Number {
-                required,
-                markings: Vec::new(),
-            },
-            Some("number"),
-        ),
-        (
-            EntityFieldV1::Object {
-                required,
-                markings: Vec::new(),
-            },
-            Some("object"),
-        ),
-        (
-            EntityFieldV1::Array {
-                required,
-                markings: Vec::new(),
-            },
-            Some("array"),
-        ),
-        (
-            EntityFieldV1::Text {
-                required,
-                markings: Vec::new(),
-            },
-            None,
-        ),
-        (
-            EntityFieldV1::Integer {
-                required,
-                markings: Vec::new(),
-            },
-            None,
-        ),
+    for (kind, expected) in [
+        ("number", Some("number")),
+        ("object", Some("object")),
+        ("array", Some("array")),
+        ("text", None),
+        ("integer", None),
     ] {
+        let field: EntityFieldV1 =
+            serde_json::from_value(json!({"type": kind, "required": true})).expect("v1 field");
         assert_eq!(
             json_ext_primitive_type(&lower_field_type_v1(&field)),
-            expected
+            expected,
+            "{kind}"
         );
     }
     assert_eq!(

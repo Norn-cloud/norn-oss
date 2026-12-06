@@ -42,12 +42,11 @@ fn ontology_pack_rejects_floating_external_releases() {
         let mut candidate = fixture_json();
         let source_index = source_index(&candidate, "source.norn-synthetic-taxonomy");
         candidate["payload"]["sources"][source_index]["releaseId"] = json!(release_id);
-        let path = format!("payload.sources[{source_index}].releaseId");
-        let diagnostics = validate_fixture(candidate).expect_err("release must be immutable");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.path.as_deref() == Some(path.as_str())
-                && diagnostic.message.contains("immutable")
-        }));
+        assert_pack_diagnostic(
+            candidate,
+            &format!("payload.sources[{source_index}].releaseId"),
+            "immutable",
+        );
     }
 }
 
@@ -133,27 +132,19 @@ fn ontology_pack_rejects_inactive_shapes_and_instances() {
         .retain(|shape| shape["termId"] != "norn.logistics.trade-item");
     validate_fixture(candidate.clone())
         .expect("deprecated term without a shape remains historical metadata");
-    let artifact: ArtifactEnvelope =
-        serde_json::from_value(candidate).expect("mutated fixture must decode");
-    let instance: JsonValue = serde_json::from_value(json!({
-        "instanceId": "trade-item.historical",
-        "termId": "norn.logistics.trade-item",
-        "values": {},
-        "provenance": {
-            "sourceKind": "imported_claim",
-            "sourceRef": "source.norn-synthetic-taxonomy",
-            "observedAt": "2026-08-22T00:00:00Z",
-            "evidenceRefs": ["https://example.invalid/evidence/product-historical"]
-        }
-    }))
-    .expect("instance must decode");
-    let payload = artifact.payload.to_json_value();
-    let diagnostics = validate_ontology_instance(&payload, &instance)
-        .expect_err("historical instances require an explicit mode that does not exist yet");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.path.as_deref() == Some("instance.termId")
-            && diagnostic.message.contains("active ontology term")
-    }));
+    let errors = check_instance(
+        candidate,
+        "trade-item.historical",
+        "norn.logistics.trade-item",
+        &json!({}),
+    )
+    .expect_err("historical instances require explicit admission");
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.path.as_deref() == Some("instance.termId")
+                && d.message.contains("active ontology term"))
+    );
 }
 
 #[test]
@@ -162,81 +153,51 @@ fn ontology_pack_cannot_smuggle_transition_authority() {
         let mut candidate = fixture_json();
         candidate["payload"]["terms"][0][forbidden_field] = json!(["grant_everything"]);
 
-        let diagnostics = validate_fixture(candidate)
-            .expect_err("ontology terms must reject authority-bearing fields");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.path.as_deref() == Some(&format!("payload.terms[0].{forbidden_field}"))
-                && diagnostic.message.contains("unknown field")
-        }));
-    }
-}
-
-#[test]
-fn exact_external_mapping_requires_explicit_human_ratification() {
-    let mut candidate = fixture_json();
-    candidate["payload"]["mappings"][0]["relation"] = json!("exact_match");
-
-    let diagnostics = validate_fixture(candidate)
-        .expect_err("unratified exact semantic mapping must be rejected");
-    for field in ["ratifiedBy", "ratifiedAt"] {
-        let path = format!("payload.mappings[0].{field}");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.path.as_deref() == Some(path.as_str())),
-            "missing {path}: {diagnostics:?}"
+        assert_pack_diagnostic(
+            candidate,
+            &format!("payload.terms[0].{forbidden_field}"),
+            "unknown field",
         );
     }
 }
 
 #[test]
-fn ontology_mapping_requires_reviewed_confidence_provenance() {
+fn mappings_require_ratification_review_and_bounded_confidence() {
+    const PREFIX: &str = "payload.mappings[0]";
+    let mut exact = fixture_json();
+    exact["payload"]["mappings"][0]["relation"] = json!("exact_match");
+    let errors = validate_fixture(exact).expect_err("exact claims need ratification");
+    for field in ["ratifiedBy", "ratifiedAt"] {
+        let path = format!("{PREFIX}.{field}");
+        assert!(
+            errors.iter().any(|d| d.path.as_deref() == Some(&path)),
+            "{errors:?}"
+        );
+    }
     for field in ["confidenceBasisPoints", "reviewedBy", "reviewedAt"] {
         let mut candidate = fixture_json();
         candidate["payload"]["mappings"][0]
             .as_object_mut()
-            .expect("mapping must be an object")
+            .expect("mapping")
             .remove(field);
-        let diagnostics = validate_fixture(candidate)
-            .expect_err("missing mapping review provenance must be rejected");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.path.as_deref() == Some(&format!("payload.mappings[0].{field}"))
-        }));
+        assert_pack_diagnostic(candidate, &format!("{PREFIX}.{field}"), "");
     }
-
-    for replacement in [json!(-1), json!(10_001), json!(1.5)] {
+    for (field, value, message) in [
+        ("confidenceBasisPoints", json!(-1), "0 through 10000"),
+        ("confidenceBasisPoints", json!(10_001), "0 through 10000"),
+        ("confidenceBasisPoints", json!(1.5), "0 through 10000"),
+        ("reviewedBy", json!("\u{2003}"), ""),
+        ("reviewedAt", json!("2026-02-30T25:61:61Z"), "UTC RFC3339"),
+    ] {
         let mut candidate = fixture_json();
-        candidate["payload"]["mappings"][0]["confidenceBasisPoints"] = replacement;
-        let diagnostics = validate_fixture(candidate)
-            .expect_err("confidence must be an integer in the closed basis-point range");
-        assert!(diagnostics.iter().any(|diagnostic| {
-            diagnostic.path.as_deref() == Some("payload.mappings[0].confidenceBasisPoints")
-                && diagnostic.message.contains("0 through 10000")
-        }));
+        candidate["payload"]["mappings"][0][field] = value;
+        assert_pack_diagnostic(candidate, &format!("{PREFIX}.{field}"), message);
     }
-
     for boundary in [0, 10_000] {
         let mut candidate = fixture_json();
         candidate["payload"]["mappings"][0]["confidenceBasisPoints"] = json!(boundary);
-        validate_fixture(candidate).expect("both basis-point boundaries must be admitted");
+        validate_fixture(candidate).expect("inclusive confidence boundary");
     }
-
-    let mut candidate = fixture_json();
-    candidate["payload"]["mappings"][0]["reviewedBy"] = json!("\u{2003}");
-    let diagnostics = validate_fixture(candidate)
-        .expect_err("a whitespace-only reviewer identity must be rejected");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.path.as_deref() == Some("payload.mappings[0].reviewedBy")
-    }));
-
-    let mut candidate = fixture_json();
-    candidate["payload"]["mappings"][0]["reviewedAt"] = json!("2026-02-30T25:61:61Z");
-    let diagnostics = validate_fixture(candidate)
-        .expect_err("review timestamps outside the shared UTC subset must be rejected");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.path.as_deref() == Some("payload.mappings[0].reviewedAt")
-            && diagnostic.message.contains("UTC RFC3339")
-    }));
 }
 
 fn candidate_with_mapping_replacement() -> Value {
@@ -328,48 +289,52 @@ fn ontology_mapping_supersession_rejects_invalid_graph_edges() {
     );
 }
 
-#[test]
-fn closed_instance_checker_accepts_valid_values_and_rejects_unknown_fields() {
-    let artifact: ArtifactEnvelope =
-        serde_json::from_str(PACK_FIXTURE).expect("fixture must decode as ArtifactEnvelope");
-    let payload = artifact.payload.to_json_value();
-    let valid: JsonValue = serde_json::from_value(json!({
-        "instanceId": "product.example-1",
-        "termId": "norn.commerce.product",
-        "values": {
-            "name": ["Example product"],
-            "description": ["Fixture instance"],
-            "externalIdentifiers": [{"scheme": "sku", "value": "ABC-1", "issuer": "norn-test"}],
-            "categories": ["shopify:sg-1"]
-        },
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "check requires well-formed fixture documents"
+)]
+fn check_instance(
+    pack: Value,
+    id: &str,
+    term: &str,
+    values: &Value,
+) -> Result<(), Vec<norn_ir::Diagnostic>> {
+    let pack: ArtifactEnvelope = serde_json::from_value(pack).expect("pack fixture");
+    let instance: JsonValue = serde_json::from_value(json!({
+        "instanceId": id, "termId": term, "values": values,
         "provenance": {
-            "sourceKind": "imported_claim",
-            "sourceRef": "source.norn-synthetic-taxonomy",
+            "sourceKind": "imported_claim", "sourceRef": "source.norn-synthetic-taxonomy",
             "observedAt": "2026-08-22T00:00:00Z",
             "evidenceRefs": ["https://example.invalid/evidence/product-1"]
         }
     }))
-    .expect("instance must decode as JsonValue");
-    validate_ontology_instance(&payload, &valid).expect("valid closed instance should pass");
+    .expect("instance fixture");
+    validate_ontology_instance(&pack.payload.to_json_value(), &instance)
+}
 
-    let invalid: JsonValue = serde_json::from_value(json!({
-        "instanceId": "product.example-2",
-        "termId": "norn.commerce.product",
-        "values": {
-            "name": ["Example product"],
-            "authorizesTransition": [true]
-        },
-        "provenance": {
-            "sourceKind": "imported_claim",
-            "sourceRef": "source.norn-synthetic-taxonomy",
-            "observedAt": "2026-08-22T00:00:00Z",
-            "evidenceRefs": ["https://example.invalid/evidence/product-2"]
-        }
-    }))
-    .expect("instance must decode as JsonValue");
-    let diagnostics = validate_ontology_instance(&payload, &invalid)
-        .expect_err("closed shape must reject authority-smuggling fields");
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.path.as_deref() == Some("instance.values.authorizesTransition")
-    }));
+#[test]
+fn closed_instance_checker_accepts_valid_values_and_rejects_unknown_fields() {
+    let check =
+        |id, values: &Value| check_instance(fixture_json(), id, "norn.commerce.product", values);
+    check(
+        "product.example-1",
+        &json!({
+            "name": ["Example product"], "description": ["Fixture instance"],
+            "externalIdentifiers": [{"scheme": "sku", "value": "ABC-1", "issuer": "norn-test"}],
+            "categories": ["shopify:sg-1"]
+        }),
+    )
+    .expect("valid closed instance");
+    let errors = check(
+        "product.example-2",
+        &json!({
+            "name": ["Example product"], "authorizesTransition": [true]
+        }),
+    )
+    .expect_err("closed shape refuses unknown fields");
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.path.as_deref() == Some("instance.values.authorizesTransition"))
+    );
 }
