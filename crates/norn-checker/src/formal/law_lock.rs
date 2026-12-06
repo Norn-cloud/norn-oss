@@ -253,8 +253,22 @@ pub(super) fn rational_satisfiable(source: &str) -> Result<bool, String> {
         .ok_or("rational literal or formula exceeds the exact octagon profile")?;
     let mut vars = BTreeSet::new();
     let formula = parse_formula(&scaled, &mut vars)?;
+    satisfiable(&formula,&vars)
+}
+
+pub(super) fn declared_guard_satisfiable(source: &str, integers:&BTreeSet<String>) -> Result<bool,String> {
+    if !integers.is_empty() {
+        let mut vars=BTreeSet::new();
+        if let Ok(formula) = parse_formula(source,&mut vars) && vars.is_subset(integers) {
+            return satisfiable(&formula,&vars);
+        }
+    }
+    rational_satisfiable(source)
+}
+
+fn satisfiable(formula: &BoolFormula, vars:&BTreeSet<String>) -> Result<bool,String> {
     let names: Vec<_> = vars.iter().map(String::as_str).collect();
-    let branches = to_dnf(&formula, false, MAX_DNF_BRANCHES)?;
+    let branches = to_dnf(formula, false, MAX_DNF_BRANCHES)?;
     let constraints: usize = branches.iter().map(Vec::len).sum();
     let dimension = names.len().saturating_mul(2).max(1);
     if constraints.saturating_mul(dimension.saturating_pow(3)) > 4_000_000 {

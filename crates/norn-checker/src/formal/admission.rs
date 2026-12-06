@@ -1,6 +1,8 @@
 //! Declaration-level verification. Only co-enabled transitions compete. Named
 //! action transitions and ordered decision rows can legitimately be disjoint or overlap.
 
+use std::collections::{BTreeMap,BTreeSet};
+
 use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
     check_size_change_termination, finding, octagon::scaled,
@@ -26,17 +28,38 @@ fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
 
 struct Checks<'a> {
     id: &'a str,
+    integer_fields: BTreeSet<String>,
+    overlaps: BTreeMap<(String,String),bool>,
     out: Vec<Diagnostic>,
 }
 
 impl Checks<'_> {
     fn emit(&mut self, code: &str, at: &str, message: String) {
+        if self.out.len() >= 256 {
+            if self.out.len() == 256 {self.out.push(finding("verification.analysis.refused", DiagnosticSeverity::Error,self.id,at,"verification finding budget exceeded".into()));}
+            return;
+        }
         let severity = if code == ADVISORY || code == OVERLAP {
             DiagnosticSeverity::Warning
         } else {
             DiagnosticSeverity::Error
         };
         self.out.push(finding(code, severity, self.id, at, message));
+    }
+
+    fn overlap(&mut self, left:&str,right:&str,at:&str)->bool {
+        let pair=(left.to_owned(),right.to_owned());
+        if let Some(result)=self.overlaps.get(&pair) {return *result;}
+        if self.overlaps.len() >= 512 {
+            if self.overlaps.len() == 512 {
+                self.emit("verification.analysis.refused",at,"guard-pair analysis exceeds 512 distinct queries".into());
+                self.overlaps.insert(pair,false);
+            }
+            return false;
+        }
+        let overlapping = !left.contains('/') && !right.contains('/') && scaled::check_guards_overlap(left,right) == Ok(true);
+        self.overlaps.insert(pair,overlapping);
+        overlapping
     }
 
     fn dead(&mut self, guard: &str, at: &str) {
@@ -46,7 +69,7 @@ impl Checks<'_> {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let decimal = (!guard.contains('/')).then(|| scaled::check_guard_satisfiable(guard));
+        let decimal = (!guard.contains('/')).then(|| super::law_lock::declared_guard_satisfiable(guard,&self.integer_fields));
         let contradiction = if let Some(Ok(sat)) = decimal {
             !sat
         } else {
@@ -124,7 +147,7 @@ impl Checks<'_> {
                     if t.trigger == u.trigger
                         && t.to != u.to
                         && t.from.iter().any(|s| u.from.contains(s))
-                        && scaled::check_guards_overlap(guard, other) == Ok(true)
+                        && self.overlap(guard, other, &at)
                     {
                         self.emit(
                             OVERLAP,
@@ -168,7 +191,7 @@ impl Checks<'_> {
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
                     for (id, other) in &earlier {
-                        if scaled::check_guards_overlap(&guard, other) == Ok(true) {
+                        if self.overlap(&guard, other, &at) {
                             self.emit(
                                 OVERLAP,
                                 &at,
@@ -243,6 +266,8 @@ fn condition(c: &RuleConditionV1) -> Option<String> {
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let mut checks = Checks {
         id: &artifact.artifact_id,
+        integer_fields:BTreeSet::new(),
+        overlaps:BTreeMap::new(),
         out: Vec::new(),
     };
     match &artifact.payload {
@@ -250,6 +275,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
             match p.to_json_value().decode::<EntityRoot>() {
                 Ok(EntityRoot::V2(r)) => {
                     let object = &r.object_type;
+                    checks.integer_fields.extend(object.properties.iter().filter(|p|matches!(p.property_type,norn_ir::PropertyType::Integer{..}) && !p.nullable).map(|p|format!("self.{}",p.id.as_str())));
                     checks.declarations(
                         "/payload/objectType",
                         &object.invariants,
@@ -275,6 +301,9 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         }
         ArtifactPayload::Action(_) => {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
+                if let Some(props) = action.input_schema.get("properties").and_then(norn_ir::JsonValue::as_object) {
+                    checks.integer_fields.extend(props.iter().filter(|(_,schema)|schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string)==Some("integer")).map(|(name,_)|format!("input.{name}")));
+                }
                 checks.dead(
                     &conjunction(action.preconditions.iter().map(ZenExpression::as_str)),
                     "/payload/preconditions",
