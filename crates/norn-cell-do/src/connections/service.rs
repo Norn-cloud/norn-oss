@@ -113,6 +113,15 @@ pub struct Status {
     pub scopes: Vec<String>,
     /// When the access token expires (Unix ms).
     pub expires_at_ms: Option<u64>,
+    /// The most recent use and failure of the credential.
+    #[serde(flatten)]
+    pub usage: CredentialUsage,
+}
+
+/// The most recent use and failure of a connection credential.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialUsage {
     /// When a connector call last used it (Unix ms).
     pub last_used_ms: Option<u64>,
     /// The last failure's code, never a provider body.
@@ -309,8 +318,7 @@ struct Record {
     last4: Option<String>,
     scopes: Vec<String>,
     expires_at_ms: Option<u64>,
-    last_used_ms: Option<u64>,
-    last_error: Option<String>,
+    usage: CredentialUsage,
     generation: i64,
     revision: i64,
     params: BTreeMap<String, String>,
@@ -324,8 +332,7 @@ fn status_of(id: &str, record: Record) -> Status {
         last4: record.last4,
         scopes: record.scopes,
         expires_at_ms: record.expires_at_ms,
-        last_used_ms: record.last_used_ms,
-        last_error: record.last_error,
+        usage: record.usage,
     }
 }
 
@@ -600,8 +607,10 @@ impl<E: SqlEngine> Connections<E> {
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
             expires_at_ms: get_ms(row, 4),
-            last_used_ms: get_ms(row, 5),
-            last_error: get_text(row, 6),
+            usage: CredentialUsage {
+                last_used_ms: get_ms(row, 5),
+                last_error: get_text(row, 6),
+            },
             generation: get_int(row, 7).unwrap_or_default(),
             revision: get_int(row, 8).unwrap_or_default(),
             params: get_text(row, 9)
@@ -627,8 +636,8 @@ impl<E: SqlEngine> Connections<E> {
                     opt_text(record.last4.as_deref()),
                     SqlValue::Text(serde_json::to_string(&record.scopes).unwrap_or_else(|_| "[]".to_owned())),
                     opt_ms(record.expires_at_ms),
-                    opt_ms(record.last_used_ms),
-                    opt_text(record.last_error.as_deref()),
+                    opt_ms(record.usage.last_used_ms),
+                    opt_text(record.usage.last_error.as_deref()),
                     SqlValue::Integer(record.generation),
                     SqlValue::Integer(record.revision),
                     SqlValue::Text(serde_json::to_string(&record.params).unwrap_or_else(|_| "{}".to_owned())),
@@ -707,8 +716,7 @@ impl<E: SqlEngine> Connections<E> {
             last4: last4(&body.access_token),
             scopes: std::mem::take(&mut body.scopes),
             expires_at_ms: body.expires_at_ms,
-            last_used_ms: None,
-            last_error: None,
+            usage: CredentialUsage::default(),
             generation: 0,
             revision: 0,
             params: body.params.clone(),
@@ -742,8 +750,7 @@ impl<E: SqlEngine> Connections<E> {
                     last4: None,
                     scopes: Vec::new(),
                     expires_at_ms: None,
-                    last_used_ms: None,
-                    last_error: None,
+                    usage: CredentialUsage::default(),
                 },
                 |record| status_of(id, record),
             ))
@@ -1039,8 +1046,7 @@ impl<E: SqlEngine> Connections<E> {
                 |granted| granted.iter().map(|scope| scope.to_string()).collect(),
             ),
             expires_at_ms: expires_at(now_ms, response.expires_in()),
-            last_used_ms: None,
-            last_error: None,
+            usage: CredentialUsage::default(),
             generation: 0,
             revision: 0,
             params: pending.params.clone(),
@@ -1383,7 +1389,10 @@ impl<E: SqlEngine> Connections<E> {
             state: State::Connected,
             last4: last4(&access),
             expires_at_ms: expires_at(now_ms, response.expires_in()),
-            last_error: None,
+            usage: CredentialUsage {
+                last_error: None,
+                ..record.usage
+            },
             scopes: response.scopes().map_or_else(
                 || record.scopes.clone(),
                 |granted| granted.iter().map(|scope| scope.to_string()).collect(),
@@ -1436,7 +1445,7 @@ impl<E: SqlEngine> Connections<E> {
             if Self::epoch(vault, id)? == (record.generation, record.revision) {
                 let mut marked = record.clone();
                 marked.state = state;
-                marked.last_error = Some(code.to_owned());
+                marked.usage.last_error = Some(code.to_owned());
                 Self::write_record(vault, id, &marked, now_ms)?;
             }
             Self::audit(vault, now_ms, id, "credential.failure", actor, Some(code))

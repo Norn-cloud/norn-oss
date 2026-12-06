@@ -38,10 +38,8 @@ pub(super) struct StageBeginEvent {
     pub(super) mode: StageMode,
     pub(super) total_parts: u32,
     pub(super) expected_sha256: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) id: Option<String>,
+    #[serde(flatten)]
+    pub(super) target: StageTarget,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) expected_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +48,14 @@ pub(super) struct StageBeginEvent {
     pub(super) metadata: Option<BTreeMap<String, Value>>,
     pub(super) created_at_ms: u64,
     pub(super) expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct StageTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,8 +329,8 @@ pub(super) fn status_response(
         uploaded_parts,
         uploaded_count,
         expected_sha256: begin.expected_sha256.clone(),
-        kind: begin.kind.clone(),
-        id: begin.id.clone(),
+        kind: begin.target.kind.clone(),
+        id: begin.target.id.clone(),
         expected_version: begin.expected_version,
         expected_bytes: begin.expected_bytes,
         metadata: begin.metadata.clone(),

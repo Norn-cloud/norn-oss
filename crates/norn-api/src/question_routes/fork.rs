@@ -60,7 +60,13 @@ pub(super) struct CheckedSnapshot<'a> {
     pub(super) checked_version: (u64, Option<(u64, u64)>),
     pub(super) evaluated_frontier: Option<u64>,
     pub(super) historical: bool,
-    pub(super) live_read: bool,
+    pub(super) frontier: FrontierCheck,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrontierCheck {
+    AtCheckedVersion,
+    AtOrBeforeCheckedVersion,
 }
 
 /// S2b: confirm the store did not move between the pre-evaluation
@@ -75,9 +81,9 @@ pub(super) fn verify_checked_snapshot<E: SqlEngine>(
 ) -> Result<(), Refusal> {
     let reader = store.read();
     let after_version = crate::object_routes::version_of(&reader)?;
-    let frontier_mismatch = snapshot
-        .evaluated_frontier
-        .is_some_and(|f| snapshot.live_read && f != snapshot.checked_version.0);
+    let frontier_mismatch = snapshot.evaluated_frontier.is_some_and(|f| {
+        snapshot.frontier == FrontierCheck::AtCheckedVersion && f != snapshot.checked_version.0
+    });
     let beyond_checked = snapshot
         .evaluated_frontier
         .is_some_and(|f| f > snapshot.checked_version.0);
@@ -172,7 +178,7 @@ fn fork_answer_plan<E: SqlEngine>(
             checked_version,
             evaluated_frontier,
             historical,
-            live_read: true,
+            frontier: FrontierCheck::AtCheckedVersion,
         },
     )?;
     disclosed.map_err(Refusal::from_compute)?

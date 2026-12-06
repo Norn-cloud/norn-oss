@@ -13,6 +13,9 @@
 //! the host's [`norn_api::authz::Authorizer`]. No SQL, schema or table name is
 //! ever accepted or returned.
 
+mod trace_query;
+use trace_query::trace_query;
+
 use std::collections::BTreeMap;
 
 use http::StatusCode;
@@ -36,9 +39,9 @@ use norn_api::object_review::{
 use norn_api::object_routes::{get_object_query, get_queried_object};
 use norn_api::privacy::serialize_disclosed;
 use norn_api::question_routes::{
-    AdHocQuestions, AdHocTraceRequest, EvaluateRequest, QuestionRuntime, TraceQuery,
-    evaluate_question, get_numeric_trace, get_world_answer, get_world_fork_answer, list_metrics,
-    question_catalog, trace_ad_hoc,
+    AdHocQuestions, AdHocTraceRequest, EvaluateRequest, QuestionRuntime, evaluate_question,
+    get_numeric_trace, get_world_answer, get_world_fork_answer, list_metrics, question_catalog,
+    trace_ad_hoc,
 };
 use norn_api::refusal::Refusal;
 use norn_api::routes::{DefinitionsQuery, get_defs_counted};
@@ -892,39 +895,6 @@ fn cell_definitions<E: SqlEngine>(
 /// The coordinates of `GET /v1/questions/{question}/trace`: scope, the
 /// answer's handle and bucket, and optionally the answer's `knownAsOf` and
 /// `nowMs` to trace it as it was given.
-fn trace_query(query: &str) -> Result<TraceQuery, Refusal> {
-    let mut fields = parse(
-        query,
-        &[
-            "orgId",
-            "environmentId",
-            "lineageRef",
-            "bucket",
-            "knownAsOf",
-            "nowMs",
-        ],
-    )?;
-    let mut number = |name: &str| {
-        fields
-            .remove(name)
-            .map(|text| {
-                text.parse::<u64>()
-                    .map_err(|_invalid| Refusal::invalid(format!("{name} is not a whole number")))
-            })
-            .transpose()
-    };
-    let known_as_of = number("knownAsOf")?;
-    let now_ms = number("nowMs")?;
-    Ok(TraceQuery {
-        org_id: fields.remove("orgId"),
-        environment_id: fields.remove("environmentId"),
-        lineage_ref: fields.remove("lineageRef"),
-        bucket: fields.remove("bucket"),
-        known_as_of,
-        now_ms,
-    })
-}
-
 /// F2b: `POST /v1/questions:evaluate` and `:trace`, scoped by the query
 /// string and carrying the `QuestionIR` in a JSON body.
 fn ad_hoc_question<E: SqlEngine>(
@@ -1439,10 +1409,14 @@ fn objects<E: SqlEngine>(
             environment_id: fields.remove("environmentId"),
         };
         let params = ObjectLinkParams {
-            direction: fields.remove("direction"),
-            link: fields.remove("link"),
-            limit: fields.remove("limit"),
-            after: fields.remove("after"),
+            filter: norn_api::object_links::ObjectLinkFilter {
+                direction: fields.remove("direction"),
+                link: fields.remove("link"),
+            },
+            page: norn_api::object_links::ObjectLinkPage {
+                limit: fields.remove("limit"),
+                after: fields.remove("after"),
+            },
         };
         let id = decoded(id)?;
         return serialize_disclosed(&get_object_links(

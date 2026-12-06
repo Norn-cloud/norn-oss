@@ -136,11 +136,28 @@ pub enum NornActionEffect {
 #[serde(rename_all = "camelCase")]
 pub struct NornActionUiEffects {
     /// The action declares an effect that cannot be reversed.
-    pub irreversible: bool,
+    #[schema(value_type = bool)]
+    pub irreversible: ActionReversibility,
     /// The action may destroy existing data (declared, or a deleting write).
     pub destructive: bool,
     /// Currency identities its monetary effects use.
     pub money: Vec<String>,
+}
+
+/// Whether the action declares an effect that cannot be reversed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(into = "bool")]
+pub enum ActionReversibility {
+    /// The action does not declare an irreversible effect.
+    Reversible,
+    /// The action declares an irreversible effect.
+    Irreversible,
+}
+
+impl From<ActionReversibility> for bool {
+    fn from(value: ActionReversibility) -> Self {
+        value == ActionReversibility::Irreversible
+    }
 }
 
 /// One action the actor may call, as a form needs it.
@@ -304,7 +321,11 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
             },
         }),
         ui_effects: NornActionUiEffects {
-            irreversible: effects.contains(&ActionUiEffect::Irreversible),
+            irreversible: if effects.contains(&ActionUiEffect::Irreversible) {
+                ActionReversibility::Irreversible
+            } else {
+                ActionReversibility::Reversible
+            },
             destructive: effects.contains(&ActionUiEffect::Destructive),
             money: effects
                 .iter()

@@ -165,14 +165,10 @@ fn melt_as(
 /// How many calls wait on a decider, as `as_caller` lists them.
 fn pending_for(cell: &Cell, as_caller: Caller, now: u64) -> Result<u64, Box<dyn Error>> {
     let subject = as_caller.subject_id.clone();
-    let query = DecisionsQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-        state: Some("pending".into()),
-        flow: None,
-        cursor: None,
-        limit: None,
-    };
+    let mut query = DecisionsQuery::default();
+    query.scope.org_id = Some("org_demo".into());
+    query.scope.environment_id = Some("dev".into());
+    query.filter.state = Some("pending".into());
     cell.caller.record(Some(as_caller));
     let listed = norn_api::decisions::list_decisions(
         &cell.host,

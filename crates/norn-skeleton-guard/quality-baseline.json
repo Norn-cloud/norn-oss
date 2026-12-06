@@ -1,8 +1,6 @@
 {
   "norn-api": {
-    "excessive-bools": 7,
-    "fn-bool-params": 3,
-    "option-soup": 33
+    "option-soup": 19
   },
   "norn-authoring": {
     "excessive-bools": 1,
@@ -10,7 +8,7 @@
     "option-soup": 3
   },
   "norn-authz": {
-    "option-soup": 2
+    "option-soup": 1
   },
   "norn-builtins": {
     "option-soup": 3
@@ -24,11 +22,6 @@
     "fn-bool-params": 7,
     "option-soup": 17,
     "wildcard-match": 110
-  },
-  "norn-cell-do": {
-    "excessive-bools": 2,
-    "fn-bool-params": 1,
-    "option-soup": 3
   },
   "norn-cell-rivet": {
     "excessive-bools": 2,

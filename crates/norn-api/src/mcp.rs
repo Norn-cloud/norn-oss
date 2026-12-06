@@ -68,9 +68,15 @@ struct Parameters {
     arguments: RuntimeObject,
     #[serde(default, rename = "_meta")]
     metadata: RuntimeObject,
+    #[serde(flatten)]
+    page: CatalogPage,
+    protocol_version: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct CatalogPage {
     cursor: Option<String>,
     limit: Option<usize>,
-    protocol_version: Option<String>,
 }
 #[derive(Serialize)]
 struct TextContent {
@@ -259,7 +265,7 @@ impl Session {
         backend: &mut impl Backend,
     ) -> Result<Option<String>, Refusal> {
         if method == "tools/list" {
-            return match self.catalog(params.cursor.as_deref(), params.limit) {
+            return match self.catalog(params.page.cursor.as_deref(), params.page.limit) {
                 Ok(page) => response(id, "result", page).map(Some),
                 Err(error) => protocol_error(id, -32602, error).map(Some),
             };
