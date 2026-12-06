@@ -3040,7 +3040,7 @@
         "tags": [
           "crate::definition_staging"
         ],
-        "summary": "`POST /v1/definitions:stage/{stageId}:install`: verify digest and activate atomically.",
+        "summary": "`POST /v1/definitions:stage/{stageId}:install`: verify the digest and activate definitions and their quantity ledgers atomically.",
         "operationId": "install_definition_stage",
         "parameters": [
           {

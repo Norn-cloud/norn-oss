@@ -566,7 +566,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** `POST /v1/definitions:stage/{stageId}:install`: verify digest and activate atomically. */
+        /** `POST /v1/definitions:stage/{stageId}:install`: verify the digest and activate definitions and their quantity ledgers atomically. */
         post: operations["install_definition_stage"];
         delete?: never;
         options?: never;
