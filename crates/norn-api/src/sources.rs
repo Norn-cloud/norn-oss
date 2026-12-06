@@ -1307,16 +1307,16 @@ mod tests {
                 "name": "Authorization", "prefix": "Bearer ", "secretRef": reference}})
         };
         assert_eq!(
-            auth_headers(&header("shop_token"), &secrets, &config()),
+            auth::auth_headers(&header("shop_token"), &secrets, &config()),
             Ok(vec![("Authorization".to_owned(), "Bearer mine".to_owned())])
         );
-        let unbound = auth_headers(&header("other_cell"), &secrets, &config())
+        let unbound = auth::auth_headers(&header("other_cell"), &secrets, &config())
             .err()
             .ok_or("an unbound secret was resolved")?;
         assert_eq!(unbound.0, "source.secret_unbound");
         let oauth = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "/token",
             "clientSecretRef": "other_cell"}});
-        let unbound = client_credentials(&oauth, &secrets, &config())
+        let unbound = auth::client_credentials(&oauth, &secrets, &config())
             .err()
             .ok_or("an unbound client secret was resolved")?;
         assert_eq!(unbound.0, "source.secret_unbound");
@@ -1331,7 +1331,7 @@ mod tests {
             "NORN_SECRET_SHOPIFY_DEV_CLIENT".to_owned(),
             "id 1:s&ecret".to_owned(),
         )]);
-        let request = client_credentials(&payload, &secrets, &config())
+        let request = auth::client_credentials(&payload, &secrets, &config())
             .expect("planned")
             .expect("a token request");
         assert_eq!(
@@ -1342,11 +1342,11 @@ mod tests {
             request.body.as_deref(),
             Some("grant_type=client_credentials&client_id=id%201&client_secret=s%26ecret")
         );
-        assert!(client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
+        assert!(auth::client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
         let absolute = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "https://elsewhere.example/token", "clientSecretRef": "shopify_dev_client"}});
-        assert!(client_credentials(&absolute, &secrets, &config()).is_err());
+        assert!(auth::client_credentials(&absolute, &secrets, &config()).is_err());
         assert_eq!(
-            client_credentials(
+            auth::client_credentials(
                 &serde_json::json!({"auth": {"kind": "none"}}),
                 &secrets,
                 &config()
