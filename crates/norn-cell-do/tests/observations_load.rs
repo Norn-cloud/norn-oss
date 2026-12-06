@@ -457,6 +457,7 @@ fn signed_worker_completion_and_batches_keep_row_lineage() {
 
 #[test]
 fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
+    type UploadCall<'a> = dyn FnMut(&str, &str, u64, Option<&[u8]>) -> (u16, Value) + 'a;
     const REAL_MS: u64 = 1_796_294_400_000;
     let ((host, principals), mut connect) = (host(), connect());
     let mut call = |p: &str, b: &str, t: u64, f: Option<&[u8]>| {
@@ -466,10 +467,7 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
     let begin = |file_name, content_type, size| {
         json!({"fileName":file_name,"contentType":content_type,"size":size}).to_string()
     };
-    let complete = |call: &mut dyn FnMut(&str, &str, u64, Option<&[u8]>) -> (u16, Value),
-                    body: &str,
-                    bytes: &[u8],
-                    at| {
+    let complete = |call: &mut UploadCall<'_>, body: &str, bytes: &[u8], at| {
         let (status, begun) = call("/v1/uploads:begin", body, at, None);
         assert_eq!(status, 200, "{begun}");
         let id = begun["uploadId"].as_str().unwrap();
