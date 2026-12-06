@@ -1167,18 +1167,11 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
     let mut s = seeded(&orig, "ext-v1");
+    let policy = |ty, key, id, title, body| json_fact(ty, key, json!({ "id":id, "title":title, "body":body }));
     let rows = vec![
         json_fact("app.Owner", "o-1", json!({"name":"Legal"})),
-        json_fact(
-            "app.Leaf",
-            "p-1",
-            json!({"id":"POL-1","title":"Retention","body":"Keep 7y"}),
-        ),
-        json_fact(
-            "app.Policy",
-            "p-2",
-            json!({"id":"POL-2","title":"Access","body":"Least priv"}),
-        ),
+        policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
+        policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
     ];
     let links = vec![add_link("app.Policy", "owner", "p-1", "o-1")];
     seed_batch(&mut s, 2, MAIN_WORLD, rows, links);
@@ -1203,27 +1196,13 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
             .is_some()
     );
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
-        let v = s
-            .read()
-            .object_at_version(MAIN_WORLD, ty, "p-1", 1)
-            .expect("historical");
-        assert_eq!(v.expect("retained").object_type.as_str(), "app.Leaf");
+        let v = s.read().object_at_version(MAIN_WORLD, ty, "p-1", 1);
+        assert_eq!(v.expect("read").expect("retained").object_type.as_str(), "app.Leaf");
     }
-    let duplicate = json_fact(
-        "app.Leaf",
-        "p-3",
-        json!({"id":"POL-3","title":"Retention","body":"dup"}),
-    );
-    assert!(matches!(
-        s.commit(&batch(duplicate, 5)),
-        Err(CellError::Sqlite(_))
-    ));
-    let mut update = CommitBatch {
-        world: MAIN_WORLD.into(),
-        scope: SCOPE.into(),
-        logical_time: 5,
-        ..CommitBatch::default()
-    };
+    let duplicate = policy("app.Leaf", "p-3", "POL-3", "Retention", "dup");
+    let conflict = s.commit(&batch(duplicate, 5));
+    assert!(matches!(conflict, Err(CellError::Sqlite(_))));
+    let mut update = writes_batch(SCOPE, 5, vec![]);
     update.facts.push(FactChange::Set {
         object_type: ObjectTypeName("app.Policy".into()),
         key: "p-1".into(),

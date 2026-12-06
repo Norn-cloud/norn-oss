@@ -125,7 +125,7 @@ fn unavailable_body() -> String {
     .to_string()
 }
 
-async fn collect_body(req: &mut Request, limit: usize) -> Result<(), Response> {
+async fn collect_body(req: &mut Request, limit: usize) -> Option<Response> {
     let too_large = || {
         refusal(
             413,
@@ -137,7 +137,7 @@ async fn collect_body(req: &mut Request, limit: usize) -> Result<(), Response> {
         )
     };
     if req.body().len() > limit {
-        return Err(too_large());
+        return Some(too_large());
     }
     if let Some(mut stream) = req.take_body_stream() {
         loop {
@@ -145,10 +145,10 @@ async fn collect_body(req: &mut Request, limit: usize) -> Result<(), Response> {
                 Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
                     req.body_mut().extend_from_slice(&chunk);
                 }
-                Ok(Some(_)) => return Err(too_large()),
+                Ok(Some(_)) => return Some(too_large()),
                 Ok(None) => break,
                 Err(_) => {
-                    return Err(refusal(
+                    return Some(refusal(
                         400,
                         "request.invalid",
                         "invalid",
@@ -160,7 +160,7 @@ async fn collect_body(req: &mut Request, limit: usize) -> Result<(), Response> {
             }
         }
     }
-    Ok(())
+    None
 }
 
 fn unavailable_response(code: &str) -> Response {
@@ -505,7 +505,7 @@ impl CellActor {
         }
         let path = req.uri().path().to_owned();
         let limit = request_body_limit(&path, req.method());
-        if let Err(response) = collect_body(&mut req, limit).await {
+        if let Some(response) = collect_body(&mut req, limit).await {
             return response.into();
         }
         let body = if matches!(

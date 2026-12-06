@@ -188,10 +188,8 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     assert_eq!(summary.outcome, "ok");
     assert!(summary.rows_read > 0 && summary.rows_landed == summary.rows_read);
     for req in requests {
-        assert!(
-            req.url
-                .starts_with("http://erpnext.example:8000/api/resource/")
-        );
+        let prefix = "http://erpnext.example:8000/api/resource/";
+        assert!(req.url.starts_with(prefix));
         for (key, value) in [
             ("Authorization", "token key:secret"),
             ("X-Frappe-Site-Name", "frontend"),
@@ -214,6 +212,10 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     assert_eq!(replay.outcome, "ok");
     assert!(requests[0].url.contains(&encoded));
 
+    let mut rebound = srcs_in(&cell_scope(), &CFG.replace("frontend", "other-site"));
+    claim(&mut rebound, ERP, later + RUN_LEASE_MS).unwrap();
+    let first = request(rebound.step(&host, ERP, None, later + RUN_LEASE_MS));
+    assert!(!first.url.contains(&encoded));
     let host = self::host();
     let mut schedule = srcs();
     let mut ran = BTreeSet::new();
@@ -1059,12 +1061,8 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let connection = record(&good, "source.Connection", ID);
     assert_eq!(failed.outcome, "failed");
     assert_eq!(txt(&connection, "watermark"), Some("{}"));
-    assert!(
-        foreign
-            .host_object("source.Connection", ID)
-            .unwrap()
-            .is_none()
-    );
+    let foreign_connection = foreign.host_object("source.Connection", ID).unwrap();
+    assert!(foreign_connection.is_none());
     let retry = request(claim(T0 + 2).step(&foreign, ID, None, T0 + 2));
     assert_eq!((retry.url, retry.body), (first.url, first.body));
 
@@ -1106,7 +1104,7 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
         .find(|feed| feed.dataset == dataset)
         .unwrap();
     let initial: Value = serde_json::from_str(&feed.initial.cursor_json().unwrap()).unwrap();
-    assert_ne!(captured, initial);
+    assert_ne!(captured["cursor"], initial);
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("failed"));
     assert_eq!(txt(&connection, "watermark"), Some("{}"));
@@ -1119,5 +1117,5 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("ok"));
     let watermark: Value = serde_json::from_str(txt(&connection, "watermark").unwrap()).unwrap();
-    assert_eq!(watermark[dataset], captured);
+    assert_eq!(watermark[dataset], captured["cursor"]);
 }
