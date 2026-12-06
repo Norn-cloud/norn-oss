@@ -31,7 +31,7 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn emit(&mut self, code: &str, at: &str, message: String) {
-        let severity = if code == ADVISORY {
+        let severity = if code == ADVISORY || code == OVERLAP {
             DiagnosticSeverity::Warning
         } else {
             DiagnosticSeverity::Error
@@ -132,7 +132,7 @@ impl Checks<'_> {
                             OVERLAP,
                             &format!("{at}/transitions/{j}"),
                             format!(
-                                "{} and {} enable different destinations for the same trigger",
+                                "{} and {} have potentially overlapping guards for the same trigger",
                                 t.id.as_str(),
                                 u.id.as_str()
                             ),

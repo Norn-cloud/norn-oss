@@ -1,7 +1,7 @@
 {
   "code": "verification.guard.ambiguous",
-  "message": "The same event enables multiple destinations: {detail}",
-  "severity": "error",
+  "message": "Guards potentially overlap: {detail}",
+  "severity": "warning",
   "since": "0.2.0",
   "tier": "T3"
 }
