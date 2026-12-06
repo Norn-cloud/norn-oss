@@ -1,5 +1,5 @@
 {
-  "_comment": "Shrink-only per-package test LOC ceilings keyed by package name (src/test_loc.rs). Tests are a budget: a package may not exceed its ceiling, ceilings may only shrink, and only packages absent on the base may gain an entry, at exactly their measured test LOC (CI: scripts/baseline-shrink-only.sh).",
+  "_comment": "Shrink-only per-package test LOC ceilings keyed by package name (src/test_loc.rs). Tests are a budget: a package may not exceed its ceiling, ceilings may only shrink, and only packages absent on the base may gain an entry, at exactly their measured test LOC (CI: norn-guard check --only baseline-shrink-only).",
   "rust": {
     "norn-api": 15997,
     "norn-authoring": 1360,

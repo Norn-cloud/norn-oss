@@ -12,13 +12,14 @@ use crate::dead_enum_variants::{self, Variants};
 use crate::production_ast::{ModuleGraph, source_crate};
 use crate::runtime_reachability::read_baseline;
 use crate::workspace_policy::read;
-use crate::{Violation, no_float_money, perf_antipatterns, violation};
+use crate::{Violation, disclosure_boundary, no_float_money, perf_antipatterns, violation};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Allowance {
     Perf,
     Sql,
     Float,
+    Disclosure,
 }
 
 pub(crate) fn allowance(comment: &str) -> Option<Allowance> {
@@ -30,6 +31,7 @@ pub(crate) fn allowance(comment: &str) -> Option<Allowance> {
         "allow-perf-antipattern" => Some(Allowance::Perf),
         "allow-loop-sql" => Some(Allowance::Sql),
         "allow-float" => Some(Allowance::Float),
+        "allow-raw-disclosure" => Some(Allowance::Disclosure),
         _ => None,
     }
 }
@@ -121,6 +123,7 @@ pub(crate) enum Rule {
     Heavy,
     Sql,
     Float,
+    Disclosure,
 }
 
 impl Rule {
@@ -130,6 +133,7 @@ impl Rule {
             Self::Heavy => "loop-heavy-work",
             Self::Sql => "loop-sql",
             Self::Float => no_float_money::GUARD,
+            Self::Disclosure => disclosure_boundary::GUARD,
         }
     }
 }
@@ -149,9 +153,10 @@ pub(crate) struct FileOccurrences {
     pub(crate) perf: Occurrences,
     pub(crate) money: Occurrences,
     pub(crate) inline_money: Occurrences,
+    pub(crate) disclosure: Occurrences,
 }
 
-pub(crate) fn summarize(text: &str, syntax: &syn::File) -> FileOccurrences {
+pub(crate) fn summarize(text: &str, syntax: &syn::File, boundary: bool) -> FileOccurrences {
     let allowances = Allowances::scan(text);
     let mut facts = FileOccurrences::default();
     perf_antipatterns::Scan::new(&mut facts.perf, &allowances).visit_file(syntax);
@@ -162,6 +167,17 @@ pub(crate) fn summarize(text: &str, syntax: &syn::File) -> FileOccurrences {
                 .visit_file(syntax);
         }
     }
+    if boundary
+        && ["ObjectRecord", "QueryResult", "NumericTrace"]
+            .iter()
+            .any(|name| text.contains(name))
+    {
+        disclosure_boundary::Scan {
+            findings: &mut facts.disclosure,
+            allowances: &allowances,
+        }
+        .visit_file(syntax);
+    }
     facts
 }
 
@@ -170,15 +186,21 @@ impl Counted {
         let path = path.display();
         for Occurrence(rule, line, column, detail) in occurrences {
             let rule = rule.label();
-            let key = if per_rule {
+            let key = if rule == disclosure_boundary::GUARD {
+                format!("{path}:{detail}")
+            } else if per_rule {
                 format!("{path}:{rule}")
             } else {
                 path.to_string()
             };
-            self.0
-                .entry(key)
-                .or_default()
-                .push(violation(rule, format!("{path}:{line}:{column}: {detail}")));
+            self.0.entry(key).or_default().push(violation(
+                rule,
+                if rule == disclosure_boundary::GUARD {
+                    format!("{path}:{line}:{column}: {detail} needs a sealed Disclosed type")
+                } else {
+                    format!("{path}:{line}:{column}: {detail}")
+                },
+            ));
         }
     }
 }
@@ -190,6 +212,7 @@ struct Scans {
     perf: Option<Counted>,
     money: Option<Counted>,
     variants: Option<Variants>,
+    disclosure: Option<Counted>,
 }
 
 impl Scans {
@@ -212,6 +235,15 @@ impl Scans {
                 money.check(&read_counts(root, &config.money_baseline)?),
             );
         }
+        if let Some(disclosure) = self.disclosure {
+            checks.insert(
+                disclosure_boundary::GUARD,
+                disclosure.check(&read_counts(
+                    root,
+                    Path::new(disclosure_boundary::BASELINE),
+                )?),
+            );
+        }
         if let Some(variants) = self.variants {
             checks.insert(
                 dead_enum_variants::GUARD,
@@ -232,6 +264,9 @@ pub(crate) fn check(
     graph: &ModuleGraph<'_>,
 ) -> Result<Checks, String> {
     let mut scans = Scans {
+        disclosure: chosen
+            .contains(&disclosure_boundary::GUARD)
+            .then(Counted::default),
         perf: chosen
             .contains(&perf_antipatterns::GUARD)
             .then(Counted::default),
@@ -242,7 +277,11 @@ pub(crate) fn check(
             .contains(&dead_enum_variants::GUARD)
             .then(Variants::default),
     };
-    if scans.perf.is_none() && scans.money.is_none() && scans.variants.is_none() {
+    if scans.perf.is_none()
+        && scans.money.is_none()
+        && scans.variants.is_none()
+        && scans.disclosure.is_none()
+    {
         return Ok(BTreeMap::new());
     }
     let files = graph.production_files();
@@ -262,6 +301,9 @@ pub(crate) fn check(
         let facts = &summary.facts.occurrences;
         if let Some(perf) = &mut scans.perf {
             perf.record(file, &facts.perf, true);
+        }
+        if let Some(disclosure) = &mut scans.disclosure {
+            disclosure.record(file, &facts.disclosure, false);
         }
         if let Some(money) = &mut scans.money {
             let hits = if monetary {

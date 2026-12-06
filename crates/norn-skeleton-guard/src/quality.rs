@@ -13,11 +13,11 @@ use crate::production_ast::{
 };
 use crate::{GUARD_CRATE, Violation, violation};
 
-const BASELINE: &str = "crates/norn-skeleton-guard/quality-baseline.json";
+pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Category {
+pub(crate) enum Category {
     ExcessiveBools,
     FnBoolParams,
     OptionSoup,
@@ -63,7 +63,13 @@ fn empty_path(path: &Path) -> bool {
 }
 
 type Counts = BTreeMap<Category, usize>;
-type CrateCounts = BTreeMap<String, Counts>;
+impl std::fmt::Display for Category {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.label())
+    }
+}
+
+pub(crate) type CrateCounts = BTreeMap<String, Counts>;
 
 fn empty_counts() -> Counts {
     Category::ALL

@@ -10,23 +10,24 @@ pub(crate) const GUARD: &str = "no-float-money";
 pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/no-float-money-baseline.json";
 
 pub(crate) fn monetary(path_or_module: &str) -> bool {
-    [
-        "money",
-        "currency",
-        "accounting",
-        "invoice",
-        "clearing",
-        "quantity",
-        "billing",
-        "ledger",
-        "price",
-        "amount",
-        "fx",
-        "settlement",
-        "tax",
-    ]
-    .iter()
-    .any(|keyword| path_or_module.contains(keyword))
+    path_or_module.split(['/', '_', '-', '.']).any(|word| {
+        matches!(
+            word,
+            "money"
+                | "currency"
+                | "accounting"
+                | "invoice"
+                | "clearing"
+                | "quantity"
+                | "billing"
+                | "ledger"
+                | "price"
+                | "amount"
+                | "fx"
+                | "settlement"
+                | "tax"
+        )
+    })
 }
 
 pub(crate) struct Scan<'a> {

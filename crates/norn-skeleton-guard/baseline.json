@@ -1,5 +1,5 @@
 {
-  "_comment": "Frozen known-violation baseline for norn-skeleton-guard. Entries may only be removed, never added, and `ratchets` counts (per rule, per file) may only go down (CI: scripts/baseline-shrink-only.sh). See src/lib.rs, src/ratchet.rs, and src/ring0_boundary.rs.",
+  "_comment": "Frozen known-violation baseline for norn-skeleton-guard. Entries may only be removed, never added, and `ratchets` counts (per rule, per file) may only go down (CI: norn-guard check --only baseline-shrink-only). See src/lib.rs, src/ratchet.rs, and src/ring0_boundary.rs.",
   "norn_edges": [],
   "third_party": [],
   "norn_ir_validators": [],

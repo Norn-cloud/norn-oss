@@ -68,7 +68,7 @@ impl Level {
     }
 }
 
-const PIN: &str = "crates/norn-skeleton-guard/lint-pin.json";
+pub(crate) const PIN: &str = "crates/norn-skeleton-guard/lint-pin.json";
 
 fn err(message: String) -> BaselineError {
     BaselineError(message)
@@ -563,20 +563,31 @@ impl LintPinCheck {
             violations: mut out,
             member_violations,
         } = self;
-        let empty = serde_json::Map::new();
-        for (path, lints) in object(&pin, "inner_levels")? {
-            let found = now
-                .get(path)
-                .and_then(serde_json::Value::as_object)
-                .unwrap_or(&empty);
-            for (lint, level) in lints.as_object().unwrap_or(&empty) {
-                let want = level.as_str().and_then(Level::parse);
-                let have = found
-                    .get(lint)
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(Level::parse);
-                if have < want {
-                    out.push(violation(
+        check_inner_levels(object(&pin, "inner_levels")?, now, &mut out);
+        out.extend(member_violations);
+        Ok(out)
+    }
+}
+
+fn check_inner_levels(
+    pinned: &serde_json::Map<String, serde_json::Value>,
+    now: &serde_json::Map<String, serde_json::Value>,
+    out: &mut Vec<Violation>,
+) {
+    let empty = serde_json::Map::new();
+    for (path, lints) in pinned {
+        let found = now
+            .get(path)
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or(&empty);
+        for (lint, level) in lints.as_object().unwrap_or(&empty) {
+            let want = level.as_str().and_then(Level::parse);
+            let have = found
+                .get(lint)
+                .and_then(serde_json::Value::as_str)
+                .and_then(Level::parse);
+            if have < want {
+                out.push(violation(
                     "inner-level-lowered",
                     format!(
                         "{path}: `#![{}({lint})]` is gone or lowered to {}. Restore it at the top of the file.",
@@ -584,10 +595,31 @@ impl LintPinCheck {
                         have.map_or("nothing", Level::name)
                     ),
                 ));
-                }
             }
         }
-        out.extend(member_violations);
-        Ok(out)
     }
+}
+
+pub(crate) fn compare_pins(
+    old: &serde_json::Value,
+    current: &serde_json::Value,
+) -> Result<Vec<Violation>, BaselineError> {
+    let mut out = Vec::new();
+    check_lints(
+        PIN,
+        object(old, "workspace_lints")?,
+        object(current, "workspace_lints")?,
+        &mut out,
+    );
+    check_clippy_toml(
+        object(old, "clippy_toml")?,
+        object(current, "clippy_toml")?,
+        &mut out,
+    );
+    check_inner_levels(
+        object(old, "inner_levels")?,
+        object(current, "inner_levels")?,
+        &mut out,
+    );
+    Ok(out)
 }

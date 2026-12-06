@@ -36,6 +36,7 @@ impl Args {
         arg: &str,
         mut value: impl FnMut() -> Result<String, String>,
     ) -> Result<(), String> {
+        let command = if local { "local" } else { "lint" };
         match flag {
             "--base" => self.base = Some(value()?),
             "--cache-dir" => self.cache_dir = Some(value()?.into()),
@@ -51,7 +52,7 @@ impl Args {
                 self.cargo.insert("test");
             }
             "--all" if bare && local => self.all = true,
-            _ => return Err(format!("unknown option {arg}")),
+            _ => return Err(format!("{command} does not support {arg}")),
         }
         Ok(())
     }
@@ -156,27 +157,93 @@ fn run_tool(
     clippy::disallowed_methods,
     reason = "invokes rustfmt directly without Cargo"
 )]
-fn format_files(root: &Path, rust: &[PathBuf], json: bool) -> Result<bool, String> {
-    for paths in rust.chunks(128) {
-        if !run_tool(
-            root,
-            Command::new("rustfmt")
-                .args([
-                    "--edition",
-                    "2024",
-                    "--check",
-                    "--config",
-                    "skip_children=true",
-                    "--",
-                ])
-                .args(paths),
-            true,
-            json,
-        )? {
-            return Ok(false);
+fn formatter(rust: &[&Path]) -> Command {
+    let mut command = Command::new("rustfmt");
+    command
+        .args([
+            "--edition",
+            "2024",
+            "--check",
+            "--config",
+            "skip_children=true",
+            "--",
+        ])
+        .args(rust);
+    command
+}
+
+fn format_files(root: &Path, rust: &[PathBuf], args: &Args) -> Result<bool, String> {
+    let jobs = if args.fast {
+        args.jobs
+            .or_else(|| std::env::var("NORN_GUARD_JOBS").ok()?.parse().ok())
+            .filter(|jobs| *jobs > 0)
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(1, |jobs| jobs.get().min(8))
+            })
+    } else {
+        1
+    }
+    .min(rust.len().max(1));
+    if jobs == 1 {
+        let rust: Vec<_> = rust.iter().map(PathBuf::as_path).collect();
+        for paths in rust.chunks(128) {
+            if !run_tool(root, &mut formatter(paths), true, args.workspace.json)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+
+    let mut files: Vec<_> = rust
+        .iter()
+        .map(|path| {
+            let bytes = root.join(path).metadata().map_or(0, |meta| meta.len());
+            (bytes, path.as_path())
+        })
+        .collect();
+    files.sort_unstable_by(|left, right| right.cmp(left));
+    let mut batches = vec![(0u64, Vec::new()); jobs];
+    for (bytes, path) in files {
+        if let Some((total, batch)) = batches.iter_mut().min_by_key(|(total, _)| *total) {
+            *total = total.saturating_add(bytes);
+            batch.push(path);
         }
     }
-    Ok(true)
+
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = batches
+            .into_iter()
+            .map(|(_, batch)| {
+                scope.spawn(move || {
+                    batch
+                        .chunks(128)
+                        .map(|paths| formatter(paths).current_dir(root).output())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut ok = true;
+        for worker in workers {
+            for result in worker.join().map_err(|_panic| "rustfmt thread panicked")? {
+                match result {
+                    Ok(output) => {
+                        let outcome = if args.workspace.json {
+                            io::stderr().lock().write_all(&output.stdout)
+                        } else {
+                            io::stdout().lock().write_all(&output.stdout)
+                        };
+                        outcome
+                            .and_then(|()| io::stderr().lock().write_all(&output.stderr))
+                            .map_err(|err| err.to_string())?;
+                        ok &= output.status.success();
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(format!("run rustfmt: {err}")),
+                }
+            }
+        }
+        Ok(ok)
+    })
 }
 
 type Packages = BTreeMap<PathBuf, BTreeSet<String>>;
@@ -291,38 +358,14 @@ fn cargo_stage(
     Ok(ok)
 }
 
-pub(super) fn run(
+fn check_changed(
     root: &Path,
     args: &Args,
     local: bool,
     base: Option<&str>,
     cache: Option<&Path>,
-    config: &Config,
-) -> Result<bool, String> {
-    let start = Instant::now();
-    let mut report = LocalReport {
-        ok: true,
-        guards: None,
-        violations: Vec::new(),
-        timings: BTreeMap::new(),
-    };
-    if local {
-        let stage = Instant::now();
-        let guards = workspace::run(
-            root,
-            config,
-            &workspace::Options {
-                base,
-                cache,
-                no_cargo: true,
-                jobs: args.jobs,
-                ..workspace::Options::default()
-            },
-        )?;
-        report.timings.insert("guards", stage.elapsed().as_millis());
-        report.ok &= guards.ok;
-        report.guards = Some(guards);
-    }
+    report: &mut LocalReport,
+) -> Result<BTreeSet<PathBuf>, String> {
     let paths = changed_files(root, base)?;
     let rust = rust_paths(root, &paths, !local && !args.changed)?;
     let config: Vec<_> = paths
@@ -346,9 +389,66 @@ pub(super) fn run(
     report.ok &= report.violations.is_empty();
     if args.fmt.unwrap_or(local) {
         let stage = Instant::now();
-        report.ok &= format_files(root, &rust, args.workspace.json)?;
+        report.ok &= format_files(root, &rust, args)?;
         report.timings.insert("fmt", stage.elapsed().as_millis());
     }
+    Ok(paths)
+}
+
+pub(super) fn run(
+    root: &Path,
+    args: &Args,
+    local: bool,
+    base: Option<&str>,
+    cache: Option<&Path>,
+    config: Option<&Path>,
+) -> Result<bool, String> {
+    let start = Instant::now();
+    let mut report = LocalReport {
+        ok: true,
+        guards: None,
+        violations: Vec::new(),
+        timings: BTreeMap::new(),
+    };
+    let guards = || {
+        let config = Config::load(root, config)?;
+        workspace::run(
+            root,
+            &config,
+            &workspace::Options {
+                base,
+                cache,
+                no_cargo: true,
+                jobs: args.jobs,
+                ..workspace::Options::default()
+            },
+        )
+    };
+    let record_guards = |report: &mut LocalReport, guards: GuardReport, elapsed| {
+        report.timings.insert("guards", elapsed);
+        report.ok &= guards.ok;
+        report.guards = Some(guards);
+    };
+    let paths = if local && args.fast {
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                let stage = Instant::now();
+                guards().map(|guards| (guards, stage.elapsed().as_millis()))
+            });
+            let paths = check_changed(root, args, local, base, cache, &mut report);
+            let (guards, elapsed) = task.join().map_err(|_panic| "guards thread panicked")??;
+            record_guards(&mut report, guards, elapsed);
+            paths
+        })?
+    } else {
+        if local {
+            let stage = Instant::now();
+            record_guards(&mut report, guards()?, stage.elapsed().as_millis());
+        } else {
+            Config::load(root, config)?;
+        }
+        check_changed(root, args, local, base, cache, &mut report)?
+    };
     if local && !args.fast && !args.cargo.is_empty() && report.ok {
         let packages = packages(root, &paths, args.all)?;
         let jobs = args

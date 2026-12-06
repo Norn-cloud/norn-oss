@@ -58,7 +58,11 @@ impl FileFacts {
                 facts.quality = quality::summarize(krate, syntax);
             }
             if !matches!(krate, GUARD_CRATE | "norn-testkit") {
-                facts.occurrences = source_guards::summarize(text, syntax);
+                facts.occurrences = source_guards::summarize(
+                    text,
+                    syntax,
+                    crate::disclosure_boundary::boundary_crate(krate),
+                );
                 facts.variants = dead_enum_variants::summarize(krate, syntax);
             }
             facts.reachability = runtime_reachability::summarize(
