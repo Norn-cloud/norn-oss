@@ -9,12 +9,15 @@
         "typescript": "5.9.3",
       },
       "devDependencies": {
+        "@effect/language-service": "0.87.5",
         "@types/bun": "1.4.2",
         "tsrs": "7.1.0-beta.tsrs9",
       },
     },
   },
   "packages": {
+    "@effect/language-service": ["@effect/language-service@0.87.5", "", { "bin": { "effect-language-service": "cli.js" } }, "sha512-np/zJgk71/PyHxtoqyUKLYcpQhoRBI+L6+1Z0ILk35JSQ/lvXzwlwOwddYZLDkeC4bdF2ukKekqKlla/F88R5w=="],
+
     "@tsrs/darwin-arm64": ["@tsrs/darwin-arm64@7.1.0-beta.tsrs9", "", { "os": "darwin", "cpu": "arm64" }, "sha512-YeIoghmK7gQRonpAInC5ahdaWc3PQHphj9UHHq5HWQpdam0L/zN1cnX0q8gW2SZcyLSpLePC8HXS6TkZA4woHw=="],
 
     "@tsrs/darwin-x64": ["@tsrs/darwin-x64@7.1.0-beta.tsrs9", "", { "os": "darwin", "cpu": "x64" }, "sha512-5cK/Oqyf3ufhAvvOvBlHcMjNMgO9FRenhgTYwtYjBVwyfKWtHt7BT9SO4HonytpEFb3DltH5kMpnjnTBRtRGzA=="],

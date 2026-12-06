@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use crate::baseline_shrink::{git, scripts};
+use crate::baseline_shrink::scripts;
+use crate::workspace_files::Entry;
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -31,31 +32,25 @@ fn path_findings(present: &BTreeSet<String>, allowed: &BTreeSet<String>) -> Vec<
         .collect()
 }
 
-pub(crate) fn check(root: &Path, allowlist: &Path) -> Result<Vec<Violation>, String> {
+pub(crate) fn check(
+    root: &Path,
+    allowlist: &Path,
+    files: &[Entry],
+) -> Result<Vec<Violation>, String> {
     let allowed = scripts(root, allowlist)?;
-    let tracked = git(root, &["ls-files", "--stage", "-z", "--", "*.sh", "*.py"])?;
-    let untracked = git(
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            "*.sh",
-            "*.py",
-        ],
-    )?;
-    let mut present: BTreeSet<_> = untracked
-        .split('\0')
-        .filter(|file| script_path(file))
-        .map(str::to_owned)
-        .collect();
+    let mut present = BTreeSet::new();
     let mut findings = Vec::new();
-    for entry in tracked.split_terminator('\0') {
-        let (index, file) = entry
-            .split_once('\t')
-            .ok_or_else(|| format!("invalid Git index entry: {entry:?}"))?;
+    for entry in files {
+        let file = entry.path.as_str();
+        if !matches!(extension(file), Some("sh" | "py")) {
+            continue;
+        }
+        let Some(mode) = entry.index_mode.as_deref() else {
+            if script_path(file) {
+                present.insert(file.to_owned());
+            }
+            continue;
+        };
         let path = root.join(file);
         let attributes = match std::fs::symlink_metadata(&path) {
             Ok(attributes) => attributes,
@@ -67,7 +62,7 @@ pub(crate) fn check(root: &Path, allowlist: &Path) -> Result<Vec<Violation>, Str
         }
         if extension(file) == Some("sh") {
             if attributes.is_file() {
-                let executable = index.starts_with("100755 ");
+                let executable = mode == "100755";
                 #[cfg(unix)]
                 let executable = {
                     use std::os::unix::fs::PermissionsExt;

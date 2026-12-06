@@ -33,17 +33,9 @@ fn j(s: &str) -> Value {
 fn ts(v: &(impl serde::Serialize + ?Sized)) -> String {
     serde_json::to_string(v).expect("s")
 }
-fn set(v: &mut Value, ptr: &str, val: Value) {
-    if let Some(s) = v.pointer_mut(ptr) {
-        *s = val;
-    } else {
-        let (p, k) = ptr.rsplit_once('/').expect("ptr");
-        v.pointer_mut(p).expect("p")[k] = val;
-    }
-}
 fn patch(base: &[Value], i: usize, ptr: &str, val: Value) -> Vec<Value> {
     let mut d = base.to_vec();
-    set(&mut d[i], ptr, val);
+    ir::set_member(&mut d[i], ptr, val);
     d
 }
 #[rustfmt::skip]
@@ -95,6 +87,16 @@ fn gpos(c: &Challenge, law: &str, kind: &str, w: Option<&W>) -> usize {
 fn inv(c: &Challenge, b: &Value) {
     assert_eq!(c.bind_submission(b), Err(E::InvalidSubmission));
 }
+fn assert_no_goal_may_be_omitted(challenge: &Challenge) {
+    for index in 0..goals(challenge).len() {
+        let mut body = challenge.body().clone();
+        body["obligations"]
+            .as_array_mut()
+            .expect("goals")
+            .remove(index);
+        inv(challenge, &body);
+    }
+}
 fn diff(a: &Challenge, b: &Challenge) {
     assert_ne!(a.sha256(), b.sha256());
     inv(a, b.body());
@@ -124,11 +126,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
     let c0 = auth.challenge(&s0, &r0).expect("ch");
     assert!(c0.writers().contains(&so) && c0.writers().contains(&tr_w("erpnext.PurchaseOrder", "approved")));
     c0.bind_submission(c0.body()).expect("echo");
-    for i in 0..goals(&c0).len() {
-        let mut o = c0.body().clone();
-        o["obligations"].as_array_mut().expect("g").remove(i);
-        inv(&c0, &o);
-    }
+    assert_no_goal_may_be_omitted(&c0);
     for (p, v) in [
         ("/assumptions/axioms", j(r#"["false"]"#)),
         ("/semantics/numeric", json!("float")),
@@ -138,7 +136,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
         ("/obligations/0/assessment", json!("proven")),
     ] {
         let mut a = c0.body().clone();
-        set(&mut a, p, v);
+        ir::set_member(&mut a, p, v);
         inv(&c0, &a);
     }
     let mut dup = c0.body().clone();
@@ -510,7 +508,7 @@ fn conjunctive_and_projected_specialisation_reuse_and_recheck() {
     let ga = act("jewelry.submit_gold_order.action", "jewelry.submit_gold_order", "jewelry.GoldOrder.entity", "jewelry.GoldOrder", "submit");
     assert_eq!(spec(&[ren(&so_e, "jewelry.GoldOrder.entity", "jewelry.GoldOrder"), ga], &idocs, &ibc, &is, &ip).reused, []);
     let mut wl = il;
-    set(&mut wl, "/payload/response/expression", json!("true"));
+    ir::set_member(&mut wl, "/payload/response/expression", json!("true"));
     assert!(app_err(&ds(&[wl], &idocs), &r0).is_some());
 }
 
@@ -614,16 +612,12 @@ fn protected_base_retained_layers_and_source_spellings() {
     let nw = rapp.challenge_retained(&rcand(&[rlaw.clone(), rule("erpnext.new_writer")]), &ret).expect("nw");
     assert!(rch.sha256() != nw.sha256() && nw.writers().contains(&W::Artifact { artifact_id: "erpnext.new_writer".into() }) && goals(&nw).len() > goals(&rch).len());
     inv(&nw, rch.body());
-    for i in 0..goals(&nw).len() {
-        let mut o = nw.body().clone();
-        o["obligations"].as_array_mut().expect("g").remove(i);
-        inv(&nw, &o);
-    }
+    assert_no_goal_may_be_omitted(&nw);
     let mut fg = nw.body().clone();
     fg["obligations"][0]["assessment"] = json!("proved");
     inv(&nw, &fg);
     let mut wk = rlaw.clone();
-    set(&mut wk, "/payload/response/expression", json!("false"));
+    ir::set_member(&mut wk, "/payload/response/expression", json!("false"));
     assert_eq!(rapp.challenge_retained(&rcand(&[wk]), &ret).err(), Some(E::LawChanged));
 
     let (bs, cs) = (ts(ret.artifacts()), ts(&[rlaw]));

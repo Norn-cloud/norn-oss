@@ -1,16 +1,16 @@
 //! Checks that public feature modules have a source-level path from runtime crates.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use syn::visit::{self, Visit};
 use syn::{Item, Visibility};
-use walkdir::WalkDir;
 
-use crate::loc_cap::{is_crate_root, normalize};
+use crate::ci::cache::{ModNode, extract_mod_tree_items, resolve_module_declarations};
+use crate::loc_cap::normalize;
 use crate::production_ast::{
-    imports, item_attrs, module_decls, name, production, production_members, production_node,
-    source_entry,
+    ModuleGraph, imports, item_attrs, name, production, production_members, production_node,
+    source_crate,
 };
 use crate::violation;
 use crate::workspace_policy::{Findings, read};
@@ -69,77 +69,87 @@ impl<'ast> Visit<'ast> for References {
     }
 }
 
-struct Source {
-    syntax: syn::File,
-    children: Vec<PathBuf>,
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Reachability {
+    references: BTreeSet<Reference>,
+    names: BTreeSet<String>,
+    modules: Vec<PublicModule>,
+    exports: Vec<(Vec<String>, String)>,
 }
 
-type Sources = BTreeMap<PathBuf, Source>;
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct PublicModule {
+    node: ModNode,
+    references: BTreeSet<Reference>,
+    names: BTreeSet<String>,
+}
 
-fn load_sources(root: &Path, krate: &str) -> Result<Sources, String> {
-    let src = root.join("crates").join(krate).join("src");
-    if !src.exists() {
-        return Ok(Sources::new());
+pub(crate) fn feature_root(path: &Path) -> bool {
+    source_crate(path).is_some_and(|krate| FEATURES.iter().any(|(name, _)| *name == krate))
+        && path.ends_with("src/lib.rs")
+}
+
+pub(crate) fn summarize(
+    krate: &str,
+    library: bool,
+    syntax: &syn::File,
+) -> Result<Reachability, syn::Error> {
+    let feature = FEATURES.iter().any(|(name, _)| *name == krate);
+    let mut facts = Reachability::default();
+    if !feature && !RUNTIMES.contains(&krate) {
+        return Ok(facts);
     }
-    let mut files = Sources::new();
-    for entry in WalkDir::new(&src).into_iter().filter_entry(source_entry) {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "rs") || !entry.file_type().is_file() {
-            continue;
+    let mut references = References::default();
+    references.visit_file(syntax);
+    facts.references = references.0;
+    if feature {
+        exported_names(&syntax.items, &mut facts.names);
+    }
+    if library {
+        for item in syntax
+            .items
+            .iter()
+            .filter(|item| production(item_attrs(item)))
+        {
+            if let Item::Mod(module) = item
+                && matches!(module.vis, Visibility::Public(_))
+            {
+                let mut references = References::default();
+                let mut names = BTreeSet::new();
+                if let Some((_, items)) = &module.content {
+                    references.visit_item(item);
+                    exported_names(items, &mut names);
+                }
+                for node in extract_mod_tree_items(std::slice::from_ref(item))? {
+                    facts.modules.push(PublicModule {
+                        node,
+                        references: std::mem::take(&mut references.0),
+                        names: std::mem::take(&mut names),
+                    });
+                }
+            }
+            if let Item::Use(item) = item
+                && matches!(item.vis, Visibility::Public(_))
+            {
+                imports(&item.tree, &mut Vec::new(), &mut |path, alias| {
+                    facts.exports.push((path.to_vec(), alias.to_owned()));
+                });
+            }
         }
-        let syntax =
-            syn::parse_file(&read(path)?).map_err(|err| format!("{}: {err}", path.display()))?;
-        let children = module_decls(path, &syntax.items)
-            .map_err(|err| format!("{}: {err}", path.display()))?
-            .into_iter()
-            .flat_map(|decl| decl.candidates)
-            .map(|path| normalize(&path))
-            .collect();
-        files.insert(path.to_path_buf(), Source { syntax, children });
     }
-    Ok(files)
+    Ok(facts)
 }
 
-fn references(
-    sources: &Sources,
-    mut pending: Vec<PathBuf>,
-    output: &mut References,
-) -> Result<(), String> {
-    let mut visited = BTreeSet::new();
-    while let Some(path) = pending.pop() {
-        let Some(source) = sources.get(&path) else {
-            continue;
-        };
-        if visited.insert(path.clone()) && production(&source.syntax.attrs) {
-            output.visit_file(&source.syntax);
-            pending.extend(production_children(&path, &source.syntax.items)?);
-        }
-    }
-    Ok(())
-}
-
-fn production_children(path: &Path, items: &[Item]) -> Result<Vec<PathBuf>, String> {
-    Ok(module_decls(path, items)
-        .map_err(|err| format!("{}: {err}", path.display()))?
-        .into_iter()
-        .filter(|decl| !decl.test_only)
-        .flat_map(|decl| decl.candidates)
-        .map(|path| normalize(&path))
-        .collect())
-}
-
-fn runtime_references(root: &Path) -> Result<BTreeSet<Reference>, String> {
-    let mut output = References::default();
-    for krate in RUNTIMES {
-        let sources = load_sources(root, krate)?;
-        let children: BTreeSet<_> = sources.values().flat_map(|src| &src.children).collect();
-        let roots = sources.keys().filter(|path| {
-            !children.contains(path) || path.strip_prefix(root).is_ok_and(is_crate_root)
-        });
-        references(&sources, roots.cloned().collect(), &mut output)?;
-    }
-    Ok(output.0)
+fn runtime_references(graph: &ModuleGraph<'_>) -> BTreeSet<Reference> {
+    let roots = graph
+        .roots()
+        .filter(|path| source_crate(path).is_some_and(|krate| RUNTIMES.contains(&krate)));
+    graph
+        .reachable(roots, |_| false)
+        .into_keys()
+        .filter_map(|path| graph.file(path))
+        .flat_map(|file| file.facts.reachability.references.iter().cloned())
+        .collect()
 }
 
 #[derive(Default)]
@@ -190,90 +200,79 @@ fn exported_names(items: &[Item], names: &mut BTreeSet<String>) {
     }
 }
 
-fn library(root: &Path, krate: &str, ident: &str) -> Result<Library, String> {
+fn library(
+    root: &Path,
+    graph: &ModuleGraph<'_>,
+    krate: &str,
+    ident: &str,
+) -> Result<Library, String> {
     let mut library = Library::default();
-    let dir = root.join("crates").join(krate);
-    if !dir.exists() {
+    let dir = Path::new("crates").join(krate);
+    if !root.join(&dir).exists() {
         return Ok(library);
     }
     let path = dir.join("src/lib.rs");
-    let sources = load_sources(root, krate)?;
-    let source = sources
-        .get(&path)
-        .ok_or_else(|| format!("missing {}", path.display()))?;
-    if !production(&source.syntax.attrs) {
-        return Ok(library);
-    }
-    for item in source
-        .syntax
-        .items
-        .iter()
-        .filter(|item| production(item_attrs(item)))
-    {
-        match item {
-            Item::Mod(module) if matches!(module.vis, Visibility::Public(_)) => {
-                let children = production_children(&path, std::slice::from_ref(item))?;
-                let mut refs = References::default();
-                let mut names = BTreeSet::new();
-                if let Some((_, items)) = &module.content {
-                    refs.visit_item(item);
-                    exported_names(items, &mut names);
-                } else {
-                    for source in children.iter().filter_map(|path| sources.get(path)) {
-                        if production(&source.syntax.attrs) {
-                            exported_names(&source.syntax.items, &mut names);
-                        }
-                    }
-                }
-                references(&sources, children, &mut refs)?;
-                let module = name(&module.ident);
-                library.module_exports.insert(module.clone(), names);
-                library.modules.insert(module, refs.0);
-            }
-            Item::Use(item) if matches!(item.vis, Visibility::Public(_)) => {
-                imports(&item.tree, &mut Vec::new(), &mut |path, alias| {
-                    let target = match path {
-                        [scope, module, ..] if scope == "self" || scope == "crate" => {
-                            (ident.to_owned(), module.clone())
-                        }
-                        [scope, module, ..] if is_feature(scope) => (scope.clone(), module.clone()),
-                        [module, ..] => (ident.to_owned(), module.clone()),
-                        [] => return,
-                    };
-                    library
-                        .exports
-                        .entry(alias.to_owned())
-                        .or_default()
-                        .insert(target);
-                });
-            }
-            Item::Const(_)
-            | Item::Enum(_)
-            | Item::ExternCrate(_)
-            | Item::Fn(_)
-            | Item::ForeignMod(_)
-            | Item::Impl(_)
-            | Item::Macro(_)
-            | Item::Mod(_)
-            | Item::Static(_)
-            | Item::Struct(_)
-            | Item::Trait(_)
-            | Item::TraitAlias(_)
-            | Item::Type(_)
-            | Item::Union(_)
-            | Item::Use(_)
-            | Item::Verbatim(_)
-            | _ => {}
+    let Some(source) = graph.file(&path) else {
+        return if root.join(&path).is_file() {
+            Ok(library)
+        } else {
+            Err(format!("missing {}", path.display()))
+        };
+    };
+    let facts = &source.facts.reachability;
+    for module in &facts.modules {
+        let children = resolve_module_declarations(&path, std::slice::from_ref(&module.node), true)
+            .into_iter()
+            .filter(|decl| !decl.test_only)
+            .flat_map(|decl| decl.candidates)
+            .map(|child| normalize(&child))
+            .filter(|child| source_crate(child) == Some(krate))
+            .collect::<Vec<_>>();
+        let mut refs = module.references.clone();
+        let mut names = module.names.clone();
+        if module.node.children.is_none() {
+            names.extend(
+                children
+                    .iter()
+                    .filter_map(|path| graph.file(path))
+                    .flat_map(|source| source.facts.reachability.names.iter().cloned()),
+            );
         }
+        refs.extend(
+            graph
+                .reachable(children, |_| false)
+                .into_keys()
+                .filter_map(|path| graph.file(path))
+                .flat_map(|source| source.facts.reachability.references.iter().cloned()),
+        );
+        library
+            .module_exports
+            .insert(module.node.name.clone(), names);
+        library.modules.insert(module.node.name.clone(), refs);
+    }
+    for (path, alias) in &facts.exports {
+        let target = match path.as_slice() {
+            [scope, module, ..] if scope == "self" || scope == "crate" => {
+                (ident.to_owned(), module.clone())
+            }
+            [scope, module, ..] if is_feature(scope) => (scope.clone(), module.clone()),
+            [module, ..] => (ident.to_owned(), module.clone()),
+            [] => continue,
+        };
+        library
+            .exports
+            .entry(alias.clone())
+            .or_default()
+            .insert(target);
     }
     Ok(library)
 }
 
-fn unwired(root: &Path) -> Result<BTreeSet<String>, String> {
+fn unwired(root: &Path, graph: &ModuleGraph<'_>) -> Result<BTreeSet<String>, String> {
     let mut libraries = BTreeMap::new();
     let mut unwired = BTreeSet::new();
     for (krate, ident) in FEATURES {
-        let library = library(root, krate, ident)?;
+        let library = library(root, graph, krate, ident)?;
         unwired.extend(
             library
                 .modules
@@ -282,7 +281,7 @@ fn unwired(root: &Path) -> Result<BTreeSet<String>, String> {
         );
         libraries.insert(ident, (krate, library));
     }
-    let mut pending = runtime_references(root)?;
+    let mut pending = runtime_references(graph);
     let mut visited = BTreeSet::new();
     while let Some((ident, symbol)) = pending.pop_first() {
         if !visited.insert((ident.clone(), symbol.clone())) {
@@ -344,9 +343,9 @@ pub(crate) fn read_baseline(root: &Path, path: &Path) -> Result<BTreeSet<String>
     Ok(entries.into_iter().collect())
 }
 
-pub(crate) fn check(root: &Path, path: &Path) -> Findings {
+pub(crate) fn check(root: &Path, path: &Path, graph: &ModuleGraph<'_>) -> Findings {
     let baseline = read_baseline(root, path)?;
-    let unwired = unwired(root)?;
+    let unwired = unwired(root, graph)?;
     Ok(unwired
         .difference(&baseline)
         .map(|name| violation("shelfware-unwired", format!("{name} has no runtime caller")))

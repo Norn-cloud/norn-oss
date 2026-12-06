@@ -4,19 +4,19 @@ use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprMethodCall, Item, Lit};
 
 use crate::production_ast::{node_is_production, production_members, production_node};
-use crate::source_guards::{Allowance, Allowances, Occurrences};
+use crate::source_guards::{Allowance, Allowances, Occurrences, Rule, occurrence};
 
 pub(crate) const GUARD: &str = "perf-antipatterns";
 pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/perf-antipattern-baseline.json";
 
-pub(crate) struct Scan<'a, 'source> {
-    findings: &'a mut Occurrences<'source>,
+pub(crate) struct Scan<'a> {
+    findings: &'a mut Occurrences,
     allowances: &'a Allowances,
     repeated: bool,
 }
 
-impl<'a, 'source> Scan<'a, 'source> {
-    pub(crate) fn new(findings: &'a mut Occurrences<'source>, allowances: &'a Allowances) -> Self {
+impl<'a> Scan<'a> {
+    pub(crate) fn new(findings: &'a mut Occurrences, allowances: &'a Allowances) -> Self {
         Self {
             findings,
             allowances,
@@ -30,13 +30,16 @@ impl<'a, 'source> Scan<'a, 'source> {
         self.repeated = outside;
     }
 
-    fn record(&mut self, span: proc_macro2::Span, rule: &'static str, call: &str) {
+    fn record(&mut self, span: proc_macro2::Span, rule: Rule, call: &str) {
         let line = span.start().line;
         if !self.allowances.allows(Allowance::Perf, line)
-            && (rule != "loop-sql" || !self.allowances.allows(Allowance::Sql, line))
+            && (rule != Rule::Sql || !self.allowances.allows(Allowance::Sql, line))
         {
-            self.findings
-                .record(span, rule, &format!("{call} is repeated inside a loop"));
+            self.findings.push(occurrence(
+                span,
+                rule,
+                format!("{call} is repeated inside a loop"),
+            ));
         }
     }
 }
@@ -88,36 +91,36 @@ fn known_contains_receiver(expr: &Expr) -> bool {
         })
 }
 
-fn method_rule(call: &ExprMethodCall, method: &str) -> Option<&'static str> {
+fn method_rule(call: &ExprMethodCall, method: &str) -> Option<Rule> {
     match method {
-        "query_row" | "query_map" | "prepare" | "execute" => Some("loop-sql"),
+        "query_row" | "query_map" | "prepare" | "execute" => Some(Rule::Sql),
         "sort"
         | "sort_by"
         | "sort_by_key"
         | "sort_unstable"
         | "sort_unstable_by"
-        | "sort_unstable_by_key" => Some("loop-heavy-work"),
+        | "sort_unstable_by_key" => Some(Rule::Heavy),
         "find" | "position" | "any" if matches!(peel(&call.receiver), Expr::MethodCall(iter) if iter.method == "iter") => {
-            Some("loop-linear-scan")
+            Some(Rule::Linear)
         }
-        "retain" => Some("loop-linear-scan"),
+        "retain" => Some(Rule::Linear),
         "contains"
             if !known_contains_receiver(&call.receiver)
                 && !call.args.first().is_some_and(string_literal) =>
         {
-            Some("loop-linear-scan")
+            Some(Rule::Linear)
         }
         "remove"
             if matches!(call.args.first().map(peel),
             Some(Expr::Lit(expr)) if matches!(&expr.lit, Lit::Int(index) if index.base10_parse::<u64>().is_ok_and(|value| value == 0))) =>
         {
-            Some("loop-linear-scan")
+            Some(Rule::Linear)
         }
         _ => None,
     }
 }
 
-impl<'ast> Visit<'ast> for Scan<'_, '_> {
+impl<'ast> Visit<'ast> for Scan<'_> {
     production_members!();
     production_node!(visit_expr, Expr);
 
@@ -159,7 +162,7 @@ impl<'ast> Visit<'ast> for Scan<'_, '_> {
             if let Some(heavy) = heavy
                 && let Some(segment) = path.path.segments.first()
             {
-                self.record(segment.ident.span(), "loop-heavy-work", heavy);
+                self.record(segment.ident.span(), Rule::Heavy, heavy);
             }
         }
         visit::visit_expr_call(self, call);

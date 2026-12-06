@@ -16,31 +16,31 @@ use norn_checker::metric::restate::{
 use norn_ir::{MetricDefinition, QuestionIR};
 use serde_json::{Value, json};
 
-fn root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn read(path: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect("fixture"))
-        .expect("JSON")
-}
-
 fn fixtures() -> (Value, Vec<MetricDefinition>) {
-    let cases = read("fixtures/restatement/cases.json");
-    let metrics = serde_json::from_value(read(cases["metrics"].as_str().expect("metrics path")))
-        .expect("metric declarations");
-    (cases, metrics)
+    use crate::core_preservation_fixtures::{read_json, repo_root};
+    let root = repo_root();
+    let cases = read_json(&root.join("fixtures/restatement/cases.json"));
+    let metrics = read_json(&root.join(cases["metrics"].as_str().expect("metrics path")));
+    (
+        cases,
+        serde_json::from_value(metrics).expect("metric declarations"),
+    )
 }
 
 #[test]
-fn every_golden_question_restates_byte_for_byte_with_its_hash() {
+fn golden_questions_and_dashboards_restate_byte_for_byte_with_their_hashes() {
     let (cases, metrics) = fixtures();
     let questions = cases["questions"].as_array().expect("questions");
+    let dashboards = cases["dashboards"].as_array().expect("dashboards");
     assert!(questions.len() >= 4);
-    for case in questions {
-        let question: QuestionIR =
-            serde_json::from_value(case["question"].clone()).expect("QuestionIR");
-        let text = restate_question(&question, &metrics).expect("restates");
+    for case in questions.iter().chain(dashboards) {
+        let text = if let Some(question) = case.get("question") {
+            let question = serde_json::from_value(question.clone()).expect("QuestionIR");
+            restate_question(&question, &metrics)
+        } else {
+            restate_dashboard(&case["payload"], &metrics)
+        }
+        .expect("restates");
         assert_eq!(
             text,
             case["restatement"].as_str().expect("text"),
@@ -57,24 +57,6 @@ fn every_golden_question_restates_byte_for_byte_with_its_hash() {
 }
 
 #[test]
-fn every_golden_dashboard_restates_its_title_then_one_numbered_line_per_tile() {
-    let (cases, metrics) = fixtures();
-    for case in cases["dashboards"].as_array().expect("dashboards") {
-        let text = restate_dashboard(&case["payload"], &metrics).expect("restates");
-        assert_eq!(
-            text,
-            case["restatement"].as_str().expect("text"),
-            "{}",
-            case["name"]
-        );
-        assert_eq!(
-            restatement_sha256(&text),
-            case["restatementSha256"].as_str().expect("hash")
-        );
-    }
-}
-
-#[test]
 fn the_hash_is_lower_case_hex_sha256_of_the_utf8_bytes() {
     assert_eq!(
         restatement_sha256("abc"),
@@ -84,47 +66,40 @@ fn the_hash_is_lower_case_hex_sha256_of_the_utf8_bytes() {
 }
 
 #[test]
-fn an_undeclared_metric_or_a_malformed_dashboard_is_refused_not_guessed() {
+fn malformed_dashboards_and_unsupported_metrics_refuse() {
     let (cases, metrics) = fixtures();
-    let mut question = cases["questions"][0]["question"].clone();
-    question["aggregate"] = json!([{ "metric": "demo.purity" }]);
-    let question: QuestionIR = serde_json::from_value(question).expect("QuestionIR");
-    assert_eq!(
-        restate_question(&question, &metrics),
-        Err(RestateError::UnknownMetric("demo.purity".to_owned()))
-    );
-    assert!(matches!(
-        restate_dashboard(&json!({ "tiles": [] }), &metrics),
-        Err(RestateError::Dashboard(_))
-    ));
-    assert!(matches!(
-        restate_dashboard(
-            &json!({ "title": "x", "tiles": [{ "title": "t" }] }),
-            &metrics
+    let inline = json!({
+        "name": "demo.weight", "agg": "sum", "property": "input",
+        "aggTimeDimension": { "property": "occurred_at" },
+        "x-norn": { "irVersion": "0.1", "additivity": { "kind": "additive" }, "owner": "ops", "certified": false }
+    });
+    for (aggregate, expected) in [
+        (
+            json!([{"metric": "demo.purity"}]),
+            RestateError::UnknownMetric("demo.purity".into()),
         ),
-        Err(RestateError::Dashboard(_))
-    ));
-}
-
-#[test]
-fn an_inline_calculation_is_refused_not_restated_in_part() {
-    let (cases, metrics) = fixtures();
-    let mut question = cases["questions"][0]["question"].clone();
-    question["aggregate"] = json!([{
-        "metric": "demo.weight",
-        "inline": {
-            "name": "demo.weight",
-            "agg": "sum",
-            "property": "input",
-            "aggTimeDimension": { "property": "occurred_at" },
-            "x-norn": { "irVersion": "0.1", "additivity": { "kind": "additive" }, "owner": "ops", "certified": false }
-        }
-    }]);
-    let question: QuestionIR = serde_json::from_value(question).expect("QuestionIR");
-    assert_eq!(
-        restate_question(&question, &metrics),
-        Err(RestateError::Inline("demo.weight".to_owned()))
-    );
+        (
+            json!([{"metric": "demo.weight", "inline": inline}]),
+            RestateError::Inline("demo.weight".into()),
+        ),
+    ] {
+        let mut question = cases["questions"][0]["question"].clone();
+        question["aggregate"] = aggregate;
+        let question = serde_json::from_value(question).expect("QuestionIR");
+        assert_eq!(restate_question(&question, &metrics), Err(expected));
+    }
+    for dashboard in [
+        json!({"tiles": []}),
+        json!({"title": "x", "tiles": [{"title": "t"}]}),
+    ] {
+        assert!(
+            matches!(
+                restate_dashboard(&dashboard, &metrics),
+                Err(RestateError::Dashboard(_))
+            ),
+            "{dashboard}"
+        );
+    }
 }
 
 #[test]

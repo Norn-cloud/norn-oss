@@ -77,35 +77,27 @@ fn entry_for(label: &Value) -> Value {
 }
 
 #[test]
-fn a_complete_catalog_is_admitted_with_its_definitions() {
-    let catalog = labels("sales.labels", &invoice_labels());
-    assert!(codes(&check_artifact(&catalog)).is_empty());
-    assert!(set_codes(&[invoice(), catalog], &[]).is_empty());
-}
-
-#[test]
-fn a_downstream_catalog_overlays_installed_labels() {
+fn catalogs_overlay_installed_labels_but_may_not_compete_locally() {
     let upstream = labels("sales.labels", &invoice_labels());
-    let overlay = labels(
-        "tenant.labels",
-        &entry_for(&json!({ "ar": "فاتورة ضريبية" })),
-    );
-    assert!(set_codes(&[overlay], &[invoice(), upstream]).is_empty());
-}
+    assert!(codes(&check_artifact(&upstream)).is_empty());
+    assert!(set_codes(&[invoice(), upstream.clone()], &[]).is_empty());
 
-#[test]
-fn two_candidate_catalogs_never_label_one_target_in_one_locale() {
-    let c1 = labels("sales.labels", &entry_for(&json!({ "ar": "فاتورة" })));
-    let c2 = labels(
-        "tenant.labels",
-        &entry_for(&json!({ "AR": "فاتورة ضريبية", "en": "Tax invoice" })),
-    );
-    assert_eq!(
-        set_codes(&[invoice(), c1.clone(), c2], &[]),
-        one("labels.admission.conflicting_label")
-    );
-    let c3 = labels("tenant.labels", &entry_for(&json!({ "en": "Tax invoice" })));
-    assert!(set_codes(&[invoice(), c1, c3], &[]).is_empty());
+    let arabic = labels("sales.labels", &entry_for(&json!({"ar": "فاتورة"})));
+    for (overlay, expected) in [
+        (
+            json!({"AR": "فاتورة ضريبية", "en": "Tax invoice"}),
+            one("labels.admission.conflicting_label"),
+        ),
+        (json!({"en": "Tax invoice"}), BTreeSet::new()),
+    ] {
+        let catalog = labels("tenant.labels", &entry_for(&overlay));
+        assert_eq!(
+            set_codes(&[invoice(), arabic.clone(), catalog], &[]),
+            expected
+        );
+    }
+    let overlay = labels("tenant.labels", &entry_for(&json!({"ar": "فاتورة ضريبية"})));
+    assert!(set_codes(&[overlay], &[invoice(), upstream]).is_empty());
 }
 
 #[test]

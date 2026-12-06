@@ -153,20 +153,20 @@ fn check_mapped(source: ArtifactEnvelope, mapping_payload: &Value) -> Option<Str
 }
 
 #[test]
-fn a_contract_checked_model_over_its_type_is_admitted() {
-    assert_eq!(local_codes(&churn_payload()), BTreeSet::new());
+fn models_admit_checked_contracts_and_resolve_output_types_in_either_layer() {
+    let model_payload = churn_payload();
+    let predictions = predicting_to(json!({"objectType": "sales.ChurnPrediction"}));
+    for payload in [&model_payload, &predictions] {
+        assert!(local_codes(payload).is_empty());
+    }
+    assert!(set_codes(&[account(), customer(), model(&model_payload)], &[]).is_empty());
+    let mut missing = model_payload;
+    missing
+        .as_object_mut()
+        .expect("model object")
+        .remove("contracts");
     assert_eq!(
-        set_codes(&[account(), customer(), model(&churn_payload())], &[]),
-        BTreeSet::new()
-    );
-}
-
-#[test]
-fn contract_checked_trust_needs_a_contract_and_native_trust_is_refused() {
-    let mut p = churn_payload();
-    p.as_object_mut().expect("obj").remove("contracts");
-    assert_eq!(
-        local_codes(&p),
+        local_codes(&missing),
         one("model.validation.trust_without_contract")
     );
     for trust in ["native", "proven"] {
@@ -175,26 +175,10 @@ fn contract_checked_trust_needs_a_contract_and_native_trust_is_refused() {
             one("model.validation.unsupported_trust")
         );
     }
-}
 
-#[test]
-fn a_predictions_type_with_every_output_is_admitted() {
-    let p = predicting_to(json!({"objectType": "sales.ChurnPrediction"}));
-    assert_eq!(local_codes(&p), BTreeSet::new());
-    assert_eq!(
-        set_codes(
-            &[account(), customer(), churn_prediction(None), model(&p)],
-            &[]
-        ),
-        BTreeSet::new()
-    );
-    assert_eq!(
-        model_set_codes(
-            &[model(&p)],
-            &[account(), customer(), churn_prediction(None)]
-        ),
-        BTreeSet::new()
-    );
+    let base = [account(), customer(), churn_prediction(None)];
+    assert!(set_codes(&[base.as_slice(), &[model(&predictions)]].concat(), &[]).is_empty());
+    assert!(model_set_codes(&[model(&predictions)], &base).is_empty());
 }
 
 #[test]
@@ -251,51 +235,38 @@ fn a_predictions_type_that_does_not_fit_the_outputs_is_refused() {
 #[test]
 fn personal_data_never_trains_a_model_unless_pseudonymized_or_dropped() {
     let redacted = json!({"kind": "redacted"});
-    let msg = refusal(&[
-        account(),
-        marked_customer("pii.contact"),
-        markings(&redacted),
-        model(&churn_payload()),
-    ])
-    .expect("refused");
-    assert!(
-        msg.contains("sales.Customer.region")
-            && msg.contains("`pii.contact` via sales.Customer.region")
-            && msg.contains("pseudonym")
-            && msg.contains("dropped"),
-        "{msg}"
-    );
-    assert_eq!(
+    let check = |marking, mask: &Value, payload: &Value| {
         refusal(&[
             account(),
-            marked_customer("pii.contact"),
-            markings(&json!({"kind": "pseudonym", "subject": "Customer"})),
-            model(&churn_payload())
-        ]),
-        None
-    );
-    let dropped = with(
-        "/features",
-        json!(["tenure_months", "monthly_spend", "plan"]),
-    );
-    assert_eq!(
-        refusal(&[
-            account(),
-            marked_customer("pii.contact"),
-            markings(&redacted),
-            model(&dropped)
-        ]),
-        None
-    );
-    assert_eq!(
-        refusal(&[
-            account(),
-            marked_customer("finance.internal"),
-            markings(&redacted),
-            model(&churn_payload())
-        ]),
-        None
-    );
+            marked_customer(marking),
+            markings(mask),
+            model(payload),
+        ])
+    };
+    let msg = check("pii.contact", &redacted, &churn_payload()).expect("refused");
+    for expected in [
+        "sales.Customer.region",
+        "`pii.contact` via sales.Customer.region",
+        "pseudonym",
+        "dropped",
+    ] {
+        assert!(msg.contains(expected), "{msg}");
+    }
+    let pseudonym = json!({"kind": "pseudonym", "subject": "Customer"});
+    for (marking, mask, payload) in [
+        ("pii.contact", &pseudonym, churn_payload()),
+        (
+            "pii.contact",
+            &redacted,
+            with(
+                "/features",
+                json!(["tenure_months", "monthly_spend", "plan"]),
+            ),
+        ),
+        ("finance.internal", &redacted, churn_payload()),
+    ] {
+        assert_eq!(check(marking, mask, &payload), None);
+    }
 }
 
 #[test]

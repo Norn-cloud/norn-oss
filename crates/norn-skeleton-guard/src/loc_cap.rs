@@ -40,7 +40,7 @@ use crate::{BaselineError, ScanError, Violation, violation};
 mod modules;
 
 pub(crate) use modules::module_decls;
-pub(crate) use modules::{ModDecl, extract_path_attrs_raw, module_decls_with};
+pub(crate) use modules::{ModDecl, extract_path_attrs_raw};
 
 /// Maximum permitted non-test lines for any `.rs` file not grandfathered in
 /// `loc-baseline.json`.

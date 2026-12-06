@@ -240,85 +240,53 @@ fn new_env_v3_receipts_distinguish_inherited_vs_redeclared_decimal_binding_owner
         base: &[],
         tenant: None,
     };
+    let binding = |id| ir::property(id, json!({"kind": "decimal-binding", "group": "g"}));
     let parent = interface_envelope(
         "toy.Parent.interface",
         "Parent",
-        &ir::object_type(
-            "toy.Parent",
-            json!([
-                { "id": "x", "type": { "kind": "decimal-binding", "group": "g" } },
-                { "id": "y", "type": { "kind": "decimal-binding", "group": "g" } }
-            ]),
-        ),
+        &ir::object_type("toy.Parent", json!([binding("x"), binding("y")])),
     )?;
-    let child_inherited = interface_envelope(
-        "toy.Child.interface",
-        "Child",
-        &json!({
-            "name": "toy.Child",
-            "extends": ["toy.Parent"],
-            "properties": []
-        }),
-    )?;
-    let child_redeclared = interface_envelope(
-        "toy.Child.interface",
-        "Child",
-        &json!({
-            "name": "toy.Child",
-            "extends": ["toy.Parent"],
-            "properties": [
-                { "id": "x", "type": { "kind": "decimal-binding", "group": "g" } }
-            ]
-        }),
-    )?;
+    let mut references = Vec::new();
+    for properties in [json!([]), json!([binding("x")])] {
+        let child = interface_envelope(
+            "toy.Child.interface",
+            "Child",
+            &json!({
+                "name": "toy.Child", "extends": ["toy.Parent"], "properties": properties,
+            }),
+        )?;
+        let artifacts = [parent.clone(), child];
+        let checked =
+            check_artifact_set_with_receipt(&receipt_sources_for(&artifacts)?, &context, &limits)?;
+        assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
+        let v3 = checked
+            .receipt
+            .type_env
+            .as_ref()
+            .ok_or("admitted receipt must carry typeEnv")?;
+        assert_eq!(v3.version, 3);
 
-    let set_inherited = [parent.clone(), child_inherited];
-    let set_redeclared = [parent, child_redeclared];
-    let inherited_checked =
-        check_artifact_set_with_receipt(&receipt_sources_for(&set_inherited)?, &context, &limits)?;
-    let redeclared_checked =
-        check_artifact_set_with_receipt(&receipt_sources_for(&set_redeclared)?, &context, &limits)?;
-    assert!(inherited_checked.receipt.admitted);
-    assert!(redeclared_checked.receipt.admitted);
-
-    let inherited_ref = inherited_checked
-        .receipt
-        .type_env
-        .as_ref()
-        .ok_or("inherited receipt missing typeEnv")?;
-    let redeclared_ref = redeclared_checked
-        .receipt
-        .type_env
-        .as_ref()
-        .ok_or("redeclared receipt missing typeEnv")?;
-    assert_eq!(inherited_ref.version, 3);
-    assert_eq!(redeclared_ref.version, 3);
-    assert_ne!(
-        inherited_ref.sha256, redeclared_ref.sha256,
-        "norn.expr.env/3 receipts must distinguish inherited vs redeclared DecimalBinding owners"
-    );
-
-    let inherited_v2 = ScopedView::uniform(&set_inherited, &BTreeSet::new())
-        .receipt_env(&limits)
-        .map_err(|err| format!("derive inherited: {err:?}"))?
-        .reference_at_version(TypeEnvVersion::V2)?;
-    let redeclared_v2 = ScopedView::uniform(&set_redeclared, &BTreeSet::new())
-        .receipt_env(&limits)
-        .map_err(|err| format!("derive redeclared: {err:?}"))?
-        .reference_at_version(TypeEnvVersion::V2)?;
+        let body = String::from_utf8(checked.receipt.canonical_json()?)?;
+        let hash = admission_receipt_sha256(&body)?;
+        verify_admission_receipt(&body, &hash, &artifacts, &[], &limits)?;
+        let v2 = ScopedView::uniform(&artifacts, &registry)
+            .receipt_env(&limits)
+            .map_err(|err| format!("derive env: {err:?}"))?
+            .reference_at_version(TypeEnvVersion::V2)?;
+        references.push((v2, v3.sha256.clone()));
+    }
+    let [(inherited_v2, inherited_v3), (redeclared_v2, redeclared_v3)] = references.as_slice()
+    else {
+        return Err("expected inherited and redeclared bindings".into());
+    };
     assert_eq!(
         inherited_v2, redeclared_v2,
-        "historical /2 projection stays unchanged without decimalBindingOwners"
+        "v2 has no decimalBindingOwners"
     );
-
-    for (receipt, set) in [
-        (&inherited_checked.receipt, set_inherited.as_slice()),
-        (&redeclared_checked.receipt, set_redeclared.as_slice()),
-    ] {
-        let body = String::from_utf8(receipt.canonical_json()?)?;
-        let hash = admission_receipt_sha256(&body)?;
-        verify_admission_receipt(&body, &hash, set, &[], &limits)?;
-    }
+    assert_ne!(
+        inherited_v3, redeclared_v3,
+        "v3 distinguishes decimal binding owners"
+    );
     Ok(())
 }
 
@@ -334,37 +302,24 @@ fn core_commitment_and_claim_disjointness_is_enforced_by_checker() -> TestResult
         base.push(serde_json::from_str(raw)?);
     }
 
-    let promise_iface: ArtifactEnvelope = serde_json::from_value(
-        ir::Envelope::draft(
-            "test.Promise.interface",
-            "entity",
-            "test",
-            "Promise",
-            "0.1.0",
+    let interface = |name, parents: &[&str]| {
+        serde_json::from_value(
+            ir::Envelope::draft(
+                &format!("test.{name}.interface"),
+                "entity",
+                "test",
+                name,
+                "0.1.0",
+            )
+            .active()
+            .provenance(json!({"source": "system", "sourcePath": "tests/core_disjoint"}))
+            .payload(ir::interface(
+                json!({"name": format!("test.{name}"), "extends": parents}),
+            )),
         )
-        .active()
-        .provenance(json!({ "source": "system", "sourcePath": "tests/core_disjoint" }))
-        .payload(ir::interface(json!({
-            "name": "test.Promise",
-            "extends": ["core.Commitment"]
-        }))),
-    )?;
-    let impossible_iface: ArtifactEnvelope = serde_json::from_value(
-        ir::Envelope::draft(
-            "test.PromiseAndClaim.interface",
-            "entity",
-            "test",
-            "PromiseAndClaim",
-            "0.1.0",
-        )
-        .active()
-        .provenance(json!({ "source": "system", "sourcePath": "tests/core_disjoint" }))
-        .payload(ir::interface(json!({
-            "name": "test.PromiseAndClaim",
-            "extends": ["test.Promise", "core.Claim"]
-        }))),
-    )?;
-
+    };
+    let promise_iface = interface("Promise", &["core.Commitment"])?;
+    let impossible_iface = interface("PromiseAndClaim", &["test.Promise", "core.Claim"])?;
     let registry = BTreeSet::new();
     let findings = check_artifact_set(
         &[promise_iface, impossible_iface],

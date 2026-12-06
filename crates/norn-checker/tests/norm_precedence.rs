@@ -49,58 +49,57 @@ fn resolve(
 #[test]
 fn every_declared_three_norm_grounding_has_the_expected_survivors() -> Result<(), String> {
     let grades = [Permission, Prohibition, Obligation];
-    for a in grades {
-        for b in grades {
-            for c in grades {
-                for applicable in 0_u8..8 {
-                    for exceptions in 0_u8..8 {
-                        let mut norms = [norm(3, a), norm(2, b), norm(1, c)];
-                        for (n, bit) in norms.iter_mut().zip([1_u8, 2, 4]) {
-                            if applicable & bit == 0 {
-                                n.applicable.clear();
-                            }
-                            if exceptions & bit != 0 && applicable & bit != 0 {
-                                n.excepted.insert(0);
-                            }
-                        }
-                        let active: Vec<_> = norms
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, n)| n.applicable.contains(&0) && !n.excepted.contains(&0))
-                            .collect();
-                        let expected: BTreeSet<_> =
-                            active.first().map_or_else(BTreeSet::new, |(_, highest)| {
-                                active
-                                    .iter()
-                                    .filter(|(_, n)| {
-                                        (n.modality == Prohibition)
-                                            == (highest.modality == Prohibition)
-                                    })
-                                    .map(|(i, _)| *i)
-                                    .collect()
-                            });
-                        let result =
-                            resolve(&norms, 1, &[(0, 1), (1, 2)]).map_err(|e| format!("{e:?}"))?;
-                        let context = result.first().ok_or("missing context")?;
-                        assert_eq!(
-                            context.survivors.iter().copied().collect::<BTreeSet<_>>(),
-                            expected
-                        );
-                        assert_eq!(context.conflicts, []);
-                        assert!(context.defeats.iter().all(|d| expected.contains(&d.winner)
-                            && !expected.contains(&d.loser)
-                            && d.reason == PriorityReason::Declared));
-                        assert_eq!(
-                            context.obligations.iter().copied().collect::<BTreeSet<_>>(),
-                            active
-                                .iter()
-                                .filter(|(i, n)| expected.contains(i) && n.modality == Obligation)
-                                .map(|(i, _)| *i)
-                                .collect()
-                        );
-                    }
+    let triples = grades.into_iter().flat_map(|first| {
+        grades
+            .into_iter()
+            .flat_map(move |second| grades.map(|third| [first, second, third]))
+    });
+    for [first, second, third] in triples {
+        for (applicable, exceptions) in
+            (0_u8..8).flat_map(|mask| (0_u8..8).map(move |except| (mask, except)))
+        {
+            let mut norms = [norm(3, first), norm(2, second), norm(1, third)];
+            for (norm, bit) in norms.iter_mut().zip([1, 2, 4]) {
+                if applicable & bit == 0 {
+                    norm.applicable.clear();
+                } else if exceptions & bit != 0 {
+                    norm.excepted.insert(0);
                 }
             }
+            let active: Vec<_> = norms
+                .iter()
+                .enumerate()
+                .filter(|(_, norm)| norm.applicable.contains(&0) && !norm.excepted.contains(&0))
+                .collect();
+            let expected: BTreeSet<_> = active
+                .iter()
+                .filter(|(_, norm)| {
+                    active.first().is_some_and(|(_, highest)| {
+                        (norm.modality == Prohibition) == (highest.modality == Prohibition)
+                    })
+                })
+                .map(|&(i, _)| i)
+                .collect();
+            let result =
+                resolve(&norms, 1, &[(0, 1), (1, 2)]).map_err(|error| format!("{error:?}"))?;
+            let context = result.first().ok_or("missing context")?;
+            assert_eq!(
+                context.survivors.iter().copied().collect::<BTreeSet<_>>(),
+                expected
+            );
+            assert_eq!(context.conflicts, []);
+            assert!(context.defeats.iter().all(|d| expected.contains(&d.winner)
+                && !expected.contains(&d.loser)
+                && d.reason == PriorityReason::Declared));
+            let obligations: BTreeSet<_> = active
+                .iter()
+                .filter(|(i, norm)| expected.contains(i) && norm.modality == Obligation)
+                .map(|&(i, _)| i)
+                .collect();
+            assert_eq!(
+                context.obligations.iter().copied().collect::<BTreeSet<_>>(),
+                obligations
+            );
         }
     }
     Ok(())
@@ -138,26 +137,21 @@ fn authority_enactment_and_specificity_cannot_supply_priority() -> Result<(), St
 #[test]
 fn cross_layer_and_protection_refuse_before_precedence() {
     let norms = [norm(2, Obligation), norm(1, Prohibition)];
-    let found = check_norm_precedence(
-        &norms,
-        &origins(&norms),
-        &[Religious, Company],
-        &[(0, 1)],
-        &BTreeSet::new(),
-        1,
-        1000,
-    );
-    assert!(matches!(found, Err(NormRefusal::Conflict(_))));
-    let protected = check_norm_precedence(
-        &norms,
-        &origins(&norms),
-        &[Company; 2],
-        &[(0, 1)],
-        &BTreeSet::from([1]),
-        1,
-        1000,
-    );
-    assert!(matches!(protected, Err(NormRefusal::Conflict(_))));
+    for (layers, protected) in [
+        ([Religious, Company], BTreeSet::new()),
+        ([Company; 2], BTreeSet::from([1])),
+    ] {
+        let found = check_norm_precedence(
+            &norms,
+            &origins(&norms),
+            &layers,
+            &[(0, 1)],
+            &protected,
+            1,
+            1000,
+        );
+        assert!(matches!(found, Err(NormRefusal::Conflict(_))));
+    }
 }
 
 #[test]
@@ -259,16 +253,16 @@ fn exact_cycles_transitivity_and_protected_laws() {
         norm(2, Obligation),
         norm(3, Obligation),
     ];
-    let cyclic = declared(&norms, &[Company; 4], &[(0, 1), (1, 2), (2, 0)], &[]);
-    assert_eq!(
-        cyclic.diagnosis.cores,
-        BTreeSet::from([BTreeSet::from([0, 1, 2])])
-    );
-    let reflexive = declared(&norms, &[Company; 4], &[(0, 0)], &[]);
-    assert_eq!(
-        reflexive.diagnosis.cores,
-        BTreeSet::from([BTreeSet::from([0])])
-    );
+    for (edges, core) in [
+        (&[(0, 1), (1, 2), (2, 0)][..], &[0, 1, 2][..]),
+        (&[(0, 0)], &[0]),
+    ] {
+        let report = declared(&norms, &[Company; 4], edges, &[]);
+        assert_eq!(
+            report.diagnosis.cores,
+            BTreeSet::from([core.iter().copied().collect()])
+        );
+    }
     let endpoints = [
         norm(0, Obligation),
         norm(1, Obligation),

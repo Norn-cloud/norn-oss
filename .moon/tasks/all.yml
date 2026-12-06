@@ -120,7 +120,7 @@ fileGroups:
     - "/packages/norn-react/test/**/*"
     - "/registry/**/*"
     - "!/registry/catalog.json"
-    - "!/registry/packs/PROJECTION.md"
+    - "!/registry/packs/projection.toml"
     - "!/registry/packs/goals/**/*"
     - "!/registry/packs/governance/**/*"
     - "!/registry/packs/agreements/**/*"

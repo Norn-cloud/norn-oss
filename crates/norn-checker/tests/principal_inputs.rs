@@ -98,33 +98,7 @@ fn rule_payload() -> Value {
                         "value": {"type": "boolean"}
                     }), &["op", "objectType", "key", "property", "value"])}
             }), &["facts", "commands", "timers"]),
-        "graph": {
-            "contentType": "application/vnd.gorules.decision",
-            "nodes": [
-                {"id": "in", "type": "inputNode", "name": "input"},
-                {"id": "decision", "type": "decisionTableNode", "name": "principal check", "content": {
-                    "hitPolicy": "first",
-                    "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                    "outputs": [
-                        {"field": "facts", "id": "out_facts", "name": "facts"},
-                        {"field": "commands", "id": "out_commands", "name": "commands"},
-                        {"field": "timers", "id": "out_timers", "name": "timers"}
-                    ],
-                    "rules": [{
-                        "_id": "row_0",
-                        "condition": "",
-                        "out_facts": "[{op: 'set', objectType: 'expense.Expense', key: event.expense_id, property: 'approver_confirmed', value: principal.isApprover}]",
-                        "out_commands": "[]",
-                        "out_timers": "[]"
-                    }]
-                }},
-                {"id": "out", "type": "outputNode", "name": "output"}
-            ],
-            "edges": [
-                {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-                {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-            ]
-        }
+        "graph": ir::decision_table_graph("principal check", &facts("principal.isApprover"))
     })
 }
 
@@ -263,31 +237,32 @@ fn a_column_of_another_type_than_its_catalog_entry_is_refused() -> TestResult {
 
 #[test]
 fn malformed_declarations_and_writes_under_principal_are_refused() -> TestResult {
-    let duplicate = json!({"name": "isApprover", "kind": {"attribute": {"name": "id"}}});
-    for changes in [
-        vec![("/principalInputs/2", duplicate)],
-        vec![("/principalInputs/0/name", json!("is-approver"))],
-        vec![(
+    for (pointer, value) in [
+        (
+            "/principalInputs/2",
+            json!({"name": "isApprover", "kind": {"attribute": {"name": "id"}}}),
+        ),
+        ("/principalInputs/0/name", json!("is-approver")),
+        (
             "/principalInputs/0/kind/holdsRole/at",
             json!(["environment"]),
-        )],
-        vec![(
+        ),
+        (
             "/principalInputs/0/kind/holdsRole/at",
             json!(["org", "org"]),
-        )],
-        vec![("/principalInputs/0/kind", json!({"ownsEverything": {}}))],
-        vec![(
+        ),
+        ("/principalInputs/0/kind", json!({"ownsEverything": {}})),
+        (
             "/inputSchema/properties/principal/required",
             json!(["isApprover", "financeRoles"]),
-        )],
-        vec![(
+        ),
+        (
             "/graph/nodes/1/content/outputs/0/field",
             json!("principal.isApprover"),
-        )],
+        ),
     ] {
-        let rule = rule_with(&changes)?;
-        let found = codes(&rule, &catalog()?)?;
-        assert!(found.contains(INVALID), "{changes:?}: {found:?}");
+        let found = codes(&rule_with(&[(pointer, value)])?, &catalog()?)?;
+        assert!(found.contains(INVALID), "{pointer}: {found:?}");
     }
     Ok(())
 }
@@ -350,7 +325,7 @@ fn table_rule(unary_cell: &str, standard_cell: &str) -> TestResult<Value> {
                 "_id": "row_0",
                 "kind": unary_cell,
                 "condition": standard_cell,
-                "out_facts": "[{op: 'set', objectType: 'expense.Expense', key: event.expense_id, property: 'approver_confirmed', value: principal.isApprover}]",
+                "out_facts": facts("principal.isApprover"),
                 "out_commands": "[]",
                 "out_timers": "[]"
             }),
@@ -388,9 +363,7 @@ fn unary_cells_and_names_that_only_spell_principal_are_not_principal_reads() -> 
         .and_then(Value::as_object_mut)
         .ok_or("properties")?
         .remove("principal");
-    *plain
-        .pointer_mut("/graph/nodes/1/content/rules/0/out_facts")
-        .ok_or("cell")? = facts("event.principal_cap == 'principal'");
+    *plain.pointer_mut(FACTS_CELL).ok_or("cell")? = facts("event.principal_cap == 'principal'");
     assert_eq!(codes(&plain, &[])?, BTreeSet::new());
     Ok(())
 }

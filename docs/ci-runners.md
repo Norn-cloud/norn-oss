@@ -34,7 +34,7 @@ A job takes a pool label only when its pool variable is set and:
 
 Every other event, a fork pull request above all, resolves to `ubuntu-24.04`.
 Fork pull requests never reach a self-hosted runner, and their workflows run
-only after a maintainer approves them (`docs/repo-settings.md`).
+only after maintainer approval ([settings](repo-settings.toml)).
 
 ### Runner lifecycle
 

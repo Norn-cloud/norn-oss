@@ -17,10 +17,10 @@ fn konst(text: &str) -> Term {
     Term::Const(text.to_owned())
 }
 
-fn atom(relation: &str, terms: &[Term]) -> Atom {
+fn atom(relation: &str, names: &[&str]) -> Atom {
     Atom {
         relation: relation.to_owned(),
-        terms: terms.to_vec(),
+        terms: names.iter().map(|name| var(name)).collect(),
     }
 }
 
@@ -69,22 +69,19 @@ fn invoice_mapping() -> Theory {
     theory(vec![
         tgd(
             "map.a_invoice",
-            &[atom("AInvoice", &[var("i"), var("c")])],
-            &[atom("Invoice", &[var("i"), var("c")])],
+            &[atom("AInvoice", &["i", "c"])],
+            &[atom("Invoice", &["i", "c"])],
         ),
         egd(
             "canon.invoice_one_customer",
-            &[
-                atom("Invoice", &[var("i"), var("c1")]),
-                atom("Invoice", &[var("i"), var("c2")]),
-            ],
+            &[atom("Invoice", &["i", "c1"]), atom("Invoice", &["i", "c2"])],
             var("c1"),
             var("c2"),
         ),
         tgd(
             "canon.line_has_invoice",
-            &[atom("Line", &[var("l")])],
-            &[atom("LineOf", &[var("l"), var("i")])],
+            &[atom("Line", &["l"])],
+            &[atom("LineOf", &["l", "i"])],
         ),
     ])
 }
@@ -96,28 +93,25 @@ fn contradictory_lifecycle() -> Theory {
     theory(vec![
         tgd(
             "derived.invoice_posted",
-            &[atom("Invoice", &[var("i"), var("s")])],
-            &[atom("Posted", &[var("i")])],
+            &[atom("Invoice", &["i", "s"])],
+            &[atom("Posted", &["i"])],
         ),
         egd(
             "lifecycle.posted_status",
-            &[
-                atom("Posted", &[var("i")]),
-                atom("Invoice", &[var("i"), var("s")]),
-            ],
+            &[atom("Posted", &["i"]), atom("Invoice", &["i", "s"])],
             var("s"),
             konst("posted"),
         ),
         egd(
             "lifecycle.initial_draft",
-            &[atom("Invoice", &[var("i"), var("s")])],
+            &[atom("Invoice", &["i", "s"])],
             var("s"),
             konst("draft"),
         ),
         tgd(
             "unrelated",
-            &[atom("Line", &[var("l")])],
-            &[atom("LineOf", &[var("l"), var("i")])],
+            &[atom("Line", &["l"])],
+            &[atom("LineOf", &["l", "i"])],
         ),
     ])
 }
@@ -127,13 +121,13 @@ fn existential_cycles_are_refused() {
     let theory = theory(vec![
         tgd(
             "person_has_parent",
-            &[atom("Person", &[var("x")])],
-            &[atom("Parent", &[var("x"), var("y")])],
+            &[atom("Person", &["x"])],
+            &[atom("Parent", &["x", "y"])],
         ),
         tgd(
             "parent_is_person",
-            &[atom("Parent", &[var("x"), var("y")])],
-            &[atom("Person", &[var("y")])],
+            &[atom("Parent", &["x", "y"])],
+            &[atom("Person", &["y"])],
         ),
     ]);
     assert_eq!(
@@ -152,34 +146,28 @@ fn existential_cycles_are_refused() {
 
 #[test]
 fn exhausted_budgets_are_refusals_not_passes() {
-    let budget = ChaseBudget {
-        max_steps: 3,
-        ..ChaseBudget::default()
-    };
+    let theory = invoice_mapping();
     let facts = [
         fact("AInvoice", &["inv1", "acme"]),
         fact("AInvoice", &["inv2", "acme"]),
     ];
-    assert!(matches!(
-        chase(&invoice_mapping(), &facts, budget),
-        Err(ChaseError::BudgetExceeded {
-            resource: "steps",
-            ..
-        })
-    ));
-    let findings = check_non_vacuity(&invoice_mapping(), budget);
-    assert_eq!(codes_of(&findings), [codes::CHASE_REFUSED]);
-    let budget = ChaseBudget {
+    let steps = ChaseBudget {
+        max_steps: 3,
+        ..ChaseBudget::default()
+    };
+    let rows = ChaseBudget {
         max_facts: 1,
         ..ChaseBudget::default()
     };
-    assert!(matches!(
-        chase(&invoice_mapping(), &facts, budget),
-        Err(ChaseError::BudgetExceeded {
-            resource: "facts",
-            ..
-        })
-    ));
+    for (resource, budget) in [("steps", steps), ("facts", rows)] {
+        assert!(
+            matches!(chase(&theory, &facts, budget), Err(ChaseError::BudgetExceeded { resource: kind, .. }) if kind == resource)
+        );
+    }
+    assert_eq!(
+        codes_of(&check_non_vacuity(&theory, steps)),
+        [codes::CHASE_REFUSED]
+    );
 }
 
 #[test]
@@ -187,14 +175,14 @@ fn a_later_refusal_keeps_earlier_contradictions() {
     let mut theory = contradictory_lifecycle();
     theory.dependencies.push(tgd(
         "zeta.0",
-        &[atom("Zeta", &[var("x")])],
-        &[atom("Zeta1", &[var("x"), var("y")])],
+        &[atom("Zeta", &["x"])],
+        &[atom("Zeta1", &["x", "y"])],
     ));
     for k in 1..40 {
         theory.dependencies.push(tgd(
             &format!("zeta.{k}"),
-            &[atom(&format!("Zeta{k}"), &[var("x"), var("y")])],
-            &[atom(&format!("Zeta{}", k + 1), &[var("y"), var("z")])],
+            &[atom(&format!("Zeta{k}"), &["x", "y"])],
+            &[atom(&format!("Zeta{}", k + 1), &["y", "z"])],
         ));
     }
     let budget = ChaseBudget {
@@ -219,22 +207,18 @@ fn redundant_equation() -> Theory {
     theory(vec![
         tgd(
             "t",
-            &[atom("A", &[var("x")])],
-            &[
-                atom("R", &[var("y1")]),
-                atom("R", &[var("y2")]),
-                atom("R", &[var("y3")]),
-            ],
+            &[atom("A", &["x"])],
+            &[atom("R", &["y1"]), atom("R", &["y2"]), atom("R", &["y3"])],
         ),
-        egd("e1", &[atom("R", &[var("x")])], var("x"), konst("a")),
+        egd("e1", &[atom("R", &["x"])], var("x"), konst("a")),
         egd(
             "e2",
             &[
-                atom("R", &[var("u")]),
-                atom("R", &[var("v")]),
-                atom("R", &[var("w")]),
-                atom("R", &[var("p")]),
-                atom("R", &[var("q")]),
+                atom("R", &["u"]),
+                atom("R", &["v"]),
+                atom("R", &["w"]),
+                atom("R", &["p"]),
+                atom("R", &["q"]),
             ],
             konst("a"),
             konst("b"),
@@ -267,17 +251,10 @@ fn minimisation_never_claims_minimality_on_a_refused_subset() {
 #[test]
 fn a_generated_null_never_reuses_an_input_label() {
     let theory = theory(vec![
-        tgd(
-            "t_has_q",
-            &[atom("T", &[var("x")])],
-            &[atom("Q", &[var("x"), var("y")])],
-        ),
+        tgd("t_has_q", &[atom("T", &["x"])], &[atom("Q", &["x", "y"])]),
         egd(
             "q_matches_a",
-            &[
-                atom("Q", &[var("x"), var("y")]),
-                atom("A", &[var("y"), var("z")]),
-            ],
+            &[atom("Q", &["x", "y"]), atom("A", &["y", "z"])],
             var("x"),
             var("z"),
         ),

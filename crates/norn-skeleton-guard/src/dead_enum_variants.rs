@@ -16,34 +16,64 @@ pub(crate) const GUARD: &str = "dead-enum-variants";
 pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/dead-variant-baseline.json";
 const DOMAIN: [&str; 3] = ["norn-kernel", "norn-cell", "norn-cell-do"];
 
+type Definition = (String, String);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct FileVariants {
+    pub(crate) defined: Vec<(Definition, usize)>,
+    referenced: BTreeSet<Box<str>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Variants {
     defined: BTreeMap<(String, String, String), String>,
-    referenced: BTreeSet<(Option<String>, String, String)>,
+}
+
+pub(crate) fn summarize(krate: &str, syntax: &syn::File) -> FileVariants {
+    let mut variants = FileVariants::default();
+    Scan {
+        krate,
+        variants: &mut variants,
+        scopes: Vec::new(),
+        self_type: None,
+    }
+    .visit_file(syntax);
+    variants
 }
 
 impl Variants {
-    pub(crate) fn scan(&mut self, krate: &str, file: &Path, syntax: &syn::File) {
-        Scan {
-            krate,
-            file,
-            variants: self,
-            scopes: Vec::new(),
-            self_type: None,
+    pub(crate) fn add_definitions(&mut self, krate: &str, file: &Path, facts: &FileVariants) {
+        for ((enm, variant), line) in &facts.defined {
+            self.defined
+                .entry((krate.to_owned(), enm.clone(), variant.clone()))
+                .or_insert_with(|| format!("{}:{line}", file.display()));
         }
-        .visit_file(syntax);
     }
 
-    pub(crate) fn check(self, baseline: &BTreeSet<String>) -> Vec<Violation> {
+    pub(crate) fn check<'a>(
+        self,
+        baseline: &BTreeSet<String>,
+        files: impl Iterator<Item = &'a FileVariants>,
+    ) -> Vec<Violation> {
+        let names: BTreeSet<_> = self
+            .defined
+            .keys()
+            .map(|(_, enm, variant)| (enm.as_str(), variant.as_str()))
+            .collect();
+        let referenced: BTreeSet<_> = files
+            .flat_map(|file| &file.referenced)
+            .filter_map(|reference| {
+                let (owner, suffix) = reference.split_once(':')?;
+                let (enm, variant) = suffix.split_once(':')?;
+                Some(((!owner.is_empty()).then_some(owner), enm, variant))
+            })
+            .filter(|&(_, enm, variant)| names.contains(&(enm, variant)))
+            .collect();
         let mut findings = Vec::new();
         let mut unseen = BTreeSet::new();
         for ((krate, enm, variant), location) in self.defined {
-            if self
-                .referenced
-                .contains(&(None, enm.clone(), variant.clone()))
-                || self
-                    .referenced
-                    .contains(&(Some(krate.clone()), enm.clone(), variant.clone()))
+            if referenced.contains(&(None, enm.as_str(), variant.as_str()))
+                || referenced.contains(&(Some(krate.as_str()), enm.as_str(), variant.as_str()))
             {
                 continue;
             }
@@ -118,8 +148,7 @@ impl Scope {
 
 struct Scan<'a> {
     krate: &'a str,
-    file: &'a Path,
-    variants: &'a mut Variants,
+    variants: &'a mut FileVariants,
     scopes: Vec<Scope>,
     self_type: Option<Vec<String>>,
 }
@@ -138,11 +167,14 @@ impl Scan<'_> {
         self.scopes.pop();
     }
 
-    fn qualified_owner(&self, path: &[String]) -> Option<String> {
+    fn qualified_owner<'a>(&'a self, path: &'a [String]) -> Option<&'a str> {
         let [first, _, ..] = path else { return None };
         match first.as_str() {
-            "crate" | "self" | "super" => Some(self.krate.to_owned()),
-            name if name.starts_with("norn_") => Some(name.replace('_', "-")),
+            "crate" | "self" | "super" => Some(self.krate),
+            "norn_kernel" => Some("norn-kernel"),
+            "norn_cell" => Some("norn-cell"),
+            "norn_cell_do" => Some("norn-cell-do"),
+            name if name.starts_with("norn_") => Some(name),
             _ => None,
         }
     }
@@ -174,9 +206,11 @@ impl Scan<'_> {
             } else {
                 self.qualified_owner(path)
             };
-            self.variants
-                .referenced
-                .insert((qualifier, enm.clone(), variant.clone()));
+            if qualifier.is_none_or(|name| DOMAIN.contains(&name)) {
+                let qualifier = qualifier.unwrap_or_default();
+                let key = format!("{qualifier}:{enm}:{variant}").into_boxed_str();
+                self.variants.referenced.insert(key);
+            }
         }
     }
 
@@ -262,17 +296,10 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                 .iter()
                 .filter(|variant| production(&variant.attrs))
             {
-                let key = (
-                    self.krate.to_owned(),
-                    name(&node.ident),
-                    name(&variant.ident),
-                );
-                let location = format!(
-                    "{}:{}",
-                    self.file.display(),
-                    variant.ident.span().start().line
-                );
-                self.variants.defined.entry(key).or_insert(location);
+                let key = (name(&node.ident), name(&variant.ident));
+                self.variants
+                    .defined
+                    .push((key, variant.ident.span().start().line));
             }
         }
     }

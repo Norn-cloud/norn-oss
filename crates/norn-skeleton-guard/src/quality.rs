@@ -8,12 +8,14 @@ use proc_macro2::{Ident, Span};
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 
-use crate::production_ast::{production, production_attr_node, production_node};
-use crate::{GUARD_CRATE, ScanError, Violation, violation};
+use crate::production_ast::{
+    ModuleGraph, production, production_attr_node, production_node, source_crate,
+};
+use crate::{GUARD_CRATE, Violation, violation};
 
 const BASELINE: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Category {
     ExcessiveBools,
@@ -43,8 +45,9 @@ impl Category {
     }
 }
 
-#[derive(Serialize)]
-struct Hotspot {
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct Hotspot {
+    #[serde(default, skip_serializing_if = "empty_path")]
     file: PathBuf,
     line: usize,
     column: usize,
@@ -53,6 +56,10 @@ struct Hotspot {
     detail: String,
     #[serde(skip)]
     weight: usize,
+}
+
+fn empty_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 type Counts = BTreeMap<Category, usize>;
@@ -77,62 +84,40 @@ pub struct QualityReport {
 impl QualityReport {
     /// Scan crate source without invoking Cargo or reading test directories.
     pub fn run(root: &Path, filter: Option<&str>, top: usize) -> Result<Self, String> {
-        let crates_dir = root.join("crates");
+        let selected = |file: &Path| {
+            file.strip_prefix(root)
+                .ok()
+                .and_then(source_crate)
+                .is_some_and(|krate| {
+                    krate != GUARD_CRATE && filter.is_none_or(|name| krate == name)
+                })
+        };
+        let (files, _) = crate::ci::cache::scan_summaries(root, None, Some(&selected), None)
+            .map_err(|err| err.to_string())?;
+        let graph = ModuleGraph::new(&files);
         let mut report = Self {
             totals: empty_counts(),
             crates: BTreeMap::new(),
             hotspots: Vec::new(),
             omitted: 0,
         };
-        let entries = std::fs::read_dir(&crates_dir)
-            .map_err(|err| ScanError::Io(crates_dir, err).to_string())?;
-        let mut jobs = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|err| err.to_string())?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let src = entry.path().join("src");
-            if name == GUARD_CRATE || filter.is_some_and(|filter| filter != name) || !src.is_dir() {
-                continue;
-            }
-            jobs.push((name.to_owned(), src));
-        }
-        let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
-        let chunk_size = jobs.len().div_ceil(workers).max(1);
-        let scanned = std::thread::scope(|scope| {
-            let scans: Vec<_> = jobs
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|(name, src)| scan_crate(root, src, name).map(|hits| (name, hits)))
-                            .collect::<Result<Vec<_>, _>>()
-                    })
-                })
-                .collect();
-            let mut scanned = Vec::new();
-            for scan in scans {
-                scanned.extend(
-                    scan.join()
-                        .map_err(|_panic| "quality scan thread panicked")??,
-                );
-            }
-            Ok::<_, String>(scanned)
-        })?;
-        for (name, hits) in scanned {
-            let mut counts = empty_counts();
-            for hotspot in hits {
+        for (file, krate, hits) in quality_files(&graph, filter) {
+            let counts = report
+                .crates
+                .entry(krate.to_owned())
+                .or_insert_with(empty_counts);
+            for hit in hits {
                 counts
-                    .entry(hotspot.category)
+                    .entry(hit.category)
                     .and_modify(|count| *count = count.saturating_add(1));
                 report
                     .totals
-                    .entry(hotspot.category)
+                    .entry(hit.category)
                     .and_modify(|count| *count = count.saturating_add(1));
+                let mut hotspot = hit.clone();
+                file.clone_into(&mut hotspot.file);
                 report.hotspots.push(hotspot);
             }
-            report.crates.insert(name.clone(), counts);
         }
         if let Some(name) = filter.filter(|_| report.crates.is_empty()) {
             return Err(format!("no scannable crate named {name}"));
@@ -197,25 +182,29 @@ impl QualityReport {
     }
 }
 
-pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
-    let report = QualityReport::run(root, None, 0)?;
-    let ambient: Vec<_> = report
-        .hotspots
-        .iter()
-        .filter(|hit| hit.category == Category::AmbientWorld)
-        .map(|hit| {
-            violation(
-                "quality-ambient-world",
-                format!(
-                    "{}:{}: {} ({}); pass the dependency explicitly",
-                    hit.file.display(),
-                    hit.line,
-                    hit.symbol,
-                    hit.detail
-                ),
-            )
-        })
-        .collect();
+pub(crate) fn check(root: &Path, graph: &ModuleGraph<'_>) -> Result<Vec<Violation>, String> {
+    let mut crates = CrateCounts::new();
+    let mut ambient = Vec::new();
+    for (file, krate, hits) in quality_files(graph, None) {
+        let counts = crates.entry(krate.to_owned()).or_insert_with(empty_counts);
+        for hit in hits {
+            counts
+                .entry(hit.category)
+                .and_modify(|count| *count = count.saturating_add(1));
+            if hit.category == Category::AmbientWorld {
+                ambient.push(violation(
+                    "quality-ambient-world",
+                    format!(
+                        "{}:{}: {} ({}); pass the dependency explicitly",
+                        file.display(),
+                        hit.line,
+                        hit.symbol,
+                        hit.detail
+                    ),
+                ));
+            }
+        }
+    }
     if !ambient.is_empty() {
         return Ok(ambient);
     }
@@ -224,12 +213,9 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
         serde_json::from_str(&crate::workspace_policy::read(&root.join(BASELINE))?)
             .map_err(|err| format!("{BASELINE}: {err}"))?;
     let mut findings = Vec::new();
-    let names = baseline.keys().chain(
-        report
-            .crates
-            .keys()
-            .filter(|name| !baseline.contains_key(*name)),
-    );
+    let names = baseline
+        .keys()
+        .chain(crates.keys().filter(|name| !baseline.contains_key(*name)));
     for name in names {
         let ceilings = baseline.get(name);
         if ceilings.is_some_and(|counts| counts.contains_key(&Category::AmbientWorld)) {
@@ -244,7 +230,7 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
                 format!("{name}: delete the empty crate entry in {BASELINE}"),
             ));
         }
-        let measured = report.crates.get(name);
+        let measured = crates.get(name);
         for category in Category::ALL
             .into_iter()
             .filter(|c| *c != Category::AmbientWorld)
@@ -282,24 +268,35 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     Ok(findings)
 }
 
-fn scan_crate(root: &Path, src: &Path, name: &str) -> Result<Vec<Hotspot>, String> {
-    let mut hits = Vec::new();
-    crate::production_ast::scan_crate(
-        root,
-        src,
-        |_| false,
-        |file, _, syntax, _| {
-            Audit {
-                file,
-                symbol: None,
-                ambient: name == "norn-kernel",
-                wildcard: matches!(name, "norn-kernel" | "norn-cell"),
-                hits: &mut hits,
+fn quality_files<'a>(
+    graph: &ModuleGraph<'a>,
+    filter: Option<&str>,
+) -> impl Iterator<Item = (&'a Path, &'a str, &'a [Hotspot])> {
+    graph
+        .production_files()
+        .keys()
+        .copied()
+        .filter_map(move |file| {
+            let krate = source_crate(file)?;
+            if krate == GUARD_CRATE || filter.is_some_and(|filter| filter != krate) {
+                return None;
             }
-            .visit_file(syntax);
-        },
-    )?;
-    Ok(hits)
+            let hits = &graph.file(file)?.facts.quality;
+            Some((file, krate, hits.as_slice()))
+        })
+}
+
+pub(crate) fn summarize(krate: &str, syntax: &syn::File) -> Vec<Hotspot> {
+    let mut hits = Vec::new();
+    Audit {
+        file: Path::new(""),
+        symbol: None,
+        ambient: krate == "norn-kernel",
+        wildcard: matches!(krate, "norn-kernel" | "norn-cell"),
+        hits: &mut hits,
+    }
+    .visit_file(syntax);
+    hits
 }
 
 struct Audit<'a> {
@@ -588,7 +585,9 @@ mod tests {
             [3, 9, 3, 8, 2]
         );
         let rules = |root| {
-            check(root).map(|findings| {
+            let (files, _) = crate::ci::cache::scan_summaries(root, None, None, None)
+                .map_err(|err| err.to_string())?;
+            check(root, &ModuleGraph::new(&files)).map(|findings| {
                 findings
                     .iter()
                     .map(|finding| finding.rule)

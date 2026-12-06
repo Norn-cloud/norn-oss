@@ -46,41 +46,45 @@ fn reference(name: &str, class: &str) -> Value {
     }
 }
 
-/// One value type shared by a flow and a stock, as `core.quantity` is.
-fn model(required: &str, delivered: &Value, held: &Value) -> Vec<ArtifactEnvelope> {
-    let types = json!({"entityVersion": "2.0", "propertyTypes": [
-        {"name": "demo.quantity", "type": {"kind": "decimal", "scale": 6}},
-        {"name": "demo.balance", "type": {"kind": "decimal", "scale": 6, "additivity": {"kind": "semi_additive"}}},
-        {"name": "demo.code", "type": {"kind": "text"}},
-        {"name": "demo.at", "type": {"kind": "timestamp", "timezone": "utc"}},
-    ]});
-    let event = json!({"entityVersion": "2.0", "interface": {
+fn model(
+    required: &Value,
+    delivered: &Value,
+    held: &Value,
+    partition: bool,
+) -> Vec<ArtifactEnvelope> {
+    let time = |id| ir::property(id, reference("demo.at", "undeclared"));
+    let event = ir::interface(json!({
         "name": "demo.Event", "role": "happening", "links": [],
-        "properties": [
-            {"id": "occurred_at", "type": {"kind": "ref", "name": "demo.at"}},
-            {"id": "quantity", "type": reference("demo.quantity", required)},
-        ],
-    }});
-    let delivery = json!({"entityVersion": "2.0", "objectType": {
-        "name": "demo.Delivery", "implements": ["demo.Event"], "links": [],
-        "properties": [
-            {"id": "occurred_at", "type": {"kind": "ref", "name": "demo.at"}},
-            {"id": "quantity", "type": delivered},
-        ],
-    }});
-    let holding = json!({"entityVersion": "2.0", "objectType": {
-        "name": "demo.Holding", "links": [],
-        "properties": [
-            {"id": "as_of", "type": {"kind": "ref", "name": "demo.at"}},
-            {"id": "quantity", "type": held},
-        ],
-    }});
-    vec![
-        envelope("demo.value_types.entity", &types),
-        envelope("demo.Event.interface", &event),
-        envelope("demo.Delivery.entity", &delivery),
-        envelope("demo.Holding.entity", &holding),
-    ]
+        "properties": [time("occurred_at"), ir::property("quantity", required.clone())]
+    }));
+    let mut delivery = vec![
+        time("occurred_at"),
+        ir::property("quantity", delivered.clone()),
+    ];
+    if partition {
+        delivery.extend(["unit", "currency"].map(|id| json!({
+            "id": id, "type": reference("demo.code", "undeclared"), "constraints": {"nullable": true}
+        })));
+        delivery.push(ir::property(
+            "weight",
+            json!({"kind": "decimal", "scale": 3}),
+        ));
+    }
+    [
+        ("demo.value_types.entity", json!({"entityVersion": "2.0", "propertyTypes": [
+            {"name": "demo.quantity", "type": {"kind": "decimal", "scale": 6}},
+            {"name": "demo.balance", "type": {"kind": "decimal", "scale": 6, "additivity": {"kind": "semi_additive"}}},
+            {"name": "demo.code", "type": {"kind": "text"}},
+            {"name": "demo.at", "type": {"kind": "timestamp", "timezone": "utc"}}
+        ]})),
+        ("demo.Event.interface", event),
+        ("demo.Delivery.entity", ir::entity(json!({
+            "name": "demo.Delivery", "implements": ["demo.Event"], "links": [], "properties": delivery
+        }))),
+        ("demo.Holding.entity", ir::entity(json!({
+            "name": "demo.Holding", "links": [], "properties": [time("as_of"), ir::property("quantity", held.clone())]
+        }))),
+    ].into_iter().map(|(id, root)| envelope(id, &root)).collect()
 }
 
 fn errors(artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
@@ -98,23 +102,20 @@ fn errors(artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
     .collect()
 }
 
-fn admitted() -> Vec<ArtifactEnvelope> {
-    model(
-        "undeclared",
-        &reference("demo.quantity", "additive"),
-        &reference("demo.quantity", "semi_additive"),
-    )
+fn quantity(class: &str) -> Value {
+    reference("demo.quantity", class)
 }
 
 #[test]
 fn a_flow_quantity_derives_its_sum_and_a_stock_of_the_same_type_only_its_snapshot() {
-    let artifacts = admitted();
+    let artifacts = model(
+        &quantity("undeclared"),
+        &quantity("additive"),
+        &quantity("semi_additive"),
+        false,
+    );
     assert_eq!(errors(&artifacts), BTreeSet::new());
-    let space = derive_metric_space(
-        &ScopedView::uniform(&artifacts, &BTreeSet::new()),
-        &LawRoot::Entity("demo.Delivery".to_owned()),
-    )
-    .expect("derived space");
+    let space = space(&artifacts, "demo.Delivery");
     let derived: BTreeSet<_> = space
         .candidates()
         .iter()
@@ -169,9 +170,10 @@ fn a_member_refines_an_undeclared_ref_requirement_and_keeps_a_declared_one() {
     for required in CLASSES {
         for member in CLASSES {
             let artifacts = model(
-                required,
-                &reference("demo.quantity", member),
-                &reference("demo.quantity", "undeclared"),
+                &quantity(required),
+                &quantity(member),
+                &quantity("undeclared"),
+                false,
             );
             let refused = errors(&artifacts).contains(object_codes::ADDITIVITY_NOT_REFINED);
             let refines = required == "undeclared" || required == member;
@@ -184,18 +186,20 @@ fn a_member_refines_an_undeclared_ref_requirement_and_keeps_a_declared_one() {
 fn use_site_additivity_needs_a_numeric_type_and_never_contradicts_its_declaration() {
     for class in &CLASSES[1..] {
         let text = model(
-            "undeclared",
-            &reference("demo.quantity", "undeclared"),
+            &quantity("undeclared"),
+            &quantity("undeclared"),
             &reference("demo.code", class),
+            false,
         );
         assert!(
             errors(&text).contains(property_codes::REF_ADDITIVITY_NOT_NUMERIC),
             "{class} on text"
         );
         let balance = model(
-            "undeclared",
-            &reference("demo.quantity", "undeclared"),
+            &quantity("undeclared"),
+            &quantity("undeclared"),
             &reference("demo.balance", class),
+            false,
         );
         assert_eq!(
             errors(&balance).contains(property_codes::REF_ADDITIVITY_CONFLICT),
@@ -207,65 +211,37 @@ fn use_site_additivity_needs_a_numeric_type_and_never_contradicts_its_declaratio
 
 #[test]
 fn an_inline_requirement_still_needs_the_same_additivity() {
-    let mut artifacts = admitted();
-    let mut event: Value = serde_json::to_value(&artifacts[1]).expect("wire");
-    event["payload"]["interface"]["properties"][1]["type"] = json!({"kind": "decimal", "scale": 6});
-    artifacts[1] = serde_json::from_value(event).expect("envelope");
+    let required = json!({"kind": "decimal", "scale": 6});
+    let artifacts = model(
+        &required,
+        &quantity("additive"),
+        &quantity("semi_additive"),
+        false,
+    );
     assert!(errors(&artifacts).contains(object_codes::INTERFACE_PROPERTY_TYPE_MISMATCH));
 }
 
-/// A flow whose unit is stored beside it, in `unit` or (for money) `currency`.
-fn flow(quantity: &Value, required: &Value) -> Vec<ArtifactEnvelope> {
-    let mut artifacts = model(
-        "undeclared",
-        quantity,
-        &reference("demo.quantity", "undeclared"),
-    );
-    let mut event: Value = serde_json::to_value(&artifacts[1]).expect("wire");
-    event["payload"]["interface"]["properties"][1]["type"] = required.clone();
-    artifacts[1] = serde_json::from_value(event).expect("envelope");
-    let mut delivery: Value = serde_json::to_value(&artifacts[2]).expect("wire");
-    let properties = delivery["payload"]["objectType"]["properties"]
-        .as_array_mut()
-        .expect("properties");
-    properties.extend([
-        json!({"id": "unit", "type": {"kind": "ref", "name": "demo.code"}, "constraints": {"nullable": true}}),
-        json!({"id": "currency", "type": {"kind": "ref", "name": "demo.code"}, "constraints": {"nullable": true}}),
-        json!({"id": "weight", "type": {"kind": "decimal", "scale": 3}}),
-    ]);
-    artifacts[2] = serde_json::from_value(delivery).expect("envelope");
-    artifacts
+fn flow(delivered: &Value, required: &Value) -> Vec<ArtifactEnvelope> {
+    model(required, delivered, &quantity("undeclared"), true)
 }
 
 fn partitioned(sources: &[&str]) -> Value {
     json!({"kind": "ref", "name": "demo.quantity", "additivity": {"kind": "additive"}, "unitSource": sources})
 }
 
-fn space(artifacts: &[ArtifactEnvelope]) -> norn_checker::metric::derive::MetricSpace {
+fn space(artifacts: &[ArtifactEnvelope], root: &str) -> norn_checker::metric::derive::MetricSpace {
     derive_metric_space(
         &ScopedView::uniform(artifacts, &BTreeSet::new()),
-        &LawRoot::Entity("demo.Delivery".to_owned()),
+        &LawRoot::Entity(root.into()),
     )
     .expect("derived space")
 }
 
-/// A question over the derived Delivery quantity sum: weekly, plus each
-/// source path either free, grouped, `eq`-filtered or `ne`-filtered.
-fn question(space: &norn_checker::metric::derive::MetricSpace, shape: [&str; 2]) -> QuestionIR {
-    let metric = space
-        .candidates()
-        .iter()
-        .find(|candidate| candidate.definition.type_params.expr.as_deref() == Some("quantity"))
-        .expect("quantity sum");
-    let mut dimensions = vec![json!({"path": {"property": "occurred_at"}, "grain": "week"})];
+fn question(root: &str, time: &str, metric: &str, shape: &[(&str, &str, Value)]) -> QuestionIR {
+    let mut dimensions = vec![json!({"path": {"property": time}, "grain": "week"})];
     let mut filters = Vec::new();
-    for (source, how) in ["unit", "currency"].into_iter().zip(shape) {
-        let value = if source == "unit" {
-            json!("g")
-        } else {
-            Value::Null
-        };
-        match how {
+    for (source, how, value) in shape {
+        match *how {
             "grouped" => dimensions.push(json!({"path": {"property": source}})),
             "eq" | "ne" => {
                 filters
@@ -275,10 +251,10 @@ fn question(space: &norn_checker::metric::derive::MetricSpace, shape: [&str; 2])
         }
     }
     serde_json::from_value(json!({
-        "irVersion": "0.1", "name": "demo.delivered", "objectSet": "demo.Delivery",
-        "aggregate": [{"metric": metric.definition.name}], "groupBy": dimensions, "filter": filters,
+        "irVersion": "0.1", "name": "demo.partitioned", "objectSet": root,
+        "aggregate": [{"metric": metric}], "groupBy": dimensions, "filter": filters,
         "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"},
-        "freshness": {"kind": "live", "maxAgeMs": 5000},
+        "freshness": {"kind": "live", "maxAgeMs": 5000}
     }))
     .expect("question")
 }
@@ -290,7 +266,7 @@ fn a_quantity_with_a_stored_unit_aggregates_only_with_every_source_grouped_or_fi
         &reference("demo.quantity", "undeclared"),
     );
     assert_eq!(errors(&artifacts), BTreeSet::new());
-    let space = space(&artifacts);
+    let space = space(&artifacts, "demo.Delivery");
     let metric = space
         .candidates()
         .iter()
@@ -306,7 +282,15 @@ fn a_quantity_with_a_stored_unit_aggregates_only_with_every_source_grouped_or_fi
     let ways = ["free", "grouped", "eq", "ne"];
     for unit in ways {
         for currency in ways {
-            let question = question(&space, [unit, currency]);
+            let question = question(
+                "demo.Delivery",
+                "occurred_at",
+                metric.definition.name.as_str(),
+                &[
+                    ("unit", unit, json!("g")),
+                    ("currency", currency, Value::Null),
+                ],
+            );
             let refused = norn_checker::metric::compute::admit(
                 std::slice::from_ref(&metric.definition),
                 &question,
@@ -355,11 +339,7 @@ fn an_amount_aggregates_per_its_stored_currency_unless_it_has_one_code() {
         }});
         let artifacts = vec![envelope("demo.Payment.entity", &payment)];
         assert_eq!(errors(&artifacts), BTreeSet::new());
-        let space = derive_metric_space(
-            &ScopedView::uniform(&artifacts, &BTreeSet::new()),
-            &LawRoot::Entity("demo.Payment".to_owned()),
-        )
-        .expect("derived space");
+        let space = space(&artifacts, "demo.Payment");
         let metric = space
             .candidates()
             .iter()
@@ -374,22 +354,12 @@ fn an_amount_aggregates_per_its_stored_currency_unless_it_has_one_code() {
         assert_eq!(paths, if single { vec![] } else { vec!["currency"] });
         let catalog = ScopedView::uniform(&artifacts, &BTreeSet::new()).into_catalog();
         for how in ["free", "grouped", "eq", "ne"] {
-            let mut dimensions = vec![json!({"path": {"property": "paid_at"}, "grain": "week"})];
-            let mut filters = Vec::new();
-            match how {
-                "grouped" => dimensions.push(json!({"path": {"property": "currency"}})),
-                "eq" | "ne" => filters.push(
-                    json!({"path": {"property": "currency"}, "operator": how, "value": "USD"}),
-                ),
-                _ => {}
-            }
-            let question: QuestionIR = serde_json::from_value(json!({
-                "irVersion": "0.1", "name": "demo.paid", "objectSet": "demo.Payment",
-                "aggregate": [{"metric": metric.definition.name}], "groupBy": dimensions, "filter": filters,
-                "window": {"start": "2026-07-06T00:00:00Z", "end": "2026-10-26T00:00:00Z"},
-                "freshness": {"kind": "live", "maxAgeMs": 5000},
-            }))
-            .expect("question");
+            let question = question(
+                "demo.Payment",
+                "paid_at",
+                metric.definition.name.as_str(),
+                &[("currency", how, json!("USD"))],
+            );
             let findings = norn_checker::metric::compute::admit(
                 std::slice::from_ref(&metric.definition),
                 &question,
@@ -431,28 +401,22 @@ fn a_unit_source_names_other_stored_code_properties_and_members_keep_it() {
     let refused = |quantity: Value, required: Value| {
         errors(&flow(&quantity, &required)).contains(property_codes::INVALID_UNIT_SOURCE)
     };
-    let free = reference("demo.quantity", "undeclared");
-    assert!(refused(partitioned(&["quantity"]), free.clone()), "itself");
-    assert!(refused(partitioned(&["missing"]), free.clone()), "missing");
-    assert!(refused(partitioned(&["weight"]), free.clone()), "a decimal");
-    assert!(
-        refused(partitioned(&["unit", "unit"]), free.clone()),
-        "repeated"
-    );
-    assert!(
-        refused(
+    for (name, value) in [
+        ("itself", partitioned(&["quantity"])),
+        ("missing", partitioned(&["missing"])),
+        ("a decimal", partitioned(&["weight"])),
+        ("repeated", partitioned(&["unit", "unit"])),
+        (
+            "on text",
             json!({"kind": "ref", "name": "demo.code", "unitSource": ["unit"]}),
-            free.clone()
         ),
-        "on text"
-    );
-    assert!(
-        refused(
+        (
+            "with a static unit",
             json!({"kind": "decimal", "scale": 6, "unit": {"system": "ucum", "code": "g"}, "unitSource": ["unit"]}),
-            free
         ),
-        "with a static unit"
-    );
+    ] {
+        assert!(refused(value, quantity("undeclared")), "{name}");
+    }
     let required =
         json!({"kind": "ref", "name": "demo.quantity", "unitSource": ["unit", "currency"]});
     assert!(

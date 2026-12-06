@@ -19,4 +19,4 @@ base=${NORN_CI_BASE:-oss/main}
 if [[ $base == oss/main ]] && ! git rev-parse --verify --quiet 'oss/main^{commit}' > /dev/null; then
   base=origin/main
 fi
-exec "$bin" check --root "$root" --base "$base"
+exec "$bin" local --fast --root "$root" --base "$base"

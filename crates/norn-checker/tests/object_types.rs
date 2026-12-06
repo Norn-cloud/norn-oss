@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{
-    Diagnostic, DiagnosticSeverity, EntityContext, EntityModel, Span, check_entity_model,
+    DiagnosticSeverity, EntityContext, EntityModel, Span, check_entity_model,
     check_object_type_defs, object_types::codes, property_types::codes as property_codes,
 };
 use norn_ir::{ObjectTypeDef, PropertyTypeDef, PropertyTypeName};
@@ -80,15 +80,7 @@ fn catalog() -> Vec<PropertyTypeDef> {
 fn findings(value: &serde_json::Value) -> Vec<(String, String)> {
     let defs: Vec<ObjectTypeDef> =
         serde_json::from_str(&value.to_string()).expect("object types decode");
-    check_object_type_defs(&defs, &catalog(), &registry())
-        .into_iter()
-        .map(|Diagnostic { code, span, .. }| {
-            (
-                code.as_str().to_owned(),
-                span.map(|span| span.pointer).unwrap_or_default(),
-            )
-        })
-        .collect()
+    crate::checker_fixture::code_pointers(check_object_type_defs(&defs, &catalog(), &registry()))
 }
 
 /// One object type `test.Thing` with these properties and keys.

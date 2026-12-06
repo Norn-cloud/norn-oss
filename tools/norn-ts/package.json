@@ -20,6 +20,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsrs -p tsconfig.json",
+    "lint:effect": "bun ./node_modules/.bin/effect-language-service diagnostics --project tsconfig.json --strict --format text",
     "check": "bun src/cli.ts",
     "norn-ts": "bun src/cli.ts"
   },
@@ -28,6 +29,7 @@
     "typescript": "5.9.3"
   },
   "devDependencies": {
+    "@effect/language-service": "0.87.5",
     "@types/bun": "1.4.2",
     "tsrs": "7.1.0-beta.tsrs9"
   }

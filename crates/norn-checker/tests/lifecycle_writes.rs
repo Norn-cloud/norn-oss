@@ -61,9 +61,15 @@ fn entity_with_mode() -> Value {
     entity
 }
 
-fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: &str) -> Value {
+fn write_rule(properties: &Value, required: &[&str], expression: &str) -> Value {
     let mut rule = approval_rule();
-    let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"];
+    *rule.pointer_mut(ITEMS).expect("fact schema") =
+        ir::closed_schema(properties.clone(), required);
+    rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expression);
+    rule
+}
+
+fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: &str) -> Value {
     let write_member = if op == "patch" { "patch" } else { "value" };
     let write_schema = if op == "patch" {
         ir::closed_schema(json!({ (property): value_schema }), &[])
@@ -79,51 +85,47 @@ fn stored_write_rule(op: &str, property: &str, value_schema: Value, expression: 
     if op == "set" {
         properties["property"] = json!({ "type": "string", "enum": [property] });
     }
-    items["properties"] = properties;
-    items["required"] = if op == "patch" {
-        json!(["op", "objectType", "key"])
+    let required = if op == "patch" {
+        &["op", "objectType", "key"][..]
     } else {
-        json!(["op", "objectType", "key", "property", "value"])
+        &["op", "objectType", "key", "property", "value"]
     };
-    items["additionalProperties"] = json!(false);
-    let expressions = rule["payload"]["graph"]["nodes"][1]["content"]["expressions"]
-        .as_array_mut()
-        .expect("expressions");
-    expressions[0]["value"] = json!(expression);
-    rule
-}
-
-fn invalid(pointer: &str) -> Vec<(String, String)> {
-    vec![(
-        codes::INVALID_FACT_CHANGE.to_owned(),
-        format!("{ITEMS}{pointer}"),
-    )]
+    write_rule(&properties, required, expression)
 }
 
 #[test]
 fn stored_property_writes_check_patch_and_set_contracts() {
     let entity = entity_with_mode();
     let checked = |rule| set_findings(vec![entity.clone(), rule]);
-    let write = |schema, expr| stored_write_rule("patch", "mode", schema, expr);
+    let write = |schema, expr: &str| stored_write_rule("patch", "mode", schema, expr);
     let has_invalid = |r: Value| {
         checked(r)
             .iter()
             .any(|(c, _)| c == codes::INVALID_STORED_PROPERTY_WRITE)
     };
-    let patch = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: 'open'}}]";
-    let bogus = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: 'bogus'}}]";
-    let computed = "[{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {mode: event.kind}}]";
-    assert_eq!(checked(write(json!({"type": "string"}), patch)), Vec::new());
-    assert!(has_invalid(write(json!({"type": "string"}), bogus)));
-    assert_eq!(
-        checked(write(json!({"type": "string"}), computed)),
-        Vec::new()
-    );
-    assert!(has_invalid(write(
-        json!({"type": "string", "enum": ["bogus"]}),
-        computed
-    )));
-    let mut unknown_field = write(json!({"type": "string"}), patch);
+    let patch = |mode: &str| {
+        format!(
+            "[{{op: 'patch', objectType: 'commerce.PurchaseOrder', key: event.poNumber, patch: {{mode: {mode}}}}}]"
+        )
+    };
+    for (mode, schema, valid) in [
+        ("'open'", json!({"type": "string"}), true),
+        ("'bogus'", json!({"type": "string"}), false),
+        ("event.kind", json!({"type": "string"}), true),
+        (
+            "event.kind",
+            json!({"type": "string", "enum": ["bogus"]}),
+            false,
+        ),
+    ] {
+        let rule = write(schema, &patch(mode));
+        if valid {
+            assert_eq!(checked(rule), [], "{mode}");
+        } else {
+            assert!(has_invalid(rule), "{mode}");
+        }
+    }
+    let mut unknown_field = write(json!({"type": "string"}), &patch("'open'"));
     unknown_field["payload"]["outputSchema"]["properties"]["facts"]["items"]["properties"]["patch"]
         ["properties"]["missing"] = json!({"type": "string"});
     assert!(has_invalid(unknown_field));
@@ -195,6 +197,14 @@ fn scalar_table_patch_and_set_values_obey_the_effective_enum_contract() {
     }
 }
 
+fn renamed_entity(kind: &str, namespace: &str) -> Value {
+    let mut entity = entity_with_mode();
+    entity["artifactId"] = json!(format!("{kind}.entity"));
+    entity["namespace"] = json!(namespace);
+    entity["payload"]["objectType"]["name"] = json!(kind);
+    entity
+}
+
 fn heterogeneous_patch_example(expression: &str) -> Vec<Value> {
     let targets = [
         (
@@ -216,10 +226,7 @@ fn heterogeneous_patch_example(expression: &str) -> Vec<Value> {
     let mut artifacts: Vec<Value> = targets
         .iter()
         .map(|(kind, prop, ty)| {
-            let mut entity = entity_with_mode();
-            entity["artifactId"] = json!(format!("{kind}.entity"));
-            entity["namespace"] = json!("jewelry");
-            entity["payload"]["objectType"]["name"] = json!(kind);
+            let mut entity = renamed_entity(kind, "jewelry");
             entity["payload"]["objectType"]["properties"]
                 .as_array_mut()
                 .expect("properties")
@@ -315,8 +322,6 @@ fn multi_object_transition_rule(
     include_patch: bool,
     expr: &str,
 ) -> Value {
-    let mut rule = approval_rule();
-    let items = &mut rule["payload"]["outputSchema"]["properties"]["facts"]["items"];
     let mut props = json!({
         "op": {"type": "string", "enum": ops},
         "objectType": {"type": "string", "enum": ["ledger.JournalEntry", "commerce.Invoice"]},
@@ -327,11 +332,7 @@ fn multi_object_transition_rule(
     if include_patch {
         props["patch"] = ir::closed_schema(json!({"note": {"type": "string"}}), &[]);
     }
-    items["properties"] = props;
-    items["required"] = json!(["op", "objectType", "key"]);
-    items["additionalProperties"] = json!(false);
-    rule["payload"]["graph"]["nodes"][1]["content"]["expressions"][0]["value"] = json!(expr);
-    rule
+    write_rule(&props, &["op", "objectType", "key"], expr)
 }
 
 #[test]
@@ -352,6 +353,7 @@ fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
     );
     let both_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'mark_paid'}]";
     let patch_expr = "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}, {op: 'patch', objectType: 'commerce.Invoice', key: event.poNumber, patch: {note: 'posted'}}]";
+    let check = |rule| set_diagnostics(vec![journal.clone(), invoice.clone(), rule]);
     let transition_and_patch =
         multi_object_transition_rule(&["transition", "patch"], &["post"], true, patch_expr);
     let distinct =
@@ -366,10 +368,7 @@ fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
         }
     });
     for valid_rule in [transition_and_patch, distinct, table_rule] {
-        assert_eq!(
-            set_diagnostics(vec![journal.clone(), invoice.clone(), valid_rule]),
-            Vec::new()
-        );
+        assert_eq!(check(valid_rule), []);
     }
     let wrong = multi_object_transition_rule(
         &["transition"],
@@ -377,17 +376,13 @@ fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
         false,
         "[{op: 'transition', objectType: 'commerce.Invoice', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
     );
-    let wrong_findings = set_findings(vec![journal.clone(), invoice.clone(), wrong]);
-    assert!(
-        wrong_findings
-            .iter()
-            .any(|(c, _)| c == codes::UNKNOWN_TRANSITION)
-    );
-    assert!(
-        wrong_findings
-            .iter()
-            .any(|(c, _)| c == codes::UNDECLARED_TRANSITION_LITERAL)
-    );
+    let findings = check(wrong);
+    for code in [
+        codes::UNKNOWN_TRANSITION,
+        codes::UNDECLARED_TRANSITION_LITERAL,
+    ] {
+        crate::checker_fixture::assert_code(&findings, code);
+    }
     for expr in [
         "[{op: 'transition', objectType: event.kind, key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
         "[{op: 'transition', objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: event.kind}]",
@@ -395,9 +390,9 @@ fn multi_object_distinct_status_lifecycles_scope_transitions_and_fail_closed() {
         "[{op: event.kind, objectType: 'ledger.JournalEntry', key: event.poNumber, lifecycle: 'status', transition: 'post'}]",
     ] {
         let rule = multi_object_transition_rule(&["transition"], &["post"], false, expr);
-        let findings = set_findings(vec![journal.clone(), invoice.clone(), rule]);
+        let findings = check(rule);
         assert!(
-            findings.iter().any(|(c, _)| c == codes::UNKNOWN_TRANSITION),
+            findings.iter().any(|d| d.code == codes::UNKNOWN_TRANSITION),
             "{expr}: {findings:?}"
         );
     }
@@ -413,10 +408,7 @@ proptest::proptest! {
         let mut artifacts = Vec::new();
         let mut schemas = serde_json::Map::new();
         for (i,kind) in kinds.iter().enumerate() {
-            let mut entity = entity_with_mode();
-            entity["artifactId"] = json!(format!("{kind}.entity"));
-            entity["namespace"] = json!("example");
-            entity["payload"]["objectType"]["name"] = json!(kind);
+            let mut entity = renamed_entity(kind, "example");
             for field in 0_u8..3 {
                 let name = format!("p{i}_{field}");
                 entity["payload"]["objectType"]["properties"].as_array_mut().expect("properties").push(json!({"id":name,"type":{"kind":"integer"}}));

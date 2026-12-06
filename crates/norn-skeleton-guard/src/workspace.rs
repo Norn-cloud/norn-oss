@@ -8,25 +8,28 @@ use std::time::Instant;
 use cargo_metadata::{Error, Metadata};
 use serde::Serialize;
 
-use crate::ci::cache::{ScanStats, scan_scoped_metrics, workspace_metadata};
+use crate::ci::cache::{
+    ScanStats, Summaries, aggregate_metrics, available_jobs, scan_summaries, workspace_metadata,
+};
 use crate::ci::source::SourceMetrics;
 use crate::config::Config;
 use crate::lint_pin::LintPinCheck;
 use crate::loc_cap::check_loc_cap_with_limit;
-use crate::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
+use crate::markdown::{self, MARKDOWN_BASELINE};
+use crate::production_ast::ModuleGraph;
 use crate::ratchet::check_ratchets;
 use crate::ring0_boundary::{
-    check_member_source_seam, check_ring0_dependencies, check_ring0_ui_modules,
-    check_ring1_ui_feature_seam, ring0_ui_modules,
+    cached_ui_modules, check_member_source_seam, check_ring0_dependencies, check_ring0_ui_modules,
+    check_ring1_ui_feature_seam,
 };
 use crate::source_guards;
 use crate::test_loc::{TEST_LOC_BASELINE, check_test_loc, ts_test_loc};
 use crate::workspace_policy::{self as policy, Findings, Members, read};
-use crate::{Violation, violation};
+use crate::{Violation, violation, workspace_files};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
 const IR_SRC: &str = "crates/norn-ir/src";
-const GUARDS: [&str; 31] = [
+const GUARDS: [&str; 33] = [
     "skeleton-dependencies",
     "ascent-no-clock",
     "boundary-files",
@@ -58,6 +61,8 @@ const GUARDS: [&str; 31] = [
     crate::perf_antipatterns::GUARD,
     crate::no_float_money::GUARD,
     crate::dead_enum_variants::GUARD,
+    "proof-hygiene",
+    "alchemy-only-iac",
 ];
 
 /// Input and scope for a workspace check.
@@ -73,6 +78,8 @@ pub struct Options<'a> {
     pub only: &'a [&'a str],
     /// File or directory paths, relative to the workspace root or absolute.
     pub paths: &'a [PathBuf],
+    /// Maximum scan and guard workers.
+    pub jobs: Option<usize>,
 }
 
 /// Result of an individual guard.
@@ -82,6 +89,8 @@ pub struct CheckResult {
     pub name: &'static str,
     /// Whether this guard reported any violations.
     pub ok: bool,
+    /// Time spent evaluating this guard after the shared scan.
+    pub elapsed_ms: u128,
     /// Cargo-dependent checks omitted from this guard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<&'static str>,
@@ -183,25 +192,43 @@ impl Workspace<'_> {
         }
     }
 
-    fn metrics(&self) -> Result<(Option<SourceMetrics>, ScanStats), String> {
-        if !self.has(&[
+    fn sources(&self) -> Result<(Summaries, Option<SourceMetrics>, ScanStats), String> {
+        let metrics = self.has(&[
             "non-doc-comments",
             "loc-cap",
             "raw-json",
             "ratchets",
             "test-loc",
             "lint-pin",
-        ]) {
-            return Ok((None, ScanStats::default()));
+        ]);
+        let full = self.has(&[
+            "loc-cap",
+            "ratchets",
+            "test-loc",
+            "lint-pin",
+            "laws",
+            "quality",
+            "runtime-reachability",
+            "ring0-boundary",
+            "ir-validators",
+            "proof-hygiene",
+            crate::perf_antipatterns::GUARD,
+            crate::no_float_money::GUARD,
+            crate::dead_enum_variants::GUARD,
+        ]);
+        if !metrics && !full {
+            return Ok((Summaries::new(), None, ScanStats::default()));
         }
         let selected = |path: &Path| self.selected(path);
         let pred: &dyn Fn(&Path) -> bool = &selected;
-        let scope = (!self.options.paths.is_empty()
-            && !self.has(&["loc-cap", "ratchets", "test-loc", "lint-pin"]))
-        .then_some(pred);
-        let (metrics, scan) = scan_scoped_metrics(self.root, self.options.cache, scope)
+        let scope = (!self.options.paths.is_empty() && !full).then_some(pred);
+        let (files, scan) = scan_summaries(self.root, self.options.cache, scope, self.options.jobs)
             .map_err(|err| err.to_string())?;
-        Ok((Some(metrics), scan))
+        let metrics = metrics
+            .then(|| aggregate_metrics(self.root, &files))
+            .transpose()
+            .map_err(|err| err.to_string())?;
+        Ok((files, metrics, scan))
     }
 
     fn filter(&self, mut violations: Vec<Violation>) -> Vec<Violation> {
@@ -217,6 +244,8 @@ impl Workspace<'_> {
                 | "script-allowlist-stale"
                 | "script-strict-mode"
                 | "script-dangerous-bash"
+                | "proof-hygiene"
+                | "alchemy-only-iac"
                 | "non-doc-comment"
                 | "raw-json-bytes"
                 | "loop-linear-scan"
@@ -285,12 +314,17 @@ impl Workspace<'_> {
         inputs: &Inputs<'_>,
         baseline: &str,
     ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
-        let found = ring0_ui_modules(self.root).map_err(|err| err.to_string())?;
+        let found =
+            cached_ui_modules(self.root, inputs.summaries).map_err(|err| err.to_string())?;
         let mut out = check_ring0_ui_modules(&found, baseline).map_err(|err| err.to_string())?;
         out.extend(
-            check_member_source_seam(self.root, inputs.members, inputs.metadata, |path| {
-                self.selected(path)
-            })
+            check_member_source_seam(
+                self.root,
+                inputs.members,
+                inputs.metadata,
+                |path| self.selected(path),
+                Some(inputs.summaries),
+            )
             .map_err(|err| err.to_string())?,
         );
         let skipped = if let Some(meta) = inputs.metadata {
@@ -341,10 +375,17 @@ impl Workspace<'_> {
         Ok(Some(out))
     }
 
-    fn check_scripts(&self, name: &str) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+    fn check_scripts(
+        &self,
+        name: &str,
+        files: &[workspace_files::Entry],
+    ) -> Result<(Vec<Violation>, Option<&'static str>), String> {
         let allowlist = &self.config.script_hygiene.allowlist;
         if name == "script-hygiene" {
-            return Ok((crate::script_hygiene::check(self.root, allowlist)?, None));
+            return Ok((
+                crate::script_hygiene::check(self.root, allowlist, files)?,
+                None,
+            ));
         }
         let Some(base) = self.options.base else {
             return Ok((Vec::new(), Some("Git comparison base")));
@@ -361,7 +402,46 @@ impl Workspace<'_> {
         ))
     }
 
+    fn check_cached(&self, name: &'static str, inputs: &Inputs<'_>) -> Findings {
+        match name {
+            "ir-validators" if self.overlaps(Path::new(IR_SRC)) => {
+                let found = inputs
+                    .summaries
+                    .iter()
+                    .filter_map(|(path, summary)| {
+                        Some((path.strip_prefix(IR_SRC).ok()?, &summary.facts.validators))
+                    })
+                    .flat_map(|(path, names)| {
+                        names
+                            .iter()
+                            .map(move |name| format!("{}::{name}", path.display()))
+                    })
+                    .collect();
+                Ok(crate::check_norn_ir_validators(&found))
+            }
+            "ir-validators" => Ok(Vec::new()),
+            "laws" => crate::laws::check(self.root, inputs.summaries),
+            "quality" => crate::quality::check(self.root, inputs.graph),
+            "runtime-reachability" => crate::runtime_reachability::check(
+                self.root,
+                &self.config.runtime_reachability.baseline,
+                inputs.graph,
+            ),
+            "proof-hygiene" => workspace_files::proof(self.root, inputs.files, inputs.graph),
+            "alchemy-only-iac" => workspace_files::alchemy(self.root, inputs.files),
+            _ => Ok(source_guards::check(
+                self.root,
+                &self.config.production_ast,
+                &[name],
+                inputs.graph,
+            )?
+            .remove(name)
+            .unwrap_or_default()),
+        }
+    }
+
     fn check(&self, name: &'static str, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
+        let started = Instant::now();
         let root = self.root;
         let guard = root.join(GUARD_DIR);
         let baseline = || read(&guard.join("baseline.json"));
@@ -376,7 +456,7 @@ impl Workspace<'_> {
         } else {
             match name {
                 "script-hygiene" | "baseline-shrink-only" => {
-                    let (out, skip) = self.check_scripts(name)?;
+                    let (out, skip) = self.check_scripts(name, inputs.files)?;
                     skipped = skip;
                     out
                 }
@@ -386,17 +466,13 @@ impl Workspace<'_> {
                     out
                 }
                 "boundary-files" => policy::check_member_layout(root, inputs.members, selected),
-                "markdown-budget" => check_markdown_docs(
+                "markdown-budget" => markdown::check_files(
                     root,
                     &read(&root.join(MARKDOWN_BASELINE))?,
                     self.options.base.is_some(),
+                    inputs.files,
                 )
                 .map_err(|err| err.to_string())?,
-                "ir-validators" if self.overlaps(Path::new(IR_SRC)) => {
-                    let found = crate::pub_validate_fns(&root.join(IR_SRC))
-                        .map_err(|err| err.to_string())?;
-                    crate::check_norn_ir_validators(&found)
-                }
                 "ring0-wasm-targets" if global("crates/norn-checker-wasm/moon.yml") => {
                     policy::wasm_targets(root)?
                 }
@@ -429,25 +505,23 @@ impl Workspace<'_> {
                     policy::ci_profile(root, &guard)?
                 }
                 "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
-                "laws" => crate::laws::check(root)?,
-                name if inputs.production_checks.contains_key(name) => inputs
-                    .production_checks
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_default(),
-                "quality" => crate::quality::check(root)?,
-                "runtime-reachability" => crate::runtime_reachability::check(
-                    root,
-                    &self.config.runtime_reachability.baseline,
-                )?,
+                "laws"
+                | "ir-validators"
+                | "quality"
+                | "runtime-reachability"
+                | "proof-hygiene"
+                | "alchemy-only-iac"
+                | crate::perf_antipatterns::GUARD
+                | crate::no_float_money::GUARD
+                | crate::dead_enum_variants::GUARD => self.check_cached(name, inputs)?,
                 "machine-boundaries" => policy::machine_boundaries(root, selected)?,
                 "ring0-boundary" => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
                     skipped = skip;
                     out
                 }
-                "non-doc-comments" | "ir-validators" | "ring0-wasm-targets" | "jiff-clock-bans"
-                | "tzdb-pin" | "guard-ci-profile" => Vec::new(),
+                "non-doc-comments" | "ring0-wasm-targets" | "jiff-clock-bans" | "tzdb-pin"
+                | "guard-ci-profile" => Vec::new(),
                 _ => return Err(format!("unknown guard {name}")),
             }
         };
@@ -458,6 +532,7 @@ impl Workspace<'_> {
             name,
             ok: violations.is_empty(),
             skipped,
+            elapsed_ms: started.elapsed().as_millis(),
             violations,
         })
     }
@@ -501,7 +576,9 @@ struct Inputs<'a> {
     metrics: Option<&'a SourceMetrics>,
     members: &'a Members,
     defaults: &'a BTreeSet<String>,
-    production_checks: &'a source_guards::Checks,
+    summaries: &'a Summaries,
+    graph: &'a ModuleGraph<'a>,
+    files: &'a [workspace_files::Entry],
 }
 
 #[expect(
@@ -559,11 +636,21 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
     };
     std::thread::scope(|scope| {
         let metadata_task = scope.spawn(|| workspace.metadata());
-        let production_task =
-            scope.spawn(|| source_guards::check(root, &config.production_ast, &workspace.chosen));
-        let metrics_task = scope.spawn(|| workspace.metrics());
+        let inventory_task = scope.spawn(|| {
+            if workspace.has(&[
+                "markdown-budget",
+                "script-hygiene",
+                "proof-hygiene",
+                "alchemy-only-iac",
+            ]) {
+                workspace_files::list(root)
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        let (summaries, metrics, scan) = workspace.sources()?;
         let (metadata, cargo_fallback) = join(metadata_task, "metadata")?;
-        let (metrics, scan) = join(metrics_task, "source scan")?;
+        let files = join(inventory_task, "workspace files")?;
         let (members, defaults) = if let Some(meta) = &metadata {
             let members = policy::members(meta);
             let defaults = meta
@@ -577,31 +664,45 @@ pub fn run(root: &Path, config: &Config, options: &Options<'_>) -> Result<GuardR
         } else {
             (Members::new(), BTreeSet::new())
         };
-        let production_checks = join(production_task, "production AST scan")?;
+        let graph = ModuleGraph::new(&summaries);
         let inputs = Inputs {
             metadata: metadata.as_ref(),
             metrics: metrics.as_ref(),
             members: &members,
             defaults: &defaults,
-            production_checks: &production_checks,
+            summaries: &summaries,
+            graph: &graph,
+            files: &files,
         };
-        let checks = std::thread::scope(|scope| {
-            let workspace = &workspace;
-            let inputs = &inputs;
-            #[allow(
-                clippy::needless_collect,
-                reason = "spawn all guard threads before joining"
-            )]
-            let tasks: Vec<_> = workspace
-                .chosen
-                .iter()
-                .map(|&name| (name, scope.spawn(move || workspace.check(name, inputs))))
+        let workers = available_jobs(options.jobs).min(workspace.chosen.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut checks = std::thread::scope(|scope| {
+            let tasks: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut checks = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&name) = workspace.chosen.get(index) else {
+                                break;
+                            };
+                            let report = workspace
+                                .check(name, &inputs)
+                                .map_err(|err| format!("{name}: {err}"))?;
+                            checks.push((index, report));
+                        }
+                        Ok(checks)
+                    })
+                })
                 .collect();
-            tasks
-                .into_iter()
-                .map(|(name, task)| join(task, name).map_err(|err| format!("{name}: {err}")))
-                .collect::<Result<Vec<_>, _>>()
+            let mut checks = Vec::new();
+            for task in tasks {
+                checks.extend(join(task, "guard")?);
+            }
+            Ok::<_, String>(checks)
         })?;
+        checks.sort_unstable_by_key(|(index, _)| *index);
+        let checks: Vec<_> = checks.into_iter().map(|(_, check)| check).collect();
         let total_violations = checks.iter().fold(0_usize, |sum, check| {
             sum.saturating_add(check.violations.len())
         });

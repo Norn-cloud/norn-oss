@@ -214,31 +214,23 @@ fn shrink_only_script_rejects_loc_ratchet_and_ui_growth() {
     skeleton["ring0_ui_modules"] = json!([]);
     skeleton["ratchets"]["too-many-lines-allow"]["crates/a/src/lib.rs"] = json!(1);
     write_file(root, base, &skeleton.to_string());
-    write_file(
-        root,
-        loc,
-        &loc_fixture(&json!({ "crates/a/src/lib.rs": 1_150 })),
-    );
+    let smaller = loc_fixture(&json!({ "crates/a/src/lib.rs": 1_150 }));
+    write_file(root, loc, &smaller);
     let (ok, out) = run_shrink_gate(root);
     assert!(ok, "{out}");
 
-    for (files, message) in [
-        (json!({ "crates/a/src/lib.rs": 1_201 }), "ceiling rose"),
-        (
-            json!({ "crates/a/src/lib.rs": 1_200, "crates/b/src/lib.rs": 1_050 }),
-            "new entry",
-        ),
-    ] {
+    let raised = json!({ "crates/a/src/lib.rs": 1_201 });
+    let added = json!({ "crates/a/src/lib.rs": 1_200, "crates/b/src/lib.rs": 1_050 });
+    for (files, message) in [(raised, "ceiling rose"), (added, "new entry")] {
         write_file(root, loc, &loc_fixture(&files));
         let (ok, out) = run_shrink_gate(root);
         assert!(!ok && out.contains(message), "{out}");
     }
 
     write_file(root, loc, &loc_json);
-    skeleton["ring0_ui_modules"] = json!([
-        "crates/norn-checker/src/ui_view.rs",
-        "crates/norn-checker/src/ui_new.rs"
-    ]);
+    let migrated = "crates/norn-checker/src/ui_view.rs";
+    let added = "crates/norn-checker/src/ui_new.rs";
+    skeleton["ring0_ui_modules"] = json!([migrated, added]);
     write_file(root, base, &skeleton.to_string());
     let (ok, out) = run_shrink_gate(root);
     assert!(!ok && out.contains("ring0_ui_modules"), "{out}");
@@ -251,9 +243,12 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
     let cell = "pub mod direct {} pub mod named { pub struct Named; } pub mod glob { pub struct ViaGlob; } pub mod unused {} pub mod test_only { pub fn run() {} } #[cfg(test)] pub mod ignored {} pub use self::named::{Named as Alias}; pub use glob::*; pub use norn_projections::cross as handoff;";
     let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(kani)] mod test_only; fn check() { #[cfg(kani)] { norn_cell::test_only::run(); } } #[test] fn helper() { norn_cell::test_only::run(); }";
     let test_only = "use norn_cell::test_only;";
-    let cross = "pub mod cross { pub fn run() {} }";
     write_file(root, "crates/norn-cell/src/lib.rs", cell);
-    write_file(root, "crates/norn-projections/src/lib.rs", cross);
+    write_file(
+        root,
+        "crates/norn-projections/src/lib.rs",
+        "pub mod cross { pub fn run() {} }",
+    );
     write_file(root, "crates/norn-api/src/lib.rs", runtime);
     write_file(root, "crates/norn-api/src/test_only.rs", test_only);
     write_file(root, "crates/norn-api/src/tests/mod.rs", test_only);
@@ -292,17 +287,47 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
 }
 
 #[test]
+fn rejects_proof_and_deploy_escapes_on_cache_hits() -> Result<(), String> {
+    let verus = "verus! { proof fn sample() { assume(false); } }";
+    let lean = "-- axiom ignored\n/- /- sorry -/ admit -/\naxiom missing : True";
+    let archived = "theorem retired : True := sorry";
+    let package = r#"{"scripts":{"deploy":"wrangler pages deploy dist"}}"#;
+    let dir = init_shrink_repo(&[
+        ("crates/a/src/lib.rs", verus),
+        ("verification/Main.lean", lean),
+        ("verification/archive/Old.lean", archived),
+        ("app/wrangler.jsonc", "{}"),
+        ("package.json", package),
+    ]);
+    let root = dir.path();
+    let cache = root.join(".git/scan");
+    let opts = Options {
+        only: &["proof-hygiene", "alchemy-only-iac"],
+        cache: Some(&cache),
+        ..Options::default()
+    };
+    for hits in [0, 1] {
+        let report = run(root, &Config::default(), &opts)?;
+        assert!(
+            report
+                .checks
+                .iter()
+                .all(|check| check.violations.len() == 2)
+        );
+        assert_eq!(report.scan.cache_hits, hits);
+    }
+    Ok(())
+}
+
+#[test]
 fn shrink_only_script_freezes_quality_ceilings() {
     let dir = init_shrink_repo(&[(QUALITY, r#"{"norn-a":{"option-soup":2}}"#)]);
     let root = dir.path();
     write_file(root, QUALITY, r#"{"norn-a":{"option-soup":1}}"#);
     let (ok, out) = run_shrink_gate(root);
     assert!(ok, "{out}");
-    write_file(
-        root,
-        QUALITY,
-        r#"{"norn-a":{"option-soup":3,"fn-bool-params":1},"norn-b":{"option-soup":1}}"#,
-    );
+    let raised = r#"{"norn-a":{"option-soup":3,"fn-bool-params":1},"norn-b":{"option-soup":1}}"#;
+    write_file(root, QUALITY, raised);
     let (ok, out) = run_shrink_gate(root);
     for needle in [
         "norn-a.option-soup: ceiling rose from 2 to 3",
@@ -316,14 +341,12 @@ fn shrink_only_script_freezes_quality_ceilings() {
 #[test]
 fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
     let base = json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40 } });
+    let named = "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n";
     let dir = init_shrink_repo(&[
         (TEST_LOC_BASELINE, &base.to_string()),
         ("crates/old/src/lib.rs", ""),
         ("apps/old/package.json", "{}"),
-        (
-            "crates/named/Cargo.toml",
-            "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n",
-        ),
+        ("crates/named/Cargo.toml", named),
         ("packages/ui/package.json", r#"{"name": "@demo/ui"}"#),
     ]);
     let root = dir.path();
@@ -355,10 +378,8 @@ fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
     for (payload, refusal) in cases {
         write_file(root, TEST_LOC_BASELINE, &payload.to_string());
         let (ok, out) = run_shrink_gate(root);
-        assert!(
-            refusal.map_or(ok, |needle| !ok && out.contains(needle)),
-            "{payload} expected {refusal:?}:\n{out}"
-        );
+        let matches = refusal.map_or(ok, |needle| !ok && out.contains(needle));
+        assert!(matches, "{payload} expected {refusal:?}:\n{out}");
     }
 }
 
@@ -472,11 +493,9 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
 fn dual_included_and_src_tests_production_files_are_not_exempted() {
     let dir = tempfile::tempdir().expect("tempdir");
     let over_body = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
-    write_file(
-        dir.path(),
-        "crates/foo/src/lib.rs",
-        "pub mod huge;\n#[cfg(test)]\n#[path = \"huge.rs\"]\nmod _alias;\npub mod tests;\n",
-    );
+    let source =
+        "pub mod huge;\n#[cfg(test)]\n#[path = \"huge.rs\"]\nmod _alias;\npub mod tests;\n";
+    write_file(dir.path(), "crates/foo/src/lib.rs", source);
     write_file(dir.path(), "crates/foo/src/huge.rs", &over_body);
 
     write_file(dir.path(), "crates/foo/src/tests/mod.rs", "pub mod big;\n");
@@ -526,11 +545,8 @@ fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
     assert_production_over_cap(dir.path(), &paths);
 
     let bad_dir = tempfile::tempdir().expect("tempdir");
-    write_file(
-        bad_dir.path(),
-        "crates/foo/src/lib.rs",
-        "#[cfg_attr(true)]\npub mod broken;\n",
-    );
+    let broken = "#[cfg_attr(true)]\npub mod broken;\n";
+    write_file(bad_dir.path(), "crates/foo/src/lib.rs", broken);
     assert!(loc_counts(bad_dir.path()).is_err());
 }
 

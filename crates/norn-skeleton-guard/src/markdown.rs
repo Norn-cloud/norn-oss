@@ -1,9 +1,9 @@
 //! Byte ceilings for tracked and unignored Markdown paths.
 
+use crate::workspace_files::{Entry, list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -19,33 +19,6 @@ struct Baseline {
     shrink_only: BTreeMap<String, u64>,
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "workspace guard uses Git to enumerate tracked and unignored files"
-)]
-fn markdown_paths(root: &Path) -> io::Result<String> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--full-name",
-            "-z",
-            "--",
-            ":(icase)*.md",
-        ])
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "list Markdown files: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    String::from_utf8(output.stdout).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
-}
-
 /// Reject unlisted files and byte counts above the ceiling. With `ratchet`,
 /// removed files must drop their entries and strict ceilings must match the
 /// current size, immediately locking in any shrinkage.
@@ -53,6 +26,16 @@ pub fn check_markdown_docs(
     root: &Path,
     baseline: &str,
     ratchet: bool,
+) -> io::Result<Vec<Violation>> {
+    let files = list(root).map_err(io::Error::other)?;
+    check_files(root, baseline, ratchet, &files)
+}
+
+pub(crate) fn check_files(
+    root: &Path,
+    baseline: &str,
+    ratchet: bool,
+    files: &[Entry],
 ) -> io::Result<Vec<Violation>> {
     let baseline: Baseline = serde_json::from_str(baseline)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
@@ -67,10 +50,17 @@ pub fn check_markdown_docs(
         ));
     }
 
-    let paths = markdown_paths(root)?;
     let mut seen = BTreeSet::new();
     let mut violations = Vec::new();
-    for path in paths.split_terminator('\0') {
+    for path in files
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| {
+            Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
+    {
         let metadata = match root.join(path).symlink_metadata() {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,

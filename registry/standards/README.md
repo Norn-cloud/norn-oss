@@ -9,16 +9,9 @@ issue owns the mapping, and how much it matters.
 - `atlas/<domain>.json`: one file per primary domain. Each entry is one
   standard, ontology, code list, protocol, data model or system.
 - `atlas.schema.json`: the entry contract.
-- `COVERAGE.md`: generated domain × count × mapped % table, the next mappings,
-  and concept demand. Never edit it by hand.
-
-Validate and regenerate:
-
-```sh
-python3 scripts/standards_atlas.py --check   # CI (cheap phase)
-python3 scripts/standards_atlas.py --write   # after editing an atlas file
-python3 scripts/test_standards_atlas.py
-```
+- [`coverage.toml`](coverage.toml): coverage counts by domain, ranked next
+  mappings, and concept demand. Update the snapshot when the underlying atlas
+  entries change.
 
 ## Fields that carry decisions
 

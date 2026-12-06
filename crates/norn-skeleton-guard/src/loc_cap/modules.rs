@@ -183,7 +183,7 @@ pub(crate) fn module_decls(path: &Path, items: &[syn::Item]) -> Result<Vec<ModDe
     module_decls_with(path, items, has_cfg_test)
 }
 
-pub(crate) fn module_decls_with(
+fn module_decls_with(
     path: &Path,
     items: &[syn::Item],
     excluded: fn(&[syn::Attribute]) -> bool,

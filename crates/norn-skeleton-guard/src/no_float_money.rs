@@ -4,7 +4,7 @@ use proc_macro2::Span;
 use syn::visit::{self, Visit};
 
 use crate::production_ast::{production, production_members, production_node};
-use crate::source_guards::{Allowance, Allowances, Occurrences};
+use crate::source_guards::{Allowance, Allowances, Occurrences, Rule, occurrence};
 
 pub(crate) const GUARD: &str = "no-float-money";
 pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/no-float-money-baseline.json";
@@ -29,16 +29,16 @@ pub(crate) fn monetary(path_or_module: &str) -> bool {
     .any(|keyword| path_or_module.contains(keyword))
 }
 
-pub(crate) struct Scan<'a, 'source> {
-    findings: &'a mut Occurrences<'source>,
+pub(crate) struct Scan<'a> {
+    findings: &'a mut Occurrences,
     allowances: &'a Allowances,
     scoped: bool,
     record_field: bool,
 }
 
-impl<'a, 'source> Scan<'a, 'source> {
+impl<'a> Scan<'a> {
     pub(crate) fn new(
-        findings: &'a mut Occurrences<'source>,
+        findings: &'a mut Occurrences,
         allowances: &'a Allowances,
         scoped: bool,
     ) -> Self {
@@ -68,13 +68,13 @@ impl<'a, 'source> Scan<'a, 'source> {
     }
 }
 
-struct TypeScan<'a, 'source> {
-    findings: &'a mut Occurrences<'source>,
+struct TypeScan<'a> {
+    findings: &'a mut Occurrences,
     allowances: &'a Allowances,
     declaration: Option<Span>,
 }
 
-impl<'ast> Visit<'ast> for TypeScan<'_, '_> {
+impl<'ast> Visit<'ast> for TypeScan<'_> {
     fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
         if let Some(segment) = node.path.segments.last()
             && matches!(segment.ident.to_string().as_str(), "f32" | "f64")
@@ -85,11 +85,11 @@ impl<'ast> Visit<'ast> for TypeScan<'_, '_> {
                     .declaration
                     .is_some_and(|span| self.allowances.allows(Allowance::Float, span.start().line))
             {
-                self.findings.record(
+                self.findings.push(occurrence(
                     span,
-                    GUARD,
-                    &format!("{} in a monetary module", segment.ident),
-                );
+                    Rule::Float,
+                    format!("{} in a monetary module", segment.ident),
+                ));
             }
         }
         visit::visit_type_path(self, node);
@@ -98,7 +98,7 @@ impl<'ast> Visit<'ast> for TypeScan<'_, '_> {
     fn visit_expr(&mut self, _: &'ast syn::Expr) {}
 }
 
-impl<'ast> Visit<'ast> for Scan<'_, '_> {
+impl<'ast> Visit<'ast> for Scan<'_> {
     production_node!(visit_item, Item);
     production_node!(visit_expr, Expr);
     production_members!();

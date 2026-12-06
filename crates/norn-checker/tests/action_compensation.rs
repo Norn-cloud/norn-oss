@@ -21,16 +21,22 @@ fn scope(org: Option<&str>, env: Option<&str>) -> ScopeRef {
     }
 }
 
-#[allow(clippy::expect_used, reason = "test fixture")]
-fn contact_entity() -> ArtifactEnvelope {
+fn envelope(
+    id: &str,
+    namespace: &str,
+    name: &str,
+    lifecycle: ArtifactLifecycle,
+    scope: ScopeRef,
+    payload: ArtifactPayload,
+) -> ArtifactEnvelope {
     ArtifactEnvelope {
-        ir_version: SUPPORTED_IR_VERSION.to_owned(),
-        artifact_id: "crm.Contact.entity".to_owned(),
-        namespace: "crm".to_owned(),
-        name: "Contact".to_owned(),
-        version: "1.0.0".to_owned(),
-        lifecycle: ArtifactLifecycle::Active,
-        scope: scope(Some("org_demo"), None),
+        ir_version: SUPPORTED_IR_VERSION.into(),
+        artifact_id: id.into(),
+        namespace: namespace.into(),
+        name: name.into(),
+        version: "1.0.0".into(),
+        lifecycle,
+        scope,
         dependencies: Vec::new(),
         provenance: ArtifactProvenance {
             source: ProvenanceSource::AuthoringSdk,
@@ -38,61 +44,53 @@ fn contact_entity() -> ArtifactEnvelope {
             actor_id: None,
             created_at: None,
         },
-        payload: ArtifactPayload::Entity(
-            serde_json::from_value(ir::entity(json!({
-                    "name": "crm.Contact",
-                    "identity": [ir::object_type("primary", json!(["contact_id"]))],
-                    "properties": [
-                        ir::primitive_property("contact_id", "text"),
-                        {
-                            "id": "status",
-                            "default": "draft",
-                            "type": ir::enum_type(&["draft", "submitted", "approved", "posted", "archived", "cancelled"])
-                        }
-                    ],
-                    "lifecycles": [ir::lifecycle("status", &["draft"], &["cancelled"], json!([
-                            ir::transition("submit", &["draft"], "submitted"),
-                            ir::transition("approve", &["submitted"], "approved"),
-                            ir::transition("post", &["approved"], "posted"),
-                            ir::transition("archive", &["posted"], "archived"),
-                            ir::transition("restore", &["archived"], "posted"),
-                            ir::transition("close", &["posted"], "cancelled"),
-                            ir::transition("cancel_early", &["draft", "submitted"], "cancelled")
-                        ]))]
-                })))
-            .expect("valid contact entity"),
-        ),
+        payload,
     }
 }
 
 #[allow(clippy::expect_used, reason = "test fixture")]
+fn contact_entity() -> ArtifactEnvelope {
+    let payload = ir::entity(json!({
+        "name": "crm.Contact", "identity": [ir::object_type("primary", json!(["contact_id"]))],
+        "properties": [
+            ir::primitive_property("contact_id", "text"),
+            {"id": "status", "default": "draft",
+             "type": ir::enum_type(&["draft", "submitted", "approved", "posted", "archived", "cancelled"])}
+        ],
+        "lifecycles": [ir::lifecycle("status", &["draft"], &["cancelled"], json!([
+            ir::transition("submit", &["draft"], "submitted"),
+            ir::transition("approve", &["submitted"], "approved"),
+            ir::transition("post", &["approved"], "posted"),
+            ir::transition("archive", &["posted"], "archived"),
+            ir::transition("restore", &["archived"], "posted"),
+            ir::transition("close", &["posted"], "cancelled"),
+            ir::transition("cancel_early", &["draft", "submitted"], "cancelled")
+        ]))]
+    }));
+    envelope(
+        "crm.Contact.entity",
+        "crm",
+        "Contact",
+        ArtifactLifecycle::Active,
+        scope(Some("org_demo"), None),
+        ArtifactPayload::Entity(serde_json::from_value(payload).expect("contact entity")),
+    )
+}
+
+#[allow(clippy::expect_used, reason = "test fixture")]
 fn refund_entity() -> ArtifactEnvelope {
-    ArtifactEnvelope {
-        ir_version: SUPPORTED_IR_VERSION.to_owned(),
-        artifact_id: "fin.Refund.entity".to_owned(),
-        namespace: "fin".to_owned(),
-        name: "Refund".to_owned(),
-        version: "1.0.0".to_owned(),
-        lifecycle: ArtifactLifecycle::Active,
-        scope: scope(Some("org_demo"), None),
-        dependencies: Vec::new(),
-        provenance: ArtifactProvenance {
-            source: ProvenanceSource::AuthoringSdk,
-            source_path: None,
-            actor_id: None,
-            created_at: None,
-        },
-        payload: ArtifactPayload::Entity(
-            serde_json::from_value(ir::entity(json!({
-                "name": "fin.Refund",
-                "identity": [ir::object_type("primary", json!(["refund_id"]))],
-                "properties": [
-                    ir::primitive_property("refund_id", "text")
-                ]
-            })))
-            .expect("valid refund entity"),
-        ),
-    }
+    let payload = ir::entity(json!({
+        "name": "fin.Refund", "identity": [ir::object_type("primary", json!(["refund_id"]))],
+        "properties": [ir::primitive_property("refund_id", "text")]
+    }));
+    envelope(
+        "fin.Refund.entity",
+        "fin",
+        "Refund",
+        ArtifactLifecycle::Active,
+        scope(Some("org_demo"), None),
+        ArtifactPayload::Entity(serde_json::from_value(payload).expect("refund entity")),
+    )
 }
 
 struct ActionSpec<'a> {
@@ -117,42 +115,25 @@ fn transition_action(spec: &ActionSpec<'_>) -> ArtifactEnvelope {
         "outputSchema": ir::closed_schema(json!({ "contact_id": { "type": "string" } }), &["contact_id"]),
         "writes": [{ "entityKind": "crm.Contact", "change": "modified" }]
     });
-    if let Some(object) = payload.as_object_mut() {
-        if let Some(transition) = spec.transition {
-            object.insert(
-                "effectProgram".to_owned(),
-                json!({
-                    "kind": "fire_transition",
-                    "objectIdField": "contact_id",
-                    "objectKind": "crm.Contact",
-                    "entityArtifactId": "crm.Contact.entity",
-                    "entityArtifactVersion": "1.0.0",
-                    "lifecycle": "status",
-                    "transition": transition
-                }),
-            );
-        }
-        if let Some(comp) = spec.compensation {
-            object.insert("compensation".to_owned(), json!({ "actionId": comp }));
-        }
+    let fields = payload.as_object_mut().expect("action payload object");
+    if let Some(transition) = spec.transition {
+        fields.insert("effectProgram".into(), json!({
+            "kind": "fire_transition", "objectIdField": "contact_id", "objectKind": "crm.Contact",
+            "entityArtifactId": "crm.Contact.entity", "entityArtifactVersion": "1.0.0",
+            "lifecycle": "status", "transition": transition
+        }));
     }
-    ArtifactEnvelope {
-        ir_version: SUPPORTED_IR_VERSION.to_owned(),
-        artifact_id: spec.artifact_id.to_owned(),
-        namespace: "crm".to_owned(),
-        name: spec.action_id.to_owned(),
-        version: "1.0.0".to_owned(),
-        lifecycle: spec.lifecycle.clone(),
-        scope: spec.scope.clone(),
-        dependencies: Vec::new(),
-        provenance: ArtifactProvenance {
-            source: ProvenanceSource::AuthoringSdk,
-            source_path: None,
-            actor_id: None,
-            created_at: None,
-        },
-        payload: ArtifactPayload::Action(serde_json::from_value(payload).expect("action payload")),
+    if let Some(compensation) = spec.compensation {
+        fields.insert("compensation".into(), json!({ "actionId": compensation }));
     }
+    envelope(
+        spec.artifact_id,
+        "crm",
+        spec.action_id,
+        spec.lifecycle.clone(),
+        spec.scope.clone(),
+        ArtifactPayload::Action(serde_json::from_value(payload).expect("contact action")),
+    )
 }
 
 #[allow(clippy::expect_used, reason = "test fixture")]
@@ -176,23 +157,14 @@ fn refund_create_action(artifact_id: &str, action_id: &str) -> ArtifactEnvelope 
             "entityArtifactVersion": "1.0.0"
         }
     });
-    ArtifactEnvelope {
-        ir_version: SUPPORTED_IR_VERSION.to_owned(),
-        artifact_id: artifact_id.to_owned(),
-        namespace: "fin".to_owned(),
-        name: action_id.to_owned(),
-        version: "1.0.0".to_owned(),
-        lifecycle: ArtifactLifecycle::Active,
-        scope: scope(Some("org_demo"), Some("dev")),
-        dependencies: Vec::new(),
-        provenance: ArtifactProvenance {
-            source: ProvenanceSource::AuthoringSdk,
-            source_path: None,
-            actor_id: None,
-            created_at: None,
-        },
-        payload: ArtifactPayload::Action(serde_json::from_value(payload).expect("refund payload")),
-    }
+    envelope(
+        artifact_id,
+        "fin",
+        action_id,
+        ArtifactLifecycle::Active,
+        scope(Some("org_demo"), Some("dev")),
+        ArtifactPayload::Action(serde_json::from_value(payload).expect("refund action")),
+    )
 }
 
 fn check_with_base(
@@ -258,59 +230,59 @@ fn admits_direct_multi_hop_cross_entity_and_base_compensations() {
 }
 
 #[test]
-fn refuses_unresolved_compensation() {
-    let archive = contact_action("archive", Some("crm.contact.does_not_exist"), |_| {});
-    let errors = check_with_base(&[contact_entity(), archive], &[]);
-    assert!(
-        errors.contains(&at_compensation(codes::UNRESOLVED_COMPENSATION)),
-        "{errors:?}"
-    );
-}
-
-#[test]
-fn refuses_self_and_mutual_compensation_cycles() {
-    let self_comp = contact_action("archive", Some("crm.contact.archive"), |_| {});
-    let self_errors = check_with_base(&[contact_entity(), self_comp], &[]);
-    assert!(
-        self_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
-        "{self_errors:?}"
-    );
-
-    let archive = contact_action("archive", Some("crm.contact.restore"), |_| {});
-    let restore = contact_action("restore", Some("crm.contact.archive"), |_| {});
-    let cycle_errors = check_with_base(&[contact_entity(), archive, restore], &[]);
-    let cycle_count = cycle_errors
-        .iter()
-        .filter(|(code, ptr)| {
-            code == codes::COMPENSATION_CYCLE
-                && ptr.as_deref() == Some("/payload/compensation/actionId")
-        })
-        .count();
-    assert_eq!(cycle_count, 2, "{cycle_errors:?}");
-}
-
-#[test]
-fn refuses_candidate_to_base_compensation_cycle() {
-    let base_approve = contact_action("approve", Some("crm.contact.restore"), |_| {});
-    let base_restore = contact_action("restore", Some("crm.contact.approve"), |_| {});
-    let cand_archive = contact_action("archive", Some("crm.contact.approve"), |_| {});
-    let base_cycle_errors = check_with_base(
-        &[cand_archive],
-        &[contact_entity(), base_approve, base_restore],
-    );
-    assert!(
-        base_cycle_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
-        "{base_cycle_errors:?}"
-    );
-
-    let base_returning = contact_action("restore", Some("crm.contact.archive"), |_| {});
-    let cand_returning = contact_action("archive", Some("crm.contact.restore"), |_| {});
-    let mutual_base_errors =
-        check_with_base(&[cand_returning], &[contact_entity(), base_returning]);
-    assert!(
-        mutual_base_errors.contains(&at_compensation(codes::COMPENSATION_CYCLE)),
-        "{mutual_base_errors:?}"
-    );
+fn rejects_missing_or_cyclic_compensation_edges() {
+    type Edges<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Edges<'_>, Edges<'_>, &str, usize); 5] = [
+        (
+            &[("archive", "does_not_exist")],
+            &[],
+            codes::UNRESOLVED_COMPENSATION,
+            1,
+        ),
+        (&[("archive", "archive")], &[], codes::COMPENSATION_CYCLE, 1),
+        (
+            &[("archive", "restore"), ("restore", "archive")],
+            &[],
+            codes::COMPENSATION_CYCLE,
+            2,
+        ),
+        (
+            &[("archive", "approve")],
+            &[("approve", "restore"), ("restore", "approve")],
+            codes::COMPENSATION_CYCLE,
+            1,
+        ),
+        (
+            &[("archive", "restore")],
+            &[("restore", "archive")],
+            codes::COMPENSATION_CYCLE,
+            1,
+        ),
+    ];
+    let actions = |edges: Edges<'_>| {
+        edges
+            .iter()
+            .map(|(verb, target)| {
+                contact_action(verb, Some(&format!("crm.contact.{target}")), |_| {})
+            })
+            .collect::<Vec<_>>()
+    };
+    for (candidate_edges, base_edges, code, minimum) in cases {
+        let mut candidates = actions(candidate_edges);
+        let mut base = actions(base_edges);
+        if base.is_empty() {
+            candidates.insert(0, contact_entity());
+        } else {
+            base.insert(0, contact_entity());
+        }
+        let errors = check_with_base(&candidates, &base);
+        let expected = at_compensation(code);
+        let count = errors.iter().filter(|error| **error == expected).count();
+        assert!(count >= minimum, "{candidate_edges:?}: {errors:?}");
+        if minimum == 2 {
+            assert_eq!(count, 2, "{errors:?}");
+        }
+    }
 }
 
 #[test]
@@ -358,53 +330,33 @@ fn refuses_incompatible_scope_visibility_on_compensation() {
 }
 
 #[test]
-fn refuses_unledgered_and_narrower_scope_compensations() {
-    let unledgered_restore = contact_action("restore", None, |spec| spec.ledgered = false);
-    let archive = contact_action("archive", Some("crm.contact.restore"), |_| {});
-    let unledgered_errors = check_with_base(&[contact_entity(), unledgered_restore, archive], &[]);
-    assert!(
-        unledgered_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
-        "{unledgered_errors:?}"
-    );
-
-    let extra_scope_restore = contact_action("restore", None, |spec| {
-        spec.scope_required = &["orgId", "environmentId", "tenantId"];
-    });
-    let archive_missing_tenant = contact_action("archive", Some("crm.contact.restore"), |_| {});
-    let scope_errors = check_with_base(
-        &[
-            contact_entity(),
-            extra_scope_restore,
-            archive_missing_tenant,
-        ],
-        &[],
-    );
-    assert!(
-        scope_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
-        "{scope_errors:?}"
-    );
-}
-
-#[test]
-fn refuses_unreachable_transition_and_rejected_compensations() {
-    let cancel_early = contact_action("cancel", None, |spec| {
-        spec.transition = Some("cancel_early");
-    });
-    let approve = contact_action("approve", Some("crm.contact.cancel"), |_| {});
-    let reach_errors = check_with_base(&[contact_entity(), cancel_early, approve], &[]);
-    assert!(
-        reach_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
-        "{reach_errors:?}"
-    );
-
-    let rejected_restore = contact_action("restore", None, |spec| {
-        spec.lifecycle = ArtifactLifecycle::Rejected;
-    });
-    let archive_rejected = contact_action("archive", Some("crm.contact.restore"), |_| {});
-    let lifecycle_errors =
-        check_with_base(&[contact_entity(), rejected_restore, archive_rejected], &[]);
-    assert!(
-        lifecycle_errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
-        "{lifecycle_errors:?}"
-    );
+fn refuses_invalid_compensation_targets() {
+    type Modify = fn(&mut ActionSpec<'_>);
+    let cases: [(&str, &str, Modify); 4] = [
+        ("archive", "restore", |spec| spec.ledgered = false),
+        ("archive", "restore", |spec| {
+            spec.scope_required = &["orgId", "environmentId", "tenantId"];
+        }),
+        ("archive", "restore", |spec| {
+            spec.lifecycle = ArtifactLifecycle::Rejected;
+        }),
+        ("approve", "cancel", |spec| {
+            spec.transition = Some("cancel_early");
+        }),
+    ];
+    for (verb, target, modify) in cases {
+        let action = contact_action(verb, Some(&format!("crm.contact.{target}")), |_| {});
+        let errors = check_with_base(
+            &[
+                contact_entity(),
+                contact_action(target, None, modify),
+                action,
+            ],
+            &[],
+        );
+        assert!(
+            errors.contains(&at_compensation(codes::INVALID_COMPENSATION)),
+            "{errors:?}"
+        );
+    }
 }

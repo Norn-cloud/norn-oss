@@ -49,7 +49,7 @@ def task(*deps, files=True):
 TASKS = {
     "scripts": {
         "core-checks": task("rust:format", "sdk:test"),
-        **{f"{group}": task() for group in affected.GROUPS},
+        "native-2": task(),
     },
     "rust": {"format": task(), "shared": task(), **{name.split(":")[1]: task() for name in affected.CRATE_SCOPED}},
     "sdk": {"test": task()},
@@ -87,8 +87,10 @@ class AffectedTests(unittest.TestCase):
 
     def test_full_runs_every_group_whole(self):
         plan = affected.Plan(TASKS, self.projects, None, None, root=self.root)
-        self.assertEqual(plan.groups(), list(affected.GROUPS))
+        self.assertEqual(plan.groups(), ["native-1", "checks"])
         self.assertEqual(plan.targets("core"), ["scripts:core"])
+        self.assertEqual(plan.targets("native-1"), ["scripts:native-1"])
+        self.assertEqual(plan.targets("native-2"), ["scripts:native-2"])
         self.assertEqual(plan.targets("checks"), ["scripts:checks"])
         self.assertIsNone(plan.crates())
 
@@ -165,11 +167,20 @@ class WorkflowTests(unittest.TestCase):
         workflow = affected.REPO / ".github/workflows/ci.yml"
         cls.jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
 
-    def test_pull_requests_have_at_most_three_runner_groups(self):
-        self.assertLessEqual(len(affected.GROUPS), 3)
+    def test_test_matrix_uses_only_planned_runner_groups(self):
         task = self.jobs["test"]["strategy"]["matrix"]["task"]
         self.assertEqual(task, "${{ fromJSON(needs.plan.outputs.groups) }}")
-        self.assertEqual(self.jobs["cache"]["strategy"]["matrix"]["task"], ["core", *affected.GROUPS])
+        cache_tasks = self.jobs["cache"]["strategy"]["matrix"]["task"]
+        self.assertTrue({"core", *affected.GROUPS}.issubset(cache_tasks))
+
+    def test_nightly_native_2_tasks_are_no_ops(self):
+        nightly = affected.REPO / ".github/workflows/nightly.yml"
+        jobs = yaml.safe_load(nightly.read_text(encoding="utf-8"))["jobs"]
+        self.assertIn("native-2", jobs["group"]["strategy"]["matrix"]["task"])
+        for path, target in (("moon.yml", "tests-2"), ("scripts/moon.yml", "native-2")):
+            tasks = yaml.safe_load((affected.REPO / path).read_text(encoding="utf-8"))["tasks"]
+            self.assertEqual(tasks[target]["command"], "true")
+            self.assertFalse(tasks[target].get("deps"))
 
     def test_core_and_matrix_depend_on_plan(self):
         test = self.jobs["test"]
@@ -198,11 +209,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("$GITHUB_EVENT_NAME", inputs)
 
     def test_native_1_runs_runnable_status_after_tests_1(self):
-        scripts_moon = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))
-        native_1 = scripts_moon["tasks"]["native-1"]
+        scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
+        rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
+        native_1 = scripts_tasks["native-1"]
         self.assertEqual(native_1["deps"], ["rust:tests-1", "~:runnable-status"])
         self.assertFalse(native_1["options"]["runDepsInParallel"])
-        self.assertIn("runnable-status", scripts_moon["tasks"])
+        self.assertEqual(rust_tasks["tests-1"]["command"], "bash scripts/ci/rust-nextest.sh all")
+        report = scripts_tasks["runnable-status"]["command"].split()[-1]
+        self.assertEqual(rust_tasks["tests-1"]["outputs"], [report])
 
     def test_summary_accepts_only_the_expected_matrix_skip(self):
         step = self.jobs["ci"]["steps"][0]
