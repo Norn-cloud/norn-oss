@@ -1,8 +1,16 @@
 //! Static element types for reverse link collections.
-use super::{BTreeMap, BTreeSet, DeclaredLink, Derivation, EnvError, Field, FieldSource, Multiplicity, ObjectTypeDef, RecordType, Type, insert_field, multiplicity_type};
+use super::{
+    BTreeMap, BTreeSet, DeclaredLink, Derivation, EnvError, Field, FieldSource, Multiplicity,
+    ObjectTypeDef, RecordType, Type, insert_field, multiplicity_type,
+};
 
 impl<'d> Derivation<'d, '_> {
-    pub(super) fn insert_inverses(&mut self, declared_links: &[DeclaredLink<'d>], chains: &BTreeMap<&'d str, Vec<&'d ObjectTypeDef>>, records: &mut BTreeMap<String, RecordType>) {
+    pub(super) fn insert_inverses(
+        &mut self,
+        declared_links: &[DeclaredLink<'d>],
+        chains: &BTreeMap<&'d str, Vec<&'d ObjectTypeDef>>,
+        records: &mut BTreeMap<String, RecordType>,
+    ) {
         let ancestry = if declared_links
             .iter()
             .any(|declared| declared.link.inverse.is_some())
@@ -51,7 +59,43 @@ impl<'d> Derivation<'d, '_> {
             let Some(first) = declarations.first() else {
                 continue;
             };
-            let element = if declarations.len() == 1 {
+            let element = self.inverse_element(first, &declarations, chains, &ancestry);
+            let Some(element) = element else {
+                self.errors.push(EnvError::MemberCollision {
+                    record: holder.to_owned(),
+                    member: role.to_owned(),
+                });
+                continue;
+            };
+            if let Some(record) = records.get_mut(holder) {
+                insert_field(
+                    self.errors,
+                    holder,
+                    &mut record.fields,
+                    role,
+                    Field {
+                        ty: multiplicity_type(
+                            first.link.cardinality.from,
+                            false,
+                            Type::Record(element.to_owned()),
+                        ),
+                        source: FieldSource::Inverse {
+                            link: format!("{}.{}", first.source, first.link.id.as_str()),
+                        },
+                    },
+                );
+            }
+        }
+    }
+
+    fn inverse_element(
+        &self,
+        first: &DeclaredLink<'d>,
+        declarations: &[&DeclaredLink<'d>],
+        chains: &BTreeMap<&'d str, Vec<&'d ObjectTypeDef>>,
+        ancestry: &BTreeMap<&'d str, BTreeSet<&'d str>>,
+    ) -> Option<&'d str> {
+if declarations.len() == 1 {
                 Some(first.source)
             } else {
                 let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
@@ -80,35 +124,9 @@ impl<'d> Derivation<'d, '_> {
                         common
                             .iter()
                             .copied()
-                            .find(|ty| common.iter().all(|other| inherits(ty, other)))
+                            .find(|ty| common.iter().all(|other| ancestry.get(ty).is_some_and(|parents| parents.contains(other))))
                     })
                 }
-            };
-            let Some(element) = element else {
-                self.errors.push(EnvError::MemberCollision {
-                    record: holder.to_owned(),
-                    member: role.to_owned(),
-                });
-                continue;
-            };
-            if let Some(record) = records.get_mut(holder) {
-                insert_field(
-                    self.errors,
-                    holder,
-                    &mut record.fields,
-                    role,
-                    Field {
-                        ty: multiplicity_type(
-                            first.link.cardinality.from,
-                            false,
-                            Type::Record(element.to_owned()),
-                        ),
-                        source: FieldSource::Inverse {
-                            link: format!("{}.{}", first.source, first.link.id.as_str()),
-                        },
-                    },
-                );
             }
-        }
     }
 }

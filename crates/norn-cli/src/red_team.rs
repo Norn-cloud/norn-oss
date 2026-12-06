@@ -60,11 +60,6 @@ pub(crate) fn check_with_red_team(
             }),
         };
     if let Some(object) = value.as_object_mut() {
-        if let [scope] = verification.as_slice()
-            && let Some(checks) = scope.get("checks").and_then(Value::as_object)
-        {
-            object.extend(checks.clone());
-        } else {
             for (name, report) in [
                 (
                     "structural",
@@ -88,8 +83,7 @@ pub(crate) fn check_with_red_team(
                     serde_json::from_str(&report).map_err(|e| e.to_string())?,
                 );
             }
-        }
-        let red_team = norn_checker_wasm::analyze_red_team_json(artifacts_json)
+                let red_team = norn_checker_wasm::analyze_red_team_json(artifacts_json)
             .map_err(|error| error.to_string())?;
         object.insert(
             "redTeam".into(),

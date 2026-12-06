@@ -153,21 +153,32 @@ where
     T: Send,
 {
     std::thread::scope(|scope| {
+        let started = std::time::Instant::now();
         let (finished, wait) = std::sync::mpsc::channel::<()>();
         let (deadline, expired) = futures::channel::oneshot::channel();
-        std::thread::Builder::new().name("norn-scan-deadline".into()).spawn_scoped(scope, move || {
-            if wait.recv_timeout(SCAN_DEADLINE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                let _ = deadline.send(());
-            }
-        }).map_err(|error| engine_error(error.to_string()))?;
+        std::thread::Builder::new()
+            .name("norn-scan-deadline".into())
+            .spawn_scoped(scope, move || {
+                if wait.recv_timeout(SCAN_DEADLINE)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    let _ = deadline.send(());
+                }
+            })
+            .map_err(|error| engine_error(error.to_string()))?;
         let result = block_on(super::cancellation::interruptible(async {
             futures::pin_mut!(work);
             match futures::future::select(expired, work).await {
-                futures::future::Either::Left(_) => Err(refusal(EXHAUSTED, "a scan ran past its deadline")),
+                futures::future::Either::Left(_) => {
+                    Err(refusal(EXHAUSTED, "a scan ran past its deadline"))
+                }
                 futures::future::Either::Right((outcome, _)) => outcome,
             }
         }));
         drop(finished);
+        if started.elapsed() >= SCAN_DEADLINE {
+            return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
+        }
         result?
     })
 }

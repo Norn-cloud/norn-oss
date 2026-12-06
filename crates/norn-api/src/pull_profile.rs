@@ -44,7 +44,7 @@ pub(super) fn project_page(
         let version = if matches!(feed.paging, Paging::Snapshot { .. }) {
             snapshot_version.to_string()
         } else {
-            extract_version(item, &feed.version_path, version_kind, &shape)?
+            extract_version(item, ordering_pointer(feed), version_kind, &shape)?
         };
         let mut payload = BTreeMap::new();
         for (field, pointer) in &feed.fields {
@@ -204,13 +204,22 @@ impl PullProfile {
     }
 }
 
+fn ordering_pointer(feed: &Feed) -> &str {
+    match feed.paging {
+        Paging::Cursor { .. } | Paging::Token { .. } | Paging::LastItem { .. } => {
+            feed.version_path.strip_prefix("content:").unwrap_or(&feed.version_path)
+        }
+        Paging::Keyset { .. } | Paging::Snapshot { .. } => &feed.version_path,
+    }
+}
+
 pub(super) fn validate_pointers(feed: &Feed) -> Result<(), PullError> {
     let mut pointers = vec![feed.items_path.as_str()];
     if !(matches!(feed.paging, Paging::Snapshot { .. }) && feed.id_path == "address:") {
         pointers.push(feed.id_path.as_str());
     }
     if !matches!(feed.paging, Paging::Snapshot { .. }) {
-        pointers.push(&feed.version_path);
+        pointers.push(ordering_pointer(feed));
     }
     pointers.extend(feed.paging.pointers());
     for value in feed.fields.values() {

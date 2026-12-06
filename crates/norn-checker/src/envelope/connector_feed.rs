@@ -122,7 +122,13 @@ fn check_feed_request(
         {
             continue;
         }
-        if !field(key).is_some_and(pointer) {
+        let value = field(key);
+        let value = if key == "versionPath" && matches!(feed.pointer("/paging/kind").and_then(serde_json::Value::as_str), Some("cursor" | "token" | "last_item")) {
+            value.map(|path| path.strip_prefix("content:").unwrap_or(path))
+        } else {
+            value
+        };
+        if !value.is_some_and(pointer) {
             diagnostics.push(invalid(
                 &format!("{at}.{key}"),
                 "the feed requires a JSON pointer",

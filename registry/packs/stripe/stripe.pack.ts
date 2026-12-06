@@ -243,14 +243,14 @@ export const StripeConnector = Norn.connector({
     pipeline: "norn-stripe-pull/2",
     feeds: [{
       dataset: "Charge",
-      request: { method: "GET", path: "/v1/events", query: { limit: "{{size}}", starting_after: "{{cursor}}", "created[gte]": "{{version}}", "types[0]": "charge.succeeded", "types[1]": "charge.updated", "types[2]": "charge.failed", "types[3]": "charge.pending", "types[4]": "charge.captured", "types[5]": "charge.refunded", "types[6]": "charge.expired" } },
+      request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}" } },
       itemsPath: "/data",
       paging: { kind: "last_item", size: 100, cursorPath: "/id", hasNextPath: "/has_more" },
       idPath: "/id",
-      versionPath: "/created",
+      versionPath: "content:/created",
       versionKind: "uint64",
       initial: { version: "0", id: null },
-      fields: { id: "/data/object/id", amount: "/data/object/amount", currency: "/data/object/currency", status: "/data/object/status", customer: "/data/object/customer", paid: "/data/object/paid", created: "/data/object/created" },
+      fields: { id: "/id", amount: "/amount", currency: "/currency", status: "/status", customer: "/customer", paid: "/paid", created: "/created" },
     }],
   },
 })

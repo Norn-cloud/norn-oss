@@ -109,6 +109,8 @@ pub struct Feed {
     pub id_path: String,
     /// Pointer, inside an item, to the source's own version (its
     /// last-modified value); it orders the keyset and is the watermark.
+    /// For mutable records on cursor feeds, `content:/path` adds the
+    /// projected payload digest to the event identity at that version.
     pub version_path: String,
     /// Dataset field name to its pointer inside an item.
     pub fields: BTreeMap<String, String>,
@@ -609,9 +611,7 @@ impl Pull {
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
         let feed = self.feed;
         let page = self.accept_at(status, body, 0)?;
-        if matches!(page.advance.state, SourceCursor::Continuing(_))
-            && self.feed != feed
-        {
+        if matches!(page.advance.state, SourceCursor::Continuing(_)) && self.feed != feed {
             return Err(PullError::Bound {
                 dataset: page.dataset,
                 reason: "page limit reached during provider cursor traversal".into(),
@@ -651,7 +651,9 @@ impl Pull {
             && response.pointer(&feed.items_path).is_none()
         {
             if self.restarted {
-                return Err(shape("provider rejected the cursor again after restart".into()));
+                return Err(shape(
+                    "provider rejected the cursor again after restart".into(),
+                ));
             }
             self.restarted = true;
             let state = SourceCursor::Committed(self.position.clone());
@@ -659,7 +661,10 @@ impl Pull {
             self.greatest = Some(self.position.version.clone());
             self.prior_pages = 0;
             self.page = self.page.saturating_add(1);
-            if self.page >= self.limits.max_pages { self.feed = self.feed.saturating_add(1); self.enter_feed(); }
+            if self.page >= self.limits.max_pages {
+                self.feed = self.feed.saturating_add(1);
+                self.enter_feed();
+            }
             return Ok(AcceptedPage {
                 dataset: dataset_name.clone(),
                 rows: Vec::new(),
@@ -819,6 +824,13 @@ pub fn observation(
         SourceVersion::parse(version_kind, &row.version)
             .map_err(|e| e.to_string())?
             .canonical_id()
+    };
+    let event_id = if profile.feeds.iter().any(|feed| {
+        feed.dataset == row.dataset && feed.version_path.starts_with("content:")
+    }) {
+        format!("{event_id}/{digest}")
+    } else {
+        event_id
     };
     let mut input = norn_ir::runtime_object! {
         "contract" => "norn.raw_observation/v1",

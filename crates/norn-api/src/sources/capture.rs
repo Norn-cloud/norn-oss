@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::pull::BoundCursor;
 use norn_cell::MappingOutcome;
 use norn_cell::engine::SqlEngine;
-use crate::pull::BoundCursor;
 use norn_cell::source_cursor::{
     CursorAdvanceSpec, PendingSourceCapture, SourceCursorRecord, SourceLease,
 };
@@ -229,7 +229,7 @@ pub(super) type LoadedWatermarks = (CursorCheckpoints, EncodedCursors, bool);
 type CursorCheckpoints = BTreeMap<String, SourceCursor>;
 type EncodedCursors = BTreeMap<String, String>;
 
-fn source_binding(config: &ConnectionConfig) -> Result<String, Failure> {
+fn source_binding(config: &ConnectionConfig, profile: &PullProfile) -> Result<String, Failure> {
     let identity = norn_ir::canonical::canonical_json_of(&(
         &config.system,
         &config.connector,
@@ -237,6 +237,7 @@ fn source_binding(config: &ConnectionConfig) -> Result<String, Failure> {
         &config.instance,
         &config.parameters,
         &config.headers,
+        profile,
     ))
     .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
     Ok(crate::uploads::sha256_hex(&identity))
@@ -307,7 +308,7 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
     host: &DevHost<E>,
     config: &ConnectionConfig,
     lease: &SourceLease,
-    expected_binding: &str,
+    (expected_binding, source_binding): (&str, &str),
     known: Option<BTreeMap<String, Watermark>>,
     has_pending: bool,
     now_ms: u64,
@@ -335,7 +336,6 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         && host
             .legacy_cursors_match_mapping_binding(connection_id, &config.mapping, expected_binding)
             .unwrap_or(false);
-    let source_binding = source_binding(config)?;
     let source_matches = cursors.values().all(|record| {
         serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
             .is_ok_and(|stored| stored.binding == source_binding)
@@ -502,6 +502,7 @@ fn legacy_connection_watermarks<E: SqlEngine>(
 pub(super) fn cursor_advance_spec(
     config: &ConnectionConfig,
     lease: &SourceLease,
+    source_binding: String,
     pending: &CursorAdvance,
     committed_cursor_json: &BTreeMap<String, String>,
     now_ms: u64,
@@ -520,7 +521,7 @@ pub(super) fn cursor_advance_spec(
         expected_previous_cursor,
         next_cursor: Some(
             serde_json::to_string(&BoundCursor {
-                binding: source_binding(config)?,
+                binding: source_binding,
                 cursor: serde_json::from_str(&next_cursor)
                     .map_err(|e| fail("source.ingest", e.to_string()))?,
             })
@@ -630,6 +631,7 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
     let spec = cursor_advance_spec(
         config,
         turn.lease,
+        source_binding(config, profile)?,
         &accepted.advance,
         turn.committed_cursor_json,
         turn.now_ms,
@@ -935,11 +937,12 @@ pub(super) fn begin<E: SqlEngine>(
         run.auth = auth_headers(&payload, secrets, config)?;
     }
     let pending = load_pending_captures(host, &config.id)?;
+    let identity = source_binding(config, &profile)?;
     let (cursors, raw_cursors, drain_only) = load_and_seed_watermarks(
         host,
         config,
         &lease,
-        &expected_binding,
+        (&expected_binding, &identity),
         known,
         !pending.is_empty(),
         now_ms,
@@ -959,15 +962,7 @@ pub(super) fn begin<E: SqlEngine>(
     let first = if drain_only {
         None
     } else {
-        let identity =
-            norn_ir::canonical::canonical_json_of(&(&config.base_url, &config.instance, &profile))
-                .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
-        let mut pull = Pull::resume(
-            profile,
-            cursors,
-            crate::uploads::sha256_hex(&identity),
-            Limits::default(),
-        );
+        let mut pull = Pull::resume(profile, cursors, identity, Limits::default());
         let request = pull.next_request();
         run.pull = Some(pull);
         request

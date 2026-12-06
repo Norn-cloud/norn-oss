@@ -346,7 +346,10 @@ mod embedded {
             let _cancel_on_drop = CancelOnDrop(cancellation.clone());
             let mut worker = tokio::task::spawn_blocking(move || -> Result<T> {
                 let _permits = (tenant_permit, global_permit);
-                let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()?;
                 let _entered = runtime.enter();
                 Ok(cancellation.run(|| work(&engine, &cancellation)))
             });

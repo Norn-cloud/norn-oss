@@ -139,13 +139,14 @@ fn inputs(f: &Facts) -> datalog::Facts {
     }
     let mut parents = BTreeMap::new();
     if !f.dialog.is_empty() {
-        for node in f.dialog.iter().chain(&f.action_node).chain(&f.interactive) {
-            let mut child = node;
-            while let Some(parent) = f.parent.get(child) {
-                if parents.insert(child.clone(), parent.clone()).is_some() {
+        for node in f.dialog.iter().chain(&f.action_node).chain(&f.interactive).chain(&f.named_scope).chain(&f.named_container) {
+            let mut ancestor = f.parent.get(node);
+            while let Some(parent) = ancestor {
+                if f.dialog.contains(parent) || f.named_scope.contains(parent) || f.named_container.contains(parent) {
+                    parents.insert(node.clone(), parent.clone());
                     break;
                 }
-                child = parent;
+                ancestor = f.parent.get(parent);
             }
         }
     }

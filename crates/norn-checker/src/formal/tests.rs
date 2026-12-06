@@ -485,17 +485,19 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
         predicate_law("law.weaker", "self.amount <= 500", None),
         predicate_law("law.removed", "self.amount >= 0", None),
         predicate_law("law.unknown", "self.a * self.b <= 10", None),
+        predicate_law("law.concat", "self.a + self.b == self.b + self.a", None),
     ];
     let new_laws = vec![
         predicate_law("law.kept", "self.amount <= 500", None),
         predicate_law("law.weaker", "self.amount <= 500", Some("self.tier <= 1")),
         predicate_law("law.added", "self.spend <= 200", None),
         predicate_law("law.unknown", "self.a * self.b <= 5", None),
+        predicate_law("law.concat", "true", None),
     ];
 
     let blocked = check_law_set_lock(&old_laws, &new_laws);
     assert!(!blocked.is_admitted());
-    let blocked_ids = ["law.removed", "law.unknown", "law.weaker"];
+    let blocked_ids = ["law.concat", "law.removed", "law.unknown", "law.weaker"];
     assert_eq!(blocked.blocking_law_ids, blocked_ids);
     let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
         .entries
@@ -520,10 +522,9 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
             ..
         }
     ));
-    assert!(matches!(
-        statuses["law.unknown"],
-        LawSetEntryStatus::Unknown { .. }
-    ));
+    for id in ["law.concat", "law.unknown"] {
+        assert!(matches!(statuses[id], LawSetEntryStatus::Unknown { .. }));
+    }
 
     let approvals = blocked_ids
         .into_iter()

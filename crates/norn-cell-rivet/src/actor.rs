@@ -125,6 +125,45 @@ fn unavailable_body() -> String {
     .to_string()
 }
 
+async fn collect_body(req: &mut Request, limit: usize) -> Result<(), Response> {
+        let too_large = || {
+            refusal(
+                413,
+                "request.too_large",
+                "limit",
+                "the request body is too large",
+                &format!("submissions are at most {limit} bytes"),
+                false,
+            )
+
+        };
+        if req.body().len() > limit {
+            return Err(too_large());
+        }
+        if let Some(mut stream) = req.take_body_stream() {
+            loop {
+                match stream.recv().await {
+                    Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
+                        req.body_mut().extend_from_slice(&chunk);
+                    }
+                    Ok(Some(_)) => return Err(too_large()),
+                    Ok(None) => break,
+                    Err(_) => {
+                        return Err(refusal(
+                            400,
+                            "request.invalid",
+                            "invalid",
+                            "the request body was interrupted",
+                            "resend the complete body",
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+    Ok(())
+}
+
 fn unavailable_response(code: &str) -> Response {
     refusal(
         503,
@@ -467,41 +506,8 @@ impl CellActor {
         }
         let path = req.uri().path().to_owned();
         let limit = request_body_limit(&path, req.method());
-        let too_large = || {
-            refusal(
-                413,
-                "request.too_large",
-                "limit",
-                "the request body is too large",
-                &format!("submissions are at most {limit} bytes"),
-                false,
-            )
-            .into()
-        };
-        if req.body().len() > limit {
-            return too_large();
-        }
-        if let Some(mut stream) = req.take_body_stream() {
-            loop {
-                match stream.recv().await {
-                    Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
-                        req.body_mut().extend_from_slice(&chunk);
-                    }
-                    Ok(Some(_)) => return too_large(),
-                    Ok(None) => break,
-                    Err(_) => {
-                        return refusal(
-                            400,
-                            "request.invalid",
-                            "invalid",
-                            "the request body was interrupted",
-                            "resend the complete body",
-                            false,
-                        )
-                        .into();
-                    }
-                }
-            }
+        if let Err(response) = collect_body(&mut req, limit).await {
+            return response.into();
         }
         let body = if matches!(
             *req.method(),
