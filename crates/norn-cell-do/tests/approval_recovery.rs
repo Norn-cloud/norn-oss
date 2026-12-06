@@ -983,7 +983,7 @@ fn a_stale_drive_denied_after_the_requesters_commit_delivers_the_commit() {
             assert!(
                 matches!(answer, Err(refused) if refused.status == 403),
                 "the stale try is denied: {answer:?}"
-            )
+            );
         },
     );
     assert_eq!(run_state(&cell), json!("completed"));

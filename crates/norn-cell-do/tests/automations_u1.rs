@@ -192,7 +192,13 @@ mod cases {
         );
         assert_eq!(status, 200, "{admitted}");
         if assert_admitted {
-            assert_eq!(admitted["admitted"].as_bool(), Some(true), "{admitted}");
+            assert_eq!(
+                admitted
+                    .get("admitted")
+                    .and_then(serde_json::Value::as_bool),
+                Some(true),
+                "{admitted}"
+            );
         }
         add_signoff(&mut body, &admitted)?;
         let (status, installed) = call(
