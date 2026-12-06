@@ -171,14 +171,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * BULK-LOAD-1: load a completed upload into the tenant's engine as the
-         *     dataset `objectType`, typed by that admitted definition. The engine reads
-         *     the object through a presigned URL, verifies its SHA-256, types every row,
-         *     and quarantines a row it cannot type (or that misses a required value)
-         *     with its reason. The load becomes the dataset's current one when its
-         *     manifest commits; each row traces to `(uri, sha256, row)`. The load is
-         *     reported as a run of the type's `upload` connection, as the cell's own
-         *     observations (SYNC-REPORT-1).
+         * BULK-LOAD-1: the engine verifies and types a completed upload through a
+         *     signed GET, quarantines invalid rows, and stores the governed landing.
+         *     It reads the verified worker Parquet when one exists. The committed
+         *     manifest and upload connection report name the original URI and digest,
+         *     and rows retain their source offsets (SYNC-REPORT-1).
          * @description MANIFEST-03: a load is decided exactly as an observation load of the
          *     same rows: `SyncSource("upload")` and the destination connection's own
          *     grant (`SyncSource("upload.<type>")`), an admitted mapping onto the type
