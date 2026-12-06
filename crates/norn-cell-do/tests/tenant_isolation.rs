@@ -486,6 +486,10 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
     let apply = json!({"artifacts": [], "expectedVersion": 1});
     let act = json!({"action": ACTION, "input": {"id": object}});
     let trace = |v: Value| json!({"question": v, "lineageRef": object, "bucket": 0});
+    let compose = json!({"sql": "SELECT 1", "inputs": []});
+    let dataset = json!({"op": "iceberg_export", "objectType": kind});
+    let analyze = json!({"compiler": "variance", "payload": {}});
+    let by_kind = json!({"type": kind});
     let mut tools = vec![
         ("norn_get_object", get),
         ("norn_explain", json!({"code": "authz.denied"})),
@@ -497,22 +501,13 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ("norn_trace_evaluated", trace(json!({}))),
         ("norn_propose_definition", propose),
         ("norn_optimize", json!({"kind": "lp"})),
-        (
-            "norn_compose_questions",
-            json!({"sql": "SELECT 1", "inputs": []}),
-        ),
+        ("norn_compose_questions", compose),
         ("norn_call_action", act),
         ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
         ("norn_scenario", json!({"op": "list"})),
-        (
-            "norn_dataset",
-            json!({"op": "iceberg_export", "objectType": kind}),
-        ),
+        ("norn_dataset", dataset),
         ("norn_audit_proof", json!({"op": "checkpoint"})),
-        (
-            "norn_analyze",
-            json!({"compiler": "variance", "payload": {}}),
-        ),
+        ("norn_analyze", analyze),
         ("norn_science", json!({"op": "forecast", "payload": {}})),
         ("norn_resolve_entities", json!({"records": []})),
     ];
@@ -520,11 +515,7 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         "norn_catalog norn_inbox norn_list_definitions norn_question_catalog norn_list_metrics";
     tools.extend(no_arg_tools.split(' ').map(|name| (name, json!({}))));
     let kind_tools = "norn_query_objects norn_profile_type norn_list_held";
-    tools.extend(
-        kind_tools
-            .split(' ')
-            .map(|name| (name, json!({"type": kind}))),
-    );
+    tools.extend(kind_tools.split(' ').map(|name| (name, by_kind.clone())));
     let target_tools = "norn_object_links norn_trace_object norn_get_findings";
     tools.extend(target_tools.split(' ').map(|name| (name, target.clone())));
     let scenario_ops = "get diff propose discard";
