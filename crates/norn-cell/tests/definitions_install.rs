@@ -1198,7 +1198,9 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
             .is_some()
     );
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
-        let v = s.read().object_at_version(MAIN_WORLD, ty, "p-1", 1);
+        let reader = s.read();
+        assert_eq!(reader.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"), 1);
+        let v = reader.object_at_version(MAIN_WORLD, ty, "p-1", 1);
         assert_eq!(
             v.expect("read").expect("retained").object_type.as_str(),
             "app.Leaf"

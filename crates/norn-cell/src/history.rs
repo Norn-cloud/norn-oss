@@ -442,10 +442,10 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
                     .to_owned(),
             ));
         }
-        let root = self.root_type(object_type)?;
+        let roots = serde_json::to_string(self.model().chain(object_type)?)?;
         let version: Option<Option<i64>> = self.conn.query_optional(
-            &format!("SELECT MAX(\"version\") FROM \"{FACT_VALUES}\" WHERE \"world\" = ?1 AND \"root_type\" = ?2 AND \"id\" = ?3 AND \"commit_seq\" <= ?4"),
-            params![world, root, id, to_i64(commit_seq, "commit sequence")?],
+            &format!("SELECT MAX(version) FROM \"{FACT_VALUES}\" WHERE world=?1 AND root_type IN (SELECT value FROM json_each(?2)) AND id=?3 AND commit_seq<=?4"),
+            params![world, roots, id, to_i64(commit_seq, "commit sequence")?],
             |row| row.get(0),
         )?;
         version
