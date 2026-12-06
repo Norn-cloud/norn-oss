@@ -407,11 +407,11 @@ mod tests {
             claim(&mut retry, ERP, now);
             let summary = if after {
                 drop(host);
-                let reopened = native(&[], Some((db.path(), false)));
-                let summary = sync(&reopened, ERP, &mut retry, now, false);
+                let next = native(&[], Some((db.path(), false)));
+                let summary = sync(&next, ERP, &mut retry, now, false);
                 assert_eq!(summary.rows_landed, count);
-                assert_eq!(reopened.pending_source_captures(ERP).unwrap().as_slice(), []);
-                assert!(reopened.host_object(party.0, party.1).unwrap().is_some());
+                assert_eq!(next.pending_source_captures(ERP).unwrap().as_slice(), []);
+                assert!(next.host_object(party.0, party.1).unwrap().is_some());
                 summary
             } else {
                 assert_eq!(connection(&host, ERP, "watermark").as_str(), Some("{}"));
