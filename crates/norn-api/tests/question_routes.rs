@@ -264,14 +264,10 @@ fn dsq() -> ScopeQuery {
     sq(Some("org_demo"), Some("dev"))
 }
 fn tq(lin: &str, bkt: &str) -> TraceQuery {
-    let mut q = TraceQuery::default();
-    (q.org_id, q.environment_id, q.lineage_ref, q.bucket) = (
-        Some("org_demo".into()),
-        Some("dev".into()),
-        Some(lin.into()),
-        Some(bkt.into()),
-    );
-    q
+    serde_json::from_value(json!({
+        "orgId": "org_demo", "environmentId": "dev", "lineageRef": lin, "bucket": bkt
+    }))
+    .unwrap()
 }
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn qhost<E: SqlEngine>(s: CellStore<E>) -> DevHost<E> {
@@ -456,11 +452,7 @@ fn scope_and_principal_denials_are_opaque_before_resolution() {
     ];
     for (org, env) in scopes {
         let scope = sq(org, env);
-        let trace = TraceQuery {
-            org_id: scope.org_id.clone(),
-            environment_id: scope.environment_id.clone(),
-            ..TraceQuery::default()
-        };
+        let trace = serde_json::from_value(json!({"orgId": org, "environmentId": env})).unwrap();
         for actor in [
             None,
             Some("unknown"),
@@ -1031,7 +1023,8 @@ fn pack_metrics_and_runtime_marking_laws() {
     }
     let live = Fx(host, Rt::new(base, ctx));
     let mut tr = tq("any", WEEK);
-    (tr.known_as_of, tr.now_ms) = (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
+    (tr.replay.known_as_of, tr.replay.now_ms) =
+        (Some(rcpt.body.commit_seq), Some(rcpt.body.logical_time));
     assert!(
         live.tr(Some("reader"), &tr).unwrap_err().code == MARKED_HISTORY
             && live.ans(Some("reader")).is_ok()
@@ -1222,7 +1215,7 @@ fn concurrent_labelled_commit_race_and_fork_world_laws() {
             _ => {
                 *btx.lock().unwrap() = Some(commit_l);
                 let mut q = tq(&lin, WEEK);
-                (q.known_as_of, q.now_ms) = (Some(seq), Some(ctx.now_ms));
+                (q.replay.known_as_of, q.replay.now_ms) = (Some(seq), Some(ctx.now_ms));
                 fx.tr(Some(a), &q).unwrap_err()
             }
         }

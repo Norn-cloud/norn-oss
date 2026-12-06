@@ -347,13 +347,7 @@ pub fn get_inbox<E: SqlEngine>(
     let (waiting, total, capped) = if decisions {
         let page = list_decisions(
             host,
-            &DecisionsQuery {
-                org_id: scope.org_id.clone(),
-                environment_id: scope.environment_id.clone(),
-                state: Some("pending".to_owned()),
-                limit: Some(MAX_INBOX_DECISIONS),
-                ..DecisionsQuery::default()
-            },
+            &DecisionsQuery::pending(scope.clone(), MAX_INBOX_DECISIONS),
             Some(actor),
             now,
         )?;

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use norn_ir::ObjectTypeName;
 use norn_ir::entitlement::Entitlement;
 
-use crate::scope_core::{ScopeDimension, ScopeDimensions, collect_dimensions};
+use crate::scope_core::{ScopeDimension, ScopeDimensions, ScopeNamespace, collect_dimensions};
 
 /// The closed set of actor kinds ().
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -115,8 +115,10 @@ impl ScopeKey {
     pub(crate) fn dimensions(&self) -> Vec<(&'static str, &str)> {
         collect_dimensions(ScopeDimensions {
             org: self.org.as_str(),
-            tenant: self.tenant.as_deref(),
-            workspace: self.workspace.as_deref(),
+            namespace: ScopeNamespace {
+                tenant: self.tenant.as_deref(),
+                workspace: self.workspace.as_deref(),
+            },
             environment: self.environment.as_deref(),
             business_unit: self.business_unit.as_deref(),
         })

@@ -238,12 +238,10 @@ struct Run {
     drain_only: bool,
     mapping_binding: Option<String>,
     auth: Vec<(String, String)>,
-    /// The first data request, held while an access token is fetched.
-    held: Option<Request>,
+    requests: PendingRequests,
     /// Durably captured pages awaiting paced post-capture canonical processing
     /// (recovered `_norn_source_pending` entries first, then the latest page).
     pending_captures: std::collections::VecDeque<capture::ActiveCapture>,
-    after: Option<HttpRequest>,
     /// Active durable fencing lease acquired from `_norn_source_lease`.
     lease: Option<SourceLease>,
     watermark_from: String,
@@ -629,7 +627,7 @@ impl Sources {
             None => capture::begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
             Some((status, body)) => {
                 advance(host, &config, run, status, body, now_ms).and_then(|after| {
-                    run.after = after;
+                    run.requests.after = after;
                     drain(host, run, now_ms)
                 })
             }
@@ -734,6 +732,14 @@ fn failed_summary(run: &str, code: &str, message: &str) -> RunSummary {
     }
 }
 
+#[derive(Default)]
+struct PendingRequests {
+    /// A pull page awaiting its HTTP request.
+    held: Option<Request>,
+    /// The request to send once pending captures finish.
+    after: Option<HttpRequest>,
+}
+
 fn new_run(
     id: String,
     trigger: Trigger,
@@ -753,9 +759,8 @@ fn new_run(
         drain_only: false,
         mapping_binding: None,
         auth: Vec::new(),
-        held: None,
+        requests: PendingRequests::default(),
         pending_captures: std::collections::VecDeque::new(),
-        after: None,
         lease,
         watermark_from: String::new(),
         committed_watermarks: BTreeMap::new(),
@@ -809,6 +814,7 @@ fn advance<E: SqlEngine>(
             })?;
         run.auth = vec![(placement.header, format!("{}{token}", placement.prefix))];
         return Ok(run
+            .requests
             .held
             .take()
             .map(|request| http(config, &run.auth, request)));
@@ -928,7 +934,7 @@ fn drain<E: SqlEngine>(host: &DevHost<E>, run: &mut Run, now_ms: u64) -> Result<
     if !run.pending_captures.is_empty() {
         return Ok(Next::Continue);
     }
-    Ok(run.after.take().map_or(Next::Done, Next::Request))
+    Ok(run.requests.after.take().map_or(Next::Done, Next::Request))
 }
 
 fn http(config: &ConnectionConfig, auth: &[(String, String)], request: Request) -> HttpRequest {
@@ -1097,9 +1103,8 @@ pub fn report_upload<E: SqlEngine>(host: &DevHost<E>, upload: &UploadRun<'_>) {
         drain_only: false,
         mapping_binding: None,
         auth: Vec::new(),
-        held: None,
+        requests: PendingRequests::default(),
         pending_captures: std::collections::VecDeque::new(),
-        after: None,
         lease: None,
         watermark_from: "{}".to_owned(),
         committed_watermarks: BTreeMap::new(),

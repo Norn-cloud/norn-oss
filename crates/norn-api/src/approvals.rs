@@ -8,6 +8,9 @@
 //! (APPROVAL-REVISION-1) and definitions version (APPROVAL-PIN-1), and recover
 //! only on the requester's own retry (APPROVAL-RECOVERY-1).
 
+mod parked;
+pub(crate) use parked::{HeldCall, ParkedBinding, ParkedCall, StepAttempt};
+
 use std::collections::BTreeMap;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -63,100 +66,6 @@ pub(crate) struct Gate {
     pub(crate) payload: Value,
 }
 
-/// A parked call: what the requester asked, admitted and authorized.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParkedCall {
-    pub(crate) action: String,
-    pub(crate) input: RuntimeObject,
-    pub(crate) idempotency_key: String,
-    pub(crate) requester: RunStarter,
-    /// APPROVAL-REVISION-1: the digest of the action's definition the call
-    /// was admitted under; empty for a call parked before digests were bound,
-    /// which matches no definition.
-    pub(crate) action_digest: String,
-    /// APPROVAL-PIN-1: the definitions version the requester pinned the call
-    /// to (`?version=`), if any. Its approval commits it only while that
-    /// version is still active (`defs.stale` otherwise).
-    pub(crate) definitions_version: Option<u64>,
-    /// S6b: the flow step attempt waiting on this call when it parked, if
-    /// one was. Its approval runs it only while that attempt waits.
-    pub(crate) attempt: Option<StepAttempt>,
-    /// Optional provenance trace context carried by the call when it parked.
-    pub(crate) trace: Option<norn_ir::TraceContext>,
-    /// AUTH-INDEPENDENT-PERSON: the prepared-intent digest of the
-    /// commit the call would make when it parked: what its approval is
-    /// granted for. `None` for a call parked before intents were bound,
-    /// whose approval runs nothing ([`approved_intent`]).
-    pub(crate) intent_digest: Option<String>,
-}
-
-/// S6b: one flow step attempt making an action call: its run and its parked
-/// `norn.action@1` command at that generation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StepAttempt {
-    pub(crate) run_id: String,
-    pub(crate) command: String,
-    pub(crate) generation: u64,
-}
-
-impl StepAttempt {
-    fn decode(value: &RuntimeValue) -> Option<Self> {
-        let text = |name: &str| {
-            value
-                .get(name)
-                .and_then(RuntimeValue::as_str)
-                .map(str::to_owned)
-        };
-        Some(Self {
-            run_id: text("runId")?,
-            command: text("command")?,
-            generation: norn_ir::runtime::decode(value.get("generation")?).ok()?,
-        })
-    }
-
-    fn encode(&self) -> Result<RuntimeValue, Refusal> {
-        Ok(RuntimeValue::Object(BTreeMap::from([
-            (
-                "runId".to_owned(),
-                RuntimeValue::String(self.run_id.clone()),
-            ),
-            (
-                "command".to_owned(),
-                RuntimeValue::String(self.command.clone()),
-            ),
-            (
-                "generation".to_owned(),
-                norn_ir::runtime::encode(&self.generation).map_err(Refusal::host)?,
-            ),
-        ])))
-    }
-
-    /// Whether this attempt still waits: its command is parked at its
-    /// generation with no result recorded.
-    pub(crate) fn waiting<E: SqlEngine>(
-        &self,
-        store: &norn_cell::CellStore<E>,
-    ) -> Result<bool, Refusal> {
-        Ok(store
-            .read()
-            .pending_command(&self.command)
-            .map_err(Refusal::host)?
-            .is_some_and(|row| row.command.generation == self.generation && row.result.is_none()))
-    }
-}
-
-/// A parked call as its decision carries it: the approval that held it and
-/// the call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HeldCall {
-    /// The approval definition that gated it.
-    pub(crate) definition: String,
-    /// That definition's revision.
-    pub(crate) revision: u64,
-    /// The call.
-    pub(crate) call: ParkedCall,
-}
-
 /// The parked call a decision's `approval` member carries, as [`park`]
 /// wrote it; `None` for anything else.
 pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
@@ -182,10 +91,13 @@ pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
             input,
             idempotency_key: text("idempotencyKey")?,
             requester: norn_ir::runtime::decode(approval.get("requester")?).ok()?,
-            action_digest: text("actionDigest").unwrap_or_default(),
-            definitions_version: match approval.get("definitionsVersion") {
-                None => None,
-                Some(pin) => Some(norn_ir::runtime::decode(pin).ok()?),
+            binding: ParkedBinding {
+                action_digest: text("actionDigest").unwrap_or_default(),
+                definitions_version: match approval.get("definitionsVersion") {
+                    None => None,
+                    Some(pin) => Some(norn_ir::runtime::decode(pin).ok()?),
+                },
+                intent_digest: text("intentDigest"),
             },
             attempt: match approval.get("attempt") {
                 None => None,
@@ -199,7 +111,6 @@ pub(crate) fn held_call(approval: &RuntimeValue) -> Option<HeldCall> {
                     Some(decoded)
                 }
             },
-            intent_digest: text("intentDigest"),
         },
     })
 }
@@ -307,11 +218,11 @@ fn command_id(gate: &Gate, parked_call: &ParkedCall) -> Result<String, Refusal> 
         gate,
         &CallParts {
             action: &parked_call.action,
-            action_digest: &parked_call.action_digest,
+            action_digest: &parked_call.binding.action_digest,
             idempotency_key: &parked_call.idempotency_key,
             requester: &parked_call.requester.subject,
             input: &parked_call.input,
-            definitions_version: parked_call.definitions_version,
+            definitions_version: parked_call.binding.definitions_version,
             trace: parked_call.trace.as_ref(),
         },
     )
@@ -487,7 +398,8 @@ pub(crate) fn approved_intent<E: SqlEngine>(
     cell: &mut ActionCell<E>,
     decision_id: &str,
 ) -> Result<String, Refusal> {
-    let digest = approved_call(cell, decision_id)?.and_then(|(held, _)| held.call.intent_digest);
+    let digest =
+        approved_call(cell, decision_id)?.and_then(|(held, _)| held.call.binding.intent_digest);
     match digest {
         Some(digest) => Ok(digest),
         None => Err(refuse(cell, decision_id, definition_changed())?),
@@ -635,7 +547,10 @@ fn park<E: SqlEngine>(
             norn_ir::runtime::encode(&gate.revision).map_err(Refusal::host)?,
         ),
         ("action".to_owned(), text(&parked_call.action)),
-        ("actionDigest".to_owned(), text(&parked_call.action_digest)),
+        (
+            "actionDigest".to_owned(),
+            text(&parked_call.binding.action_digest),
+        ),
         (
             "input".to_owned(),
             RuntimeValue::Object(parked_call.input.clone()),
@@ -650,7 +565,7 @@ fn park<E: SqlEngine>(
         ),
         ("requester".to_owned(), starter),
     ]);
-    if let Some(pin) = parked_call.definitions_version {
+    if let Some(pin) = parked_call.binding.definitions_version {
         approval.insert(
             "definitionsVersion".to_owned(),
             norn_ir::runtime::encode(&pin).map_err(Refusal::host)?,
@@ -662,7 +577,7 @@ fn park<E: SqlEngine>(
     if let Some(trace) = &parked_call.trace {
         approval.insert("trace".to_owned(), trace.to_runtime_value());
     }
-    if let Some(digest) = &parked_call.intent_digest {
+    if let Some(digest) = &parked_call.binding.intent_digest {
         approval.insert("intentDigest".to_owned(), text(digest));
     }
     let payload: RuntimeObject = BTreeMap::from([

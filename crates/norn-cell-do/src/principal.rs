@@ -126,27 +126,41 @@ struct Keys {
     attempted: Option<u64>,
     /// A token named a key id the JWKS lacks since the last report.
     unknown_kid: bool,
-    /// The highest `now` any call has presented since the last install.
-    high_water: u64,
-    /// The clock was seen to move backward since the last install. Wall-clock
-    /// ages cannot be trusted after that, so the keys are refused as stale
-    /// and a refetch is due; only a successful install clears it.
-    regressed: bool,
+    clock: KeyClock,
+}
+
+/// The clock's high-water mark, with any regression latched until the next install.
+enum KeyClock {
+    Monotonic(u64),
+    Regressed,
+}
+
+impl KeyClock {
+    fn observe(&mut self, now: u64) {
+        if let Self::Monotonic(high_water) = self {
+            *self = if now < *high_water {
+                Self::Regressed
+            } else {
+                Self::Monotonic(now)
+            };
+        }
+    }
+
+    fn regressed(&self) -> bool {
+        matches!(self, Self::Regressed)
+    }
 }
 
 impl Keys {
     /// Record `now`; a value below the highest one seen is a clock regression.
     fn observe(&mut self, now: u64) {
-        if now < self.high_water {
-            self.regressed = true;
-        }
-        self.high_water = self.high_water.max(now);
+        self.clock.observe(now);
     }
 
     /// Whether the keys may be used at `now`: fresh by wall-clock age, and the
     /// clock has not moved backward since they were fetched.
     fn usable(&self, now: u64) -> bool {
-        !self.regressed && now.saturating_sub(self.fetched) <= JWKS_MAX_STALE_SECS
+        !self.clock.regressed() && now.saturating_sub(self.fetched) <= JWKS_MAX_STALE_SECS
     }
 
     /// Whether another refetch may be requested at `now`. An attempt stamped
@@ -213,8 +227,7 @@ impl IssuerKeys {
                 fetched: now,
                 attempted: None,
                 unknown_kid: false,
-                high_water: now,
-                regressed: false,
+                clock: KeyClock::Monotonic(now),
             }),
         })
     }
@@ -249,8 +262,7 @@ impl IssuerKeys {
         keys.verifier = verifier;
         keys.kids = kids(jwks);
         keys.fetched = fetched;
-        keys.high_water = observed.max(fetched);
-        keys.regressed = false;
+        keys.clock = KeyClock::Monotonic(observed.max(fetched));
         Ok(())
     }
 
@@ -271,7 +283,7 @@ impl IssuerKeys {
         };
         let now = now();
         keys.observe(now);
-        let aged = keys.regressed || now.saturating_sub(keys.fetched) >= JWKS_MAX_AGE_SECS;
+        let aged = keys.clock.regressed() || now.saturating_sub(keys.fetched) >= JWKS_MAX_AGE_SECS;
         let due = aged && keys.may_retry(now);
         if due {
             keys.attempted = Some(now);

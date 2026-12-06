@@ -230,12 +230,18 @@ fn decisions<E: SqlEngine>(
                 })
                 .transpose()?;
             let query = DecisionsQuery {
-                org_id: fields.remove("orgId"),
-                environment_id: fields.remove("environmentId"),
-                state: fields.remove("state"),
-                flow: fields.remove("flow"),
-                cursor: fields.remove("cursor"),
-                limit,
+                scope: ScopeQuery {
+                    org_id: fields.remove("orgId"),
+                    environment_id: fields.remove("environmentId"),
+                },
+                filter: norn_api::decisions::DecisionsFilter {
+                    state: fields.remove("state"),
+                    flow: fields.remove("flow"),
+                },
+                page: norn_api::decisions::DecisionsPagination {
+                    cursor: fields.remove("cursor"),
+                    limit,
+                },
             };
             Ok((
                 StatusCode::OK,

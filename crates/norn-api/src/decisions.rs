@@ -20,6 +20,9 @@
 //! (APPROVAL-1, [`crate::approvals`]): such a decision carries the call
 //! (`call`), and its requester never decides it.
 
+mod query;
+pub use query::{DecisionsFilter, DecisionsPagination, DecisionsQuery};
+
 use std::collections::BTreeMap;
 
 use http::StatusCode;
@@ -238,27 +241,6 @@ pub struct DecisionsPage {
     pub next_cursor: Option<String>,
     /// The cell's clock when the page was read (logical milliseconds).
     pub server_now_ms: u64,
-}
-
-/// `GET /v1/decisions` query.
-#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[into_params(parameter_in = Query, rename_all = "camelCase")]
-pub struct DecisionsQuery {
-    /// Organization (required).
-    #[param(required = true, nullable = false)]
-    pub org_id: Option<String>,
-    /// Environment (required).
-    #[param(required = true, nullable = false)]
-    pub environment_id: Option<String>,
-    /// `pending` (required): only open decisions are listed.
-    pub state: Option<String>,
-    /// Only decisions of runs of this flow (its definition id).
-    pub flow: Option<String>,
-    /// The previous page's `nextCursor`.
-    pub cursor: Option<String>,
-    /// Page size, 0 to 200 (default 50); 0 returns only the count.
-    pub limit: Option<u32>,
 }
 
 /// `POST /v1/decisions/{id}:decide` body.
@@ -898,19 +880,21 @@ pub fn list_decisions<E: SqlEngine>(
     now: LogicalTime,
 ) -> Result<DecisionsPage, Refusal> {
     let _epoch = host.definition_read()?;
-    host.scope()
-        .admit(query.org_id.as_deref(), query.environment_id.as_deref())?;
+    host.scope().admit(
+        query.scope.org_id.as_deref(),
+        query.scope.environment_id.as_deref(),
+    )?;
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(crate::authz::read_denied)?;
-    if query.state.as_deref() != Some("pending") {
+    if query.filter.state.as_deref() != Some("pending") {
         return Err(Refusal::invalid("state must be pending"));
     }
-    let limit = query.limit.unwrap_or(50);
+    let limit = query.page.limit.unwrap_or(50);
     if limit > MAX_DECISION_PAGE {
         return Err(Refusal::invalid("limit must be 0-200"));
     }
-    let after = query.cursor.as_deref().map(parse_cursor).transpose()?;
+    let after = query.page.cursor.as_deref().map(parse_cursor).transpose()?;
     let cell = host.cell()?;
     let now_ms = now.as_millis().max(cell.now().as_millis());
     let mut flows = BTreeMap::new();
@@ -924,6 +908,7 @@ pub fn list_decisions<E: SqlEngine>(
             continue;
         };
         if query
+            .filter
             .flow
             .as_deref()
             .is_some_and(|flow| document.flow.rule_id != format!("{flow}.flow.rule"))
@@ -1438,7 +1423,7 @@ fn run_approved<E: SqlEngine>(
     let query = crate::actions::ActionQuery {
         org_id: Some(host.scope().org_id.clone()),
         environment_id: Some(host.scope().environment_id.clone()),
-        version: held.call.definitions_version,
+        version: held.call.binding.definitions_version,
     };
     let mut commit = || -> Result<(), Refusal> {
         let principal = host
@@ -1450,8 +1435,7 @@ fn run_approved<E: SqlEngine>(
                 query: &query,
                 actor: Some(&held.call.requester.subject),
                 principal: principal.as_ref(),
-                attempt: held.call.attempt.as_ref(),
-                step_pin: None,
+                step: crate::actions::StepDispatch::approved(held.call.attempt.as_ref()),
                 action_id: &held.call.action,
                 request: &request,
                 now,

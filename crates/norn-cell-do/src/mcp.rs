@@ -304,7 +304,11 @@ impl Catalog {
             object_types: &object_types,
             questions: &question_names,
         };
-        let mut tools = route_tools(manifest, &domains, questions.is_some(), writer)?;
+        let mut tools = route_tools(manifest, &domains, |offered| match offered {
+            Offered::Always => true,
+            Offered::ToDefinitionWriters => writer,
+            Offered::WithQuestions => questions.is_some(),
+        })?;
         tools.push(explain_tool()?);
         if questions.is_some() {
             tools.push(call_action_tool()?);
@@ -447,17 +451,11 @@ fn manifest() -> Result<&'static ToolManifest, Refusal> {
 fn route_tools(
     manifest: &ToolManifest,
     domains: &Domains<'_>,
-    answers: bool,
-    writer: bool,
+    offered: impl Fn(Offered) -> bool,
 ) -> Result<Vec<McpTool>, Refusal> {
     let mut tools = Vec::new();
     for declared in manifest.tools() {
-        let offered = match declared.offered {
-            Offered::Always => true,
-            Offered::ToDefinitionWriters => writer,
-            Offered::WithQuestions => answers,
-        };
-        if !offered {
+        if !offered(declared.offered) {
             continue;
         }
         let mut tool = route_tool(declared, domains);

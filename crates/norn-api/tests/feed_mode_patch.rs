@@ -67,12 +67,9 @@ mod tests {
     }
 
     fn holding_links(host: &DevHost<NativeEngine>, key: &str, role: &str) -> Vec<String> {
-        let params = ObjectLinkParams {
-            direction: Some("out".into()),
-            link: Some(role.into()),
-            limit: None,
-            after: None,
-        };
+        let mut params = ObjectLinkParams::default();
+        params.filter.direction = Some("out".into());
+        params.filter.link = Some(role.into());
         get_object_links(
             host,
             &scope_query(),

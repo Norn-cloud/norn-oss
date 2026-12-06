@@ -484,8 +484,10 @@ pub fn begin_stage_with_limits<E: SqlEngine>(
         mode,
         total_parts: request.total_parts,
         expected_sha256: request.expected_sha256.clone(),
-        kind: request.kind.clone(),
-        id: request.id.clone(),
+        target: storage::StageTarget {
+            kind: request.kind.clone(),
+            id: request.id.clone(),
+        },
         expected_version: request.expected_version,
         expected_bytes: request.expected_bytes,
         metadata: request.metadata.clone(),
@@ -740,8 +742,8 @@ pub fn admit_stage_with_limits<E: SqlEngine>(
                 Refusal::invalid(format!("staged definition payload is not JSON: {err}"))
             })?;
             let req = AdmitDefinitionRequest {
-                kind: begin.kind.unwrap_or_default(),
-                id: begin.id.unwrap_or_default(),
+                kind: begin.target.kind.unwrap_or_default(),
+                id: begin.target.id.unwrap_or_default(),
                 payload,
             };
             let decision = admit_definition(host, scope, actor, kinds, questions, &req)?;
@@ -822,8 +824,8 @@ pub fn install_stage_with_limits<E: SqlEngine>(
                 Refusal::invalid(format!("staged definition payload is not JSON: {err}"))
             })?;
             let req = InstallDefinitionRequest {
-                kind: begin.kind.unwrap_or_default(),
-                id: begin.id.unwrap_or_default(),
+                kind: begin.target.kind.unwrap_or_default(),
+                id: begin.target.id.unwrap_or_default(),
                 payload,
                 expected_version: expected,
                 signoff: request.signoff.as_ref().map(|signoff| SignoffRequest {

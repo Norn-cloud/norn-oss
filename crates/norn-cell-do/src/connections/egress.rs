@@ -439,9 +439,18 @@ enum Follow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hop {
     /// The next request is a body-less GET (or stays HEAD).
-    pub to_get: bool,
+    pub request: RedirectRequest,
     /// The next request keeps only [`CROSS_ORIGIN_SAFE_HEADERS`].
     pub cross_origin: bool,
+}
+
+/// How a redirect changes the next request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectRequest {
+    /// Keep the request method and body.
+    Preserve,
+    /// Switch to a body-less GET, or stay HEAD.
+    WithoutBody,
 }
 
 /// Decide a redirect from `from` to `next` answered with `status` to a
@@ -468,7 +477,11 @@ pub fn redirect_hop(
         ));
     }
     Ok(Hop {
-        to_get,
+        request: if to_get {
+            RedirectRequest::WithoutBody
+        } else {
+            RedirectRequest::Preserve
+        },
         cross_origin,
     })
 }
@@ -618,7 +631,7 @@ impl Egress {
                 .join(location)
                 .map_err(|_error| EgressError::Redirect("a Location is not a URL"))?;
             let decided = redirect_hop(&url, &next, status, &method, body.is_some())?;
-            if decided.to_get {
+            if decided.request == RedirectRequest::WithoutBody {
                 if method != Method::HEAD {
                     method = Method::GET;
                 }
