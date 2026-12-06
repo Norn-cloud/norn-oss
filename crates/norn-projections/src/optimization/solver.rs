@@ -1,12 +1,10 @@
 //! Pure-Rust deterministic LP, MILP (Branch-and-Bound), and lexicographic
-//! multi-objective optimization solver engine (#19).
+//! multi-objective optimization solver engine (#19, #206).
 //!
-//! Enforces non-compensatory [`PriorityTier`] dominance by solving strictly
-//! higher priority stages first and locking each tier's optimal objective
-//! value as a hard constraint before optimizing lower tiers.
-//!
-//! Ring 0 — zero IO, zero C toolchain, zero third-party dependencies,
-//! `wasm32-unknown-unknown` compatible.
+//! Backed by `microlp` (pure-Rust, `wasm32-unknown-unknown`-compatible LP/MILP
+//! solver) while enforcing Norn's non-compensatory [`PriorityTier`] dominance
+//! by solving strictly higher priority stages first and locking each tier's
+//! optimal objective value as a hard constraint before optimizing lower tiers.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,12 +12,22 @@ use std::fmt;
 use norn_ir::JsonValue;
 
 use super::PriorityTier;
-use super::bnb::solve_branch_and_bound;
 use super::bridge::{hash_problem_json, problem_to_json};
 pub use super::bridge::{lower_spec_to_lexicographic, solve_optimization_spec};
-use super::simplex::{IndexedConstraint, IndexedLp, normalize_float, solve_indexed_lp};
+use super::microlp_backend::solve_with_microlp;
 
 const LOCK_NUMERICAL_MARGIN: f64 = 1e-9;
+const ZERO_SNAP_TOL: f64 = 1e-13;
+const MAX_INTEGRALITY_TOLERANCE: f64 = 1e-2;
+
+/// Normalize signed zero and sub-tolerance numerical noise to `+0.0`.
+pub(super) fn normalize_float(value: f64) -> f64 {
+    if value.abs() <= ZERO_SNAP_TOL {
+        0.0
+    } else {
+        value
+    }
+}
 
 /// Integrality domain of a [`DecisionVariable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -532,8 +540,7 @@ pub struct LexicographicOutcome {
     pub total_bnb_nodes: usize,
 }
 
-/// Solve a continuous [`LinearProgram`] using deterministic Two-Phase Simplex
-/// with Bland's anti-cycling rule.
+/// Solve a continuous [`LinearProgram`] using the embedded `microlp` solver.
 pub fn solve_lp(lp: &LinearProgram, config: &SolverConfig) -> Result<SolveOutcome, SolveError> {
     for var in &lp.variables {
         if var.kind != VariableKind::Continuous {
@@ -548,24 +555,11 @@ pub fn solve_lp(lp: &LinearProgram, config: &SolverConfig) -> Result<SolveOutcom
     solve_milp(&milp, config)
 }
 
-/// Solve a [`MilpProblem`] using deterministic Two-Phase Simplex and
-/// Best-Bound Branch-and-Bound with strict iteration and node budgets.
+/// Solve a [`MilpProblem`] using `microlp` with strict iteration and
+/// Branch-and-Bound node budgets and direct residual verification.
 pub fn solve_milp(milp: &MilpProblem, config: &SolverConfig) -> Result<SolveOutcome, SolveError> {
     validate_config(config)?;
-    let (var_names, kinds, indexed) = compile_indexed_lp(
-        &milp.variables,
-        &milp.constraints,
-        &milp.objective,
-        config.feasibility_tolerance,
-    )?;
-
-    let has_integer = kinds.iter().any(|k| *k != VariableKind::Continuous);
-    if !has_integer {
-        let res = solve_indexed_lp(&indexed, config);
-        return Ok(build_solve_outcome(&var_names, &res, 0));
-    }
-
-    Ok(solve_branch_and_bound(&var_names, &kinds, &indexed, config))
+    solve_with_microlp(milp, config)
 }
 
 /// Solve a [`LexicographicProblem`] by optimizing strictly higher [`PriorityTier`]
@@ -600,6 +594,13 @@ pub fn solve_lexicographic(
             return Err(SolveError::InvalidNumber(format!(
                 "stage `{}` epsilon_tolerance must be finite and non-negative",
                 stage.label
+            )));
+        }
+        if stage.tier.is_hard_non_compensatory() && stage.epsilon_tolerance > 0.0 {
+            return Err(SolveError::InvalidNumber(format!(
+                "stage `{}` is at hard non-compensatory tier `{}` and requires zero epsilon_tolerance",
+                stage.label,
+                stage.tier.as_str()
             )));
         }
         let stage_config = SolverConfig {
@@ -671,10 +672,13 @@ fn validate_config(config: &SolverConfig) -> Result<(), SolveError> {
             "feasibility_tolerance must be finite and positive".to_owned(),
         ));
     }
-    if !config.integrality_tolerance.is_finite() || config.integrality_tolerance <= 0.0 {
-        return Err(SolveError::InvalidNumber(
-            "integrality_tolerance must be finite and positive".to_owned(),
-        ));
+    if !config.integrality_tolerance.is_finite()
+        || config.integrality_tolerance <= 0.0
+        || config.integrality_tolerance > MAX_INTEGRALITY_TOLERANCE
+    {
+        return Err(SolveError::InvalidNumber(format!(
+            "integrality_tolerance must lie in (0, {MAX_INTEGRALITY_TOLERANCE}]"
+        )));
     }
     if !config.optimality_tolerance.is_finite() || config.optimality_tolerance <= 0.0 {
         return Err(SolveError::InvalidNumber(
@@ -682,129 +686,6 @@ fn validate_config(config: &SolverConfig) -> Result<(), SolveError> {
         ));
     }
     Ok(())
-}
-
-fn compile_indexed_lp(
-    variables: &[DecisionVariable],
-    constraints: &[LinearConstraint],
-    objective: &LinearObjective,
-    feas_tol: f64,
-) -> Result<(Vec<String>, Vec<VariableKind>, IndexedLp), SolveError> {
-    let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
-    let mut var_names = Vec::with_capacity(variables.len());
-    let mut kinds = Vec::with_capacity(variables.len());
-    let mut lower = Vec::with_capacity(variables.len());
-    let mut upper = Vec::with_capacity(variables.len());
-
-    for var in variables {
-        if var.name.trim().is_empty() || name_to_idx.contains_key(&var.name) {
-            return Err(SolveError::DuplicateOrEmptyVariable(var.name.clone()));
-        }
-        if var.lower.is_nan() || var.upper.is_nan() {
-            return Err(SolveError::InvalidNumber(format!(
-                "variable `{}` has NaN bound",
-                var.name
-            )));
-        }
-        let (lb, ub) = if var.kind == VariableKind::Binary {
-            (var.lower.max(0.0), var.upper.min(1.0))
-        } else {
-            (var.lower, var.upper)
-        };
-        let idx = var_names.len();
-        name_to_idx.insert(var.name.clone(), idx);
-        var_names.push(var.name.clone());
-        kinds.push(var.kind);
-        lower.push(lb);
-        upper.push(ub);
-    }
-
-    if !objective.constant.is_finite() {
-        return Err(SolveError::InvalidNumber(
-            "objective constant must be finite".to_owned(),
-        ));
-    }
-    let mut obj_coeffs = vec![0.0; var_names.len()];
-    for (name, &coeff) in &objective.terms {
-        if !coeff.is_finite() {
-            return Err(SolveError::InvalidNumber(format!(
-                "non-finite objective coefficient on `{name}`"
-            )));
-        }
-        let Some(&idx) = name_to_idx.get(name) else {
-            return Err(SolveError::UnknownVariable(name.clone()));
-        };
-        if let Some(slot) = obj_coeffs.get_mut(idx) {
-            *slot += coeff;
-        }
-    }
-
-    let mut rows = Vec::with_capacity(constraints.len());
-    for constraint in constraints {
-        if !constraint.rhs.is_finite() {
-            return Err(SolveError::InvalidNumber(format!(
-                "non-finite RHS on constraint `{}`",
-                constraint.name
-            )));
-        }
-        let mut coeffs = Vec::with_capacity(constraint.terms.len());
-        for (name, &coeff) in &constraint.terms {
-            if !coeff.is_finite() {
-                return Err(SolveError::InvalidNumber(format!(
-                    "non-finite coefficient on `{name}` in constraint `{}`",
-                    constraint.name
-                )));
-            }
-            let Some(&idx) = name_to_idx.get(name) else {
-                return Err(SolveError::UnknownVariable(name.clone()));
-            };
-            if coeff.abs() > feas_tol * 1e-6 {
-                coeffs.push((idx, coeff));
-            }
-        }
-        rows.push(IndexedConstraint {
-            coeffs,
-            sense: constraint.sense,
-            rhs: constraint.rhs,
-        });
-    }
-
-    Ok((
-        var_names,
-        kinds,
-        IndexedLp {
-            num_vars: lower.len(),
-            lower,
-            upper,
-            obj_sense: objective.sense,
-            obj_coeffs,
-            obj_constant: objective.constant,
-            rows,
-        },
-    ))
-}
-
-fn build_solve_outcome(
-    var_names: &[String],
-    res: &super::simplex::LpResult,
-    bnb_nodes: usize,
-) -> SolveOutcome {
-    if res.status != SolveStatus::Optimal {
-        return failed_outcome(res.status, res.iterations, bnb_nodes);
-    }
-    let mut solution = BTreeMap::new();
-    for (name, &val) in var_names.iter().zip(res.primal.iter()) {
-        solution.insert(name.clone(), normalize_float(val));
-    }
-    SolveOutcome {
-        status: SolveStatus::Optimal,
-        objective_value: res.objective_value,
-        solution,
-        optimality_gap: Some(0.0),
-        max_constraint_violation: res.max_constraint_violation,
-        simplex_iterations: res.iterations,
-        bnb_nodes_explored: bnb_nodes,
-    }
 }
 
 pub(super) fn failed_outcome(status: SolveStatus, iterations: usize, nodes: usize) -> SolveOutcome {

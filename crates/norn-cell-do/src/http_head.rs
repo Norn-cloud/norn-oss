@@ -4,6 +4,8 @@ use std::io::{BufRead, Read as _};
 
 /// Longest accepted request head (request line plus headers), in bytes.
 pub(crate) const MAX_HEAD_BYTES: usize = 16 * 1024;
+const INITIAL_HEADER_SLOTS: usize = 64;
+const MAX_HEADER_SLOTS: usize = 512;
 
 /// A parsed HTTP/1.1 request head before its body is read.
 pub(crate) struct RawHead {
@@ -38,61 +40,100 @@ fn read_line_bounded<R: BufRead>(
     Ok(())
 }
 
-/// RFC 9110 §5.6.2 `tchar` token check for HTTP field names.
-fn is_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
-        })
-}
-
-/// RFC 9110 §5.5 / RFC 9112 §2.2 field value check: reject control bytes
-/// (including bare CR and NUL) other than HTAB.
-fn is_header_value(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
-}
-
-fn strip_eol(line: &str) -> &str {
-    line.strip_suffix("\r\n")
-        .or_else(|| line.strip_suffix('\n'))
-        .unwrap_or(line)
-}
-
-fn parse_request_line(line: &str) -> Result<(String, String, bool), String> {
-    let mut parts = strip_eol(line).split(' ');
-    let (Some(method), Some(target), Some(version), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err("the request line is malformed".to_owned());
-    };
-    if !is_header_name(method) || target.is_empty() {
-        return Err("the request line is malformed".to_owned());
+/// Append a bounded wire line to `head_buf`, normalizing a lone trailing `\n`
+/// to `\r\n` while preserving all interior bytes verbatim for `httparse`.
+fn push_wire_line(head_buf: &mut Vec<u8>, line: &str) -> bool {
+    if let Some(body) = line.strip_suffix("\r\n") {
+        head_buf.extend_from_slice(body.as_bytes());
+        head_buf.extend_from_slice(b"\r\n");
+        body.is_empty()
+    } else if let Some(body) = line.strip_suffix('\n') {
+        head_buf.extend_from_slice(body.as_bytes());
+        head_buf.extend_from_slice(b"\r\n");
+        body.is_empty()
+    } else {
+        head_buf.extend_from_slice(line.as_bytes());
+        head_buf.extend_from_slice(b"\r\n");
+        false
     }
-    let http_1_1 = match version {
-        "HTTP/1.1" => true,
-        "HTTP/1.0" => false,
-        _ => return Err("unsupported HTTP version".to_owned()),
-    };
-    Ok((method.to_owned(), target.to_owned(), http_1_1))
+}
+
+struct ParsedHead {
+    method: String,
+    target: String,
+    http_1_1: bool,
+    headers: Vec<(String, String)>,
+}
+
+fn parse_with_httparse(head_buf: &[u8]) -> Result<ParsedHead, String> {
+    let mut capacity = INITIAL_HEADER_SLOTS;
+    loop {
+        let mut storage = vec![httparse::EMPTY_HEADER; capacity];
+        let mut request = httparse::Request::new(&mut storage);
+        match request.parse(head_buf) {
+            Ok(httparse::Status::Complete(parsed_len)) => {
+                if parsed_len != head_buf.len() {
+                    return Err("the request line is malformed".to_owned());
+                }
+                let method = request
+                    .method
+                    .filter(|m| !m.is_empty())
+                    .ok_or_else(|| "the request line is malformed".to_owned())?
+                    .to_owned();
+                let target = request
+                    .path
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| "the request line is malformed".to_owned())?
+                    .to_owned();
+                let http_1_1 = match request.version {
+                    Some(1) => true,
+                    Some(0) => false,
+                    _ => return Err("unsupported HTTP version".to_owned()),
+                };
+                let mut headers = Vec::with_capacity(request.headers.len());
+                for header in request.headers.iter() {
+                    let value = std::str::from_utf8(header.value)
+                        .map_err(|_error| "malformed header value".to_owned())?;
+                    if !value
+                        .bytes()
+                        .all(|byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
+                    {
+                        return Err("malformed header value".to_owned());
+                    }
+                    headers.push((header.name.to_owned(), value.trim().to_owned()));
+                }
+                return Ok(ParsedHead {
+                    method,
+                    target,
+                    http_1_1,
+                    headers,
+                });
+            }
+            Ok(httparse::Status::Partial) => {
+                return Err("the request line is malformed".to_owned());
+            }
+            Err(httparse::Error::TooManyHeaders) if capacity < MAX_HEADER_SLOTS => {
+                capacity = capacity.saturating_mul(2).min(MAX_HEADER_SLOTS);
+            }
+            Err(httparse::Error::Version) => {
+                return Err("unsupported HTTP version".to_owned());
+            }
+            Err(httparse::Error::HeaderName) => {
+                return Err("malformed header name".to_owned());
+            }
+            Err(httparse::Error::HeaderValue) => {
+                return Err("malformed header value".to_owned());
+            }
+            Err(
+                httparse::Error::Token
+                | httparse::Error::NewLine
+                | httparse::Error::Status
+                | httparse::Error::TooManyHeaders,
+            ) => {
+                return Err("malformed header line".to_owned());
+            }
+        }
+    }
 }
 
 /// Read and parse a bounded HTTP/1.1 request head, calling `before_line`
@@ -106,30 +147,30 @@ pub(crate) fn read_head<R: BufRead, E>(
 ) -> Result<RawHead, E> {
     let mut line = String::new();
     let mut head_bytes = 0_usize;
+    let mut head_buf = Vec::new();
     before_line(reader)?;
     read_line_bounded(reader, &mut line, &mut head_bytes, head_missing_message)
         .map_err(&mut map_invalid)?;
-    let (method, target, http_1_1) = parse_request_line(&line).map_err(&mut map_invalid)?;
-    let (mut asked_close, mut asked_keep_alive) = (false, false);
-    let (mut length, mut authorization, mut transfer_encoding) = (None::<usize>, None, false);
+    if push_wire_line(&mut head_buf, &line) {
+        return Err(map_invalid("the request line is malformed".to_owned()));
+    }
     loop {
         before_line(reader)?;
         read_line_bounded(reader, &mut line, &mut head_bytes, head_missing_message)
             .map_err(&mut map_invalid)?;
-        let header = strip_eol(&line);
-        if header.is_empty() {
+        if push_wire_line(&mut head_buf, &line) {
             break;
         }
-        let Some((name, value)) = header.split_once(':') else {
-            return Err(map_invalid("malformed header line".to_owned()));
-        };
-        if !is_header_name(name) {
-            return Err(map_invalid("malformed header name".to_owned()));
-        }
-        if !is_header_value(value) {
-            return Err(map_invalid("malformed header value".to_owned()));
-        }
-        let value = value.trim();
+    }
+    let ParsedHead {
+        method,
+        target,
+        http_1_1,
+        headers,
+    } = parse_with_httparse(&head_buf).map_err(&mut map_invalid)?;
+    let (mut asked_close, mut asked_keep_alive) = (false, false);
+    let (mut length, mut authorization, mut transfer_encoding) = (None::<usize>, None, false);
+    for (name, value) in headers {
         if name.eq_ignore_ascii_case("content-length") {
             if length.is_some() {
                 return Err(map_invalid("content-length is repeated".to_owned()));
@@ -153,7 +194,7 @@ pub(crate) fn read_head<R: BufRead, E>(
             if authorization.is_some() {
                 return Err(map_invalid("authorization is repeated".to_owned()));
             }
-            authorization = Some(value.to_owned());
+            authorization = Some(value);
         } else if name.eq_ignore_ascii_case("connection") {
             for option in value.split(',').map(str::trim) {
                 if option.eq_ignore_ascii_case("close") {

@@ -1,5 +1,5 @@
-//! Deterministic pure-Rust metric and cosine VP-Tree vector index with `i8`
-//! scalar quantization for compact disk/memory storage (`#27`).
+//! Deterministic pure-Rust metric and cosine VP-Tree vector index backed by
+//! `vpsearch` with `i8` scalar quantization for compact storage (`#27`, `#207`).
 //!
 //! Uses unit-sphere chord distance `sqrt(2 * (1 - cos_sim))` internally for
 //! [`DistanceMetric::Cosine`] so VP-Tree triangle-inequality pruning is
@@ -7,17 +7,16 @@
 //! All index construction and tie-breaking are strictly deterministic by `id`
 //! with zero random number generation.
 //!
-//! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies,
-//! `wasm32-unknown-unknown` compatible.
+//! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::JsonValue;
+use vpsearch::{BestCandidate, MetricSpace, Owned, Tree};
 
 use super::{EntityResolutionError, canonical_value, normalize_float};
 
-const LEAF_CAPACITY: usize = 8;
 const QUANT_MAX: f64 = 127.0;
 const NORM_EPS: f64 = 1e-15;
 
@@ -105,30 +104,135 @@ struct IndexedPoint {
     norm: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum VpNode {
-    Leaf {
-        point_indices: Vec<usize>,
-    },
-    Internal {
-        vantage_idx: usize,
-        radius: f64,
-        inside: Option<usize>,
-        outside: Option<usize>,
-    },
+#[derive(Debug, Clone, Copy)]
+struct PointMetric;
+
+impl MetricSpace<PointMetric> for IndexedPoint {
+    type UserData = DistanceMetric;
+    type Distance = f64;
+
+    fn distance(&self, other: &Self, metric: &Self::UserData) -> Self::Distance {
+        match metric {
+            DistanceMetric::L2 => l2_between_points(self, other),
+            DistanceMetric::Cosine => {
+                let cos_sim = cosine_between_points(self, other);
+                chord_distance_from_cosine(cos_sim, self.norm, other.norm)
+            }
+        }
+    }
 }
 
-/// Deterministic VP-Tree vector index supporting exact top-`k` and budgeted
-/// approximate nearest-neighbor (`ANN`) search with optional `i8` scalar
-/// quantization.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+struct RankedCandidate {
+    metric_dist: f64,
+    id: String,
+}
+
+struct TopKCollector {
+    k: usize,
+    evals: usize,
+    max_evals: Option<usize>,
+    best: Vec<RankedCandidate>,
+}
+
+impl TopKCollector {
+    fn new(k: usize, max_evals: Option<usize>) -> Self {
+        Self {
+            k,
+            evals: 0,
+            max_evals,
+            best: Vec::with_capacity(k.saturating_add(1)),
+        }
+    }
+
+    fn compare(a: &RankedCandidate, b: &RankedCandidate) -> Ordering {
+        a.metric_dist
+            .total_cmp(&b.metric_dist)
+            .then_with(|| a.id.cmp(&b.id))
+    }
+}
+
+impl BestCandidate<IndexedPoint, PointMetric> for TopKCollector {
+    type Output = Vec<RankedCandidate>;
+
+    fn consider(
+        &mut self,
+        item: &IndexedPoint,
+        distance: f64,
+        _candidate_index: usize,
+        _user_data: &DistanceMetric,
+    ) {
+        if self.max_evals.is_some_and(|limit| self.evals >= limit) {
+            return;
+        }
+        self.evals = self.evals.saturating_add(1);
+        let candidate = RankedCandidate {
+            metric_dist: distance,
+            id: item.id.clone(),
+        };
+        let should_insert = self.best.len() < self.k
+            || self
+                .best
+                .last()
+                .is_none_or(|worst| Self::compare(&candidate, worst).is_lt());
+        if should_insert {
+            self.best.push(candidate);
+            self.best.sort_by(Self::compare);
+            if self.best.len() > self.k {
+                self.best.truncate(self.k);
+            }
+        }
+    }
+
+    fn distance(&self) -> f64 {
+        if self.max_evals.is_some_and(|limit| self.evals >= limit) {
+            return 0.0;
+        }
+        if self.best.len() < self.k {
+            f64::INFINITY
+        } else {
+            self.best
+                .last()
+                .map_or(f64::INFINITY, |worst| worst.metric_dist + NORM_EPS)
+        }
+    }
+
+    fn result(self, _user_data: &DistanceMetric) -> Self::Output {
+        self.best
+    }
+}
+
+/// Deterministic `vpsearch` VP-Tree vector index supporting exact top-`k` and
+/// budgeted approximate nearest-neighbor (`ANN`) search with optional `i8`
+/// scalar quantization.
+#[derive(Debug)]
 pub struct VectorIndex {
     metric: DistanceMetric,
     quantization: QuantizationMode,
     dimension: usize,
     points: Vec<IndexedPoint>,
-    nodes: Vec<VpNode>,
-    root: Option<usize>,
+    tree: Tree<IndexedPoint, PointMetric, Owned<DistanceMetric>>,
+}
+
+impl Clone for VectorIndex {
+    fn clone(&self) -> Self {
+        Self {
+            metric: self.metric,
+            quantization: self.quantization,
+            dimension: self.dimension,
+            points: self.points.clone(),
+            tree: Tree::new_with_user_data_owned(&self.points, self.metric),
+        }
+    }
+}
+
+impl PartialEq for VectorIndex {
+    fn eq(&self, other: &Self) -> bool {
+        self.metric == other.metric
+            && self.quantization == other.quantization
+            && self.dimension == other.dimension
+            && self.points == other.points
+    }
 }
 
 impl VectorIndex {
@@ -185,18 +289,15 @@ impl VectorIndex {
             .into_iter()
             .map(|entry| encode_point(&entry.id, &entry.values, quantization))
             .collect();
+        let tree = Tree::new_with_user_data_owned(&points, metric);
 
-        let mut index = Self {
+        Ok(Self {
             metric,
             quantization,
             dimension,
             points,
-            nodes: Vec::new(),
-            root: None,
-        };
-        let all_indices: Vec<usize> = (0..index.points.len()).collect();
-        index.root = index.build_subtree(all_indices);
-        Ok(index)
+            tree,
+        })
     }
 
     /// Number of indexed vectors.
@@ -239,7 +340,7 @@ impl VectorIndex {
         self.points.len().saturating_mul(per_vec)
     }
 
-    /// Exact deterministic top-`k` nearest-neighbor search using VP-Tree
+    /// Exact deterministic top-`k` nearest-neighbor search using `vpsearch`
     /// triangle-inequality pruning and deterministic tie-breaking by `id`.
     pub fn search_exact(
         &self,
@@ -247,19 +348,21 @@ impl VectorIndex {
         k: usize,
     ) -> Result<Vec<VectorSearchHit>, EntityResolutionError> {
         let query_norm = validate_query(query, self.dimension)?;
-        if k == 0 {
+        if k == 0 || self.points.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(root_idx) = self.root else {
-            return Ok(Vec::new());
+        let needle = IndexedPoint {
+            id: String::new(),
+            coords: StoredCoords::Full(query.to_vec()),
+            norm: query_norm,
         };
-
-        let mut best: Vec<RankedCandidate> = Vec::new();
-        self.search_exact_node(root_idx, query, query_norm, k, &mut best);
+        let best =
+            self.tree
+                .find_nearest_custom(&needle, &self.metric, TopKCollector::new(k, None));
         Ok(self.finalize_hits(best))
     }
 
-    /// Budgeted deterministic best-first ANN search over the VP-Tree, stopping
+    /// Budgeted deterministic ANN search over the `vpsearch` VP-Tree, stopping
     /// once `max_distance_evals` distance evaluations are consumed.
     pub fn search_ann(
         &self,
@@ -268,71 +371,19 @@ impl VectorIndex {
         max_distance_evals: usize,
     ) -> Result<Vec<VectorSearchHit>, EntityResolutionError> {
         let query_norm = validate_query(query, self.dimension)?;
-        if k == 0 || max_distance_evals == 0 {
+        if k == 0 || max_distance_evals == 0 || self.points.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(root_idx) = self.root else {
-            return Ok(Vec::new());
+        let needle = IndexedPoint {
+            id: String::new(),
+            coords: StoredCoords::Full(query.to_vec()),
+            norm: query_norm,
         };
-
-        let mut best: Vec<RankedCandidate> = Vec::new();
-        let mut queue: BTreeSet<FrontierNode> = BTreeSet::new();
-        queue.insert(FrontierNode {
-            lower_bound: 0.0,
-            node_idx: root_idx,
-        });
-        let mut evals = 0_usize;
-
-        while let Some(entry) = queue.pop_first() {
-            if evals >= max_distance_evals {
-                break;
-            }
-            if best.len() >= k
-                && let Some(worst) = best.last()
-                && entry.lower_bound > worst.metric_dist + NORM_EPS
-            {
-                break;
-            }
-
-            let Some(node) = self.nodes.get(entry.node_idx) else {
-                continue;
-            };
-            match node {
-                VpNode::Leaf { point_indices } => {
-                    for &pt_idx in point_indices {
-                        if evals >= max_distance_evals {
-                            break;
-                        }
-                        evals = evals.saturating_add(1);
-                        self.consider_point(pt_idx, query, query_norm, k, &mut best);
-                    }
-                }
-                VpNode::Internal {
-                    vantage_idx,
-                    radius,
-                    inside,
-                    outside,
-                } => {
-                    evals = evals.saturating_add(1);
-                    let dist = self.consider_point(*vantage_idx, query, query_norm, k, &mut best);
-                    if let Some(in_idx) = *inside {
-                        let lb = (dist - *radius).max(0.0);
-                        queue.insert(FrontierNode {
-                            lower_bound: lb,
-                            node_idx: in_idx,
-                        });
-                    }
-                    if let Some(out_idx) = *outside {
-                        let lb = (*radius - dist).max(0.0);
-                        queue.insert(FrontierNode {
-                            lower_bound: lb,
-                            node_idx: out_idx,
-                        });
-                    }
-                }
-            }
-        }
-
+        let best = self.tree.find_nearest_custom(
+            &needle,
+            &self.metric,
+            TopKCollector::new(k, Some(max_distance_evals)),
+        );
         Ok(self.finalize_hits(best))
     }
 
@@ -363,162 +414,9 @@ impl VectorIndex {
         JsonValue::Object(obj)
     }
 
-    fn build_subtree(&mut self, mut indices: Vec<usize>) -> Option<usize> {
-        if indices.is_empty() {
-            return None;
-        }
-        if indices.len() <= LEAF_CAPACITY {
-            let node_idx = self.nodes.len();
-            self.nodes.push(VpNode::Leaf {
-                point_indices: indices,
-            });
-            return Some(node_idx);
-        }
-
-        let vantage_idx = indices.remove(0);
-        let mut scored: Vec<(f64, usize)> = indices
-            .into_iter()
-            .map(|idx| (self.metric_distance_between(vantage_idx, idx), idx))
-            .collect();
-        scored.sort_by(|a, b| {
-            a.0.total_cmp(&b.0).then_with(|| {
-                let id_a = self.points.get(a.1).map_or("", |p| p.id.as_str());
-                let id_b = self.points.get(b.1).map_or("", |p| p.id.as_str());
-                id_a.cmp(id_b)
-            })
-        });
-
-        let mid = scored.len().checked_div(2).unwrap_or(0);
-        let radius = scored.get(mid).map_or(0.0, |entry| entry.0);
-        let mut inside_indices = Vec::with_capacity(mid);
-        let mut outside_indices = Vec::with_capacity(scored.len().saturating_sub(mid));
-        for (pos, (_, idx)) in scored.into_iter().enumerate() {
-            if pos < mid {
-                inside_indices.push(idx);
-            } else {
-                outside_indices.push(idx);
-            }
-        }
-
-        let node_idx = self.nodes.len();
-        self.nodes.push(VpNode::Internal {
-            vantage_idx,
-            radius,
-            inside: None,
-            outside: None,
-        });
-        let inside = self.build_subtree(inside_indices);
-        let outside = self.build_subtree(outside_indices);
-        if let Some(VpNode::Internal {
-            inside: in_slot,
-            outside: out_slot,
-            ..
-        }) = self.nodes.get_mut(node_idx)
-        {
-            *in_slot = inside;
-            *out_slot = outside;
-        }
-        Some(node_idx)
-    }
-
-    fn search_exact_node(
-        &self,
-        node_idx: usize,
-        query: &[f64],
-        query_norm: f64,
-        k: usize,
-        best: &mut Vec<RankedCandidate>,
-    ) {
-        let Some(node) = self.nodes.get(node_idx) else {
-            return;
-        };
-        match node {
-            VpNode::Leaf { point_indices } => {
-                for &pt_idx in point_indices {
-                    self.consider_point(pt_idx, query, query_norm, k, best);
-                }
-            }
-            VpNode::Internal {
-                vantage_idx,
-                radius,
-                inside,
-                outside,
-            } => {
-                let dist = self.consider_point(*vantage_idx, query, query_norm, k, best);
-                let visit_inside_first = dist <= *radius;
-                let (first, second) = if visit_inside_first {
-                    (*inside, *outside)
-                } else {
-                    (*outside, *inside)
-                };
-
-                if let Some(child) = first {
-                    self.search_exact_node(child, query, query_norm, k, best);
-                }
-                if let Some(child) = second {
-                    let tau = if best.len() < k {
-                        f64::INFINITY
-                    } else {
-                        best.last().map_or(f64::INFINITY, |c| c.metric_dist)
-                    };
-                    let boundary_gap = (dist - *radius).abs();
-                    if boundary_gap <= tau + NORM_EPS {
-                        self.search_exact_node(child, query, query_norm, k, best);
-                    }
-                }
-            }
-        }
-    }
-
-    fn consider_point(
-        &self,
-        pt_idx: usize,
-        query: &[f64],
-        query_norm: f64,
-        k: usize,
-        best: &mut Vec<RankedCandidate>,
-    ) -> f64 {
-        let Some(point) = self.points.get(pt_idx) else {
-            return f64::INFINITY;
-        };
-        let metric_dist = metric_distance_query(point, query, query_norm, self.metric);
-        let candidate = RankedCandidate {
-            metric_dist,
-            point_idx: pt_idx,
-        };
-        let should_insert = best.len() < k
-            || best
-                .last()
-                .is_none_or(|worst| compare_candidates(&candidate, worst, &self.points).is_lt());
-        if should_insert {
-            best.push(candidate);
-            best.sort_by(|a, b| compare_candidates(a, b, &self.points));
-            if best.len() > k {
-                best.truncate(k);
-            }
-        }
-        metric_dist
-    }
-
-    fn metric_distance_between(&self, idx_a: usize, idx_b: usize) -> f64 {
-        let (Some(a), Some(b)) = (self.points.get(idx_a), self.points.get(idx_b)) else {
-            return 0.0;
-        };
-        match self.metric {
-            DistanceMetric::L2 => l2_between_points(a, b),
-            DistanceMetric::Cosine => {
-                let cos_sim = cosine_between_points(a, b);
-                chord_distance_from_cosine(cos_sim, a.norm, b.norm)
-            }
-        }
-    }
-
     fn finalize_hits(&self, best: Vec<RankedCandidate>) -> Vec<VectorSearchHit> {
         let mut hits = Vec::with_capacity(best.len());
         for cand in best {
-            let Some(point) = self.points.get(cand.point_idx) else {
-                continue;
-            };
             let (distance, score) = match self.metric {
                 DistanceMetric::L2 => {
                     let d = canonical_value(cand.metric_dist);
@@ -532,7 +430,7 @@ impl VectorIndex {
                 }
             };
             hits.push(VectorSearchHit {
-                id: point.id.clone(),
+                id: cand.id,
                 distance,
                 score,
             });
@@ -544,52 +442,6 @@ impl VectorIndex {
         });
         hits
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RankedCandidate {
-    metric_dist: f64,
-    point_idx: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct FrontierNode {
-    lower_bound: f64,
-    node_idx: usize,
-}
-
-impl PartialEq for FrontierNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.node_idx == other.node_idx && self.lower_bound.to_bits() == other.lower_bound.to_bits()
-    }
-}
-
-impl Eq for FrontierNode {}
-
-impl PartialOrd for FrontierNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for FrontierNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.lower_bound
-            .total_cmp(&other.lower_bound)
-            .then_with(|| self.node_idx.cmp(&other.node_idx))
-    }
-}
-
-fn compare_candidates(
-    a: &RankedCandidate,
-    b: &RankedCandidate,
-    points: &[IndexedPoint],
-) -> Ordering {
-    a.metric_dist.total_cmp(&b.metric_dist).then_with(|| {
-        let id_a = points.get(a.point_idx).map_or("", |p| p.id.as_str());
-        let id_b = points.get(b.point_idx).map_or("", |p| p.id.as_str());
-        id_a.cmp(id_b)
-    })
 }
 
 fn validate_query(query: &[f64], expected_dim: usize) -> Result<f64, EntityResolutionError> {
@@ -656,13 +508,9 @@ fn round_clamped_i8(value: f64) -> i8 {
     let mut lo = -127_i8;
     let mut hi = 127_i8;
     while lo < hi {
-        let mid_i16 = i16::from(lo)
-            .saturating_add(i16::from(hi))
-            .saturating_add(if i16::from(lo).saturating_add(i16::from(hi)) < 0 {
-                -1
-            } else {
-                0
-            })
+        let sum = i16::from(lo).saturating_add(i16::from(hi));
+        let mid_i16 = sum
+            .saturating_add(if sum < 0 { -1 } else { 0 })
             .checked_div(2)
             .unwrap_or(0);
         let mid = i8::try_from(mid_i16).unwrap_or(0);
@@ -675,40 +523,6 @@ fn round_clamped_i8(value: f64) -> i8 {
     lo
 }
 
-fn metric_distance_query(
-    point: &IndexedPoint,
-    query: &[f64],
-    query_norm: f64,
-    metric: DistanceMetric,
-) -> f64 {
-    match metric {
-        DistanceMetric::L2 => l2_point_query(point, query),
-        DistanceMetric::Cosine => {
-            let cos_sim = cosine_point_query(point, query, query_norm);
-            chord_distance_from_cosine(cos_sim, point.norm, query_norm)
-        }
-    }
-}
-
-fn l2_point_query(point: &IndexedPoint, query: &[f64]) -> f64 {
-    let mut sum_sq = 0.0_f64;
-    match &point.coords {
-        StoredCoords::Full(vals) => {
-            for (&a, &b) in vals.iter().zip(query.iter()) {
-                let diff = a - b;
-                sum_sq += diff * diff;
-            }
-        }
-        StoredCoords::QuantizedI8 { scale, values } => {
-            for (&q, &b) in values.iter().zip(query.iter()) {
-                let diff = f64::from(q) * *scale - b;
-                sum_sq += diff * diff;
-            }
-        }
-    }
-    normalize_float(sum_sq.sqrt())
-}
-
 fn l2_between_points(a: &IndexedPoint, b: &IndexedPoint) -> f64 {
     let mut sum_sq = 0.0_f64;
     let len = point_len(a).min(point_len(b));
@@ -717,26 +531,6 @@ fn l2_between_points(a: &IndexedPoint, b: &IndexedPoint) -> f64 {
         sum_sq += diff * diff;
     }
     normalize_float(sum_sq.sqrt())
-}
-
-fn cosine_point_query(point: &IndexedPoint, query: &[f64], query_norm: f64) -> f64 {
-    if point.norm <= NORM_EPS || query_norm <= NORM_EPS {
-        return 0.0;
-    }
-    let mut dot = 0.0_f64;
-    match &point.coords {
-        StoredCoords::Full(vals) => {
-            for (&a, &b) in vals.iter().zip(query.iter()) {
-                dot += a * b;
-            }
-        }
-        StoredCoords::QuantizedI8 { scale, values } => {
-            for (&q, &b) in values.iter().zip(query.iter()) {
-                dot += (f64::from(q) * *scale) * b;
-            }
-        }
-    }
-    (dot / (point.norm * query_norm)).clamp(-1.0, 1.0)
 }
 
 fn cosine_between_points(a: &IndexedPoint, b: &IndexedPoint) -> f64 {

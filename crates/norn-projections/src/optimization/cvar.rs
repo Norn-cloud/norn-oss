@@ -21,7 +21,7 @@ use std::fmt;
 
 use norn_ir::JsonValue;
 
-use super::simplex::normalize_float;
+use super::solver::normalize_float;
 use super::solver::{
     DecisionVariable, LexicographicProblem, LinearConstraint, LinearObjective, LinearProgram,
     MilpProblem, ObjectiveSense,

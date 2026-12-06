@@ -144,7 +144,20 @@ pub const CRATES: &[CrateRule] = &[
         &["norn-ir", "norn-expr"],
         &["zen-engine", "serde", "thiserror"],
     ),
-    r0("norn-projections", &["norn-ir"], &[]),
+    r0(
+        "norn-projections",
+        &["norn-ir"],
+        &[
+            "anofox-forecast",
+            "microlp",
+            "nalgebra",
+            "ndarray",
+            "rapidfuzz",
+            "statrs",
+            "survival",
+            "vpsearch",
+        ],
+    ),
     r0(
         "norn-authz",
         &["norn-ir", "norn-projections"],

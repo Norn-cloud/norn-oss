@@ -1,17 +1,24 @@
-//! Observation bounds (censoring & truncation) and lifecycle survival models (#20).
+//! Observation bounds (censoring & truncation) and lifecycle survival models
+//! (#20, #207).
 //!
 //! Provides domain-agnostic observation-bound declarations
-//! ([`ObservationBoundsSpec`]), exact Kaplan-Meier survival & Nelson-Aalen
+//! ([`ObservationBoundsSpec`]), Kaplan-Meier survival & Nelson-Aalen
 //! cumulative hazard estimation with Greenwood variance and confidence bands
-//! ([`kaplan_meier`]), and Weibull AFT/MLE survival estimation
-//! ([`fit_weibull_survival`]) derived from entity lifecycle durations.
+//! ([`kaplan_meier`], backed by `survival::surv_analysis::survfitkm`), and
+//! Weibull AFT/MLE survival estimation ([`fit_weibull_survival`], backed by
+//! `survival::regression::survreg_fit` and `statrs`) derived from entity
+//! lifecycle durations.
 //!
-//! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
+//! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+use ndarray::Array2;
 use norn_ir::JsonValue;
+use statrs::distribution::{Continuous, ContinuousCDF, Normal, Weibull};
+use survival::regression::{SurvregControl, SurvregData, SurvregDistribution, survreg_fit};
+use survival::surv_analysis::{SurvfitKMData, SurvfitKMOptions, survfitkm};
 
 use super::{ln_gamma, normalize_float, usize_to_f64};
 
@@ -280,8 +287,10 @@ impl WeibullSurvivalFit {
         if !time.is_finite() || time <= 0.0 {
             return 1.0;
         }
-        let ratio = time / self.scale;
-        normalize_float((-ratio.powf(self.shape)).exp())
+        Weibull::new(self.shape, self.scale).map_or_else(
+            |_| normalize_float((-(time / self.scale).powf(self.shape)).exp()),
+            |dist| normalize_float(dist.sf(time)),
+        )
     }
 
     /// Evaluate instantaneous hazard rate `h(t) = (shape / scale) * (t / scale)^(shape - 1)`.
@@ -290,7 +299,23 @@ impl WeibullSurvivalFit {
         if !time.is_finite() || time <= 0.0 {
             return 0.0;
         }
-        normalize_float((self.shape / self.scale) * (time / self.scale).powf(self.shape - 1.0))
+        Weibull::new(self.shape, self.scale).map_or_else(
+            |_| {
+                normalize_float(
+                    (self.shape / self.scale) * (time / self.scale).powf(self.shape - 1.0),
+                )
+            },
+            |dist| {
+                let sf = dist.sf(time);
+                if sf <= TIME_TIE_TOL {
+                    normalize_float(
+                        (self.shape / self.scale) * (time / self.scale).powf(self.shape - 1.0),
+                    )
+                } else {
+                    normalize_float(dist.pdf(time) / sf)
+                }
+            },
+        )
     }
 
     /// Evaluate event-time quantile `t_p` satisfying `1 - S(t_p) = probability` for `probability in (0, 1)`.
@@ -302,7 +327,10 @@ impl WeibullSurvivalFit {
         if probability >= 1.0 {
             return f64::INFINITY;
         }
-        normalize_float(self.scale * (-(1.0 - probability).ln()).powf(1.0 / self.shape))
+        Weibull::new(self.shape, self.scale).map_or_else(
+            |_| normalize_float(self.scale * (-(1.0 - probability).ln()).powf(1.0 / self.shape)),
+            |dist| normalize_float(dist.inverse_cdf(probability)),
+        )
     }
 }
 
@@ -372,7 +400,8 @@ pub fn kaplan_meier(observations: &[CensoredObservation]) -> Result<SurvivalCurv
 }
 
 /// Compute the exact Kaplan-Meier survival curve with Greenwood variance and
-/// two-sided confidence bands at `confidence_level` in `(0.0, 1.0)`.
+/// two-sided confidence bands at `confidence_level` in `(0.0, 1.0)` via
+/// `survival::surv_analysis::survfitkm`.
 pub fn kaplan_meier_with_confidence(
     observations: &[CensoredObservation],
     confidence_level: f64,
@@ -395,81 +424,25 @@ pub fn kaplan_meier_with_confidence(
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let z = normal_quantile(0.5 + 0.5 * confidence_level);
+    let times: Vec<f64> = sorted.iter().map(|o| o.duration).collect();
+    let statuses: Vec<i32> = sorted.iter().map(|o| i32::from(o.event_observed)).collect();
+    let km_data = SurvfitKMData::right_censored(times, statuses).map_err(|_err| {
+        CensoringError::InvalidBoundsSpec("invalid survival observations for Kaplan-Meier")
+    })?;
+    let options = SurvfitKMOptions {
+        se_fit: true,
+        conf_int: confidence_level,
+        ..SurvfitKMOptions::default()
+    };
+    let fit = survfitkm(&km_data, &options).map_err(|_err| {
+        CensoringError::InvalidBoundsSpec("Kaplan-Meier estimation failed on supplied observations")
+    })?;
+
+    let z = Normal::standard().inverse_cdf(0.5 + 0.5 * confidence_level);
     let total_observations = sorted.len();
-    let mut at_risk = total_observations;
-    let mut survival = 1.0_f64;
-    let mut cum_hazard = 0.0_f64;
-    let mut greenwood_sum = 0.0_f64;
-    let mut total_events = 0_usize;
-    let mut total_censored = 0_usize;
-    let mut points = Vec::new();
-    let mut median_survival = None;
-
-    let mut rmst = 0.0_f64;
-    let mut prev_time = 0.0_f64;
-
-    let mut idx = 0_usize;
-    while idx < sorted.len() {
-        let Some(first) = sorted.get(idx) else {
-            break;
-        };
-        let t = first.duration;
-        let mut d = 0_usize;
-        let mut c = 0_usize;
-        while let Some(obs) = sorted.get(idx) {
-            if (obs.duration - t).abs() > TIME_TIE_TOL {
-                break;
-            }
-            if obs.event_observed {
-                d = d.saturating_add(1);
-            } else {
-                c = c.saturating_add(1);
-            }
-            idx = idx.saturating_add(1);
-        }
-
-        rmst += survival * (t - prev_time);
-        prev_time = t;
-        total_events = total_events.saturating_add(d);
-        total_censored = total_censored.saturating_add(c);
-
-        if d > 0 {
-            let n_f = super::usize_to_f64(at_risk);
-            let d_f = super::usize_to_f64(d);
-            let hazard = d_f / n_f;
-            cum_hazard += hazard;
-            survival *= 1.0 - hazard;
-            if at_risk > d {
-                greenwood_sum += d_f / (n_f * super::usize_to_f64(at_risk.saturating_sub(d)));
-            }
-            let greenwood_variance = if survival <= TIME_TIE_TOL {
-                0.0
-            } else {
-                survival * survival * greenwood_sum
-            };
-            let std_error = greenwood_variance.sqrt();
-            let lower_ci = (survival - z * std_error).clamp(0.0, 1.0);
-            let upper_ci = (survival + z * std_error).clamp(0.0, 1.0);
-            if median_survival.is_none() && survival <= 0.5 + TIME_TIE_TOL {
-                median_survival = Some(normalize_float(t));
-            }
-            points.push(SurvivalPoint {
-                time: normalize_float(t),
-                at_risk,
-                events: d,
-                censored: c,
-                hazard: normalize_float(hazard),
-                cumulative_hazard: normalize_float(cum_hazard),
-                survival: normalize_float(survival),
-                greenwood_variance: normalize_float(greenwood_variance),
-                std_error: normalize_float(std_error),
-                lower_ci: normalize_float(lower_ci),
-                upper_ci: normalize_float(upper_ci),
-            });
-        }
-        at_risk = at_risk.saturating_sub(d.saturating_add(c));
-    }
+    let total_events = sorted.iter().filter(|o| o.event_observed).count();
+    let total_censored = total_observations.saturating_sub(total_events);
+    let (points, median_survival, rmst) = extract_survival_points(&fit, z);
 
     Ok(SurvivalCurve {
         points,
@@ -482,8 +455,77 @@ pub fn kaplan_meier_with_confidence(
     })
 }
 
-/// Fit a right-censored Weibull AFT / MLE survival model via exact profile
-/// log-likelihood root finding on the shape parameter `k`.
+fn extract_survival_points(
+    fit: &survival::surv_analysis::SurvfitKMResult,
+    z: f64,
+) -> (Vec<SurvivalPoint>, Option<f64>, f64) {
+    let mut points = Vec::new();
+    let mut median_survival = None;
+    let mut rmst = 0.0_f64;
+    let mut prev_time = 0.0_f64;
+    let mut prev_surv = 1.0_f64;
+
+    for idx in 0..fit.time.len() {
+        let t = fit.time.get(idx).copied().unwrap_or(0.0);
+        let n_risk_f = fit.n_risk.get(idx).copied().unwrap_or(0.0);
+        let n_event_f = fit.n_event.get(idx).copied().unwrap_or(0.0);
+        let n_censor_f = fit.n_censor.get(idx).copied().unwrap_or(0.0);
+        let surv = fit.surv.get(idx).copied().unwrap_or(prev_surv);
+        let cum_hazard = fit.cumhaz.get(idx).copied().unwrap_or(0.0);
+
+        rmst += prev_surv * (t - prev_time);
+        prev_time = t;
+        prev_surv = surv;
+
+        let events = f64_to_usize_rounded(n_event_f);
+        if events > 0 {
+            let at_risk = f64_to_usize_rounded(n_risk_f);
+            let censored = f64_to_usize_rounded(n_censor_f);
+            let hazard = if n_risk_f > 0.0 {
+                n_event_f / n_risk_f
+            } else {
+                0.0
+            };
+            let log_se = fit
+                .std_err
+                .as_ref()
+                .and_then(|errs| errs.get(idx).copied())
+                .unwrap_or(0.0);
+            let greenwood_variance = if surv <= TIME_TIE_TOL || !log_se.is_finite() {
+                0.0
+            } else if fit.logse {
+                let se_surv = surv * log_se;
+                se_surv * se_surv
+            } else {
+                log_se * log_se
+            };
+            let std_error = greenwood_variance.sqrt();
+            let lower_ci = (surv - z * std_error).clamp(0.0, 1.0);
+            let upper_ci = (surv + z * std_error).clamp(0.0, 1.0);
+            if median_survival.is_none() && surv <= 0.5 + TIME_TIE_TOL {
+                median_survival = Some(normalize_float(t));
+            }
+            points.push(SurvivalPoint {
+                time: normalize_float(t),
+                at_risk,
+                events,
+                censored,
+                hazard: normalize_float(hazard),
+                cumulative_hazard: normalize_float(cum_hazard),
+                survival: normalize_float(surv),
+                greenwood_variance: normalize_float(greenwood_variance),
+                std_error: normalize_float(std_error),
+                lower_ci: normalize_float(lower_ci),
+                upper_ci: normalize_float(upper_ci),
+            });
+        }
+    }
+
+    (points, median_survival, rmst)
+}
+
+/// Fit a right-censored Weibull AFT / MLE survival model via
+/// `survival::regression::survreg_fit`.
 pub fn fit_weibull_survival(
     observations: &[CensoredObservation],
 ) -> Result<WeibullSurvivalFit, CensoringError> {
@@ -499,52 +541,57 @@ pub fn fit_weibull_survival(
     let censored_used = observations.len().saturating_sub(events_used);
     let d_f = usize_to_f64(events_used);
 
-    let mean_ln_all: f64 = observations.iter().map(|o| o.duration.ln()).sum::<f64>()
-        / usize_to_f64(observations.len());
-    let time_scale = mean_ln_all.exp();
-    let scaled_ln: Vec<(f64, bool)> = observations
+    let min_ln = observations
         .iter()
-        .map(|o| ((o.duration / time_scale).ln(), o.event_observed))
-        .collect();
-
-    let mean_event_ln: f64 = scaled_ln
-        .iter()
-        .filter(|&&(_, ev)| ev)
-        .map(|&(ln_x, _)| ln_x)
-        .sum::<f64>()
-        / d_f;
-
-    let min_ln = scaled_ln
-        .iter()
-        .map(|&(ln_x, _)| ln_x)
+        .map(|o| o.duration.ln())
         .fold(f64::INFINITY, f64::min);
-    let max_ln = scaled_ln
+    let max_ln = observations
         .iter()
-        .map(|&(ln_x, _)| ln_x)
+        .map(|o| o.duration.ln())
         .fold(f64::NEG_INFINITY, f64::max);
 
-    let shape = if (max_ln - min_ln).abs() <= 1e-12 {
-        1.0
+    let (shape, scale, log_likelihood) = if (max_ln - min_ln).abs() <= TIME_TIE_TOL {
+        let constant_dur = observations.first().map_or(1.0, |o| o.duration);
+        let scale = constant_dur * usize_to_f64(observations.len()) / d_f;
+        let ll = -d_f * scale.ln() - d_f;
+        (1.0, scale, ll)
     } else {
-        solve_weibull_shape(&scaled_ln, mean_event_ln)?
-    };
-
-    let sum_xk: f64 = scaled_ln
-        .iter()
-        .map(|&(ln_x, _)| (shape * ln_x).exp())
-        .sum();
-    let scale_norm = (sum_xk / d_f).powf(1.0 / shape);
-    let scale = time_scale * scale_norm;
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(CensoringError::NonConvergentWeibull);
-    }
-
-    let mut log_likelihood = d_f * shape.ln() - d_f * shape * scale.ln() - d_f;
-    for obs in observations {
-        if obs.event_observed {
-            log_likelihood += (shape - 1.0) * obs.duration.ln();
+        let times: Vec<f64> = observations.iter().map(|o| o.duration).collect();
+        let statuses: Vec<i32> = observations
+            .iter()
+            .map(|o| i32::from(o.event_observed))
+            .collect();
+        let design = Array2::ones((observations.len(), 1));
+        let data = SurvregData::try_new(times, statuses, design, None, None, None, None, None)
+            .map_err(|_err| CensoringError::NonConvergentWeibull)?;
+        let dist = SurvregDistribution::from_name("weibull", None)
+            .map_err(|_err| CensoringError::NonConvergentWeibull)?;
+        let control = SurvregControl::default();
+        let fit = survreg_fit(&data, &dist, None, 0.0, &control, false)
+            .map_err(|_err| CensoringError::NonConvergentWeibull)?;
+        if !fit.converged {
+            return Err(CensoringError::NonConvergentWeibull);
         }
-    }
+        let aft_location = fit
+            .coefficients
+            .first()
+            .copied()
+            .ok_or(CensoringError::NonConvergentWeibull)?;
+        let aft_scale = fit
+            .scale
+            .first()
+            .copied()
+            .ok_or(CensoringError::NonConvergentWeibull)?;
+        if !aft_location.is_finite() || !aft_scale.is_finite() || aft_scale <= 0.0 {
+            return Err(CensoringError::NonConvergentWeibull);
+        }
+        let shape = 1.0 / aft_scale;
+        let scale = aft_location.exp();
+        if !shape.is_finite() || shape <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+            return Err(CensoringError::NonConvergentWeibull);
+        }
+        (shape, scale, fit.log_likelihood)
+    };
 
     let median_survival = scale * 2.0_f64.ln().powf(1.0 / shape);
     let mean_survival = scale * ln_gamma(1.0 + 1.0 / shape).exp();
@@ -560,6 +607,27 @@ pub fn fit_weibull_survival(
         events_used,
         censored_used,
     })
+}
+
+fn f64_to_usize_rounded(value: f64) -> usize {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    let rounded = value.round();
+    let mut lo = 0_usize;
+    let mut hi = 1_usize;
+    while usize_to_f64(hi) < rounded && hi < usize::MAX / 2 {
+        hi = hi.saturating_mul(2);
+    }
+    while lo < hi {
+        let mid = lo.saturating_add(hi.saturating_sub(lo).checked_div(2).unwrap_or(0));
+        if usize_to_f64(mid) < rounded {
+            lo = mid.saturating_add(1);
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 fn validate_observations(
@@ -590,124 +658,4 @@ fn validate_observations(
         }
     }
     Ok(())
-}
-
-/// Solve the strictly decreasing profile score equation
-/// `g(k) = 1/k + mean_event_ln - (sum x_i^k ln x_i) / (sum x_i^k) = 0`.
-fn solve_weibull_shape(
-    scaled_ln: &[(f64, bool)],
-    mean_event_ln: f64,
-) -> Result<f64, CensoringError> {
-    let score = |k: f64| -> (f64, f64) {
-        let max_exp = scaled_ln
-            .iter()
-            .map(|&(ln_x, _)| k * ln_x)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let mut s0 = 0.0_f64;
-        let mut s1 = 0.0_f64;
-        let mut s2 = 0.0_f64;
-        for &(ln_x, _) in scaled_ln {
-            let w = (k * ln_x - max_exp).exp();
-            s0 += w;
-            s1 += w * ln_x;
-            s2 += w * ln_x * ln_x;
-        }
-        let ratio = s1 / s0;
-        let g = (1.0 / k) + mean_event_ln - ratio;
-        let var_ln = (s2 / s0) - ratio * ratio;
-        let dg = -(1.0 / (k * k)) - var_ln.max(0.0);
-        (g, dg)
-    };
-
-    let mut lo = 1e-4_f64;
-    let mut hi = 1.0_f64;
-    while score(hi).0 > 0.0 && hi < 1e4 {
-        lo = hi;
-        hi *= 2.0;
-    }
-    while score(lo).0 < 0.0 && lo > 1e-8 {
-        hi = lo;
-        lo *= 0.5;
-    }
-
-    let (g_lo, _) = score(lo);
-    let (g_hi, _) = score(hi);
-    if !g_lo.is_finite() || !g_hi.is_finite() || g_lo < 0.0 || g_hi > 0.0 {
-        return Err(CensoringError::NonConvergentWeibull);
-    }
-
-    let mut k = f64::midpoint(lo, hi);
-    for _ in 0..80 {
-        let (g, dg) = score(k);
-        if g.abs() <= 1e-12 || (hi - lo) <= 1e-12 * k.max(1.0) {
-            return Ok(k);
-        }
-        if g > 0.0 {
-            lo = k;
-        } else {
-            hi = k;
-        }
-        let newton = if dg.abs() > 1e-15 { k - g / dg } else { k };
-        if newton > lo && newton < hi && newton.is_finite() {
-            k = newton;
-        } else {
-            k = f64::midpoint(lo, hi);
-        }
-    }
-    Ok(k)
-}
-
-/// Acklam's rational approximation to the standard normal inverse CDF `Phi^{-1}(p)`,
-/// accurate to `< 1.15e-9` across `(0, 1)`.
-fn normal_quantile(p: f64) -> f64 {
-    const A: [f64; 6] = [
-        -3.969_683_028_665_376e1,
-        2.209_460_984_245_205e2,
-        -2.759_285_104_469_687e2,
-        1.383_577_518_672_69e2,
-        -3.066_479_806_614_716e1,
-        2.506_628_277_459_239e0,
-    ];
-    const B: [f64; 5] = [
-        -5.447_609_879_822_406e1,
-        1.615_858_368_580_409e2,
-        -1.556_989_798_598_866e2,
-        6.680_131_188_771_972e1,
-        -1.328_068_155_288_572e1,
-    ];
-    const C: [f64; 6] = [
-        -7.784_894_002_430_293e-3,
-        -3.223_964_580_411_365e-1,
-        -2.400_758_277_161_838e0,
-        -2.549_732_539_343_734e0,
-        4.374_664_141_464_968e0,
-        2.938_163_982_698_783e0,
-    ];
-    const D: [f64; 4] = [
-        7.784_695_709_041_462e-3,
-        3.224_671_290_700_398e-1,
-        2.445_134_137_142_996e0,
-        3.754_408_661_907_416e0,
-    ];
-    const P_LOW: f64 = 0.02425;
-    const P_HIGH: f64 = 1.0 - P_LOW;
-    let [a0, a1, a2, a3, a4, a5] = A;
-    let [b0, b1, b2, b3, b4] = B;
-    let [c0, c1, c2, c3, c4, c5] = C;
-    let [d0, d1, d2, d3] = D;
-
-    if p < P_LOW {
-        let q = (-2.0 * p.ln()).sqrt();
-        (((((c0 * q + c1) * q + c2) * q + c3) * q + c4) * q + c5)
-            / ((((d0 * q + d1) * q + d2) * q + d3) * q + 1.0)
-    } else if p <= P_HIGH {
-        let q = p - 0.5;
-        let r = q * q;
-        (((((a0 * r + a1) * r + a2) * r + a3) * r + a4) * r + a5) * q
-            / (((((b0 * r + b1) * r + b2) * r + b3) * r + b4) * r + 1.0)
-    } else {
-        let q = (-2.0 * (1.0 - p).ln()).sqrt();
-        -(((((c0 * q + c1) * q + c2) * q + c3) * q + c4) * q + c5)
-            / ((((d0 * q + d1) * q + d2) * q + d3) * q + 1.0)
-    }
 }

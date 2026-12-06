@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::JsonValue;
 use norn_ir::canonical::domain_hash_hex;
 
-use super::simplex::normalize_float;
+use super::solver::normalize_float;
 use super::solver::{
     DecisionVariable, LexicographicOutcome, LexicographicProblem, LexicographicStage,
     LinearConstraint, LinearObjective, ObjectiveSense, SolveError, SolverConfig, VariableKind,

@@ -1,17 +1,20 @@
-//! Hierarchical `MinT` / WLS-Shrinkage coherent forecast reconciliation (#20).
+//! Hierarchical `MinT` / WLS-Shrinkage coherent forecast reconciliation (#20, #207).
 //!
 //! Enforces exact summing-matrix additivity (`S * b_tilde == y_tilde`) across
 //! Norn's entity hierarchies (`METRIC-ADDITIVITY-1`, for example
-//! `SKU -> Category -> Store -> Total`).
+//! `SKU -> Category -> Store -> Total`), backed by `nalgebra` dense linear algebra.
 //!
-//! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
+//! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::collections::BTreeMap;
 
+use nalgebra::{DMatrix, DVector};
+
 use super::forecast::ForecastError;
-use super::{invert_matrix, normalize_float, usize_to_f64};
+use super::{normalize_float, usize_to_f64};
 
 const VARIANCE_RIDGE: f64 = 1e-9;
+const SINGULAR_TOL: f64 = 1e-12;
 
 /// Hierarchical entity tree specification enforcing `METRIC-ADDITIVITY-1`
 /// (`y = S * b`).
@@ -101,23 +104,36 @@ pub fn reconcile_hierarchy(
         }
     }
 
-    let (w_inv, shrinkage_lambda) = build_weight_inverse(spec, residuals, method)?;
-    let st_winv = mat_transpose_mul(&spec.summing_matrix, &w_inv, b, m);
-    let gram = mat_mul(&st_winv, &spec.summing_matrix, b, m, b);
-    let gram_inv = invert_matrix(&gram).ok_or(ForecastError::SingularReconciliationMatrix)?;
-    let rhs = mat_vec_mul(&st_winv, base_forecasts);
-    let bottom_vector: Vec<f64> = mat_vec_mul(&gram_inv, &rhs)
-        .into_iter()
-        .map(normalize_float)
-        .collect();
+    let s_mat = DMatrix::from_fn(m, b, |r, c| {
+        spec.summing_matrix
+            .get(r)
+            .and_then(|row| row.get(c))
+            .copied()
+            .unwrap_or(0.0)
+    });
+    let base_vec = DVector::from_column_slice(base_forecasts);
+    let (w_inv, shrinkage_lambda) = build_weight_inverse(spec, &s_mat, residuals, method)?;
+    let mut st_winv = DMatrix::zeros(b, m);
+    st_winv.gemm(1.0, &s_mat.transpose(), &w_inv, 0.0);
+    let mut gram = DMatrix::zeros(b, b);
+    gram.gemm(1.0, &st_winv, &s_mat, 0.0);
+    if gram.determinant().abs() <= SINGULAR_TOL {
+        return Err(ForecastError::SingularReconciliationMatrix);
+    }
+    let mut rhs = DVector::zeros(b);
+    rhs.gemv(1.0, &st_winv, &base_vec, 0.0);
+    let solved = gram
+        .lu()
+        .solve(&rhs)
+        .ok_or(ForecastError::SingularReconciliationMatrix)?;
+    let bottom_vector: Vec<f64> = solved.iter().copied().map(normalize_float).collect();
+    let bottom_dvec = DVector::from_column_slice(&bottom_vector);
+    let mut raw_reconciled = DVector::zeros(m);
+    raw_reconciled.gemv(1.0, &s_mat, &bottom_dvec, 0.0);
 
     let mut reconciled_vector = Vec::with_capacity(m);
     let mut max_coherence_error = 0.0_f64;
-    for s_row in &spec.summing_matrix {
-        let mut acc = 0.0_f64;
-        for (j, &s_ij) in s_row.iter().enumerate() {
-            acc += s_ij * bottom_vector.get(j).copied().unwrap_or(0.0);
-        }
+    for &acc in raw_reconciled.iter() {
         let val = normalize_float(acc);
         max_coherence_error = max_coherence_error.max((val - acc).abs());
         reconciled_vector.push(val);
@@ -146,87 +162,26 @@ pub fn reconcile_hierarchy(
     })
 }
 
-fn mat_transpose_mul(s: &[Vec<f64>], w_inv: &[Vec<f64>], b: usize, m: usize) -> Vec<Vec<f64>> {
-    let mut out = vec![vec![0.0_f64; m]; b];
-    for j in 0..b {
-        for k in 0..m {
-            let mut acc = 0.0_f64;
-            for i in 0..m {
-                let s_ij = s.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
-                let wi_ik = w_inv.get(i).and_then(|r| r.get(k)).copied().unwrap_or(0.0);
-                acc += s_ij * wi_ik;
-            }
-            if let Some(cell) = out.get_mut(j).and_then(|r| r.get_mut(k)) {
-                *cell = acc;
-            }
-        }
-    }
-    out
-}
-
-fn mat_mul(
-    a: &[Vec<f64>],
-    b_mat: &[Vec<f64>],
-    rows: usize,
-    inner: usize,
-    cols: usize,
-) -> Vec<Vec<f64>> {
-    let mut out = vec![vec![0.0_f64; cols]; rows];
-    for r in 0..rows {
-        for c in 0..cols {
-            let mut acc = 0.0_f64;
-            for k in 0..inner {
-                let lhs = a.get(r).and_then(|row| row.get(k)).copied().unwrap_or(0.0);
-                let rhs = b_mat
-                    .get(k)
-                    .and_then(|row| row.get(c))
-                    .copied()
-                    .unwrap_or(0.0);
-                acc += lhs * rhs;
-            }
-            if let Some(cell) = out.get_mut(r).and_then(|row| row.get_mut(c)) {
-                *cell = acc;
-            }
-        }
-    }
-    out
-}
-
-fn mat_vec_mul(mat: &[Vec<f64>], vec_x: &[f64]) -> Vec<f64> {
-    mat.iter()
-        .map(|row| {
-            row.iter()
-                .zip(vec_x.iter())
-                .map(|(&a, &b)| a * b)
-                .sum::<f64>()
-        })
-        .collect()
-}
-
-fn diag_inv_from_weights(weights: &[f64]) -> Vec<Vec<f64>> {
-    let m = weights.len();
-    let mut out = vec![vec![0.0_f64; m]; m];
-    for (i, &w) in weights.iter().enumerate() {
-        if let Some(cell) = out.get_mut(i).and_then(|r| r.get_mut(i)) {
-            *cell = 1.0 / w.max(VARIANCE_RIDGE);
-        }
-    }
-    out
+fn diag_inv_from_weights(weights: &[f64]) -> DMatrix<f64> {
+    let diag = DVector::from_iterator(
+        weights.len(),
+        weights.iter().map(|&w| 1.0 / w.max(VARIANCE_RIDGE)),
+    );
+    DMatrix::from_diagonal(&diag)
 }
 
 fn build_weight_inverse(
     spec: &HierarchySpec,
+    s_mat: &DMatrix<f64>,
     residuals: Option<&[Vec<f64>]>,
     method: ReconciliationMethod,
-) -> Result<(Vec<Vec<f64>>, Option<f64>), ForecastError> {
+) -> Result<(DMatrix<f64>, Option<f64>), ForecastError> {
     let m = spec.node_names.len();
     match method {
-        ReconciliationMethod::Ols => Ok((diag_inv_from_weights(&vec![1.0; m]), None)),
+        ReconciliationMethod::Ols => Ok((DMatrix::identity(m, m), None)),
         ReconciliationMethod::WlsStructural => {
-            let weights: Vec<f64> = spec
-                .summing_matrix
-                .iter()
-                .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
+            let weights: Vec<f64> = (0..m)
+                .map(|r| s_mat.row(r).iter().map(|v| v.abs()).sum::<f64>())
                 .collect();
             Ok((diag_inv_from_weights(&weights), None))
         }
@@ -250,33 +205,21 @@ fn build_weight_inverse(
             let res = validate_residuals(residuals, m)?;
             let t_len = res.len();
             let t_f = usize_to_f64(t_len);
-
-            let mut cov = vec![vec![0.0_f64; m]; m];
+            let res_mat = DMatrix::from_fn(t_len, m, |r, c| {
+                res.get(r)
+                    .and_then(|row| row.get(c))
+                    .copied()
+                    .unwrap_or(0.0)
+            });
+            let mut cov = DMatrix::zeros(m, m);
+            cov.gemm(1.0 / t_f, &res_mat.transpose(), &res_mat, 0.0);
+            let mut diag_vars = Vec::with_capacity(m);
             for i in 0..m {
-                for j in 0..m {
-                    let s: f64 = res
-                        .iter()
-                        .map(|row| {
-                            let ei = row.get(i).copied().unwrap_or(0.0);
-                            let ej = row.get(j).copied().unwrap_or(0.0);
-                            ei * ej
-                        })
-                        .sum::<f64>()
-                        / t_f;
-                    if let Some(cell) = cov.get_mut(i).and_then(|r| r.get_mut(j)) {
-                        *cell = if i == j { s.max(VARIANCE_RIDGE) } else { s };
-                    }
+                if let Some(cell) = cov.get_mut((i, i)) {
+                    *cell = cell.max(VARIANCE_RIDGE);
+                    diag_vars.push(*cell);
                 }
             }
-
-            let diag_vars: Vec<f64> = (0..m)
-                .map(|i| {
-                    cov.get(i)
-                        .and_then(|r| r.get(i))
-                        .copied()
-                        .unwrap_or(VARIANCE_RIDGE)
-                })
-                .collect();
             let stds: Vec<f64> = diag_vars.iter().map(|v| v.sqrt()).collect();
 
             let mut num = 0.0_f64;
@@ -286,8 +229,7 @@ fn build_weight_inverse(
                 let si = stds.get(i).copied().unwrap_or(1.0);
                 for j in i.saturating_add(1)..m {
                     let sj = stds.get(j).copied().unwrap_or(1.0);
-                    let r_ij =
-                        cov.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0) / (si * sj);
+                    let r_ij = cov.get((i, j)).copied().unwrap_or(0.0) / (si * sj);
                     let sum_sq: f64 = res
                         .iter()
                         .map(|row| {
@@ -308,15 +250,19 @@ fn build_weight_inverse(
             };
 
             let mut shrunk = cov;
-            for (i, row) in shrunk.iter_mut().enumerate() {
-                for (j, cell) in row.iter_mut().enumerate() {
-                    if i != j {
+            for i in 0..m {
+                for j in 0..m {
+                    if i != j
+                        && let Some(cell) = shrunk.get_mut((i, j))
+                    {
                         *cell *= 1.0 - lambda;
                     }
                 }
             }
 
-            if let Some(inv) = invert_matrix(&shrunk) {
+            if shrunk.determinant().abs() > SINGULAR_TOL
+                && let Some(inv) = shrunk.try_inverse()
+            {
                 Ok((inv, Some(normalize_float(lambda))))
             } else {
                 Ok((diag_inv_from_weights(&diag_vars), Some(1.0)))

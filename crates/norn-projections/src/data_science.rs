@@ -107,167 +107,56 @@ pub(super) fn canonical_value(value: f64) -> f64 {
     }
 }
 
-/// Deterministic square matrix inversion via Gauss-Jordan elimination with
-/// partial pivoting. Returns `None` if the matrix is non-square, empty,
-/// non-finite, or numerically singular.
+/// Deterministic square matrix inversion via `nalgebra` LU decomposition.
+/// Returns `None` if the matrix is non-square, empty, non-finite, or
+/// numerically singular.
 pub(super) fn invert_matrix(matrix: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     let n = matrix.len();
     if n == 0 {
         return None;
     }
-    let mut aug: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for (r, row) in matrix.iter().enumerate() {
+    let mut data = Vec::with_capacity(n.saturating_mul(n));
+    for row in matrix {
         if row.len() != n {
             return None;
         }
-        let mut ext = Vec::with_capacity(n.saturating_mul(2));
         for &val in row {
             if !val.is_finite() {
                 return None;
             }
-            ext.push(val);
+            data.push(val);
         }
+    }
+    let mat = nalgebra::DMatrix::from_row_slice(n, n, &data);
+    if mat.determinant().abs() <= PIVOT_SINGULAR_TOL {
+        return None;
+    }
+    let inv = mat.try_inverse()?;
+    let mut out = Vec::with_capacity(n);
+    for r in 0..n {
+        let mut row = Vec::with_capacity(n);
         for c in 0..n {
-            ext.push(if r == c { 1.0 } else { 0.0 });
-        }
-        aug.push(ext);
-    }
-
-    let width = n.saturating_mul(2);
-    for col in 0..n {
-        let mut pivot_row = col;
-        let mut best_abs = 0.0_f64;
-        for (r, row) in aug.iter().enumerate().skip(col) {
-            let val = row.get(col).copied().unwrap_or(0.0).abs();
-            if val > best_abs {
-                best_abs = val;
-                pivot_row = r;
-            }
-        }
-        if best_abs <= PIVOT_SINGULAR_TOL || !best_abs.is_finite() {
-            return None;
-        }
-        if pivot_row != col {
-            aug.swap(col, pivot_row);
-        }
-
-        let pivot = aug.get(col).and_then(|row| row.get(col)).copied()?;
-        if let Some(prow) = aug.get_mut(col) {
-            for entry in prow.iter_mut() {
-                *entry /= pivot;
-            }
-        }
-
-        let pivot_snapshot = aug.get(col)?.clone();
-        for (r, row) in aug.iter_mut().enumerate() {
-            if r == col {
-                continue;
-            }
-            let factor = row.get(col).copied().unwrap_or(0.0);
-            if factor.abs() <= ZERO_SNAP_TOL {
-                continue;
-            }
-            for c in col..width {
-                let pv = pivot_snapshot.get(c).copied().unwrap_or(0.0);
-                if let Some(cell) = row.get_mut(c) {
-                    *cell -= factor * pv;
-                }
-            }
-        }
-    }
-
-    let mut inv = Vec::with_capacity(n);
-    for row in &aug {
-        let mut out_row = Vec::with_capacity(n);
-        for c in n..width {
-            let v = row.get(c).copied().unwrap_or(0.0);
+            let v = inv.get((r, c)).copied().unwrap_or(0.0);
             if !v.is_finite() {
                 return None;
             }
-            out_row.push(normalize_float(v));
+            row.push(normalize_float(v));
         }
-        inv.push(out_row);
+        out.push(row);
     }
-    Some(inv)
+    Some(out)
 }
 
-/// Natural logarithm of the Gamma function via the 9-term Lanczos approximation,
-/// accurate to ~14 digits for `x > 0`.
+/// Natural logarithm of the Gamma function via `statrs`.
 pub(super) fn ln_gamma(x: f64) -> f64 {
-    const COEFFS: [f64; 9] = [
-        0.999_999_999_999_809_9,
-        676.520_368_121_885_1,
-        -1_259.139_216_722_402_8,
-        771.323_428_777_653_1,
-        -176.615_029_162_140_6,
-        12.507_343_278_686_905,
-        -0.138_571_095_265_720_12,
-        9.984_369_578_019_572e-6,
-        1.505_632_735_149_311_6e-7,
-    ];
-    let z = x - 1.0;
-    let [c0, rest @ ..] = COEFFS;
-    let mut sum = c0;
-    for (idx, &coeff) in rest.iter().enumerate() {
-        sum += coeff / (z + usize_to_f64(idx.saturating_add(1)));
-    }
-    let t = z + 7.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + sum.ln()
+    statrs::function::gamma::ln_gamma(x)
 }
 
-/// Regularized upper incomplete gamma function `Q(a, x) = Gamma(a, x) / Gamma(a)`.
+/// Regularized upper incomplete gamma function `Q(a, x) = Gamma(a, x) / Gamma(a)`
+/// via `statrs`.
 pub(super) fn regularized_gamma_q(a: f64, x: f64) -> f64 {
     if x <= 0.0 {
         return 1.0;
     }
-    if x < a + 1.0 {
-        1.0 - gamma_series_p(a, x)
-    } else {
-        gamma_cf_q(a, x)
-    }
-}
-
-fn gamma_series_p(a: f64, x: f64) -> f64 {
-    let gln = ln_gamma(a);
-    let mut ap = a;
-    let mut term = 1.0 / a;
-    let mut sum = term;
-    for _ in 0..200 {
-        ap += 1.0;
-        term *= x / ap;
-        sum += term;
-        if term.abs() < sum.abs() * 1e-14 {
-            break;
-        }
-    }
-    sum * (-x + a * x.ln() - gln).exp()
-}
-
-fn gamma_cf_q(shape: f64, x_val: f64) -> f64 {
-    const FPMIN: f64 = 1e-300;
-    let gln = ln_gamma(shape);
-    let mut denom = x_val + 1.0 - shape;
-    let mut cf_c = 1.0 / FPMIN;
-    let mut cf_d = 1.0 / denom;
-    let mut acc = cf_d;
-    for step in 1_usize..=200 {
-        let step_f = usize_to_f64(step);
-        let coeff = -step_f * (step_f - shape);
-        denom += 2.0;
-        cf_d = coeff * cf_d + denom;
-        if cf_d.abs() < FPMIN {
-            cf_d = FPMIN;
-        }
-        cf_c = denom + coeff / cf_c;
-        if cf_c.abs() < FPMIN {
-            cf_c = FPMIN;
-        }
-        cf_d = 1.0 / cf_d;
-        let factor = cf_d * cf_c;
-        acc *= factor;
-        if (factor - 1.0).abs() < 1e-14 {
-            break;
-        }
-    }
-    (-x_val + shape * x_val.ln() - gln).exp() * acc
+    statrs::function::gamma::gamma_ur(a, x)
 }

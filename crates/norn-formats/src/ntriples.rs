@@ -89,8 +89,8 @@ pub struct Triple {
     pub object: Term,
 }
 
-/// Parse an N-Triples document. Comments and blank lines are skipped;
-/// duplicate statements are kept once.
+/// Parse an N-Triples document using `oxttl::NTriplesParser`. Comments and
+/// blank lines are skipped; duplicate statements are kept once.
 ///
 /// # Errors
 ///
@@ -100,21 +100,57 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Triple>, String> {
         return Err(format!("document exceeds {MAX_INPUT_BYTES} bytes"));
     }
     let text = std::str::from_utf8(bytes).map_err(|error| format!("not UTF-8: {error}"))?;
-    let mut triples = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let number = index.saturating_add(1);
         if line.len() > MAX_LINE_BYTES {
             return Err(format!("line {number}: longer than {MAX_LINE_BYTES} bytes"));
         }
-        let mut cursor = Cursor::new(line);
-        cursor.skip_space();
-        if cursor.done() || cursor.peek() == Some('#') {
-            continue;
-        }
-        let triple = cursor
-            .triple()
-            .map_err(|error| format!("line {number}: {error}"))?;
-        triples.push(triple);
+    }
+    let mut triples = Vec::new();
+    for result in oxttl::NTriplesParser::new().for_slice(bytes) {
+        let triple = result.map_err(|error| {
+            let line = error.location().start.line.saturating_add(1);
+            let detail = error.to_string();
+            if detail.contains("No scheme found") || detail.contains("relative IRI") {
+                format!("line {line}: IRI is not absolute ({detail})")
+            } else {
+                format!("line {line}: {detail}")
+            }
+        })?;
+        let subject = match triple.subject {
+            oxrdf::NamedOrBlankNode::NamedNode(iri) => {
+                let s = iri.into_string();
+                validate_absolute_iri(&s)?;
+                Term::Iri(s)
+            }
+            oxrdf::NamedOrBlankNode::BlankNode(blank) => Term::Blank(blank.into_string()),
+        };
+        let predicate = triple.predicate.into_string();
+        validate_absolute_iri(&predicate)?;
+        let object = match triple.object {
+            oxrdf::Term::NamedNode(iri) => {
+                let s = iri.into_string();
+                validate_absolute_iri(&s)?;
+                Term::Iri(s)
+            }
+            oxrdf::Term::BlankNode(blank) => Term::Blank(blank.into_string()),
+            oxrdf::Term::Literal(literal) => {
+                let value = literal.value().to_owned();
+                let datatype = literal.datatype().as_str().to_owned();
+                validate_absolute_iri(&datatype)?;
+                let language = literal.language().map(str::to_ascii_lowercase);
+                Term::Literal {
+                    value,
+                    datatype,
+                    language,
+                }
+            }
+        };
+        triples.push(Triple {
+            subject,
+            predicate,
+            object,
+        });
         if triples.len() > MAX_TRIPLES {
             return Err(format!("more than {MAX_TRIPLES} statements"));
         }
@@ -124,217 +160,17 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Triple>, String> {
     Ok(triples)
 }
 
-fn is_disallowed_iri_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\'
-        )
-}
-
-struct Cursor<'a> {
-    chars: std::iter::Peekable<std::str::Chars<'a>>,
-}
-
-impl<'a> Cursor<'a> {
-    fn new(line: &'a str) -> Self {
-        Self {
-            chars: line.chars().peekable(),
-        }
+fn validate_absolute_iri(iri: &str) -> Result<(), String> {
+    let scheme = iri.split_once(':').map(|(scheme, _)| scheme);
+    if !scheme.is_some_and(|scheme| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    }) {
+        return Err(format!("IRI <{iri}> is not absolute"));
     }
-
-    fn peek(&mut self) -> Option<char> {
-        self.chars.peek().copied()
-    }
-
-    fn done(&mut self) -> bool {
-        self.peek().is_none()
-    }
-
-    fn skip_space(&mut self) {
-        while matches!(self.peek(), Some(' ' | '\t')) {
-            self.chars.next();
-        }
-    }
-
-    fn expect(&mut self, wanted: char) -> Result<(), String> {
-        match self.chars.next() {
-            Some(found) if found == wanted => Ok(()),
-            Some(found) => Err(format!("expected {wanted:?}, found {found:?}")),
-            None => Err(format!("expected {wanted:?}, found end of line")),
-        }
-    }
-
-    fn triple(&mut self) -> Result<Triple, String> {
-        let subject = match self.peek() {
-            Some('<') => Term::Iri(self.iri()?),
-            Some('_') => Term::Blank(self.blank()?),
-            _ => return Err("a subject is an IRI or a blank node".into()),
-        };
-        self.skip_space();
-        if self.peek() != Some('<') {
-            return Err("a predicate is an IRI".into());
-        }
-        let predicate = self.iri()?;
-        self.skip_space();
-        let object = match self.peek() {
-            Some('<') => Term::Iri(self.iri()?),
-            Some('_') => Term::Blank(self.blank()?),
-            Some('"') => self.literal()?,
-            _ => return Err("an object is an IRI, a blank node or a literal".into()),
-        };
-        self.skip_space();
-        self.expect('.')?;
-        self.skip_space();
-        match self.peek() {
-            None | Some('#') => Ok(Triple {
-                subject,
-                predicate,
-                object,
-            }),
-            Some(found) => Err(format!("unexpected {found:?} after the final '.'")),
-        }
-    }
-
-    fn iri(&mut self) -> Result<String, String> {
-        self.expect('<')?;
-        let mut iri = String::new();
-        loop {
-            match self.chars.next() {
-                Some('>') => break,
-                Some('\\') => {
-                    let c = self.unicode_escape()?;
-                    if is_disallowed_iri_char(c) {
-                        return Err(format!("character {c:?} is not allowed in an IRI"));
-                    }
-                    iri.push(c);
-                }
-                Some(c) if is_disallowed_iri_char(c) => {
-                    return Err(format!("character {c:?} is not allowed in an IRI"));
-                }
-                Some(c) => iri.push(c),
-                None => return Err("unterminated IRI".into()),
-            }
-        }
-        let scheme = iri.split_once(':').map(|(scheme, _)| scheme);
-        if !scheme.is_some_and(|scheme| {
-            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        }) {
-            return Err(format!("IRI <{iri}> is not absolute"));
-        }
-        Ok(iri)
-    }
-
-    fn blank(&mut self) -> Result<String, String> {
-        self.expect('_')?;
-        self.expect(':')?;
-        let mut label = String::new();
-        while let Some(c) = self.peek() {
-            if c.is_alphanumeric() || matches!(c, '_' | '-') {
-                label.push(c);
-                self.chars.next();
-            } else {
-                break;
-            }
-        }
-        if label.is_empty() {
-            return Err("empty blank node label".into());
-        }
-        Ok(label)
-    }
-
-    fn literal(&mut self) -> Result<Term, String> {
-        self.expect('"')?;
-        let mut value = String::new();
-        loop {
-            match self.chars.next() {
-                Some('"') => break,
-                Some('\\') => value.push(self.escape()?),
-                Some('\n' | '\r') => return Err("raw line break in a literal".into()),
-                Some(c) => value.push(c),
-                None => return Err("unterminated literal".into()),
-            }
-        }
-        match self.peek() {
-            Some('@') => {
-                self.chars.next();
-                let mut language = String::new();
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_alphanumeric() || c == '-' {
-                        language.push(c.to_ascii_lowercase());
-                        self.chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                if language.is_empty() {
-                    return Err("empty language tag".into());
-                }
-                Ok(Term::Literal {
-                    value,
-                    datatype: RDF_LANG_STRING.to_owned(),
-                    language: Some(language),
-                })
-            }
-            Some('^') => {
-                self.expect('^')?;
-                self.expect('^')?;
-                Ok(Term::Literal {
-                    value,
-                    datatype: self.iri()?,
-                    language: None,
-                })
-            }
-            _ => Ok(Term::Literal {
-                value,
-                datatype: XSD_STRING.to_owned(),
-                language: None,
-            }),
-        }
-    }
-
-    fn escape(&mut self) -> Result<char, String> {
-        match self.peek() {
-            Some('u' | 'U') => self.unicode_escape(),
-            _ => match self.chars.next() {
-                Some('t') => Ok('\t'),
-                Some('b') => Ok('\u{8}'),
-                Some('n') => Ok('\n'),
-                Some('r') => Ok('\r'),
-                Some('f') => Ok('\u{c}'),
-                Some('"') => Ok('"'),
-                Some('\'') => Ok('\''),
-                Some('\\') => Ok('\\'),
-                Some(other) => Err(format!("unknown escape \\{other}")),
-                None => Err("unterminated escape".into()),
-            },
-        }
-    }
-
-    fn unicode_escape(&mut self) -> Result<char, String> {
-        let digits = match self.chars.next() {
-            Some('u') => 4,
-            Some('U') => 8,
-            Some(other) => return Err(format!("unknown escape \\{other}")),
-            None => return Err("unterminated escape".into()),
-        };
-        let mut code = 0_u32;
-        for _ in 0..digits {
-            let digit = self
-                .chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or("bad hexadecimal escape")?;
-            code = code
-                .checked_mul(16)
-                .and_then(|code| code.checked_add(digit))
-                .ok_or("escape out of range")?;
-        }
-        char::from_u32(code).ok_or_else(|| format!("U+{code:X} is not a character"))
-    }
+    Ok(())
 }
 
 #[cfg(test)]
