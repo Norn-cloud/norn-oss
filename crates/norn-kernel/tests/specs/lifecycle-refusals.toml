@@ -1,0 +1,123 @@
+# Evidence paths are relative to the repository root.
+spec_version = 1
+title = "Lifecycle refusal contract"
+
+[[section]]
+id = "scope"
+title = "Scope"
+changes_transition_admission = false
+description = '''
+These invariants apply to the shared kernel contract before any transport or
+screen renders a refusal. They do not change transition admission.
+'''
+evidence = [
+  "crates/norn-kernel/src/refusal.rs",
+]
+
+[[invariant]]
+id = "REF-LIFECYCLE-READABLE"
+missing_state_label = "unset"
+description = '''
+a lifecycle denial names the object and transition
+in readable text. A source-state denial also names the lifecycle and current
+state. Missing state reads as "unset"; multiple permitted states read as
+alternatives. Rust Option and collection Debug syntax is never the presentation.
+'''
+evidence = [
+  "crates/norn-kernel/src/decision_commit.rs",
+  "crates/norn-kernel/src/refusal.rs",
+  "crates/norn-kernel/tests/decision_commit.rs",
+]
+
+[[invariant]]
+id = "REF-LIFECYCLE-OPERANDS"
+missing_state_wire_type = "null"
+allowed_states_wire_type = "array"
+description = '''
+the stable refusal code is preserved. The structured
+reason identifies the violated lifecycle law, subject and named operands from
+the effective definition. Missing state is null; permitted states are an array.
+Rendered text does not replace or erase these values.
+'''
+evidence = [
+  "crates/norn-kernel/src/refusal.rs",
+  "crates/norn-kernel/tests/decision_commit.rs",
+]
+
+[[invariant]]
+id = "REF-ACTION-PRESERVATION"
+preserves_wire_representation = true
+description = '''
+wrapping a decision refusal in an action refusal
+preserves its complete wire representation, including the structured reason.
+JSON round trips preserve the representation.
+'''
+evidence = [
+  "crates/norn-kernel/src/refusal.rs",
+]
+
+[[invariant]]
+id = "REF-REDACTION"
+exposes_lifecycle_operands = false
+description = '''
+internal and visibility refusals retain their fixed safe
+messages and expose no structured lifecycle operands.
+'''
+evidence = [
+  "crates/norn-kernel/src/refusal.rs",
+  "crates/norn-kernel/tests/refusal_taxonomy.rs",
+]
+
+[[invariant]]
+id = "REF-ATOMIC-DENIAL"
+unchanged_state = ["facts", "events", "commands", "timers"]
+description = '''
+refusing an inadmissible transition changes no facts,
+events, commands or timers.
+'''
+evidence = [
+  "crates/norn-kernel/src/decision_commit.rs",
+  "crates/norn-kernel/tests/decision_commit.rs",
+]
+
+[[section]]
+id = "correspondence"
+title = "Correspondence scenarios"
+
+[[rule]]
+id = "lifecycle-wire-round-trip"
+section = "correspondence"
+invariants = ["REF-LIFECYCLE-READABLE", "REF-LIFECYCLE-OPERANDS", "REF-ACTION-PRESERVATION"]
+description = '''
+Check readable messages, missing state, multiple allowed states, exact wire
+operands, action wrapping and JSON round trips. These are required scenarios.
+'''
+evidence = [
+  "crates/norn-kernel/src/refusal.rs",
+]
+
+[[rule]]
+id = "wrong-source-state"
+section = "correspondence"
+invariants = ["REF-LIFECYCLE-READABLE", "REF-LIFECYCLE-OPERANDS", "REF-ATOMIC-DENIAL"]
+tests = ["decision_history_timestamps_and_race_laws"]
+description = '''
+Obtain the permitted state from a compiled definition through the real commit
+path. Check the structured operands and unchanged durable state.
+'''
+evidence = [
+  "crates/norn-kernel/tests/decision_commit.rs",
+]
+
+[[rule]]
+id = "redaction"
+section = "correspondence"
+invariants = ["REF-REDACTION"]
+tests = ["existence_never_leaks_matrix", "internal_refusals_never_carry_details", "nested_wrappers_preserve_internal_redaction"]
+description = '''
+Check the fixed internal and visibility messages and the absence of structured
+lifecycle operands through refusal wrappers.
+'''
+evidence = [
+  "crates/norn-kernel/tests/refusal_taxonomy.rs",
+]

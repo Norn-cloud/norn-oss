@@ -14,8 +14,6 @@ use std::{fs, path::Path};
 
 use norn_ir::mapping::{MappingIr, mapping_ir_schema};
 
-const UPDATE_ENV: &str = "NORN_IR_UPDATE_PAYLOAD_SCHEMAS";
-
 fn fixture_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapping")
 }
@@ -28,34 +26,10 @@ fn read_json(path: &Path) -> serde_json::Value {
 }
 
 #[test]
-#[allow(
-    clippy::print_stdout,
-    reason = "CI schema output when artifact storage is full"
-)]
 fn mapping_ir_schema_is_checked_in_and_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/mapping_ir.schema.json");
-    let rendered = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&mapping_ir_schema()).expect("schema should serialize")
-    );
-    if std::env::var_os(UPDATE_ENV).is_some() {
-        if fs::read_to_string(&path).ok().as_deref() != Some(rendered.as_str()) {
-            println!(
-                "---BEGIN mapping_ir.schema.json---\n{rendered}---END mapping_ir.schema.json---"
-            );
-        }
-        fs::write(&path, &rendered).expect("schema should write");
-    }
-    let checked_in: Option<serde_json::Value> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok());
-    let current: serde_json::Value =
-        serde_json::from_str(&rendered).expect("rendered schema should parse");
-    assert!(
-        checked_in.as_ref() == Some(&current),
-        "{} is stale; regenerate with {UPDATE_ENV}=1 cargo test -p norn-ir --test suites mapping_ir::\n\
-         ---BEGIN mapping_ir.schema.json---\n{rendered}---END mapping_ir.schema.json---",
-        path.display()
+    super::support::assert_schemas_current(
+        [("mapping_ir.schema.json", mapping_ir_schema())],
+        "mapping_ir::",
     );
 }
 

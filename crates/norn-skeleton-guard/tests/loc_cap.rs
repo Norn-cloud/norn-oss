@@ -134,16 +134,22 @@ fn malformed_loc_baselines_are_refused() {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "test-only guard exercising its own CI shrink-only shell gate in a temp git repo"
+    reason = "test-only guard exercising its own CI shrink-only guard in a temp git repo"
 )]
 fn run_shrink_gate(repo: &Path) -> (bool, String) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/baseline-shrink-only.sh");
-    let output = std::process::Command::new("bash")
-        .arg(script)
-        .arg("HEAD")
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_norn-guard"))
+        .args([
+            "check",
+            "--only",
+            "baseline-shrink-only",
+            "--base",
+            "HEAD",
+            "--top",
+            "0",
+        ])
         .current_dir(repo)
         .output()
-        .expect("run baseline-shrink-only.sh");
+        .expect("run baseline-shrink-only");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     (output.status.success(), format!("{stdout}{stderr}"))
@@ -151,7 +157,7 @@ fn run_shrink_gate(repo: &Path) -> (bool, String) {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "initialize a disposable git repo to test baseline-shrink-only.sh"
+    reason = "initialize a disposable git repo to test baseline-shrink-only"
 )]
 fn init_shrink_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -203,7 +209,7 @@ fn loc_fixture(files: &Value) -> String {
 }
 
 #[test]
-fn shrink_only_script_rejects_loc_ratchet_and_ui_growth() {
+fn shrink_only_guard_rejects_loc_ratchet_and_ui_growth() {
     let [(base, base_json), (loc, loc_json)] = loc_fixtures();
     let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
     let root = dir.path();
@@ -320,7 +326,7 @@ fn rejects_proof_and_deploy_escapes_on_cache_hits() -> Result<(), String> {
 }
 
 #[test]
-fn shrink_only_script_freezes_quality_ceilings() {
+fn shrink_only_guard_freezes_quality_ceilings() {
     let dir = init_shrink_repo(&[(QUALITY, r#"{"norn-a":{"option-soup":2}}"#)]);
     let root = dir.path();
     write_file(root, QUALITY, r#"{"norn-a":{"option-soup":1}}"#);
@@ -339,7 +345,7 @@ fn shrink_only_script_freezes_quality_ceilings() {
 }
 
 #[test]
-fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
+fn shrink_only_guard_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
     let base = json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40 } });
     let named = "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n";
     let dir = init_shrink_repo(&[
@@ -384,7 +390,7 @@ fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
 }
 
 #[test]
-fn shrink_only_script_rejects_empty_and_malformed_json() {
+fn shrink_only_guard_rejects_empty_and_malformed_json() {
     let [(base, base_json), (loc, loc_json)] = loc_fixtures();
     let dir = init_shrink_repo(&[(base, &base_json), (loc, &loc_json)]);
     let root = dir.path();
@@ -433,7 +439,7 @@ fn markdown_guard_checks_paths_bytes_and_both_budget_modes() {
 }
 
 #[test]
-fn shrink_only_script_freezes_markdown_paths_and_ceilings() {
+fn shrink_only_guard_freezes_markdown_paths_and_ceilings() {
     let baseline = markdown_fixture(2);
     let dir = init_shrink_repo(&[(MARKDOWN_BASELINE, &baseline)]);
     let root = dir.path();

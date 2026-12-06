@@ -12,105 +12,95 @@ use norn_ir::feed::{
 use norn_ir::{RuntimeObject, RuntimeValue};
 use serde_json::json;
 
-/// Exhaustive-finite proof over the 4-element state domain
-/// `{None, Some(Null), Some("a"), Some("b")}` and 4-element patch domain
-/// `{Absent, ExplicitNull, Value("a"), Value("b")}` that:
-/// 1. `FieldPatch::Absent` is left and right identity of `compose_field_patch`.
-/// 2. `compose_field_patch` is associative.
-/// 3. `reduce_field` is a monoid action homomorphism:
-///    `reduce(reduce(s, p1), p2) == reduce(s, compose(p1, p2))`.
-/// 4. `Absent` preserves prior state, `ExplicitNull` clears to `Null`, and
-///    `Value(v)` overwrites.
-#[test]
-fn field_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
-    let states = [
-        None,
-        Some(RuntimeValue::Null),
-        Some(RuntimeValue::from("a")),
-        Some(RuntimeValue::from("b")),
-    ];
-    let patches = [
-        FieldPatch::Absent,
-        FieldPatch::ExplicitNull,
-        FieldPatch::Value(RuntimeValue::from("a")),
-        FieldPatch::Value(RuntimeValue::from("b")),
-    ];
-
-    for p in &patches {
-        assert_eq!(compose_field_patch(&FieldPatch::Absent, p), *p);
-        assert_eq!(compose_field_patch(p, &FieldPatch::Absent), *p);
-    }
-    for s in &states {
-        assert_eq!(
-            reduce_field(s.as_ref(), &FieldPatch::Absent, RuntimeValue::Null),
-            *s
-        );
-        assert_eq!(
-            reduce_field(s.as_ref(), &FieldPatch::ExplicitNull, RuntimeValue::Null),
-            Some(RuntimeValue::Null)
-        );
-        for v in [RuntimeValue::from("a"), RuntimeValue::from("b")] {
-            assert_eq!(
-                reduce_field(
-                    s.as_ref(),
-                    &FieldPatch::Value(v.clone()),
-                    RuntimeValue::Null
-                ),
-                Some(v)
-            );
+/// Check the finite monoid and reducer laws, including the three-patch fold.
+fn assert_patch_laws<P: Eq + std::fmt::Debug, S: Eq + std::fmt::Debug>(
+    states: &[Option<S>],
+    patches: &[P],
+    absent: &P,
+    compose: impl Fn(&P, &P) -> P,
+    reduce: impl Fn(Option<&S>, &P) -> Option<S>,
+) {
+    for p in patches {
+        assert_eq!(compose(absent, p), *p);
+        assert_eq!(compose(p, absent), *p);
+        assert_eq!(compose(p, p), *p);
+        for state in states {
+            let once = reduce(state.as_ref(), p);
+            assert_eq!(reduce(once.as_ref(), p), once);
         }
-    }
-    for p1 in &patches {
-        for p2 in &patches {
-            let p12 = compose_field_patch(p1, p2);
-            for p3 in &patches {
-                assert_eq!(
-                    compose_field_patch(&p12, p3),
-                    compose_field_patch(p1, &compose_field_patch(p2, p3))
-                );
+        for q in patches {
+            let pair = compose(p, q);
+            for state in states {
+                let first = reduce(state.as_ref(), p);
+                assert_eq!(reduce(first.as_ref(), q), reduce(state.as_ref(), &pair));
             }
-            for s in &states {
-                let step1 = reduce_field(s.as_ref(), p1, RuntimeValue::Null);
-                let step2 = reduce_field(step1.as_ref(), p2, RuntimeValue::Null);
-                let composed = reduce_field(s.as_ref(), &p12, RuntimeValue::Null);
-                assert_eq!(step2, composed);
+            for r in patches {
+                let triple = compose(p, &compose(q, r));
+                assert_eq!(compose(&pair, r), triple);
+                for state in states {
+                    let first = reduce(state.as_ref(), p);
+                    let second = reduce(first.as_ref(), q);
+                    assert_eq!(reduce(second.as_ref(), r), reduce(state.as_ref(), &triple));
+                }
             }
         }
     }
 }
 
-/// Exhaustive-finite proof of `LinkPatchOp` monoid identity, associativity,
-/// and reduction homomorphism.
+#[test]
+fn field_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
+    let a = RuntimeValue::from("a");
+    let b = RuntimeValue::from("b");
+    let states = [
+        None,
+        Some(RuntimeValue::Null),
+        Some(a.clone()),
+        Some(b.clone()),
+    ];
+    let patches = [
+        FieldPatch::Absent,
+        FieldPatch::ExplicitNull,
+        FieldPatch::Value(a.clone()),
+        FieldPatch::Value(b.clone()),
+    ];
+    let reduce = |state: Option<&RuntimeValue>, patch: &FieldPatch<RuntimeValue>| {
+        reduce_field(state, patch, RuntimeValue::Null)
+    };
+    assert_patch_laws(
+        &states,
+        &patches,
+        &FieldPatch::Absent,
+        compose_field_patch,
+        reduce,
+    );
+    for state in &states {
+        for (patch, expected) in patches.iter().zip([
+            state.clone(),
+            Some(RuntimeValue::Null),
+            Some(a.clone()),
+            Some(b.clone()),
+        ]) {
+            assert_eq!(reduce(state.as_ref(), patch), expected);
+        }
+    }
+}
+
 #[test]
 fn link_patch_monoid_and_reducer_homomorphism_exhaustive_finite() {
-    let states = [None, Some("t1"), Some("t2")];
-    let ops = [
+    let states = [None, Some("t1".to_owned()), Some("t2".to_owned())];
+    let patches = [
         LinkPatchOp::Absent,
         LinkPatchOp::Clear,
         LinkPatchOp::Target("t1".into()),
         LinkPatchOp::Target("t2".into()),
     ];
-    for op in &ops {
-        assert_eq!(compose_link_patch(&LinkPatchOp::Absent, op), *op);
-        assert_eq!(compose_link_patch(op, &LinkPatchOp::Absent), *op);
-    }
-    for op1 in &ops {
-        for op2 in &ops {
-            let op12 = compose_link_patch(op1, op2);
-            for op3 in &ops {
-                assert_eq!(
-                    compose_link_patch(&op12, op3),
-                    compose_link_patch(op1, &compose_link_patch(op2, op3))
-                );
-            }
-            for s in states {
-                let step1 = reduce_link(s, op1);
-                let step2 = reduce_link(step1.as_deref(), op2);
-                let composed = reduce_link(s, &op12);
-                assert_eq!(step2, composed);
-            }
-        }
-    }
+    assert_patch_laws(
+        &states,
+        &patches,
+        &LinkPatchOp::Absent,
+        compose_link_patch,
+        |state, patch| reduce_link(state.map(String::as_str), patch),
+    );
 }
 
 /// Object-level reducer homomorphism across multi-field tri-state patches.
@@ -221,78 +211,6 @@ fn feed_declaration_defaults_and_roundtrip() {
             .map(|c| c.version_kind),
         Some(VersionKind::Rfc3339)
     );
-}
-
-/// Exhaustive-finite idempotency and multi-step list-fold homomorphism for
-/// `FieldPatch` and `LinkPatchOp`, mirroring `verification/feed-reducer-v1/FeedReducer.lean`.
-#[test]
-fn patch_idempotency_and_list_fold_homomorphism_exhaustive_finite() {
-    let field_states = [
-        None,
-        Some(RuntimeValue::Null),
-        Some(RuntimeValue::from("a")),
-        Some(RuntimeValue::from("b")),
-    ];
-    let field_patches = [
-        FieldPatch::Absent,
-        FieldPatch::ExplicitNull,
-        FieldPatch::Value(RuntimeValue::from("a")),
-        FieldPatch::Value(RuntimeValue::from("b")),
-    ];
-
-    for p in &field_patches {
-        assert_eq!(compose_field_patch(p, p), *p);
-        for s in &field_states {
-            let once = reduce_field(s.as_ref(), p, RuntimeValue::Null);
-            let twice = reduce_field(once.as_ref(), p, RuntimeValue::Null);
-            assert_eq!(twice, once);
-        }
-    }
-
-    for p1 in &field_patches {
-        for p2 in &field_patches {
-            for p3 in &field_patches {
-                let folded = compose_field_patch(p1, &compose_field_patch(p2, p3));
-                for s in &field_states {
-                    let s1 = reduce_field(s.as_ref(), p1, RuntimeValue::Null);
-                    let s2 = reduce_field(s1.as_ref(), p2, RuntimeValue::Null);
-                    let s3 = reduce_field(s2.as_ref(), p3, RuntimeValue::Null);
-                    assert_eq!(s3, reduce_field(s.as_ref(), &folded, RuntimeValue::Null));
-                }
-            }
-        }
-    }
-
-    let link_states = [None, Some("t1"), Some("t2")];
-    let link_ops = [
-        LinkPatchOp::Absent,
-        LinkPatchOp::Clear,
-        LinkPatchOp::Target("t1".into()),
-        LinkPatchOp::Target("t2".into()),
-    ];
-
-    for op in &link_ops {
-        assert_eq!(compose_link_patch(op, op), *op);
-        for s in link_states {
-            let once = reduce_link(s, op);
-            let twice = reduce_link(once.as_deref(), op);
-            assert_eq!(twice, once);
-        }
-    }
-
-    for op1 in &link_ops {
-        for op2 in &link_ops {
-            for op3 in &link_ops {
-                let folded = compose_link_patch(op1, &compose_link_patch(op2, op3));
-                for s in link_states {
-                    let s1 = reduce_link(s, op1);
-                    let s2 = reduce_link(s1.as_deref(), op2);
-                    let s3 = reduce_link(s2.as_deref(), op3);
-                    assert_eq!(s3, reduce_link(s, &folded));
-                }
-            }
-        }
-    }
 }
 
 /// Antisymmetry, transitivity, and nanosecond-boundary strict total order of

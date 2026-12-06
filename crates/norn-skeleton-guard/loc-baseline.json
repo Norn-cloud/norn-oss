@@ -1,5 +1,5 @@
 {
-  "_comment": "Frozen shrink-only non-test LOC ceilings for files exceeding 1,000 non-test LOC (src/loc_cap.rs). Ceilings may only shrink or be removed; no new entries allowed (CI: scripts/baseline-shrink-only.sh).",
+  "_comment": "Frozen shrink-only non-test LOC ceilings for files exceeding 1,000 non-test LOC (src/loc_cap.rs). Ceilings may only shrink or be removed; no new entries allowed (CI: norn-guard check --only baseline-shrink-only).",
   "files": {
     "crates/norn-api/src/analytics_routes.rs": 2291,
     "crates/norn-api/src/approvals.rs": 1062,

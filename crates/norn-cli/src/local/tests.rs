@@ -146,39 +146,18 @@ fn norn_dev_requires_session_token_and_rejects_ambiguous_headers() -> TestResult
     let auth = test_auth();
     let bearer_header = format!("Bearer {}", auth.token());
 
-    assert_eq!(
-        dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request("GET", "/health", "", &[], "")
-        )
-        .status,
-        401
-    );
-    assert_eq!(
-        dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request("GET", "/health", "", &[("x-norn-dev-token", "wrong")], ""),
-        )
-        .status,
-        401
-    );
-    assert_eq!(
-        dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request(
-                "GET",
-                "/health",
-                "",
-                &[("authorization", &bearer_header)],
-                ""
-            ),
-        )
-        .status,
-        200
-    );
+    for (headers, expected) in [
+        (&[][..], 401),
+        (&[("x-norn-dev-token", "wrong")][..], 401),
+        (&[("authorization", bearer_header.as_str())][..], 200),
+    ] {
+        let request = make_http_request("GET", "/health", "", headers, "");
+        assert_eq!(
+            dispatch_http_request(&cell, &auth, &request).status,
+            expected,
+            "{headers:?}"
+        );
+    }
 
     for bad_headers in [
         vec![
@@ -245,24 +224,22 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
     ];
     let q = "orgId=org_demo&environmentId=dev";
 
-    assert_eq!(
+    let request = |method: &str, path: &str, query: &str, headers: &[(&str, &str)], body: &str| {
         dispatch_http_request(
             &cell,
             &auth,
-            &make_http_request("POST", "/health", "", &[("x-norn-dev-token", tok)], ""),
+            &make_http_request(method, path, query, headers, body),
         )
-        .status,
-        405
-    );
-    assert_eq!(
-        dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request("GET", "/v1/defs", q, &[("x-norn-dev-token", tok)], ""),
-        )
-        .status,
-        403
-    );
+    };
+    let token_headers = [("x-norn-dev-token", tok)];
+    for (method, path, query, status) in [("POST", "/health", "", 405), ("GET", "/v1/defs", q, 403)]
+    {
+        assert_eq!(
+            request(method, path, query, &token_headers, "").status,
+            status,
+            "{method} {path}"
+        );
+    }
 
     seed_crm_account(&cell, "dev+1")?;
     let call_body = json!({
@@ -270,29 +247,21 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         "idempotencyKey": "dev-k1"
     })
     .to_string();
-    let committed = dispatch_http_request(
-        &cell,
-        &auth,
-        &make_http_request(
-            "POST",
-            "/v1/actions/crm.contact.upsert:call",
-            q,
-            &member_headers,
-            &call_body,
-        ),
+    let committed = request(
+        "POST",
+        "/v1/actions/crm.contact.upsert:call",
+        q,
+        &member_headers,
+        &call_body,
     );
     assert_eq!(committed.status, 200, "body={}", committed.body);
 
-    let obj = dispatch_http_request(
-        &cell,
-        &auth,
-        &make_http_request(
-            "GET",
-            "/v1/objects/crm.Contact/dev+1",
-            q,
-            &member_headers,
-            "",
-        ),
+    let obj = request(
+        "GET",
+        "/v1/objects/crm.Contact/dev+1",
+        q,
+        &member_headers,
+        "",
     );
     assert_eq!(obj.status, 200, "body={}", obj.body);
     let obj_json: Value = serde_json::from_str(&obj.body)?;
@@ -309,16 +278,11 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         ("x-norn-represents-type", "crm.Account"),
         ("x-norn-represents-key", "unrelated-account"),
     ];
-    let denied = dispatch_http_request(
-        &cell,
-        &auth,
-        &make_http_request("GET", "/v1/objects/crm.Contact/dev+1", q, &unrelated, ""),
-    );
-    let absent = dispatch_http_request(
-        &cell,
-        &auth,
-        &make_http_request("GET", "/v1/objects/crm.Contact/absent", q, &unrelated, ""),
-    );
+    let [denied, absent] = [
+        "/v1/objects/crm.Contact/dev+1",
+        "/v1/objects/crm.Contact/absent",
+    ]
+    .map(|path| request("GET", path, q, &unrelated, ""));
     assert_eq!(denied.status, 404);
     assert_eq!(absent.status, denied.status);
     assert_eq!(absent.body, denied.body);

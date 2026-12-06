@@ -170,8 +170,31 @@ fn forbidden_config(path: &Path) -> bool {
         })
 }
 
+fn uncomment(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut boundary = true;
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch == '#' && boundary {
+            return line.get(..index).unwrap_or_default();
+        }
+        boundary = ch.is_whitespace();
+    }
+    line
+}
+
 fn deploy_command(line: &str) -> Option<&'static str> {
-    let mut words = line
+    let mut words = uncomment(line)
         .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '-' | '_' | '/'))
         .filter(|word| !word.is_empty());
     let mut previous = "";
@@ -227,4 +250,63 @@ pub(crate) fn alchemy(root: &Path, entries: &[Entry]) -> Result<Vec<Violation>, 
         }
     }
     Ok(findings)
+}
+
+pub(crate) fn spec_links(root: &Path) -> Result<Vec<Violation>, String> {
+    let mut findings = Vec::new();
+    for manifest in [
+        "registry/standards/coverage.toml",
+        "registry/packs/projection.toml",
+        "docs/repo-settings.toml",
+        crate::laws::MANIFEST,
+    ] {
+        let source = crate::workspace_policy::read(&root.join(manifest))?;
+        let document: toml::Value =
+            toml::from_str(&source).map_err(|err| format!("{manifest}: {err}"))?;
+        let mut paths = std::collections::BTreeSet::new();
+        spec_paths(&document, &mut paths);
+        for link in paths {
+            let path = Path::new(link);
+            if path.as_os_str().is_empty()
+                || path.components().any(|part| {
+                    !matches!(
+                        part,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                })
+                || !root.join(path).is_file()
+            {
+                findings.push(violation(
+                    "spec-links",
+                    format!("{manifest}: missing repository file {link:?}"),
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+fn spec_paths<'a>(value: &'a toml::Value, paths: &mut std::collections::BTreeSet<&'a str>) {
+    if let Some(table) = value.as_table() {
+        for (key, value) in table {
+            match key.as_str() {
+                "path" => paths.extend(value.as_str()),
+                "evidence" => {
+                    paths.extend(value.as_str());
+                    paths.extend(
+                        value
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(toml::Value::as_str),
+                    );
+                }
+                _ => spec_paths(value, paths),
+            }
+        }
+    } else if let Some(array) = value.as_array() {
+        for item in array {
+            spec_paths(item, paths);
+        }
+    }
 }

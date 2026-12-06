@@ -253,16 +253,25 @@ fn response_text(reader: impl std::io::Read, is_sse: bool) -> Result<String, Str
 mod tests {
     use super::*;
 
+    fn call(
+        key: &str,
+        trace: Option<&str>,
+        intent: Option<&str>,
+        digest: Option<&str>,
+    ) -> RemoteCommand {
+        RemoteCommand::Call {
+            name: "sales_order.approve".into(),
+            idempotency_key: key.into(),
+            trace_id: trace.map(str::to_owned),
+            intent_ref: intent.map(str::to_owned),
+            session_digest: digest.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn call_preserves_exact_arguments_and_operation_identity() -> Result<(), String> {
         let body = request(
-            &RemoteCommand::Call {
-                name: "sales_order.approve".into(),
-                idempotency_key: "operation-1".into(),
-                trace_id: None,
-                intent_ref: None,
-                session_digest: None,
-            },
+            &call("operation-1", None, None, None),
             r#"{"amount":12345678901234567890.123456789}"#,
         )?;
         assert!(body.contains("12345678901234567890.123456789"));
@@ -283,13 +292,12 @@ mod tests {
     fn call_threads_optional_trace_context_and_refuses_malformed_trace() -> Result<(), String> {
         let digest = format!("sha256:{}", "a".repeat(64));
         let body = request(
-            &RemoteCommand::Call {
-                name: "sales_order.approve".into(),
-                idempotency_key: "operation-2".into(),
-                trace_id: Some("trace-123".into()),
-                intent_ref: Some("decision:dec_abc".into()),
-                session_digest: Some(digest.clone()),
-            },
+            &call(
+                "operation-2",
+                Some("trace-123"),
+                Some("decision:dec_abc"),
+                Some(&digest),
+            ),
             r#"{"id":"SO-1"}"#,
         )?;
         let value: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
@@ -301,32 +309,17 @@ mod tests {
                 "sessionDigest": digest,
             }))
         );
-        assert!(
-            request(
-                &RemoteCommand::Call {
-                    name: "sales_order.approve".into(),
-                    idempotency_key: "operation-3".into(),
-                    trace_id: Some("trace-123".into()),
-                    intent_ref: None,
-                    session_digest: Some("user: please approve this order".into()),
-                },
-                r#"{"id":"SO-1"}"#,
-            )
-            .is_err()
-        );
-        assert!(
-            request(
-                &RemoteCommand::Call {
-                    name: "sales_order.approve".into(),
-                    idempotency_key: "operation-4".into(),
-                    trace_id: Some("   ".into()),
-                    intent_ref: None,
-                    session_digest: None,
-                },
-                r#"{"id":"SO-1"}"#,
-            )
-            .is_err()
-        );
+        for invalid in [
+            call(
+                "operation-3",
+                Some("trace-123"),
+                None,
+                Some("user: please approve this order"),
+            ),
+            call("operation-4", Some("   "), None, None),
+        ] {
+            assert!(request(&invalid, r#"{"id":"SO-1"}"#).is_err());
+        }
         Ok(())
     }
 

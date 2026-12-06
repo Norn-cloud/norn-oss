@@ -14,9 +14,9 @@ pub const MARKDOWN_BASELINE: &str = "crates/norn-skeleton-guard/md-doc-baseline.
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Baseline {
-    editable: BTreeMap<String, u64>,
-    shrink_only: BTreeMap<String, u64>,
+pub(crate) struct Baseline {
+    pub(crate) editable: BTreeMap<String, u64>,
+    pub(crate) shrink_only: BTreeMap<String, u64>,
 }
 
 /// Reject unlisted files and byte counts above the ceiling. With `ratchet`,

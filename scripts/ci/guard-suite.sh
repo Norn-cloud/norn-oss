@@ -50,7 +50,7 @@ if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
   cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
 fi
 workspace_status=0
-crates/norn-skeleton-guard/scripts/baseline-shrink-only.sh "$base_sha" "$norn_guard" || workspace_status=$?
+"$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
 
 if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")

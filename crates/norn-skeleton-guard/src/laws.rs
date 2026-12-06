@@ -13,9 +13,9 @@ use syn::visit::{self, Visit};
 use crate::workspace_policy::{Findings, read};
 use crate::{Violation, violation};
 
-const MANIFEST: &str = "LAWS.toml";
+pub(crate) const MANIFEST: &str = "LAWS.toml";
 /// Existing Rust admission APIs share the spelling of the proof primitive.
-const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-admit-baseline.json";
+pub(crate) const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-admit-baseline.json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -241,12 +241,41 @@ pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
             }
         }
     }
-    if ids.len() != 10 {
-        findings.push(violation(
-            "law-manifest",
-            format!("{MANIFEST}: expected ten distinct laws"),
-        ));
-    }
     check_escapes(&root, summaries, &mut findings)?;
+    Ok(findings)
+}
+
+pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
+    let parse = |text| toml::from_str::<Manifest>(text).map_err(|err| format!("{MANIFEST}: {err}"));
+    let old = parse(old)?;
+    let current = parse(current)?;
+    let by_id: BTreeMap<_, _> = current
+        .law
+        .iter()
+        .map(|law| (law.id.as_str(), law))
+        .collect();
+    let mut findings = Vec::new();
+    for law in old.law {
+        let Some(now) = by_id.get(law.id.as_str()) else {
+            findings.push(violation(
+                "law-removed",
+                format!("{MANIFEST}: {} was removed", law.id),
+            ));
+            continue;
+        };
+        let witnesses: BTreeSet<_> = now
+            .enforced_by
+            .iter()
+            .map(|item| item.symbol.as_str())
+            .collect();
+        for witness in law.enforced_by {
+            if !witnesses.contains(witness.symbol.as_str()) {
+                findings.push(violation(
+                    "law-witness-removed",
+                    format!("{MANIFEST}: {} lost witness {}", law.id, witness.symbol),
+                ));
+            }
+        }
+    }
     Ok(findings)
 }

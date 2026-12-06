@@ -18,7 +18,7 @@
 //! [`KNOWN_EDGE_VIOLATIONS`], [`KNOWN_THIRD_PARTY_VIOLATIONS`],
 //! [`NORN_IR_VALIDATE_ALLOWLIST`], [`ratchet`] per-file counts, [`loc_cap`] non-test LOC ceilings,
 //! [`test_loc`] per-crate test LOC ceilings, and [`ring0_boundary`] `ring0_ui_modules` must only shrink
-//! (`scripts/baseline-shrink-only.sh`). [`lint_pin`] pins the lint floor (`lint-pin.json`).
+//! in CI. [`lint_pin`] pins the lint floor (`lint-pin.json`).
 
 mod ascent;
 mod baseline_shrink;
@@ -32,6 +32,7 @@ pub mod ci {
 }
 pub mod config;
 mod dead_enum_variants;
+mod disclosure_boundary;
 mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
@@ -1541,7 +1542,7 @@ fn baseline_set(root: &serde_json::Value, key: &str) -> Result<BTreeSet<String>,
 /// An allowlist entry absent from the baseline fails (allowlists cannot
 /// grow), and a baseline entry absent from the allowlist fails (the baseline
 /// shrinks in lockstep). Growth of the baseline itself across PRs is rejected
-/// in CI by `scripts/baseline-shrink-only.sh`.
+/// in CI by `norn-guard check --only baseline-shrink-only`.
 ///
 /// # Errors
 ///

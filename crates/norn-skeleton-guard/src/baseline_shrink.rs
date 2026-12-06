@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::config::ProductionAst;
 use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
@@ -14,6 +15,8 @@ use crate::source_guards::{Counts, read_counts};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
+const SKELETON: &str = "crates/norn-skeleton-guard/baseline.json";
+const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
 const NON_CODE_LITERALS: &str = "crates/norn-checker/tests/non_code_literals.baseline.json";
 
 #[derive(Deserialize)]
@@ -49,7 +52,11 @@ pub(crate) fn scripts(root: &Path, file: &Path) -> Result<BTreeSet<String>, Stri
     parse(&read(&path)?, &path.display().to_string())
 }
 
-fn script_base(root: &Path, commit: &str, blobs: &BaseFiles) -> Result<BTreeSet<String>, String> {
+fn script_base(
+    root: &Path,
+    commit: &str,
+    blobs: &BaseFiles<'_>,
+) -> Result<BTreeSet<String>, String> {
     if let Some(baseline) = previous(blobs, ALLOWLIST)? {
         return Ok(baseline);
     }
@@ -79,6 +86,15 @@ pub(crate) fn check(
         commit,
         &[
             ALLOWLIST,
+            SKELETON,
+            LOC,
+            crate::lint_pin::PIN,
+            crate::quality::BASELINE,
+            crate::markdown::MARKDOWN_BASELINE,
+            crate::test_loc::TEST_LOC_BASELINE,
+            crate::laws::ADMIT_BASELINE_PATH,
+            crate::laws::MANIFEST,
+            crate::disclosure_boundary::BASELINE,
             SHELFWARE,
             NON_CODE_LITERALS,
             crate::perf_antipatterns::BASELINE,
@@ -87,7 +103,11 @@ pub(crate) fn check(
         ],
     )?;
     let mut findings = additions(
-        &scripts(root, allowlist)?,
+        &if root.join(allowlist).exists() || blobs.contains_key(ALLOWLIST) {
+            scripts(root, allowlist)?
+        } else {
+            BTreeSet::new()
+        },
         &script_base(root, commit, &blobs)?,
         &allowlist.display().to_string(),
         base,
@@ -100,9 +120,12 @@ pub(crate) fn check(
             &shelfware.display().to_string(),
             base,
         ));
+    } else if root.join(shelfware).exists() {
+        read_baseline(root, shelfware)?;
     }
-    let current: Literals = parse(&read(&root.join(NON_CODE_LITERALS))?, NON_CODE_LITERALS)?;
-    if let Some(old) = previous::<Literals>(&blobs, NON_CODE_LITERALS)? {
+    if let Some((current, old)) = documents::<Literals>(root, &blobs, NON_CODE_LITERALS)?
+        && let Some(old) = old
+    {
         findings.extend(additions(
             &current.non_code_literals,
             &old.non_code_literals,
@@ -110,14 +133,63 @@ pub(crate) fn check(
             base,
         ));
     }
+    let comparison = Comparison {
+        root,
+        commit,
+        blobs: &blobs,
+    };
+    comparison.skeleton(&mut findings)?;
+    comparison.loc(&mut findings)?;
+    comparison.quality(&mut findings)?;
+    comparison.markdown(&mut findings)?;
+    comparison.test_loc(&mut findings)?;
+    if let Some((current, Some(old))) = documents::<Value>(root, &blobs, crate::lint_pin::PIN)? {
+        findings
+            .extend(crate::lint_pin::compare_pins(&old, &current).map_err(|err| err.to_string())?);
+    }
+    if let Some(old) = blobs.get(crate::laws::MANIFEST) {
+        findings.extend(crate::laws::monotonic(
+            old,
+            &read(&root.join(crate::laws::MANIFEST))?,
+        )?);
+    }
+    if let Some((current, old)) =
+        documents::<Counts>(root, &blobs, crate::laws::ADMIT_BASELINE_PATH)?
+    {
+        compare_counts(
+            &mut findings,
+            crate::laws::ADMIT_BASELINE_PATH,
+            &current,
+            old.as_ref(),
+            false,
+        );
+    }
+    compare_production(root, &blobs, production, base, &mut findings)?;
+    Ok(findings)
+}
+
+fn compare_production(
+    root: &Path,
+    blobs: &BaseFiles<'_>,
+    production: &ProductionAst,
+    base: &str,
+    findings: &mut Vec<Violation>,
+) -> Result<(), String> {
     for (canonical, path) in [
         (
-            crate::perf_antipatterns::BASELINE,
-            &production.perf_baseline,
+            crate::disclosure_boundary::BASELINE,
+            Path::new(crate::disclosure_boundary::BASELINE),
         ),
-        (crate::no_float_money::BASELINE, &production.money_baseline),
+        (
+            crate::perf_antipatterns::BASELINE,
+            production.perf_baseline.as_path(),
+        ),
+        (
+            crate::no_float_money::BASELINE,
+            production.money_baseline.as_path(),
+        ),
     ] {
-        if let Some(old) = previous::<Counts>(&blobs, canonical)? {
+        if let Some(old) = previous::<Counts>(blobs, canonical)? {
             for (key, count) in read_counts(root, path)? {
                 let prior = old.get(&key).copied().unwrap_or_default();
                 if count > prior {
@@ -135,7 +207,7 @@ pub(crate) fn check(
         }
     }
     let path = &production.variant_baseline;
-    if let Some(old) = previous(&blobs, crate::dead_enum_variants::BASELINE)? {
+    if let Some(old) = previous(blobs, crate::dead_enum_variants::BASELINE)? {
         findings.extend(additions(
             &read_baseline(root, path)?,
             &old,
@@ -145,16 +217,16 @@ pub(crate) fn check(
     } else if root.join(path).exists() {
         read_baseline(root, path)?;
     }
-    Ok(findings)
+    Ok(())
 }
 
-type BaseFiles = BTreeMap<&'static str, String>;
+type BaseFiles<'a> = BTreeMap<&'a str, String>;
 
 #[expect(
     clippy::disallowed_methods,
     reason = "reads the comparison revision's baseline blobs in one Git process"
 )]
-fn base_files(root: &Path, commit: &str, paths: &[&'static str]) -> Result<BaseFiles, String> {
+fn base_files<'a>(root: &Path, commit: &str, paths: &[&'a str]) -> Result<BaseFiles<'a>, String> {
     let mut child = Command::new("git")
         .current_dir(root)
         .args(["cat-file", "--batch"])
@@ -164,11 +236,20 @@ fn base_files(root: &Path, commit: &str, paths: &[&'static str]) -> Result<BaseF
         .spawn()
         .map_err(|err| err.to_string())?;
     let mut input = child.stdin.take().ok_or("missing Git input pipe")?;
-    for path in paths {
-        writeln!(input, "{commit}:{path}").map_err(|err| err.to_string())?;
-    }
-    drop(input);
-    let output = child.wait_with_output().map_err(|err| err.to_string())?;
+    let output = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            for path in paths {
+                writeln!(input, "{commit}:{path}")?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let output = child.wait_with_output().map_err(|err| err.to_string())?;
+        writer
+            .join()
+            .map_err(|_panic| "Git writer panicked")?
+            .map_err(|err| err.to_string())?;
+        Ok::<_, String>(output)
+    })?;
     if !output.status.success() {
         return Err(format!(
             "git cat-file: {}",
@@ -197,7 +278,7 @@ fn base_files(root: &Path, commit: &str, paths: &[&'static str]) -> Result<BaseF
     Ok(files)
 }
 
-fn previous<T: DeserializeOwned>(blobs: &BaseFiles, path: &str) -> Result<Option<T>, String> {
+fn previous<T: DeserializeOwned>(blobs: &BaseFiles<'_>, path: &str) -> Result<Option<T>, String> {
     blobs.get(path).map(|blob| parse(blob, path)).transpose()
 }
 
@@ -212,10 +293,356 @@ fn additions(
         .map(|entry| {
             violation(
                 "baseline-added-entry",
-                format!("{file}: {entry:?} was added relative to {base}"),
+                format!("{file}: {entry:?} was added relative to {base} (baseline is shrink-only)"),
             )
         })
         .collect()
+}
+
+fn documents<T: DeserializeOwned>(
+    root: &Path,
+    blobs: &BaseFiles<'_>,
+    file: &str,
+) -> Result<Option<(T, Option<T>)>, String> {
+    let path = root.join(file);
+    let old = previous(blobs, file)?;
+    if old.is_none() && !path.exists() {
+        return Ok(None);
+    }
+    let current = read(&path)
+        .and_then(|text| parse(&text, file))
+        .map_err(|err| format!("{file} is missing or malformed: {err}"))?;
+    Ok(Some((current, old)))
+}
+
+fn compare_counts<K: Ord + std::fmt::Display>(
+    findings: &mut Vec<Violation>,
+    section: &str,
+    current: &BTreeMap<K, usize>,
+    old: Option<&BTreeMap<K, usize>>,
+    freeze_keys: bool,
+) {
+    let Some(old) = old else { return };
+    for (key, &count) in current {
+        if let Some(prior) = old.get(key) {
+            if count > *prior {
+                raised(findings, &format!("{section}.{key}"), *prior, count);
+            }
+        } else if freeze_keys {
+            added(findings, &format!("{section}.{key}"));
+        } else if count > 0 {
+            raised(findings, &format!("{section}.{key}"), 0, count);
+        }
+    }
+}
+
+fn added(findings: &mut Vec<Violation>, key: &str) {
+    findings.push(violation(
+        "baseline-added-entry",
+        format!("{key}: new entry is forbidden"),
+    ));
+}
+
+fn raised<T: std::fmt::Display>(findings: &mut Vec<Violation>, key: &str, old: T, current: T) {
+    findings.push(violation(
+        "baseline-raised-count",
+        format!("{key}: ceiling rose from {old} to {current}"),
+    ));
+}
+
+#[derive(Deserialize)]
+struct Skeleton {
+    norn_edges: Vec<Value>,
+    third_party: Vec<Value>,
+    norn_ir_validators: Vec<Value>,
+    ring0_ui_modules: Option<Vec<String>>,
+    ratchets: Option<BTreeMap<String, Counts>>,
+}
+
+#[derive(Deserialize)]
+struct Loc {
+    max_non_test_loc: usize,
+    files: Counts,
+}
+
+struct Comparison<'a> {
+    root: &'a Path,
+    commit: &'a str,
+    blobs: &'a BaseFiles<'a>,
+}
+
+impl Comparison<'_> {
+    fn skeleton(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        let Some((now, Some(old))) = documents::<Skeleton>(self.root, self.blobs, SKELETON)? else {
+            return Ok(());
+        };
+        for (section, current, previous) in [
+            ("norn_edges", now.norn_edges, old.norn_edges),
+            ("third_party", now.third_party, old.third_party),
+            (
+                "norn_ir_validators",
+                now.norn_ir_validators,
+                old.norn_ir_validators,
+            ),
+        ] {
+            for entry in current.iter().filter(|entry| !previous.contains(entry)) {
+                added(findings, &format!("{SKELETON}.{section}.{entry}"));
+            }
+        }
+        if let Some(previous) = old.ring0_ui_modules {
+            let current = now
+                .ring0_ui_modules
+                .ok_or("baseline.json: missing ring0_ui_modules")?;
+            for entry in current.iter().filter(|entry| !previous.contains(entry)) {
+                added(findings, &format!("{SKELETON}.ring0_ui_modules.{entry}"));
+            }
+        }
+        let current = now.ratchets.unwrap_or_default();
+        for (rule, counts) in old.ratchets.unwrap_or_default() {
+            let now = current
+                .get(&rule)
+                .ok_or_else(|| format!("{SKELETON}: missing ratchets.{rule}"))?;
+            compare_counts(
+                findings,
+                &format!("{SKELETON}.ratchets.{rule}"),
+                now,
+                Some(&counts),
+                false,
+            );
+        }
+        Ok(())
+    }
+
+    fn loc(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        if let Some((now, Some(old))) = documents::<Loc>(self.root, self.blobs, LOC)? {
+            if now.max_non_test_loc > old.max_non_test_loc {
+                raised(
+                    findings,
+                    &format!("{LOC}.max_non_test_loc"),
+                    old.max_non_test_loc,
+                    now.max_non_test_loc,
+                );
+            }
+            compare_counts(
+                findings,
+                &format!("{LOC}.files"),
+                &now.files,
+                Some(&old.files),
+                true,
+            );
+        }
+        Ok(())
+    }
+
+    fn quality(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        use crate::quality::{BASELINE, CrateCounts};
+        let Some((now, old)) = documents::<CrateCounts>(self.root, self.blobs, BASELINE)? else {
+            return Ok(());
+        };
+        let empty = BTreeMap::new();
+        for (name, counts) in now {
+            if counts.is_empty()
+                || counts.contains_key(&crate::quality::Category::AmbientWorld)
+                || counts.values().any(|&count| count == 0)
+            {
+                return Err(format!(
+                    "{BASELINE}: {name} must have positive quality ceilings"
+                ));
+            }
+            compare_counts(
+                findings,
+                &name,
+                &counts,
+                old.as_ref().map(|old| old.get(&name).unwrap_or(&empty)),
+                false,
+            );
+        }
+        Ok(())
+    }
+
+    fn markdown(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        use crate::markdown::{Baseline, MARKDOWN_BASELINE};
+        let Some((now, old)) = documents::<Baseline>(self.root, self.blobs, MARKDOWN_BASELINE)?
+        else {
+            return Ok(());
+        };
+        let tracked = if old.is_none() {
+            git(self.root, &["ls-tree", "-rlz", "--full-tree", self.commit])?
+                .split_terminator('\0')
+                .filter_map(|line| {
+                    let (header, path) = line.split_once('\t')?;
+                    if !Path::new(path).extension()?.eq_ignore_ascii_case("md") {
+                        return None;
+                    }
+                    let bytes = header.split_whitespace().next_back()?.parse::<u64>().ok()?;
+                    Some((path.to_owned(), bytes))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        for (section, now, prior, strict) in [
+            (
+                "editable",
+                now.editable,
+                old.as_ref().map(|old| &old.editable),
+                false,
+            ),
+            (
+                "shrink_only",
+                now.shrink_only,
+                old.as_ref().map(|old| &old.shrink_only),
+                true,
+            ),
+        ] {
+            for (file, bytes) in now {
+                let key = format!("{MARKDOWN_BASELINE}.{section}: {file}");
+                if let Some(&was) = prior.unwrap_or(&tracked).get(&file) {
+                    if (prior.is_some() || strict) && bytes > was {
+                        raised(findings, &key, was, bytes);
+                    }
+                } else if !self.new_crate_readme(&file, bytes)? {
+                    added(findings, &key);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn new_crate_readme(&self, file: &str, bytes: u64) -> Result<bool, String> {
+        let Some(crate_name) = file
+            .strip_prefix("crates/")
+            .and_then(|path| path.strip_suffix("/README.md"))
+        else {
+            return Ok(false);
+        };
+        if bytes > 2048 || crate_name.contains('/') {
+            return Ok(false);
+        }
+        let manifest = format!("crates/{crate_name}/Cargo.toml");
+        Ok(self.root.join(&manifest).is_file()
+            && git(
+                self.root,
+                &[
+                    "ls-tree",
+                    "--full-tree",
+                    "--name-only",
+                    self.commit,
+                    "--",
+                    &manifest,
+                ],
+            )?
+            .is_empty())
+    }
+
+    fn test_loc(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
+        use crate::test_loc::{TEST_LOC_BASELINE, parse_test_loc_baseline};
+        let path = self.root.join(TEST_LOC_BASELINE);
+        let prior = self.blobs.get(TEST_LOC_BASELINE);
+        if prior.is_none() && !path.exists() {
+            return Ok(());
+        }
+        let parse = |text: &str| {
+            parse_test_loc_baseline(text)
+                .map_err(|err| format!("{TEST_LOC_BASELINE} is malformed: {err}"))
+        };
+        let now = parse(&read(&path)?)?;
+        let Some(old) = prior else { return Ok(()) };
+        let old = parse(old)?;
+        let mut new_units = Vec::new();
+        for (lang, now, old) in [("rust", now.rust, old.rust), ("ts", now.ts, old.ts)] {
+            for (unit, ceiling) in now {
+                if let Some(&prior) = old.get(&unit) {
+                    if ceiling > prior {
+                        raised(findings, &format!("{lang}.{unit}"), prior, ceiling);
+                    }
+                } else {
+                    new_units.push((lang, unit));
+                }
+            }
+        }
+        if !new_units.is_empty() {
+            self.check_existing_units(new_units, findings)?;
+        }
+        Ok(())
+    }
+
+    fn check_existing_units(
+        &self,
+        units: Vec<(&str, String)>,
+        findings: &mut Vec<Violation>,
+    ) -> Result<(), String> {
+        let tree = git(
+            self.root,
+            &[
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                self.commit,
+                "--",
+                "crates",
+                "apps",
+                "packages",
+                "tools",
+            ],
+        )?;
+        let files: BTreeSet<_> = tree.split_terminator('\0').collect();
+        let manifests: Vec<_> = files
+            .iter()
+            .copied()
+            .filter(|file| {
+                let mut parts = file.split('/');
+                matches!(
+                    (parts.next(), parts.next(), parts.next(), parts.next()),
+                    (Some("crates"), Some(_), Some("Cargo.toml"), None)
+                        | (
+                            Some("apps" | "packages" | "tools"),
+                            Some(_),
+                            Some("package.json"),
+                            None
+                        )
+                )
+            })
+            .collect();
+        let blobs = base_files(self.root, self.commit, &manifests)?;
+        let mut names = BTreeSet::new();
+        for (file, text) in &blobs {
+            if file.starts_with("crates/") {
+                if let Ok(doc) = toml::from_str::<toml::Value>(text)
+                    && let Some(name) = doc
+                        .get("package")
+                        .and_then(|pkg| pkg.get("name"))
+                        .and_then(toml::Value::as_str)
+                {
+                    names.insert(("rust", name.to_owned()));
+                }
+            } else if let Ok(doc) = serde_json::from_str::<Value>(text)
+                && let Some(name) = doc.get("name").and_then(Value::as_str)
+            {
+                names.insert(("ts", name.to_owned()));
+            }
+        }
+        for (lang, unit) in units {
+            let prefix = format!("{unit}/");
+            let path_exists = ["crates/", "apps/", "packages/", "tools/"]
+                .iter()
+                .any(|head| unit.starts_with(head))
+                && (files.contains(unit.as_str())
+                    || files
+                        .range(prefix.as_str()..)
+                        .next()
+                        .is_some_and(|path| path.starts_with(&prefix)));
+            if path_exists || names.contains(&(lang, unit.clone())) {
+                findings.push(violation(
+                    "baseline-added-entry",
+                    format!("{lang}.{unit}: package exists on base and has no new test budget"),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +661,20 @@ mod tests {
         );
         assert_eq!(findings.len(), 1);
         assert!(findings.iter().any(|v| v.message.contains("\"c\"")));
+        Ok(())
+    }
+    #[test]
+    fn laws_keep_ids_and_witness_names() -> Result<(), String> {
+        let old = include_str!("../../../LAWS.toml");
+        let current = old.replace("atomic-commit", "new-law").replace(
+            "an_approval_runs_only_the_commit_it_was_granted_for",
+            "new_witness",
+        );
+        let rules: Vec<_> = crate::laws::monotonic(old, &current)?
+            .into_iter()
+            .map(|finding| finding.rule)
+            .collect();
+        assert_eq!(rules, ["law-removed", "law-witness-removed"]);
         Ok(())
     }
 }

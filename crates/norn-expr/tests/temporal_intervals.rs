@@ -118,7 +118,7 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         "resolve_local_timestamp('2025-01-15T09:00:00', 'Factory', 'reject')",
         "resolve_local_timestamp('2025-01-15T09:00:00', 'UTC', 'shift')",
     ] {
-        refused(&probe_env(), bad, &Type::Json, &[codes::TYPE_ERROR]);
+        refused(&env, bad, &Type::Json, &[codes::TYPE_ERROR]);
     }
 
     for forbidden in [
@@ -128,7 +128,7 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         "to_epoch(timestamp('2025-03-09T14:00:00Z'))",
         "from_epoch(1741528800)",
     ] {
-        refused(&probe_env(), forbidden, &Type::Json, OUTSIDE);
+        refused(&env, forbidden, &Type::Json, OUTSIDE);
     }
 }
 
@@ -148,7 +148,7 @@ fn grid_timestamp(second: u8) -> String {
 /// endpoints in `0..6`, and all 3,375 triples for the compositions.
 #[test]
 fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
-    use norn_expr::temporal::{AllenRelation, allen_relation};
+    use norn_expr::temporal::{AllenRelation, AllenRelation::*, allen_relation};
 
     let intervals = grid_intervals();
     assert_eq!(intervals.len(), 15);
@@ -229,51 +229,15 @@ fn allen_relations_partition_the_grid_and_agree_with_the_interval_builtins() {
     assert!(!AllenRelation::Meets.shares_instant());
 
     const COMPOSITIONS: [(AllenRelation, AllenRelation, AllenRelation); 9] = [
-        (
-            AllenRelation::Before,
-            AllenRelation::Before,
-            AllenRelation::Before,
-        ),
-        (
-            AllenRelation::After,
-            AllenRelation::After,
-            AllenRelation::After,
-        ),
-        (
-            AllenRelation::During,
-            AllenRelation::During,
-            AllenRelation::During,
-        ),
-        (
-            AllenRelation::Contains,
-            AllenRelation::Contains,
-            AllenRelation::Contains,
-        ),
-        (
-            AllenRelation::Equals,
-            AllenRelation::Equals,
-            AllenRelation::Equals,
-        ),
-        (
-            AllenRelation::Meets,
-            AllenRelation::Meets,
-            AllenRelation::Before,
-        ),
-        (
-            AllenRelation::Before,
-            AllenRelation::Meets,
-            AllenRelation::Before,
-        ),
-        (
-            AllenRelation::Meets,
-            AllenRelation::Before,
-            AllenRelation::Before,
-        ),
-        (
-            AllenRelation::During,
-            AllenRelation::Before,
-            AllenRelation::Before,
-        ),
+        (Before, Before, Before),
+        (After, After, After),
+        (During, During, During),
+        (Contains, Contains, Contains),
+        (Equals, Equals, Equals),
+        (Meets, Meets, Before),
+        (Before, Meets, Before),
+        (Meets, Before, Before),
+        (During, Before, Before),
     ];
     let relate = |x: (u8, u8), y: (u8, u8)| allen_relation(&x.0, &x.1, &y.0, &y.1);
     let mut reached = [0_u32; COMPOSITIONS.len()];
@@ -670,25 +634,30 @@ fn tzdb_bundles_decode_and_catalog_enforces_immutable_releases()
 
     let b25 = TzdbBundle::v2025b();
     let b26 = TzdbBundle::v2026c();
-    assert_eq!(b25.release(), TZDB_RELEASE_2025B);
-    assert_eq!(b26.release(), TZDB_RELEASE_2026C);
-    assert_eq!(b25.sha256(), TZDB_SHA256_2025B);
-    assert_eq!(b26.sha256(), TZDB_SHA256_2026C);
-    assert_eq!(b25.zone_count(), 597);
-    assert_eq!(b26.zone_count(), 597);
-    assert!(!b25.contains_zone("Factory"));
-    assert!(!b26.contains_zone("Factory"));
-
-    let decoded_25 = TzdbBundle::from_bytes_verified(
-        include_bytes!("../data/tzdb/2025b.tzdb"),
-        TZDB_SHA256_2025B,
-    )?;
-    let decoded_26 = TzdbBundle::from_bytes_verified(
-        include_bytes!("../data/tzdb/2026c.tzdb"),
-        TZDB_SHA256_2026C,
-    )?;
-    assert_eq!(&decoded_25, b25);
-    assert_eq!(&decoded_26, b26);
+    for (bundle, release, hash, encoded) in [
+        (
+            b25,
+            TZDB_RELEASE_2025B,
+            TZDB_SHA256_2025B,
+            include_bytes!("../data/tzdb/2025b.tzdb").as_slice(),
+        ),
+        (
+            b26,
+            TZDB_RELEASE_2026C,
+            TZDB_SHA256_2026C,
+            include_bytes!("../data/tzdb/2026c.tzdb").as_slice(),
+        ),
+    ] {
+        assert_eq!(bundle.release(), release);
+        assert_eq!(bundle.sha256(), hash);
+        assert_eq!(bundle.zone_count(), 597, "{release}");
+        assert!(!bundle.contains_zone("Factory"), "{release}");
+        assert_eq!(
+            &TzdbBundle::from_bytes_verified(encoded, hash)?,
+            bundle,
+            "{release}"
+        );
+    }
 
     let catalog = TzdbCatalog::builtin();
     assert_eq!(
@@ -737,22 +706,16 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         TzdbBundle::from_bytes_verified(&valid, &"0".repeat(64)),
         Err(TzdbBundleError::DigestMismatch { .. })
     ));
-    let mut bad_magic = valid.clone();
-    *bad_magic.get_mut(0).ok_or("byte 0")? = b'X';
-    assert_eq!(
-        TzdbBundle::from_bytes(&bad_magic),
-        Err(TzdbBundleError::InvalidMagic)
-    );
-    assert_eq!(
-        TzdbBundle::from_bytes(b"NTZDB01"),
-        Err(TzdbBundleError::TruncatedHeader)
-    );
-    let mut bad_reserved = valid.clone();
-    *bad_reserved.get_mut(10).ok_or("byte 10")? = 1;
-    assert_eq!(
-        TzdbBundle::from_bytes(&bad_reserved),
-        Err(TzdbBundleError::NonZeroReserved)
-    );
+    use TzdbBundleError::{
+        ForbiddenZone, InvalidMagic, InvalidTzif, NonZeroReserved, TruncatedHeader,
+        UnsortedOrDuplicateZone,
+    };
+    for (offset, byte, expected) in [(0, b'X', InvalidMagic), (10, 1, NonZeroReserved)] {
+        let mut malformed = valid.clone();
+        *malformed.get_mut(offset).ok_or("header byte")? = byte;
+        assert_eq!(TzdbBundle::from_bytes(&malformed), Err(expected));
+    }
+    assert_eq!(TzdbBundle::from_bytes(b"NTZDB01"), Err(TruncatedHeader));
     let mut trailing = valid;
     trailing.push(0);
     assert!(matches!(
@@ -760,49 +723,37 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
         Err(TzdbBundleError::LengthMismatch { .. })
     ));
 
-    let unsorted = encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif), ("Etc/UTC", utc_tzif)])?;
-    assert_eq!(
-        TzdbBundle::from_bytes(&unsorted),
-        Err(TzdbBundleError::UnsortedOrDuplicateZone { index: 1 })
-    );
-    let duplicate = encode_tzdb_synthetic("2099z", &[("UTC", utc_tzif), ("UTC", utc_tzif)])?;
-    assert_eq!(
-        TzdbBundle::from_bytes(&duplicate),
-        Err(TzdbBundleError::UnsortedOrDuplicateZone { index: 1 })
-    );
+    for (first, second) in [("UTC", "Etc/UTC"), ("UTC", "UTC")] {
+        let encoded = encode_tzdb_synthetic("2099z", &[(first, utc_tzif), (second, utc_tzif)])?;
+        assert_eq!(
+            TzdbBundle::from_bytes(&encoded),
+            Err(UnsortedOrDuplicateZone { index: 1 }),
+            "{first}, {second}"
+        );
+    }
     let factory = encode_tzdb_synthetic("2099z", &[("Factory", utc_tzif)])?;
     assert_eq!(
         TzdbBundle::from_bytes(&factory),
-        Err(TzdbBundleError::ForbiddenZone {
+        Err(ForbiddenZone {
             name: "Factory".to_owned()
         })
     );
-    let bad_tzif = encode_tzdb_synthetic("2099z", &[("UTC", b"not-a-valid-tzif-payload")])?;
-    assert_eq!(
-        TzdbBundle::from_bytes(&bad_tzif),
-        Err(TzdbBundleError::InvalidTzif {
-            zone: "UTC".to_owned()
-        })
-    );
 
-    let mut tzif_plus_junk = utc_tzif.to_vec();
-    tzif_plus_junk.push(b'X');
-    let junk_bundle = encode_tzdb_synthetic("2099z", &[("UTC", &tzif_plus_junk)])?;
-    assert_eq!(
-        TzdbBundle::from_bytes(&junk_bundle),
-        Err(TzdbBundleError::InvalidTzif {
-            zone: "UTC".to_owned()
-        })
-    );
-    let mut tzif_plus_nl = utc_tzif.to_vec();
-    tzif_plus_nl.push(b'\n');
-    let nl_bundle = encode_tzdb_synthetic("2099z", &[("UTC", &tzif_plus_nl)])?;
-    assert_eq!(
-        TzdbBundle::from_bytes(&nl_bundle),
-        Err(TzdbBundleError::InvalidTzif {
-            zone: "UTC".to_owned()
-        })
-    );
+    let invalid_payloads: &[(&str, &[u8])] = &[
+        ("invalid TZif", b"not-a-valid-tzif-payload"),
+        ("trailing junk", &[utc_tzif, b"X"].concat()),
+        ("trailing newline", &[utc_tzif, b"\n"].concat()),
+    ];
+    for (label, payload) in invalid_payloads {
+        let encoded = encode_tzdb_synthetic("2099z", &[("UTC", payload)])?;
+        assert_eq!(
+            TzdbBundle::from_bytes(&encoded),
+            Err(InvalidTzif {
+                zone: "UTC".to_owned()
+            }),
+            "{label}"
+        );
+    }
 
     let mut two_blobs = Vec::new();
     two_blobs.extend_from_slice(utc_tzif);
@@ -819,28 +770,16 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
 
     let make_tzif_with_footer = |version: u8, footer: &str| -> Vec<u8> {
         let mut blob = Vec::new();
-        blob.extend_from_slice(b"TZif");
-        blob.push(version);
-        blob.extend_from_slice(&[0_u8; 15]);
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&1_u32.to_be_bytes());
-        blob.extend_from_slice(&4_u32.to_be_bytes());
-        blob.extend_from_slice(&[0_u8; 6]);
-        blob.extend_from_slice(b"UTC\0");
-        blob.extend_from_slice(b"TZif");
-        blob.push(version);
-        blob.extend_from_slice(&[0_u8; 15]);
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&0_u32.to_be_bytes());
-        blob.extend_from_slice(&1_u32.to_be_bytes());
-        blob.extend_from_slice(&4_u32.to_be_bytes());
-        blob.extend_from_slice(&[0_u8; 6]);
-        blob.extend_from_slice(b"UTC\0");
+        for _ in 0..2 {
+            blob.extend_from_slice(b"TZif");
+            blob.push(version);
+            blob.extend_from_slice(&[0_u8; 15]);
+            for count in [0_u32, 0, 0, 0, 1, 4] {
+                blob.extend_from_slice(&count.to_be_bytes());
+            }
+            blob.extend_from_slice(&[0_u8; 6]);
+            blob.extend_from_slice(b"UTC\0");
+        }
         blob.push(b'\n');
         blob.extend_from_slice(footer.as_bytes());
         blob.push(b'\n');
@@ -890,19 +829,17 @@ fn tzdb_decoder_rejects_malformed_overlapping_trailing_and_oversized_bundles()
     );
 
     let oversized = vec![0_u8; MAX_TZDB_BUNDLE_BYTES.checked_add(1).ok_or("size + 1")?];
-    assert_eq!(
+    for result in [
         TzdbBundle::from_bytes(&oversized),
-        Err(TzdbBundleError::TooLarge {
-            len: oversized.len(),
-            max: MAX_TZDB_BUNDLE_BYTES,
-        })
-    );
-    assert_eq!(
         TzdbBundle::from_bytes_verified(&oversized, &"0".repeat(64)),
-        Err(TzdbBundleError::TooLarge {
-            len: oversized.len(),
-            max: MAX_TZDB_BUNDLE_BYTES,
-        })
-    );
+    ] {
+        assert_eq!(
+            result,
+            Err(TzdbBundleError::TooLarge {
+                len: oversized.len(),
+                max: MAX_TZDB_BUNDLE_BYTES,
+            })
+        );
+    }
     Ok(())
 }

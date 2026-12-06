@@ -6,10 +6,10 @@ python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_byt
 set -euo pipefail
 source scripts/ci/task-env.sh
 [[ $# -eq 1 ]] || { echo "usage: rust-nextest.sh all" >&2; exit 2; }
+[[ $1 == all ]] || { echo "unknown test shard: $1" >&2; exit 1; }
 scope_args=$(python3 scripts/ci/affected.py cargo-args)
 mapfile -t scope <<< "$scope_args"
-selection_text=$(python3 scripts/ci/rust_shards.py "$1" "${scope[@]}")
-mapfile -t selection <<< "$selection_text"
+selection=("${scope[@]}" --locked --ignore-default-filter)
 test_args=()
 [[ -z ${NORN_CI_CRATES:-} ]] || { echo "::notice::nextest crates: $NORN_CI_CRATES"; test_args=(--no-tests=pass); }
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"

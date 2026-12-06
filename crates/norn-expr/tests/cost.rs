@@ -98,6 +98,39 @@ fn independent_root_bounds() -> BTreeMap<String, RootCostBounds> {
     ])
 }
 
+fn metered_at_bound(expression: &Expression, context: &Value, bound: u64) -> norn_expr::Evaluation {
+    let source = expression.source();
+    let evaluation = expression
+        .evaluate(context, EvaluationBudget::new(bound))
+        .unwrap_or_else(|error| panic!("`{source}` (estimate {bound}): {error}"));
+    let used = evaluation.units_used();
+    assert!(
+        used <= bound,
+        "`{source}`: metered {used}, estimated {bound}"
+    );
+    evaluation
+}
+
+fn root_metering(
+    source: &str,
+    env: &ZenTypeEnv,
+    context: &Value,
+    limits: &ResourceLimitProfile,
+    bounds: &BTreeMap<String, RootCostBounds>,
+) -> u64 {
+    let expression =
+        Expression::compile(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let bound = check_expression_with_root_bounds(&expression, env, &Type::Json, limits, bounds)
+        .unwrap_or_else(|diagnostics| panic!("{source}: {diagnostics:?}"))
+        .cost()
+        .units();
+    metered_at_bound(&expression, context, bound).units_used()
+}
+
+fn input_items() -> Value {
+    Value::Array(vec![Value::object([("ok", Value::Bool(true))]); 2_000])
+}
+
 #[test]
 fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
     let env = independent_roots_environment();
@@ -114,27 +147,17 @@ fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
         "true ? input.body : slice.body",
         "map([1, 2], input.body + slice.body)",
     ] {
-        let expression = Expression::compile(source).expect("compile");
-        let bound = check_expression_with_root_bounds(
-            &expression,
-            &env,
-            &Type::Json,
-            &roomy_limits(),
-            &bounds,
-        )
-        .expect("check")
-        .cost()
-        .units();
-        let used = expression
-            .evaluate(&context, EvaluationBudget::new(bound))
-            .unwrap_or_else(|error| panic!("{source}: {error}; bound {bound}"))
-            .units_used();
-        assert!(used <= bound, "{source}: metered {used}, bound {bound}");
+        let used = root_metering(source, &env, &context, &roomy_limits(), &bounds);
         if source == "len(input.body) + len(slice.body)" {
-            let pooled = check_expression_with(&expression, &env, &Type::Json, &limits())
-                .expect("legacy pooled context")
-                .cost()
-                .units();
+            let pooled = check_expression_with(
+                &Expression::compile(source).expect("compile"),
+                &env,
+                &Type::Json,
+                &limits(),
+            )
+            .expect("legacy pooled context")
+            .cost()
+            .units();
             assert!(used > pooled, "independent roots must add their bytes");
         }
     }
@@ -144,10 +167,7 @@ fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
 fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
     let env = independent_roots_environment();
     let bounds = independent_root_bounds();
-    let input = Value::object([(
-        "items",
-        Value::Array(vec![Value::object([("ok", Value::Bool(true))]); 2_000]),
-    )]);
+    let input = Value::object([("items", input_items())]);
     assert!(canonical_bytes(&input) <= 32 * 1024);
     let context = Value::object([("input", input)]);
     for source in [
@@ -155,23 +175,17 @@ fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
         "map(input.items, #.ok)",
         "filter(input.items, #.ok)",
     ] {
-        let expression = Expression::compile(source).expect("compile");
-        let bound =
-            check_expression_with_root_bounds(&expression, &env, &Type::Json, &limits(), &bounds)
-                .expect("byte-bounded input list")
-                .cost()
-                .units();
-        let used = expression
-            .evaluate(&context, EvaluationBudget::new(bound))
-            .unwrap_or_else(|error| panic!("{source}: {error}; bound {bound}"))
-            .units_used();
-        assert!(used <= bound, "{source}: metered {used}, bound {bound}");
+        let used = root_metering(source, &env, &context, &limits(), &bounds);
         if source == "count(input.items, #.ok)" {
-            let slice_record_bound =
-                check_expression_with(&expression, &env, &Type::Json, &limits())
-                    .expect("default slice record cap")
-                    .cost()
-                    .units();
+            let slice_record_bound = check_expression_with(
+                &Expression::compile(source).expect("compile"),
+                &env,
+                &Type::Json,
+                &limits(),
+            )
+            .expect("default slice record cap")
+            .cost()
+            .units();
             assert!(
                 used > slice_record_bound,
                 "input allows more than 1,000 records"
@@ -205,34 +219,18 @@ fn record_list_bounds_remain_sound_after_a_conditional_loses_root_provenance() {
     )
     .expect("group environment");
     let input = Value::object([
-        (
-            "group",
-            Value::object([(
-                "items",
-                Value::Array(vec![Value::object([("ok", Value::Bool(true))]); 2_000]),
-            )]),
-        ),
+        ("group", Value::object([("items", input_items())])),
         ("other", Value::object([("items", Value::Array(vec![]))])),
     ]);
     assert!(canonical_bytes(&input) <= 32 * 1024);
     let context = Value::object([("input", input)]);
-    let expression = Expression::compile("count((true ? input.group : input.other).items, #.ok)")
-        .expect("compile");
-    let bound = check_expression_with_root_bounds(
-        &expression,
+    root_metering(
+        "count((true ? input.group : input.other).items, #.ok)",
         &env,
-        &Type::Json,
+        &context,
         &roomy_limits(),
         &independent_root_bounds(),
-    )
-    .expect("conservative bound after origin loss")
-    .cost()
-    .units();
-    let used = expression
-        .evaluate(&context, EvaluationBudget::new(bound))
-        .expect("input record list exceeds slice record count but fits proof")
-        .units_used();
-    assert!(used <= bound);
+    );
 }
 
 fn compile_rejects(source: &str, code: &str) {
@@ -247,47 +245,29 @@ fn compile_rejects(source: &str, code: &str) {
 /// widths and a second-boundary carry must stay below the static estimate.
 #[test]
 fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
-    for (source, expected) in [
-        ("timestamp('2026-01-01T00:00:00Z')", "2026-01-01T00:00:00Z"),
-        (
-            "timestamp('2026-01-01T00:00:00.123Z')",
-            "2026-01-01T00:00:00.123Z",
-        ),
-        (
-            "timestamp('2026-01-01T00:00:00.123456Z')",
-            "2026-01-01T00:00:00.123456Z",
-        ),
-        (
-            "timestamp('2026-01-01T00:00:00.123456789Z')",
-            "2026-01-01T00:00:00.123456789Z",
-        ),
-        (
-            "timestamp('2026-01-01T00:00:00.123000000Z')",
-            "2026-01-01T00:00:00.123Z",
-        ),
-        (
-            "add_seconds(timestamp('2026-01-01T00:00:00.125Z'), 2)",
-            "2026-01-01T00:00:02.125Z",
-        ),
-        (
-            "add_seconds(timestamp('2026-01-01T00:00:00.999Z'), 1)",
-            "2026-01-01T00:00:01.999Z",
-        ),
+    let context = Value::object::<String>([]);
+    for (fraction, expected) in [
+        ("", ""),
+        (".123", ".123"),
+        (".123456", ".123456"),
+        (".123456789", ".123456789"),
+        (".123000000", ".123"),
     ] {
-        let expr = Expression::compile(source).expect("compile");
-        let bound = check_expression_with(&expr, &env_for(SKU), &Type::Json, &limits())
-            .unwrap_or_else(|d| panic!("`{source}`: {d:?}"))
-            .cost()
-            .units();
-        let context = Value::object::<String>([]);
-        let evaluation = expr
-            .evaluate(&context, EvaluationBudget::new(bound))
-            .unwrap_or_else(|err| panic!("`{source}` (estimate {bound}): {err}"));
-        assert_eq!(evaluation.value(), &Value::from(expected), "`{source}`");
-        assert!(
-            evaluation.units_used() <= bound,
-            "`{source}`: metered {}, estimated {bound}",
-            evaluation.units_used()
+        let source = format!("timestamp('2026-01-01T00:00:00{fraction}Z')");
+        let expected = Value::from(format!("2026-01-01T00:00:00{expected}Z"));
+        assert_eq!(
+            evaluate_at_estimate(&source, &context).0.value(),
+            &expected,
+            "{source}"
+        );
+    }
+    for (fraction, seconds) in [(".125", 2), (".999", 1)] {
+        let source = format!("add_seconds(timestamp('2026-01-01T00:00:00{fraction}Z'), {seconds})");
+        let expected = Value::from(format!("2026-01-01T00:00:0{seconds}{fraction}Z"));
+        assert_eq!(
+            evaluate_at_estimate(&source, &context).0.value(),
+            &expected,
+            "{source}"
         );
     }
 }
@@ -322,19 +302,7 @@ fn estimate_bounds_max_size_slice_strings() {
         "contains(lower(self.name), self.sku_code)",
         "lower(self.name)",
     ] {
-        let expr = Expression::compile(source).expect("compile");
-        let bound = check_expression_with(&expr, &env_for(SKU), &Type::Json, &limits())
-            .unwrap_or_else(|d| panic!("`{source}`: {d:?}"))
-            .cost()
-            .units();
-        let used = expr
-            .evaluate(&context, EvaluationBudget::new(bound))
-            .unwrap_or_else(|err| panic!("`{source}` (estimate {bound}): {err}"))
-            .units_used();
-        assert!(
-            used <= bound,
-            "`{source}`: metered {used}, estimated {bound}"
-        );
+        let (used, _) = bound_and_use(source, &context);
         assert!(
             used > 200_000,
             "`{source}` should read the long name: {used}"
@@ -377,17 +345,18 @@ fn actor_with(auth_method: &str, roles: Vec<Value>) -> Value {
     )])
 }
 
-fn bound_and_use(source: &str, context: &Value) -> (u64, u64) {
+fn evaluate_at_estimate(source: &str, context: &Value) -> (norn_expr::Evaluation, u64) {
     let expr = Expression::compile(source).expect("compile");
     let bound = check_expression_with(&expr, &env_for(SKU), &Type::Json, &limits())
         .unwrap_or_else(|d| panic!("`{source}`: {d:?}"))
         .cost()
         .units();
-    let used = expr
-        .evaluate(context, EvaluationBudget::new(bound))
-        .unwrap_or_else(|err| panic!("`{source}` (estimate {bound}): {err}"))
-        .units_used();
-    (used, bound)
+    (metered_at_bound(&expr, context, bound), bound)
+}
+
+fn bound_and_use(source: &str, context: &Value) -> (u64, u64) {
+    let (evaluation, bound) = evaluate_at_estimate(source, context);
+    (evaluation.units_used(), bound)
 }
 
 /// Of (critical): Norn1 canonicalization NFC-normalizes
@@ -525,19 +494,7 @@ fn bounded_string_precharges_and_result_copies_fit_the_static_bound() {
         "take(upper(join(tokens(self.name, 'alnum', 24, 8), '-')), 128)",
         "map(tokens(self.name, 'alnum', 24, 8), take(#, 3))",
     ] {
-        let expr = Expression::compile(source).expect("compile");
-        let bound = check_expression_with(&expr, &env_for(SKU), &Type::Json, &limits())
-            .unwrap_or_else(|diagnostics| panic!("`{source}`: {diagnostics:?}"))
-            .cost()
-            .units();
-        let used = expr
-            .evaluate(&context, EvaluationBudget::new(bound))
-            .unwrap_or_else(|error| panic!("`{source}` (estimate {bound}): {error}"))
-            .units_used();
-        assert!(
-            used <= bound,
-            "`{source}`: metered {used}, estimated {bound}"
-        );
+        evaluate_at_estimate(source, &context);
     }
 }
 
@@ -554,31 +511,24 @@ fn fuel_certificate_replay_refuses_mutated_evidence_and_authority() {
         .expect("replay");
     let mut forged = certificate.clone();
     forged.units -= 1;
-    assert!(
-        forged
-            .verify(&expression, &env, &Type::Number, &profile)
-            .is_err()
-    );
     let mut stale = certificate.clone();
     stale.semantics = "0".repeat(64);
-    assert!(
-        stale
-            .verify(&expression, &env, &Type::Number, &profile)
-            .is_err()
-    );
     let changed = Expression::compile("len(input.body) + 0").expect("compile");
-    assert!(
-        certificate
-            .verify(&changed, &env, &Type::Number, &profile)
-            .is_err()
-    );
-    let mut changed = profile.clone();
-    changed.slice.max_canonical_bytes -= 1;
-    assert!(
-        certificate
-            .verify(&expression, &env, &Type::Number, &changed)
-            .is_err()
-    );
+    let mut changed_profile = profile.clone();
+    changed_profile.slice.max_canonical_bytes -= 1;
+    for (label, evidence, candidate, limits) in [
+        ("units", &forged, &expression, &profile),
+        ("semantics", &stale, &expression, &profile),
+        ("expression", &certificate, &changed, &profile),
+        ("slice limits", &certificate, &expression, &changed_profile),
+    ] {
+        assert!(
+            evidence
+                .verify(candidate, &env, &Type::Number, limits)
+                .is_err(),
+            "{label}"
+        );
+    }
     let mut too_small = profile;
     too_small.decide.fuel_units = certificate.units - 1;
     assert!(certify_expression(&expression, &env, &Type::Number, &too_small).is_err());
@@ -614,13 +564,11 @@ fn certified_fuel_bounds_exhaustive_small_inputs_and_detects_quadratic_mutant() 
                 ("items", Value::Array(items)),
             ]);
             for (expression, bound) in [(&linear, evidence.units), (&quadratic, mutant.units)] {
-                let evaluation = expression
-                    .evaluate(
-                        &Value::object([("input", input.clone())]),
-                        EvaluationBudget::new(bound),
-                    )
-                    .expect("bound covers every small input");
-                assert!(evaluation.units_used() <= bound);
+                metered_at_bound(
+                    expression,
+                    &Value::object([("input", input.clone())]),
+                    bound,
+                );
             }
         }
     }
@@ -650,10 +598,7 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
         "x".repeat(4096),
     ] {
         let ctx = Value::object([("input", Value::object([("uom", Value::String(uom))]))]);
-        let eval = expr
-            .evaluate(&ctx, EvaluationBudget::new(bound))
-            .expect("certified bound covers hit, miss, and long strings");
-        assert!(eval.units_used() <= bound);
+        metered_at_bound(&expr, &ctx, bound);
     }
 
     let rec_env = ZenTypeEnv::input_only(
@@ -674,14 +619,7 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
             "input",
             Value::object([("k", Value::String(k.to_owned())), ("s", Value::String(s))]),
         )]);
-        let eval = rec_expr
-            .evaluate(&ctx, EvaluationBudget::new(rec_bound))
-            .expect("certified bound covers record-valued table hit and miss copy-out");
-        assert!(
-            eval.units_used() <= rec_bound,
-            "metered {}, bound {rec_bound}",
-            eval.units_used()
-        );
+        metered_at_bound(&rec_expr, &ctx, rec_bound);
     }
 }
 

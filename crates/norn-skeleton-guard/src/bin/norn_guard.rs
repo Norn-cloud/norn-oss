@@ -8,24 +8,34 @@ use norn_skeleton_guard::ci::cache::{repository, resolve_cache_dir_from_common};
 
 #[path = "norn_guard/local.rs"]
 mod local;
+#[path = "norn_guard/runnable_status.rs"]
+mod runnable_status;
 use norn_skeleton_guard::config::Config;
 use norn_skeleton_guard::quality::QualityReport;
 use norn_skeleton_guard::report::{Options, Report, Sections};
 use norn_skeleton_guard::workspace::{self, GuardReport};
 use serde::Serialize;
 
-const HELP: &str = "norn-guard [check [PATHS...] | lint | local | report | quality] [OPTIONS]
-  check   Run workspace guards (default)
-  lint    Check Rust and configuration syntax without Cargo
-  local   Run workspace checks and format changed files (alias pre-push)
-  report  Audit clones, complexity, shape and tests
-  --root PATH --base REF --config PATH --json --no-cache --top N (0=all)
-  check: --only NAME,... --verbose --no-cargo --cache-dir PATH
-  lint: --base REF --changed --fmt --no-fmt --jobs N
-  local: --base REF --fast --clippy --test --all --jobs N --no-fmt
-  quality: [--crate NAME] [--top N] [--json]
-  report: --clones --complexity --shape --tests --lcov PATH --strict
-  0=ok 1=violations 2=error";
+const HELP: &str = "norn-guard [COMMAND] [OPTIONS]
+  check [PATHS...]   Run workspace guards (default command)
+  lint               Check Rust and configuration syntax without Cargo
+  local              Run guards and check changed Rust files with rustfmt by default
+  pre-push           Alias for local
+  report             Audit clones, complexity, shape and tests
+  quality            Report source quality findings
+  runnable-status    Verify the eight documented release tests
+
+  --root PATH        Use the specified workspace root
+  --config PATH      Override the workspace configuration for check, lint, local and report
+  --json             Write the report to stdout and tool output and errors to stderr
+  --no-cache --top N (0=all)
+  check: --base REF --only NAME,... --verbose --no-cargo --cache-dir PATH --jobs N
+  lint: --base REF --changed --fmt --no-fmt --jobs N --cache-dir PATH
+  local: --base REF --fast (alias --no-cargo) --clippy --test --all --jobs N --fmt --no-fmt --cache-dir PATH
+  quality: --crate NAME
+  report: --base REF --clones --complexity --shape --tests --lcov PATH --strict
+  runnable-status: --junit PATH (defaults to NORN_NEXTEST_JUNIT when set)
+  0=ok 1=violations 2=usage or execution error";
 
 struct Cli {
     config: Option<PathBuf>,
@@ -38,6 +48,20 @@ enum CliCommand {
     Quality(QualityArgs),
     Lint(local::Args),
     Local(local::Args),
+    RunnableStatus(runnable_status::Args),
+}
+
+impl CliCommand {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Check(_) => "check",
+            Self::Report(_) => "report",
+            Self::Quality(_) => "quality",
+            Self::Lint(_) => "lint",
+            Self::Local(_) => "local",
+            Self::RunnableStatus(_) => "runnable-status",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +99,18 @@ struct QualityArgs {
     crate_name: Option<String>,
 }
 
+fn named_command(name: &str) -> Option<CliCommand> {
+    Some(match name {
+        "check" => default_command(),
+        "lint" => CliCommand::Lint(local::Args::default()),
+        "local" | "pre-push" => CliCommand::Local(local::Args::default()),
+        "report" => CliCommand::Report(ReportArgs::default()),
+        "quality" => CliCommand::Quality(QualityArgs::default()),
+        "runnable-status" => CliCommand::RunnableStatus(runnable_status::Args::default()),
+        _ => return None,
+    })
+}
+
 fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'static str>, String> {
     let mut config = None;
     let mut command = None;
@@ -89,67 +125,66 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
                 .or_else(|| args.next().filter(|next| !next.starts_with('-')))
                 .ok_or_else(|| format!("{flag} requires a value"))
         };
-        match flag {
-            "-h" | "--help" if inline.is_none() => return Ok(Err(HELP)),
-            "help" if command.is_none() && inline.is_none() => {
-                return match args.next().as_deref() {
-                    None | Some("check" | "report" | "quality" | "lint" | "local" | "pre-push") => {
-                        Ok(Err(HELP))
-                    }
-                    Some(other) => Err(format!("unknown command {other}")),
-                };
+        if inline.is_none() {
+            if matches!(flag, "-h" | "--help") {
+                return Ok(Err(HELP));
             }
-            "check" if command.is_none() && inline.is_none() => {
-                command = Some(CliCommand::Check(CheckArgs::default()));
-                continue;
+            if command.is_none() {
+                if flag == "help" {
+                    return match args.next() {
+                        Some(other) if named_command(&other).is_none() => {
+                            Err(format!("unknown command {other}"))
+                        }
+                        _ => Ok(Err(HELP)),
+                    };
+                }
+                if let Some(selected) = named_command(flag) {
+                    command = Some(selected);
+                    continue;
+                }
             }
-            "lint" if command.is_none() && inline.is_none() => {
-                command = Some(CliCommand::Lint(local::Args::default()));
-                continue;
-            }
-            "local" | "pre-push" if command.is_none() && inline.is_none() => {
-                command = Some(CliCommand::Local(local::Args::default()));
-                continue;
-            }
-            "report" if command.is_none() && inline.is_none() => {
-                command = Some(CliCommand::Report(ReportArgs::default()));
-                continue;
-            }
-            "quality" if command.is_none() && inline.is_none() => {
-                command = Some(CliCommand::Quality(QualityArgs::default()));
-                continue;
-            }
-            _ => {}
         }
-        if arg == "--" {
+        if arg == "--" || !arg.starts_with('-') {
             let cmd = command.get_or_insert_with(default_command);
-            if let CliCommand::Check(check) = cmd {
+            let CliCommand::Check(check) = cmd else {
+                return Err(format!("{} does not support positional paths", cmd.name()));
+            };
+            if arg == "--" {
                 check.paths.extend(args.map(PathBuf::from));
                 break;
             }
-            return Err("this command does not accept paths".to_owned());
-        }
-        if !arg.starts_with('-') {
-            let cmd = command.get_or_insert_with(default_command);
-            if let CliCommand::Check(check) = cmd {
-                check.paths.push(PathBuf::from(arg));
-                continue;
-            }
-            return Err(format!("unexpected path {arg}"));
+            check.paths.push(PathBuf::from(arg));
+            continue;
         }
         if !seen.insert(flag.to_owned()) {
             return Err(format!("{flag} can only be used once"));
         }
-        if flag == "--config" {
+        if flag == "--config" && command.is_none() {
             config = Some(value()?.into());
             continue;
         }
         let cmd = command.get_or_insert_with(default_command);
+        if flag == "--config" {
+            config = Some(value()?.into());
+            continue;
+        }
+        if let CliCommand::RunnableStatus(args) = cmd {
+            match flag {
+                "--root" => args.root = Some(value()?.into()),
+                "--junit" => args.junit = Some(value()?.into()),
+                _ => return Err(format!("runnable-status does not support {arg}")),
+            }
+            continue;
+        }
+        if matches!(cmd, CliCommand::Quality(_)) && flag == "--no-cache" {
+            return Err("quality does not support --no-cache".to_owned());
+        }
         let workspace = match cmd {
             CliCommand::Check(check) => &mut check.workspace,
             CliCommand::Report(report) => &mut report.workspace,
             CliCommand::Quality(quality) => &mut quality.workspace,
             CliCommand::Lint(args) | CliCommand::Local(args) => &mut args.workspace,
+            CliCommand::RunnableStatus(_) => continue,
         };
         match flag {
             "--root" => workspace.root = Some(value()?.into()),
@@ -165,10 +200,16 @@ fn parse_cli(mut args: impl Iterator<Item = String>) -> Result<Result<Cli, &'sta
             _ => parse_command_flag(cmd, flag, inline.is_none(), &arg, value)?,
         }
     }
-    Ok(Ok(Cli {
-        config,
-        command: command.unwrap_or_else(default_command),
-    }))
+    let command = command.unwrap_or_else(default_command);
+    if config.is_some()
+        && matches!(
+            command,
+            CliCommand::Quality(_) | CliCommand::RunnableStatus(_)
+        )
+    {
+        return Err(format!("{} does not support --config", command.name()));
+    }
+    Ok(Ok(Cli { config, command }))
 }
 
 fn parse_command_flag(
@@ -178,6 +219,7 @@ fn parse_command_flag(
     arg: &str,
     mut value: impl FnMut() -> Result<String, String>,
 ) -> Result<(), String> {
+    let name = command.name();
     match (command, flag) {
         (CliCommand::Check(check), "--no-cargo") if bare => {
             check.no_cargo = true;
@@ -204,9 +246,9 @@ fn parse_command_flag(
             "--shape" => report.sections.shape = true,
             "--tests" => report.sections.tests = true,
             "--strict" => report.strict = true,
-            _ => return Err(format!("unknown option {arg}")),
+            _ => return Err(format!("{name} does not support {arg}")),
         },
-        _ => return Err(format!("unknown option {arg}")),
+        _ => return Err(format!("{name} does not support {arg}")),
     }
     Ok(())
 }
@@ -447,6 +489,7 @@ fn run(cli: Cli) -> Result<bool, String> {
         CliCommand::Report(args) => &args.workspace,
         CliCommand::Quality(args) => &args.workspace,
         CliCommand::Lint(args) | CliCommand::Local(args) => &args.workspace,
+        CliCommand::RunnableStatus(args) => return runnable_status::run(args),
     };
     let cwd = std::env::current_dir().map_err(|err| format!("read current directory: {err}"))?;
     let (root, common) = workspace_paths(workspace.root.as_deref(), &cwd)?;
@@ -483,7 +526,6 @@ fn run(cli: Cli) -> Result<bool, String> {
             Ok(report.ok())
         }
         CliCommand::Lint(args) | CliCommand::Local(args) => {
-            let config = Config::load(&root, cli.config.as_deref())?;
             let base = args
                 .base
                 .clone()
@@ -496,13 +538,11 @@ fn run(cli: Cli) -> Result<bool, String> {
                 is_local,
                 base.as_deref(),
                 cache.as_deref(),
-                &config,
+                cli.config.as_deref(),
             )
         }
+        CliCommand::RunnableStatus(_) => Err("runnable-status was already dispatched".to_owned()),
         CliCommand::Quality(args) => {
-            if cli.config.is_some() || args.workspace.no_cache {
-                return Err("quality accepts --root, --crate, --top and --json".to_owned());
-            }
             let report = QualityReport::run(
                 &root,
                 args.crate_name.as_deref(),

@@ -1,0 +1,45 @@
+[meta]
+schema_version = 1
+repo = "Norn-cloud/norn-oss"
+workflow = "ci.yml"
+window_size = 50
+captured_at = 2026-12-06T12:30:13Z
+
+[targets]
+pr_p50_duration_minutes_max = 5.0
+pr_pass_rate_pct_min = 90.0
+warm_ms_max = 150
+peak_rss_mib_max = 30.0
+
+[[snapshot]]
+newest_run_id = 47648171193
+oldest_run_id = 47630660649
+total_runs = 50
+pr_runs = 34
+
+# Outcome percentages use every run in the window.
+success_count = 25
+success_pct = 50.0
+failure_count = 10
+failure_pct = 20.0
+cancelled_count = 13
+cancelled_pct = 26.0
+pending_count = 2
+pending_pct = 4.0
+
+# Duration is updatedAt minus createdAt for runs with a conclusion.
+p50_duration_minutes = 12.64
+avg_duration_minutes = 14.14
+
+# PR target metrics use pull_request runs that concluded with success or failure.
+pr_decided_count = 27
+pr_success_count = 17
+pr_pass_rate_pct = 62.96
+pr_p50_duration_minutes = 11.85
+
+# Wave 14 local norn-guard measurements.
+warm_ms = 90
+cold_ms = 3730
+warm_rss_mib = 19.1
+cold_rss_mib = 29.0
+guards_total = 33

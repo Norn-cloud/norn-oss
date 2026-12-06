@@ -50,13 +50,17 @@ fn check_source(
     })
 }
 
-fn assert_admitted(out: &CommandOutput, label: &str) -> TestResult {
+fn successful_json(out: &CommandOutput, label: &str) -> Result<Value, Box<dyn Error>> {
     assert_eq!(
         out.exit_code, 0,
         "{label} failed: stdout={} stderr={}",
         out.stdout, out.stderr
     );
-    let report: Value = serde_json::from_str(&out.stdout)?;
+    Ok(serde_json::from_str(&out.stdout)?)
+}
+
+fn assert_admitted(out: &CommandOutput, label: &str) -> TestResult {
+    let report = successful_json(out, label)?;
     assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
     Ok(())
 }
@@ -72,12 +76,7 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let crm = ts_root.join("fixtures/definitions/crm.source.ts");
 
     let compiled = execute_compile(&compile_args(&crm));
-    assert_eq!(
-        compiled.exit_code, 0,
-        "crm compile failed: stdout={} stderr={}",
-        compiled.stdout, compiled.stderr
-    );
-    let parsed: Value = serde_json::from_str(&compiled.stdout)?;
+    let parsed = successful_json(&compiled, "crm compile")?;
     let artifacts = parsed.as_array().ok_or("expected JSON array")?;
     for expected_id in ["crm.Account.entity", "crm.Contact.entity"] {
         assert!(
@@ -104,12 +103,7 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
         path: crm,
         tool_root: Some(ts_root),
     });
-    assert_eq!(
-        profiled.exit_code, 0,
-        "crm profile failed: stdout={} stderr={}",
-        profiled.stdout, profiled.stderr
-    );
-    let reports: Value = serde_json::from_str(&profiled.stdout)?;
+    let reports = successful_json(&profiled, "crm profile")?;
     let report_list = reports.as_array().ok_or("expected profile report array")?;
     assert_eq!(report_list.len(), 1);
     let diags = report_list
@@ -123,84 +117,63 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
 
 #[test]
 fn ts_question_dashboard_and_profile_refusal() -> TestResult {
+    type Export = fn(std::path::PathBuf, Option<std::path::PathBuf>) -> CommandOutput;
+
     let ts_root = tools_norn_ts_root();
     let scratch = TempWorkspace::new("ts-q-d")?;
 
-    let question_file = ts_root.join("fixtures/questions/scrap-yield.ts");
-    let question_out_path = scratch.path().join("question.json");
-    let question_stdout = execute_question(&QuestionArgs {
-        path: question_file.clone(),
-        out: None,
-        tool_root: None,
-        allow_empty: false,
-    });
-    assert_eq!(
-        question_stdout.exit_code, 0,
-        "question stdout failed: stdout={} stderr={}",
-        question_stdout.stdout, question_stdout.stderr
-    );
-    let question_parsed: Value = serde_json::from_str(&question_stdout.stdout)?;
-    let question_list = question_parsed
-        .as_array()
-        .ok_or("expected question array")?;
-    assert_eq!(question_list.len(), 1);
-    assert_eq!(
-        question_list
+    let question: Export = |path, out| {
+        execute_question(&QuestionArgs {
+            path,
+            out,
+            tool_root: None,
+            allow_empty: false,
+        })
+    };
+    let dashboard = |path, out| {
+        execute_dashboard(&DashboardArgs {
+            path,
+            out,
+            tool_root: None,
+        })
+    };
+    for (export, source, output, field, expected) in [
+        (
+            question,
+            "fixtures/questions/scrap-yield.ts",
+            "question.json",
+            "name",
+            "demo.yield_week",
+        ),
+        (
+            dashboard,
+            "fixtures/dashboards/refinery.ts",
+            "dashboard.json",
+            "title",
+            "Refinery weekly",
+        ),
+    ] {
+        let path = ts_root.join(source);
+        let stdout = export(path.clone(), None);
+        let parsed = successful_json(&stdout, source)?;
+        let items = parsed.as_array().ok_or("expected export array")?;
+        assert_eq!(items.len(), 1, "{source}");
+        let actual = items
             .first()
-            .and_then(|item| item.get("name"))
-            .and_then(Value::as_str),
-        Some("demo.yield_week")
-    );
+            .and_then(|item| item.get(field))
+            .and_then(Value::as_str);
+        assert_eq!(actual, Some(expected), "{source}");
 
-    let question_written = execute_question(&QuestionArgs {
-        path: question_file,
-        out: Some(question_out_path.clone()),
-        tool_root: None,
-        allow_empty: false,
-    });
-    assert_eq!(question_written.exit_code, 0);
-    assert_eq!(question_written.stdout, "");
-    assert_eq!(
-        std::fs::read_to_string(&question_out_path)?,
-        question_stdout.stdout
-    );
-
-    let dashboard_file = ts_root.join("fixtures/dashboards/refinery.ts");
-    let dashboard_out_path = scratch.path().join("dashboard.json");
-    let dashboard_stdout = execute_dashboard(&DashboardArgs {
-        path: dashboard_file.clone(),
-        out: None,
-        tool_root: None,
-    });
-    assert_eq!(
-        dashboard_stdout.exit_code, 0,
-        "dashboard stdout failed: stdout={} stderr={}",
-        dashboard_stdout.stdout, dashboard_stdout.stderr
-    );
-    let dashboard_parsed: Value = serde_json::from_str(&dashboard_stdout.stdout)?;
-    let dashboard_list = dashboard_parsed
-        .as_array()
-        .ok_or("expected dashboard array")?;
-    assert_eq!(dashboard_list.len(), 1);
-    assert_eq!(
-        dashboard_list
-            .first()
-            .and_then(|item| item.get("title"))
-            .and_then(Value::as_str),
-        Some("Refinery weekly")
-    );
-
-    let dashboard_written = execute_dashboard(&DashboardArgs {
-        path: dashboard_file,
-        out: Some(dashboard_out_path.clone()),
-        tool_root: None,
-    });
-    assert_eq!(dashboard_written.exit_code, 0);
-    assert_eq!(dashboard_written.stdout, "");
-    assert_eq!(
-        std::fs::read_to_string(&dashboard_out_path)?,
-        dashboard_stdout.stdout
-    );
+        let destination = scratch.path().join(output);
+        let written = export(path, Some(destination.clone()));
+        assert_eq!(written.exit_code, 0, "{source}: {}", written.stderr);
+        assert!(written.stdout.is_empty(), "{source}");
+        assert_eq!(
+            std::fs::read_to_string(destination)?,
+            stdout.stdout,
+            "{source}"
+        );
+    }
 
     let bad_ts = scratch.write("bad.ts", "while (true) {}\n")?;
     let bad_profile = execute_profile(&ProfileArgs {
@@ -225,10 +198,13 @@ fn fmt_check_and_write_for_ts() -> TestResult {
     let unformatted_typescript = "export const item={a:1,b:2};\n";
     let typescript_file = scratch.write("src/model.ts", unformatted_typescript)?;
 
-    let check_dirty = execute_fmt(&FmtArgs {
-        check: true,
-        path: scratch.path().to_path_buf(),
-    });
+    let fmt_tree = |check| {
+        execute_fmt(&FmtArgs {
+            check,
+            path: scratch.path().to_path_buf(),
+        })
+    };
+    let check_dirty = fmt_tree(true);
     assert_eq!(check_dirty.exit_code, 1);
     assert!(check_dirty.stdout.contains("src/model.ts"));
     assert_eq!(
@@ -236,20 +212,14 @@ fn fmt_check_and_write_for_ts() -> TestResult {
         unformatted_typescript
     );
 
-    let formatted = execute_fmt(&FmtArgs {
-        check: false,
-        path: scratch.path().to_path_buf(),
-    });
+    let formatted = fmt_tree(false);
     assert_eq!(formatted.exit_code, 0, "fmt failed: {}", formatted.stderr);
     assert_eq!(
         std::fs::read_to_string(&typescript_file)?,
         "export const item = { a: 1, b: 2 }\n"
     );
 
-    let check_clean = execute_fmt(&FmtArgs {
-        check: true,
-        path: scratch.path().to_path_buf(),
-    });
+    let check_clean = fmt_tree(true);
     assert_eq!(check_clean.exit_code, 0);
     assert_eq!(check_clean.stdout, "");
 
@@ -257,10 +227,7 @@ fn fmt_check_and_write_for_ts() -> TestResult {
         "src/types.d.ts",
         "export type Foo = { readonly a: string };\n",
     )?;
-    let dir_check = execute_fmt(&FmtArgs {
-        check: true,
-        path: scratch.path().to_path_buf(),
-    });
+    let dir_check = fmt_tree(true);
     assert_eq!(dir_check.exit_code, 0);
     let dts_fmt = execute_fmt(&FmtArgs {
         check: false,
