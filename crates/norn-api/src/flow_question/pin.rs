@@ -52,13 +52,21 @@ fn check_explicit_pin(
     let Some(pin) = pin else {
         return Ok(());
     };
-    let id_mismatch = pin.artifact_id.as_deref().is_some_and(|expected| {
+    let id_mismatch = pin.artifact.artifact_id.as_deref().is_some_and(|expected| {
         expected != artifact_ids.0 && artifact_ids.1.is_none_or(|alt| expected != alt)
     });
     if pin.definitions_version.is_some_and(|e| e != active_ver)
         || id_mismatch
-        || pin.version.as_deref().is_some_and(|e| e != version_str)
-        || pin.digest.as_deref().is_some_and(|e| e != active_digest)
+        || pin
+            .artifact
+            .version
+            .as_deref()
+            .is_some_and(|e| e != version_str)
+        || pin
+            .artifact
+            .digest
+            .as_deref()
+            .is_some_and(|e| e != active_digest)
     {
         return Err(pin_mismatch());
     }

@@ -16,19 +16,50 @@ pub enum FieldValue {
     Other,
 }
 
+/// Structural key determinism of an object literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObjectKeyShape {
+    /// Every key is a distinct literal name.
+    #[default]
+    Fixed,
+    /// Some key is computed (`[k]`), so fields beyond `fields` may exist.
+    Computed,
+    /// A literal key appears more than once, so checker and VM could disagree.
+    Duplicate,
+    /// Both computed keys and duplicate literal keys appear.
+    ComputedAndDuplicate,
+}
+
+impl ObjectKeyShape {
+    /// Whether all keys are unique literals.
+    #[must_use]
+    pub const fn is_fixed(self) -> bool {
+        matches!(self, Self::Fixed)
+    }
+
+    const fn mark_computed(&mut self) {
+        *self = match *self {
+            Self::Fixed | Self::Computed => Self::Computed,
+            Self::Duplicate | Self::ComputedAndDuplicate => Self::ComputedAndDuplicate,
+        };
+    }
+
+    const fn mark_duplicate(&mut self) {
+        *self = match *self {
+            Self::Fixed | Self::Duplicate => Self::Duplicate,
+            Self::Computed | Self::ComputedAndDuplicate => Self::ComputedAndDuplicate,
+        };
+    }
+}
+
 /// One object literal: its literal-keyed fields, and whether any key is
-/// computed (so a field may exist that is not listed).
+/// computed or duplicated (so the record is not fixed).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ObjectLiteral {
     /// Fields whose key is a literal name.
     pub fields: BTreeMap<String, FieldValue>,
-    /// Whether some key is not a literal name. A bracketed key (`[k]`) is
-    /// evaluated, so it is computed even when it is a bare identifier.
-    pub computed_keys: bool,
-    /// Whether a literal name appears more than once. The checker and the
-    /// VM could disagree on which entry wins, so such a record is never
-    /// treated as fixed.
-    pub duplicate_keys: bool,
+    /// Whether all keys are unique literals, computed, duplicated, or both.
+    pub keys: ObjectKeyShape,
 }
 
 /// Every object literal anywhere in `source`, including those nested in
@@ -74,8 +105,7 @@ fn records_of(node: &Node<'_>, records: &mut Vec<ObjectLiteral>) -> bool {
         Node::Array(items) => items.iter().all(|item| match item {
             Node::Object(entries) => {
                 let record = literal(entries);
-                let fixed = !record.computed_keys
-                    && !record.duplicate_keys
+                let fixed = record.keys.is_fixed()
                     && matches!(record.fields.get("kind"), Some(FieldValue::String(_)));
                 records.push(record);
                 fixed
@@ -150,7 +180,7 @@ fn literal(entries: &[(&Node<'_>, &Node<'_>)]) -> ObjectLiteral {
             | Node::FunctionCall { .. }
             | Node::MethodCall { .. }
             | Node::Error { .. } => {
-                object.computed_keys = true;
+                object.keys.mark_computed();
                 continue;
             }
         };
@@ -179,7 +209,7 @@ fn literal(entries: &[(&Node<'_>, &Node<'_>)]) -> ObjectLiteral {
             | Node::Error { .. } => FieldValue::Other,
         };
         if object.fields.insert(name, value).is_some() {
-            object.duplicate_keys = true;
+            object.keys.mark_duplicate();
         }
     }
     object

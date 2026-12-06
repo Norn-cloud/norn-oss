@@ -506,7 +506,7 @@ impl<'ast> Visit<'ast> for ModDecls<'_> {
     }
 }
 
-pub(crate) fn module_decls(path: &Path, file: &syn::File) -> Result<Vec<ModDecl>, syn::Error> {
+pub(crate) fn module_decls(path: &Path, items: &[syn::Item]) -> Result<Vec<ModDecl>, syn::Error> {
     let file_dir = path.parent().unwrap_or_else(|| Path::new(""));
     let mod_rs = path
         .file_name()
@@ -525,7 +525,9 @@ pub(crate) fn module_decls(path: &Path, file: &syn::File) -> Result<Vec<ModDecl>
         found: Vec::new(),
         parse_error: None,
     };
-    decls.visit_file(file);
+    for item in items {
+        decls.visit_item(item);
+    }
     if let Some(err) = decls.parse_error {
         return Err(err);
     }
@@ -596,7 +598,7 @@ fn find_loc_test_files(
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
     let mut decls: BTreeMap<&PathBuf, Vec<ModDecl>> = BTreeMap::new();
     for (path, file) in files {
-        let found = module_decls(path, &file.syntax)
+        let found = module_decls(path, &file.syntax.items)
             .map_err(|err| ScanError::Parse(workspace_root.join(path), err))?;
         decls.insert(path, found);
     }
@@ -798,7 +800,7 @@ fn cargo_test_target_files(
         let Some(file) = parsed.get(&path) else {
             continue;
         };
-        let decls = module_decls(&path, &file.syntax)
+        let decls = module_decls(&path, &file.syntax.items)
             .map_err(|err| ScanError::Parse(workspace_root.join(&path), err))?;
         for decl in decls {
             for candidate in decl.candidates {

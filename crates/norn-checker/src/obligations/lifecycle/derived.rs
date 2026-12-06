@@ -239,7 +239,7 @@ fn derive_domains(context: &Context<'_>, work: &mut Work) -> Result<Derived, Str
         if field.id.as_str() == property {
             continue;
         }
-        let decides = object.has_invariants || read.contains(field.id.as_str());
+        let decides = object.invariants.is_declared() || read.contains(field.id.as_str());
         if decides && !field.immutable_after_create() {
             derived.mutable.push(field.id.as_str().to_owned());
         }

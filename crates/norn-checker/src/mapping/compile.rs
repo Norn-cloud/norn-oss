@@ -30,8 +30,12 @@
 //! Application is pure: the caller supplies the documents and the recording
 //! time.
 
+mod link;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
+
+pub(super) use self::link::{CompiledLink, LinkBindingKind, LinkTargetResolution};
 
 use norn_expr::{EvaluationBudget, Expression, FieldSource, Type, Value, expression_reads};
 use norn_ir::entitlement::{
@@ -212,23 +216,6 @@ pub(super) struct CompiledLifecycleRule {
     /// The terminal state a source delete means.
     pub(super) on_delete: Option<String>,
     pub(super) source_fields: Vec<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct CompiledLink {
-    pub(super) link: LinkId,
-    pub(super) expression: Expression,
-    pub(super) target_type: ObjectTypeName,
-    pub(super) identity_binding: bool,
-    pub(super) required: bool,
-    pub(super) reviewed_references: Vec<norn_ir::mapping_evidence::ReviewedReference>,
-    pub(super) chunks: Vec<Expression>,
-    pub(super) source_fields: Vec<String>,
-}
-
-pub(super) enum LinkTargetResolution {
-    Clear,
-    Target(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1056,7 +1043,7 @@ where
                 link: entry.link.clone(),
                 expression: compile(&entry.key)?,
                 target_type,
-                identity_binding: entry.identity_binding,
+                binding: LinkBindingKind::from_identity(entry.identity_binding),
                 reviewed_references,
                 chunks: Vec::new(),
                 source_fields,
@@ -2409,8 +2396,9 @@ pub(super) fn resolve_link_target(
         }
     }
     verify_reviewed_reference(link, context, &evaluated)?;
+    let is_identity = link.binding == LinkBindingKind::Identity;
     let target_key = match evaluated {
-        Value::Null if link.required && link.identity_binding => {
+        Value::Null if link.required && is_identity => {
             return Err((
                 codes::INVALID_IDENTITY_BINDING,
                 format!(
@@ -2427,7 +2415,7 @@ pub(super) fn resolve_link_target(
         }
         Value::Null => return Ok(LinkTargetResolution::Clear),
         Value::String(target_key) if !super::exact_entitlement_value(&target_key) => {
-            if link.identity_binding && link.required {
+            if is_identity && link.required {
                 return Err((
                     codes::INVALID_IDENTITY_BINDING,
                     format!(
@@ -2455,7 +2443,7 @@ pub(super) fn resolve_link_target(
             ));
         }
     };
-    if !link.identity_binding {
+    if !is_identity {
         return Ok(LinkTargetResolution::Target(target_key));
     }
     if let Some(binding) = map.identity_bindings.get(&target_key) {

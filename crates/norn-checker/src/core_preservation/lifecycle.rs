@@ -30,12 +30,18 @@ struct RowEvaluation {
     unknown: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeCertainty {
+    Evaluated,
+    GuardedUnknown,
+}
+
 struct LawfulEdge {
     from: usize,
     to: usize,
     transition: String,
     input: bool,
-    guarded_unknown: bool,
+    certainty: EdgeCertainty,
 }
 
 struct ExitFailure {
@@ -456,7 +462,11 @@ fn record_transition_outcome(
     }
     let post_unknown = post_eval.map_or_else(Vec::new, |e| e.unknown.clone());
     let is_timer = matches!(transition.trigger, Some(TransitionTrigger::Timer { .. }));
-    let guarded_unknown = !post_unknown.is_empty() || guard_status == GuardStatus::Unknown;
+    let certainty = if !post_unknown.is_empty() || guard_status == GuardStatus::Unknown {
+        EdgeCertainty::GuardedUnknown
+    } else {
+        EdgeCertainty::Evaluated
+    };
     if !post_unknown.is_empty() {
         graph.unknown_exits.push(ExitFailure {
             from,
@@ -470,7 +480,7 @@ fn record_transition_outcome(
         to,
         transition: transition_id,
         input: !is_timer,
-        guarded_unknown,
+        certainty,
     });
 }
 
@@ -590,10 +600,11 @@ fn report_lifecycle_exits(
             .lawful_edges
             .iter()
             .enumerate()
-            .map(|(label, edge)| {
-                if edge.guarded_unknown {
+            .map(|(label, edge)| match edge.certainty {
+                EdgeCertainty::GuardedUnknown => {
                     NetEdge::guarded(edge.from, edge.to, label, edge.input)
-                } else {
+                }
+                EdgeCertainty::Evaluated => {
                     NetEdge::evaluated(edge.from, edge.to, label, edge.input)
                 }
             })
@@ -644,7 +655,7 @@ fn report_blocked_exits<'a>(
         let Some(outcome) = verdict.states.get(blocked.from) else {
             continue;
         };
-        if !outcome.reachable {
+        if !outcome.is_reachable() {
             continue;
         }
         let law_blocked_stuck = outcome.stuck();
@@ -754,7 +765,7 @@ fn report_unknown_exits<'a>(
         let Some(outcome) = verdict.states.get(unknown.from) else {
             continue;
         };
-        if !outcome.reachable || (outcome.completion == Completion::Must && !unknown.fact) {
+        if !outcome.is_reachable() || (outcome.completion == Completion::Must && !unknown.fact) {
             continue;
         }
         if !reported_rows.insert((unknown.from, unknown.transition.as_str())) {

@@ -417,7 +417,7 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
     let state_name = |state: usize| machine.states.get(state).copied().unwrap_or_default();
     let mut stuck = BTreeSet::new();
     for (state, outcome) in verdict.states.iter().enumerate() {
-        if no_ending || !outcome.reachable || outcome.deadlock {
+        if no_ending || !outcome.is_reachable() || outcome.is_deadlock() {
             continue;
         }
         let name = state_name(state);
@@ -451,7 +451,7 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
     let reachable = |state: &str| {
         index(machine, state)
             .and_then(|position| verdict.states.get(position))
-            .is_some_and(|outcome| outcome.reachable)
+            .is_some_and(|outcome| outcome.is_reachable())
     };
     for event in &machine.events {
         for state in machine.states.iter().copied() {
@@ -505,10 +505,9 @@ pub(crate) fn check_machine(machine: &Machine<'_>) -> Vec<Finding> {
         if !no_ending
             && let Some(to) = index(machine, edge.to)
             && edge.from.iter().any(|from| reachable(from))
-            && verdict
-                .states
-                .get(to)
-                .is_some_and(|outcome| outcome.deadlock || outcome.completion == Completion::None)
+            && verdict.states.get(to).is_some_and(|outcome| {
+                outcome.is_deadlock() || outcome.completion == Completion::None
+            })
         {
             out.push(finding(
                 codes::DEADLINE_WITHOUT_REMEDY,
@@ -609,7 +608,7 @@ fn check_compensation(machine: &Machine<'_>, out: &mut Vec<Finding>) {
                 && verdict
                     .states
                     .get(owed)
-                    .is_some_and(|outcome| outcome.reachable)
+                    .is_some_and(|outcome| outcome.is_reachable())
             {
                 let trace = soundness::witness(&product, owed).map_or_default(|edges| {
                     edges

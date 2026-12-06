@@ -213,7 +213,7 @@ fn integrity_invariants(
     pool: &[ArtifactEnvelope],
     object: &EffectiveObjectType,
 ) -> Result<Vec<(String, Invariant)>, String> {
-    if !object.has_invariants {
+    if !object.invariants.is_declared() {
         return Ok(Vec::new());
     }
     let mut by_type: BTreeMap<String, Vec<Invariant>> = BTreeMap::new();

@@ -32,6 +32,7 @@ use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverit
 
 mod disclosure;
 mod labels;
+pub use labels::ColumnLabel;
 use labels::{declared_labels, passthrough};
 
 /// Stable codes of `ViewIR` v1 admission. The metric layer's additivity codes
@@ -116,7 +117,7 @@ pub struct Column {
     pub markings: BTreeSet<String>,
     /// What readers call the column, when the definition names it: declared
     /// where the column is defined, kept wherever it passes through unchanged.
-    pub label: Option<String>,
+    pub label: ColumnLabel,
 }
 
 impl Column {
@@ -132,7 +133,7 @@ impl Column {
             currency: None,
             units: Vec::new(),
             markings: BTreeSet::new(),
-            label: None,
+            label: ColumnLabel::Unnamed,
         }
     }
 
@@ -402,7 +403,7 @@ fn finding(code: &str, message: impl Into<String>, pointer: impl Into<String>) -
         message: message.into(),
         span: Some(Span::pointer(pointer)),
         artifact_id: None,
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
         witness: None,
     }
 }
@@ -892,7 +893,7 @@ impl Builder<'_, '_> {
                     .iter_mut()
                     .find(|column| column.name == name)
                 {
-                    column.label = Some(label.to_owned());
+                    column.label = ColumnLabel::Named(label.to_owned());
                 }
             }
         }
@@ -958,7 +959,7 @@ impl Builder<'_, '_> {
             currency: None,
             units: Vec::new(),
             markings: self.scan_markings(alias, &object.markings, at)?,
-            label: None,
+            label: ColumnLabel::Unnamed,
         }];
         for id in &input.properties {
             let Some(property) = object.property(id) else {
@@ -1012,7 +1013,7 @@ impl Builder<'_, '_> {
                 currency,
                 units,
                 markings,
-                label: None,
+                label: ColumnLabel::Unnamed,
             });
         }
         Some(AdmittedNode {

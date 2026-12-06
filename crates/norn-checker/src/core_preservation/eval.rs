@@ -529,7 +529,7 @@ fn literal_write_state(
             "create"
         }
         Some(FactChangeOp::Set) => {
-            if let (Some(prop), Some(val)) = (&write.property, &write.value)
+            if let Some((prop, val)) = &write.assignment
                 && let Ok(expr_val) = Value::try_from(val)
             {
                 state_map.insert(prop.clone(), expr_val);
@@ -542,7 +542,7 @@ fn literal_write_state(
                     state_map.insert(k.clone(), expr_val);
                 }
             }
-            if let (Some(prop), Some(val)) = (&write.property, &write.value)
+            if let Some((prop, val)) = &write.assignment
                 && let Ok(expr_val) = Value::try_from(val)
             {
                 state_map.insert(prop.clone(), expr_val);

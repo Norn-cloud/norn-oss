@@ -91,7 +91,12 @@ impl CheckCtx<'_> {
                         .composition
                         .tier2_waiver
                         .as_ref());
-                    let dup = duplicate_template_on_page(page, self.ux, binds_approval, has_island);
+                    let composition = if has_island {
+                        PageComposition::OpaqueIsland
+                    } else {
+                        PageComposition::Composed { binds_approval }
+                    };
+                    let dup = duplicate_template_on_page(page, self.ux, composition);
                     let valid = evaluate_tier2(
                         &format!("page {:?}", page.page_id),
                         &format!("/payload/ux/pages/{idx}/tier2Waiver"),
@@ -167,8 +172,13 @@ pub(crate) fn compute_tier_stats(ux: &WidgetUx, ontology: &OntologyPool) -> Tier
                 .tier2_waiver
                 .as_ref()
                 .or(ux.composition.tier2_waiver.as_ref());
+            let composition = if has_island {
+                PageComposition::OpaqueIsland
+            } else {
+                PageComposition::Composed { binds_approval }
+            };
             if is_valid_waiver(waiver)
-                && duplicate_template_on_page(page, ux, binds_approval, has_island).is_none()
+                && duplicate_template_on_page(page, ux, composition).is_none()
             {
                 stats.waived_escape_hatches = stats.waived_escape_hatches.saturating_add(1);
             }
@@ -234,15 +244,20 @@ fn duplicate_template_on_widget(ux: &WidgetUx, binds_approval: bool) -> Option<&
     None
 }
 
+#[derive(Clone, Copy)]
+enum PageComposition {
+    OpaqueIsland,
+    Composed { binds_approval: bool },
+}
+
 fn duplicate_template_on_page(
     page: &WidgetPage,
     ux: &WidgetUx,
-    binds_approval: bool,
-    has_island: bool,
+    composition: PageComposition,
 ) -> Option<&'static str> {
-    if has_island {
+    let PageComposition::Composed { binds_approval } = composition else {
         return None;
-    }
+    };
     if let Some(view) = &page.view {
         match view.kind {
             WidgetViewKind::DecisionInbox => return Some("approval_inbox"),

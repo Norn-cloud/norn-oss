@@ -25,7 +25,9 @@ use norn_ir::{
 };
 
 pub use action::input_codes;
-pub(crate) use closed_schema::{ClosedSchemaProfile, ClosedSchemaUnions, validate_closed_schema};
+pub(crate) use closed_schema::{
+    ClosedSchemaProfile, ClosedSchemaUnions, ClosedStringEnums, validate_closed_schema,
+};
 pub(crate) use entity::validate_entity_mutation_authority;
 pub use graph_load::plan_graph_load;
 pub(crate) use helpers::{
@@ -188,7 +190,7 @@ fn layout_finding_to_legacy(diagnostic: crate::Diagnostic) -> Diagnostic {
         message: diagnostic.message,
         artifact_id: diagnostic.artifact_id,
         path,
-        remediation: diagnostic.remediation,
+        remediation: diagnostic.remediation.into_option(),
     }
 }
 
@@ -295,7 +297,7 @@ fn validate_kind_payload(
                     path: d
                         .span
                         .map(|span| span.pointer.trim_start_matches('/').replace('/', ".")),
-                    remediation: d.remediation,
+                    remediation: d.remediation.into_option(),
                 }),
         );
     }

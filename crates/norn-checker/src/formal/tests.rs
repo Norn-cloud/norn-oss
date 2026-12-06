@@ -575,8 +575,8 @@ fn symbolic_agreement_distinguishes_agreed_violated_unconfirmed_and_misread() {
     assert!(!report.is_sound_agreement());
     assert_eq!(report.misreads.len(), 1);
     assert_eq!(report.misreads[0].witness_id, "w_misread");
-    assert!(report.misreads[0].symbolic_outcome);
-    assert!(!report.misreads[0].runtime_outcome);
+    assert!(report.misreads[0].symbolic_outcome());
+    assert!(!report.misreads[0].runtime_outcome());
     assert_eq!(report.verdicts[0], AgreementVerdict::Agreed);
     assert!(matches!(
         &report.verdicts[1],

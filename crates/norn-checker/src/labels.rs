@@ -810,7 +810,9 @@ fn lexicon_warning(code: &str, message: String) -> Diagnostic {
         message,
         span: None,
         artifact_id: None,
-        remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(
+            norn_ir::DiagnosticRemediation::FixDefinition,
+        ),
     }
 }
 
@@ -871,7 +873,9 @@ fn missing_labels(
                 ),
                 span: owner.map(|_| Span::pointer("/payload/requiredLocales")),
                 artifact_id: owner.map(|artifact| artifact.artifact_id.clone()),
-                remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+                remediation: crate::RemediationHint::Suggested(
+                    norn_ir::DiagnosticRemediation::FixDefinition,
+                ),
             })
         })
         .collect()
@@ -894,6 +898,8 @@ fn finding(
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(
+            norn_ir::DiagnosticRemediation::FixDefinition,
+        ),
     }
 }

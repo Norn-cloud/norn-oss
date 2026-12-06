@@ -202,6 +202,6 @@ pub(crate) fn finding(
         message,
         span: origin.map(|origin| Span::pointer(origin.pointer.clone())),
         artifact_id: origin.and_then(|origin| origin.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }

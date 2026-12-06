@@ -6,6 +6,7 @@ use std::process::Command;
 
 use serde::{Deserialize, de::DeserializeOwned};
 
+use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
 use crate::script_hygiene::{ALLOWLIST, script_path};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
@@ -58,7 +59,12 @@ fn script_base(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-pub(crate) fn check(root: &Path, base: &str, allowlist: &Path) -> Result<Vec<Violation>, String> {
+pub(crate) fn check(
+    root: &Path,
+    base: &str,
+    allowlist: &Path,
+    shelfware: &Path,
+) -> Result<Vec<Violation>, String> {
     let revision = format!("{base}^{{commit}}");
     let commit = git(
         root,
@@ -72,6 +78,15 @@ pub(crate) fn check(root: &Path, base: &str, allowlist: &Path) -> Result<Vec<Vio
         base,
     );
 
+    if !git(root, &["ls-tree", "--name-only", commit, "--", SHELFWARE])?.is_empty() {
+        let object = format!("{commit}:{SHELFWARE}");
+        findings.extend(additions(
+            &read_baseline(root, shelfware)?,
+            &parse(&git(root, &["show", &object])?, &object)?,
+            &shelfware.display().to_string(),
+            base,
+        ));
+    }
     let current: Literals = parse(&read(&root.join(NON_CODE_LITERALS))?, NON_CODE_LITERALS)?;
     if !git(
         root,

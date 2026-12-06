@@ -36,8 +36,8 @@ pub mod termination;
 mod tests;
 
 pub use agreement::{
-    AgreementReport, AgreementVerdict, MisreadDetail, SymbolicWitness, extract_integer_model,
-    verify_octagon_witness, verify_symbolic_agreement,
+    AgreementReport, AgreementVerdict, MisreadDetail, MisreadDirection, SymbolicWitness,
+    extract_integer_model, verify_octagon_witness, verify_symbolic_agreement,
 };
 pub use law_lock::{
     LawLockApproval, LawLockReport, LawLockVerdict, LawSetEntryStatus, LawSetLockEntry,
@@ -47,8 +47,8 @@ pub use law_lock::{
 
 pub use minimization::{
     DeterministicLts, MinimalMachine, MinimizationReport, QuotientTransition, RedundantStateGroup,
-    StateObservation, TransitionModeKey, TransitionSignature, TransitionTriggerKey,
-    minimize_lifecycle, minimize_lts,
+    StateLiveness, StateMutability, StateObservation, TransitionModeKey, TransitionSignature,
+    TransitionTriggerKey, minimize_lifecycle, minimize_lts,
 };
 pub use octagon::{
     AllenRelation, Bound, GuardEntailment, GuardLoweringResult, GuardSatResult, MAX_OCTAGON_VARS,
@@ -82,7 +82,7 @@ fn finding(
         span: Some(crate::Span::pointer(pointer)),
         message,
         witness: None,
-        remediation: Some(crate::DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(crate::DiagnosticRemediation::FixDefinition),
     }
 }
 

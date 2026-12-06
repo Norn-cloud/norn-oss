@@ -485,83 +485,53 @@ fn pinned_tzdb_constants() -> FixtureResult<String> {
 }
 
 #[test]
-fn guard_rejects_decoy_and_non_inherent_tzdb_loaders() -> FixtureResult {
+fn guard_checks_tzdb_loader_binding_and_constants() -> FixtureResult {
     let fixture = TzdbFixture::new()?;
     let constants = pinned_tzdb_constants()?;
     let decoy = "let _ = Self::from_bytes_verified(BUILTIN_2025B_BYTES, TZDB_SHA256_2025B);";
-    for (name, implementation) in [
-        (
-            "decoy statement",
-            tzdb_rust_impl("TzdbBundle", ["2026c", "2026c"], decoy),
-        ),
-        (
-            "non-TzdbBundle impl",
-            tzdb_rust_impl("DecoyBundle", ["2025b", "2026c"], ""),
-        ),
-    ] {
-        let violations = fixture.write_and_check(&format!("{constants}{implementation}"))?;
-        assert!(
-            rules_of(&violations).contains(&"tzdb-rust-pin"),
-            "{name}: {}",
-            render(&violations)
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn guard_rejects_cfg_gated_and_qualified_wrong_tzdb_loaders() -> FixtureResult {
-    let fixture = TzdbFixture::new()?;
-    let constants = pinned_tzdb_constants()?;
     let inherent = tzdb_rust_impl("TzdbBundle", ["2025b", "2026c"], "");
-    let correct = tzdb_rust_impl("crate::tzdb::TzdbBundle", ["2025b", "2026c"], "");
-    let wrong = tzdb_rust_impl("crate::tzdb::TzdbBundle", ["2025b", "2025b"], "");
+    let qualified = "crate::tzdb::TzdbBundle";
+    let correct = tzdb_rust_impl(qualified, ["2025b", "2026c"], "");
+    let wrong = tzdb_rust_impl(qualified, ["2025b", "2025b"], "");
     let gated_constant = constants.replace(
         "pub const TZDB_SHA256_2025B",
         "#[cfg(any())] pub const TZDB_SHA256_2025B",
     );
-    for (name, source) in [
-        (
-            "cfg-gated impl and live qualified wrong impl",
-            format!("{constants} #[cfg(any())] {inherent} {wrong}"),
-        ),
-        ("cfg-gated const", format!("{gated_constant}{correct}")),
+    let decoy_statement = tzdb_rust_impl("TzdbBundle", ["2026c", "2026c"], decoy);
+    let other_impl = tzdb_rust_impl("DecoyBundle", ["2025b", "2026c"], "");
+    for source in [
+        format!("{constants}{decoy_statement}"),
+        format!("{constants}{other_impl}"),
+        format!("{constants} #[cfg(any())] {inherent} {wrong}"),
+        format!("{gated_constant}{correct}"),
     ] {
-        let violations = fixture.write_and_check(&source)?;
-        assert!(
-            rules_of(&violations).contains(&"tzdb-rust-pin"),
-            "{name}: {}",
-            render(&violations)
-        );
+        let v = fixture.write_and_check(&source)?;
+        assert!(rules_of(&v).contains(&"tzdb-rust-pin"), "{}", render(&v));
     }
-    Ok(())
-}
-
-#[test]
-fn guard_accepts_valid_qualified_tzdb_impl_and_flags_mismatched_loader() -> FixtureResult {
-    let fixture = TzdbFixture::new()?;
-    let constants = pinned_tzdb_constants()?;
-    for (release, expected) in [("2026c", 0), ("2025b", 1)] {
-        let implementation = tzdb_rust_impl("crate::tzdb::TzdbBundle", ["2025b", release], "");
-        let pins: Vec<_> = fixture
-            .write_and_check(&format!("{constants}{implementation}"))?
-            .into_iter()
-            .filter(|v| v.rule == "tzdb-rust-pin")
-            .collect();
-        assert_eq!(pins.len(), expected, "{}", render(&pins));
-        if let Some(only) = pins.first() {
-            for name in [
-                "TzdbBundle::v2026c",
-                "BUILTIN_2026C_BYTES",
-                "TZDB_SHA256_2026C",
-            ] {
-                assert!(
-                    only.message.contains(name),
-                    "expected {name}, got: {}",
-                    only.message
-                );
-            }
-        }
+    let valid = fixture.write_and_check(&format!("{constants}{correct}"))?;
+    assert!(
+        !rules_of(&valid).contains(&"tzdb-rust-pin"),
+        "{}",
+        render(&valid)
+    );
+    let invalid = fixture.write_and_check(&format!("{constants}{wrong}"))?;
+    let pins: Vec<_> = invalid
+        .iter()
+        .filter(|v| v.rule == "tzdb-rust-pin")
+        .collect();
+    let [only] = pins.as_slice() else {
+        return Err(render(&invalid).into());
+    };
+    for name in [
+        "TzdbBundle::v2026c",
+        "BUILTIN_2026C_BYTES",
+        "TZDB_SHA256_2026C",
+    ] {
+        assert!(
+            only.message.contains(name),
+            "expected {name}, got: {}",
+            only.message
+        );
     }
     Ok(())
 }

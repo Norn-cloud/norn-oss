@@ -64,8 +64,8 @@ pub(super) fn conjoin_machine<'a>(machine: &mut Machine<'a>, wide: &Machine<'a>)
             edge.trigger = edge.trigger.or(parent.trigger);
             edge.mode = edge.mode.or(parent.mode);
             edge.compensated_by = edge.compensated_by.or(parent.compensated_by);
-            if parent.guard_refusal_code.is_some() {
-                edge.guard_refusal_code = parent.guard_refusal_code;
+            if parent.guard_refusal.is_explicit() {
+                edge.guard_refusal = parent.guard_refusal;
             }
             let own = std::mem::take(&mut edge.guards);
             edge.guards = parent.guards.clone();
@@ -193,9 +193,9 @@ fn meet_machine_edges<'a>(
                 "transition {id:?} declares conflicting compensations"
             ));
         }
-        if lt.guard_refusal_code.is_some()
-            && rt.guard_refusal_code.is_some()
-            && lt.guard_refusal_code != rt.guard_refusal_code
+        if lt.guard_refusal.is_explicit()
+            && rt.guard_refusal.is_explicit()
+            && lt.guard_refusal != rt.guard_refusal
         {
             return Err(format!(
                 "transition {id:?} declares conflicting guard diagnostics"
@@ -221,7 +221,7 @@ fn meet_machine_edges<'a>(
             from,
             to: lt.to,
             guards,
-            guard_refusal_code: lt.guard_refusal_code.or(rt.guard_refusal_code),
+            guard_refusal: lt.guard_refusal.or(rt.guard_refusal),
             trigger: lt.trigger.or(rt.trigger),
             mode: lt.mode.or(rt.mode),
             compensated_by: lt.compensated_by.or(rt.compensated_by),
