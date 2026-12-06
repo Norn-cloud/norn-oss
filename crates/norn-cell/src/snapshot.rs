@@ -10,19 +10,16 @@
 //!
 //! A snapshot has no public constructor and lives only inside the closure,
 //! inside its transaction: every read through it sees the pinned revision.
-//! Main-only operations exist only on `Snapshot<Main>`:
+//! Main-only operations exist only on `Snapshot<Main>` (this module is
+//! `pub(crate)`):
 //!
-//! ```compile_fail
-//! # use norn_cell::snapshot::{Fork, Snapshot};
-//! # use norn_cell::engine::NativeEngine;
+//! ```text
+//! // Does not compile: `head_command` is only implemented on `Snapshot<Main>`.
 //! fn fork_head(snapshot: &Snapshot<'_, Fork, NativeEngine>) {
 //!     let _ = snapshot.head_command();
 //! }
-//! ```
 //!
-//! ```
-//! # use norn_cell::snapshot::{Main, Snapshot};
-//! # use norn_cell::engine::NativeEngine;
+//! // Compiles inside `norn-cell`:
 //! fn main_head(snapshot: &Snapshot<'_, Main, NativeEngine>) {
 //!     let _ = snapshot.head_command();
 //! }
