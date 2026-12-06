@@ -5,14 +5,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Ident, Span};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 use walkdir::WalkDir;
 
 use crate::ratchet::{has_cfg_test, is_test_attr};
-use crate::{GUARD_CRATE, ScanError};
+use crate::{GUARD_CRATE, ScanError, Violation, violation};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+const BASELINE: &str = "crates/norn-skeleton-guard/quality-baseline.json";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Category {
     ExcessiveBools,
@@ -55,6 +57,7 @@ struct Hotspot {
 }
 
 type Counts = BTreeMap<Category, usize>;
+type CrateCounts = BTreeMap<String, Counts>;
 
 fn empty_counts() -> Counts {
     Category::ALL
@@ -67,7 +70,7 @@ fn empty_counts() -> Counts {
 #[derive(Serialize)]
 pub struct QualityReport {
     totals: Counts,
-    crates: BTreeMap<String, Counts>,
+    crates: CrateCounts,
     hotspots: Vec<Hotspot>,
     omitted: usize,
 }
@@ -197,6 +200,91 @@ impl QualityReport {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
+    let report = QualityReport::run(root, None, 0)?;
+    let ambient: Vec<_> = report
+        .hotspots
+        .iter()
+        .filter(|hit| hit.category == Category::AmbientWorld)
+        .map(|hit| {
+            violation(
+                "quality-ambient-world",
+                format!(
+                    "{}:{}: {} ({}); pass the dependency explicitly",
+                    hit.file.display(),
+                    hit.line,
+                    hit.symbol,
+                    hit.detail
+                ),
+            )
+        })
+        .collect();
+    if !ambient.is_empty() {
+        return Ok(ambient);
+    }
+
+    let baseline: CrateCounts =
+        serde_json::from_str(&crate::workspace_policy::read(&root.join(BASELINE))?)
+            .map_err(|err| format!("{BASELINE}: {err}"))?;
+    let mut findings = Vec::new();
+    let names = baseline.keys().chain(
+        report
+            .crates
+            .keys()
+            .filter(|name| !baseline.contains_key(*name)),
+    );
+    for name in names {
+        let ceilings = baseline.get(name);
+        if ceilings.is_some_and(|counts| counts.contains_key(&Category::AmbientWorld)) {
+            findings.push(violation(
+                "quality-ambient-world",
+                format!("{name}: delete the forbidden ambient-world entry in {BASELINE}"),
+            ));
+        }
+        if ceilings.is_some_and(BTreeMap::is_empty) {
+            findings.push(violation(
+                "quality-stale",
+                format!("{name}: delete the empty crate entry in {BASELINE}"),
+            ));
+        }
+        let measured = report.crates.get(name);
+        for category in Category::ALL
+            .into_iter()
+            .filter(|c| *c != Category::AmbientWorld)
+        {
+            let count = measured
+                .and_then(|counts| counts.get(&category))
+                .copied()
+                .unwrap_or_default();
+            let ceiling = ceilings.and_then(|counts| counts.get(&category)).copied();
+            let label = category.label();
+            let limit = ceiling.unwrap_or_default();
+            if count > limit {
+                findings.push(violation(
+                    "quality-exceeded",
+                    format!(
+                        "{name}: {label} measured {count}, ceiling {limit}; use `norn-guard quality --crate {name} --top 0` to locate and remove findings"
+                    ),
+                ));
+            }
+            if ceiling.is_some() && (limit == 0 || count < limit) {
+                let fix = if count == 0 || limit == 0 {
+                    "delete the entry".to_owned()
+                } else {
+                    format!("set the entry to {count}")
+                };
+                findings.push(violation(
+                    "quality-stale",
+                    format!(
+                        "{name}: {label} measured {count}, ceiling {limit}; {fix} in {BASELINE}"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(findings)
 }
 
 fn scan_crate(root: &Path, src: &Path, name: &str) -> Result<Vec<Hotspot>, ScanError> {
@@ -585,6 +673,27 @@ mod tests {
             report.totals.values().copied().collect::<Vec<_>>(),
             [3, 9, 3, 8, 2]
         );
+        let rules = |root| {
+            check(root).map(|findings| {
+                findings
+                    .iter()
+                    .map(|finding| finding.rule)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let root = temp.path();
+        assert_eq!(rules(root)?, ["quality-ambient-world"; 8]);
+
+        std::fs::remove_dir_all(root.join("crates/norn-kernel"))?;
+        let baseline = r#"{"gone":{"wildcard-match":1},"norn-cell":{"excessive-bools":1,"fn-bool-params":3,"option-soup":1,"wildcard-match":1},"norn-ir":{"fn-bool-params":3,"option-soup":2,"wildcard-match":0}}"#;
+        std::fs::write(root.join(BASELINE), baseline)?;
+        let expected = [
+            "quality-stale",
+            "quality-exceeded",
+            "quality-stale",
+            "quality-stale",
+        ];
+        assert_eq!(rules(root)?, expected);
         Ok(())
     }
 }
