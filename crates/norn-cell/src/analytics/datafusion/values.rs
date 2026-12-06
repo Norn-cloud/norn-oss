@@ -50,7 +50,7 @@ impl Dec {
         let (negative, body) = match text.as_bytes().first() {
             Some(b'-') => (true, text.get(1..).unwrap_or_default()),
             Some(b'+') => (false, text.get(1..).unwrap_or_default()),
-            _ => (false, text),
+            Some(_) | None => (false, text),
         };
         let (whole, fraction) = body.split_once('.').unwrap_or((body, ""));
         let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
@@ -460,7 +460,7 @@ pub(super) fn parse_timestamp(text: &str) -> Option<(i64, i32)> {
         4 | 7 => *b == b'-',
         10 => *b == b'T',
         13 | 16 => *b == b':',
-        _ => b.is_ascii_digit(),
+        _other => b.is_ascii_digit(),
     });
     let (hour, minute, second) = (two(head, 11)?, two(head, 14)?, two(head, 17)?);
     if !shaped || hour > 23 || minute > 59 || second > 59 {

@@ -536,9 +536,9 @@ fn install_receipt_body(
         logical_time: batch.logical_time,
         idempotency_key: None,
         request_hash,
-        quantity: None,
-        quantity_result: None,
-        quantity_intent: None,
+        quantity: crate::store::ReceiptQuantityRequests::None,
+        quantity_result: crate::store::ReceiptQuantityResults::None,
+        quantity_intent: crate::store::QuantityIntentPin::None,
         consumed: None,
         written: Vec::new(),
         linked: Vec::new(),
@@ -548,7 +548,7 @@ fn install_receipt_body(
         enqueued: Vec::new(),
         scheduled: Vec::new(),
         fork_pin,
-        atomic_through,
+        atomic_through: crate::store::AtomicBackfillSpan::from_option(atomic_through),
     }
 }
 
@@ -556,7 +556,10 @@ impl ReceiptBody {
     /// True when `commit_seq < atomic_through` inside an atomic backfill span.
     #[must_use]
     pub const fn is_incomplete_atomic_frontier(&self) -> bool {
-        matches!(self.atomic_through, Some(end) if self.commit_seq < end)
+        matches!(
+            self.atomic_through,
+            crate::store::AtomicBackfillSpan::Through(end) if self.commit_seq < end
+        )
     }
 }
 
@@ -807,7 +810,7 @@ impl AtomicRestoreSpan {
                 "nested definition install inside atomic backfill".to_owned(),
             ));
         }
-        let Some(end_commit_seq) = record.receipt.body.atomic_through else {
+        let Some(end_commit_seq) = record.receipt.body.atomic_through.as_option() else {
             return Ok(None);
         };
         if end_commit_seq <= record.receipt.body.commit_seq {

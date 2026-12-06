@@ -482,7 +482,9 @@ fn decode_with_tag(row: &SqlRow) -> Option<(OpenCheckpoint, [u8; 32])> {
                 commit_seq,
             })
         }
-        _ => return None,
+        (OptUnsigned::Null, OptUnsigned::Value(_) | OptUnsigned::Malformed)
+        | (OptUnsigned::Value(_), OptUnsigned::Null | OptUnsigned::Malformed)
+        | (OptUnsigned::Malformed, _) => return None,
     };
     let quantity_receipts = text_column(row, 6)?;
     let export = match (opt_unsigned_column(row, 7), opt_text_column(row, 8)) {
@@ -491,7 +493,9 @@ fn decode_with_tag(row: &SqlRow) -> Option<(OpenCheckpoint, [u8; 32])> {
             seq: export_seq,
             hash: export_hash,
         }),
-        _ => return None,
+        (OptUnsigned::Null, OptText::Value(_) | OptText::Malformed)
+        | (OptUnsigned::Value(_), OptText::Null | OptText::Malformed)
+        | (OptUnsigned::Malformed, _) => return None,
     };
     let definitions = text_column(row, 9)?;
     let mac_text = text_column(row, 10)?;

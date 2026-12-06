@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type MappingCommit = CellCommit<ObservationEvent, RuntimeObject, RuntimeObject>;
 
 mod draft_index;
-use draft_index::DraftIndex;
+use draft_index::{ClaimOrigin, DisputeState, DraftIndex};
 
 static WIDE_SCOPE_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -39,10 +39,10 @@ struct Entry {
     id: String,
     contribution: String,
     event_keys: [String; 5],
-    fresh: bool,
+    origin: ClaimOrigin,
     /// OBS-LINK-DISPUTE-1: an active dispute row covers the claim's source
     /// event now (excluding any dispute being resolved in this commit).
-    disputed: bool,
+    dispute: DisputeState,
 }
 
 /// The kernel's per-contribution standing, recomputed over a frontier group.
@@ -112,7 +112,7 @@ fn standings(group: &[&Entry], target: impl Fn(&Entry) -> Option<FactKey>) -> Ve
             group.iter().any(|o| {
                 o.contribution == k.contribution
                     && o.claim.supersedes.contains(&k.id)
-                    && (o.fresh || !k.fresh)
+                    && (o.origin == ClaimOrigin::Fresh || k.origin == ClaimOrigin::Retained)
             })
         })
         .collect();
@@ -187,8 +187,8 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                     id,
                     contribution,
                     event_keys: Default::default(),
-                    fresh: false,
-                    disputed: false,
+                    origin: ClaimOrigin::Retained,
+                    dispute: DisputeState::Clear,
                 })
             })
             .collect::<Result<_, CellError>>()?;
@@ -200,8 +200,8 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                 id: row.claim_id,
                 contribution: row.contribution_id,
                 event_keys: row.event_keys,
-                fresh: false,
-                disputed: false,
+                origin: ClaimOrigin::Retained,
+                dispute: DisputeState::Clear,
             })
             .collect();
         let target = |e: &Entry| {
@@ -417,14 +417,15 @@ impl<S: SqlEngine> StoreReader<'_, S> {
             Some(idx) => active_rows
                 .into_iter()
                 .map(|row| {
-                    let disputed = self.row_is_disputed_in_index(&row, idx)?;
+                    let dispute =
+                        DisputeState::from_disputed(self.row_is_disputed_in_index(&row, idx)?);
                     Ok(Entry {
-                        disputed,
+                        dispute,
                         claim: row.claim,
                         id: row.claim_id,
                         contribution: row.contribution_id,
                         event_keys: row.event_keys,
-                        fresh: false,
+                        origin: ClaimOrigin::Retained,
                     })
                 })
                 .collect::<Result<Vec<_>, CellError>>()?,
@@ -458,7 +459,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         for ((source, role), group) in &groups {
             for (entry, standing) in group.iter().zip(standings(group, target)) {
                 let Some(to) = target(entry) else { continue };
-                if !entry.disputed || standing != Standing::Current {
+                if entry.dispute != DisputeState::Disputed || standing != Standing::Current {
                     continue;
                 }
                 let link = LinkKey::new(source.clone(), role.as_str(), to.clone());
@@ -664,14 +665,15 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         let mut entries = Vec::with_capacity(rows.len());
         for row in rows {
             verify_frontier_row_meta(self, &row)?;
-            let disputed = self.row_is_disputed(&row, excluding_dispute)?;
+            let dispute =
+                DisputeState::from_disputed(self.row_is_disputed(&row, excluding_dispute)?);
             entries.push(Entry {
                 claim: row.claim,
                 id: row.claim_id,
                 contribution: row.contribution_id,
                 event_keys: row.event_keys,
-                fresh: false,
-                disputed,
+                origin: ClaimOrigin::Retained,
+                dispute,
             });
         }
         Ok(entries)
@@ -723,7 +725,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
             let disputed_contributions: BTreeSet<&str> = group
                 .iter()
                 .zip(&ranked)
-                .filter(|(e, s)| **s != Standing::Superseded && e.disputed)
+                .filter(|(e, s)| **s != Standing::Superseded && e.dispute == DisputeState::Disputed)
                 .map(|(e, _)| e.contribution.as_str())
                 .collect();
             for (entry, standing) in group.iter().zip(&ranked) {
@@ -736,7 +738,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                     .any(|(o, s)| *s != Standing::Superseded && target(o).as_ref() == Some(&to));
                 let mutation = match standing {
                     Standing::Current
-                        if !entry.disputed
+                        if entry.dispute == DisputeState::Clear
                             && !disputed_contributions.contains(entry.contribution.as_str())
                             && !exists
                             && present(source)?
@@ -769,7 +771,7 @@ impl<S: SqlEngine> StoreReader<'_, S> {
         links.sort_by_key(|w| matches!(&w.mutation, LinkMutation::Add { .. }));
         let fresh = entries
             .into_iter()
-            .filter(|e| e.fresh)
+            .filter(|e| e.origin == ClaimOrigin::Fresh)
             .map(|e| e.claim)
             .collect();
         Ok(LinkPlan {
@@ -942,14 +944,16 @@ impl<S: SqlEngine> StoreReader<'_, S> {
                 continue;
             }
             let contribution = claim.contribution_id()?;
-            let disputed = self.event_keys_disputed(&event_keys, excluding_dispute)?;
+            let dispute = DisputeState::from_disputed(
+                self.event_keys_disputed(&event_keys, excluding_dispute)?,
+            );
             entries.push(Entry {
                 claim,
                 id,
                 contribution,
                 event_keys,
-                fresh: true,
-                disputed,
+                origin: ClaimOrigin::Fresh,
+                dispute,
             });
         }
         let touched_groups: BTreeSet<_> = entries

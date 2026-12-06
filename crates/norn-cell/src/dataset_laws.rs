@@ -28,8 +28,8 @@ use norn_ir::{
 use norn_kernel::{FactKey, TypeCatalog};
 
 use crate::analytics::{
-    ColumnKind, RULE_FUEL, ResidueRow, RowFinding, RowPredicate, RuleCheck, TableSchema, Value,
-    rule_fuel,
+    ColumnKind, RULE_FUEL, ResidueRow, RowFinding, RowPredicate, RuleCheck, RuleDisposition,
+    RuleExpectation, TableSchema, Value, rule_fuel,
 };
 use crate::engine::SqlEngine;
 use crate::model::Model;
@@ -254,10 +254,10 @@ impl<E: SqlEngine> CellStore<E> {
             checks.push(RuleCheck {
                 rule: rule_key(&rule_ref)?,
                 label: format!("invariant:{}", invariant.id.as_str()),
-                holds: quarantines(&rule_ref, severity)?,
+                disposition: RuleDisposition::from_holds(quarantines(&rule_ref, severity)?),
                 condition: None,
                 predicate,
-                expect: true,
+                expect: RuleExpectation::Always,
                 fuel: rule_fuel(nodes),
             });
         }
@@ -272,10 +272,10 @@ impl<E: SqlEngine> CellStore<E> {
             checks.push(RuleCheck {
                 rule: rule_key(&rule_ref)?,
                 label: format!("law:{}", law.id),
-                holds: quarantines(&rule_ref, severity)?,
+                disposition: RuleDisposition::from_holds(quarantines(&rule_ref, severity)?),
                 condition,
                 predicate,
-                expect: matches!(law.modality, LawModality::Always {}),
+                expect: RuleExpectation::from_bool(matches!(law.modality, LawModality::Always {})),
                 fuel,
             });
         }
@@ -359,7 +359,16 @@ fn row_values(
             }
             (ColumnKind::Opaque, Value::Json(text)) => RuntimeValue::from_json_text(text)
                 .map_err(|error| CellError::Encoding(error.to_string()))?,
-            _ => {
+            (
+                ColumnKind::Text
+                | ColumnKind::Integer
+                | ColumnKind::Decimal { .. }
+                | ColumnKind::Boolean
+                | ColumnKind::Timestamp
+                | ColumnKind::Date
+                | ColumnKind::Opaque,
+                _,
+            ) => {
                 return Err(CellError::Encoding(format!(
                     "a residue value of {} does not match its column",
                     column.id

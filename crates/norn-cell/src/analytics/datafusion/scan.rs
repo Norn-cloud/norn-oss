@@ -162,7 +162,7 @@ where
                 if wait.recv_timeout(SCAN_DEADLINE)
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
-                    let _ = deadline.send(());
+                    let _sent = deadline.send(());
                 }
             })
             .map_err(|error| engine_error(error.to_string()))?;

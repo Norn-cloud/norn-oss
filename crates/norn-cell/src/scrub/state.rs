@@ -614,7 +614,7 @@ impl Scrub {
             idempotency_unproven,
         } = &mut coverage
         {
-            if run.start.is_none() && !run.is_in_receipts() {
+            if run.checkpoints.start.is_none() && !run.is_in_receipts() {
                 *idempotency_unproven = false;
             } else if run.is_in_receipts() {
                 *covered = run.target.clone();
@@ -639,7 +639,7 @@ impl Scrub {
         else {
             return;
         };
-        if run.start.is_none() && run.data_version.is_some() {
+        if run.checkpoints.start.is_none() && run.data_version.is_some() {
             self.baseline_dv = run.data_version;
         }
         self.state = ScrubState::Idle {

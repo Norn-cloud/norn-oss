@@ -19,12 +19,6 @@
     "excessive-bools": 1,
     "fn-bool-params": 1
   },
-  "norn-cell": {
-    "excessive-bools": 16,
-    "fn-bool-params": 7,
-    "option-soup": 17,
-    "wildcard-match": 110
-  },
   "norn-cell-do": {
     "excessive-bools": 2,
     "fn-bool-params": 1,

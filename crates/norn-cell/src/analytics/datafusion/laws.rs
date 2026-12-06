@@ -122,7 +122,9 @@ impl Typed<'_> {
                     (Val::Num(left), Val::Num(right)) => left.compare(right).is_eq(),
                     (Val::Text(left), Val::Text(right)) => left == right,
                     (Val::Bool(left), Val::Bool(right)) => left == right,
-                    _ => return None,
+                    (Val::Num(_), Val::Text(_) | Val::Bool(_))
+                    | (Val::Text(_), Val::Num(_) | Val::Bool(_))
+                    | (Val::Bool(_), Val::Num(_) | Val::Text(_)) => return None,
                 };
                 Val::Bool(same == equal)
             }
@@ -154,7 +156,8 @@ impl Typed<'_> {
     fn numbers(&self, a: &RowPredicate, b: &RowPredicate, cells: &[Cell]) -> Option<(Dec, Dec)> {
         match (self.eval(a, cells)?, self.eval(b, cells)?) {
             (Val::Num(left), Val::Num(right)) => Some((left, right)),
-            _ => None,
+            (Val::Null | Val::Text(_) | Val::Bool(_), _)
+            | (Val::Num(_), Val::Null | Val::Text(_) | Val::Bool(_)) => None,
         }
     }
 
@@ -185,11 +188,12 @@ impl Typed<'_> {
             (Some(Val::Num(value)), Some(scale)) => {
                 value.rescale(scale).is_some_and(Dec::in_bulk_range)
             }
-            _ => false,
+            (None | Some(Val::Null | Val::Text(_) | Val::Bool(_)), _)
+            | (Some(Val::Num(_)), None) => false,
         };
         let nfc = |n: &RowPredicate| match self.eval(n, cells) {
             Some(Val::Text(text)) => text.nfc().eq(text.chars()),
-            _ => false,
+            Some(Val::Null | Val::Num(_) | Val::Bool(_)) | None => false,
         };
         let own = match node {
             P::Number(_) | P::Add(..) | P::Subtract(..) | P::Multiply(..) => in_range(node),
@@ -404,7 +408,7 @@ pub(super) fn finding(check: &RuleCheck, row: &TypedRow) -> HeldRow {
         row: row.row,
         reason: check.label.clone(),
         rule: Some(check.rule.clone()),
-        holds: check.holds,
+        holds: check.holds(),
         values: held_values(row),
     }
 }
@@ -441,7 +445,7 @@ fn decide(check: &Check<'_>, table: &TableSchema, cells: &[Cell], over: bool) ->
     if !guarded {
         return None;
     }
-    Some(condition.unwrap_or(true) && value != check.rule.expect)
+    Some(condition.unwrap_or(true) && value != check.rule.expect.as_bool())
 }
 
 /// Whether a column kind's values are wide (counted toward a residue page's bytes).

@@ -1313,7 +1313,7 @@ impl Engine {
                     (ExportFormat::Jsonl, ColumnKind::Integer | ColumnKind::Decimal { .. }) => {
                         format!("CAST({} AS VARCHAR)", ident(id))
                     }
-                    _ => ident(id),
+                    (_format, _kind) => ident(id),
                 };
                 select.push(format!("{value} AS {}", ident(id)));
             }
@@ -2015,7 +2015,7 @@ fn filter_sql(scope: &Scope, filter: &Filter) -> Outcome<Condition> {
                     &format!("CAST(? AS DECIMAL(38,{scale}))"),
                     Sql::Text(text.clone()),
                 ),
-                _ => return Err(refusal(UNSUPPORTED, "a literal of another kind")),
+                (_literal, _kind) => return Err(refusal(UNSUPPORTED, "a literal of another kind")),
             };
             (
                 Frag::fmt("({} IS NOT NULL AND {} = {})", &[&c, &c, &bound]),
@@ -2174,14 +2174,14 @@ fn page_compare(column: &Column, operand: &PageOperand, op: &str) -> Outcome<Fra
                     ));
                 }
                 "<" | "<=" => ("<", op),
-                _ => (">", op),
+                _other => (">", op),
             };
             Ok(Frag::fmt(
                 &format!("({t} {strict} {{}} OR ({t} = {{}} AND {n} {last} {{}}))"),
                 &[&secs, &secs, &nanos],
             ))
         }
-        _ => Err(invalid()),
+        (_kind, _operand) => Err(invalid()),
     }
 }
 
@@ -2202,7 +2202,7 @@ fn page_clause(column: &Column, clause: &PageClause) -> Outcome<Frag> {
     let compare = |operand: &PageOperand, op: &str| page_compare(column, operand, op);
     let one = || match clause.operands.as_slice() {
         [operand] => Ok(operand),
-        _ => Err(invalid()),
+        [] | [_, _, ..] => Err(invalid()),
     };
     let test = match clause.op {
         PageOp::Empty => return Ok(Frag::raw(format!("NOT ({held})"))),
@@ -2218,7 +2218,7 @@ fn page_clause(column: &Column, clause: &PageClause) -> Outcome<Frag> {
                 "({} AND {})",
                 &[&compare(low, ">=")?, &compare(high, "<=")?],
             ),
-            _ => return Err(invalid()),
+            [] | [_] | [_, _, _, ..] => return Err(invalid()),
         },
         PageOp::In => {
             if clause.operands.is_empty() {
@@ -2231,17 +2231,17 @@ fn page_clause(column: &Column, clause: &PageClause) -> Outcome<Frag> {
                 .collect::<Outcome<Vec<_>>>()?;
             Frag::fmt("({})", &[&Frag::join(&each, " OR ")])
         }
-        PageOp::Contains | PageOp::Prefix => match (column.kind, one()?) {
-            (ColumnKind::Text, PageOperand::Text(text)) => {
-                let function = if clause.op == PageOp::Contains {
-                    "contains"
-                } else {
-                    "starts_with"
-                };
-                Frag::bind(&format!("{function}({c}, ?)"), Sql::Text(text.clone()))
-            }
-            _ => return Err(invalid()),
-        },
+        PageOp::Contains | PageOp::Prefix => {
+            let (ColumnKind::Text, PageOperand::Text(text)) = (column.kind, one()?) else {
+                return Err(invalid());
+            };
+            let function = if clause.op == PageOp::Contains {
+                "contains"
+            } else {
+                "starts_with"
+            };
+            Frag::bind(&format!("{function}({c}, ?)"), Sql::Text(text.clone()))
+        }
     };
     Ok(Frag::fmt(&format!("({held} AND {{}})"), &[&test]))
 }
@@ -2618,7 +2618,7 @@ impl Projection {
                 members.iter().collect()
             }
             (one, 1) => vec![one],
-            _ => return Err(refusal(UNSUPPORTED, "a bucket of another shape")),
+            (_group, _len) => return Err(refusal(UNSUPPORTED, "a bucket of another shape")),
         };
         let mut conditions = vec![Frag::raw("TRUE")];
         for (i, (member, kind)) in members.into_iter().zip(&self.groups).enumerate() {
@@ -2950,7 +2950,7 @@ fn check_file(conn: &Connection, request: &LoadRequest, file: &Path) -> Outcome<
             }
             (ColumnKind::Timestamp, kind) if kind.starts_with("TIMESTAMP") => return Err(lossy()),
             (ColumnKind::Date, "DATE") => format!("strftime({f}, '%Y-%m-%d')"),
-            _ => format!("CAST({f} AS VARCHAR)"),
+            (_kind, _ty) => format!("CAST({f} AS VARCHAR)"),
         };
         texts.push(match request.file.format {
             FileFormat::Csv => {
@@ -3511,7 +3511,7 @@ fn lower_node(node: &RowPredicate, table: &TableSchema) -> Outcome<LoweredRule> 
                 match (a.kind, b.kind) {
                     (K::Number(left), K::Number(right)) => Some(K::Number(left.max(right))),
                     (left, right) if left == right => Some(left),
-                    _ => None,
+                    (K::Null | K::Bool | K::Text | K::Number(_), _) => None,
                 }
             } else {
                 None
@@ -3573,7 +3573,7 @@ fn check_sql(check: &RuleCheck, table: &TableSchema) -> Outcome<(Frag, Frag)> {
     residue.extend(guards.iter().map(|guard| Frag::fmt("NOT {}", &[guard])));
     residue.push(Frag::fmt("TRY({}) IS NULL", &[&predicate.sql]));
     let residue = Frag::fmt("({})", &[&Frag::join(&residue, " OR ")]);
-    let expect = if check.expect { "TRUE" } else { "FALSE" };
+    let expect = check.expect.as_sql_bool();
     let fails = match &condition {
         Some(condition) => Frag::fmt(
             &format!("(TRY({{}}) AND TRY({{}}) <> {expect})"),
@@ -3725,7 +3725,7 @@ fn check_rules(conn: &Connection, table: &TableSchema, request: &LandRequest) ->
                 Sql::Text(request.load.load.clone()),
                 Sql::Text(check.label.clone()),
                 Sql::Text(check.rule.clone()),
-                Sql::Boolean(check.holds),
+                Sql::Boolean(check.holds()),
             ]),
         ))?;
     }
@@ -3871,7 +3871,7 @@ fn residue_page(
         {
             Err(too_wide(*row))
         }
-        _ => Ok(page),
+        Some(_) | None => Ok(page),
     }
 }
 
@@ -4272,7 +4272,7 @@ fn outliers(
 ) -> Outcome<Option<super::OutlierSummary>> {
     let quartile = |percent| match ranks.get(&super::nearest_rank(percent, count)) {
         Some(Value::Number(text)) => norn_ir::Decimal::parse(text).ok(),
-        _ => None,
+        Some(_) | None => None,
     };
     let (Some(q1), Some(q3)) = (quartile(25), quartile(75)) else {
         return Ok(None);

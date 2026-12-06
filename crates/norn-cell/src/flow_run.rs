@@ -365,10 +365,10 @@ fn state_of<E: SqlEngine>(
     let Some(object) = reader.object(world, object_type, run_id)? else {
         return Ok(None);
     };
-    match object.values.get(property) {
-        Some(Value::String(state)) => Ok(Some(state.clone())),
-        _ => Err(refused("run.state_invalid")),
-    }
+    let Some(Value::String(state)) = object.values.get(property) else {
+        return Err(refused("run.state_invalid"));
+    };
+    Ok(Some(state.clone()))
 }
 
 /// Before `batch`'s writes apply: every run it starts must be new. A run id

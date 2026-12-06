@@ -29,6 +29,8 @@
 //!   each result before delivering it, and `observe`/`clock` peek until a
 //!   commit consumes.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 pub mod action_observer;
 pub mod admitted;
 pub mod analytics;
@@ -161,14 +163,15 @@ pub use mapping_dispute_resolve::{
     DisputeDecision, DisputeResolutionInput, DisputeResolutionOutcome,
     MAPPING_DISPUTE_RESOLVE_ACTION,
 };
-pub use mapping_process::{MappingOutcome, QuarantineReason};
-pub use model::{BindingIndexSpec, Model, ModelDefinitionSnapshot};
+pub use mapping_process::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+pub use model::{BindingIndexMode, BindingIndexSpec, Model, ModelDefinitionSnapshot};
 /// Pure Ring-0 optimization solver, `CVaR` lowering, decision economics, and receipts.
 pub use norn_projections::optimization;
 pub use read::{
     BindingSortValue, BindingSortedCandidate, BindingSortedPosition, FindingLedgerPage,
-    LedgerEntry, LedgerHead, LinkRecord, MarkedQuestionPath, ObjectRecord, ParkedPage,
-    PendingCommand, PendingObservation, PendingTimer, RunRecord, StoreReader,
+    LedgerEntry, LedgerHead, LinkRecord, MarkedQuestionPath, MarkingCatalogHint, ObjectRecord,
+    ParkedPage, PendingCommand, PendingObservation, PendingTimer, QuestionMarkingScope, RunRecord,
+    StoreReader,
 };
 #[cfg(feature = "native")]
 pub use restore::{HistoryDiagnosis, PrefixRestore, RestoreError, RestoreReport, UnprovenEntry};
@@ -177,10 +180,12 @@ pub use sealed_fields::{
     SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
 };
 pub use store::{
-    CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption, DefinitionInstallRecord,
-    DefinitionReadmission, EffectRow, FactWriteRow, GuardedError, InstalledDefinitionInput,
-    InstalledDefinitionSet, JournalMode, LinkChange, MAIN_WORLD, MarkingDeclassification,
-    MarkingReveal, OutboxCommand, Receipt, ReceiptBody, StoreOptions, TimerEntry, WrittenRow,
+    AtomicBackfillSpan, CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption,
+    DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
+    InstalledDefinitionInput, InstalledDefinitionSet, JournalMode, LinkChange, MAIN_WORLD,
+    MarkingDeclassification, MarkingReveal, OccurrenceReadOverrides, OutboxCommand,
+    QuantityIntentPin, Receipt, ReceiptBody, ReceiptQuantityRequests, ReceiptQuantityResults,
+    StoreOptions, TimerEntry, WrittenRow,
 };
 
 /// Whether `function_id@version` is a compiled-in built-in

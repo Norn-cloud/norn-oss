@@ -140,17 +140,42 @@ struct SchemaEvolutionState {
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
+enum ModifiedPhase {
+    VerifyAfter,
+    VerifyBefore,
+    EvolveBefore(Box<SchemaEvolutionState>),
+    ScanEmissions { matched_after: bool },
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 struct ModifiedState {
     key: norn_kernel::FactKey,
     before_version: u64,
     after_version: u64,
     before: Arc<BTreeMap<String, Value>>,
     after: Arc<BTreeMap<String, Value>>,
-    after_checked: bool,
-    before_checked: bool,
-    evolution: Option<Box<SchemaEvolutionState>>,
+    phase: ModifiedPhase,
     scan: EmissionScan,
-    matched_after: bool,
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+enum WriterModelCache {
+    Empty,
+    Loading(ExportDecodeCursor),
+    Loaded {
+        model_hash: String,
+        model: Arc<Model>,
+    },
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
+enum CreatedPhase {
+    Scanning,
+    CheckingSnapshot(Arc<FactSnapshot>),
+    Done,
 }
 
 #[derive(Clone)]
@@ -159,10 +184,8 @@ struct CreatedState {
     values: Arc<BTreeMap<String, Value>>,
     scan: EmissionScan,
     unique_match: Option<Arc<FactSnapshot>>,
-    pending_snapshot: Option<Arc<FactSnapshot>>,
-    export_cursor: Option<ExportDecodeCursor>,
-    cached_writer_model: Option<(String, Arc<Model>)>,
-    prior_checked: bool,
+    phase: CreatedPhase,
+    writer_model: WriterModelCache,
 }
 
 #[derive(Clone)]
@@ -251,11 +274,8 @@ impl DurableEventCursor {
                     after_version: after_version.0,
                     before: Arc::new(before),
                     after: Arc::new(after),
-                    after_checked: false,
-                    before_checked: false,
-                    evolution: None,
+                    phase: ModifiedPhase::VerifyAfter,
                     scan,
-                    matched_after: false,
                 }))
             }
             norn_kernel::FactEvent::Created { key, values } => {
@@ -264,10 +284,8 @@ impl DurableEventCursor {
                     values: Arc::new(values),
                     scan,
                     unique_match: None,
-                    pending_snapshot: None,
-                    export_cursor: None,
-                    cached_writer_model: None,
-                    prior_checked: false,
+                    phase: CreatedPhase::Scanning,
+                    writer_model: WriterModelCache::Empty,
                 }))
             }
             norn_kernel::FactEvent::Set {
@@ -315,66 +333,67 @@ fn step_modified<E: SqlEngine>(
     state: &mut ModifiedState,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
-    if !state.after_checked {
-        if budget.remaining() < 2 {
-            return Ok(false);
-        }
-        reader.verify_fact_snapshot_with_receipt(
-            &state.scan.world,
-            state.key.object_type.as_str(),
-            &state.key.key,
-            state.after_version,
-            &state.after,
-            Some(&state.scan.receipt),
-        )?;
-        budget.charge(2);
-        state.after_checked = true;
-    }
-    if !state.before_checked && !step_modified_before(reader, versions, state, budget)? {
-        return Ok(false);
-    }
     loop {
-        match state.scan.next_snapshot(reader, budget)? {
-            EmissionStep::Yield => return Ok(false),
-            EmissionStep::Snapshot(snapshot) => {
-                if snapshot.version == state.after_version {
-                    state.matched_after = true;
+        match &mut state.phase {
+            ModifiedPhase::VerifyAfter => {
+                if budget.remaining() < 2 {
+                    return Ok(false);
                 }
+                reader.verify_fact_snapshot_with_receipt(
+                    &state.scan.world,
+                    state.key.object_type.as_str(),
+                    &state.key.key,
+                    state.after_version,
+                    &state.after,
+                    Some(&state.scan.receipt),
+                )?;
+                budget.charge(2);
+                state.phase = ModifiedPhase::VerifyBefore;
             }
-            EmissionStep::Done => {
-                if !state.matched_after {
-                    return Err(unproven_event());
+            ModifiedPhase::VerifyBefore => {
+                let Some(next_phase) = init_modified_before(reader, versions, state, budget)?
+                else {
+                    return Ok(false);
+                };
+                state.phase = next_phase;
+            }
+            ModifiedPhase::EvolveBefore(evo) => {
+                if !step_modified_evolution(reader, versions, evo, &state.before, budget)? {
+                    return Ok(false);
                 }
-                return Ok(true);
+                state.phase = ModifiedPhase::ScanEmissions {
+                    matched_after: false,
+                };
+            }
+            ModifiedPhase::ScanEmissions { matched_after } => {
+                match state.scan.next_snapshot(reader, budget)? {
+                    EmissionStep::Yield => return Ok(false),
+                    EmissionStep::Snapshot(snapshot) => {
+                        if snapshot.version == state.after_version {
+                            *matched_after = true;
+                        }
+                    }
+                    EmissionStep::Done => {
+                        if !*matched_after {
+                            return Err(unproven_event());
+                        }
+                        return Ok(true);
+                    }
+                }
             }
         }
     }
 }
 
-fn step_modified_before<E: SqlEngine>(
+fn init_modified_before<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
     versions: &[InstalledDefinitionSet],
-    state: &mut ModifiedState,
+    state: &ModifiedState,
     budget: &mut RowBudget,
-) -> Result<bool, CellError> {
-    if state.evolution.is_none() && !init_modified_evolution(reader, versions, state, budget)? {
-        return Ok(false);
-    }
-    if state.before_checked {
-        return Ok(true);
-    }
-    step_modified_evolution(reader, versions, state, budget)
-}
-
-fn init_modified_evolution<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
-    versions: &[InstalledDefinitionSet],
-    state: &mut ModifiedState,
-    budget: &mut RowBudget,
-) -> Result<bool, CellError> {
+) -> Result<Option<ModifiedPhase>, CellError> {
     if state.before_version == 0 {
         if budget.remaining() < 2 {
-            return Ok(false);
+            return Ok(None);
         }
         reader.verify_fact_snapshot(
             &state.scan.world,
@@ -384,17 +403,19 @@ fn init_modified_evolution<E: SqlEngine>(
             &state.before,
         )?;
         budget.charge(2);
-        state.before_checked = true;
-        return Ok(true);
+        return Ok(Some(ModifiedPhase::ScanEmissions {
+            matched_after: false,
+        }));
     }
     if budget.remaining() < 6 {
-        return Ok(false);
+        return Ok(None);
     }
     let before_snap = state.scan.prove_snapshot(reader, state.before_version)?;
     budget.charge(2);
     if before_snap.values.as_ref() == Some(state.before.as_ref()) {
-        state.before_checked = true;
-        return Ok(true);
+        return Ok(Some(ModifiedPhase::ScanEmissions {
+            matched_after: false,
+        }));
     }
     let after_snap = state.scan.prove_snapshot(reader, state.after_version)?;
     budget.charge(2);
@@ -419,27 +440,26 @@ fn init_modified_evolution<E: SqlEngine>(
     {
         return Err(unproven_event());
     }
-    state.evolution = Some(Box::new(SchemaEvolutionState {
-        object_type: norn_ir::ObjectTypeName(after_snap.object_type),
-        materialized: Arc::new(before_snap.values.ok_or_else(unproven_event)?),
-        previous_hash: before_snap.model_hash,
-        after_model_hash: after_snap.model_hash,
-        next_version: first.saturating_add(1),
-        last_version: last,
-        export_cursor: None,
-    }));
-    Ok(true)
+    Ok(Some(ModifiedPhase::EvolveBefore(Box::new(
+        SchemaEvolutionState {
+            object_type: norn_ir::ObjectTypeName(after_snap.object_type),
+            materialized: Arc::new(before_snap.values.ok_or_else(unproven_event)?),
+            previous_hash: before_snap.model_hash,
+            after_model_hash: after_snap.model_hash,
+            next_version: first.saturating_add(1),
+            last_version: last,
+            export_cursor: None,
+        },
+    ))))
 }
 
 fn step_modified_evolution<E: SqlEngine>(
     reader: &StoreReader<'_, E>,
     versions: &[InstalledDefinitionSet],
-    state: &mut ModifiedState,
+    evo: &mut SchemaEvolutionState,
+    expected_before: &Arc<BTreeMap<String, Value>>,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
-    let Some(evo) = state.evolution.as_deref_mut() else {
-        return Err(unproven_event());
-    };
     while evo.next_version <= evo.last_version {
         let installed = find_version(versions, evo.next_version).ok_or_else(unproven_event)?;
         if evo.next_version == evo.last_version && installed.model_hash != evo.after_model_hash {
@@ -481,11 +501,9 @@ fn step_modified_evolution<E: SqlEngine>(
         }
         evo.next_version = evo.next_version.saturating_add(1);
     }
-    if evo.materialized != state.before {
+    if &evo.materialized != expected_before {
         return Err(unproven_event());
     }
-    state.evolution = None;
-    state.before_checked = true;
     Ok(true)
 }
 
@@ -496,36 +514,41 @@ fn step_created<E: SqlEngine>(
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
     loop {
-        if let Some(snapshot) = state.pending_snapshot.clone() {
-            let Some(matches) = check_created_snapshot(reader, versions, state, &snapshot, budget)?
-            else {
-                return Ok(false);
-            };
-            state.pending_snapshot = None;
-            if matches && state.unique_match.replace(snapshot).is_some() {
-                return Err(unproven_event());
-            }
-            continue;
-        }
-        if state.prior_checked {
-            return Ok(true);
-        }
-        if state.scan.pages_done && state.scan.pending_versions.is_empty() {
-            let snapshot = state.unique_match.as_ref().ok_or_else(unproven_event)?;
-            if snapshot.version > 1 {
-                if budget.remaining() < 2 {
+        match &state.phase {
+            CreatedPhase::CheckingSnapshot(snapshot) => {
+                let snapshot = Arc::clone(snapshot);
+                let Some(matches) =
+                    check_created_snapshot(reader, versions, state, &snapshot, budget)?
+                else {
                     return Ok(false);
+                };
+                state.phase = CreatedPhase::Scanning;
+                if matches && state.unique_match.replace(snapshot).is_some() {
+                    return Err(unproven_event());
                 }
-                reader.verify_prior_absence(snapshot)?;
-                budget.charge(2);
             }
-            state.prior_checked = true;
-            return Ok(true);
-        }
-        match state.scan.next_snapshot(reader, budget)? {
-            EmissionStep::Yield => return Ok(false),
-            EmissionStep::Snapshot(snapshot) => state.pending_snapshot = Some(Arc::from(snapshot)),
-            EmissionStep::Done => {}
+            CreatedPhase::Done => return Ok(true),
+            CreatedPhase::Scanning => {
+                if state.scan.pages_done && state.scan.pending_versions.is_empty() {
+                    let snapshot = state.unique_match.as_ref().ok_or_else(unproven_event)?;
+                    if snapshot.version > 1 {
+                        if budget.remaining() < 2 {
+                            return Ok(false);
+                        }
+                        reader.verify_prior_absence(snapshot)?;
+                        budget.charge(2);
+                    }
+                    state.phase = CreatedPhase::Done;
+                    return Ok(true);
+                }
+                match state.scan.next_snapshot(reader, budget)? {
+                    EmissionStep::Yield => return Ok(false),
+                    EmissionStep::Snapshot(snapshot) => {
+                        state.phase = CreatedPhase::CheckingSnapshot(Arc::from(snapshot));
+                    }
+                    EmissionStep::Done => {}
+                }
+            }
         }
     }
 }
@@ -546,28 +569,32 @@ fn check_created_snapshot<E: SqlEngine>(
     let model = if snapshot.model_hash == reader.model().model_hash() {
         reader.model()
     } else {
-        if state
-            .cached_writer_model
-            .as_ref()
-            .is_none_or(|(hash, _)| hash != &snapshot.model_hash)
-        {
+        let needs_load = !matches!(
+            &state.writer_model,
+            WriterModelCache::Loaded { model_hash, .. } if model_hash == &snapshot.model_hash
+        );
+        if needs_load {
             let def_ver = state.scan.receipt.receipt().body.definitions_version;
             let Some(installed) = find_version(versions, def_ver)
                 .filter(|installed| installed.model_hash == snapshot.model_hash)
             else {
                 return Ok(Some(false));
             };
-            let Some(record) = step_export_cursor(
-                reader.conn,
-                installed.commit_seq,
-                &mut state.export_cursor,
-                budget,
-            )?
+            let mut cursor =
+                match std::mem::replace(&mut state.writer_model, WriterModelCache::Empty) {
+                    WriterModelCache::Loading(cursor) => Some(cursor),
+                    WriterModelCache::Empty | WriterModelCache::Loaded { .. } => None,
+                };
+            let Some(record) =
+                step_export_cursor(reader.conn, installed.commit_seq, &mut cursor, budget)?
             else {
+                if let Some(cursor) = cursor {
+                    state.writer_model = WriterModelCache::Loading(cursor);
+                }
                 return Ok(None);
             };
             if budget.exhausted() {
-                state.export_cursor = Some(ExportDecodeCursor::ready(record));
+                state.writer_model = WriterModelCache::Loading(ExportDecodeCursor::ready(record));
                 return Ok(None);
             }
             let installation = record
@@ -585,11 +612,14 @@ fn check_created_snapshot<E: SqlEngine>(
                 installed,
                 installation,
             )?);
-            state.cached_writer_model = Some((snapshot.model_hash.clone(), retained));
+            state.writer_model = WriterModelCache::Loaded {
+                model_hash: snapshot.model_hash.clone(),
+                model: retained,
+            };
         }
-        match &state.cached_writer_model {
-            Some((_, model)) => model.as_ref(),
-            None => return Ok(Some(false)),
+        match &state.writer_model {
+            WriterModelCache::Loaded { model, .. } => model.as_ref(),
+            WriterModelCache::Empty | WriterModelCache::Loading(_) => return Ok(Some(false)),
         }
     };
     Ok(Some(created_values_match(

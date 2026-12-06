@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::{FrontierRequest, MirrorRow, SyncRequest, TableSchema, TenantId, Value};
 use super::compact::{COMPACT_AFTER, merge};
-use super::mirror::{self, Need, SegmentRow, Version};
+use super::mirror::{self, Need, SegmentRow, SegmentRowKind, Version};
 use super::values::Cell;
 use super::{EXHAUSTED, Engine, Settings};
 
@@ -36,8 +36,11 @@ fn table() -> TableSchema {
 fn row(id: &str, v: u64, from: u64, ord: u64, note: Option<String>) -> SegmentRow {
     SegmentRow {
         ord,
-        tomb: note.is_none(),
-        resolved: false,
+        kind: if note.is_none() {
+            SegmentRowKind::Tombstone
+        } else {
+            SegmentRowKind::Staged
+        },
         version: Version {
             id: id.to_owned(),
             kind: "t.Mirror".to_owned(),
@@ -122,7 +125,7 @@ fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     assert!(
         compacted
             .iter()
-            .all(|(seg, row)| *seg == 12 && row.resolved)
+            .all(|(seg, row)| *seg == 12 && row.kind.is_resolved())
     );
     assert_eq!(usize::try_from(merged.rows).expect("rows"), compacted.len());
     assert_eq!(resolved_text(&mirror::intervals(compacted)), reference);

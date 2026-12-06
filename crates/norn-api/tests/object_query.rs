@@ -122,12 +122,7 @@ fn query_model() -> norn_cell::Model {
         &[nullable_type()],
         &[],
         &[],
-        &[BindingIndexSpec {
-            object_type: TYPE.into(),
-            property_id: "metal".into(),
-            sort: true,
-            filter: true,
-        }],
+        &[BindingIndexSpec::sort_and_filter(TYPE, "metal")],
     )
     .unwrap()
 }

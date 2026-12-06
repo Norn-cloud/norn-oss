@@ -1,4 +1,7 @@
 //! OBS-EVIDENCE-1: only cell-owned recomputation can authorize mapped observations.
+mod quarantine;
+pub use quarantine::{MappingOutcome, QuarantineFieldMismatch, QuarantineReason};
+
 use crate::{CellError, SqliteCell, StoreReader, engine::SqlEngine, mapping_bundle::MappingBundle};
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::snapshot_observe::{ObservedSnapshot, prepare_observed_snapshot};
@@ -94,106 +97,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
                 }
             })?;
         Ok(true)
-    }
-}
-
-/// What processing one captured source row did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MappingOutcome {
-    /// Its canonical objects were committed now.
-    Landed,
-    /// It was already consumed (the same source event, captured before).
-    AlreadyLanded,
-    /// It stays in the inbox as quarantined evidence, for these reasons
-    /// (mapping diagnostics, or the cell's refusal), each explained.
-    Quarantined(Vec<QuarantineReason>),
-}
-
-/// MAP-EXPLAIN-1: why a captured row is quarantined, in structure a client
-/// acts on without parsing a message: the stable code, the mapping rule
-/// (map) that refused it and, when a source field does not conform to its
-/// declared type, that field, the value it held and the declared type.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct QuarantineReason {
-    /// The stable code (`mapping.runtime.*`, `core.boundary.*`).
-    pub code: String,
-    /// The map (mapping rule) that refused the row, when a map did.
-    pub map: Option<String>,
-    /// The nonconforming source field, when the refusal is one.
-    pub field: Option<String>,
-    /// The value that field held, as canonical JSON text.
-    pub value: Option<String>,
-    /// The field's declared type, in words.
-    pub expected: Option<String>,
-    /// The refusal in words.
-    pub reason: String,
-    /// SEC-QUARANTINE-1: the cell refusal's own text, bounded, for a trusted
-    /// operator surface only (the dev `--load` report). It can name a stored
-    /// subject's live type or values, so no route answers it.
-    pub detail: Option<String>,
-}
-
-impl QuarantineReason {
-    /// A reason with only a code and words (a cell refusal or finding).
-    #[must_use]
-    pub fn coded(code: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            map: None,
-            field: None,
-            value: None,
-            expected: None,
-            reason: reason.into(),
-            detail: None,
-        }
-    }
-
-    /// A commit the cell refused, as an allowlisted code and fixed words
-    /// (SEC-QUARANTINE-1): never the refusal's own text.
-    #[must_use]
-    pub fn refused(error: &CellError) -> Self {
-        let code = refusal_code(error);
-        let words = refusal_words(&code);
-        Self {
-            detail: Some(crate::mapping_bundle::bounded_text(&error.to_string())),
-            ..Self::coded(code, words)
-        }
-    }
-
-    /// The reason a retained mapping diagnostic records (MAP-EXPLAIN-1
-    /// fields when the bundle retained them; the code and message always).
-    fn of_diagnostic(diagnostic: &RuntimeValue) -> Self {
-        let text = |key: &str| {
-            diagnostic
-                .get(key)
-                .and_then(RuntimeValue::as_str)
-                .map(crate::mapping_bundle::bounded_text)
-        };
-        Self {
-            code: text("code").unwrap_or_else(|| "mapping.refused".to_owned()),
-            map: text("map"),
-            field: text("field"),
-            value: text("value"),
-            expected: text("expected"),
-            reason: text("reason")
-                .or_else(|| text("message"))
-                .unwrap_or_default(),
-            detail: None,
-        }
-    }
-}
-
-impl MappingOutcome {
-    /// The stable codes of a quarantined row, sorted and unique; none otherwise.
-    #[must_use]
-    pub fn codes(&self) -> Vec<String> {
-        let Self::Quarantined(reasons) = self else {
-            return Vec::new();
-        };
-        let mut codes: Vec<String> = reasons.iter().map(|r| r.code.clone()).collect();
-        codes.sort();
-        codes.dedup();
-        codes
     }
 }
 
@@ -501,71 +404,6 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
     }
 }
 
-/// The reason a cell refusal quarantines a row: the leading dotted code of
-/// its message when it has one; otherwise the generic mapping refusal with
-/// the underlying error after it, so the cause is never hidden behind the
-/// generic code (`core.boundary.mapping_refused: unknown object type …`).
-/// The stable code a cell refusal names, when its text starts with a token
-/// in the code grammar (`core.boundary.bundle_mismatch`: lowercase dotted
-/// identifiers); otherwise [`MAPPING_REFUSED`]. Never the refusal's text.
-fn refusal_code(error: &CellError) -> String {
-    let text = error.to_string();
-    let head = text.split([':', ' ']).next().unwrap_or_default();
-    let grammar = head.len() <= 96
-        && head.split('.').count() >= 2
-        && head.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        });
-    if grammar {
-        head.to_owned()
-    } else {
-        MAPPING_REFUSED.to_owned()
-    }
-}
-
-/// SEC-QUARANTINE-1: the codes and words a load may answer for a commit the
-/// cell refused. A refusal's own text can name a stored subject's live type
-/// or values, which a caller allowed only to sync sources may not read, so
-/// the answer is this fixed allowlist, never the refusal's text; the
-/// quarantined row keeps its evidence for an operator who can read it.
-const KNOWN_REFUSALS: &[(&str, &str)] = &[
-    (
-        "core.boundary.bundle_mismatch",
-        "the retained mapping evidence no longer matches its pinned definitions",
-    ),
-    (
-        "core.boundary.import_finding",
-        "the source event is disputed; review it before it maps",
-    ),
-    (
-        "core.boundary.unsupported_mapping_profile",
-        "this row is outside the mapping profile the cell applies",
-    ),
-    (
-        MAPPING_REFUSED,
-        "the cell refused the mapped change; an operator who can read the affected objects can review the quarantined row",
-    ),
-];
-
-/// The allowlisted words for `code` (the generic words for any other code).
-fn refusal_words(code: &str) -> &'static str {
-    KNOWN_REFUSALS
-        .iter()
-        .find(|(known, _)| *known == code)
-        .or_else(|| {
-            KNOWN_REFUSALS
-                .iter()
-                .find(|(known, _)| *known == MAPPING_REFUSED)
-        })
-        .map_or("", |(_, words)| words)
-}
-
-/// The generic reason of a mapping refusal whose error names no code.
-const MAPPING_REFUSED: &str = "core.boundary.mapping_refused";
-
 impl<E: SqlEngine> StoreReader<'_, E> {
     /// The checks every mapped commit makes before preparing a bundle: the
     /// mapping recomputes to the retained bundle under the active pins, and
@@ -690,7 +528,7 @@ fn raw_input_digest(value: &RuntimeValue) -> RawInputDigest<'_> {
 fn value_canonical_eq(retained: &RuntimeValue, delivered: &RuntimeValue) -> bool {
     match (retained.canonical_json(), delivered.canonical_json()) {
         (Ok(a), Ok(b)) => a == b,
-        _ => retained == delivered,
+        (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => retained == delivered,
     }
 }
 
@@ -720,7 +558,7 @@ fn raw_input_matches(
                     .filter(|k| !ignored(k.as_str()))
                     .all(|k| a.contains_key(k))
         }
-        _ => value_canonical_eq(retained, delivered),
+        (_retained, _delivered) => value_canonical_eq(retained, delivered),
     }
 }
 
@@ -745,19 +583,40 @@ pub(crate) fn source_page_digest_v3(
     input: Option<&crate::mapping_bundle::MappingInput>,
     observations: &[Observed<RuntimeValue>],
 ) -> Result<String, CellError> {
-    #[derive(serde::Serialize)]
     struct DigestInput<'a> {
-        connection_id: &'a str,
-        dataset: &'a str,
-        mapping: Option<&'a str>,
-        input_dataset: Option<&'a str>,
-        connector_instance: Option<&'a str>,
-        connector_instance_bytes: Option<Vec<u8>>,
-        partition: Option<&'a str>,
-        partition_bytes: Option<Vec<u8>>,
+        advance: &'a crate::source_cursor::CursorAdvanceSpec,
+        input: Option<&'a crate::mapping_bundle::MappingInput>,
         rows: Vec<SourceRowDigestV3<'a>>,
-        expected_previous_cursor: Option<&'a str>,
-        next_cursor: Option<&'a str>,
+    }
+    impl serde::Serialize for DigestInput<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct as _;
+            let mut state = serializer.serialize_struct("DigestInput", 11)?;
+            state.serialize_field("connection_id", self.advance.connection_id.as_str())?;
+            state.serialize_field("dataset", self.advance.dataset.as_str())?;
+            state.serialize_field("mapping", &self.input.map(|i| i.mapping.as_str()))?;
+            state.serialize_field("input_dataset", &self.input.map(|i| i.dataset.as_str()))?;
+            state.serialize_field(
+                "connector_instance",
+                &self.input.map(|i| i.connector_instance.as_str()),
+            )?;
+            state.serialize_field(
+                "connector_instance_bytes",
+                &self.input.map(|i| i.connector_instance.as_bytes()),
+            )?;
+            state.serialize_field("partition", &self.input.map(|i| i.partition.as_str()))?;
+            state.serialize_field(
+                "partition_bytes",
+                &self.input.map(|i| i.partition.as_bytes()),
+            )?;
+            state.serialize_field("rows", &self.rows)?;
+            state.serialize_field(
+                "expected_previous_cursor",
+                &self.advance.expected_previous_cursor.as_deref(),
+            )?;
+            state.serialize_field("next_cursor", &self.advance.next_cursor.as_deref())?;
+            state.end()
+        }
     }
     let rows = observations
         .iter()
@@ -775,17 +634,9 @@ pub(crate) fn source_page_digest_v3(
         })
         .collect();
     let payload = DigestInput {
-        connection_id: &advance.connection_id,
-        dataset: &advance.dataset,
-        mapping: input.map(|i| i.mapping.as_str()),
-        input_dataset: input.map(|i| i.dataset.as_str()),
-        connector_instance: input.map(|i| i.connector_instance.as_str()),
-        connector_instance_bytes: input.map(|i| i.connector_instance.as_bytes().to_vec()),
-        partition: input.map(|i| i.partition.as_str()),
-        partition_bytes: input.map(|i| i.partition.as_bytes().to_vec()),
+        advance,
+        input,
         rows,
-        expected_previous_cursor: advance.expected_previous_cursor.as_deref(),
-        next_cursor: advance.next_cursor.as_deref(),
     };
     Ok(norn_ir::canonical::domain_hash_hex(
         b"norn.source.page.v3\0",
@@ -794,9 +645,15 @@ pub(crate) fn source_page_digest_v3(
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum LegacyMappingSource<'a> {
+    None,
+    MappingId(&'a str),
+    Input(&'a crate::mapping_bundle::MappingInput),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct LegacyReplayCheck<'a> {
-    pub(crate) mapping: Option<&'a str>,
-    pub(crate) input: Option<&'a crate::mapping_bundle::MappingInput>,
+    pub(crate) source: LegacyMappingSource<'a>,
     pub(crate) active_binding: Option<&'a str>,
     pub(crate) delivered: Option<&'a [Observed<RuntimeValue>]>,
 }
@@ -845,7 +702,11 @@ pub(crate) fn legacy_source_replay_allowed<E: SqlEngine>(
     records: &[String],
     check: LegacyReplayCheck<'_>,
 ) -> Result<bool, CellError> {
-    let mapping = check.input.map(|i| i.mapping.as_str()).or(check.mapping);
+    let (mapping, input) = match check.source {
+        LegacyMappingSource::None => (None, None),
+        LegacyMappingSource::MappingId(id) => (Some(id), None),
+        LegacyMappingSource::Input(inp) => (Some(inp.mapping.as_str()), Some(inp)),
+    };
     if mapping.is_some() && check.active_binding.is_none() {
         return Ok(false);
     }
@@ -884,7 +745,7 @@ pub(crate) fn legacy_source_replay_allowed<E: SqlEngine>(
             return Ok(false);
         }
         let delivered = check.delivered.and_then(|rows| rows.get(idx));
-        if !identity_matches(&bundle, orig_id.as_ref(), check.input, delivered) {
+        if !identity_matches(&bundle, orig_id.as_ref(), input, delivered) {
             return Ok(false);
         }
     }

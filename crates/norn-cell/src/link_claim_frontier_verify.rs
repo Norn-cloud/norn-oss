@@ -780,7 +780,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     fn ensure_frontier_consistent(&self, revision: FrontierRevision) -> Result<(), CellError> {
         self.check_live()?;
-        let Some(scrub) = self.live_scrub else {
+        let Some(scrub) = self.liveness.scrub else {
             return Ok(());
         };
         match revision {

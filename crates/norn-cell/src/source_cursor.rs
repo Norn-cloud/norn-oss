@@ -250,20 +250,26 @@ pub fn page_digest_v2(
     advance: &CursorAdvanceSpec,
     observations: &[Observed<RuntimeValue>],
 ) -> Result<String, CellError> {
-    #[derive(Serialize)]
-    struct RowV2<'a> {
-        observation_id: &'a str,
-        source: &'a str,
-        source_id: &'a str,
-        mapping_version: &'a str,
-        input_source: Option<&'a RuntimeValue>,
-        input_source_id: Option<&'a RuntimeValue>,
-        event_id: Option<&'a RuntimeValue>,
-        source_version: Option<&'a RuntimeValue>,
-        pipeline_version: Option<&'a RuntimeValue>,
-        kind: Option<&'a RuntimeValue>,
-        payload_digest: Option<&'a RuntimeValue>,
-        payload: Option<&'a RuntimeValue>,
+    struct RowV2<'a>(&'a Observed<RuntimeValue>);
+    impl Serialize for RowV2<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct as _;
+            let raw = self.0;
+            let mut state = serializer.serialize_struct("RowV2", 12)?;
+            state.serialize_field("observation_id", raw.id.0.as_str())?;
+            state.serialize_field("source", raw.provenance.source.as_str())?;
+            state.serialize_field("source_id", raw.provenance.source_id.as_str())?;
+            state.serialize_field("mapping_version", raw.provenance.mapping_version.as_str())?;
+            state.serialize_field("input_source", &raw.input.get("source"))?;
+            state.serialize_field("input_source_id", &raw.input.get("source_id"))?;
+            state.serialize_field("event_id", &raw.input.get("event_id"))?;
+            state.serialize_field("source_version", &raw.input.get("source_version"))?;
+            state.serialize_field("pipeline_version", &raw.input.get("pipeline_version"))?;
+            state.serialize_field("kind", &raw.input.get("kind"))?;
+            state.serialize_field("payload_digest", &raw.input.get("payload_digest"))?;
+            state.serialize_field("payload", &raw.input.get("payload"))?;
+            state.end()
+        }
     }
     #[derive(Serialize)]
     struct DigestV2<'a> {
@@ -273,23 +279,7 @@ pub fn page_digest_v2(
         expected_previous_cursor: Option<&'a str>,
         next_cursor: Option<&'a str>,
     }
-    let rows = observations
-        .iter()
-        .map(|raw| RowV2 {
-            observation_id: raw.id.0.as_str(),
-            source: raw.provenance.source.as_str(),
-            source_id: raw.provenance.source_id.as_str(),
-            mapping_version: raw.provenance.mapping_version.as_str(),
-            input_source: raw.input.get("source"),
-            input_source_id: raw.input.get("source_id"),
-            event_id: raw.input.get("event_id"),
-            source_version: raw.input.get("source_version"),
-            pipeline_version: raw.input.get("pipeline_version"),
-            kind: raw.input.get("kind"),
-            payload_digest: raw.input.get("payload_digest"),
-            payload: raw.input.get("payload"),
-        })
-        .collect();
+    let rows = observations.iter().map(RowV2).collect();
     let payload = DigestV2 {
         connection_id: &advance.connection_id,
         dataset: &advance.dataset,
@@ -421,8 +411,10 @@ pub(crate) fn check_capture_precondition<E: SqlEngine>(
             read_pending_by_digest(conn, &advance.connection_id, &advance.dataset, v2)?
     {
         let check = crate::mapping_process::LegacyReplayCheck {
-            mapping: None,
-            input,
+            source: input.map_or(
+                crate::mapping_process::LegacyMappingSource::None,
+                crate::mapping_process::LegacyMappingSource::Input,
+            ),
             active_binding,
             delivered: Some(delivered),
         };
@@ -465,8 +457,10 @@ pub(crate) fn check_capture_precondition<E: SqlEngine>(
                 conn,
                 &existing.records,
                 crate::mapping_process::LegacyReplayCheck {
-                    mapping: None,
-                    input,
+                    source: input.map_or(
+                        crate::mapping_process::LegacyMappingSource::None,
+                        crate::mapping_process::LegacyMappingSource::Input,
+                    ),
                     active_binding,
                     delivered: Some(delivered),
                 },

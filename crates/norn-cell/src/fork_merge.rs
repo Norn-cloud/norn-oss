@@ -341,7 +341,7 @@ impl MaterialOutcome {
             events,
             effects: export.batch.effects.clone(),
             quantity: export.batch.quantity.clone(),
-            quantity_result: export.receipt.body.quantity_result.clone(),
+            quantity_result: export.receipt.body.quantity_result.to_option(),
         }
     }
 }

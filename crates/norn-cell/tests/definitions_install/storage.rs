@@ -661,12 +661,7 @@ fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
             &[definition],
             &[],
             &[],
-            &[BindingIndexSpec {
-                object_type: ITEM.into(),
-                property_id: sort.into(),
-                sort: true,
-                filter: true,
-            }],
+            &[BindingIndexSpec::sort_and_filter(ITEM, sort)],
         )
         .expect("indexed reserved names");
         let dir = tempfile::tempdir().expect("directory");

@@ -188,7 +188,8 @@ impl SnapshotProvenance {
             (ReadSnapshot::Dataset { table, load }, Source::Dataset { table: t, load: l }) => {
                 (table, load) == (t, l)
             }
-            _ => false,
+            (ReadSnapshot::Mirror { .. }, Source::Dataset { .. })
+            | (ReadSnapshot::Dataset { .. }, Source::Mirror { .. }) => false,
         };
         if read
             && engine.is_none_or(|engine| engine == self.engine)

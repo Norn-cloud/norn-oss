@@ -57,17 +57,26 @@ pub(crate) fn decode_event_budgeted(
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
+enum PackedStage {
+    CheckScope,
+    ReadOrdinals {
+        last_ordinal: Option<i64>,
+        ordinal_idx: usize,
+    },
+    LoadBlobs {
+        blobs_loaded: usize,
+    },
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 struct PackedExportState {
     commit_seq: u64,
     stored_hash: String,
     packed: Arc<Packed>,
     inline: Arc<Value>,
     blobs: ScrubPages<Value>,
-    scope_checked: bool,
-    ordinals_done: bool,
-    last_ordinal: Option<i64>,
-    ordinal_idx: usize,
-    blobs_loaded: usize,
+    stage: PackedStage,
 }
 
 #[derive(Clone)]
@@ -146,11 +155,7 @@ impl ExportDecodeCursor {
                 packed: Arc::new(packed),
                 inline: Arc::new(value),
                 blobs: ScrubPages::default(),
-                scope_checked: false,
-                ordinals_done: false,
-                last_ordinal: None,
-                ordinal_idx: 0,
-                blobs_loaded: 0,
+                stage: PackedStage::CheckScope,
             },
         )))))
     }
@@ -185,91 +190,103 @@ fn step_packed(
     state: &mut PackedExportState,
     budget: &mut RowBudget,
 ) -> Result<Option<Arc<ExportRecord>>, CellError> {
-    if !state.scope_checked {
-        if budget.exhausted() {
-            return Ok(None);
-        }
-        check_scope(engine, &state.packed.scope)?;
-        budget.charge(1);
-        state.scope_checked = true;
-    }
-    while !state.ordinals_done {
-        if budget.exhausted() {
-            return Ok(None);
-        }
-        let limit = budget.remaining();
-        let limit_i64 = to_i64(
-            u64::try_from(limit).unwrap_or(u64::MAX),
-            "payload ordinal limit",
-        )?;
-        let seq_i64 = to_i64(state.commit_seq, "payload export seq")?;
-        let rows = match state.last_ordinal {
-            None => engine.query(
-                r#"SELECT "ordinal", "hash" FROM "_norn_export_payload" WHERE "commit_seq"=?1 ORDER BY "ordinal" LIMIT ?2"#,
-                params![seq_i64, limit_i64],
-            )?,
-            Some(last) => engine.query(
-                r#"SELECT "ordinal", "hash" FROM "_norn_export_payload" WHERE "commit_seq"=?1 AND "ordinal">?2 ORDER BY "ordinal" LIMIT ?3"#,
-                params![seq_i64, last, limit_i64],
-            )?,
-        };
-        let count = rows.len();
-        budget.charge(count);
-        for raw_row in rows {
-            let row = SqlRow(raw_row);
-            let raw_ordinal: i64 = row.get(0)?;
-            let _ = to_u64(raw_ordinal, "payload export ordinal")?;
-            let hash: String = row.get(1)?;
-            let expected = state
-                .packed
-                .references
-                .get(state.ordinal_idx)
-                .ok_or_else(corrupt)?;
-            if expected.reference.hash != hash {
-                return Err(corrupt());
+    loop {
+        match &mut state.stage {
+            PackedStage::CheckScope => {
+                if budget.exhausted() {
+                    return Ok(None);
+                }
+                check_scope(engine, &state.packed.scope)?;
+                budget.charge(1);
+                state.stage = PackedStage::ReadOrdinals {
+                    last_ordinal: None,
+                    ordinal_idx: 0,
+                };
             }
-            state.ordinal_idx = state.ordinal_idx.saturating_add(1);
-            state.last_ordinal = Some(raw_ordinal);
-        }
-        if count < limit {
-            if state.ordinal_idx != state.packed.references.len() {
-                return Err(corrupt());
+            PackedStage::ReadOrdinals {
+                last_ordinal,
+                ordinal_idx,
+            } => {
+                if budget.exhausted() {
+                    return Ok(None);
+                }
+                let limit = budget.remaining();
+                let limit_i64 = to_i64(
+                    u64::try_from(limit).unwrap_or(u64::MAX),
+                    "payload ordinal limit",
+                )?;
+                let seq_i64 = to_i64(state.commit_seq, "payload export seq")?;
+                let rows = match *last_ordinal {
+                    None => engine.query(
+                        r#"SELECT "ordinal", "hash" FROM "_norn_export_payload" WHERE "commit_seq"=?1 ORDER BY "ordinal" LIMIT ?2"#,
+                        params![seq_i64, limit_i64],
+                    )?,
+                    Some(last) => engine.query(
+                        r#"SELECT "ordinal", "hash" FROM "_norn_export_payload" WHERE "commit_seq"=?1 AND "ordinal">?2 ORDER BY "ordinal" LIMIT ?3"#,
+                        params![seq_i64, last, limit_i64],
+                    )?,
+                };
+                let count = rows.len();
+                budget.charge(count);
+                for raw_row in rows {
+                    let row = SqlRow(raw_row);
+                    let raw_ordinal: i64 = row.get(0)?;
+                    let _ = to_u64(raw_ordinal, "payload export ordinal")?;
+                    let hash: String = row.get(1)?;
+                    let expected = state
+                        .packed
+                        .references
+                        .get(*ordinal_idx)
+                        .ok_or_else(corrupt)?;
+                    if expected.reference.hash != hash {
+                        return Err(corrupt());
+                    }
+                    *ordinal_idx = ordinal_idx.saturating_add(1);
+                    *last_ordinal = Some(raw_ordinal);
+                }
+                if count < limit {
+                    if *ordinal_idx != state.packed.references.len() {
+                        return Err(corrupt());
+                    }
+                    state.stage = PackedStage::LoadBlobs { blobs_loaded: 0 };
+                }
             }
-            state.ordinals_done = true;
+            PackedStage::LoadBlobs { blobs_loaded } => {
+                let mut blobs = Vec::new();
+                while *blobs_loaded < state.packed.references.len() {
+                    if budget.remaining() < 2 {
+                        state.blobs.push(blobs);
+                        return Ok(None);
+                    }
+                    let at = state
+                        .packed
+                        .references
+                        .get(*blobs_loaded)
+                        .ok_or_else(corrupt)?;
+                    let body = load(engine, &at.reference)?;
+                    budget.charge(2);
+                    blobs.push(body);
+                    *blobs_loaded = blobs_loaded.saturating_add(1);
+                }
+                let record: ExportRecord = {
+                    let mut value = state.inline.as_ref().clone();
+                    let loaded = state.blobs.iter().cloned().chain(blobs);
+                    for (at, blob) in state.packed.references.iter().zip(loaded) {
+                        *target(&mut value, &at.path)? = blob;
+                    }
+                    norn_ir::runtime::decode(&value).map_err(CellError::Encoding)?
+                };
+                if record.batch.scope != state.packed.scope
+                    || record.batch.world != state.packed.world
+                    || record.receipt.body.commit_seq != state.packed.commit_seq
+                {
+                    return Err(corrupt());
+                }
+                verify_export_envelope(&record, state.commit_seq, &state.stored_hash)?;
+                return Ok(Some(Arc::new(record)));
+            }
         }
     }
-    let mut blobs = Vec::new();
-    while state.blobs_loaded < state.packed.references.len() {
-        if budget.remaining() < 2 {
-            state.blobs.push(blobs);
-            return Ok(None);
-        }
-        let at = state
-            .packed
-            .references
-            .get(state.blobs_loaded)
-            .ok_or_else(corrupt)?;
-        let body = load(engine, &at.reference)?;
-        budget.charge(2);
-        blobs.push(body);
-        state.blobs_loaded = state.blobs_loaded.saturating_add(1);
-    }
-    let record: ExportRecord = {
-        let mut value = state.inline.as_ref().clone();
-        let loaded = state.blobs.iter().cloned().chain(blobs);
-        for (at, blob) in state.packed.references.iter().zip(loaded) {
-            *target(&mut value, &at.path)? = blob;
-        }
-        norn_ir::runtime::decode(&value).map_err(CellError::Encoding)?
-    };
-    if record.batch.scope != state.packed.scope
-        || record.batch.world != state.packed.world
-        || record.receipt.body.commit_seq != state.packed.commit_seq
-    {
-        return Err(corrupt());
-    }
-    verify_export_envelope(&record, state.commit_seq, &state.stored_hash)?;
-    Ok(Some(Arc::new(record)))
 }
 
 fn verify_export_envelope(
