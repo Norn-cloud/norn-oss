@@ -97,6 +97,13 @@ tasks:
   doctest:
     script: |
       set -euo pipefail
+      if [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n ${NORN_CI_BASE:-} ]]; then
+        base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
+        if [[ -n $base_sha ]] && [[ -z $(git diff --name-only --no-renames "$base_sha...HEAD" -- 'crates/*/src/**' 'Cargo.toml' 'Cargo.lock') ]]; then
+          echo "No crate src/ or Cargo manifest changes on PR; skipping rust:doctest"
+          exit 0
+        fi
+      fi
       scope_args=$(python3 scripts/ci/affected.py cargo-args)
       mapfile -t scope <<< "$scope_args"
       cargo test --locked "${scope[@]}" --doc
@@ -104,6 +111,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
+      - "$GITHUB_EVENT_NAME"
     deps:
       - "scripts:fixtures"
     options:
@@ -151,6 +159,13 @@ tasks:
   doc:
     script: |
       set -euo pipefail
+      if [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n ${NORN_CI_BASE:-} ]]; then
+        base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
+        if [[ -n $base_sha ]] && [[ -z $(git diff --name-only --no-renames "$base_sha...HEAD" -- 'crates/*/src/**' 'Cargo.toml' 'Cargo.lock') ]]; then
+          echo "No crate src/ or Cargo manifest changes on PR; skipping rust:doc"
+          exit 0
+        fi
+      fi
       scope_args=$(python3 scripts/ci/affected.py cargo-args)
       mapfile -t scope <<< "$scope_args"
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
@@ -158,6 +173,7 @@ tasks:
       - "group://rust"
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
+      - "$GITHUB_EVENT_NAME"
     deps:
       - "~:refresh"
     options:
