@@ -33,9 +33,7 @@ impl<'a> Checker<'a, '_> {
                             matches!(field.source, norn_expr::env::FieldSource::Inverse { .. })
                         })
                 });
-                if !shared {
-                    self.report_conflict(&existing, &member, name);
-                } else {
+                if shared {
                     for interface in self.held_interfaces(name) {
                         if let Some(def) = self
                             .interfaces
@@ -58,6 +56,8 @@ impl<'a> Checker<'a, '_> {
                             }
                         }
                     }
+                 } else {
+                    self.report_conflict(&existing, &member, name);
                 }
             }
             (

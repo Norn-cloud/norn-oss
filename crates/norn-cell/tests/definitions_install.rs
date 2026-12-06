@@ -1167,7 +1167,9 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
     let mut s = seeded(&orig, "ext-v1");
-    let policy = |ty, key, id, title, body| json_fact(ty, key, json!({ "id":id, "title":title, "body":body }));
+    let policy = |ty, key, id, title, body| {
+        json_fact(ty, key, json!({ "id":id, "title":title, "body":body }))
+    };
     let rows = vec![
         json_fact("app.Owner", "o-1", json!({"name":"Legal"})),
         policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
@@ -1197,7 +1199,10 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     );
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
         let v = s.read().object_at_version(MAIN_WORLD, ty, "p-1", 1);
-        assert_eq!(v.expect("read").expect("retained").object_type.as_str(), "app.Leaf");
+        assert_eq!(
+            v.expect("read").expect("retained").object_type.as_str(),
+            "app.Leaf"
+        );
     }
     let duplicate = policy("app.Leaf", "p-3", "POL-3", "Retention", "dup");
     let conflict = s.commit(&batch(duplicate, 5));
