@@ -359,7 +359,11 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
-fn admission_diagnostics(tenant:&[ArtifactEnvelope],after_artifacts:&[ArtifactEnvelope],admitted:&AdmittedSet)->Vec<RefusalDiagnostic>{
+fn admission_diagnostics(
+    tenant: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    admitted: &AdmittedSet,
+) -> Vec<RefusalDiagnostic> {
     let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
     let retained: Vec<_> = after_artifacts
         .iter()
@@ -373,7 +377,12 @@ fn admission_diagnostics(tenant:&[ArtifactEnvelope],after_artifacts:&[ArtifactEn
     diagnostics
 }
 
-fn disclosure_catalog(scope:&norn_ir::ScopeRef,tenant:&[ArtifactEnvelope],after_artifacts:&[ArtifactEnvelope],same:&[String])->Option<norn_checker::EffectiveCatalog> {
+fn disclosure_catalog(
+    scope: &norn_ir::ScopeRef,
+    tenant: &[ArtifactEnvelope],
+    after_artifacts: &[ArtifactEnvelope],
+    same: &[String],
+) -> Option<norn_checker::EffectiveCatalog> {
     tenant
         .iter()
         .any(|a| {
@@ -439,7 +448,12 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
-    let disclosure_catalog = disclosure_catalog(&host.scope().as_scope_ref(),&tenant,&after_artifacts,&same);
+    let disclosure_catalog = disclosure_catalog(
+        &host.scope().as_scope_ref(),
+        &tenant,
+        &after_artifacts,
+        &same,
+    );
     let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();

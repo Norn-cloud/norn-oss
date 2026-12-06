@@ -314,7 +314,10 @@ fn a_false_guard_stops_later_guards_like_native() {
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
         json!(["false", "1"]);
     let blocked = definition_source(&declarations);
-    assert!(matches!(ApprovedContract::approve(&blocked, &BTreeSet::new(), json!({}), json!({}), json!({})), Err(ChallengeError::NotAdmitted)));
+    assert!(matches!(
+        ApprovedContract::approve(&blocked, &BTreeSet::new(), json!({}), json!({}), json!({})),
+        Err(ChallengeError::NotAdmitted)
+    ));
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][0]["guards"] =
         json!(["self.input_fine_g > 2", "1"]);
     let graph = single_row_batch(&declarations)

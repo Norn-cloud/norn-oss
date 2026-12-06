@@ -654,7 +654,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
                 ),
             });
     }
-    dialog_findings(facts,&result,&mut findings);
+    dialog_findings(facts, &result, &mut findings);
     for field in result.ids("no_clear") {
         let forced = facts.always_required.contains(field);
         let why = if forced {
@@ -738,7 +738,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
     findings
 }
 
-fn dialog_findings(facts:&Facts,result:&relations::ResultSets,findings:&mut Vec<Finding>) {
+fn dialog_findings(facts: &Facts, result: &relations::ResultSets, findings: &mut Vec<Finding>) {
     for dialog in &facts.dialog {
         let pointer = pointer_of(&facts.node_pointer, dialog);
         if result.contains("pointer_only", dialog) {

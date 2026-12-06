@@ -31,7 +31,7 @@ pub(super) fn check(
     check_pull(profile, id, diagnostics);
 }
 
-fn check_pull(profile:&JsonValue,id:Option<&str>,diagnostics:&mut Vec<Diagnostic>) {
+fn check_pull(profile: &JsonValue, id: Option<&str>, diagnostics: &mut Vec<Diagnostic>) {
     let path = "payload.extensions.norn.pull/1";
     let invalid = |field: &str, message: &str| {
         invalid_diagnostic(
@@ -78,7 +78,7 @@ fn check_pull(profile:&JsonValue,id:Option<&str>,diagnostics:&mut Vec<Diagnostic
                 "a feed needs a unique dataset",
             ));
         }
-        check_feed_request(feed,&at,&invalid,diagnostics);
+        check_feed_request(feed, &at, &invalid, diagnostics);
         if feed
             .get("mode")
             .filter(|mode| !mode.is_null())
@@ -96,7 +96,12 @@ fn check_pull(profile:&JsonValue,id:Option<&str>,diagnostics:&mut Vec<Diagnostic
     }
 }
 
-fn check_feed_request(feed:&serde_json::Value,at:&str,invalid:&impl Fn(&str,&str)->Diagnostic,diagnostics:&mut Vec<Diagnostic>) {
+fn check_feed_request(
+    feed: &serde_json::Value,
+    at: &str,
+    invalid: &impl Fn(&str, &str) -> Diagnostic,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let field = |key| feed.get(key).and_then(serde_json::Value::as_str);
     let pointer = |s: &str| {
         let path = s.strip_prefix("text:").unwrap_or(s);
