@@ -14,6 +14,7 @@
 //! INV-CP1: declared receipt/delivery, FIFO and moving average use native SQLite.
 //! Runtime correspondence only; no proof or external payment outcome is claimed.
 
+use super::common::action_call_type;
 use norn_cell::{Model, SqliteCell, StoreOptions};
 use norn_ir::{ActionRoot, InterfaceDef, ObjectTypeDef, PropertyTypeDef, RuleRoot};
 use norn_kernel::authz::{
@@ -244,7 +245,11 @@ impl Fixture {
         actor: &str,
         operation: &str,
     ) -> Result<ActionOutcome, Refusal> {
-        let outcome = self.invoke_host(&mut cell.host, name, input, actor, operation);
+        let dimensions = BTreeMap::from([
+            ("orgId".into(), "org_demo".into()),
+            ("environmentId".into(), "dev".into()),
+        ]);
+        let outcome = self.invoke_scoped(&mut cell.host, name, input, actor, operation, dimensions);
         if outcome.is_ok() {
             let reopened = open(&cell.path, self);
             assert_eq!(
@@ -260,31 +265,27 @@ impl Fixture {
         }
         outcome
     }
-    fn invoke_host(
-        &self,
-        host: &mut impl CellHost<
-            Event = FactEvent,
-            Command = JsonObject,
-            Input = JsonObject,
-            Error = norn_cell::CellError,
-        >,
-        name: &str,
-        input: Value,
-        actor: &str,
-        operation: &str,
-    ) -> Result<ActionOutcome, Refusal> {
-        self.invoke_scoped(
-            host,
-            name,
-            input,
-            actor,
-            operation,
-            BTreeMap::from([
-                ("orgId".into(), "org_demo".into()),
-                ("environmentId".into(), "dev".into()),
-            ]),
-        )
+    #[track_caller]
+    fn operate(&self, cell: &mut Cell, name: &str, input: Value, operation: &str) -> ActionOutcome {
+        self.invoke(cell, name, input, "principal:operator", operation)
+            .unwrap_or_else(|error| panic!("{name} ({operation}): {error}"))
     }
+
+    fn receive_lot(&self, cell: &mut Cell, id: &str, quantity: i32, rate: i32, method: &str) {
+        self.operate(
+            cell,
+            "createexchange",
+            json!({"id":format!("RECEIPT-{id}")}),
+            &format!("draft-{id}"),
+        );
+        self.operate(
+            cell,
+            "receive",
+            receive(id, quantity, rate, method),
+            &format!("receive-{id}"),
+        );
+    }
+
     fn invoke_scoped(
         &self,
         host: &mut impl CellHost<
@@ -304,7 +305,7 @@ impl Fixture {
         } else {
             format!("inventory.cycle.{name}")
         };
-        let action = &self.actions[&action_id];
+        let action = self.actions.get(&action_id).expect("fixture action");
         let call = ActionCall {
             action,
             action_artifact_id: &format!("{action_id}.action"),
@@ -486,36 +487,6 @@ impl ActionAuthorizer for Principals {
         )
     }
 }
-fn action_call_type() -> ObjectTypeDef {
-    let required = ["actionId", "actor", "turn", "transition", "from", "to"];
-    let text = [
-        "actionArtifactId",
-        "actionVersion",
-        "effectKind",
-        "ruleBinding",
-    ];
-    let mut fields: Vec<Value> = required
-        .iter()
-        .map(|id| json!({"id": id, "type": {"kind":"text"}}))
-        .collect();
-    fields.extend(
-        text.iter()
-            .map(|id| json!({"id":id,"type":{"kind":"text"},"constraints":{"nullable":true}})),
-    );
-    fields.extend(
-        [
-            "object",
-            "input",
-            "effectiveInput",
-            "derivedValues",
-            "preconditionOutcomes",
-            "rowOperations",
-        ]
-        .iter()
-        .map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})),
-    );
-    serde_json::from_value(json!({"name":"norn.ActionCall","properties":fields})).unwrap()
-}
 fn open(path: &Path, fixture: &Fixture) -> Cell {
     let mut host = NativeCell::open(
         path,
@@ -571,8 +542,7 @@ fn refuses(
     assert_eq!(reopened.store().read().verify_ledger().unwrap(), head);
     *error
 }
-fn seed_book(cell: &mut Cell, opening: bool) {
-    assert!(!opening, "inventory tests start from an empty book");
+fn seed_book(cell: &mut Cell) {
     let mut proposal = CellCommit::empty();
     for (kind, id, value) in [
         (
@@ -707,43 +677,26 @@ fn cp1(
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("inventory.sqlite");
     let mut cell = open(&path, &fixture);
-    seed_book(&mut cell, false);
+    seed_book(&mut cell);
     for (id, quantity, rate) in [("R1", 2, 10), ("R2", 3, 20)] {
-        fixture
-            .invoke(
-                &mut cell,
-                "createexchange",
-                json!({"id":format!("RECEIPT-{id}")}),
-                "principal:operator",
-                &format!("draft-{id}"),
-            )
-            .unwrap();
-        fixture
-            .invoke(
-                &mut cell,
-                "receive",
-                receive(id, quantity, rate, method),
-                "principal:operator",
-                &format!("receive-{id}"),
-            )
-            .unwrap();
+        fixture.receive_lot(&mut cell, id, quantity, rate, method);
         exact(&cell, "Holding", id, "quantity", &quantity.to_string());
     }
     exact(&cell, "Leg", "R1-INVENTORY", "amount", "20");
     exact(&cell, "Leg", "R1-RNB", "amount", "-20");
     exact(&cell, "Leg", "R2-INVENTORY", "amount", "60");
     exact(&cell, "Leg", "R2-RNB", "amount", "-60");
-    fixture
-        .invoke(
-            &mut cell,
-            "createexchange",
-            json!({"id":"DELIVERY"}),
-            "principal:operator",
-            "draft-delivery",
-        )
-        .unwrap();
+    fixture.operate(
+        &mut cell,
+        "createexchange",
+        json!({"id":"DELIVERY"}),
+        "draft-delivery",
+    );
     let mut excessive = deliver();
-    excessive["quantity"] = json!(6);
+    excessive
+        .as_object_mut()
+        .expect("action input")
+        .insert("quantity".into(), json!(6));
     refuses(
         &fixture,
         &mut cell,
@@ -752,15 +705,7 @@ fn cp1(
         "principal:operator",
         "overdraw",
     );
-    fixture
-        .invoke(
-            &mut cell,
-            "deliver",
-            deliver(),
-            "principal:operator",
-            "deliver",
-        )
-        .unwrap();
+    fixture.operate(&mut cell, "deliver", deliver(), "deliver");
     state(&cell, "Exchange", "DELIVERY", "posted");
     exact(&cell, "Leg", "DELIVERY-COGS", "amount", cost);
     exact(
@@ -824,15 +769,7 @@ fn cp1(
     assert_eq!(cell.store().read().dump().unwrap(), before);
     assert_eq!(cell.store().read().verify_ledger().unwrap(), head);
     assert!(matches!(
-        fixture
-            .invoke(
-                &mut cell,
-                "deliver",
-                deliver(),
-                "principal:operator",
-                "deliver"
-            )
-            .unwrap(),
+        fixture.operate(&mut cell, "deliver", deliver(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
     assert_eq!(cell.store().read().dump().unwrap(), before);
@@ -852,41 +789,35 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("single-lot.sqlite");
     let mut cell = open(&path, &fixture);
-    seed_book(&mut cell, false);
+    seed_book(&mut cell);
     assert_eq!(rows(&cell, "Holding"), []);
     assert_eq!(rows(&cell, "Leg"), []);
-    fixture
-        .invoke(
-            &mut cell,
-            "createexchange",
-            json!({"id":"RECEIPT-R1"}),
-            "principal:operator",
-            "draft-receive",
-        )
-        .unwrap();
-    fixture
-        .invoke(
-            &mut cell,
-            "receive",
-            receive("R1", 10, 2, "fifo"),
-            "principal:operator",
-            "receive",
-        )
-        .unwrap();
+    fixture.operate(
+        &mut cell,
+        "createexchange",
+        json!({"id":"RECEIPT-R1"}),
+        "draft-receive",
+    );
+    fixture.operate(
+        &mut cell,
+        "receive",
+        receive("R1", 10, 2, "fifo"),
+        "receive",
+    );
     exact(&cell, "Holding", "R1", "quantity", "10");
     exact(&cell, "Holding", "R1", "value", "20");
-    fixture
-        .invoke(
-            &mut cell,
-            "createexchange",
-            json!({"id":"DELIVERY"}),
-            "principal:operator",
-            "draft-deliver",
-        )
-        .unwrap();
+    fixture.operate(
+        &mut cell,
+        "createexchange",
+        json!({"id":"DELIVERY"}),
+        "draft-deliver",
+    );
     let input = json!({"id":"DELIVERY","holding":"R1","allocation":"DELIVERY-ALLOCATION","company":"BUSINESS","party":"PARTY","event":"DELIVERY-EVENT","debit":"DELIVERY-COGS","credit":"DELIVERY-STOCK","quantity":3});
     let mut overdraw = input.clone();
-    overdraw["quantity"] = json!(11);
+    overdraw
+        .as_object_mut()
+        .expect("action input")
+        .insert("quantity".into(), json!(11));
     assert_eq!(
         refuses(
             &fixture,
@@ -899,15 +830,7 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
         .code(),
         "decision.guard_false"
     );
-    fixture
-        .invoke(
-            &mut cell,
-            "deliver_single",
-            input.clone(),
-            "principal:operator",
-            "deliver",
-        )
-        .unwrap();
+    fixture.operate(&mut cell, "deliver_single", input.clone(), "deliver");
     exact(&cell, "Holding", "R1", "quantity", "7");
     exact(&cell, "Holding", "R1", "value", "14");
     exact(&cell, "Allocation", "DELIVERY-ALLOCATION", "quantity", "3");
@@ -938,20 +861,15 @@ fn inv_one_lot_fifo_delivery_has_no_placeholder_and_reopens() {
     let mut cell = open(&path, &fixture);
     assert_eq!(cell.store().read().dump().unwrap(), dump);
     assert!(matches!(
-        fixture
-            .invoke(
-                &mut cell,
-                "deliver_single",
-                input.clone(),
-                "principal:operator",
-                "deliver"
-            )
-            .unwrap(),
+        fixture.operate(&mut cell, "deliver_single", input.clone(), "deliver"),
         ActionOutcome::Replayed { .. }
     ));
     assert_eq!(cell.store().read().dump().unwrap(), dump);
     let mut changed = input;
-    changed["quantity"] = json!(4);
+    changed
+        .as_object_mut()
+        .expect("action input")
+        .insert("quantity".into(), json!(4));
     assert_eq!(
         refuses(
             &fixture,
@@ -972,7 +890,7 @@ fn inv_stock_scope_and_principal_are_authoritative() {
     assert_eq!(fixture.laws, [], "stock closure does not import Conversion");
     let directory = tempfile::tempdir().unwrap();
     let mut cell = open(&directory.path().join("scope.sqlite"), &fixture);
-    seed_book(&mut cell, false);
+    seed_book(&mut cell);
     let before = cell.store().read().dump().unwrap();
     refuses(
         &fixture,
@@ -1008,47 +926,24 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("workflow.sqlite");
     let mut cell = open(&path, &fixture);
-    seed_book(&mut cell, false);
+    seed_book(&mut cell);
     for (id, company) in [("B", "BUSINESS"), ("OTHER", "PARTY")] {
-        fixture
-            .invoke(
-                &mut cell,
-                "createvault",
-                json!({"id":id,"company":company}),
-                "principal:operator",
-                &format!("warehouse-{id}"),
-            )
-            .unwrap();
+        fixture.operate(
+            &mut cell,
+            "createvault",
+            json!({"id":id,"company":company}),
+            &format!("warehouse-{id}"),
+        );
     }
     for (id, quantity, rate) in [("R1", 2, 10), ("R2", 3, 20)] {
-        fixture
-            .invoke(
-                &mut cell,
-                "createexchange",
-                json!({"id":format!("RECEIPT-{id}")}),
-                "principal:operator",
-                &format!("draft-{id}"),
-            )
-            .unwrap();
-        fixture
-            .invoke(
-                &mut cell,
-                "receive",
-                receive(id, quantity, rate, "fifo"),
-                "principal:operator",
-                &format!("receive-{id}"),
-            )
-            .unwrap();
+        fixture.receive_lot(&mut cell, id, quantity, rate, "fifo");
     }
-    fixture
-        .invoke(
-            &mut cell,
-            "createtransfer",
-            json!({"id":"MOVE"}),
-            "principal:operator",
-            "draft-move",
-        )
-        .unwrap();
+    fixture.operate(
+        &mut cell,
+        "createtransfer",
+        json!({"id":"MOVE"}),
+        "draft-move",
+    );
     let movement = json!({"id":"MOVE","holding":"R1","output":"ZZZ-R1","source":"VAULT","destination":"B","company":"BUSINESS","event":"MOVE-EVENT","quantity":2});
     for (field, value, operation) in [
         ("quantity", json!(3), "transfer-insufficient"),
@@ -1057,7 +952,10 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
         ("destination", json!("OTHER"), "transfer-other-company"),
     ] {
         let mut invalid = movement.clone();
-        invalid[field] = value;
+        invalid
+            .as_object_mut()
+            .expect("action input")
+            .insert(field.into(), value);
         assert_eq!(
             refuses(
                 &fixture,
@@ -1076,15 +974,7 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
         receipt: moved_receipt,
         record: moved_record,
         ..
-    } = fixture
-        .invoke(
-            &mut cell,
-            "transfer",
-            movement.clone(),
-            "principal:operator",
-            "move",
-        )
-        .unwrap()
+    } = fixture.operate(&mut cell, "transfer", movement.clone(), "move")
     else {
         panic!("transfer commits once")
     };
@@ -1135,33 +1025,27 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
     let mut cell = open(&path, &fixture);
     assert_eq!(cell.store().read().dump().unwrap(), moved);
     assert_eq!(
-        fixture
-            .invoke(
-                &mut cell,
-                "transfer",
-                movement,
-                "principal:operator",
-                "move"
-            )
-            .unwrap(),
+        fixture.operate(&mut cell, "transfer", movement, "move"),
         ActionOutcome::Replayed {
             record: moved_record
         }
     );
     assert_eq!(cell.store().read().dump().unwrap(), moved);
-    fixture
-        .invoke(
-            &mut cell,
-            "createexchange",
-            json!({"id":"DELIVERY"}),
-            "principal:operator",
-            "draft-sale",
-        )
-        .unwrap();
+    fixture.operate(
+        &mut cell,
+        "createexchange",
+        json!({"id":"DELIVERY"}),
+        "draft-sale",
+    );
     let mut sale = deliver();
-    sale["first"] = json!("ZZZ-R1");
+    sale.as_object_mut()
+        .expect("action input")
+        .insert("first".into(), json!("ZZZ-R1"));
     let mut excessive = sale.clone();
-    excessive["quantity"] = json!(6);
+    excessive
+        .as_object_mut()
+        .expect("action input")
+        .insert("quantity".into(), json!(6));
     refuses(
         &fixture,
         &mut cell,
@@ -1173,15 +1057,7 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
     let ActionOutcome::Committed {
         record: sold_record,
         ..
-    } = fixture
-        .invoke(
-            &mut cell,
-            "sell",
-            sale.clone(),
-            "principal:operator",
-            "sell",
-        )
-        .unwrap()
+    } = fixture.operate(&mut cell, "sell", sale.clone(), "sell")
     else {
         panic!("sale commits once")
     };
@@ -1213,21 +1089,15 @@ fn inv_receive_transfer_fifo_sell_refuses_over_delivery_and_reopens() {
         moved_export
     );
     assert_eq!(
-        fixture
-            .invoke(
-                &mut cell,
-                "sell",
-                sale.clone(),
-                "principal:operator",
-                "sell"
-            )
-            .unwrap(),
+        fixture.operate(&mut cell, "sell", sale.clone(), "sell"),
         ActionOutcome::Replayed {
             record: sold_record
         }
     );
     assert_eq!(cell.store().read().dump().unwrap(), final_dump);
-    sale["quantity"] = json!(3);
+    sale.as_object_mut()
+        .expect("action input")
+        .insert("quantity".into(), json!(3));
     assert_eq!(
         refuses(
             &fixture,

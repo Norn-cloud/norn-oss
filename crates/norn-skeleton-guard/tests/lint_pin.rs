@@ -90,28 +90,17 @@ fn weakening_the_workspace_lints_fails_and_raising_passes() {
     let guard = "crates/norn-skeleton-guard/Cargo.toml";
     let root = "Cargo.toml";
     let lower = &["lint-lowered"][..];
+    let safe = "unsafe_code = \"forbid\"";
+    let pub_warn = "unreachable_pub = \"warn\"";
+    let pub_deny = "unreachable_pub = \"deny\"";
+    let extra_lint = "unwrap_used = \"deny\"\nexpect_used = \"warn\"";
     let cases = [
         (root, unwrap, "unwrap_used = \"warn\"", lower),
-        (
-            root,
-            "unsafe_code = \"forbid\"",
-            "unsafe_code = \"allow\"",
-            lower,
-        ),
+        (root, safe, "unsafe_code = \"allow\"", lower),
         (root, "unwrap_used = \"deny\"\n", "", &["lint-removed"]),
         (root, "priority = -1", "priority = 1", &["lint-changed"]),
-        (
-            root,
-            "unreachable_pub = \"warn\"",
-            "unreachable_pub = \"deny\"",
-            &[],
-        ),
-        (
-            root,
-            unwrap,
-            "unwrap_used = \"deny\"\nexpect_used = \"warn\"",
-            &[],
-        ),
+        (root, pub_warn, pub_deny, &[]),
+        (root, unwrap, extra_lint, &[]),
         (guard, unwrap, "unwrap_used = \"allow\"", lower),
     ];
     for (rel, from, to, want) in cases {
@@ -124,33 +113,20 @@ fn weakening_the_workspace_lints_fails_and_raising_passes() {
 fn weakening_clippy_toml_fails_and_tightening_passes() {
     let dbg = "allow-dbg-in-tests = false";
     let weakened = &["clippy-toml-weakened"][..];
+    let dbg_print = "allow-dbg-in-tests = false\nallow-print-in-tests = true";
+    let unwrap = "allow-unwrap-in-tests = true";
+    let exit = "  { path = \"std::process::exit\", reason = \"x\" },\n";
+    let added = "  { path = \"std::env::var\", reason = \"y\" },\n]\n";
+    let threshold = "too-many-arguments-threshold = 7";
+    let raised = "too-many-arguments-threshold = 12";
+    let changed = &["clippy-toml-changed"][..];
     let cases = [
         (dbg, "allow-dbg-in-tests = true", weakened),
-        (
-            dbg,
-            "allow-dbg-in-tests = false\nallow-print-in-tests = true",
-            weakened,
-        ),
-        (
-            "allow-unwrap-in-tests = true",
-            "allow-unwrap-in-tests = false",
-            &[],
-        ),
-        (
-            "  { path = \"std::process::exit\", reason = \"x\" },\n",
-            "",
-            weakened,
-        ),
-        (
-            "]\n",
-            "  { path = \"std::env::var\", reason = \"y\" },\n]\n",
-            &[],
-        ),
-        (
-            "too-many-arguments-threshold = 7",
-            "too-many-arguments-threshold = 12",
-            &["clippy-toml-changed"],
-        ),
+        (dbg, dbg_print, weakened),
+        (unwrap, "allow-unwrap-in-tests = false", &[]),
+        (exit, "", weakened),
+        ("]\n", added, &[]),
+        (threshold, raised, changed),
     ];
     for (from, to, want) in cases {
         let v = after("clippy.toml", |text| text.replace(from, to));
@@ -165,22 +141,15 @@ fn crate_root_levels_and_member_lint_tables_are_held() {
         (String::new(), lowered),
         (LIB.replace("deny", "warn"), lowered),
         (LIB.replace("deny", "forbid"), &[]),
-        (
-            "#![cfg_attr(any(), deny(clippy::disallowed_types))]".into(),
-            lowered,
-        ),
-        (
-            "#![cfg_attr(feature = \"never\", deny(clippy::disallowed_types))]".into(),
-            lowered,
-        ),
-        (
-            "#![cfg_attr(true, deny(clippy::disallowed_types))]".into(),
-            lowered,
-        ),
     ];
     for (source, want) in cases {
         let v = after(SRC, |_| source.clone());
         assert_eq!(rules_of(&v), want, "{source}\n{}", render(&v));
+    }
+    for condition in ["any()", "feature = \"never\"", "true"] {
+        let source = format!("#![cfg_attr({condition}, deny(clippy::disallowed_types))]");
+        let v = after(SRC, |_| source.clone());
+        assert_eq!(rules_of(&v), lowered, "{source}\n{}", render(&v));
     }
     let own = after("crates/a/Cargo.toml", |text| {
         format!("{text}\n[lints.rust]\nunsafe_code = \"allow\"\n")

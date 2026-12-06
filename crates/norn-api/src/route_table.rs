@@ -27,7 +27,7 @@ pub const STAGE_PART_MAX_BODY_BYTES: usize =
 /// Explicit authorization boundary marker for a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthzPolicy {
-    /// Route is admitted and authorized by the host gate and cell PDP.
+    /// Cell requests require admission by the host gate and authorization by the cell PDP.
     CellAuthz,
     /// Unauthenticated runner liveness probe (`/healthz`).
     PublicHealth,
@@ -61,10 +61,20 @@ pub struct RouteMeta {
     pub scenario_exchange: ScenarioExchange,
 }
 
+/// Default limits and dispatch behavior for routes with no special requirements.
+const DEFAULT_CELL_ROUTE: RouteMeta = RouteMeta {
+    method: "",
+    template: "",
+    max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+    authz: AuthzPolicy::CellAuthz,
+    scenario_exchange: ScenarioExchange::None,
+};
+
 /// Canonical static route metadata table.
 ///
 /// Ordered from most-specific templates to wildcard subtrees; [`lookup`]
-/// returns the first matching entry.
+/// returns the first matching entry. The standalone upload worker has its own
+/// ingress and does not consult the cell authorization policy.
 pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
@@ -296,6 +306,366 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
+    },
+    RouteMeta {
+        method: "DELETE",
+        template: "/v1/definitions:stage/{stageId}:abort",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/access",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/actions",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/datasets/{type}/rows/{row}:lineage",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/decisions",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/decisions:requested",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/definitions",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/definitions/{id}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/definitions:list",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/definitions:stage/{stageId}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/inbox",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}/{id}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}/{id}/findings",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}/{id}/history",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}/{id}/lineage",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}/{id}/links",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}:export",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}:facets",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}:profile",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/objects/{type}:quarantined",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/questions/{question}/answer",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/questions/{question}/trace",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/questions:catalog",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/questions:metrics",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/runs/{id}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/scenarios",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/scenarios/{scenarioId}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/subscribe",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/transforms/{transform}/plan",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/transforms/{transform}/rows",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "GET",
+        template: "/v1/transforms/{transform}/rows/{row}/lineage",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/access:decide",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/actions/{actionId}",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/batches",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/datasets:load",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/decisions/{id}:decide",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions/{id}:retire",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions:admit",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions:install",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions:stage",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions:stage/{stageId}:admit",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/definitions:stage/{stageId}:install",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/guard/{id}:restore",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/guard:prompt",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/objects/{type}/{id}/reveal",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/observations:load",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/process",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/questions:evaluate",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/questions:trace",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/runs",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/scenarios/{scenarioId}:propose",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/sources/{id}:sync",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/transforms/{transform}:refresh",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/transforms:compile",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/uploads/{id}:complete",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/uploads/{id}:define",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/uploads/{id}:load",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/uploads:begin",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/uploads:read",
+        authz: AuthzPolicy::CellAuthz,
+        ..DEFAULT_CELL_ROUTE
     },
 ];
 

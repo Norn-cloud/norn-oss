@@ -9,6 +9,7 @@
 //! Verified export → wipe → typed replay, and fail-closed tamper cases.
 
 use super::builders::{add_link, put_row};
+use super::common::export_all;
 use norn_cell::test_door::TestCommit as _;
 use std::collections::BTreeMap;
 
@@ -257,17 +258,6 @@ fn timer(id: &str) -> TimerEntry {
         timer: rv(json!({"input":"timer"})),
     }
 }
-async fn export_all(store: &CellStore, exporter: &mut Exporter) {
-    let manifest = exporter.verify().await.expect("verify");
-    let start = manifest.head_commit_seq.saturating_add(1);
-    for seq in start..=store.export_commit_count().expect("count") {
-        exporter
-            .append(&store.export_record(seq).expect("journal").expect("record"))
-            .await
-            .expect("append");
-    }
-}
-
 fn initial_batch() -> CommitBatch {
     CommitBatch {
         writes: ["a", "b"]

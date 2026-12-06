@@ -22,15 +22,23 @@ pub(crate) struct FileFacts {
     pub(crate) proof: Vec<lint::Hit>,
     pub(crate) sealed_idents: Vec<String>,
     pub(crate) validators: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) route_dispatches: Vec<crate::route_authz::Dispatch>,
 }
 
 pub(crate) fn namespace(path: &Path) -> String {
     if let Some(krate) = source_crate(path) {
-        if runtime_reachability::feature_root(path) {
-            format!("source/{krate}/root")
+        let target = if runtime_reachability::feature_root(path) {
+            "root"
         } else {
-            format!("source/{krate}/body")
-        }
+            "body"
+        };
+        let source = if crate::route_authz::scans(krate) {
+            "route-source"
+        } else {
+            "source"
+        };
+        format!("{source}/{krate}/{target}")
     } else if path.starts_with("crates/norn-ir/src") {
         "ir".to_owned()
     } else {
@@ -54,6 +62,9 @@ impl FileFacts {
             ..Self::default()
         };
         if let Some(krate) = source_crate(path).filter(|_| facts.production) {
+            if crate::route_authz::scans(krate) {
+                facts.route_dispatches = crate::route_authz::summarize(text, syntax)?;
+            }
             if krate != GUARD_CRATE {
                 facts.quality = quality::summarize(krate, syntax);
             }

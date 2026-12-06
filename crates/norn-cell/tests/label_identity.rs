@@ -31,52 +31,12 @@ use norn_ir::{
 };
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::OnceLock;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// The admitted three-systems set, as `norn-api/tests/explorer_objects.rs` selects it.
 fn definitions() -> &'static [ArtifactEnvelope] {
     static SET: OnceLock<Vec<ArtifactEnvelope>> = OnceLock::new();
-    SET.get_or_init(|| {
-        let excluded = [
-            "commerce.SalesOrder.entity",
-            "core.Order.interface",
-            "core.Entitlement.entity",
-            "identity.BusinessUnit.entity",
-            "identity.Directory.interface",
-            "location.Region.entity",
-            "location.Space.entity",
-            "party.Brand.entity",
-            "party.Organization.entity",
-        ];
-        let mut paths: Vec<PathBuf> = [
-            "core",
-            "packs/rea",
-            "packs/canon",
-            "packs/erpnext",
-            "packs/shopify",
-        ]
-        .into_iter()
-        .flat_map(|dir| {
-            std::fs::read_dir(root().join(format!("registry/{dir}/artifacts")))
-                .expect("artifact directory")
-                .map(|entry| entry.expect("entry").path())
-        })
-        .collect();
-        paths.sort();
-        paths
-            .into_iter()
-            .map(|path| {
-                serde_json::from_str(&std::fs::read_to_string(path).expect("artifact"))
-                    .expect("envelope")
-            })
-            .filter(|a: &ArtifactEnvelope| !excluded.contains(&a.artifact_id.as_str()))
-            .collect()
-    })
+    SET.get_or_init(|| super::common::mapping_artifacts(&[]))
 }
 
 fn is_base(artifact: &ArtifactEnvelope) -> bool {

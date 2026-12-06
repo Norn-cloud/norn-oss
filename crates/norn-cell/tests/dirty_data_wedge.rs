@@ -1,5 +1,6 @@
 //! Multi-source mapping, disagreement, quarantine, and query parity on SQLite.
 #![cfg(feature = "native")]
+use super::common::AllowAll;
 use super::{builders::install_input, governed_create::action_request};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::{Engine, QueryContext, QueryResult};
@@ -16,10 +17,8 @@ use norn_ir::{
     QuestionIR, RuntimeObject, RuntimeValue,
 };
 use norn_kernel::{
-    ActionAuthorizer, ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest,
-    ActionReadTypeAuthzRequest, CellCommit, CellHost, FactEvent, FactKey, FactMutation,
-    FactVersion, FactWrite, LinkKey, LinkMutation, LinkWrite, LogicalTime, ObservationEvent,
-    ObservationId, Observed,
+    CellCommit, CellHost, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LinkKey,
+    LinkMutation, LinkWrite, LogicalTime, ObservationEvent, ObservationId, Observed,
 };
 use norn_testkit::insta;
 use serde::de::DeserializeOwned;
@@ -52,33 +51,10 @@ fn ordered(mut set: Vec<ArtifactEnvelope>) -> Vec<ArtifactEnvelope> {
 }
 
 fn artifacts() -> Vec<ArtifactEnvelope> {
-    const EXCLUDED: [&str; 9] = [
-        "commerce.SalesOrder.entity",
-        "core.Order.interface",
-        "core.Entitlement.entity",
-        "identity.BusinessUnit.entity",
-        "identity.Directory.interface",
-        "location.Region.entity",
-        "location.Space.entity",
-        "party.Brand.entity",
-        "party.Organization.entity",
-    ];
-    ordered(
-        [
-            "core",
-            "packs/rea",
-            "packs/canon",
-            "packs/erpnext",
-            "packs/shopify",
-            "packs/odoo",
-            "packs/sources",
-        ]
-        .into_iter()
-        .flat_map(|dir| fs::read_dir(registry().join(dir).join("artifacts")).expect("artifacts"))
-        .map(|entry| read::<ArtifactEnvelope>(entry.expect("entry").path()))
-        .filter(|artifact| !EXCLUDED.contains(&artifact.artifact_id.as_str()))
-        .collect(),
-    )
+    ordered(super::common::mapping_artifacts(&[
+        "packs/odoo",
+        "packs/sources",
+    ]))
 }
 
 fn model(artifacts: &[ArtifactEnvelope]) -> Model {
@@ -844,19 +820,6 @@ fn accounts(base_feed: bool, billing: bool) -> Vec<ArtifactEnvelope> {
         }), json!([])));
     }
     ordered(artifacts)
-}
-
-struct AllowAll;
-impl ActionAuthorizer for AllowAll {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
 }
 
 #[test]

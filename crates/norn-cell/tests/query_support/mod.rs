@@ -41,17 +41,109 @@ pub(crate) fn object_type() -> ObjectTypeDef {
 }
 
 fn conversion_artifact(object: &ObjectTypeDef) -> ArtifactEnvelope {
-    let mut artifact: Value = serde_json::from_str::<Value>(include_str!(
+    conversion_artifact_from(object, "synthetic:scrap-yield-k1.csv")
+}
+
+fn conversion_artifact_from(object: &ObjectTypeDef, source: &str) -> ArtifactEnvelope {
+    let ontology: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../fixtures/ir/metrics/ontology.json"
     ))
-    .expect("artifact")[0]
-        .clone();
-    artifact["artifactId"] = json!("demo.Conversion.entity.v2");
-    artifact["name"] = json!(TYPE);
-    artifact["namespace"] = json!("demo");
-    artifact["provenance"] = json!({"source":"import","sourcePath":"synthetic:scrap-yield-k1.csv"});
-    artifact["payload"] = json!({"entityVersion":"2.0","objectType":object});
+    .expect("ontology fixture");
+    let mut artifact = ontology.into_iter().next().expect("conversion artifact");
+    let fields = artifact.as_object_mut().expect("artifact fields");
+    fields.extend([
+        ("artifactId".into(), json!("demo.Conversion.entity.v2")),
+        ("name".into(), json!(TYPE)),
+        ("namespace".into(), json!("demo")),
+        (
+            "provenance".into(),
+            json!({"source":"import","sourcePath":source}),
+        ),
+        (
+            "payload".into(),
+            json!({"entityVersion":"2.0","objectType":object}),
+        ),
+    ]);
     serde_json::from_value(artifact).expect("typed artifact")
+}
+
+pub(crate) fn fork_catalog(object: &ObjectTypeDef, source: &str) -> EffectiveCatalog {
+    ScopedView::uniform(
+        &[conversion_artifact_from(object, source)],
+        &BTreeSet::new(),
+    )
+    .into_catalog()
+}
+
+pub(crate) fn fork_measurement_question(
+    metric_name: &str,
+    expression: &str,
+    window_start: &str,
+) -> Result<(MetricDefinition, QuestionIR), Box<dyn std::error::Error>> {
+    let mut metric: MetricDefinition = serde_json::from_str(include_str!(
+        "../../../../fixtures/ir/metrics/net-sales.definition.json"
+    ))?;
+    metric.name = metric_name.into();
+    metric.label = format!("Sum of {expression}");
+    metric.type_params.expr = Some(expression.into());
+    if let Some(aggregate) = metric.type_params.metric_aggregation_params.as_mut() {
+        aggregate.semantic_model = norn_ir::ObjectTypeName(TYPE.into());
+        aggregate.agg_time_dimension = "occurred_at".into();
+    }
+    metric.norn.currency = None;
+    metric.norn.default_filters.clear();
+    metric.norn.time_dimension = Some(serde_json::from_value(json!({"property":"occurred_at"}))?);
+
+    let mut question: QuestionIR = serde_json::from_str(include_str!(
+        "../../../../fixtures/ir/metrics/sales-by-store-day.question.json"
+    ))?;
+    question.name = format!("{metric_name}_weekly");
+    question.object_set = norn_ir::ObjectTypeName(TYPE.into());
+    question.comparison = None;
+    question.metrics = serde_json::from_value(json!([{"metric":metric_name}]))?;
+    question.dimensions =
+        serde_json::from_value(json!([{"path":{"property":"occurred_at"},"grain":"week"}]))?;
+    question.filters = serde_json::from_value(
+        json!([{"path":{"property":"metal"},"operator":"eq","value":"gold"}]),
+    )?;
+    question.time_window.start = norn_ir::UtcTimestamp(window_start.into());
+    question.time_window.end = norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into());
+    question.freshness = norn_ir::metric::FreshnessPolicy::Live {
+        max_age_ms: norn_ir::WholeNumber(5_000),
+    };
+    Ok((metric, question))
+}
+
+pub(crate) fn fork_query_context(
+    scope: &str,
+    population: &str,
+    mapping: &str,
+    cursor: &str,
+    heartbeat_ms: u64,
+) -> QueryContext {
+    QueryContext {
+        world: norn_cell::MAIN_WORLD.into(),
+        scope: scope.into(),
+        population_pin: population.into(),
+        authorization_epoch: 1,
+        mapping_pin: mapping.into(),
+        now_ms: heartbeat_ms,
+        source_cursors: BTreeMap::from([(
+            "erp".into(),
+            BTreeMap::from([("lots".into(), cursor.into())]),
+        )]),
+        watermarks: BTreeMap::from([(
+            "erp".into(),
+            BTreeMap::from([(
+                "lots".into(),
+                Watermark {
+                    observed: cursor.into(),
+                    heartbeat_ms: Some(heartbeat_ms),
+                    complete: true,
+                },
+            )]),
+        )]),
+    }
 }
 
 fn fixture_definition() -> &'static (Model, QuestionPlan) {

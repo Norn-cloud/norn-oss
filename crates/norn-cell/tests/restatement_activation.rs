@@ -79,13 +79,14 @@ fn setup(path: &Path) -> (CellStore, QuestionPlan, QueryContext, Model) {
         .lines()
         .skip(1)
         .map(|row| {
-            let f: Vec<_> = row.split(',').collect();
+            let fields: Vec<_> = row.split(',').collect();
+            let field = |index| *fields.get(index).expect("fixture column");
             put(
-                f[2],
-                f[4].parse().expect("input"),
-                f[5].parse().expect("recovered"),
-                f[8],
-                f[3],
+                field(2),
+                field(4).parse().expect("input"),
+                field(5).parse().expect("recovered"),
+                field(8),
+                field(3),
             )
         })
         .collect();
@@ -398,12 +399,14 @@ impl ActionAuthorizer for Authority {
 fn governed(path: &Path, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
     governed_on(open(path, model), model, transition, key, allow)
 }
+type RestatementCell = SqliteCell<FactEvent, JsonObject, JsonObject>;
+
+fn host(store: CellStore) -> RestatementCell {
+    RestatementCell::new(store, SCOPE, |command| command.payload.clone()).expect("restatement host")
+}
+
 fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, allow: bool) -> bool {
-    let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-        SqliteCell::new(store, SCOPE, |c: &norn_kernel::Command<JsonObject>| {
-            c.payload.clone()
-        })
-        .expect("native host");
+    let mut cell = host(store);
     let action = action(transition);
     let defs: Vec<_> = model.object_types().collect();
     let catalog = TypeCatalog::new(defs).with_interfaces(model.interfaces());
@@ -431,20 +434,15 @@ fn governed_on(store: CellStore, model: &Model, transition: &str, key: &str, all
     commit_action(&mut cell, &catalog, &invocation, &Authority(allow)).is_ok()
 }
 fn activate(path: &Path, model: &Model, key: &str) {
-    assert!(governed(
-        path,
-        model,
-        "approve",
-        &format!("approve/{key}"),
-        true
-    ));
-    assert!(governed(
-        path,
-        model,
-        "activate",
-        &format!("activate/{key}"),
-        true
-    ));
+    for transition in ["approve", "activate"] {
+        assert!(governed(
+            path,
+            model,
+            transition,
+            &format!("{transition}/{key}"),
+            true
+        ));
+    }
 }
 fn open(path: &Path, model: &Model) -> CellStore {
     open_unsynced_store(path, model.clone())
@@ -575,16 +573,8 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
     let dir = tempfile::tempdir().expect("directory");
     let (left, plan, context, _) = setup(&dir.path().join("left.sqlite"));
     let (right, _, _, _) = setup(&dir.path().join("right.sqlite"));
-    let mut left: SqliteCell<FactEvent, JsonObject, JsonObject> =
-        SqliteCell::new(left, SCOPE, |c: &norn_kernel::Command<JsonObject>| {
-            c.payload.clone()
-        })
-        .expect("left host");
-    let mut right: SqliteCell<FactEvent, JsonObject, JsonObject> =
-        SqliteCell::new(right, SCOPE, |c: &norn_kernel::Command<JsonObject>| {
-            c.payload.clone()
-        })
-        .expect("right host");
+    let mut left = host(left);
+    let mut right = host(right);
     let ids = slice_ids();
     let build = left
         .begin_restatement(ID, context.clone(), 0, "native candidate", &ids)
@@ -601,23 +591,13 @@ fn prepared_candidates_stay_bound_to_their_native_host() {
             ))
             .is_err()
     );
-    let build = left
-        .store()
-        .resume_restatement(ID, context.clone())
-        .expect("resume origin");
-    let prepared = left
-        .store()
-        .prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
-        .expect("complete origin");
-    assert!(right.stage_restatement(prepared).is_err());
-    let build = left
-        .store()
-        .resume_restatement(ID, context.clone())
-        .expect("resume origin");
-    let prepared = left
-        .store()
-        .prepare_restatement(build, requests(&plan, &context, point), |_| Ok(true))
-        .expect("complete origin");
+    let prepare_at_origin = |origin: &RestatementCell| {
+        let store = origin.store();
+        let build = resume(store, &context);
+        prepare(store, build, &plan, &context, point).expect("complete origin")
+    };
+    assert!(right.stage_restatement(prepare_at_origin(&left)).is_err());
+    let prepared = prepare_at_origin(&left);
     left.stage_restatement(prepared)
         .expect("same host stages without reopen");
 }
@@ -813,21 +793,7 @@ fn run_restatement_marking_world(
     let Err(error) = outcome else {
         panic!("restatement over marked or unclassified history must refuse");
     };
-    assert!(
-        matches!(
-            error,
-            norn_cell::CellError::ComputeRefused("question.marked_history")
-        ),
-        "expected question.marked_history, got {error:?}"
-    );
-    let slot = slot(&store);
-    assert_eq!(
-        slot.values
-            .get("candidate")
-            .and_then(norn_ir::RuntimeValue::as_str),
-        Some(""),
-        "refused restatement must stage no candidate: {slot:?}"
-    );
+    let slot = assert_marked_history_refusal(&store, &error);
     assert_eq!(
         slot.values
             .get("status")
@@ -894,6 +860,14 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
     let error = store
         .stage_restatement(prepared)
         .expect_err("staging transaction must revalidate slice markings");
+    assert_marked_history_refusal(&store, &error);
+}
+
+#[track_caller]
+fn assert_marked_history_refusal(
+    store: &CellStore,
+    error: &norn_cell::CellError,
+) -> norn_cell::ObjectRecord {
     assert!(
         matches!(
             error,
@@ -901,12 +875,13 @@ fn stage_restatement_refuses_if_a_slice_becomes_marked_after_preparation() {
         ),
         "expected question.marked_history, got {error:?}"
     );
-    let slot = slot(&store);
+    let slot = slot(store);
     assert_eq!(
         slot.values
             .get("candidate")
             .and_then(norn_ir::RuntimeValue::as_str),
         Some(""),
-        "refused staging must leave candidate empty: {slot:?}"
+        "refusal leaves the candidate empty: {slot:?}"
     );
+    slot
 }

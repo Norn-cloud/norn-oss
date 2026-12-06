@@ -6,6 +6,7 @@
 //! fork rows, pages, or receipts into `main`.
 
 use super::builders::install_input;
+use super::common::AllowAll;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,22 +71,6 @@ fn json_obj(value: Value) -> Result<JsonObject, String> {
     serde_json::from_value(value).map_err(|error| format!("json object: {error}"))
 }
 
-struct AllowAll;
-
-impl ActionAuthorizer for AllowAll {
-    fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
-
 struct DenyActor {
     denied_actor: String,
     denial: ActionDenial,
@@ -124,9 +109,7 @@ fn open_seeded_main(definitions: &AdmittedDefinitions) -> Result<Cell, String> {
         .map_err(|error| format!("cell new: {error}"))?;
     cell.advance_to(LogicalTime::from_millis(BASE_CLOCK_MS));
 
-    cell.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(1_000),
-    ));
+    advance(&mut cell, 1_000);
     commit_main_action(
         &mut cell,
         definitions,
@@ -175,10 +158,7 @@ fn commit_main_action(
 }
 
 fn fork_cell(parent: &Cell, world: &str) -> Result<Cell, String> {
-    let head = parent
-        .store()
-        .verified_head()
-        .map_err(|error| format!("verified_head: {error}"))?;
+    let head = head(parent)?;
     let fork_store = parent
         .store()
         .fork(world, &head)
@@ -199,12 +179,12 @@ fn org_input(org_id: &str) -> Value {
     })
 }
 
-fn org_create_call(org_id: &str, actor: &str, key: &str) -> Result<ForkActionCall, String> {
+fn org_call(action: &str, actor: &str, key: &str, input: Value) -> Result<ForkActionCall, String> {
     Ok(ForkActionCall {
-        action_id: "cloud.org.create".to_owned(),
+        action_id: format!("cloud.org.{action}"),
         scope: scope_map(),
         actor: actor.to_owned(),
-        input: json_obj(org_input(org_id))?,
+        input: json_obj(input)?,
         idempotency_key: key.to_owned(),
         object_type: None,
         trace: None,
@@ -212,17 +192,44 @@ fn org_create_call(org_id: &str, actor: &str, key: &str) -> Result<ForkActionCal
     })
 }
 
+fn org_create_call(org_id: &str, actor: &str, key: &str) -> Result<ForkActionCall, String> {
+    org_call("create", actor, key, org_input(org_id))
+}
+
 fn org_suspend_call(org_id: &str, key: &str) -> Result<ForkActionCall, String> {
-    Ok(ForkActionCall {
-        action_id: "cloud.org.suspend".to_owned(),
-        scope: scope_map(),
-        actor: "planner:amal".to_owned(),
-        input: json_obj(json!({ "org_id": org_id }))?,
-        idempotency_key: key.to_owned(),
-        object_type: None,
-        trace: None,
-        approved_intent: None,
-    })
+    org_call("suspend", "planner:amal", key, json!({ "org_id": org_id }))
+}
+
+fn advance(cell: &mut Cell, offset_ms: u64) {
+    cell.advance_to(LogicalTime::from_millis(
+        BASE_CLOCK_MS.saturating_add(offset_ms),
+    ));
+}
+
+fn execute(
+    fork: &mut Cell,
+    definitions: &AdmittedDefinitions,
+    command: &ForkActionCall,
+) -> Result<ActionOutcome, String> {
+    execute_action_in_fork(fork, definitions, command, &AllowAll)
+        .map_err(|error| format!("fork command {}: {error}", command.idempotency_key))
+}
+
+fn org(cell: &Cell, key: &str) -> Result<Option<norn_cell::ObjectRecord>, CellError> {
+    cell.store()
+        .read()
+        .object(MAIN_WORLD, "cloud.Organization", key)
+}
+
+fn state(cell: &Cell) -> Result<Option<ForkState>, String> {
+    cell.fork_state()
+        .map_err(|error| format!("fork state: {error}"))
+}
+
+fn head(cell: &Cell) -> Result<norn_cell::LedgerHead, String> {
+    cell.store()
+        .verified_head()
+        .map_err(|error| format!("verified head: {error}"))
 }
 
 fn fork_receipt_hash(cell: &Cell, commit_seq: u64) -> Result<String, String> {
@@ -241,13 +248,9 @@ fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork() -> Resu
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_1")?;
 
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut decision_fork, 10_000);
     let org_cmd = org_create_call("org-promote", "planner:amal", "fork-org-promote-1")?;
-    let fork_outcome =
-        execute_action_in_fork(&mut decision_fork, &definitions, &org_cmd, &AllowAll)
-            .map_err(|error| format!("fork execute: {error}"))?;
+    let fork_outcome = execute(&mut decision_fork, &definitions, &org_cmd)?;
     let ActionOutcome::Committed { receipt, .. } = fork_outcome else {
         return Err("expected fresh fork commit".to_owned());
     };
@@ -255,9 +258,7 @@ fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork() -> Resu
     let fork_hash = fork_receipt_hash(&decision_fork, fork_commit_seq)?;
 
     assert!(
-        main.store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-promote")
+        org(&main, "org-promote")
             .map_err(|error| format!("main read: {error}"))?
             .is_none()
     );
@@ -284,25 +285,14 @@ fn promote_cloud_org_create_replays_into_main_and_closes_decision_fork() -> Resu
     assert_eq!(promoted.target_version, 1);
     assert_ne!(promoted.main_receipt_hash, fork_hash);
 
-    let main_org = main
-        .store()
-        .read()
-        .object(MAIN_WORLD, "cloud.Organization", "org-promote")
+    let main_org = org(&main, "org-promote")
         .map_err(|error| format!("main read promoted: {error}"))?
         .ok_or_else(|| "org-promote missing on main".to_owned())?;
     assert_eq!(main_org.version, 1);
 
-    assert_eq!(
-        decision_fork
-            .fork_state()
-            .map_err(|error| format!("fork_state: {error}"))?,
-        Some(ForkState::Promoted)
-    );
+    assert_eq!(state(&decision_fork)?, Some(ForkState::Promoted));
     assert!(matches!(
-        decision_fork
-            .store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-promote"),
+        org(&decision_fork, "org-promote"),
         Err(CellError::ForkClosed { ref world, ref state }) if world == "D_1" && state == "promoted"
     ));
     let second_cmd = org_create_call("org-after-promote", "planner:amal", "fork-org-after")?;
@@ -332,20 +322,14 @@ fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main() -> Resul
     let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_NESTED")?;
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut decision_fork, 10_000);
     let org_cmd = org_create_call("org-d-nested", "planner:amal", "d-nested-org")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &org_cmd, &AllowAll)
-        .map_err(|error| format!("d_nested execute: {error}"))?;
+    execute(&mut decision_fork, &definitions, &org_cmd)?;
 
     let mut sub_fork = fork_cell(&decision_fork, "S_1")?;
-    sub_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(11_000),
-    ));
+    advance(&mut sub_fork, 11_000);
     let sub_cmd = org_create_call("org-exploratory-s1", "planner:amal", "subfork-org-1")?;
-    execute_action_in_fork(&mut sub_fork, &definitions, &sub_cmd, &AllowAll)
-        .map_err(|error| format!("sub_fork execute: {error}"))?;
+    execute(&mut sub_fork, &definitions, &sub_cmd)?;
 
     let nested_err = promote_decision_fork(
         &mut main,
@@ -365,9 +349,7 @@ fn nested_exploratory_subfork_refuses_promotion_and_never_enters_main() -> Resul
             )
     ));
     assert!(
-        main.store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-exploratory-s1")
+        org(&main, "org-exploratory-s1")
             .map_err(|error| format!("main read s1: {error}"))?
             .is_none()
     );
@@ -380,23 +362,15 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_2")?;
 
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut decision_fork, 10_000);
     let cmd1 = org_create_call("org-batch", "planner:amal", "d2-cmd-1")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &cmd1, &AllowAll)
-        .map_err(|error| format!("d2 cmd1: {error}"))?;
+    execute(&mut decision_fork, &definitions, &cmd1)?;
 
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(11_000),
-    ));
+    advance(&mut decision_fork, 11_000);
     let cmd2 = org_suspend_call("org-base", "d2-cmd-2")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &cmd2, &AllowAll)
-        .map_err(|error| format!("d2 cmd2: {error}"))?;
+    execute(&mut decision_fork, &definitions, &cmd2)?;
 
-    main.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(12_000),
-    ));
+    advance(&mut main, 12_000);
     commit_main_action(
         &mut main,
         &definitions,
@@ -407,10 +381,7 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
         &AllowAll,
     )?;
 
-    let main_head_before = main
-        .store()
-        .verified_head()
-        .map_err(|error| format!("head before: {error}"))?;
+    let main_head_before = head(&main)?;
     let main_dump_before = main
         .store()
         .read()
@@ -440,12 +411,7 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
                     && moved_reads.iter().any(|entry| entry.contains("org-base"))
             )
     ));
-    assert_eq!(
-        main.store()
-            .verified_head()
-            .map_err(|error| format!("head after: {error}"))?,
-        main_head_before
-    );
+    assert_eq!(head(&main)?, main_head_before);
     assert_eq!(
         main.store()
             .read()
@@ -453,12 +419,7 @@ fn promote_refuses_when_read_version_moved_and_material_outcome_changed() -> Res
             .map_err(|error| format!("dump after: {error}"))?,
         main_dump_before
     );
-    assert_eq!(
-        decision_fork
-            .fork_state()
-            .map_err(|error| format!("fork_state: {error}"))?,
-        Some(ForkState::Open)
-    );
+    assert_eq!(state(&decision_fork)?, Some(ForkState::Open));
     Ok(())
 }
 
@@ -468,16 +429,11 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Resul
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_3")?;
 
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut decision_fork, 10_000);
     let cmd = org_create_call("org-concurrent-ok", "planner:amal", "d3-org-1")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
-        .map_err(|error| format!("d3 cmd: {error}"))?;
+    execute(&mut decision_fork, &definitions, &cmd)?;
 
-    main.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(12_000),
-    ));
+    advance(&mut main, 12_000);
     commit_main_action(
         &mut main,
         &definitions,
@@ -501,18 +457,11 @@ fn promote_succeeds_after_unrelated_main_commits_when_outcome_matches() -> Resul
         report.main_head_before.commits.saturating_add(1)
     );
     assert!(
-        main.store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-concurrent-ok")
+        org(&main, "org-concurrent-ok")
             .map_err(|error| format!("read promoted: {error}"))?
             .is_some()
     );
-    assert_eq!(
-        decision_fork
-            .fork_state()
-            .map_err(|error| format!("fork_state: {error}"))?,
-        Some(ForkState::Promoted)
-    );
+    assert_eq!(state(&decision_fork)?, Some(ForkState::Promoted));
     Ok(())
 }
 
@@ -522,75 +471,41 @@ fn promote_refuses_revoked_principal_fail_closed_with_zero_main_writes() -> Resu
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_4")?;
 
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut decision_fork, 10_000);
     let cmd = org_create_call("org-revoked", "planner:amal", "d4-revoked-1")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
-        .map_err(|error| format!("d4 cmd: {error}"))?;
+    execute(&mut decision_fork, &definitions, &cmd)?;
 
-    let main_head_before = main
-        .store()
-        .verified_head()
-        .map_err(|error| format!("head before: {error}"))?;
+    let main_head_before = head(&main)?;
 
-    let forbidden_authz = DenyActor {
-        denied_actor: "planner:amal".to_owned(),
-        denial: ActionDenial::Forbidden {
+    for denial in [
+        ActionDenial::Forbidden {
             reason: "actor.revoked".to_owned(),
         },
-    };
-    let err = promote_decision_fork(
-        &mut main,
-        &mut decision_fork,
-        &definitions,
-        &forbidden_authz,
-        std::slice::from_ref(&cmd),
-    )
-    .expect_err("revoked actor must be refused fail-closed");
-    assert!(matches!(
-        err,
-        CellError::ForkMergeRefused { reason }
-            if matches!(
-                reason.as_ref(),
-                ForkMergeRefusalReason::AuthorizationDenied { actor, .. }
-                    if actor == "planner:amal"
-            )
-    ));
-    assert_eq!(
-        main.store()
-            .verified_head()
-            .map_err(|error| format!("head after forbidden: {error}"))?,
-        main_head_before
-    );
-
-    let invisible_authz = DenyActor {
-        denied_actor: "planner:amal".to_owned(),
-        denial: ActionDenial::Invisible,
-    };
-    let invisible_err = promote_decision_fork(
-        &mut main,
-        &mut decision_fork,
-        &definitions,
-        &invisible_authz,
-        std::slice::from_ref(&cmd),
-    )
-    .expect_err("invisible denial must refuse fail-closed");
-    assert!(matches!(
-        invisible_err,
-        CellError::ForkMergeRefused { reason }
-            if matches!(
-                reason.as_ref(),
-                ForkMergeRefusalReason::AuthorizationDenied { actor, .. }
-                    if actor == "planner:amal"
-            )
-    ));
-    assert_eq!(
-        main.store()
-            .verified_head()
-            .map_err(|error| format!("head after invisible: {error}"))?,
-        main_head_before
-    );
+        ActionDenial::Invisible,
+    ] {
+        let authorizer = DenyActor {
+            denied_actor: "planner:amal".to_owned(),
+            denial,
+        };
+        let error = promote_decision_fork(
+            &mut main,
+            &mut decision_fork,
+            &definitions,
+            &authorizer,
+            std::slice::from_ref(&cmd),
+        )
+        .expect_err("revoked actor must be refused");
+        assert!(matches!(
+            error,
+            CellError::ForkMergeRefused { reason }
+                if matches!(
+                    reason.as_ref(),
+                    ForkMergeRefusalReason::AuthorizationDenied { actor, .. }
+                        if actor == "planner:amal"
+                )
+        ));
+        assert_eq!(head(&main)?, main_head_before);
+    }
     Ok(())
 }
 
@@ -624,9 +539,7 @@ fn open_installed_cloud_main(
         .map_err(|error| format!("install v1: {error}"))?;
     let mut main = Cell::new(store, SCOPE_STR, |cmd| cmd.payload.clone())
         .map_err(|error| format!("cell: {error}"))?;
-    main.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(1_000),
-    ));
+    advance(&mut main, 1_000);
     Ok(main)
 }
 
@@ -635,12 +548,9 @@ fn promote_refuses_tampered_authorization_scope() -> Result<(), String> {
     let definitions = load_cloud_definitions()?;
     let mut main = open_seeded_main(&definitions)?;
     let mut decision_fork = fork_cell(&main, "D_SCOPE")?;
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(2_000),
-    ));
+    advance(&mut decision_fork, 2_000);
     let cmd = org_create_call("org-scope", "planner:amal", "scope-cmd-1")?;
-    execute_action_in_fork(&mut decision_fork, &definitions, &cmd, &AllowAll)
-        .map_err(|error| format!("fork execute: {error}"))?;
+    execute(&mut decision_fork, &definitions, &cmd)?;
 
     let mut tampered = cmd;
     tampered
@@ -680,12 +590,9 @@ fn promote_refuses_stale_installed_definitions_and_retired_actions() -> Result<(
 
     let mut main = open_installed_cloud_main(&all, &full_defs)?;
     let mut decision_fork = fork_cell(&main, "D_STALE_DEF")?;
-    decision_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(2_000),
-    ));
+    advance(&mut decision_fork, 2_000);
     let cmd = org_create_call("org-def", "planner:amal", "def-cmd-1")?;
-    execute_action_in_fork(&mut decision_fork, &full_defs, &cmd, &AllowAll)
-        .map_err(|error| format!("fork execute: {error}"))?;
+    execute(&mut decision_fork, &full_defs, &cmd)?;
 
     main.install_definitions(
         retired_defs.model().clone(),
@@ -747,20 +654,9 @@ fn promote_refuses_empty_or_non_action_fork_history() -> Result<(), String> {
     ));
 
     let mut raw_fork = fork_cell(&main, "D_RAW")?;
-    raw_fork.advance_to(LogicalTime::from_millis(
-        BASE_CLOCK_MS.saturating_add(10_000),
-    ));
+    advance(&mut raw_fork, 10_000);
     raw_fork
-        .commit(CellCommit {
-            consumes: None,
-            reads: Vec::new(),
-            writes: Vec::new(),
-            events: Vec::new(),
-            effects: Vec::new(),
-            links: Vec::new(),
-            link_reads: Vec::new(),
-            predicate_reads: Vec::new(),
-        })
+        .commit(CellCommit::empty())
         .map_err(|error| format!("raw fork commit: {error}"))?;
     let forged = org_create_call("org-raw", "planner:amal", "forged-key")?;
     let raw_err =
@@ -792,31 +688,18 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), Str
     ));
 
     let mut discarded = fork_cell(&main, "D_DISCARD")?;
-    assert_eq!(
-        discarded
-            .fork_state()
-            .map_err(|error| format!("state: {error}"))?,
-        Some(ForkState::Open)
-    );
+    assert_eq!(state(&discarded)?, Some(ForkState::Open));
     discarded
         .discard_fork()
         .map_err(|error| format!("discard: {error}"))?;
-    assert_eq!(
-        discarded
-            .fork_state()
-            .map_err(|error| format!("state after discard: {error}"))?,
-        Some(ForkState::Discarded)
-    );
+    assert_eq!(state(&discarded)?, Some(ForkState::Discarded));
     assert!(matches!(
         discarded.discard_fork(),
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_DISCARD" && state == "discarded"
     ));
     assert!(matches!(
-        discarded
-            .store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-base"),
+        org(&discarded, "org-base"),
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_DISCARD" && state == "discarded"
     ));
@@ -834,10 +717,7 @@ fn discarded_fork_refuses_read_commit_fork_and_scenario_open() -> Result<(), Str
             norn_kernel::DecisionRefusal::Host(CellError::ForkClosed { world, state })
         )) if world == "D_DISCARD" && state == "discarded"
     ));
-    let base = main
-        .store()
-        .verified_head()
-        .map_err(|error| format!("main head: {error}"))?;
+    let base = head(&main)?;
     assert!(matches!(
         discarded.store().fork("S_AFTER_DISCARD", &base),
         Err(CellError::ForkClosed { ref world, ref state })
@@ -866,17 +746,9 @@ fn expired_fork_refuses_read_and_simulate() -> Result<(), String> {
     expired
         .expire_fork()
         .map_err(|error| format!("expire: {error}"))?;
-    assert_eq!(
-        expired
-            .fork_state()
-            .map_err(|error| format!("state after expire: {error}"))?,
-        Some(ForkState::Expired)
-    );
+    assert_eq!(state(&expired)?, Some(ForkState::Expired));
     assert!(matches!(
-        expired
-            .store()
-            .read()
-            .object(MAIN_WORLD, "cloud.Organization", "org-base"),
+        org(&expired, "org-base"),
         Err(CellError::ForkClosed { ref world, ref state })
             if world == "D_EXPIRE" && state == "expired"
     ));

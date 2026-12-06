@@ -45,6 +45,7 @@ pub mod ratchet;
 mod raw_json;
 pub mod report;
 pub mod ring0_boundary;
+mod route_authz;
 mod runtime_reachability;
 mod script_hygiene;
 mod source_guards;

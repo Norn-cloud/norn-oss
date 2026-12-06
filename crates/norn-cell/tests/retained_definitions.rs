@@ -277,31 +277,7 @@ async fn revisions_install_atomically_compare_and_set_and_survive_restore() {
             .retained,
         Some(first)
     );
-    let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
-    for record in &records {
-        exporter.append(record).await.expect("append");
-    }
-    exporter.verify().await.expect("verify");
-    let restored_path = directory.path().join("restored.sqlite");
-    let bindings = BTreeMap::from([
-        ("scope".to_owned(), SCOPE.to_owned()),
-        ("cell_id".to_owned(), records[0].bindings["cell_id"].clone()),
-        (
-            "cell_identity_format".to_owned(),
-            norn_cell::cell_identity::FORMAT.to_owned(),
-        ),
-    ]);
-    CellStore::restore_from(
-        &mut exporter,
-        &restored_path,
-        model.clone(),
-        SCOPE,
-        &bindings,
-        StoreOptions::default(),
-    )
-    .await
-    .expect("restore");
-    let restored = CellStore::open(&restored_path, model, StoreOptions::default()).expect("reopen");
+    let restored = restore_retained_records(directory.path(), model, &records).await;
     assert_eq!(
         restored
             .read()
@@ -484,15 +460,40 @@ async fn riding_revisions_publish_with_their_set_or_not_at_all() {
             .riding,
         vec![gate, other]
     );
-    let mut exporter = Exporter::local(&directory.path().join("export")).expect("exporter");
-    for record in &records {
+    let restored = restore_retained_records(directory.path(), model, &records).await;
+    assert_eq!(
+        restored
+            .read()
+            .retained_definitions("dashboard", false, None, 10)
+            .expect("restored list")
+            .len(),
+        2
+    );
+}
+
+async fn restore_retained_records(
+    directory: &std::path::Path,
+    model: Model,
+    records: &[norn_cell::export::ExportRecord],
+) -> CellStore {
+    let mut exporter = Exporter::local(&directory.join("export")).expect("exporter");
+    for record in records {
         exporter.append(record).await.expect("append");
     }
     exporter.verify().await.expect("verify");
-    let restored_path = directory.path().join("restored.sqlite");
+    let restored_path = directory.join("restored.sqlite");
     let bindings = BTreeMap::from([
         ("scope".to_owned(), SCOPE.to_owned()),
-        ("cell_id".to_owned(), records[0].bindings["cell_id"].clone()),
+        (
+            "cell_id".to_owned(),
+            records
+                .first()
+                .expect("first record")
+                .bindings
+                .get("cell_id")
+                .expect("cell binding")
+                .clone(),
+        ),
         (
             "cell_identity_format".to_owned(),
             norn_cell::cell_identity::FORMAT.to_owned(),
@@ -508,15 +509,7 @@ async fn riding_revisions_publish_with_their_set_or_not_at_all() {
     )
     .await
     .expect("restore");
-    let restored = CellStore::open(&restored_path, model, StoreOptions::default()).expect("reopen");
-    assert_eq!(
-        restored
-            .read()
-            .retained_definitions("dashboard", false, None, 10)
-            .expect("restored list")
-            .len(),
-        2
-    );
+    CellStore::open(&restored_path, model, StoreOptions::default()).expect("reopen")
 }
 
 /// An engine whose first read after an armed transaction commits fails,

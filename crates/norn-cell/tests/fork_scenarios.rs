@@ -10,23 +10,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use norn_cell::compute::{ForkQuestionResult, Freshness, QueryContext, Watermark, compare_forks};
+use norn_cell::compute::{ForkQuestionResult, Freshness, QueryContext, compare_forks};
 use norn_cell::{
-    CellError, CellStore, ForkScenario, LedgerHead, MAIN_WORLD, Model, SqliteCell, StoreImage,
-    WorldContext,
+    CellError, CellStore, ForkScenario, LedgerHead, Model, SqliteCell, StoreImage, WorldContext,
 };
-use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit};
-use norn_ir::{
-    ArtifactEnvelope, Decimal, MetricDefinition, ObjectTypeDef, QuestionIR, RuntimeValue as V,
-};
+use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::{
     CellCommit, CellHost, Command, CommandId, Consumed, Effect, Entropy, FactKey, FactMutation,
     FactVersion, FactWrite, FreshnessPolicy as EffectFreshness, Generation, IdempotencyKey,
     LogicalTime, ScenarioClock, Timer, TimerId, World, WorldId,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type SimCell = SqliteCell<SimEvent, SimCommand, SimInput>;
@@ -71,94 +66,29 @@ struct SimInput {
 }
 
 fn sum_plan_and_model() -> Result<(Model, QuestionPlan), Box<dyn std::error::Error>> {
-    let object: ObjectTypeDef = query_support::object_type();
-    let ontology: Value =
-        serde_json::from_str(include_str!("../../../fixtures/ir/metrics/ontology.json"))?;
-    let mut artifact = ontology
-        .as_array()
-        .and_then(|items| items.first())
-        .cloned()
-        .ok_or("missing entity artifact in metrics fixture")?;
-    let fields = artifact
-        .as_object_mut()
-        .ok_or("metrics fixture artifact must be an object")?;
-    fields.insert("artifactId".to_owned(), json!("demo.Conversion.entity.v2"));
-    fields.insert("name".to_owned(), json!(query_support::TYPE));
-    fields.insert("namespace".to_owned(), json!("demo"));
-    fields.insert(
-        "provenance".to_owned(),
-        json!({"source":"import","sourcePath":"synthetic:fork-e2-qualification"}),
-    );
-    fields.insert(
-        "payload".to_owned(),
-        json!({"entityVersion":"2.0","objectType":object}),
-    );
-    let artifact: ArtifactEnvelope = serde_json::from_value(artifact)?;
-    let catalog =
-        ScopedView::uniform(&[artifact], &std::collections::BTreeSet::new()).into_catalog();
+    let object = query_support::object_type();
+    let catalog = query_support::fork_catalog(&object, "synthetic:fork-e2-qualification");
     let model = Model::from_definitions(&[object], &[])?;
-
-    let mut metric: MetricDefinition = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/metrics/net-sales.definition.json"
-    ))?;
-    metric.name = "demo.recovered_total".into();
-    metric.label = "Recovered total".into();
-    metric.type_params.expr = Some("recovered".into());
-    if let Some(aggregate) = metric.type_params.metric_aggregation_params.as_mut() {
-        aggregate.semantic_model = norn_ir::ObjectTypeName(query_support::TYPE.into());
-        aggregate.agg_time_dimension = "occurred_at".into();
-    }
-    metric.norn.currency = None;
-    metric.norn.default_filters.clear();
-    metric.norn.time_dimension = Some(serde_json::from_value(json!({"property": "occurred_at"}))?);
-
-    let mut question: QuestionIR = serde_json::from_str(include_str!(
-        "../../../fixtures/ir/metrics/sales-by-store-day.question.json"
-    ))?;
-    question.name = "demo.recovered_weekly".into();
-    question.object_set = norn_ir::ObjectTypeName(query_support::TYPE.into());
-    question.comparison = None;
-    question.metrics = serde_json::from_value(json!([{"metric": "demo.recovered_total"}]))?;
-    question.dimensions =
-        serde_json::from_value(json!([{"path": {"property": "occurred_at"}, "grain": "week"}]))?;
-    question.filters = serde_json::from_value(
-        json!([{"path": {"property": "metal"}, "operator": "eq", "value": "gold"}]),
+    let (mut metric, mut question) = query_support::fork_measurement_question(
+        "demo.recovered_total",
+        "recovered",
+        "2026-07-06T00:00:00Z",
     )?;
-    question.time_window.start = norn_ir::UtcTimestamp("2026-07-06T00:00:00Z".into());
-    question.time_window.end = norn_ir::UtcTimestamp("2026-10-26T00:00:00Z".into());
-    question.freshness = norn_ir::metric::FreshnessPolicy::Live {
-        max_age_ms: norn_ir::WholeNumber(5_000),
-    };
-
+    "Recovered total".clone_into(&mut metric.label);
+    "demo.recovered_weekly".clone_into(&mut question.name);
     let plan = admit(&[metric], &question, &catalog, 100)
         .map_err(|err| format!("admit sum plan: {err:?}"))?;
     Ok((model, plan))
 }
 
 fn query_context_with_heartbeat(heartbeat_ms: u64) -> QueryContext {
-    QueryContext {
-        world: MAIN_WORLD.to_owned(),
-        scope: SCOPE.to_owned(),
-        population_pin: "pop:e2-world-fork".to_owned(),
-        authorization_epoch: 1,
-        mapping_pin: "mapping:e2-v1".to_owned(),
-        now_ms: heartbeat_ms,
-        source_cursors: BTreeMap::from([(
-            "erp".to_owned(),
-            BTreeMap::from([("lots".to_owned(), "cursor/20".to_owned())]),
-        )]),
-        watermarks: BTreeMap::from([(
-            "erp".to_owned(),
-            BTreeMap::from([(
-                "lots".to_owned(),
-                Watermark {
-                    observed: "cursor/20".to_owned(),
-                    heartbeat_ms: Some(heartbeat_ms),
-                    complete: true,
-                },
-            )]),
-        )]),
-    }
+    query_support::fork_query_context(
+        SCOPE,
+        "pop:e2-world-fork",
+        "mapping:e2-v1",
+        "cursor/20",
+        heartbeat_ms,
+    )
 }
 
 fn conversion_values(

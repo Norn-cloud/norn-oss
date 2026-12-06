@@ -10,6 +10,7 @@
 )]
 //! TXN-ATOMIC-1 / TXN-IDEMPOTENT-1: declared facts, links and outbox share SQLite durability.
 
+use super::common::{AllowAll, action_call_type};
 use super::quantity_support;
 
 use norn_cell::{Model, SqliteCell, StoreOptions};
@@ -32,24 +33,6 @@ use std::path::Path;
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 const ORDER: &str = "commerce.SalesOrder";
 const QUOTE: &str = "commerce.Quote";
-struct Allow;
-impl ActionAuthorizer for Allow {
-    fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read(
-        &self,
-        _: &norn_kernel::ActionReadAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-    fn authorize_read_type(
-        &self,
-        _: &norn_kernel::ActionReadTypeAuthzRequest<'_>,
-    ) -> Result<(), ActionDenial> {
-        Ok(())
-    }
-}
 struct DenyQuote;
 impl ActionAuthorizer for DenyQuote {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -73,35 +56,7 @@ fn types() -> Vec<ObjectTypeDef> {
             definitions.push(serde_json::from_value(definition.clone()).unwrap());
         }
     }
-    let mut fields: Vec<Value> = ["actionId", "actor", "turn", "transition", "from", "to"]
-        .iter()
-        .map(|id| json!({"id":id,"type":{"kind":"text"}}))
-        .collect();
-    fields.extend(
-        [
-            "actionArtifactId",
-            "actionVersion",
-            "effectKind",
-            "ruleBinding",
-        ]
-        .iter()
-        .map(|id| json!({"id":id,"type":{"kind":"text"},"constraints":{"nullable":true}})),
-    );
-    fields.extend(
-        [
-            "object",
-            "input",
-            "effectiveInput",
-            "derivedValues",
-            "preconditionOutcomes",
-            "rowOperations",
-        ]
-        .iter()
-        .map(|id| json!({"id":id,"type":{"kind":"json-ext"},"constraints":{"nullable":true}})),
-    );
-    definitions.push(
-        serde_json::from_value(json!({"name":"norn.ActionCall","properties":fields})).unwrap(),
-    );
+    definitions.push(action_call_type());
     definitions
 }
 fn rule() -> SynchronousRule {
@@ -215,7 +170,7 @@ fn atomic_action_links_outbox_and_receipt_survive_reopen_and_exact_retry() {
     let request = call(&action);
     let mut cell = open(&path, &definitions);
     seed(&mut cell, false);
-    commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
+    commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
     assert!(
         cell.load_link(&LinkKey::new(
             FactKey::new(ORDER, "SO-1"),
@@ -247,13 +202,13 @@ fn atomic_action_links_outbox_and_receipt_survive_reopen_and_exact_retry() {
     let mut cell = open(&path, &definitions);
     assert_eq!(cell.store().read().dump().unwrap(), dump);
     assert!(matches!(
-        commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
+        commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap(),
         ActionOutcome::Replayed { .. }
     ));
     assert_eq!(cell.store().read().dump().unwrap(), dump);
     let mut changed = call(&action);
     changed.actor = "different-principal".into();
-    let refusal = commit_action(&mut cell, &catalog, &changed, &Allow).unwrap_err();
+    let refusal = commit_action(&mut cell, &catalog, &changed, &AllowAll).unwrap_err();
     assert_eq!(refusal.code(), "action.idempotency_conflict");
     assert_eq!(cell.store().read().dump().unwrap(), dump);
 }
@@ -265,7 +220,7 @@ fn late_link_failure_and_secondary_denial_persist_no_partial_proposal() {
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let action = action();
     let request = call(&action);
-    let scenarios: [(bool, &dyn ActionAuthorizer); 2] = [(true, &Allow), (false, &DenyQuote)];
+    let scenarios: [(bool, &dyn ActionAuthorizer); 2] = [(true, &AllowAll), (false, &DenyQuote)];
     for (occupied, authorizer) in scenarios {
         let path = directory.path().join(if occupied {
             "cardinality.sqlite"
@@ -361,11 +316,15 @@ impl<F: FnOnce(&mut Cell)> CellHost for DeliveryRace<'_, F> {
     }
 }
 
-/// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
-#[test]
-fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
-    let documents: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/delivery-race.json")).unwrap();
+fn writer_fixture(
+    source: &str,
+) -> (
+    Vec<ObjectTypeDef>,
+    ActionRoot,
+    RuleRoot,
+    norn_kernel::DecisionBinding,
+) {
+    let documents: Vec<Value> = serde_json::from_str(source).unwrap();
     let sources: Vec<_> = documents
         .iter()
         .cloned()
@@ -386,28 +345,39 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
     assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
     let mut definitions: Vec<ObjectTypeDef> = documents
         .iter()
-        .filter_map(|d| d["payload"].get("objectType"))
+        .filter_map(|document| document.get("payload")?.get("objectType"))
         .map(|d| serde_json::from_value(d.clone()).unwrap())
         .collect();
-    definitions.push(types().pop().unwrap());
-    let action: ActionRoot = serde_json::from_value(
-        documents.iter().find(|d| d["kind"] == "action").unwrap()["payload"].clone(),
-    )
-    .unwrap();
-    let rule = SynchronousRule::admit(
+    definitions.push(action_call_type());
+    let payload = |kind| {
+        documents
+            .iter()
+            .find(|document| document.get("kind").and_then(Value::as_str) == Some(kind))
+            .and_then(|document| document.get("payload"))
+            .expect("artifact payload")
+            .clone()
+    };
+    let action: ActionRoot = serde_json::from_value(payload("action")).unwrap();
+    let root = serde_json::from_value(payload("rule")).unwrap();
+    let binding = norn_kernel::DecisionBinding {
+        profile_id: checked.receipt.expr_profile,
+        environment_hash: checked.receipt.type_env.unwrap().sha256,
+    };
+    (definitions, action, root, binding)
+}
+
+/// INV-OVERDRAW, TXN-TWO, TXN-READSET-1, TXN-ATOMIC-1, TXN-IDEMPOTENT-1.
+#[test]
+fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
+    let (definitions, action, root, binding) =
+        writer_fixture(include_str!("fixtures/delivery-race.json"));
+    let rules = [SynchronousRule::admit(
         action.synchronous_rule.clone().unwrap(),
-        &serde_json::from_value(
-            documents.iter().find(|d| d["kind"] == "rule").unwrap()["payload"].clone(),
-        )
-        .unwrap(),
+        &root,
         &BTreeMap::new(),
-        norn_kernel::DecisionBinding {
-            profile_id: checked.receipt.expr_profile,
-            environment_hash: checked.receipt.type_env.unwrap().sha256,
-        },
+        binding,
     )
-    .unwrap();
-    let rules = [rule];
+    .unwrap()];
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let directory = tempfile::tempdir().unwrap();
     for (winning, losing) in [("ONE", "TWO"), ("TWO", "ONE")] {
@@ -451,11 +421,11 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
             loser: &mut cell,
             winner: open(&path, &definitions),
             run_winner: Some(|winner: &mut Cell| {
-                commit_action(winner, &catalog, &winner_call, &Allow).unwrap();
+                commit_action(winner, &catalog, &winner_call, &AllowAll).unwrap();
             }),
             winner_only: None,
         };
-        let refusal = commit_action(&mut race, &catalog, &loser_call, &Allow).unwrap_err();
+        let refusal = commit_action(&mut race, &catalog, &loser_call, &AllowAll).unwrap_err();
         assert!(
             matches!(
                 refusal.code(),
@@ -512,11 +482,11 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
         let mut cell = open(&path, &definitions);
         assert_eq!(cell.store().read().dump().unwrap(), winner_only);
         assert!(matches!(
-            commit_action(&mut cell, &catalog, &winner_call, &Allow).unwrap(),
+            commit_action(&mut cell, &catalog, &winner_call, &AllowAll).unwrap(),
             ActionOutcome::Replayed { .. }
         ));
         assert_eq!(
-            commit_action(&mut cell, &catalog, &loser_call, &Allow)
+            commit_action(&mut cell, &catalog, &loser_call, &AllowAll)
                 .unwrap_err()
                 .code(),
             "action.precondition_failed"
@@ -527,50 +497,15 @@ fn two_deliveries_of_four_against_five_commit_exactly_one_stock_and_books() {
 
 #[test]
 fn same_company_custody_transfer_preserves_quantity_value_and_books() {
-    let documents: Vec<Value> =
-        serde_json::from_str(include_str!("fixtures/custody-transfer.json")).unwrap();
-    let sources: Vec<_> = documents
-        .iter()
-        .cloned()
-        .map(norn_ir::RuntimeValue::from_json)
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let sources = norn_checker::receipt::ReceiptSources::new(&sources, &[]).unwrap();
-    let checked = norn_checker::receipt::check_artifact_set_with_receipt(
-        &sources,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &std::collections::BTreeSet::default(),
-            base: &[],
-            tenant: None,
-        },
-        &norn_ir::ResourceLimitProfile::norn_limits_v1(),
-    )
-    .unwrap();
-    assert!(checked.receipt.admitted, "{:?}", checked.diagnostics);
-    let mut definitions: Vec<ObjectTypeDef> = documents
-        .iter()
-        .filter_map(|d| d["payload"].get("objectType"))
-        .map(|d| serde_json::from_value(d.clone()).unwrap())
-        .collect();
-    definitions.push(types().pop().unwrap());
-    let action: ActionRoot = serde_json::from_value(
-        documents.iter().find(|d| d["kind"] == "action").unwrap()["payload"].clone(),
-    )
-    .unwrap();
-    let rule = SynchronousRule::admit(
+    let (definitions, action, root, binding) =
+        writer_fixture(include_str!("fixtures/custody-transfer.json"));
+    let rules = [SynchronousRule::admit(
         action.synchronous_rule.clone().unwrap(),
-        &serde_json::from_value(
-            documents.iter().find(|d| d["kind"] == "rule").unwrap()["payload"].clone(),
-        )
-        .unwrap(),
+        &root,
         &BTreeMap::new(),
-        norn_kernel::DecisionBinding {
-            profile_id: checked.receipt.expr_profile,
-            environment_hash: checked.receipt.type_env.unwrap().sha256,
-        },
+        binding,
     )
-    .unwrap();
-    let rules = [rule];
+    .unwrap()];
     let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("custody.sqlite");
@@ -658,7 +593,7 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         request
             .input
             .insert("destination".into(), destination.into());
-        let refusal = commit_action(&mut cell, &catalog, &request, &Allow).unwrap_err();
+        let refusal = commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap_err();
         assert_eq!(
             refusal.code(),
             if destination == "MISSING" {
@@ -670,7 +605,7 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
         assert_eq!(cell.store().read().dump().unwrap(), before);
     }
     request.input.insert("destination".into(), "B".into());
-    commit_action(&mut cell, &catalog, &request, &Allow).unwrap();
+    commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap();
     let state = cell.load(&holding).unwrap().values.unwrap();
     assert_eq!(
         serde_json::to_value(state).unwrap(),
@@ -725,13 +660,13 @@ fn same_company_custody_transfer_preserves_quantity_value_and_books() {
     let mut cell = open(&path, &definitions);
     assert_eq!(cell.store().read().dump().unwrap(), committed);
     assert!(matches!(
-        commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
+        commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap(),
         ActionOutcome::Replayed { .. }
     ));
     assert_eq!(cell.store().read().dump().unwrap(), committed);
     request.input.insert("destination".into(), "A".into());
     assert_eq!(
-        commit_action(&mut cell, &catalog, &request, &Allow)
+        commit_action(&mut cell, &catalog, &request, &AllowAll)
             .unwrap_err()
             .code(),
         "action.idempotency_conflict"
@@ -907,7 +842,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             .unwrap(),
         );
         let before = cell.store().read().dump().unwrap();
-        let result = commit_action(&mut cell, &catalog, &request, &Allow);
+        let result = commit_action(&mut cell, &catalog, &request, &AllowAll);
         if occupied {
             let error = result.unwrap_err();
             assert!(error.to_string().contains("cardinality"), "{error}");
@@ -973,7 +908,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
         let mut cell = open(&path, &definitions);
         assert_eq!(cell.store().read().dump().unwrap(), committed);
         assert_eq!(
-            commit_action(&mut cell, &catalog, &request, &Allow).unwrap(),
+            commit_action(&mut cell, &catalog, &request, &AllowAll).unwrap(),
             ActionOutcome::Replayed { record }
         );
         assert_eq!(
@@ -985,7 +920,7 @@ fn txn_all_refuses_atomically_and_preserves_the_retained_receipt_after_reopen() 
             .input
             .insert("posting_id".into(), "changed-posting".into());
         assert_eq!(
-            commit_action(&mut cell, &catalog, &request, &Allow)
+            commit_action(&mut cell, &catalog, &request, &AllowAll)
                 .unwrap_err()
                 .code(),
             "action.idempotency_conflict"

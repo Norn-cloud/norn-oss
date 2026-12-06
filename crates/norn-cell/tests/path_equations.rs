@@ -352,13 +352,11 @@ fn repay(from: &str, to: &str) -> CellCommit<FactEvent, JsonObject, JsonObject> 
     commit
 }
 
-#[test]
 #[allow(
     clippy::expect_used,
-    clippy::panic,
-    reason = "a failed test step reports its fixture or commit context"
+    reason = "a failed test step reports its fixture context"
 )]
-fn install_refuses_an_equation_the_live_graph_already_violates() {
+fn violating_graph() -> (Cell, Model, InstalledDefinitionInput) {
     let plain = Model::from_definitions(&types(), &[]).expect("model");
     let (v1, input) = install(&plain, false, 1);
     let mut cell = Cell::new(
@@ -371,6 +369,17 @@ fn install_refuses_an_equation_the_live_graph_already_violates() {
     cell.commit(invoice_graph("a", "b"))
         .expect("no equation governs v1");
     let (v2, input) = install(&plain, true, 2);
+    (cell, v2, input)
+}
+
+#[test]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a failed test step reports its fixture or commit context"
+)]
+fn install_refuses_an_equation_the_live_graph_already_violates() {
+    let (mut cell, v2, input) = violating_graph();
     let error = cell
         .install_definitions(v2.clone(), input.clone(), Some(1))
         .expect_err("buyer = settlement.payer is already violated");
@@ -405,12 +414,11 @@ fn install_refuses_an_equation_the_live_graph_already_violates() {
     );
 }
 
-#[test]
 #[allow(
     clippy::expect_used,
-    reason = "a failed test step reports its fixture or commit context"
+    reason = "a failed test step reports its fixture context"
 )]
-fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
+fn stale_graph_handles() -> (tempfile::TempDir, Model, Cell, Cell) {
     let dir = tempfile::tempdir().expect("temporary cell");
     let path = dir.path().join("cell.sqlite");
     let plain = Model::from_definitions(&types(), &[]).expect("model");
@@ -425,7 +433,7 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
     first
         .commit(invoice_graph("a", "a"))
         .expect("consistent graph");
-    let mut stale = Cell::open(&path, v1, StoreOptions::default(), SCOPE, |c| {
+    let stale = Cell::open(&path, v1, StoreOptions::default(), SCOPE, |c| {
         c.payload.clone()
     })
     .expect("second handle");
@@ -433,6 +441,16 @@ fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
     first
         .install_definitions(v2, input, Some(1))
         .expect("the first handle installs the equation");
+    (dir, plain, first, stale)
+}
+
+#[test]
+#[allow(
+    clippy::expect_used,
+    reason = "a failed test step reports its fixture or commit context"
+)]
+fn sibling_handle_with_a_stale_model_cannot_commit_under_new_definitions() {
+    let (_directory, _plain, mut first, mut stale) = stale_graph_handles();
     let receipts = first.store().read().receipts().expect("receipts").len();
     stale.advance_to(LogicalTime::from_millis(10));
     let error = stale
@@ -479,18 +497,7 @@ impl norn_kernel::ActionAuthorizer for NoCalls {
     reason = "a failed test step reports its fixture or commit context"
 )]
 fn backfill_install_refuses_an_equation_a_remaining_row_violates() {
-    let plain = Model::from_definitions(&types(), &[]).expect("model");
-    let (v1, input) = install(&plain, false, 1);
-    let mut cell = Cell::new(
-        CellStore::open_in_memory(v1.clone()).expect("store"),
-        SCOPE,
-        |c| c.payload.clone(),
-    )
-    .expect("cell");
-    cell.install_definitions(v1, input, Some(0)).expect("v1");
-    cell.commit(invoice_graph("a", "b"))
-        .expect("no equation governs v1");
-    let (v2, input) = install(&plain, true, 2);
+    let (mut cell, v2, input) = violating_graph();
     let error = cell
         .install_definitions_with_backfill(v2, &input, Some(1), &[], &NoCalls)
         .expect_err("the backfill leaves buyer != settlement.payer");
@@ -520,28 +527,7 @@ fn backfill_install_refuses_an_equation_a_remaining_row_violates() {
     reason = "a failed test step reports its fixture or commit context"
 )]
 fn stale_handle_backfill_install_is_refused_inside_its_transaction() {
-    let dir = tempfile::tempdir().expect("temporary cell");
-    let path = dir.path().join("cell.sqlite");
-    let plain = Model::from_definitions(&types(), &[]).expect("model");
-    let (v1, input) = install(&plain, false, 1);
-    let mut first = Cell::open(&path, v1.clone(), StoreOptions::default(), SCOPE, |c| {
-        c.payload.clone()
-    })
-    .expect("first handle");
-    first
-        .install_definitions(v1.clone(), input, Some(0))
-        .expect("v1");
-    first
-        .commit(invoice_graph("a", "a"))
-        .expect("consistent graph");
-    let mut stale = Cell::open(&path, v1, StoreOptions::default(), SCOPE, |c| {
-        c.payload.clone()
-    })
-    .expect("second handle");
-    let (v2, input) = install(&plain, true, 2);
-    first
-        .install_definitions(v2, input, Some(1))
-        .expect("the first handle installs v2");
+    let (_directory, plain, first, mut stale) = stale_graph_handles();
     let (v3, input) = install(&plain, true, 3);
     let error = stale
         .install_definitions_with_backfill(v3, &input, None, &[], &NoCalls)
