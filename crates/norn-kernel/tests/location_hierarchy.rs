@@ -24,8 +24,8 @@ use norn_kernel::{
 };
 use norn_testkit::{
     cell_host::MemoryCell,
-    expect_test::expect,
     hegel::{self, generators as gs},
+    insta,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -203,7 +203,7 @@ fn hierarchy_scope_traversal_and_fan_in() {
     let refusal = cell
         .commit(commit_links(vec![add(edge(ty, "0", "remote"))]))
         .unwrap_err();
-    expect!["commit.dangling_link"].assert_eq(refusal.code());
+    insta::assert_snapshot!(refusal.code(), @"commit.dangling_link");
     assert_eq!(cell.ledger().len(), before);
     for (fan_in, count) in [(false, 1000), (true, 1100)] {
         let mut cell = hierarchy();

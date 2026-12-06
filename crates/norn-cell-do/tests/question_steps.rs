@@ -35,7 +35,7 @@ use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::{
     ActionAuthzRequest, ActionDenial, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, FactKey,
 };
-use norn_testkit::expect_test::expect;
+use norn_testkit::insta;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -843,7 +843,7 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
         }
     }
     qrows(&c, RAQ, ADM, 1);
-    expect![[r"
+    insta::assert_snapshot!(out, @r"
         admin: object 200, run 200
           retry 200
         member: object 200, run 200
@@ -853,8 +853,7 @@ fn inherited_clearance_transitive_routes_transforms_and_isolation() {
           retry 409
         row conditional: object 404, run 404
           retry 409
-    "]]
-    .assert_eq(&out);
+    ");
 
     assert_eq!(c.start_at(TFLOW, "q-iso-trans", ADM, T0_S + 7).1["state"], "completed");
     c.summary("ops.run_summary", r#"SELECT r.run_id AS run_id, r.status AS status FROM "ops.QuestionGuardRun" r"#, true, T0 + 8_000);

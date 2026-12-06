@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use syn::parse::Parser;
 use syn::visit::{self, Visit};
 
 use super::Location;
@@ -116,8 +117,35 @@ impl<'ast> Visit<'ast> for Markers {
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "allow_duplicates")
+            && let Ok(stmts) = syn::Block::parse_within.parse2(node.tokens.clone())
+        {
+            self.visit_block(&syn::Block {
+                brace_token: syn::token::Brace::default(),
+                stmts,
+            });
+        }
         if node.path.segments.last().is_some_and(|segment| {
-            matches!(segment.ident.to_string().as_str(), "expect" | "expect_file")
+            matches!(
+                segment.ident.to_string().as_str(),
+                "expect"
+                    | "expect_file"
+                    | "assert_snapshot"
+                    | "assert_binary_snapshot"
+                    | "assert_compact_debug_snapshot"
+                    | "assert_compact_json_snapshot"
+                    | "assert_csv_snapshot"
+                    | "assert_debug_snapshot"
+                    | "assert_display_snapshot"
+                    | "assert_json_snapshot"
+                    | "assert_ron_snapshot"
+                    | "assert_toml_snapshot"
+                    | "assert_yaml_snapshot"
+            )
         }) {
             self.paradigms.insert(Paradigm::ExpectTest);
         }
@@ -343,7 +371,7 @@ mod tests {
         let syntax = syn::parse_str::<syn::ItemFn>(
             r#"fn patterns() {
             hegel::Hegel::new(check).run();
-            expect![["snapshot"]].assert_eq("snapshot");
+            insta::allow_duplicates! { insta::assert_snapshot!(output, @"snapshot"); }
             DporExplorer::default().explore();
             verus! { proof fn sample() {} }
             let cases: [_; 2] = [(1, 2), (3, 4)];
@@ -360,7 +388,7 @@ mod tests {
             r#"fn example() {
             let cases = [1];
             { let cases = 0..5; for n in cases { assert!(n < 5); } }
-            assert_eq!("DporExplorer hegel expect! verus", message());
+            assert_eq!("DporExplorer hegel assert_snapshot! verus", message());
         }"#,
         )?;
         let plain = TestFunction::measure(&syntax.sig, &syntax.block);

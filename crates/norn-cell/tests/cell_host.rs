@@ -36,8 +36,8 @@ use norn_testkit::cell_host::{
     check_cell_host, law_command, law_key, law_responder, law_values, run_cell_host,
     run_cell_host_sequence,
 };
-use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, TestCase, generators as gs};
+use norn_testkit::insta;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value as JVal, from_str, from_value, json};
 use std::collections::BTreeMap;
@@ -482,7 +482,7 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
             );
         }
     }
-    expect![[r#"
+    insta::assert_snapshot!(out.join("\n"), @r#"
         direct: committed {"amount":-1,"label":"initial"}
         ref-negative: commit.invariant_violation null
         ref-positive: committed {"amount":1,"label":"initial"}
@@ -490,8 +490,7 @@ fn effective_values_used_by_invariants_match_persisted_numbers_and_nulls() {
         null: committed {"amount":null,"label":"initial"}
         integer-string: commit.invariant_violation null
         decimal-string: commit.invariant_violation null
-        decimal-admitted: committed {"amount":12.5,"label":"initial"}"#]]
-    .assert_eq(&out.join("\n"));
+        decimal-admitted: committed {"amount":12.5,"label":"initial"}"#);
 }
 
 #[rustfmt::skip]
@@ -588,7 +587,7 @@ fn interface_and_temporal_links_enforce_cas_and_narrowed_contracts() {
     for (s, d, v) in [("s1", "t1", json!({"service_date":"2024-02-29","occurred_at":"2024-02-29T12:30:00+02:30"})), ("s2", "t2", json!({}))] {
         c.commit(add(s, d, v)).expect("ok");
         let got = serde_json::to_string(&c.load_link(&edge((t, s), "rel", (t, d))).expect("r").values.expect("l")).expect("s");
-        expect![[r#"{"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}"#]].assert_eq(&got);
+        insta::allow_duplicates! { insta::assert_snapshot!(got, @r#"{"occurred_at":"2024-02-29T10:00:00Z","service_date":"2024-02-29","shared_at":"2024-02-29T10:00:00Z"}"#); }
     }
 }
 
@@ -710,7 +709,7 @@ fn predicate_reference_law_and_decision_ifc_enforce_link_classification() {
     let (cln, mrk) = ("slice.emp.status == 'active'", "slice.emp.national_id != 'unknown'");
     let matrix = [("clean","E1",cln,true,true),("marked","E1",mrk,true,true),("marked-fact","E1",mrk,false,true),("computed","E1","slice.emp.summary != ''",true,true),("whole","E1","slice.emp != null",true,true),("conservative","E1",cln,true,false),("large-projected","large",cln,true,true),("large-full","large",cln,true,false)];
     let outs: Vec<_> = matrix.into_iter().map(|(id, e, x, l, p)| format!("{id}: {}", call_leave(&mut lc, &cat, id, e, &json!([es]), &json!([]), &[x], l, false, p))).collect();
-    expect![["clean: committed\nmarked: classified\nmarked-fact: committed\ncomputed: classified\nwhole: classified\nconservative: classified\nlarge-projected: committed\nlarge-full: concealed"]].assert_eq(&outs.join("\n"));
+    insta::assert_snapshot!(outs.join("\n"), @"\nclean: committed\nmarked: classified\nmarked-fact: committed\ncomputed: classified\nwhole: classified\nconservative: classified\nlarge-projected: committed\nlarge-full: concealed\n");
     for (id, e) in [("clean", "E1"), ("large-projected", "large")] { assert!(lc.load_link(&edge(("hr.LeaveRequest", id), "employee", ("hr.Employee", e))).expect("e").exists() && em(&lc, "hr.LeaveRequest", id).values().all(Vec::is_empty)); }
     assert!(em(&lc, "hr.LeaveRequest", "marked-fact")["days"].contains(&"pii".to_owned()));
 

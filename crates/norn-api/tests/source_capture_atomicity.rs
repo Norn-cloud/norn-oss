@@ -22,7 +22,7 @@ mod tests {
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceCursorRecord, SourceLease};
     use norn_cell::{CellStore, MappingOutcome, StoreOptions};
     use norn_ir::{ArtifactEnvelope, RuntimeValue};
-    use norn_testkit::expect_test::expect;
+    use norn_testkit::insta;
     use serde_json::{Value, json};
 
     type Host = DevHost<NativeEngine>;
@@ -669,7 +669,7 @@ mod tests {
             }
             (200, empty_page(&profile, dataset(&profile, url)))
         });
-        expect!["failed"].assert_eq(summary.outcome);
+        insta::assert_snapshot!(summary.outcome, @"failed");
         assert!(summary.error.is_some());
     }
 

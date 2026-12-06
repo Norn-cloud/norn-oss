@@ -549,8 +549,7 @@ fn check_is_read_only_even_at_engine_boundary() {
                             actual: Some(1)
                         }
                     ));
-                    expect!["definitions version conflict: expected Some(0), found Some(1)"]
-                        .assert_eq(&err.to_string());
+                    insta::allow_duplicates! { insta::assert_snapshot!(err.to_string(), @"definitions version conflict: expected Some(0), found Some(1)"); }
                 }
             }
             other => panic!("unknown expectation {other}"),

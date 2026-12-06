@@ -16,7 +16,7 @@ use norn_cell::{
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::{QuestionPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, RuntimeValue as V};
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -414,7 +414,7 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     assert_eq!(engine.frontier(&reset).expect("frontier"), other);
     drop(engine);
     assert_eq!(rows(), 0);
-    expect![[r#"
+    insta::assert_snapshot!(report, @r#"
         skipped analytics.frontier_moved
         missing schemas core.compute.stale_input
         changed schema core.compute.stale_input
@@ -423,8 +423,7 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
         scope core.compute.stale_input
         profile model core.compute.unsupported_engine
         evaluation pin core.compute.stale_input
-    "#]]
-    .assert_eq(&report);
+    "#);
 }
 
 fn bucket_key(group: &GroupKey) -> String {
@@ -580,12 +579,12 @@ fn csv_typing_and_atomic_publication() {
         let fault = engine.load(&request, file.path()).expect_err(name);
         writeln!(report, "{name} {}", fault.code).expect("report");
     }
-    expect![[r#"
+    insta::assert_snapshot!(report, @r#"
         base 2 5 {"bulk.not_decimal": 1, "bulk.not_timestamp": 2, "bulk.required": 1, "bulk.scale_exceeded": 1}
         laws 1 6 {"bulk.below_min": 3, "bulk.not_decimal": 1, "bulk.required": 1, "bulk.scale_exceeded": 1}
         unchecked bulk.unsupported_law
         digest bulk.digest_mismatch
-    "#]].assert_eq(&report);
+    "#);
     let (quoted, sha) = csv(
         &engine,
         &format!(

@@ -23,8 +23,8 @@ use norn_cell::{
 };
 use norn_ir::{FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, RuntimeValue as Value};
 use norn_kernel::{CellHost as _, FactExpectation, FactKey, FactVersion};
-use norn_testkit::expect_test::expect;
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
+use norn_testkit::insta;
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};
@@ -602,7 +602,7 @@ fn assert_operand_history(s: &mut CellStore) {
         assert_eq!(labels(s, OUTPUT, &trig, Some(1), "value"), lbls);
         actual.push(format!("{case}: {lbls:?}"));
     }
-    expect![[r#"
+    insta::assert_snapshot!(actual.join("\n"), @r#"
         historical: ["pii.health"]
         current: ["pii.contact", "pii.health"]
         empty: []
@@ -614,8 +614,7 @@ fn assert_operand_history(s: &mut CellStore) {
         marked-type: ["pii.health"]
         keyless: ["pii.contact"]
         missing-reference: ["norn.unknown-lineage"]
-        full-reference: ["pii.contact", "pii.health"]"#]]
-    .assert_eq(&actual.join("\n"));
+        full-reference: ["pii.contact", "pii.health"]"#);
 }
 
 const EVIDENCE: &str = "marking.Evidence";
@@ -851,7 +850,7 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
     }
     .ledger_event()
     .expect("ev");
-    expect![[r#"{"actor":"auditor","key":"alice","markings":["pii.contact"],"objectType":"marking.Contact","property":"email","purpose":"approved review","type":"marking.revealed","version":1}"#]].assert_eq(&serde_json::to_string(&ev).expect("j"));
+    insta::assert_snapshot!(serde_json::to_string(&ev).expect("j"), @r#"{"actor":"auditor","key":"alice","markings":["pii.contact"],"objectType":"marking.Contact","property":"email","purpose":"approved review","type":"marking.revealed","version":1}"#);
 }
 
 #[tokio::test]

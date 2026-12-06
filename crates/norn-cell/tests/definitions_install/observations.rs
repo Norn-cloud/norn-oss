@@ -400,7 +400,7 @@ fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
     let lm = Model::from_snapshot(&from_value(leg).expect("d")).expect("m");
     let err = CellStore::open_in_memory(lm.clone()).expect("s").install_definitions(lm, inp, Some(0), SCOPE).expect_err("r");
     assert_eq!(etag(&err), "legacy");
-    expect!["core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope"].assert_eq(&err.to_string());
+    insta::assert_snapshot!(err.to_string(), @"core.boundary.legacy_law_snapshot: legacy stores must be recreated; migration is out of scope");
 
     let um = purity_host(&d.path().join("adm.sqlite"), false).store().model().clone();
     let mut uc = qc(CellStore::open_in_memory(um).expect("s"));
@@ -412,7 +412,7 @@ fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
     let unp = [urd.observation_findings(MAIN_WORLD, MEAS, MID).expect_err("f"), urd.observation_is_quarantined(MAIN_WORLD, &uraw).expect_err("q"), urd.authoritative_object(MAIN_WORLD, MEAS, MID).expect_err("o"), urd.authoritative_page(MAIN_WORLD, MEAS, None, 10).expect_err("p"), urd.verified_history_event(&uf).expect_err("v")];
     for e in unp {
         assert_eq!(etag(&e), "unpinned");
-        expect!["core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"].assert_eq(&e.to_string());
+        insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.boundary.unpinned_finding: legacy stores must be recreated; migration is out of scope"); }
     }
 
     let mut fst = bundle_store(&d.path().join("fc.sqlite"));
@@ -443,7 +443,7 @@ fn provenance_legacy_boundary_feed_conflict_and_unicode_lookup() {
     assert_eq!(ust.read().retained_mapping_root(found[0].definitions_version, MEAS).expect("r"), MEAS);
     let prev = ust.defs(None).expect("d");
     let nm = model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}})])]);
-    ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at + 1, &nm), Some(prev.version), SCOPE).expect("rm");
+    ust.install_definitions(nm.clone(), install_input("noq", prev.installed_at.checked_add(1).expect("next installation timestamp"), &nm), Some(prev.version), SCOPE).expect("rm");
     assert!(ust.read().object(MAIN_WORLD, MEAS, MID).is_err());
     assert_eq!(ust.read().retained_mapping_root(prev.version, MEAS).expect("r"), MEAS);
 }
@@ -552,7 +552,7 @@ fn identity_dispute_guard_worlds_and_predicate_authz() {
         let rd = st.read();
         #[rustfmt::skip]
         let errs = [rd.authoritative_object("fork/test", MEAS, MID).expect_err("o"), rd.authoritative_page("fork/test", MEAS, None, 10).expect_err("p"), rd.observation_findings("fork/test", MEAS, MID).expect_err("f"), rd.observation_is_quarantined("fork/test", &fork).expect_err("q")];
-        for e in errs { assert_eq!(etag(&e), "unqualified"); expect!["core.world.source_dispute_unqualified"].assert_eq(&e.to_string()); }
+        for e in errs { assert_eq!(etag(&e), "unqualified"); insta::allow_duplicates! { insta::assert_snapshot!(e.to_string(), @"core.world.source_dispute_unqualified"); } }
         assert!(auth(&st, MID).is_none() && rd.authoritative_object("fork/test", MEAS, "OTHER").expect("o").is_none());
         let mut qc_h = qc(st);
         let fw = FactWrite { key: mk(MID), expected: FactVersion(bef.version), mutation: FactMutation::Put { values: bef.values } };
@@ -687,7 +687,7 @@ fn source_dispute_churn_and_arrival_race() {
 fn observed_law_failures_and_feed_conflict_replay() {
     let check_law = |mut c: QCell, p: &Path, pur: &str, dels: usize, sev: FSev, corr: &str| {
         let err = c.commit(CellCommit { writes: vec![fw_p(MID, 0, pur)], ..CellCommit::empty() }).expect_err("r");
-        expect!["core.laws.violated"].assert_eq(err.code());
+        insta::allow_duplicates! { insta::assert_snapshot!(err.code(), @"core.laws.violated"); }
         let mut pid = None;
         for k in 0..dels {
             capture(&mut c, &format!("d-{k}"), pur, true);
@@ -738,7 +738,7 @@ fn observed_law_failures_and_feed_conflict_replay() {
         let mut eid = None;
         for att in 0..dels {
             let mut raw = braw(MID, &format!("1.{frac:03}"));
-            sraw(&mut raw, "extracted_at", Value::from(100 + att));
+            sraw(&mut raw, "extracted_at", Value::from(100_i64.checked_add(att).expect("extraction timestamp")));
             let (id, ins) = inj(&mut st, &raw, &inp);
             assert!(ins == (att == 0) && eid.as_ref().is_none_or(|e| e == &id));
             eid = Some(id.clone());
@@ -750,13 +750,13 @@ fn observed_law_failures_and_feed_conflict_replay() {
             fg.finding.message.push('!');
             assert_eq!(etag(&st.read().recheck_mapping_conflict(&fg).expect_err("e")), "mismatch");
             let byp = format!("mapping-bundle:{}", conf.incoming.digest);
-            if att + 1 == dels {
+            if att == dels.saturating_sub(1) {
                 let fo = Observed { id: ObservationId(byp.clone()), provenance: raw.provenance.clone(), input: renc(&conf.incoming).expect("e") };
                 st.inject(&byp, &renc(&fo).expect("e")).expect("i");
             }
             let mut c = qc(st);
             assert_eq!(perr(&mut c, &id), "unsupported");
-            if att + 1 == dels {
+            if att == dels.saturating_sub(1) {
                 let del = c.observe().expect("q").expect("c");
                 assert!(matches!(c.commit(CellCommit::empty().consuming(del.consumed())), Err(CommitError::Host(CellError::UnsupportedMappingProfile))));
                 assert_eq!(perr(&mut c, &byp), "unsupported");

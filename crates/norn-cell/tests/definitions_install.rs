@@ -27,8 +27,8 @@ use norn_ir::{
 };
 use norn_kernel::{LogicalTime, OWNED_ROWS_TYPE};
 use norn_projections::sqlite_ddl::{VERSION_COLUMN, quote_identifier};
-use norn_testkit::expect_test::expect;
 use norn_testkit::hegel;
+use norn_testkit::insta;
 use serde_json::{Value as Json, json};
 
 use super::builders::{delete_row, put_row, writes_batch};

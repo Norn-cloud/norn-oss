@@ -21,7 +21,7 @@ use norn_ir::{
     ExtensionNamespace, InterfaceDef, ObjectTypeDef, ObjectTypeExtension, PropertyTypeDef,
     PropertyTypeName,
 };
-use norn_testkit::{expect_test::expect, hegel};
+use norn_testkit::{hegel, insta};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -217,27 +217,6 @@ fn assert_model_codes(
     );
 }
 
-const INTERFACE_GRAPH_DIAGNOSTICS: norn_testkit::expect_test::Expect = expect![[r"
-        parent member resolves: clean
-        unknown parent: interface.validation.invalid_inheritance /interfaces/0/extends
-        self parent: interface.validation.invalid_inheritance /interfaces/0/extends
-        cyclic parents: interface.validation.invalid_inheritance /interfaces/0/extends | interface.validation.invalid_inheritance /interfaces/1/extends
-        duplicate parent: interface.validation.invalid_inheritance /interfaces/1/extends/1
-        incompatible property: interface.validation.invalid_inheritance /interfaces/1/extends
-        impossible bounds: interface.validation.invalid_inheritance /interfaces/2/extends
-        diamond: clean
-        diamond default: object_type.validation.default_violates_constraint /objectTypes/0/properties/0/default
-        diamond missing property: object_type.validation.missing_interface_property /objectTypes/0/implements/0
-        separate implementors: clean
-        disjoint direct: interface.validation.disjoint_violation /objectTypes/0/implements
-        disjoint symmetric: interface.validation.disjoint_violation /objectTypes/0/implements
-        disjoint through interface: interface.validation.disjoint_violation /objectTypes/0/implements
-        disjoint through supertype: interface.validation.disjoint_violation /objectTypes/1/implements
-        disjoint parents reported once: interface.validation.disjoint_violation /interfaces/2/extends
-        self disjoint reported once: interface.validation.disjoint_violation /interfaces/1/disjointWith/0
-        invalid disjoint declarations: interface.validation.disjoint_violation /interfaces/1/disjointWith/0 | interface.validation.disjoint_violation /interfaces/1/disjointWith/1 | interface.validation.disjoint_violation /interfaces/1/disjointWith/2
-    "]];
-
 #[test]
 fn interface_graph_diagnostics() {
     let base = base();
@@ -299,7 +278,26 @@ fn interface_graph_diagnostics() {
         "self disjoint reported once": [a,{"name":"test.Child","extends":["test.A"],"disjointWith":["test.Child"]}], [{"name":"test.Both","implements":["test.Child"]}];
         "invalid disjoint declarations": [a,{"name":"test.Child","extends":["test.A"],"disjointWith":["test.A","test.A","test.Missing"]}], [];
     }
-    INTERFACE_GRAPH_DIAGNOSTICS.assert_eq(&rows.concat());
+    insta::assert_snapshot!(rows.concat(), @r"
+        parent member resolves: clean
+        unknown parent: interface.validation.invalid_inheritance /interfaces/0/extends
+        self parent: interface.validation.invalid_inheritance /interfaces/0/extends
+        cyclic parents: interface.validation.invalid_inheritance /interfaces/0/extends | interface.validation.invalid_inheritance /interfaces/1/extends
+        duplicate parent: interface.validation.invalid_inheritance /interfaces/1/extends/1
+        incompatible property: interface.validation.invalid_inheritance /interfaces/1/extends
+        impossible bounds: interface.validation.invalid_inheritance /interfaces/2/extends
+        diamond: clean
+        diamond default: object_type.validation.default_violates_constraint /objectTypes/0/properties/0/default
+        diamond missing property: object_type.validation.missing_interface_property /objectTypes/0/implements/0
+        separate implementors: clean
+        disjoint direct: interface.validation.disjoint_violation /objectTypes/0/implements
+        disjoint symmetric: interface.validation.disjoint_violation /objectTypes/0/implements
+        disjoint through interface: interface.validation.disjoint_violation /objectTypes/0/implements
+        disjoint through supertype: interface.validation.disjoint_violation /objectTypes/1/implements
+        disjoint parents reported once: interface.validation.disjoint_violation /interfaces/2/extends
+        self disjoint reported once: interface.validation.disjoint_violation /interfaces/1/disjointWith/0
+        invalid disjoint declarations: interface.validation.disjoint_violation /interfaces/1/disjointWith/0 | interface.validation.disjoint_violation /interfaces/1/disjointWith/1 | interface.validation.disjoint_violation /interfaces/1/disjointWith/2
+    ");
 }
 
 #[test]

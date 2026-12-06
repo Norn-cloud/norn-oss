@@ -38,7 +38,7 @@ use norn_kernel::{
     FactEvent, FactKey, FactMutation, FactVersion, FactWrite, Generation, LogicalTime,
     TransitionGuard,
 };
-use norn_testkit::expect_test::expect;
+use norn_testkit::insta;
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -804,8 +804,7 @@ fn settlement_binds_the_payment_and_quantity_ledger_across_reopen() {
         .split_whitespace()
         .map(|field| stored[field].as_str().expect(field))
         .collect::<Vec<_>>();
-    expect![r#"["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]"#]
-        .assert_eq(&format!("{result:?}"));
+    insta::assert_snapshot!(format!("{result:?}"), @r#"["settled", "pacs.008.001.10", "maker_1", "clear", "POST-1"]"#);
     assert_eq!(stored["screening_digest"].as_str(), Some(digest.0.as_str()));
     assert_eq!(balances(&cell), [750_000, 250_000]);
 
