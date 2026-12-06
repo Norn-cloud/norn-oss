@@ -1,19 +1,9 @@
 //! Interaction rules over a server-driven UI document ("Verified UI").
 //!
-//! A widget's typed UX contract is lowered into base facts (relations over node, page,
-//! item and binding ids). Stratified rules then derive violations. The Datalog executor derives containment, navigation,
-//! and violations from the presentation facts. Server and permission checks stay
-//! server-side: these rules read the document only and add no client-side authority.
-//!
-//! Strata (a relation may only be negated or aggregated from a strictly lower stratum; negating a
-//! base fact such as `!hidden_item` or `!app_page` does not raise a stratum):
-//! - 0, positive over base facts: `ancestor` and `reach` (recursive), `control_edge`, `seed`,
-//!   `bad_label`, `has_dismissal`, `keyboard_close`, `has_invoker`, `restore_ok`, `rendered_item`,
-//!   `used_binding`, `illegal_control`, `no_clear`.
-//! - 1, negation over stratum 0: `named`, `no_keyboard_close`, `no_restore`, `unreachable_page`,
-//!   `missing_control`, `dead_binding`, `kb_trap`; and aggregation (needs `count` in the target
-//!   language): `too_deep`.
-//! - 2, negation over stratum 1: `unnamed` (negates `named`).
+//! Each widget contributes facts about controls, pages, bindings and dialogs.
+//! The Datalog program closes the ancestor and navigation relations, derives
+//! available labels and restore targets, and reports missing controls or paths
+//! through stratified negation. Distinct dialog ancestors determine modal depth.
 //!
 //! What these rules establish is **structural**: a restore target, a close path or a
 //! control exists *in the document*. They do not prove that the target is still mounted

@@ -1,12 +1,10 @@
 //! Auto-wired `RED-TEAM-1` advisory analysis and read-only obligation summary
 //! for `norn check`.
 //!
-//! Runs `norn_checker_wasm::analyze_red_team_json` and
-//! `norn_checker_wasm::analyze_obligations_json` on every admitted artifact
-//! set checked via `norn check` (`--artifacts`, `--source`, and MCP
-//! `norn.check`) and attaches the deterministic reports under the additive
-//! `"redTeam"` and `"obligations"` fields without altering `admitted`,
-//! `receipt`, `receiptSha256`, or the command exit code.
+//! Enrich admitted sets with the scoped analyses used by hosted definition
+//! planning. The top-level reports preserve the CLI output contract and the
+//! verification array retains each candidate scope. Obligation inventories
+//! come from the checker ABI.
 
 use serde_json::Value;
 
