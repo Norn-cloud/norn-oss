@@ -212,172 +212,85 @@ mod tests {
         space.admit(&question, 100).expect("admitted question")
     }
 
+    fn j(raw: &str) -> Value {
+        serde_json::from_str(raw).expect("fixture json")
+    }
+
+    fn env_str(id: &str, kind: &str, ns: &str, payload: &str, deps: &str) -> ArtifactEnvelope {
+        envelope(id, kind, ns, j(payload), j(deps))
+    }
+
     fn observed_link_claim_entity() -> ArtifactEnvelope {
-        envelope(
+        env_str(
             "norn.ObservedLinkClaim.entity",
             "entity",
             "norn",
-            json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "norn.ObservedLinkClaim",
-                    "properties": [
-                        {"id": "observation_id", "type": {"kind": "text"}},
-                        {"id": "source_scope", "type": {"kind": "text"}},
-                        {"id": "source_type", "type": {"kind": "text"}},
-                        {"id": "source_key", "type": {"kind": "text"}},
-                        {"id": "role", "type": {"kind": "text"}},
-                        {"id": "target_type", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                        {"id": "target_key", "type": {"kind": "text"}, "constraints": {"nullable": true}},
-                        {"id": "evidence", "type": {"kind": "text"}}
-                    ]
-                }
-            }),
-            json!([]),
+            r#"{"entityVersion":"2.0","objectType":{"name":"norn.ObservedLinkClaim","properties":[{"id":"observation_id","type":{"kind":"text"}},{"id":"source_scope","type":{"kind":"text"}},{"id":"source_type","type":{"kind":"text"}},{"id":"source_key","type":{"kind":"text"}},{"id":"role","type":{"kind":"text"}},{"id":"target_type","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"target_key","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"evidence","type":{"kind":"text"}}]}}"#,
+            "[]",
         )
     }
 
     fn linked_law_artifacts() -> Vec<ArtifactEnvelope> {
-        let link_claim = observed_link_claim_entity();
-        let iface = envelope(
-            "demo.Trackable.interface",
-            "entity",
-            "demo",
-            json!({"entityVersion": "2.0", "interface": {"name": "demo.Trackable", "properties": [{"id": "id", "type": {"kind": "text"}}]}}),
-            json!([]),
-        );
-        let receipt = envelope(
-            "demo.Receipt.entity",
-            "entity",
-            "demo",
-            json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "demo.Receipt", "implements": ["demo.Trackable"],
-                    "properties": [
-                        {"id": "id", "type": {"kind": "text"}},
-                        {"id": "received_qty", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-                    ]
-                }
-            }),
-            json!([]),
-        );
-        let inspection = envelope(
-            "demo.Inspection.entity",
-            "entity",
-            "demo",
-            json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "demo.Inspection", "implements": ["demo.Trackable"],
-                    "properties": [
-                        {"id": "id", "type": {"kind": "text"}},
-                        {"id": "inspected_qty", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
-                        {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-                    ],
-                    "links": [{"id": "receipt", "target": "demo.Receipt", "cardinality": {"to": "one", "from": "many"}}]
-                }
-            }),
-            json!([]),
-        );
-        let law = envelope(
-            "demo.Inspection.within_receipt.law",
-            "law",
-            "demo",
-            json!({
-                "lawVersion": "0.1", "id": "demo.Inspection.within_receipt", "owner": "demo",
-                "subject": "demo.Inspection",
-                "scope": {"root": {"kind": "entity", "id": "demo.Inspection"}, "objectTypes": ["demo.Inspection"]},
-                "severity": "error", "modality": {"kind": "always"},
-                "condition": "self.receipt != null",
-                "response": {"kind": "predicate", "expression": "self.inspected_qty <= self.receipt.received_qty"},
-                "rationale": "Inspected quantity must not exceed linked receipt quantity.",
-                "provenance": {"source": "authoring_sdk"}
-            }),
-            json!([{"artifactId": "demo.Inspection.entity", "kind": "entity", "required": true, "version": "0.1.0"}]),
-        );
         let source = linked_law_source();
         let mapping = linked_law_mapping(&source);
-        vec![link_claim, iface, receipt, inspection, law, source, mapping]
+        vec![
+            observed_link_claim_entity(),
+            env_str(
+                "demo.Trackable.interface",
+                "entity",
+                "demo",
+                r#"{"entityVersion":"2.0","interface":{"name":"demo.Trackable","properties":[{"id":"id","type":{"kind":"text"}}]}}"#,
+                "[]",
+            ),
+            env_str(
+                "demo.Receipt.entity",
+                "entity",
+                "demo",
+                r#"{"entityVersion":"2.0","objectType":{"name":"demo.Receipt","implements":["demo.Trackable"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"received_qty","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}]}}"#,
+                "[]",
+            ),
+            env_str(
+                "demo.Inspection.entity",
+                "entity",
+                "demo",
+                r#"{"entityVersion":"2.0","objectType":{"name":"demo.Inspection","implements":["demo.Trackable"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"inspected_qty","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}],"links":[{"id":"receipt","target":"demo.Receipt","cardinality":{"to":"one","from":"many"}}]}}"#,
+                "[]",
+            ),
+            env_str(
+                "demo.Inspection.within_receipt.law",
+                "law",
+                "demo",
+                r#"{"lawVersion":"0.1","id":"demo.Inspection.within_receipt","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"condition":"self.receipt != null","response":{"kind":"predicate","expression":"self.inspected_qty <= self.receipt.received_qty"},"rationale":"Inspected quantity must not exceed linked receipt quantity.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
+            ),
+            source,
+            mapping,
+        ]
     }
 
     fn linked_law_source() -> ArtifactEnvelope {
-        envelope(
-            "demo.linked.source",
-            "source_schema",
-            "demo",
-            json!({
-                "format": "norn.source-schema/1",
-                "source": {"system": "synthetic-demo", "instance": "demo", "version": "demo/1"},
-                "observedAt": "2026-11-02T00:00:00Z",
-                "adapter": {"name": "synthetic-record-replay", "version": "0.1.0"},
-                "rawMetadata": {"uri": "synthetic://demo", "sha256": "aa".repeat(32)},
-                "datasets": [
-                    {"id": "Receipt", "nativeName": "Receipt", "kind": "document"},
-                    {"id": "Inspection", "nativeName": "Inspection", "kind": "document"}
-                ],
-                "fields": [
-                    {"dataset": "Receipt", "name": "id", "ordinal": 0, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "Receipt", "name": "received_qty", "ordinal": 1, "nativeType": "Decimal", "typeCandidate": {"type": "decimal", "origin": "declared"}, "required": true},
-                    {"dataset": "Inspection", "name": "id", "ordinal": 0, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "Inspection", "name": "receipt_id", "ordinal": 1, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "Inspection", "name": "inspected_qty", "ordinal": 2, "nativeType": "Decimal", "typeCandidate": {"type": "decimal", "origin": "declared"}, "required": true},
-                    {"dataset": "Inspection", "name": "occurred_at", "ordinal": 3, "nativeType": "Timestamp", "typeCandidate": {"type": "datetime", "origin": "declared"}, "required": true}
-                ],
-                "codeSets": [],
-                "constraints": [
-                    {"id": "pk_r", "kind": "primary_key", "dataset": "Receipt", "fields": ["id"], "origin": "declared"},
-                    {"id": "pk_i", "kind": "primary_key", "dataset": "Inspection", "fields": ["id"], "origin": "declared"}
-                ]
-            }),
-            json!([]),
-        )
+        let mut p = j(
+            r#"{"format":"norn.source-schema/1","source":{"system":"synthetic-demo","instance":"demo","version":"demo/1"},"observedAt":"2026-11-02T00:00:00Z","adapter":{"name":"synthetic-record-replay","version":"0.1.0"},"rawMetadata":{"uri":"synthetic://demo","sha256":""},"datasets":[{"id":"Receipt","nativeName":"Receipt","kind":"document"},{"id":"Inspection","nativeName":"Inspection","kind":"document"}],"fields":[{"dataset":"Receipt","name":"id","ordinal":0,"nativeType":"Text","typeCandidate":{"type":"string","origin":"declared"},"required":true},{"dataset":"Receipt","name":"received_qty","ordinal":1,"nativeType":"Decimal","typeCandidate":{"type":"decimal","origin":"declared"},"required":true},{"dataset":"Inspection","name":"id","ordinal":0,"nativeType":"Text","typeCandidate":{"type":"string","origin":"declared"},"required":true},{"dataset":"Inspection","name":"receipt_id","ordinal":1,"nativeType":"Text","typeCandidate":{"type":"string","origin":"declared"},"required":true},{"dataset":"Inspection","name":"inspected_qty","ordinal":2,"nativeType":"Decimal","typeCandidate":{"type":"decimal","origin":"declared"},"required":true},{"dataset":"Inspection","name":"occurred_at","ordinal":3,"nativeType":"Timestamp","typeCandidate":{"type":"datetime","origin":"declared"},"required":true}],"codeSets":[],"constraints":[{"id":"pk_r","kind":"primary_key","dataset":"Receipt","fields":["id"],"origin":"declared"},{"id":"pk_i","kind":"primary_key","dataset":"Inspection","fields":["id"],"origin":"declared"}]}"#,
+        );
+        p["rawMetadata"]["sha256"] = json!("aa".repeat(32));
+        envelope("demo.linked.source", "source_schema", "demo", p, json!([]))
     }
 
     fn linked_law_mapping(source: &ArtifactEnvelope) -> ArtifactEnvelope {
         let pin = norn_checker::ArtifactRef::of(source).expect("source pin");
+        let mut p = j(
+            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Trackable.interface"],"maps":[{"id":"receipt","source":{"dataset":"Receipt"},"target":{"entity":"demo.Receipt.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Receipt/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"received_qty","value":"input.received_qty"}]},{"id":"inspection","source":{"dataset":"Inspection"},"target":{"entity":"demo.Inspection.entity","interface":"demo.Trackable.interface"},"subject":"input.id","sourceRecord":"'demo/Inspection/' + input.id","links":[{"link":"receipt","key":"input.receipt_id","targetMap":"receipt"}],"properties":[{"property":"id","value":"input.id"},{"property":"inspected_qty","value":"input.inspected_qty"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        );
+        p["source"] =
+            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         envelope(
             "demo.linked.mapping",
             "mapping",
             "demo",
-            json!({
-                "format": "norn.mapping/1",
-                "extensions": {"norn.mapping.generic/1.0.0": {"parity": "unqualified"}},
-                "source": {"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256},
-                "interfaces": ["demo.Trackable.interface"],
-                "maps": [
-                    {
-                        "id": "receipt",
-                        "source": {"dataset": "Receipt"},
-                        "target": {"entity": "demo.Receipt.entity", "interface": "demo.Trackable.interface"},
-                        "subject": "input.id",
-                        "sourceRecord": "'demo/Receipt/' + input.id",
-                        "properties": [
-                            {"property": "id", "value": "input.id"},
-                            {"property": "received_qty", "value": "input.received_qty"}
-                        ]
-                    },
-                    {
-                        "id": "inspection",
-                        "source": {"dataset": "Inspection"},
-                        "target": {"entity": "demo.Inspection.entity", "interface": "demo.Trackable.interface"},
-                        "subject": "input.id",
-                        "sourceRecord": "'demo/Inspection/' + input.id",
-                        "links": [{"link": "receipt", "key": "input.receipt_id", "targetMap": "receipt"}],
-                        "properties": [
-                            {"property": "id", "value": "input.id"},
-                            {"property": "inspected_qty", "value": "input.inspected_qty"},
-                            {"property": "occurred_at", "value": "timestamp(input.occurred_at)"}
-                        ]
-                    }
-                ]
-            }),
-            json!([
-                {"artifactId": "demo.linked.source", "kind": "source_schema", "required": true, "version": "0.1.0"},
-                {"artifactId": "demo.Trackable.interface", "kind": "entity", "required": true, "version": "0.1.0"},
-                {"artifactId": "demo.Receipt.entity", "kind": "entity", "required": true, "version": "0.1.0"},
-                {"artifactId": "demo.Inspection.entity", "kind": "entity", "required": true, "version": "0.1.0"}
-            ]),
+            p,
+            j(
+                r#"[{"artifactId":"demo.linked.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Trackable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Receipt.entity","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
+            ),
         )
     }
 
@@ -397,29 +310,46 @@ mod tests {
         );
     }
 
+    fn put_linked(cell: &mut ObsCell, ds: &str, id: &str, ver: &str, rec: &Value) {
+        let ev = format!("ev-{ds}-{id}-{ver}");
+        assert!(ingest(cell, "demo.linked.mapping", ds, id, &ev, ver, rec));
+    }
+
+    fn put_inv(cell: &mut ObsCell, id: &str, ver: &str, rec: &Value) {
+        let ev = format!("ev-inv-{id}-{ver}");
+        assert!(ingest(
+            cell,
+            "demo.inv.mapping",
+            "Invoice",
+            id,
+            &ev,
+            ver,
+            rec
+        ));
+    }
+
+    fn eval_k(
+        cell: &ObsCell,
+        plan: &QuestionPlan,
+        k: KnowledgeCutoff,
+    ) -> norn_cell::compute::QueryResult {
+        cell.store()
+            .evaluate_question_known_at(plan, query_context(k.recorded_at.as_millis()), k, |_| {
+                Ok(true)
+            })
+            .expect("known_at")
+            .result
+    }
+
     fn assert_k3_to_k6_mutations_still_fail_closed(
         cell: &mut ObsCell,
         plan: &QuestionPlan,
         k1: KnowledgeCutoff,
     ) {
-        assert!(ingest(
-            cell,
-            "demo.linked.mapping",
-            "Receipt",
-            "R2",
-            "ev-r2-1",
-            "1",
-            &json!({"id": "R2", "received_qty": "25.00"}),
-        ));
-        assert!(ingest(
-            cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I1",
-            "ev-i1-2",
-            "2",
-            &json!({"id": "I1", "receipt_id": "R2", "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
+        let r2 = json!({"id": "R2", "received_qty": "25.00"});
+        let i1_2 = json!({"id": "I1", "receipt_id": "R2", "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(cell, "Receipt", "R2", "1", &r2);
+        put_linked(cell, "Inspection", "I1", "2", &i1_2);
         assert_cutoff_refused_unsupported(cell, plan, k1);
 
         let link_ver = cell
@@ -465,15 +395,8 @@ mod tests {
             ..CellCommit::empty()
         })
         .expect("delete I1");
-        assert!(ingest(
-            cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I1",
-            "ev-i1-3",
-            "3",
-            &json!({"id": "I1", "receipt_id": "R2", "inspected_qty": "5.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
+        let i1_3 = json!({"id": "I1", "receipt_id": "R2", "inspected_qty": "5.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(cell, "Inspection", "I1", "3", &i1_3);
         assert_cutoff_refused_unsupported(cell, plan, k1);
     }
 
@@ -487,25 +410,10 @@ mod tests {
             "demo.inspected_week",
         );
         let (mut cell, _dir) = open_cell(&artifacts, "linked_asof");
-
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Receipt",
-            "R1",
-            "ev-r1-1",
-            "1",
-            &json!({"id": "R1", "received_qty": "10.00"}),
-        ));
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I1",
-            "ev-i1-1",
-            "1",
-            &json!({"id": "I1", "receipt_id": "R1", "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
+        let r1 = json!({"id": "R1", "received_qty": "10.00"});
+        let i1 = json!({"id": "I1", "receipt_id": "R1", "inspected_qty": "15.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_linked(&mut cell, "Receipt", "R1", "1", &r1);
+        put_linked(&mut cell, "Inspection", "I1", "1", &i1);
         let k1 = last_cutoff(&cell);
         let live_k1 = cell
             .store()
@@ -516,16 +424,8 @@ mod tests {
         assert!(live_k1.exclusions.contains_key("I1"), "{live_k1:?}");
         assert_eq!(live_k1.rows.len(), 0);
         assert_cutoff_refused_unsupported(&cell, &plan, k1);
-
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Receipt",
-            "R1",
-            "ev-r1-2",
-            "2",
-            &json!({"id": "R1", "received_qty": "20.00"}),
-        ));
+        let r1_2 = json!({"id": "R1", "received_qty": "20.00"});
+        put_linked(&mut cell, "Receipt", "R1", "2", &r1_2);
         let live_k2 = cell
             .store()
             .evaluate_question(&plan, query_context(CLOCK + 50_000), |_| Ok(true))
@@ -533,101 +433,55 @@ mod tests {
         assert_eq!(live_k2.exclusions, BTreeMap::new());
         assert_eq!(live_k2.rows.len(), 1);
         assert_cutoff_refused_unsupported(&cell, &plan, k1);
-
         assert_k3_to_k6_mutations_still_fail_closed(&mut cell, &plan, k1);
     }
 
     fn pure_property_law_artifacts() -> Vec<ArtifactEnvelope> {
-        let iface = envelope(
-            "demo.Billable.interface",
-            "entity",
-            "demo",
-            json!({"entityVersion": "2.0", "interface": {"name": "demo.Billable", "properties": [{"id": "id", "type": {"kind": "text"}}]}}),
-            json!([]),
+        let mut src = j(
+            r#"{"format":"norn.source-schema/1","source":{"system":"synthetic-demo","instance":"demo","version":"demo/1"},"observedAt":"2026-11-02T00:00:00Z","adapter":{"name":"synthetic-record-replay","version":"0.1.0"},"rawMetadata":{"uri":"synthetic://inv","sha256":""},"datasets":[{"id":"Invoice","nativeName":"Invoice","kind":"document"}],"fields":[{"dataset":"Invoice","name":"id","ordinal":0,"nativeType":"Text","typeCandidate":{"type":"string","origin":"declared"},"required":true},{"dataset":"Invoice","name":"amount","ordinal":1,"nativeType":"Decimal","typeCandidate":{"type":"decimal","origin":"declared"},"required":true},{"dataset":"Invoice","name":"occurred_at","ordinal":2,"nativeType":"Timestamp","typeCandidate":{"type":"datetime","origin":"declared"},"required":true}],"codeSets":[],"constraints":[{"id":"pk_inv","kind":"primary_key","dataset":"Invoice","fields":["id"],"origin":"declared"}]}"#,
         );
-        let invoice = envelope(
-            "demo.Invoice.entity",
-            "entity",
-            "demo",
-            json!({
-                "entityVersion": "2.0",
-                "objectType": {
-                    "name": "demo.Invoice", "implements": ["demo.Billable"],
-                    "properties": [
-                        {"id": "id", "type": {"kind": "text"}},
-                        {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
-                        {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-                    ]
-                }
-            }),
-            json!([]),
-        );
-        let law = envelope(
-            "demo.Invoice.non_negative.law",
-            "law",
-            "demo",
-            json!({
-                "lawVersion": "0.1", "id": "demo.Invoice.non_negative", "owner": "demo",
-                "subject": "demo.Invoice",
-                "scope": {"root": {"kind": "entity", "id": "demo.Invoice"}, "objectTypes": ["demo.Invoice"]},
-                "severity": "error", "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.amount >= 0"},
-                "rationale": "Invoice amounts must be non-negative.",
-                "provenance": {"source": "authoring_sdk"}
-            }),
-            json!([{"artifactId": "demo.Invoice.entity", "kind": "entity", "required": true, "version": "0.1.0"}]),
-        );
-        let source = envelope(
-            "demo.inv.source",
-            "source_schema",
-            "demo",
-            json!({
-                "format": "norn.source-schema/1",
-                "source": {"system": "synthetic-demo", "instance": "demo", "version": "demo/1"},
-                "observedAt": "2026-11-02T00:00:00Z",
-                "adapter": {"name": "synthetic-record-replay", "version": "0.1.0"},
-                "rawMetadata": {"uri": "synthetic://inv", "sha256": "bb".repeat(32)},
-                "datasets": [{"id": "Invoice", "nativeName": "Invoice", "kind": "document"}],
-                "fields": [
-                    {"dataset": "Invoice", "name": "id", "ordinal": 0, "nativeType": "Text", "typeCandidate": {"type": "string", "origin": "declared"}, "required": true},
-                    {"dataset": "Invoice", "name": "amount", "ordinal": 1, "nativeType": "Decimal", "typeCandidate": {"type": "decimal", "origin": "declared"}, "required": true},
-                    {"dataset": "Invoice", "name": "occurred_at", "ordinal": 2, "nativeType": "Timestamp", "typeCandidate": {"type": "datetime", "origin": "declared"}, "required": true}
-                ],
-                "codeSets": [],
-                "constraints": [{"id": "pk_inv", "kind": "primary_key", "dataset": "Invoice", "fields": ["id"], "origin": "declared"}]
-            }),
-            json!([]),
-        );
+        src["rawMetadata"]["sha256"] = json!("bb".repeat(32));
+        let source = envelope("demo.inv.source", "source_schema", "demo", src, json!([]));
         let pin = norn_checker::ArtifactRef::of(&source).expect("source pin");
+        let mut map = j(
+            r#"{"format":"norn.mapping/1","extensions":{"norn.mapping.generic/1.0.0":{"parity":"unqualified"}},"source":{},"interfaces":["demo.Billable.interface"],"maps":[{"id":"invoice","source":{"dataset":"Invoice"},"target":{"entity":"demo.Invoice.entity","interface":"demo.Billable.interface"},"subject":"input.id","sourceRecord":"'demo/Invoice/' + input.id","properties":[{"property":"id","value":"input.id"},{"property":"amount","value":"input.amount"},{"property":"occurred_at","value":"timestamp(input.occurred_at)"}]}]}"#,
+        );
+        map["source"] =
+            json!({"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256});
         let mapping = envelope(
             "demo.inv.mapping",
             "mapping",
             "demo",
-            json!({
-                "format": "norn.mapping/1",
-                "extensions": {"norn.mapping.generic/1.0.0": {"parity": "unqualified"}},
-                "source": {"schemaId": pin.artifact_id, "version": pin.version, "sha256": pin.sha256},
-                "interfaces": ["demo.Billable.interface"],
-                "maps": [{
-                    "id": "invoice",
-                    "source": {"dataset": "Invoice"},
-                    "target": {"entity": "demo.Invoice.entity", "interface": "demo.Billable.interface"},
-                    "subject": "input.id",
-                    "sourceRecord": "'demo/Invoice/' + input.id",
-                    "properties": [
-                        {"property": "id", "value": "input.id"},
-                        {"property": "amount", "value": "input.amount"},
-                        {"property": "occurred_at", "value": "timestamp(input.occurred_at)"}
-                    ]
-                }]
-            }),
-            json!([
-                {"artifactId": "demo.inv.source", "kind": "source_schema", "required": true, "version": "0.1.0"},
-                {"artifactId": "demo.Billable.interface", "kind": "entity", "required": true, "version": "0.1.0"},
-                {"artifactId": "demo.Invoice.entity", "kind": "entity", "required": true, "version": "0.1.0"}
-            ]),
+            map,
+            j(
+                r#"[{"artifactId":"demo.inv.source","kind":"source_schema","required":true,"version":"0.1.0"},{"artifactId":"demo.Billable.interface","kind":"entity","required":true,"version":"0.1.0"},{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
+            ),
         );
-        vec![iface, invoice, law, source, mapping]
+        vec![
+            env_str(
+                "demo.Billable.interface",
+                "entity",
+                "demo",
+                r#"{"entityVersion":"2.0","interface":{"name":"demo.Billable","properties":[{"id":"id","type":{"kind":"text"}}]}}"#,
+                "[]",
+            ),
+            env_str(
+                "demo.Invoice.entity",
+                "entity",
+                "demo",
+                r#"{"entityVersion":"2.0","objectType":{"name":"demo.Invoice","implements":["demo.Billable"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}]}}"#,
+                "[]",
+            ),
+            env_str(
+                "demo.Invoice.non_negative.law",
+                "law",
+                "demo",
+                r#"{"lawVersion":"0.1","id":"demo.Invoice.non_negative","owner":"demo","subject":"demo.Invoice","scope":{"root":{"kind":"entity","id":"demo.Invoice"},"objectTypes":["demo.Invoice"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.amount >= 0"},"rationale":"Invoice amounts must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+                r#"[{"artifactId":"demo.Invoice.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
+            ),
+            source,
+            mapping,
+        ]
     }
 
     #[test]
@@ -635,46 +489,24 @@ mod tests {
         let artifacts = pure_property_law_artifacts();
         let plan = admit_weekly_sum(&artifacts, "demo.Invoice", "amount", "demo.invoice_week");
         let (mut cell, _dir) = open_cell(&artifacts, "pure_prop_asof");
-
-        assert!(ingest(
-            &mut cell,
-            "demo.inv.mapping",
-            "Invoice",
-            "INV-BAD",
-            "ev-bad-1",
-            "1",
-            &json!({"id": "INV-BAD", "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
-        assert!(ingest(
-            &mut cell,
-            "demo.inv.mapping",
-            "Invoice",
-            "INV-GOOD",
-            "ev-good-1",
-            "1",
-            &json!({"id": "INV-GOOD", "amount": "100.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
+        let bad =
+            json!({"id": "INV-BAD", "amount": "-50.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        let good =
+            json!({"id": "INV-GOOD", "amount": "100.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_inv(&mut cell, "INV-BAD", "1", &bad);
+        put_inv(&mut cell, "INV-GOOD", "1", &good);
         let k1 = last_cutoff(&cell);
-        let before = cell
-            .store()
-            .evaluate_question_known_at(
-                &plan,
-                query_context(k1.recorded_at.as_millis()),
-                k1,
-                |_| Ok(true),
-            )
-            .expect("K1 before mutations");
-        assert!(before.result.exclusions.contains_key("INV-BAD"));
+        let before = eval_k(&cell, &plan, k1);
+        assert!(before.exclusions.contains_key("INV-BAD"));
         assert_eq!(
-            before.result.rows.values().next().expect("bucket").totals[0].canonical(),
+            before.rows.values().next().expect("b").totals[0].canonical(),
             "100"
         );
-
         let bad_ver = cell
             .store()
             .read()
             .version(MAIN_WORLD, "demo.Invoice", "INV-BAD")
-            .expect("version");
+            .expect("v");
         cell.advance_to(LogicalTime::from_millis(CLOCK + 50_000));
         cell.commit(CellCommit {
             writes: vec![FactWrite {
@@ -685,53 +517,29 @@ mod tests {
             ..CellCommit::empty()
         })
         .expect("delete INV-BAD");
-        assert!(ingest(
-            &mut cell,
-            "demo.inv.mapping",
-            "Invoice",
-            "INV-BAD",
-            "ev-bad-2",
-            "2",
-            &json!({"id": "INV-BAD", "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"}),
-        ));
+        let bad2 =
+            json!({"id": "INV-BAD", "amount": "40.00", "occurred_at": "2026-07-07T10:00:00Z"});
+        put_inv(&mut cell, "INV-BAD", "2", &bad2);
         let live_after = cell
             .store()
             .evaluate_question(&plan, query_context(CLOCK + 90_000), |_| Ok(true))
             .expect("live after recreation");
         assert_eq!(live_after.exclusions.len(), 0);
         assert_eq!(
-            live_after.rows.values().next().expect("bucket").totals[0].canonical(),
+            live_after.rows.values().next().expect("b").totals[0].canonical(),
             "140"
         );
-
-        let after = cell
-            .store()
-            .evaluate_question_known_at(
-                &plan,
-                query_context(k1.recorded_at.as_millis()),
-                k1,
-                |_| Ok(true),
-            )
-            .expect("K1 after deletion and recreation");
-        assert_eq!(after.result, before.result);
+        assert_eq!(eval_k(&cell, &plan, k1), before);
     }
 
     fn mixed_law_artifacts() -> Vec<ArtifactEnvelope> {
         let mut artifacts = linked_law_artifacts();
-        artifacts.push(envelope(
+        artifacts.push(env_str(
             "demo.Inspection.non_negative.law",
             "law",
             "demo",
-            json!({
-                "lawVersion": "0.1", "id": "demo.Inspection.non_negative", "owner": "demo",
-                "subject": "demo.Inspection",
-                "scope": {"root": {"kind": "entity", "id": "demo.Inspection"}, "objectTypes": ["demo.Inspection"]},
-                "severity": "error", "modality": {"kind": "always"},
-                "response": {"kind": "predicate", "expression": "self.inspected_qty >= 0"},
-                "rationale": "Inspected quantity must be non-negative.",
-                "provenance": {"source": "authoring_sdk"}
-            }),
-            json!([{"artifactId": "demo.Inspection.entity", "kind": "entity", "required": true, "version": "0.1.0"}]),
+            r#"{"lawVersion":"0.1","id":"demo.Inspection.non_negative","owner":"demo","subject":"demo.Inspection","scope":{"root":{"kind":"entity","id":"demo.Inspection"},"objectTypes":["demo.Inspection"]},"severity":"error","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.inspected_qty >= 0"},"rationale":"Inspected quantity must be non-negative.","provenance":{"source":"authoring_sdk"}}"#,
+            r#"[{"artifactId":"demo.Inspection.entity","kind":"entity","required":true,"version":"0.1.0"}]"#,
         ));
         artifacts
     }
@@ -749,68 +557,19 @@ mod tests {
         let r1 = json!({"id": "R1", "received_qty": "10.00"});
         let bad = json!({"id": "I-NEG", "receipt_id": "R1", "inspected_qty": "-5.00", "occurred_at": "2026-07-07T10:00:00Z"});
         let ok = json!({"id": "I-OK", "receipt_id": "R1", "inspected_qty": "8.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Receipt",
-            "R1",
-            "ev-r1-1",
-            "1",
-            &r1
-        ));
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I-NEG",
-            "ev-ineg-1",
-            "1",
-            &bad
-        ));
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I-OK",
-            "ev-iok-1",
-            "1",
-            &ok
-        ));
+        put_linked(&mut cell, "Receipt", "R1", "1", &r1);
+        put_linked(&mut cell, "Inspection", "I-NEG", "1", &bad);
+        put_linked(&mut cell, "Inspection", "I-OK", "1", &ok);
         let k1 = last_cutoff(&cell);
-        let before = cell
-            .store()
-            .evaluate_question_known_at(
-                &plan,
-                query_context(k1.recorded_at.as_millis()),
-                k1,
-                |_| Ok(true),
-            )
-            .expect("pure-property finding on mixed-law entity must not trip unrelated linked law");
-        assert!(before.result.exclusions.contains_key("I-NEG"));
+        let before = eval_k(&cell, &plan, k1);
+        assert!(before.exclusions.contains_key("I-NEG"));
         assert_eq!(
-            before.result.rows.values().next().expect("bucket").totals[0].canonical(),
+            before.rows.values().next().expect("b").totals[0].canonical(),
             "8"
         );
         let fixed = json!({"id": "I-NEG", "receipt_id": "R1", "inspected_qty": "3.00", "occurred_at": "2026-07-07T10:00:00Z"});
-        assert!(ingest(
-            &mut cell,
-            "demo.linked.mapping",
-            "Inspection",
-            "I-NEG",
-            "ev-ineg-2",
-            "2",
-            &fixed
-        ));
-        let after = cell
-            .store()
-            .evaluate_question_known_at(
-                &plan,
-                query_context(k1.recorded_at.as_millis()),
-                k1,
-                |_| Ok(true),
-            )
-            .expect("K1 remains reproducible after K2 fix");
-        assert_eq!(after.result, before.result);
+        put_linked(&mut cell, "Inspection", "I-NEG", "2", &fixed);
+        assert_eq!(eval_k(&cell, &plan, k1), before);
     }
 
     #[test]

@@ -2252,8 +2252,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             version: row.version,
             values: record.map(|record| record.values),
         };
-        let hash = hash_json(&snapshot)?;
-        self.conn.execute(&format!("INSERT INTO \"{}\" (\"world\", \"root_type\", \"object_type\", \"id\", \"version\", \"commit_seq\", \"snapshot\", \"hash\") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", crate::system::FACT_VALUES), params![self.world, root, row.object_type, row.key, to_i64(row.version, "fact version")?, self.commit_seq_sql()?, canonical_json(&snapshot)?, hash])?;
+        let seq = self.commit_seq_sql()?;
+        let hash = crate::history::record_fact_snapshot(self.conn, self.model, &snapshot, seq)?;
         self.pending_snapshot_digests
             .insert((root, row.key.clone(), row.version), hash.clone());
         Ok(hash)
