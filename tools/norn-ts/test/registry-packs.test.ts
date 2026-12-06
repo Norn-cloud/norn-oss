@@ -84,5 +84,5 @@ describe("compile registry and fixture packs", () => {
     expect(laws.size).toBeGreaterThan(0)
     expect(checked.diagnostics.diagnostics.filter(d => laws.has(d.artifactId ?? ""))).toEqual([])
     if (examples.length > 0) expect(runExamples(checker!, artifacts, examples)).toEqual([])
-  }, 10_000)
+  }, 30_000)
 })

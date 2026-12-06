@@ -525,6 +525,7 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
             json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}}),
         ),
         ("norn_optimize", json!({"kind": "lp"})),
+        ("norn_compose_questions", json!({"sql": "SELECT 1", "inputs": []})),
         (
             "norn_call_action",
             json!({"action": action, "input": {"id": object}}),
