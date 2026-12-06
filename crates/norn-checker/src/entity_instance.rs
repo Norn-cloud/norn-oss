@@ -491,6 +491,8 @@ impl EffectiveProperty {
                 default: None,
                 markings: Vec::new(),
                 computed: None,
+                currency_field: None,
+                semantic_unit: None,
             };
             let resolved = crate::property_types::resolve_type(
                 &member.property_type,
@@ -502,11 +504,7 @@ impl EffectiveProperty {
             let nullable = constraints.iter().any(|value| value.nullable);
             let kind = resolved_kind(&resolved);
             let mut effective = Self::new(&property, kind, constraints, nullable);
-            effective.markings = resolved
-                .markings
-                .iter()
-                .map(|marking| (*marking).clone())
-                .collect();
+            effective.markings = resolved.markings.iter().map(|m| (*m).clone()).collect();
             effective.prepare_record_bounded(catalog, depth.saturating_add(1), remaining);
             self.record_members.push(effective);
         }

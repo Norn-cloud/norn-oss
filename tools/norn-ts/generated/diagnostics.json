@@ -177,11 +177,43 @@
       "no_fix": null
     },
     {
+      "code": "anchoring.domain.bare_process_escape",
+      "tier": "T3",
+      "severity": "error",
+      "message": "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics",
+      "fix": "Extend an L2 foundation type or implement a concrete REA/domain interface (such as core.EconomicEvent, core.Resource, core.Commitment, core.TimeInterval, core.Agent, core.Observation, gov.Approval, or agree.Agreement) instead of anchoring solely to bare core.Process.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.domain.materialized_projection_object",
+      "tier": "T3",
+      "severity": "error",
+      "message": "domain object type {object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor",
+      "fix": "Replace this materialized read-only projection object with a declarative View, Transform, Question, or Fork, or anchor it to a write-backed REA, Commitment, or Evidence type.",
+      "no_fix": null
+    },
+    {
       "code": "anchoring.domain.unanchored_object",
       "tier": "T3",
       "severity": "error",
       "message": "domain object type {object_type} does not transitively implement or extend any L1/L2 foundation interface or type",
       "fix": "Compose an L1/L2 foundation interface (such as core.Observation, core.EconomicEvent, core.Resource, core.Agent, core.Commitment, core.TimeInterval, gov.Approval, org.OrgUnit, location.Site, or core.TaxonomyTerm), or move static lookup tables to shared PropertyType enums or Setting artifacts.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.domain.unprovenanced_observation",
+      "tier": "T3",
+      "severity": "error",
+      "message": "domain object type {object_type} anchors to core.Observation without a MappingIR ingest, source provenance fields, or L2 observation or evidence ancestry",
+      "fix": "Target this core.Observation object from a MappingIR external ingest, declare explicit source provenance properties (such as source_ref, source_system, observed_at, or provenance), or extend an L2 observation/evidence type instead of using core.Observation for unbacked snapshots.",
+      "no_fix": null
+    },
+    {
+      "code": "anchoring.domain.workflow_wrapper_bloat",
+      "tier": "T3",
+      "severity": "error",
+      "message": "domain object type {object_type} duplicates an approval or review lifecycle without composing gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement",
+      "fix": "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object.",
       "no_fix": null
     },
     {
@@ -5945,6 +5977,14 @@
       "no_fix": null
     },
     {
+      "code": "widget.ontology.raw_value_escape",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget performs unsealed raw payload access or client-side collection aggregation at {detail}",
+      "fix": "Replace unsealed raw payload access or client-side aggregation with a declarative backend View, Transform, Question, or sealed UiSemanticAnchor token binding.",
+      "no_fix": null
+    },
+    {
       "code": "widget.ontology.substructural_double_fire",
       "tier": "T3",
       "severity": "error",
@@ -5966,6 +6006,22 @@
       "severity": "error",
       "message": "widget slot {slot} renders measure property {property} on {object_type} without binding unit or currency",
       "fix": "Set bindsUnitOrCurrency to true on the MeasureDisplay semantic anchor and render the authoritative unit or ISO 4217 currency.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.ontology.unbound_trait",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget references ontology type {object_type} carrying trait {trait_name} without a corresponding UiSemanticAnchor",
+      "fix": "Declare the required UiSemanticAnchor (ApprovalGate, MeasureDisplay, IntervalView, ProvenanceTrigger, LifecycleBadge, or ActionTrigger) for every referenced ontology trait.",
+      "no_fix": null
+    },
+    {
+      "code": "widget.tier2.unwaived",
+      "tier": "T3",
+      "severity": "error",
+      "message": "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {detail}",
+      "fix": "Use a Tier-1 catalog_t1 trait template for standard approval inboxes, CRUD action forms, and object explorers, or supply a structured tier2Waiver with reason and justification for specialized escape hatches.",
       "no_fix": null
     },
     {

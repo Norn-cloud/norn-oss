@@ -86,6 +86,29 @@ impl<V: CommitView + ?Sized> LinkTargets for CommitLinks<'_, '_, '_, V> {
         }
         self.target_row(&key.target, None)
     }
+    fn targets(&mut self, link: &str) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
+        let mut found = Vec::new();
+        let edges = self
+            .post
+            .incident(&self.subject)
+            .map_err(|e| self.map_error(e))?;
+        for key in edges.iter() {
+            if key.source != self.subject || key.link != link {
+                continue;
+            }
+            let Some(target) = self.target_row(&key.target, None)? else {
+                continue;
+            };
+            if found.len() >= MAX_LINK_LAW_SUBJECTS {
+                return Err(LawEvaluationError::LinkFanOutExceeded {
+                    target: format!("{}/{}", self.subject.object_type.as_str(), self.subject.key),
+                    limit: MAX_LINK_LAW_SUBJECTS,
+                });
+            }
+            found.push(target);
+        }
+        Ok(found)
+    }
     fn sources(
         &mut self,
         _role: &str,

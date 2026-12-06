@@ -60,6 +60,34 @@ impl<S: SqlEngine> LinkTargets for CurrentLinks<'_, '_, S> {
         }))
     }
 
+    fn targets(&mut self, link: &str) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
+        let subject_type = self.subject.object_type.as_str();
+        let edges = self
+            .reader
+            .links_touching(self.world, subject_type, &self.subject.key)
+            .map_err(|error| unreadable(link, error))?;
+        let mut found = Vec::new();
+        for edge in edges {
+            if edge.link != link
+                || edge.source != self.subject.key
+                || !self.reader.model().is_a(subject_type, &edge.source_type)
+            {
+                continue;
+            }
+            let record = self
+                .reader
+                .object(self.world, &edge.target_type, &edge.target)
+                .map_err(|error| unreadable(link, error))?
+                .ok_or_else(|| unreadable(link, "a target is absent"))?;
+            found.push(LinkedTarget {
+                key: FactKey::new(record.object_type.as_str(), record.id.clone()),
+                version: record.version,
+                values: record.values,
+            });
+        }
+        Ok(found)
+    }
+
     fn sources(
         &mut self,
         role: &str,
@@ -130,6 +158,10 @@ impl<S: SqlEngine> LinkTargets for PinnedLinks<'_, '_, S> {
         }))
     }
 
+    fn targets(&mut self, link: &str) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
+        self.sources(link, &ObjectTypeName(String::new()), link)
+    }
+
     fn sources(
         &mut self,
         role: &str,
@@ -189,6 +221,14 @@ impl LinkTargets for FailClosedAsOfLinks {
         self.attempted = true;
         Err(LawEvaluationError::Unsupported(format!(
             "ASOF-KNOWLEDGE-1: link `{link}` cannot be evaluated at knowledge frontier {} without cutoff-indexed link history",
+            self.frontier
+        )))
+    }
+
+    fn targets(&mut self, link: &str) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
+        self.attempted = true;
+        Err(LawEvaluationError::Unsupported(format!(
+            "ASOF-KNOWLEDGE-1: to-many link `{link}` cannot be evaluated at knowledge frontier {} without cutoff-indexed link history",
             self.frontier
         )))
     }

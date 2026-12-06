@@ -83,7 +83,7 @@ use input::{build_action_commands, check_action_record_size};
 use owned_rows::commit_parent_rows;
 use receipt::{consume_receipt, precondition_read_refusal};
 use slice::{authorize_slice_type, reference_read_proof};
-use transition::commit_transition;
+use transition::{action_record_with_transition, commit_transition};
 use types::{EnvelopePolicy, Pending};
 use upsert::commit_upsert;
 
@@ -691,33 +691,6 @@ where
             }
         }),
     }
-}
-
-fn action_record_with_transition(
-    record: ActionCallRecord,
-    events: &[FactEvent],
-) -> ActionCallRecord {
-    events
-        .iter()
-        .find_map(|event| match event {
-            FactEvent::Transitioned { key, from, to, .. } if *key == record.object => {
-                Some(ActionCallRecord {
-                    from: from.clone(),
-                    to: to.clone(),
-                    ..record.clone()
-                })
-            }
-            FactEvent::Transitioned { .. }
-            | FactEvent::CommandEnqueued { .. }
-            | FactEvent::NamingSeriesAllocated { .. }
-            | FactEvent::NamingSeriesCounterSeeded { .. }
-            | FactEvent::Created { .. }
-            | FactEvent::Set { .. }
-            | FactEvent::Modified { .. }
-            | FactEvent::Deleted { .. }
-            | FactEvent::InvariantRefused { .. } => None,
-        })
-        .unwrap_or(record)
 }
 
 fn check_action_turn_meter<X>(

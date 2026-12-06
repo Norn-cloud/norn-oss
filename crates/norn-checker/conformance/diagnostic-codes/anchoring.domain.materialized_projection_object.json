@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.materialized_projection_object",
+  "message": "domain object type {object_type} materializes a read-only projection or snapshot without a write-backed REA, Commitment, or Evidence anchor",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

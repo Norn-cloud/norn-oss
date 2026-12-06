@@ -276,8 +276,8 @@ pub use widget_ux::{
     WidgetOverride, WidgetOverrideValue, WidgetPage, WidgetPageBounds, WidgetPageRef,
     WidgetRefusalCategory, WidgetRoute, WidgetRouteParameter, WidgetSection, WidgetSectionKind,
     WidgetSelectionMode, WidgetShellHandlers, WidgetSort, WidgetSortDirection, WidgetStateRole,
-    WidgetTrust, WidgetUx, WidgetUxActionBinding, WidgetValueType, WidgetVersionConflictBinding,
-    WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
+    WidgetTier, WidgetTier2Waiver, WidgetTrust, WidgetUx, WidgetUxActionBinding, WidgetValueType,
+    WidgetVersionConflictBinding, WidgetView, WidgetViewKind, WidgetViewSubject, ZenCondition,
 };
 
 /// Representation-independent JSON number classification, re-exported for downstream kernel crates.

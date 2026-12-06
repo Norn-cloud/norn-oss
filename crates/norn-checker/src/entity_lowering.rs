@@ -125,6 +125,8 @@ pub fn lower_field_v1(name: &str, field: &EntityFieldV1) -> Property {
         default: None,
         markings: field.markings().to_vec(),
         computed: None,
+        currency_field: None,
+        semantic_unit: None,
     }
 }
 

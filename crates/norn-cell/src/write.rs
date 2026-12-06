@@ -558,11 +558,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     if version == 0 {
                         None
                     } else {
-                        Some(self.retained_fact_scope(
-                            self.reader().root_type(object_type)?,
-                            key,
-                            version,
-                        )?)
+                        Some(self.retained_fact_scope(object_type, key, version)?)
                     }
                 };
             if retained_scope.is_some_and(|scope| scope != self.batch.scope) {
@@ -2247,7 +2243,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             scope: match &record {
                 Some(record) => record.scope.clone(),
                 None if row.version == 1 => self.batch.scope.clone(),
-                None => self.retained_fact_scope(&root, &row.key, row.version.saturating_sub(1))?,
+                None => self.retained_fact_scope(
+                    &row.object_type,
+                    &row.key,
+                    row.version.saturating_sub(1),
+                )?,
             },
             version: row.version,
             values: record.map(|record| record.values),
@@ -2261,12 +2261,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
 
     fn retained_fact_scope(
         &self,
-        root: &str,
+        object_type: &str,
         key: &str,
         version: u64,
     ) -> Result<String, CellError> {
         self.reader()
-            .retained_fact_scope(self.world, root, key, version)
+            .retained_fact_scope(self.world, object_type, key, version)
     }
 
     #[allow(

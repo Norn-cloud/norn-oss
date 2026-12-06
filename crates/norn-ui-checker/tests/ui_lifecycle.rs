@@ -20,12 +20,7 @@ fn read_json(path: &str) -> Value {
 }
 
 fn artifact(kind: &str, id: &str, payload: &Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind,
-        "namespace": "commerce", "name": id, "version": "0.1.0", "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" },
-        "dependencies": [], "provenance": { "source": "authoring_sdk" }, "payload": payload
-    })
+    json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"commerce","name":id,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})
 }
 
 /// The action that submits an order, deciding with the approval rule.
@@ -33,83 +28,28 @@ fn action() -> Value {
     artifact(
         "action",
         ACTION_ID,
-        &json!({
-            "actionId": "commerce.submit_purchase_order", "scopeRequired": ["orgId", "environmentId"],
-            "idempotent": true, "ledgered": true, "ledgerCategory": "commerce",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "synchronousRule": { "artifactId": "commerce.purchase_order_approval.rule", "version": "0.1.0" }
-        }),
+        &json!({"actionId":"commerce.submit_purchase_order","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"ledgerCategory":"commerce","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"synchronousRule":{"artifactId":"commerce.purchase_order_approval.rule","version":"0.1.0"}}),
     )
 }
 
 /// A page: `open` (idle) → submit → `submitting` (pending on the action) → accepted → `done`
 /// (terminal); every other outcome returns to `open`.
 fn machine(lifecycle: &Value) -> Value {
-    let outcome =
-        |id: &str| json!({ "eventId": id, "source": { "kind": "outcome", "outcome": id } });
-    let back = |id: &str| json!({ "transitionId": format!("on-{id}"), "from": "submitting", "on": id, "target": "open" });
-    json!({
-        "machineVersion": "0.1",
-        "initialStateId": "open",
-        "fields": [],
-        "events": [
-            { "eventId": "submit", "source": { "kind": "user", "nodeId": "invoke" } },
-            outcome("accepted"), outcome("refused"), outcome("pending_approval"),
-            outcome("network_failure"), outcome("not_served"), outcome("timeout")
-        ],
-        "states": [
-            { "stateId": "open", "role": "idle" },
-            { "stateId": "submitting", "role": "pending", "deadlineMs": 15000, "awaits": { "kind": "action", "bindingId": "invoke" } },
-            { "stateId": "done", "role": "terminal" }
-        ],
-        "transitions": [
-            { "transitionId": "submit", "from": "open", "on": "submit", "target": "submitting",
-              "effects": [{ "kind": "start", "call": { "kind": "action", "bindingId": "invoke" } }] },
-            { "transitionId": "on-accepted", "from": "submitting", "on": "accepted", "target": "done" },
-            back("refused"), back("pending_approval"), back("network_failure"), back("not_served"),
-            back("timeout")
-        ],
-        "lifecycle": lifecycle
-    })
+    let outcome = |id: &str| json!({"eventId":id,"source":{"kind":"outcome","outcome":id}});
+    let back = |id: &str| json!({"transitionId":format!("on-{id}"),"from":"submitting","on":id,"target":"open"});
+    json!({"machineVersion":"0.1","initialStateId":"open","fields":[],"events":[{"eventId":"submit","source":{"kind":"user","nodeId":"invoke"}},outcome("accepted"),outcome("refused"),outcome("pending_approval"),outcome("network_failure"),outcome("not_served"),outcome("timeout")],"states":[{"stateId":"open","role":"idle"},{"stateId":"submitting","role":"pending","deadlineMs":15000,"awaits":{"kind":"action","bindingId":"invoke"}},{"stateId":"done","role":"terminal"}],"transitions":[{"transitionId":"submit","from":"open","on":"submit","target":"submitting","effects":[{"kind":"start","call":{"kind":"action","bindingId":"invoke"}}]},{"transitionId":"on-accepted","from":"submitting","on":"accepted","target":"done"},back("refused"),back("pending_approval"),back("network_failure"),back("not_served"),back("timeout")],"lifecycle":lifecycle})
 }
 
 fn widget(lifecycle: &Value) -> Value {
-    let node = |id: &str, component: &Value, children: &Value| json!({ "nodeId": id, "semanticId": id, "component": component, "children": children });
+    let node = |id: &str, component: &Value, children: &Value| json!({"nodeId":id,"semanticId":id,"component":component,"children":children});
     let mut value = artifact(
         "widget",
         WIDGET_ID,
-        &json!({
-            "widgetVersion": "0.1", "widgetId": WIDGET_ID,
-            "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
-            "actionBindings": [], "permissions": [],
-            "ux": {
-                "uxVersion": "0.1", "pages": [{
-                    "pageId": "main", "name": "Main", "contextParams": [],
-                    "root": node("root", &json!({ "kind": "section", "section": {
-                        "sectionId": "main", "kind": "section", "label": { "en": "Main" },
-                        "fields": [], "order": 1
-                    }}), &json!([node("invoke", &json!({ "kind": "action", "placementId": "invoke" }), &json!([]))])),
-                    "machine": machine(lifecycle)
-                }],
-                "dataBindings": [], "fields": [], "forms": [], "navigationItems": [], "overrides": [],
-                "actionBindings": [{
-                    "bindingId": "invoke", "action": { "id": ACTION_ID, "version": "0.1.0" },
-                    "inputMapping": {}, "inputs": {}, "requiredCapability": "commerce.submit"
-                }],
-                "actionPlacements": [{
-                    "placementId": "invoke", "bindingId": "invoke", "label": { "en": "Submit" },
-                    "location": "toolbar", "order": 1, "selectionInputMapping": {},
-                    "confirmation": { "severity": "safe", "strength": "none" }
-                }]
-            }
-        }),
+        &json!({"widgetVersion":"0.1","widgetId":WIDGET_ID,"dataDependencies":[],"viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],"ux":{"uxVersion":"0.1","pages":[{"pageId":"main","name":"Main","contextParams":[],"root":node("root",&json!({"kind":"section","section":{"sectionId":"main","kind":"section","label":{"en":"Main"},"fields":[],"order":1}}),&json!([node("invoke",&json!({"kind":"action","placementId":"invoke"}),&json!([]))])),"machine":machine(lifecycle)}],"dataBindings":[],"fields":[],"forms":[],"navigationItems":[],"overrides":[],"actionBindings":[{"bindingId":"invoke","action":{"id":ACTION_ID,"version":"0.1.0"},"inputMapping":{},"inputs":{},"requiredCapability":"commerce.submit"}],"actionPlacements":[{"placementId":"invoke","bindingId":"invoke","label":{"en":"Submit"},"location":"toolbar","order":1,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"}}]}}),
     );
     value.set(
         "dependencies",
-        json!([{
-            "artifactId": ACTION_ID, "kind": "action", "version": "0.1.0", "required": true
-        }]),
+        json!([{"artifactId":ACTION_ID,"kind":"action","version":"0.1.0","required":true}]),
     );
     value
 }

@@ -23,14 +23,16 @@ struct BoundLinks {
 }
 
 /// LAW-LINK-1 / LAW-LINK-MANY-1: read each link a law reads as the member of
-/// `self` it is bound to: a to-one target (or `null`), or an inverse role's
-/// sources as a list ordered by key, each pinned at the version read.
+/// `self` it is bound to: a to-one target (or `null`), a to-many forward link's
+/// targets, or an inverse role's sources as a list ordered by key, each pinned
+/// at the version read.
 fn bind_links(
     key: &FactKey,
     reads: &[LinkRead],
     links: &mut dyn LinkTargets,
 ) -> Result<BoundLinks, LawEvaluationError> {
     let mut bound = BoundLinks::default();
+    let mut collections = std::collections::BTreeMap::<String, Vec<super::LinkedTarget>>::new();
     for read in reads {
         match read {
             LinkRead::Forward(link) => {
@@ -51,34 +53,46 @@ fn bind_links(
                 };
                 bound.members.push((link.clone(), value));
             }
+            LinkRead::ForwardMany(link) => {
+                let found = links.targets(link)?;
+                collections.entry(link.clone()).or_default().extend(found);
+            }
             LinkRead::Inverse { role, source, link } => {
-                let mut found = links.sources(role, source, link)?;
-                if found.len() > crate::commit_check::MAX_LINK_LAW_SUBJECTS {
-                    return Err(LawEvaluationError::LinkFanOutExceeded {
-                        target: format!("{}/{}", key.object_type.as_str(), key.key),
-                        limit: crate::commit_check::MAX_LINK_LAW_SUBJECTS,
-                    });
-                }
-                found.sort_by(|left, right| left.key.key.cmp(&right.key.key));
-                found.dedup_by(|left, right| left.key == right.key);
-                let mut items = Vec::with_capacity(found.len());
-                let mut rows = Vec::with_capacity(found.len());
-                for item in found {
-                    bound.pinned.insert(
-                        format!("{role}/{}", item.key.key),
-                        norn_ir::FactRef::new(
-                            item.key.object_type.as_str(),
-                            item.key.key.clone(),
-                            item.version,
-                        ),
-                    );
-                    items.push(expr_object(&item.values)?);
-                    rows.push(item.values);
-                }
-                bound.sources.insert(role.clone(), rows);
-                bound.members.push((role.clone(), Value::Array(items)));
+                let found = links.sources(role, source, link)?;
+                collections.entry(role.clone()).or_default().extend(found);
             }
         }
+    }
+    for (role, mut found) in collections {
+        found.sort_by(|left, right| {
+            left.key.key.cmp(&right.key.key).then_with(|| {
+                left.key
+                    .object_type
+                    .as_str()
+                    .cmp(right.key.object_type.as_str())
+            })
+        });
+        found.dedup_by(|left, right| left.key == right.key);
+        if found.len() > crate::commit_check::MAX_LINK_LAW_SUBJECTS {
+            return Err(LawEvaluationError::LinkFanOutExceeded {
+                target: format!("{}/{}", key.object_type.as_str(), key.key),
+                limit: crate::commit_check::MAX_LINK_LAW_SUBJECTS,
+            });
+        }
+        let mut items = Vec::with_capacity(found.len());
+        let mut rows = Vec::with_capacity(found.len());
+        for item in found {
+            let ty = item.key.object_type.as_str();
+            let pin_key = format!("{role}/{}:{ty}/{}", ty.len(), item.key.key);
+            bound.pinned.insert(
+                pin_key,
+                norn_ir::FactRef::new(ty, item.key.key.clone(), item.version),
+            );
+            items.push(expr_object(&item.values)?);
+            rows.push(item.values);
+        }
+        bound.sources.insert(role.clone(), rows);
+        bound.members.push((role, Value::Array(items)));
     }
     Ok(bound)
 }

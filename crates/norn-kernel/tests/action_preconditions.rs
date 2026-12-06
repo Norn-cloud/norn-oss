@@ -29,50 +29,21 @@ type ActionCommit = CellCommit<FactEvent, JsonObject, JsonObject>;
 
 fn types() -> Vec<ObjectTypeDef> {
     jv(json!([
-        {"name": "fashion.Season", "properties": [
-            {"id": "code", "type": {"kind": "text"}},
-            {"id": "brand", "type": {"kind": "text"}},
-            {"id": "notes", "type": {"kind": "text"}},
-            {"id": "active", "type": {"kind": "boolean"}}
-        ]},
-        {"name": "fashion.Collection", "properties": [
-            {"id": "code", "type": {"kind": "text"}},
-            {"id": "season_code", "type": {"kind": "text"}},
-            {"id": "brand", "type": {"kind": "text"}},
-            {"id": "label", "type": {"kind": "text"}}
-        ]}
+        {"name": "fashion.Season", "properties": [{"id": "code", "type": {"kind": "text"}}, {"id": "brand", "type": {"kind": "text"}}, {"id": "notes", "type": {"kind": "text"}}, {"id": "active", "type": {"kind": "boolean"}}]},
+        {"name": "fashion.Collection", "properties": [{"id": "code", "type": {"kind": "text"}}, {"id": "season_code", "type": {"kind": "text"}}, {"id": "brand", "type": {"kind": "text"}}, {"id": "label", "type": {"kind": "text"}}]}
     ]))
 }
 
 fn action() -> ActionRoot {
     jv(json!({
-        "actionId": "fashion.collection.create",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true, "ledgered": true,
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "properties": {
-                "code": {"type": "string"}, "season_code": {"type": "string"},
-                "brand": {"type": "string"}, "label": {"type": "string"}
-            },
-            "required": ["code", "season_code", "brand", "label"]
-        },
+        "actionId": "fashion.collection.create", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
+        "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"code": {"type": "string"}, "season_code": {"type": "string"}, "brand": {"type": "string"}, "label": {"type": "string"}}, "required": ["code", "season_code", "brand", "label"]},
         "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "derive": [
-            {"field": "code", "expression": "trim(input.code)"},
-            {"field": "code", "expression": "upper(input.code)"},
-            {"field": "season_code", "expression": "upper(trim(input.season_code))"},
-            {"field": "label", "expression": "input.label ?? input.code", "inputRequired": false}
-        ],
-        "slice": [{"name": "season", "objectType": "fashion.Season",
-                   "key": {"property": {"from": "input", "property": "season_code"}}}],
+        "derive": [{"field": "code", "expression": "trim(input.code)"}, {"field": "code", "expression": "upper(input.code)"}, {"field": "season_code", "expression": "upper(trim(input.season_code))"}, {"field": "label", "expression": "input.label ?? input.code", "inputRequired": false}],
+        "slice": [{"name": "season", "objectType": "fashion.Season", "key": {"property": {"from": "input", "property": "season_code"}}}],
         "preconditions": ["code == input.code", "slice.season.brand == input.brand", "slice.season.active"],
         "writes": [{"entityKind": "fashion.Collection", "change": "created"}],
-        "effectProgram": {
-            "kind": "upsert_input_object", "objectKind": "fashion.Collection", "objectIdField": "code",
-            "entityArtifactId": "fashion.Collection.entity", "entityArtifactVersion": "0.1.0",
-            "writeMode": {"kind": "create_only"}
-        }
+        "effectProgram": {"kind": "upsert_input_object", "objectKind": "fashion.Collection", "objectIdField": "code", "entityArtifactId": "fashion.Collection.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}}
     }))
 }
 

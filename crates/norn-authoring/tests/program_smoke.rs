@@ -39,42 +39,22 @@ fn lookalike_node_modules_effect_does_not_receive_profile_id()
 -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::load()?;
     let mut vfs = BoundedVfs::default();
-    vfs.add_file(
-        "/app/node_modules/effect/Effect.d.ts",
-        "export declare function gen(): void\n",
-    )?;
-    vfs.add_pinned_file(
-        "/__norn_pinned__/effect/dist/Effect.d.ts",
-        "export declare function gen(): void\n",
-    )?;
-    let source = r#"import { gen as fakeGen } from "./node_modules/effect/Effect"
-import { gen as realGen } from "../__norn_pinned__/effect/dist/Effect"
-
-export const spoofed = fakeGen
-export const pinned = realGen
-"#;
+    let dts = "export declare function gen(): void\n";
+    vfs.add_file("/app/node_modules/effect/Effect.d.ts", dts)?;
+    vfs.add_pinned_file("/__norn_pinned__/effect/dist/Effect.d.ts", dts)?;
+    let source = "import { gen as fakeGen } from \"./node_modules/effect/Effect\"\nimport { gen as realGen } from \"../__norn_pinned__/effect/dist/Effect\"\nexport const spoofed = fakeGen\nexport const pinned = realGen\n";
     let file = vfs.add_file("/app/lookalike.ts", source)?;
-
     let program = AuthoringProgram::new(vfs, &[file.as_str()], profile)?
         .with_effect_dist_prefix("/__norn_pinned__/effect/dist/");
-
     let resolved = program.resolve_initializer_identities(file.as_str())?;
-
-    let spoofed = resolved
-        .iter()
-        .find(|(name, _)| name == "spoofed")
-        .ok_or("spoofed initializer present")?;
-    assert!(
-        spoofed.1.is_none(),
-        "lookalike /app/node_modules/effect/Effect.d.ts must never receive a profile ID: {:?}",
-        spoofed.1
-    );
-
-    let pinned = resolved
-        .iter()
-        .find(|(name, _)| name == "pinned")
-        .and_then(|(_, id)| id.as_ref())
-        .ok_or("pinned Effect.d.ts should resolve to profile ID")?;
+    let find = |k: &str| {
+        resolved
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, id)| id.as_ref())
+    };
+    assert!(find("spoofed").ok_or("spoofed")?.is_none());
+    let pinned = find("pinned").flatten().ok_or("pinned")?;
     assert_eq!(pinned.id, "effect/Effect#gen");
     assert_eq!(
         pinned.declaring_file,
@@ -273,25 +253,20 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
     }
 
     vfs.add_file("/caller_dir/a.ts", "export const x = 1;\n")?;
-    let dir_collision = vfs.add_pinned_file("/caller_dir", "export {};\n");
     assert!(matches!(
-        dir_collision,
+        vfs.add_pinned_file("/caller_dir", "export {};\n"),
         Err(AuthoringError::InvalidPath { .. })
     ));
-
-    vfs.mount_pinned_package_dir("/__norn_pinned__/a", &pkg_dir)?;
-    let child_overlap = vfs.mount_pinned_package_dir("/__norn_pinned__/a/b", &pkg_dir);
-    assert!(matches!(
-        child_overlap,
-        Err(AuthoringError::InvalidPath { .. })
-    ));
-    vfs.mount_pinned_package_dir("/__norn_pinned__/c/d", &pkg_dir)?;
-    let parent_overlap = vfs.mount_pinned_package_dir("/__norn_pinned__/c", &pkg_dir);
-    assert!(matches!(
-        parent_overlap,
-        Err(AuthoringError::InvalidPath { .. })
-    ));
-
+    for (first, overlap) in [
+        ("/__norn_pinned__/a", "/__norn_pinned__/a/b"),
+        ("/__norn_pinned__/c/d", "/__norn_pinned__/c"),
+    ] {
+        vfs.mount_pinned_package_dir(first, &pkg_dir)?;
+        assert!(matches!(
+            vfs.mount_pinned_package_dir(overlap, &pkg_dir),
+            Err(AuthoringError::InvalidPath { .. })
+        ));
+    }
     std::fs::remove_dir_all(&pkg_dir)?;
     Ok(())
 }
@@ -320,7 +295,6 @@ fn confined_effect_mount_refuses_a_package_that_resolves_outside_the_boundary()
     std::fs::create_dir_all(workspace.join("node_modules"))?;
     let linked = workspace.join("node_modules/effect");
     std::os::unix::fs::symlink(&outside, &linked)?;
-
     let confined =
         BoundedVfs::default().mount_pinned_effect_dir_within(&linked, &profile, &workspace);
     let unconfined = BoundedVfs::default().mount_pinned_effect_dir(&linked, &profile);

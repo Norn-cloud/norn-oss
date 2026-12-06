@@ -1,0 +1,7 @@
+{
+  "code": "anchoring.domain.bare_process_escape",
+  "message": "domain object type {object_type} anchors only to bare core.Process without L2 extension or REA, agent, interval, governance, or agreement semantics",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

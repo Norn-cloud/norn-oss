@@ -379,21 +379,11 @@ pub fn function_command_object_type() -> ObjectTypeDef {
         status: ResourceStatus::default(),
         extends: None,
         implements: Vec::new(),
-        properties: vec![Property {
-            protected: false,
-            origin: None,
-            immutable_after_create: false,
-            id: PropertyId("state".to_owned()),
-            description: None,
-            property_type: PropertyType::JsonExt { schema: None },
-            constraints: PropertyConstraints {
-                nullable: true,
-                ..PropertyConstraints::default()
-            },
-            default: None,
-            markings: Vec::new(),
-            computed: None,
-        }],
+        properties: vec![prop_spec(
+            "state",
+            PropertyType::JsonExt { schema: None },
+            true,
+        )],
         links: Vec::new(),
         owned_collections: Vec::new(),
         identity: Vec::new(),
@@ -406,17 +396,14 @@ pub fn function_command_object_type() -> ObjectTypeDef {
     }
 }
 
-/// Builds the platform's synthetic `norn.ActionCall` object type required by
-/// `commit_action` idempotency records.
-#[must_use]
-pub fn action_call_object_type() -> ObjectTypeDef {
-    let text = |id: &str, nullable: bool| Property {
+fn prop_spec(id: &str, property_type: PropertyType, nullable: bool) -> Property {
+    Property {
         protected: false,
         origin: None,
         immutable_after_create: false,
         id: PropertyId(id.to_owned()),
         description: None,
-        property_type: PropertyType::Text { format: None },
+        property_type,
         constraints: PropertyConstraints {
             nullable,
             ..PropertyConstraints::default()
@@ -424,22 +411,18 @@ pub fn action_call_object_type() -> ObjectTypeDef {
         default: None,
         markings: Vec::new(),
         computed: None,
-    };
-    let json_ext = |id: &str| Property {
-        protected: false,
-        origin: None,
-        immutable_after_create: false,
-        id: PropertyId(id.to_owned()),
-        description: None,
-        property_type: PropertyType::JsonExt { schema: None },
-        constraints: PropertyConstraints {
-            nullable: true,
-            ..PropertyConstraints::default()
-        },
-        default: None,
-        markings: Vec::new(),
-        computed: None,
-    };
+        currency_field: None,
+        semantic_unit: None,
+    }
+}
+
+/// Builds the platform's synthetic `norn.ActionCall` object type required by
+/// `commit_action` idempotency records.
+#[must_use]
+pub fn action_call_object_type() -> ObjectTypeDef {
+    let text =
+        |id: &str, nullable: bool| prop_spec(id, PropertyType::Text { format: None }, nullable);
+    let json_ext = |id: &str| prop_spec(id, PropertyType::JsonExt { schema: None }, true);
     let req = "actionId,actor,turn,transition,from,to"
         .split(',')
         .map(|id| text(id, false));

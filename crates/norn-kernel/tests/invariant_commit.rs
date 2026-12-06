@@ -1540,3 +1540,60 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     }
     Ok(())
 }
+
+#[test]
+fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
+    let types: Vec<ObjectTypeDef> = j(
+        r#"[{"name":"test.Doc","links":[{"id":"fwd","target":"test.Credit","cardinality":{"to":"many","from":"one"}}]},{"name":"test.Debit","properties":[{"id":"amount","type":{"kind":"integer"}}],"links":[{"id":"doc","target":"test.Doc","inverse":"effects","cardinality":{"to":"one","from":"many"}}]},{"name":"test.Credit","properties":[{"id":"amount","type":{"kind":"integer"}}],"links":[{"id":"doc","target":"test.Doc","inverse":"effects","cardinality":{"to":"one","from":"many"}}]}]"#,
+    );
+    let inv_bal = link_law(
+        "effects_balance",
+        "test.Doc",
+        "sum(map(self.effects, #.amount)) != 0",
+    );
+    let mut cell = law_cell(types.clone(), vec![inv_bal.clone()]);
+    assert!(
+        cell.commit(commit_writes_and_links(
+            vec![
+                pnew("test.Doc", "d1", json!({})),
+                pnew("test.Debit", "z", json!({"amount":100})),
+                pnew("test.Credit", "z", json!({"amount":-100}))
+            ],
+            vec![
+                mk_lk(&fk("test.Debit", "z"), "doc", &fk("test.Doc", "d1")),
+                mk_lk(&fk("test.Credit", "z"), "doc", &fk("test.Doc", "d1"))
+            ]
+        ))
+        .is_ok()
+    );
+    let mut col_cell = law_cell(types, vec![inv_bal]);
+    let Err(CE::Law {
+        reason: LEE::Violated(f),
+        ..
+    }) = col_cell.commit(commit_writes_and_links(
+        vec![
+            pnew("test.Doc", "d2", json!({})),
+            pnew("test.Debit", "z", json!({"amount":100})),
+            pnew("test.Credit", "z", json!({"amount":-100})),
+            pnew("test.Debit", "test.Credit/z", json!({"amount":10})),
+        ],
+        vec![
+            mk_lk(&fk("test.Debit", "z"), "doc", &fk("test.Doc", "d2")),
+            mk_lk(&fk("test.Credit", "z"), "doc", &fk("test.Doc", "d2")),
+            mk_lk(
+                &fk("test.Debit", "test.Credit/z"),
+                "doc",
+                &fk("test.Doc", "d2"),
+            ),
+        ],
+    ))
+    else {
+        panic!("expected unbalanced multi-inverse violation")
+    };
+    assert_eq!(
+        f.links.len(),
+        3,
+        "collision-free pins must retain all 3 rows: {:?}",
+        f.links
+    );
+}

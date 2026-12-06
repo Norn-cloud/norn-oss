@@ -15,25 +15,23 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn envelope(id: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
-    let (namespace, name) = id.split_once('.').expect("qualified id");
+    let (ns, name) = id.split_once('.').expect("qualified id");
     serde_json::from_value(
-        ir::Envelope::draft(id, kind, namespace, name, "1.0.0").payload(payload.clone()),
+        ir::Envelope::draft(id, kind, ns, name, "1.0.0").payload(payload.clone()),
     )
     .expect("envelope")
 }
 
 /// `sales.Invoice` with an inline `status` enum and a `number`.
 fn invoice() -> ArtifactEnvelope {
+    let props = json!([
+        ir::primitive_property("number", "text"),
+        ir::property("status", ir::enum_type(&["draft", "posted"]))
+    ]);
     envelope(
         "sales.Invoice.entity",
         "entity",
-        &ir::entity(ir::object_type(
-            "sales.Invoice",
-            json!([
-                ir::primitive_property("number", "text"),
-                ir::property("status", ir::enum_type(&["draft", "posted"]))
-            ]),
-        )),
+        &ir::entity(ir::object_type("sales.Invoice", props)),
     )
 }
 
@@ -48,8 +46,8 @@ fn labels(id: &str, entries: &Value) -> ArtifactEnvelope {
 fn codes(findings: &[norn_checker::Diagnostic]) -> BTreeSet<String> {
     findings
         .iter()
-        .filter(|finding| finding.is_error())
-        .map(|finding| finding.code.as_str().to_owned())
+        .filter(|f| f.is_error())
+        .map(|f| f.code.as_str().to_owned())
         .collect()
 }
 
@@ -70,11 +68,19 @@ fn invoice_labels() -> Value {
     ])
 }
 
+fn one(code: &str) -> BTreeSet<String> {
+    BTreeSet::from([code.to_owned()])
+}
+
+fn entry_for(label: &Value) -> Value {
+    json!([{ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": label }])
+}
+
 #[test]
 fn a_complete_catalog_is_admitted_with_its_definitions() {
     let catalog = labels("sales.labels", &invoice_labels());
-    assert_eq!(codes(&check_artifact(&catalog)).len(), 0);
-    assert_eq!(set_codes(&[invoice(), catalog], &[]), BTreeSet::new());
+    assert!(codes(&check_artifact(&catalog)).is_empty());
+    assert!(set_codes(&[invoice(), catalog], &[]).is_empty());
 }
 
 #[test]
@@ -82,39 +88,29 @@ fn a_downstream_catalog_overlays_installed_labels() {
     let upstream = labels("sales.labels", &invoice_labels());
     let overlay = labels(
         "tenant.labels",
-        &json!([{ "target": { "kind": "objectType", "objectType": "sales.Invoice" },
-                 "label": { "ar": "فاتورة ضريبية" } }]),
+        &entry_for(&json!({ "ar": "فاتورة ضريبية" })),
     );
-    assert_eq!(
-        set_codes(&[overlay], &[invoice(), upstream]),
-        BTreeSet::new()
-    );
+    assert!(set_codes(&[overlay], &[invoice(), upstream]).is_empty());
 }
 
 #[test]
 fn two_candidate_catalogs_never_label_one_target_in_one_locale() {
-    let one = labels(
-        "sales.labels",
-        &json!([{ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "ar": "فاتورة" } }]),
-    );
-    let other = labels(
+    let c1 = labels("sales.labels", &entry_for(&json!({ "ar": "فاتورة" })));
+    let c2 = labels(
         "tenant.labels",
-        &json!([{ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "AR": "فاتورة ضريبية", "en": "Tax invoice" } }]),
+        &entry_for(&json!({ "AR": "فاتورة ضريبية", "en": "Tax invoice" })),
     );
     assert_eq!(
-        set_codes(&[invoice(), one.clone(), other], &[]),
-        BTreeSet::from(["labels.admission.conflicting_label".to_owned()])
+        set_codes(&[invoice(), c1.clone(), c2], &[]),
+        one("labels.admission.conflicting_label")
     );
-    let disjoint = labels(
-        "tenant.labels",
-        &json!([{ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "en": "Tax invoice" } }]),
-    );
-    assert_eq!(set_codes(&[invoice(), one, disjoint], &[]), BTreeSet::new());
+    let c3 = labels("tenant.labels", &entry_for(&json!({ "en": "Tax invoice" })));
+    assert!(set_codes(&[invoice(), c1, c3], &[]).is_empty());
 }
 
 #[test]
 fn every_target_resolves_to_a_declared_definition() {
-    for target in [
+    let targets = [
         json!({ "kind": "objectType", "objectType": "sales.Receipt" }),
         json!({ "kind": "property", "objectType": "sales.Invoice", "property": "total" }),
         json!({ "kind": "enumValue", "objectType": "sales.Invoice", "property": "status", "value": "void" }),
@@ -123,50 +119,48 @@ fn every_target_resolves_to_a_declared_definition() {
         json!({ "kind": "rule", "ruleId": "sales.tax" }),
         json!({ "kind": "law", "lawId": "sales.balanced" }),
         json!({ "kind": "page", "widgetId": "sales", "pageId": "home" }),
-    ] {
-        let catalog = labels(
+    ];
+    for t in targets {
+        let c = labels(
             "sales.labels",
-            &json!([{ "target": target, "label": { "en": "X" } }]),
+            &json!([{ "target": t, "label": { "en": "X" } }]),
         );
-        assert_eq!(codes(&check_artifact(&catalog)).len(), 0, "{target}");
+        assert!(codes(&check_artifact(&c)).is_empty(), "{t}");
         assert_eq!(
-            set_codes(&[invoice(), catalog], &[]),
-            BTreeSet::from(["labels.admission.unknown_target".to_owned()]),
-            "{target}"
+            set_codes(&[invoice(), c], &[]),
+            one("labels.admission.unknown_target"),
+            "{t}"
         );
     }
 }
 
 #[test]
 fn malformed_catalogs_refuse_with_stable_codes() {
-    let target = json!({ "kind": "objectType", "objectType": "sales.Invoice" });
-    for (entries, code) in [
+    let t = json!({ "kind": "objectType", "objectType": "sales.Invoice" });
+    let cases = [
         (
-            json!([{ "target": target, "label": { "en_US": "Invoice" } }]),
+            entry_for(&json!({ "en_US": "Invoice" })),
             "labels.validation.invalid_locale",
         ),
         (
-            json!([{ "target": target, "label": { "ar": "فاتورة", "AR": "فاتورة" } }]),
+            entry_for(&json!({ "ar": "فاتورة", "AR": "فاتورة" })),
             "labels.validation.duplicate_locale",
         ),
+        (entry_for(&json!({})), "labels.validation.blank_text"),
         (
-            json!([{ "target": target, "label": {} }]),
+            entry_for(&json!({ "ar": "  " })),
             "labels.validation.blank_text",
         ),
         (
-            json!([{ "target": target, "label": { "ar": "  " } }]),
-            "labels.validation.blank_text",
-        ),
-        (
-            json!([{ "target": target, "label": { "en": "Invoice" }, "description": { "ar": "فاتورة" } }]),
+            json!([{ "target": t, "label": { "en": "Invoice" }, "description": { "ar": "فاتورة" } }]),
             "labels.validation.unlabelled_locale",
         ),
         (
-            json!([{ "target": target, "label": { "en": "Invoice" }, "review": { "ar": "needs_review" } }]),
+            json!([{ "target": t, "label": { "en": "Invoice" }, "review": { "ar": "needs_review" } }]),
             "labels.validation.unlabelled_locale",
         ),
         (
-            json!([{ "target": target, "label": { "en": "A" } }, { "target": target, "label": { "ar": "ب" } }]),
+            json!([{ "target": t, "label": { "en": "A" } }, { "target": t, "label": { "ar": "ب" } }]),
             "labels.validation.duplicate_target",
         ),
         (
@@ -174,16 +168,13 @@ fn malformed_catalogs_refuse_with_stable_codes() {
             "labels.validation.invalid_payload",
         ),
         (
-            json!([{ "target": target, "label": { "en": "Invoice" }, "note": "x" }]),
+            json!([{ "target": t, "label": { "en": "Invoice" }, "note": "x" }]),
             "labels.validation.invalid_payload",
         ),
-    ] {
-        let catalog = labels("sales.labels", &entries);
-        assert_eq!(
-            codes(&check_artifact(&catalog)),
-            BTreeSet::from([code.to_owned()]),
-            "{entries}"
-        );
+    ];
+    for (entries, code) in cases {
+        let c = labels("sales.labels", &entries);
+        assert_eq!(codes(&check_artifact(&c)), one(code), "{entries}");
     }
 }
 
@@ -197,15 +188,9 @@ proptest! {
         suffix in "[a-z0-9\u{0621}-\u{064A}]{1,6}",
         in_description in any::<bool>(),
     ) {
-        let text = format!("{prefix}{control}{suffix}");
         let mut entry = json!({ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "ar": "فاتورة" } });
-        if in_description {
-            entry["description"] = json!({ "ar": text });
-        } else {
-            entry["label"] = json!({ "ar": text });
-        }
-        let catalog = labels("sales.labels", &json!([entry]));
-        prop_assert_eq!(codes(&check_artifact(&catalog)), BTreeSet::from(["labels.validation.bidi_control".to_owned()]));
+        entry[if in_description { "description" } else { "label" }] = json!({ "ar": format!("{prefix}{control}{suffix}") });
+        prop_assert_eq!(codes(&check_artifact(&labels("sales.labels", &json!([entry])))), one("labels.validation.bidi_control"));
     }
 
     /// A label or description is admitted exactly when its text, as sent, is
@@ -213,29 +198,15 @@ proptest! {
     /// mark, marks out of canonical order) refuses with its own code.
     #[test]
     fn text_is_admitted_exactly_when_it_is_nfc(
-        pieces in prop::collection::vec(
-            prop::sample::select(vec![
-                "a", "e\u{301}", "\u{e9}", "\u{627}\u{654}", "\u{623}", "\u{62f}\u{651}\u{64e}",
-                "\u{62f}\u{64e}\u{651}", "\u{645}", " ", "1",
-            ]),
-            1..6,
-        ),
+        pieces in prop::collection::vec(prop::sample::select(vec!["a", "e\u{301}", "\u{e9}", "\u{627}\u{654}", "\u{623}", "\u{62f}\u{651}\u{64e}", "\u{62f}\u{64e}\u{651}", "\u{645}", " ", "1"]), 1..6),
         in_description in any::<bool>(),
     ) {
         let text: String = pieces.concat();
         prop_assume!(!text.trim().is_empty());
         let mut entry = json!({ "target": { "kind": "objectType", "objectType": "sales.Invoice" }, "label": { "ar": "فاتورة" } });
-        if in_description {
-            entry["description"] = json!({ "ar": text });
-        } else {
-            entry["label"] = json!({ "ar": text });
-        }
+        entry[if in_description { "description" } else { "label" }] = json!({ "ar": text });
         let found = codes(&check_artifact(&labels("sales.labels", &json!([entry]))));
-        let expected = if norn_canonical::nfc(&text) == text {
-            BTreeSet::new()
-        } else {
-            BTreeSet::from(["labels.validation.not_nfc".to_owned()])
-        };
+        let expected = if norn_canonical::nfc(&text) == text { BTreeSet::new() } else { one("labels.validation.not_nfc") };
         prop_assert_eq!(found, expected);
     }
 
@@ -279,27 +250,32 @@ fn missing_label_findings(
 }
 
 #[test]
-fn required_en_and_ar_report_each_unlabelled_definition() {
+fn required_en_and_ar_report_each_unlabelled_candidate_and_ignore_unlabelled_base() {
     let targets = invoice_targets();
+    let base_entity = envelope(
+        "core.base_entity",
+        "entity",
+        &json!({
+            "entityVersion": "2.0", "objectType": { "name": "core.BaseRecord", "properties": [{ "id": "code", "type": { "kind": "text" } }], "identity": [{ "name": "pk", "properties": ["code"] }] }
+        }),
+    );
     let catalog = envelope(
         "tenant.labels",
         "labels",
         &json!({
-            "labelsVersion": "0.1", "requiredLocales": ["en", "ar"], "entries": [
-                { "target": targets[0], "label": { "ar": "فاتورة" } },
-                { "target": targets[1], "label": { "en": "Number" } }
-            ]
+            "labelsVersion": "0.1", "requiredLocales": ["en", "ar"],
+            "entries": [{ "target": targets[0], "label": { "ar": "فاتورة" } }, { "target": targets[1], "label": { "en": "Number" } }]
         }),
     );
     let installed_labels: Vec<_> = targets[2..]
         .iter()
-        .map(|target| json!({ "target": target, "label": { "en": "Label", "ar": "تسمية" } }))
+        .map(|t| json!({ "target": t, "label": { "en": "Label", "ar": "تسمية" } }))
         .collect();
     let base = [
-        invoice(),
+        base_entity,
         labels("tenant.base_labels", &json!(installed_labels)),
     ];
-    let findings = missing_label_findings(std::slice::from_ref(&catalog), &base);
+    let findings = missing_label_findings(&[invoice(), catalog.clone()], &base);
     assert_eq!(findings.len(), 2);
     for (finding, (locale, target)) in findings
         .iter()
@@ -321,22 +297,18 @@ fn required_en_and_ar_report_each_unlabelled_definition() {
     }
     let filled = labels(
         "tenant.complement",
-        &json!([
-            { "target": targets[0], "label": { "en": "Invoice" } },
-            { "target": targets[1], "label": { "AR": "رقم" } }
-        ]),
+        &json!([{ "target": targets[0], "label": { "en": "Invoice" } }, { "target": targets[1], "label": { "AR": "رقم" } }]),
     );
-    assert_eq!(missing_label_findings(&[filled, catalog], &base), []);
+    assert_eq!(
+        missing_label_findings(&[invoice(), filled, catalog], &base),
+        []
+    );
 }
 
 #[test]
 fn an_installed_requirement_still_lists_new_definitions() {
-    let requirement = envelope(
-        "tenant.labels",
-        "labels",
-        &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": [] }),
-    );
-    let findings = missing_label_findings(&[invoice()], &[requirement]);
+    let req = labels_with_required(&["ar"]);
+    let findings = missing_label_findings(&[invoice()], &[req]);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].artifact_id, None);
     assert!(
@@ -348,10 +320,10 @@ fn an_installed_requirement_still_lists_new_definitions() {
 
 #[test]
 fn a_malformed_required_locale_refuses() {
-    let catalog = labels_with_required(&["ar", "en_US"]);
+    let c = labels_with_required(&["ar", "en_US"]);
     assert_eq!(
-        codes(&check_artifact(&catalog)),
-        BTreeSet::from(["labels.validation.invalid_locale".to_owned()])
+        codes(&check_artifact(&c)),
+        one("labels.validation.invalid_locale")
     );
 }
 
@@ -384,7 +356,7 @@ proptest! {
         let candidate = envelope("tenant.labels", "labels",
             &json!({ "labelsVersion": "0.1", "requiredLocales": ["ar"], "entries": entries(&overlay, overlay_tag) }));
         let covers = overlay_tag.eq_ignore_ascii_case("ar");
-        let findings = missing_label_findings(&[candidate], &[invoice(), installed]);
+        let findings = missing_label_findings(&[invoice(), candidate], &[installed]);
         let expected: Vec<String> = invoice_targets().iter().zip(upstream.iter().zip(&overlay))
             .filter(|(_, (up, over))| !(**up || (covers && **over))).map(|(target, _)| target_key(target)).collect();
         let mut expected_sorted = expected.clone();

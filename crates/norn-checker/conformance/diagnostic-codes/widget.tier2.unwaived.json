@@ -1,0 +1,7 @@
+{
+  "code": "widget.tier2.unwaived",
+  "message": "widget Tier-2 escape hatch is unwaived or duplicates a standard Tier-1 trait template: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

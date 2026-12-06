@@ -81,65 +81,13 @@ fn expected_code_header(path: &Path) -> Result<String, Box<dyn std::error::Error
 }
 
 const STANDALONE_DEFS_TS: &str = r#"import { Norn } from "@norn/authoring"
-
-export const Source = Norn.sourceSchema({
-  id: "demo.erp.source",
-  title: "ERP Source",
-  version: "1.0.0",
-  source: { system: "erp", instance: "prod" },
-  observedAt: "2026-01-01T00:00:00Z",
-  adapter: { name: "erp_sync", version: "1.0.0" },
-  rawMetadata: {
-    uri: "s3://demo/erp/schema.json",
-    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-  },
-  datasets: [{ id: "orders", nativeName: "orders", kind: "table" }],
-  fields: [
-    {
-      dataset: "orders",
-      name: "id",
-      ordinal: 1,
-      nativeType: "varchar",
-      typeCandidate: { type: "string", origin: "declared" },
-    },
-  ],
-})
-
-export const Setting = Norn.setting({
-  id: "demo.setting.tax_rate",
-  title: "Tax Rate",
-  version: "1.0.0",
-  settingKey: "tax.rate",
-  valueType: "number",
-  value: "0.12",
-  effectiveFrom: "2026-01-01T00:00:00Z",
-  review: { state: "active" },
-  scopeRequired: ["orgId"],
-})
-
-export const ErpMapping = Norn.mapping({
-  id: "demo.erp.orders",
-  title: "ERP Orders",
-  version: "1.0.0",
-  source: Source,
-  interfaces: [],
-  maps: [],
-})
+export const Source = Norn.sourceSchema({ id: "demo.erp.source", title: "ERP Source", version: "1.0.0", source: { system: "erp", instance: "prod" }, observedAt: "2026-01-01T00:00:00Z", adapter: { name: "erp_sync", version: "1.0.0" }, rawMetadata: { uri: "s3://demo/erp/schema.json", sha256: "0000000000000000000000000000000000000000000000000000000000000000" }, datasets: [{ id: "orders", nativeName: "orders", kind: "table" }], fields: [{ dataset: "orders", name: "id", ordinal: 1, nativeType: "varchar", typeCandidate: { type: "string", origin: "declared" } }] })
+export const Setting = Norn.setting({ id: "demo.setting.tax_rate", title: "Tax Rate", version: "1.0.0", settingKey: "tax.rate", valueType: "number", value: "0.12", effectiveFrom: "2026-01-01T00:00:00Z", review: { state: "active" }, scopeRequired: ["orgId"] })
+export const ErpMapping = Norn.mapping({ id: "demo.erp.orders", title: "ERP Orders", version: "1.0.0", source: Source, interfaces: [], maps: [] })
 "#;
 
 const STANDALONE_INEXACT_TS: &str = r#"import { Norn } from "@norn/authoring"
-
-export const BadSetting = Norn.setting({
-  id: "demo.setting.bad_rate",
-  title: "Bad Rate",
-  version: "1.0.0",
-  settingKey: "tax.bad",
-  valueType: "number",
-  value: "1e-5",
-  effectiveFrom: "2026-01-01T00:00:00Z",
-  review: { state: "active" },
-  scopeRequired: ["orgId"],
-})
+export const BadSetting = Norn.setting({ id: "demo.setting.bad_rate", title: "Bad Rate", version: "1.0.0", settingKey: "tax.bad", valueType: "number", value: "1e-5", effectiveFrom: "2026-01-01T00:00:00Z", review: { state: "active" }, scopeRequired: ["orgId"] })
 "#;
 
 #[test]
@@ -619,5 +567,72 @@ fn verify_invalid_schema_refusal(
         "invalid schema `{name}` expected `{expected_code}`, got: {diagnostics:?}"
     );
     assert!(diagnostics.iter().all(|d| d.start.line > 0));
+    Ok(())
+}
+
+#[test]
+fn batch_compile_accounts_node_budget_per_module_not_across_unrelated_modules()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::fmt::Write as _;
+    let profile = Profile::load()?;
+    let checker = ProfileChecker::new(profile.clone());
+    let (_, mut vfs) = mount_pinned_packages(&profile)?;
+    let mut paths = Vec::with_capacity(100);
+    for idx in 0_usize..100 {
+        let path = format!("/batch/mod_{idx}.ts");
+        let src = format!(
+            "import {{ Schema }} from \"effect\"\nimport {{ Norn }} from \"@norn/authoring\"\nexport const E{idx} = Norn.type({{ name: \"batch.E{idx}\", title: \"E{idx}\", version: \"0.1.0\", properties: Schema.Struct({{ id: Schema.String }}), identity: [\"id\"] }})\n"
+        );
+        vfs.add_file(&path, src)?;
+        paths.push(path);
+    }
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let program = AuthoringProgram::new(vfs, &refs, profile.clone())?
+        .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+    let tight = CompilerLimits {
+        max_nodes: 250,
+        max_modules: 4,
+        ..CompilerLimits::default()
+    };
+    let opts = |file: &str| DefinitionsCompileOptions {
+        envelope: EnvelopeOptions {
+            scope: demo_scope(),
+            source_path: file.trim_start_matches('/').to_owned(),
+            registry_package_path: None,
+        },
+        limits: tight,
+        ..DefinitionsCompileOptions::default()
+    };
+    let outcomes = compile_definitions_program(&checker, &program, &refs, opts)?;
+    assert_eq!(outcomes.len(), 100);
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| matches!(o, DefinitionsCompileOutcome::Ok(_))),
+        "{outcomes:?}"
+    );
+    let (_, mut big_vfs) = mount_pinned_packages(&profile)?;
+    let mut big_src = String::from(
+        "import { Schema } from \"effect\"\nimport { Norn } from \"@norn/authoring\"\nexport const Big = Norn.type({ name: \"batch.Big\", title: \"Big\", version: \"0.1.0\", properties: Schema.Struct({ id: Schema.String",
+    );
+    for idx in 0_usize..80 {
+        write!(big_src, ", f{idx}: Schema.String")?;
+    }
+    big_src.push_str(" }), identity: [\"id\"] })\n");
+    big_vfs.add_file("/batch/big.ts", big_src)?;
+    let big_res = compile_definitions_vfs(
+        &checker,
+        big_vfs,
+        &["/batch/big.ts"],
+        Some(PINNED_EFFECT_DIST_PREFIX),
+        opts,
+    )?;
+    let Some(DefinitionsCompileOutcome::Err { diagnostics }) = big_res.first() else {
+        return Err("oversized single module must still refuse with NORN-FLOW-UNBOUNDED".into());
+    };
+    assert!(
+        diagnostics.iter().any(|d| d.code == "NORN-FLOW-UNBOUNDED"),
+        "{diagnostics:?}"
+    );
     Ok(())
 }

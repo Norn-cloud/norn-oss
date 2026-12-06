@@ -9163,6 +9163,11 @@ export interface components {
              *     `ref`'d shared type. Omitted when empty.
              */
             constraints?: components["schemas"]["NornIrPropertyConstraints"];
+            /**
+             * @description Optional sibling property name carrying the ISO 4217 currency code for
+             *     this monetary amount property.
+             */
+            currencyField?: string;
             /** @description The value a new object takes when its creator supplies none. */
             default?: components["schemas"]["NornIrDefaultValue"];
             description?: string;
@@ -9183,6 +9188,11 @@ export interface components {
             origin?: "caller" | "actor" | "receipt" | "derived" | "clock" | "default";
             /** @description FA-PROTECT-1: only sealed rule outputs may write this inherited field. */
             protected?: boolean;
+            /**
+             * @description Optional semantic unit identifier (e.g. UCUM unit code) for measure
+             *     display and ontology-anchored UI enforcement.
+             */
+            semanticUnit?: string;
             /** @description The value kind: inline, or a shared property type through `ref`. */
             type: components["schemas"]["NornIrPropertyType"];
         };
@@ -12492,6 +12502,13 @@ export interface components {
             /** @description Root of the page component tree. */
             root: components["schemas"]["NornIrWidgetNode"];
             /**
+             * @description Optional screen-level composition tier overriding the widget's tier.
+             * @enum {string}
+             */
+            tier?: "catalog_t1" | "escape_hatch_t2";
+            /** @description Optional screen-level waiver when this page declares `escape_hatch_t2`. */
+            tier2Waiver?: components["schemas"]["NornIrWidgetTier2Waiver"];
+            /**
              * @description What this page is in the UI ontology: a semantic view
              *     kind bound to the domain concept it presents. Renderer-neutral.
              */
@@ -12663,6 +12680,18 @@ export interface components {
          */
         NornIrWidgetText: components["schemas"]["NornIrWidgetMessageText"] | components["schemas"]["NornIrLocaleText"];
         /**
+         * @description UI composition tier for a widget contract or screen page.
+         * @enum {string}
+         */
+        NornIrWidgetTier: "catalog_t1" | "escape_hatch_t2";
+        /** @description Structured waiver required whenever a widget or page declares `tier: "escape_hatch_t2"`. */
+        NornIrWidgetTier2Waiver: {
+            /** @description Substantive architectural justification reviewed at admission. */
+            justification: string;
+            /** @description Short categorical reason why a Tier-1 catalog or trait-generic template cannot serve this surface. */
+            reason: string;
+        };
+        /**
          * @description Where a catalog component stands on the trust ladder.
          * @enum {string}
          */
@@ -12698,6 +12727,13 @@ export interface components {
             semanticAnchors?: components["schemas"]["NornIrUiSemanticAnchor"][];
             /** @description Closed error/result handlers supplied by the application shell. */
             shellHandlers?: components["schemas"]["NornIrWidgetShellHandlers"];
+            /**
+             * @description Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).
+             * @enum {string}
+             */
+            tier?: "catalog_t1" | "escape_hatch_t2";
+            /** @description Structured waiver required when `tier` is `escape_hatch_t2`. */
+            tier2Waiver?: components["schemas"]["NornIrWidgetTier2Waiver"];
             /**
              * @description Version of this nested UX contract, independent of the legacy widget
              *     envelope members.

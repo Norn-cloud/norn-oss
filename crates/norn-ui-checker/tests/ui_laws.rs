@@ -204,6 +204,7 @@ fn transition_widget() -> Value {
     );
     ptr(&mut w, "/payload/ux/actionPlacements/0").set("location", json!("detail"));
     ptr(&mut w, "/payload/ux").set("dataBindings", j(r#"[{"bindingId":"record","object":{"id":"test.Record.entity","version":"0.1.0"},"query":{"kind":"object_detail","key":[{"propertyId":"id","value":{"kind":"literal","value":"1"}}]}}]"#));
+    ptr(&mut w, "/payload/ux").set("semanticAnchors", j(r#"[{"kind":"lifecycle_badge","slot":"st","objectType":"test.Record","lifecycleProperty":"status","coveredStates":["draft","review","done"]}]"#));
     let ab = ptr(&mut w, "/payload/ux/actionBindings/0");
     ab.set("inputMapping", json!({"id": "input.recordKey"}));
     ab.set("inputs", json!({"recordBindingId": "record"}));

@@ -2958,6 +2958,14 @@
           "description": "Root of the page component tree.",
           "$ref": "#/$defs/WidgetNode"
         },
+        "tier": {
+          "description": "Optional screen-level composition tier overriding the widget's tier.",
+          "$ref": "#/$defs/WidgetTier"
+        },
+        "tier2Waiver": {
+          "description": "Optional screen-level waiver when this page declares `escape_hatch_t2`.",
+          "$ref": "#/$defs/WidgetTier2Waiver"
+        },
         "view": {
           "description": "What this page is in the UI ontology: a semantic view\nkind bound to the domain concept it presents. Renderer-neutral.",
           "$ref": "#/$defs/WidgetView"
@@ -3358,6 +3366,40 @@
         }
       ]
     },
+    "WidgetTier": {
+      "description": "UI composition tier for a widget contract or screen page.",
+      "oneOf": [
+        {
+          "description": "Standard Tier-1 catalog / trait-generic UI composition (default when omitted).",
+          "type": "string",
+          "const": "catalog_t1"
+        },
+        {
+          "description": "Escape-hatch Tier-2 bespoke UI surface requiring a structured waiver.",
+          "type": "string",
+          "const": "escape_hatch_t2"
+        }
+      ]
+    },
+    "WidgetTier2Waiver": {
+      "description": "Structured waiver required whenever a widget or page declares `tier: \"escape_hatch_t2\"`.",
+      "type": "object",
+      "properties": {
+        "justification": {
+          "description": "Substantive architectural justification reviewed at admission.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Short categorical reason why a Tier-1 catalog or trait-generic template cannot serve this surface.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "justification"
+      ]
+    },
     "WidgetTrust": {
       "description": "Where a catalog component stands on the trust ladder.",
       "oneOf": [
@@ -3466,6 +3508,14 @@
         "shellHandlers": {
           "description": "Closed error/result handlers supplied by the application shell.",
           "$ref": "#/$defs/WidgetShellHandlers"
+        },
+        "tier": {
+          "description": "Optional UI composition tier (`catalog_t1` default, or `escape_hatch_t2`).",
+          "$ref": "#/$defs/WidgetTier"
+        },
+        "tier2Waiver": {
+          "description": "Structured waiver required when `tier` is `escape_hatch_t2`.",
+          "$ref": "#/$defs/WidgetTier2Waiver"
         },
         "uxVersion": {
           "description": "Version of this nested UX contract, independent of the legacy widget\nenvelope members.",

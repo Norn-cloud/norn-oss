@@ -386,6 +386,26 @@ pub struct Property {
     )]
     #[schemars(with = "ZenExpression")]
     pub computed: Option<ZenExpression>,
+    /// Optional sibling property name carrying the ISO 4217 currency code for
+    /// this monetary amount property.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none",
+        rename = "currencyField"
+    )]
+    #[schemars(with = "String")]
+    pub currency_field: Option<String>,
+    /// Optional semantic unit identifier (e.g. UCUM unit code) for measure
+    /// display and ontology-anchored UI enforcement.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none",
+        rename = "semanticUnit"
+    )]
+    #[schemars(with = "String")]
+    pub semantic_unit: Option<String>,
 }
 
 impl Property {

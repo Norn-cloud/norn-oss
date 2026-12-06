@@ -29,7 +29,6 @@ impl<'a> DefinitionCompiler<'a> {
             intrinsics_module: self.intrinsics_module,
             effect_dist_prefix: self.effect_dist_prefix,
             vfs: self.vfs,
-            program: self.program,
             source: sf,
             started: self.started,
             limits: self.limits,

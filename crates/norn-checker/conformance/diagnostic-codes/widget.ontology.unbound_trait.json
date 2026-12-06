@@ -1,0 +1,7 @@
+{
+  "code": "widget.ontology.unbound_trait",
+  "message": "widget references ontology type {object_type} carrying trait {trait_name} without a corresponding UiSemanticAnchor",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

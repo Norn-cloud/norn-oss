@@ -128,6 +128,18 @@ pub trait LinkTargets {
     /// The snapshot cannot be read, or the target's values cannot be proven.
     fn target(&mut self, link: &str) -> Result<Option<LinkedTarget>, LawEvaluationError>;
 
+    /// LAW-LINK-MANY-1: every live target of a to-many forward `link` on the
+    /// subject, with their values; empty when none exists. A caller that cannot
+    /// read them refuses, so a law never sums a partial set.
+    ///
+    /// # Errors
+    /// The snapshot cannot be read, or a target's values cannot be proven.
+    fn targets(&mut self, link: &str) -> Result<Vec<LinkedTarget>, LawEvaluationError> {
+        Err(LawEvaluationError::Unsupported(format!(
+            "LAW-LINK-MANY-1: forward link {link} is read by a governing law, but this caller cannot read it"
+        )))
+    }
+
     /// LAW-LINK-MANY-1: the live objects of `source` (or a type that is one)
     /// whose forward `link` targets the subject, read through its inverse
     /// `role`, with their values; empty when none does. A caller that cannot
@@ -188,6 +200,10 @@ pub enum LinkRead {
     /// A declared to-one forward link of the subject (`self.ledger_entry`):
     /// one target, or `null`.
     Forward(String),
+    /// A declared to-many forward link of the subject (`self.effects`):
+    /// every live target of the link, as a list ordered by key. A law reads
+    /// only those targets' own properties.
+    ForwardMany(String),
     /// An inverse role of the subject (`self.lines`): every object of
     /// `source` whose forward `link` targets the subject, as a list ordered
     /// by key. A law reads only those objects' own properties.
@@ -206,7 +222,7 @@ impl LinkRead {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::Forward(link) => link,
+            Self::Forward(link) | Self::ForwardMany(link) => link,
             Self::Inverse { role, .. } => role,
         }
     }
@@ -270,13 +286,12 @@ pub(crate) fn law_expressions(law: &LawIR) -> impl Iterator<Item = &str> {
 }
 
 /// LAW-LINK-1 / LAW-LINK-MANY-1: the links of `subject` a law reads, in
-/// order: a declared to-one forward link and its target's properties, or an
-/// inverse role and its sources' own properties. A to-many forward link, a
-/// second hop, or an inverse role more than one link declares refuses.
+/// order: a declared to-one forward link and its target's properties, a
+/// declared to-many forward link and its targets' own properties, or an
+/// inverse role and its sources' own properties. Any second hop refuses.
 ///
 /// # Errors
-/// An unparsable expression, a to-many forward link, a second hop, or an
-/// ambiguous inverse role.
+/// An unparsable expression or a second-hop link traversal.
 pub fn law_link_reads(
     catalog: &TypeCatalog<'_>,
     subject: &ObjectTypeName,
@@ -290,61 +305,72 @@ pub fn law_link_reads(
                 .find(|link| link.id.as_str() == id)
         })
     };
+    let member_is_link = |owner: &ObjectTypeName, member: &str| {
+        declared(owner, member).is_some()
+            || (!catalog.contains(owner)
+                && catalog.object_type_names().iter().any(|candidate| {
+                    catalog.implements(candidate, owner.as_str())
+                        && declared(candidate, member).is_some()
+                }))
+    };
     let mut reads = std::collections::BTreeSet::new();
     for text in law_expressions(law) {
         let paths = norn_expr::expression_read_paths(text, "self")
             .map_err(|error| LawEvaluationError::Invalid(format!("{}: {error}", law.id)))?;
+        let elements = norn_expr::expression_element_paths(text, "self")
+            .map_err(|error| LawEvaluationError::Invalid(format!("{}: {error}", law.id)))?;
+        let collection_has_hop = |first: &String, path: &[String], target: &ObjectTypeName| {
+            let hops = elements
+                .get(std::slice::from_ref(first))
+                .is_some_and(|elem| {
+                    elem.iter().any(|read| {
+                        read.first()
+                            .is_none_or(|member| member_is_link(target, member))
+                    })
+                });
+            hops || path
+                .get(1)
+                .is_some_and(|member| member_is_link(target, member))
+        };
         for path in paths {
             let Some(first) = path.first() else {
                 continue;
             };
             if let Some(link) = declared(subject, first) {
-                let second_hop = path
-                    .get(1)
-                    .is_some_and(|member| declared(&link.target, member).is_some());
-                if link.cardinality.to != norn_ir::Multiplicity::One || second_hop {
+                if link.cardinality.to == norn_ir::Multiplicity::One {
+                    let second_hop = path
+                        .get(1)
+                        .is_some_and(|member| member_is_link(&link.target, member));
+                    if second_hop {
+                        return Err(LawEvaluationError::Unsupported(format!(
+                            "{}: LAW-LINK-1 reads one to-one link and its target's properties",
+                            law.id
+                        )));
+                    }
+                    reads.insert(LinkRead::Forward(link.id.as_str().to_owned()));
+                    continue;
+                }
+                if collection_has_hop(first, &path, &link.target) {
                     return Err(LawEvaluationError::Unsupported(format!(
-                        "{}: LAW-LINK-1 reads one to-one link and its target's properties",
+                        "{}: LAW-LINK-MANY-1 reads a to-many link and its targets' own properties",
                         law.id
                     )));
                 }
-                reads.insert(LinkRead::Forward(link.id.as_str().to_owned()));
-                continue;
+                reads.insert(LinkRead::ForwardMany(link.id.as_str().to_owned()));
             }
-            let inverse = inverse_declarations(catalog, subject, first);
-            let [(source, link)] = inverse.as_slice() else {
-                if inverse.is_empty() {
-                    continue;
+            for (source, link) in inverse_declarations(catalog, subject, first) {
+                if collection_has_hop(first, &path, &source) {
+                    return Err(LawEvaluationError::Unsupported(format!(
+                        "{}: LAW-LINK-MANY-1 reads an inverse role and its sources' own properties",
+                        law.id
+                    )));
                 }
-                return Err(LawEvaluationError::Unsupported(format!(
-                    "{}: LAW-LINK-MANY-1: inverse role {first} is declared by more than one link",
-                    law.id
-                )));
-            };
-            let hops = norn_expr::expression_element_paths(text, "self")
-                .map_err(|error| LawEvaluationError::Invalid(format!("{}: {error}", law.id)))?
-                .get(std::slice::from_ref(first))
-                .is_some_and(|reads| {
-                    reads.iter().any(|read| {
-                        read.first()
-                            .is_none_or(|member| declared(source, member).is_some())
-                    })
+                reads.insert(LinkRead::Inverse {
+                    role: first.clone(),
+                    source,
+                    link,
                 });
-            if hops
-                || path
-                    .get(1)
-                    .is_some_and(|member| declared(source, member).is_some())
-            {
-                return Err(LawEvaluationError::Unsupported(format!(
-                    "{}: LAW-LINK-MANY-1 reads an inverse role and its sources' own properties",
-                    law.id
-                )));
             }
-            reads.insert(LinkRead::Inverse {
-                role: first.clone(),
-                source: source.clone(),
-                link: link.clone(),
-            });
         }
     }
     Ok(reads.into_iter().collect())
@@ -417,7 +443,7 @@ fn derive_link_law_index(catalog: &TypeCatalog<'_>) -> Result<LinkLawIndex, LawE
             let law = decode(catalog, catalog.law_artifact(governed.position())?)?;
             for read in governed.link_reads(catalog, subject, law)?.iter().cloned() {
                 match read {
-                    LinkRead::Forward(link) => {
+                    LinkRead::Forward(link) | LinkRead::ForwardMany(link) => {
                         let declared =
                             catalog
                                 .ancestry(subject)

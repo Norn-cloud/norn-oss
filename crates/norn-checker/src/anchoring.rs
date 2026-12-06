@@ -27,6 +27,7 @@
 //!    must transitively implement or extend at least one L1/L2 foundation
 //!    interface or type.
 
+mod composition;
 mod interval;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -58,6 +59,15 @@ pub mod codes {
     pub const HIERARCHY_REQUIRES_ACYCLIC: &str = "anchoring.capability.hierarchy_requires_acyclic";
     /// A domain `ObjectTypeDef` does not transitively implement or extend any L1/L2 foundation.
     pub const UNANCHORED_OBJECT: &str = "anchoring.domain.unanchored_object";
+    /// A concrete domain `ObjectTypeDef` anchors solely to bare `core.Process`.
+    pub const BARE_PROCESS_ESCAPE: &str = "anchoring.domain.bare_process_escape";
+    /// A `core.Observation`-anchored domain object lacks a `MappingIR` ingest, provenance fields, or L2 evidence ancestry.
+    pub const UNPROVENANCED_OBSERVATION: &str = "anchoring.domain.unprovenanced_observation";
+    /// A bespoke workflow wrapper object duplicates approval/review lifecycles without composing L2 governance/commitment types.
+    pub const WORKFLOW_WRAPPER_BLOAT: &str = "anchoring.domain.workflow_wrapper_bloat";
+    /// A materialized read-only projection/snapshot object lacks a write-backed REA, Commitment, or Evidence anchor.
+    pub const MATERIALIZED_PROJECTION_OBJECT: &str =
+        "anchoring.domain.materialized_projection_object";
 }
 
 const MAPPING_OBSERVATION_ANCESTORS: &[&str] = &[
@@ -292,6 +302,7 @@ pub(super) struct TypeIndex {
     interfaces: BTreeMap<String, InterfaceDef>,
     object_by_artifact_id: BTreeMap<String, String>,
     interface_by_artifact_id: BTreeMap<String, String>,
+    mapping_targets: BTreeSet<String>,
 }
 
 impl TypeIndex {
@@ -301,6 +312,7 @@ impl TypeIndex {
             interfaces: BTreeMap::new(),
             object_by_artifact_id: BTreeMap::new(),
             interface_by_artifact_id: BTreeMap::new(),
+            mapping_targets: BTreeSet::new(),
         };
         for artifact in base.iter().chain(artifacts) {
             if let Decoded::Root(root) = decode_v2(artifact) {
@@ -326,7 +338,59 @@ impl TypeIndex {
                 }
             }
         }
+        for artifact in base.iter().chain(artifacts) {
+            if matches!(artifact.payload, ArtifactPayload::Mapping(_))
+                && let Some(mapping) =
+                    payload_json(artifact).and_then(|v| serde_json::from_value::<MappingIr>(v).ok())
+            {
+                for map in &mapping.maps {
+                    index
+                        .mapping_targets
+                        .insert(index.resolve_object_name(&map.target.entity));
+                }
+            }
+        }
         index
+    }
+
+    pub(super) fn is_mapping_target(&self, object_name: &str) -> bool {
+        self.mapping_targets.contains(object_name)
+    }
+
+    pub(super) fn extends_foundation_object(&self, def: &ObjectTypeDef) -> bool {
+        let mut visited = BTreeSet::from([def.name.as_str().to_owned()]);
+        let mut current = def.extends.as_ref().map(|p| p.as_str().to_owned());
+        while let Some(name) = current {
+            if !visited.insert(name.clone()) {
+                break;
+            }
+            if is_foundation_namespace(&name) {
+                return true;
+            }
+            current = self
+                .objects
+                .get(&name)
+                .and_then(|obj| obj.extends.as_ref())
+                .map(|p| p.as_str().to_owned());
+        }
+        false
+    }
+
+    pub(super) fn effective_property_ids(&self, object_name: &str) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut current = Some(object_name.to_owned());
+        while let Some(name) = current {
+            if !visited.insert(name.clone()) {
+                break;
+            }
+            let Some(def) = self.objects.get(&name) else {
+                break;
+            };
+            ids.extend(def.properties.iter().map(|p| p.id.as_str().to_owned()));
+            current = def.extends.as_ref().map(|p| p.as_str().to_owned());
+        }
+        ids
     }
 
     fn resolve_object_name(&self, raw: &str) -> String {
@@ -432,7 +496,7 @@ impl TypeIndex {
     }
 }
 
-fn is_foundation_namespace(name: &str) -> bool {
+pub(super) fn is_foundation_namespace(name: &str) -> bool {
     FOUNDATION_NAMESPACE_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -680,7 +744,8 @@ fn check_hierarchy_links(
     }
 }
 
-/// Check 5: domain `ObjectTypeDef` outside L1/L2 namespaces must anchor to an L1/L2 foundation.
+/// Check 5: domain `ObjectTypeDef` outside L1/L2 namespaces must anchor to an L1/L2 foundation
+/// and satisfy Ring-0 L2 composition rules.
 fn check_domain_anchoring(
     artifact: &ArtifactEnvelope,
     def: &ObjectTypeDef,
@@ -691,24 +756,21 @@ fn check_domain_anchoring(
     if is_foundation_namespace(name) {
         return;
     }
-    if index
-        .transitive_ancestors_of_object(name)
-        .iter()
-        .any(|anc| is_foundation_namespace(anc))
-    {
-        return;
+    let ancestors = index.transitive_ancestors_of_object(name);
+    if !ancestors.iter().any(|anc| is_foundation_namespace(anc)) {
+        out.push(AnchoringFinding::new(
+            codes::UNANCHORED_OBJECT,
+            "domain_anchoring",
+            &artifact.artifact_id,
+            name,
+            "/payload/objectType/implements",
+            format!(
+                "domain object type `{name}` does not transitively implement or extend any L1/L2 foundation interface or type"
+            ),
+            FIX_UNANCHORED,
+        ));
     }
-    out.push(AnchoringFinding::new(
-        codes::UNANCHORED_OBJECT,
-        "domain_anchoring",
-        &artifact.artifact_id,
-        name,
-        "/payload/objectType/implements",
-        format!(
-            "domain object type `{name}` does not transitively implement or extend any L1/L2 foundation interface or type"
-        ),
-        FIX_UNANCHORED,
-    ));
+    composition::check_l2_composition_guards(&artifact.artifact_id, def, &ancestors, index, out);
 }
 
 #[cfg(test)]
@@ -809,6 +871,26 @@ mod tests {
         let want = BTreeSet::from([codes::HIERARCHY_REQUIRES_ACYCLIC, codes::UNANCHORED_OBJECT]);
         assert_eq!(got, want);
         assert!(analyze_anchoring(&[ok_t, core_ok, sub], &[base_a]).is_clean());
+        let bare_proc = obj("acme.Workflow", r#""implements":["core.Process"]"#)?;
+        let raw_obs = obj("acme.Feed", r#""implements":["core.Observation"]"#)?;
+        let prov_obs = env(
+            "acme.ProvFeed.entity",
+            "entity",
+            r#"{"entityVersion":"2.0","objectType":{"name":"acme.ProvFeed","implements":["core.Observation"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"observed_at","type":{"kind":"timestamp"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#,
+        )?;
+        let bloat = env(
+            "acme.LeaveRequest.entity",
+            "entity",
+            r#"{"entityVersion":"2.0","objectType":{"name":"acme.LeaveRequest","implements":["core.Agent"],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"pending"},{"value":"approved"}]}}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["pending"],"terminal":["approved"],"transitions":[{"id":"approve","from":["pending"],"to":"approved"}]}]}}"#,
+        )?;
+        let good_req = obj("acme.RefundRequest", r#""extends":"gov.Approval""#)?;
+        let snap = obj("acme.MarginSnapshot", r#""implements":["core.Agent"]"#)?;
+        let good_audit = obj("acme.AuditReport", r#""implements":["core.Evidence"]"#)?;
+        assert_eq!(hits(&[bare_proc], &[], codes::BARE_PROCESS_ESCAPE), 1);
+        assert_eq!(hits(&[raw_obs], &[], codes::UNPROVENANCED_OBSERVATION), 1);
+        assert_eq!(hits(&[bloat], &[], codes::WORKFLOW_WRAPPER_BLOAT), 1);
+        assert_eq!(hits(&[snap], &[], codes::MATERIALIZED_PROJECTION_OBJECT), 1);
+        assert!(analyze_anchoring(&[prov_obs, good_req, good_audit], &[]).is_clean());
         Ok(())
     }
 }
