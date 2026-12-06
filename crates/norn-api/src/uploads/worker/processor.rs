@@ -17,7 +17,9 @@ use super::{
     BATCH_ROWS, Batch, Domain, Format, Job, MAX_COLUMNS, MAX_MESSAGE_BYTES, Receipt, Sealed,
     lake_key, open, seal, verify_receipt,
 };
-use crate::uploads::{Profile, S3Config, csv_reader, csv_row, hex, normalize_cell};
+use crate::uploads::{CsvRecordGuard, Profile, S3Config, csv_reader, hex, normalize_cell};
+
+const OPERATIONAL_ROW_BYTES: usize = MAX_MESSAGE_BYTES / 4;
 
 type Cells = Vec<Option<String>>;
 type Rows<'a> = dyn FnMut(Cells) -> Result<(), String> + 'a;
@@ -213,12 +215,9 @@ pub fn stream_batches(
     };
     let mut bytes = 0_usize;
     parquet_rows(reader, &mut |row| {
-        let row_bytes = serde_json::to_string(&row).map_err(error)?.len();
-        if row_bytes > MAX_MESSAGE_BYTES.div_euclid(4) {
-            return Err("normalized upload row exceeds the message limit".to_owned());
-        }
-        if batch.rows.len() == BATCH_ROWS
-            || bytes.saturating_add(row_bytes) > MAX_MESSAGE_BYTES.div_euclid(4)
+        let row = operational_cells(&row);
+        let row_bytes = operational_size(&row)?;
+        if batch.rows.len() == BATCH_ROWS || bytes.saturating_add(row_bytes) > OPERATIONAL_ROW_BYTES
         {
             send(seal(s3, Domain::Batch, &batch).map_err(|e| e.message)?)?;
             batch.offset = batch
@@ -277,65 +276,142 @@ fn hash_copy(
     Ok((hex(&hash.finalize()), size))
 }
 
+fn operational_cells(row: &[Option<String>]) -> Cells {
+    row.iter()
+        .map(|cell| cell.as_deref().and_then(normalize_cell))
+        .collect()
+}
+
+fn operational_size(row: &[Option<String>]) -> Result<usize, String> {
+    let bytes = serde_json::to_string(row).map_err(error)?.len();
+    if bytes > OPERATIONAL_ROW_BYTES {
+        return Err("normalized upload row exceeds the message limit".to_owned());
+    }
+    Ok(bytes)
+}
+
+struct BoundedCsv<R> {
+    source: R,
+    guard: CsvRecordGuard,
+}
+
+impl<R: Read> Read for BoundedCsv<R> {
+    fn read(&mut self, chunk: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.source.read(chunk)?;
+        if n == 0 {
+            self.guard.finish().map_err(std::io::Error::other)?;
+        } else {
+            let input = chunk
+                .get(..n)
+                .ok_or_else(|| std::io::Error::other("invalid read size"))?;
+            self.guard
+                .check(input, MAX_MESSAGE_BYTES)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(n)
+    }
+}
+
 fn normalize(raw: &mut File, format: Format) -> Result<(File, Profile), String> {
-    let (file, profile) = match format {
+    match format {
         Format::Csv => {
-            let mut reader = csv_reader(raw);
+            let mut source = BufReader::new(raw);
+            if source
+                .fill_buf()
+                .map_err(error)?
+                .starts_with(b"\xEF\xBB\xBF")
+            {
+                source.consume(3);
+            }
+            let mut reader = csv_reader(BoundedCsv {
+                source,
+                guard: CsvRecordGuard::default(),
+            });
             let mut header = csv::StringRecord::new();
             reader.read_record(&mut header).map_err(error)?;
             write_rows(header.iter(), |each| {
                 for (offset, record) in reader.records().enumerate() {
                     let record = record.map_err(error)?;
-                    if let Some(row) = csv_row(&record, header.len(), offset.saturating_add(2))? {
-                        each(row)?;
+                    if record.len() != header.len() {
+                        return Err(format!(
+                            "row {} has {} cells, the header {}",
+                            offset.saturating_add(2),
+                            record.len(),
+                            header.len()
+                        ));
                     }
+                    each(record.iter().map(|text| present(text.to_owned())).collect())?;
                 }
                 Ok(())
-            })?
+            })
         }
-        Format::Parquet => {
-            let reader = ParquetRecordBatchReaderBuilder::try_new(raw.try_clone().map_err(error)?)
-                .map_err(error)?
-                .with_batch_size(BATCH_ROWS);
-            let schema = Arc::clone(reader.schema());
-            write_rows(schema.fields().iter().map(|f| f.name().as_str()), |each| {
-                parquet_rows(reader.build().map_err(error)?, each)
-            })?
-        }
-        Format::Jsonl => jsonl(raw)?,
-        Format::Xlsx => xlsx(raw)?,
-    };
+        Format::Parquet => normalize_parquet(raw),
+        Format::Jsonl => jsonl(raw),
+        Format::Xlsx => xlsx(raw),
+    }
+}
+
+fn normalize_parquet(raw: &mut File) -> Result<(File, Profile), String> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(raw.try_clone().map_err(error)?)
+        .map_err(error)?
+        .with_batch_size(BATCH_ROWS);
+    let schema = Arc::clone(reader.schema());
+    let mut profile = file_profile(schema.fields().iter().map(|f| f.name().as_str()))?;
+    let mut file = tempfile::tempfile().map_err(error)?;
+    let mut writer =
+        ArrowWriter::try_new(&mut file, schema, Some(writer_properties())).map_err(error)?;
+    for batch in reader.build().map_err(error)? {
+        let batch = batch.map_err(error)?;
+        visit_parquet_batch(&batch, &mut |row| {
+            let cells = operational_cells(&row);
+            operational_size(&cells)?;
+            profile.push(&cells, 256);
+            Ok(())
+        })?;
+        writer.write(&batch).map_err(error)?;
+    }
+    writer.close().map_err(error)?;
+    file.rewind().map_err(error)?;
     Ok((file, profile))
+}
+
+fn file_profile<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<Profile, String> {
+    let names = names.into_iter().collect::<Vec<_>>();
+    let profile = Profile::new(names.iter().copied())?;
+    let unique: BTreeSet<_> = names.into_iter().collect();
+    if unique.len() != profile.width()
+        || unique
+            .iter()
+            .any(|name| name.trim().is_empty() || name.len() > 256)
+    {
+        return Err(
+            "the upload needs distinct, nonempty column names of at most 256 bytes".to_owned(),
+        );
+    }
+    Ok(profile)
+}
+
+fn writer_properties() -> WriterProperties {
+    WriterProperties::builder()
+        .set_max_row_group_row_count(Some(8192))
+        .set_max_row_group_bytes(Some(4 * 1024 * 1024))
+        .build()
 }
 
 fn write_rows<'a>(
     names: impl IntoIterator<Item = &'a str>,
     read: impl FnOnce(&mut Rows<'_>) -> Result<(), String>,
 ) -> Result<(File, Profile), String> {
-    let mut profile = Profile::new(names)?;
-    let unique: BTreeSet<&str> = profile.columns.iter().map(|c| c.name.as_str()).collect();
-    if unique.len() != profile.width()
-        || unique
-            .iter()
-            .any(|name| name.is_empty() || name.len() > 256)
-    {
-        return Err(
-            "the upload needs distinct, nonempty column names of at most 256 bytes".to_owned(),
-        );
-    }
-    let fields = profile
-        .columns
-        .iter()
-        .map(|c| Field::new(&c.name, DataType::Utf8, true))
-        .collect::<Vec<_>>();
-    let schema = Arc::new(Schema::new(fields));
-    let properties = WriterProperties::builder()
-        .set_max_row_group_row_count(Some(8192))
-        .set_max_row_group_bytes(Some(4 * 1024 * 1024))
-        .build();
+    let names = names.into_iter().collect::<Vec<_>>();
+    let mut profile = file_profile(names.iter().copied())?;
+    let fields = names
+        .into_iter()
+        .map(|name| Field::new(name, DataType::Utf8, true));
+    let schema = Arc::new(Schema::new(fields.collect::<Vec<_>>()));
     let mut file = tempfile::tempfile().map_err(error)?;
     let mut writer =
-        ArrowWriter::try_new(&mut file, Arc::clone(&schema), Some(properties)).map_err(error)?;
+        ArrowWriter::try_new(&mut file, Arc::clone(&schema), Some(writer_properties()))
+            .map_err(error)?;
     let mut rows = Vec::new();
     let mut bytes = 0_usize;
     read(&mut |row| {
@@ -352,7 +428,9 @@ fn write_rows<'a>(
             bytes = 0;
         }
         bytes = bytes.saturating_add(len);
-        profile.push(&row, 256);
+        let cells = operational_cells(&row);
+        operational_size(&cells)?;
+        profile.push(&cells, 256);
         rows.push(row);
         Ok(())
     })?;
@@ -389,27 +467,31 @@ fn parquet_rows(
     each: &mut Rows<'_>,
 ) -> Result<(), String> {
     for batch in reader {
-        let batch = batch.map_err(error)?;
-        let options = FormatOptions::default().with_display_error(false);
-        let formatters = batch
-            .columns()
-            .iter()
-            .map(|column| ArrayFormatter::try_new(column.as_ref(), &options).map_err(error))
-            .collect::<Result<Vec<_>, _>>()?;
-        for index in 0..batch.num_rows() {
-            let mut row = Vec::with_capacity(batch.num_columns());
-            for (column, formatter) in batch.columns().iter().zip(&formatters) {
-                let cell = if column.is_null(index) {
-                    None
-                } else {
-                    let mut text = String::new();
-                    formatter.value(index).write(&mut text).map_err(error)?;
-                    present(text)
-                };
-                row.push(cell);
-            }
-            each(row)?;
+        visit_parquet_batch(&batch.map_err(error)?, each)?;
+    }
+    Ok(())
+}
+
+fn visit_parquet_batch(batch: &RecordBatch, each: &mut Rows<'_>) -> Result<(), String> {
+    let options = FormatOptions::default().with_display_error(false);
+    let formatters = batch
+        .columns()
+        .iter()
+        .map(|column| ArrayFormatter::try_new(column.as_ref(), &options).map_err(error))
+        .collect::<Result<Vec<_>, _>>()?;
+    for index in 0..batch.num_rows() {
+        let mut row = Vec::with_capacity(batch.num_columns());
+        for (column, formatter) in batch.columns().iter().zip(&formatters) {
+            let cell = if column.is_null(index) {
+                None
+            } else {
+                let mut text = String::new();
+                formatter.value(index).write(&mut text).map_err(error)?;
+                present(text)
+            };
+            row.push(cell);
         }
+        each(row)?;
     }
     Ok(())
 }
@@ -516,9 +598,7 @@ fn xlsx(raw: &mut File) -> Result<(File, Profile), String> {
                 | DataRef::Bool(_)
                 | DataRef::DateTime(_)
                 | DataRef::DateTimeIso(_)
-                | DataRef::DurationIso(_)) => {
-                    normalize_cell(&Data::from(value.clone()).to_string())
-                }
+                | DataRef::DurationIso(_)) => present(Data::from(value.clone()).to_string()),
             };
             values.push(value);
             cell = reader.next_cell().map_err(error)?;

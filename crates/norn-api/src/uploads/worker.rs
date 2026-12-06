@@ -5,7 +5,7 @@ use http::StatusCode;
 use norn_cell::dataset_manifest::ManifestFile;
 use serde::{Deserialize, Serialize};
 
-use super::{Column, MAX_COLUMNS, S3Config, Store, upload_id};
+use super::{Column, MAX_COLUMNS, S3Config, Store, unseal};
 use crate::refusal::Refusal;
 
 #[cfg(all(feature = "upload-worker", not(target_arch = "wasm32")))]
@@ -17,6 +17,8 @@ pub use processor::{ObjectStorage, S3Storage, process, process_request, stream_b
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 /// Maximum rows in an operational page.
 pub const BATCH_ROWS: usize = 100;
+/// Time after the start deadline in which a signed result can be recorded.
+pub(super) const COMPLETION_GRACE_MS: u64 = 60 * 60 * 1000;
 
 /// Tabular formats understood by the upload worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +96,8 @@ impl Job {
             .is_some_and(|(org, env)| !org.is_empty() && !env.is_empty() && !env.contains('/'))
             && super::owns(&self.key, &self.scope)
             && self.uri == s3.uri(&self.key)
-            && self.upload_id == upload_id(store, &self.key, s3)
+            && unseal(&self.upload_id, |_| Some(s3))
+                .is_some_and(|(issued_store, key)| issued_store == store && key == self.key)
             && (!self.documents || self.format.is_none())
     }
 }
@@ -279,11 +282,16 @@ pub(crate) fn changed() -> Refusal {
 /// Select the upload parser by the declared MIME type or file extension.
 #[must_use]
 pub fn format(file: &str, content_type: &str) -> Option<Format> {
-    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     let extension = file
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    match (extension.as_deref(), mime) {
+    match (extension.as_deref(), mime.as_str()) {
         (Some("csv"), _) | (_, "text/csv") => Some(Format::Csv),
         (Some("parquet"), _) | (_, "application/vnd.apache.parquet" | "application/x-parquet") => {
             Some(Format::Parquet)
