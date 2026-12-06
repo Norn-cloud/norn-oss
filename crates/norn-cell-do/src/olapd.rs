@@ -788,18 +788,13 @@ fn upload(
             response.status()
         )));
     }
-    let sent = std::mem::take(
+    let digest = std::mem::take(
         &mut *hasher
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
-    .finalize()
-    .iter()
-    .fold(String::with_capacity(64), |mut out, b| {
-        use std::fmt::Write as _;
-        let _infallible = write!(out, "{b:02x}");
-        out
-    });
+    .finalize();
+    let sent = norn_ir::runtime::hex::encode(&digest);
     if sent == sha256 {
         Ok(())
     } else {

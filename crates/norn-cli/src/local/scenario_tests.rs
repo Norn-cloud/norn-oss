@@ -304,7 +304,7 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
         .get("tools")
         .and_then(Value::as_array)
         .ok_or("missing tools")?;
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 12);
     for (index, pointer, expected) in [
         (4, "/parentWorldId", json!(0)),
         (3, "/stateDiff/created/0/values/days", json!(45)),

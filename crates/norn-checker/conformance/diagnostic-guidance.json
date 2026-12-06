@@ -144,6 +144,10 @@
     "fix": "Use an initial, writable state of the target type's effective lifecycle for an upsert draft-only write mode, or switch write mode."
   },
   {
+    "code": "artifact_set.action.missing_slice_read_policy",
+    "fix": "Add a purpose-scoped `norn.read.slice` (or `norn.read`) AccessIR rule covering the sliced object type for every role permitted to invoke the action."
+  },
+  {
     "code": "artifact_set.action.naming_series_target_mismatch",
     "fix": "Point `objectIdField` at the generated key. Use `create_only` with an optional, underived key input and required string scope fields for allocation. Use `draft_only` with the existing key required for edits. On a type without a naming series, require the existing ID input when the caller intends to supply the key."
   },

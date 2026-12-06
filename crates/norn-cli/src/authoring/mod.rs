@@ -75,6 +75,28 @@ impl CommandOutput {
             exit_code: 2,
         }
     }
+
+    /// Attach a canonical `norn.cli.error/1` JSON error envelope on `stdout`
+    /// when a `--json` command fails without a structured stdout document.
+    pub(crate) fn with_json_error_envelope(mut self) -> Self {
+        if self.exit_code != 0 && self.stdout.is_empty() && !self.stderr.is_empty() {
+            let message = self.stderr.strip_prefix("norn: ").unwrap_or(&self.stderr);
+            let code = if self.exit_code == 2 {
+                "cli.usage_or_io"
+            } else {
+                "cli.error"
+            };
+            self.stdout = serde_json::json!({
+                "format": "norn.cli.error/1",
+                "ok": false,
+                "exitCode": self.exit_code,
+                "code": code,
+                "message": message,
+            })
+            .to_string();
+        }
+        self
+    }
 }
 
 /// Internal authoring failure distinguishing compiler diagnostics (exit `1`) from usage/IO (exit `2`).

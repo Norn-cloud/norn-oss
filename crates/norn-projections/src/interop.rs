@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use norn_ir::canonical::{CanonicalJsonError, HashProfile, canonical_json_of, domain_hash_hex};
 use norn_ir::{JsonValue, LineageObject, LinkId, ObjectTypeDef, TechnicalType, object_stable_id};
@@ -225,11 +225,7 @@ pub fn stable_uuid(scope: &ExportScope, stable_id: &str) -> Result<String, Inter
         if matches!(index, 4 | 6 | 8 | 10) {
             out.push('-');
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "fmt::Write for String is infallible; its trait signature still returns Result"
-        )]
-        let _ = write!(out, "{byte:02x}");
+        norn_ir::runtime::hex::append(&mut out, &[byte]);
     }
     Ok(out)
 }

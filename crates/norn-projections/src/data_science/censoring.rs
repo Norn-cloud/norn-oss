@@ -196,7 +196,7 @@ impl fmt::Display for CensoringError {
 impl std::error::Error for CensoringError {}
 
 /// Single distinct event-time point on a Kaplan-Meier survival curve.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SurvivalPoint {
     /// Distinct observed event time `t_i`.
     pub time: f64,
@@ -223,7 +223,7 @@ pub struct SurvivalPoint {
 }
 
 /// Non-parametric Kaplan-Meier survival and hazard curve.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct SurvivalCurve {
     /// Ordered event-time jump points.
     pub points: Vec<SurvivalPoint>,

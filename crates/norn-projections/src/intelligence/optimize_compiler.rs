@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::LawSeverity;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::optimization::{
     ConstraintSense, CvarConstraint, LexicographicProblem, LexicographicStage, LinearConstraint,
@@ -18,7 +18,7 @@ mod lowering;
 use lowering::{Model, lower};
 
 /// Half-open `TimeInterval` in the Cell's timestamp convention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TimeInterval {
     pub start_ms: i64,
     pub end_ms: i64,
@@ -35,7 +35,7 @@ impl TimeInterval {
 }
 
 /// A capacity-bearing Resource available during a declared working window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Resource {
     pub id: String,
     pub capacity: u32,
@@ -45,7 +45,7 @@ pub struct Resource {
 }
 
 /// A candidate Agent, matched through governed eligibility roles and windows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Agent {
     pub id: String,
     pub roles: BTreeSet<String>,
@@ -53,7 +53,7 @@ pub struct Agent {
 }
 
 /// A Commitment for simultaneous coverage during its declared interval.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Commitment {
     pub id: String,
     pub window: TimeInterval,
@@ -66,7 +66,7 @@ pub struct Commitment {
 }
 
 /// Admitted linear fragments of a Law or non-compensatory Goal constraint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum LawRule {
     MinimumCoverage {
         commitment_id: String,
@@ -82,7 +82,7 @@ pub enum LawRule {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct GoverningLaw {
     pub id: String,
     pub severity: LawSeverity,
@@ -92,10 +92,13 @@ pub struct GoverningLaw {
 
 /// Objective over named structural metrics. Objectives in the same tier are
 /// preemptive in ascending identity order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Goal {
     pub id: String,
-    #[serde(serialize_with = "serialize_tier")]
+    #[serde(
+        serialize_with = "serialize_tier",
+        deserialize_with = "deserialize_tier"
+    )]
     pub tier: PriorityTier,
     pub metric: GoalMetric,
 }
@@ -108,7 +111,21 @@ fn serialize_tier<S: Serializer>(tier: &PriorityTier, serializer: S) -> Result<S
     serializer.serialize_str(tier.as_str())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+fn deserialize_tier<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PriorityTier, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    match raw.as_str() {
+        "constitutional_hard" => Ok(PriorityTier::ConstitutionalHard),
+        "safety_harm_floor" => Ok(PriorityTier::SafetyHarmFloor),
+        "legal_normative" => Ok(PriorityTier::LegalNormative),
+        "strategic_mission" => Ok(PriorityTier::StrategicMission),
+        "operational_target" => Ok(PriorityTier::OperationalTarget),
+        other => Err(serde::de::Error::custom(format!(
+            "unknown priority tier `{other}`"
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum GoalMetric {
     MinimizeCost,
     MaximizeCoverage { commitment_id: String },
@@ -116,7 +133,7 @@ pub enum GoalMetric {
 
 /// Loss coefficients over governed Resource identities, shared by every
 /// eligible allocation of that resource in the scenario.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct RiskDraw {
     pub id: String,
     pub probability: f64,
@@ -124,7 +141,7 @@ pub struct RiskDraw {
     pub loss_offset: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct TailRisk {
     pub law_id: String,
     pub alpha_bps: u16,
@@ -133,7 +150,7 @@ pub struct TailRisk {
 }
 
 /// Model-to-MILP input. Object and Law ids come from the governed decision scope.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Allocation {
     /// Currency of resource costs and scenario losses.
     pub currency: String,

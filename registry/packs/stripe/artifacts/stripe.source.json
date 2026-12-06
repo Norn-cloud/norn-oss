@@ -20,11 +20,25 @@
         "id": "charge_pk",
         "kind": "primary_key",
         "origin": "declared"
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "fields": [
+          "id"
+        ],
+        "id": "charge_revisit_pk",
+        "kind": "primary_key",
+        "origin": "declared"
       }
     ],
     "datasets": [
       {
         "id": "Charge",
+        "kind": "document",
+        "nativeName": "charges"
+      },
+      {
+        "id": "ChargeRevisit",
         "kind": "document",
         "nativeName": "charges"
       }
@@ -98,6 +112,83 @@
       },
       {
         "dataset": "Charge",
+        "name": "created",
+        "nativeType": "integer",
+        "ordinal": 6,
+        "required": false,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "id",
+        "nativeType": "string",
+        "ordinal": 0,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "amount",
+        "nativeType": "integer",
+        "ordinal": 1,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "integer"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "currency",
+        "nativeType": "string",
+        "ordinal": 2,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "status",
+        "nativeType": "string",
+        "ordinal": 3,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "customer",
+        "nativeType": "string",
+        "ordinal": 4,
+        "required": false,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "string"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
+        "name": "paid",
+        "nativeType": "boolean",
+        "ordinal": 5,
+        "required": true,
+        "typeCandidate": {
+          "origin": "declared",
+          "type": "boolean"
+        }
+      },
+      {
+        "dataset": "ChargeRevisit",
         "name": "created",
         "nativeType": "integer",
         "ordinal": 6,

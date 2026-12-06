@@ -154,14 +154,6 @@ impl<N: Ord + Clone> Prepared<N> {
             .ok_or_else(|| Error::UnknownNode(node.clone()))
     }
 
-    fn neighbors(&self, node: &N, direction: Direction) -> Result<&[N], Error<N>> {
-        let links = self.links(node)?;
-        Ok(match direction {
-            Direction::Downstream => &links.out,
-            Direction::Upstream => &links.incoming,
-        })
-    }
-
     fn order(&self, meter: &mut Meter) -> Result<Vec<N>, Error<N>> {
         let mut degrees = BTreeMap::new();
         let mut ready = BTreeSet::new();
@@ -231,26 +223,6 @@ impl<N: Ord + Clone> Prepared<N> {
         }
         Err(Error::Invariant)
     }
-
-    fn walk(
-        &self,
-        start: &N,
-        direction: Direction,
-        meter: &mut Meter,
-    ) -> Result<BTreeSet<N>, Error<N>> {
-        let mut found = BTreeSet::from([start.clone()]);
-        let mut pending = vec![start];
-        while let Some(node) = pending.pop() {
-            meter.step()?;
-            for next in self.neighbors(node, direction)? {
-                meter.step()?;
-                if found.insert(next.clone()) {
-                    pending.push(next);
-                }
-            }
-        }
-        Ok(found)
-    }
 }
 
 pub fn topological_order<N: Ord + Clone>(
@@ -261,59 +233,161 @@ pub fn topological_order<N: Ord + Clone>(
     Prepared::new(graph, &mut meter)?.order(&mut meter)
 }
 
+/// Return strongly connected components ordered by their least member.
+///
+/// The indexed Tarjan traversal charges each root candidate, discovery,
+/// outgoing edge, frame completion and component member once. Ordered
+/// maps intern node names and ordered sets represent the returned members.
 pub fn strongly_connected<N: Ord + Clone>(
     graph: &Graph<N>,
     budget: Budget,
 ) -> Result<Vec<BTreeSet<N>>, Error<N>> {
-    let mut meter = Meter::new(budget, graph.nodes.len(), graph.edges.len())?;
-    let prepared = Prepared::new(graph, &mut meter)?;
-    let mut assigned = BTreeSet::new();
-    let mut groups = Vec::new();
-    for node in &graph.nodes {
-        meter.step()?;
-        if assigned.contains(node) {
-            continue;
-        }
-        let down = prepared.walk(node, Direction::Downstream, &mut meter)?;
-        let up = prepared.walk(node, Direction::Upstream, &mut meter)?;
-        let mut group = BTreeSet::new();
-        for member in down.intersection(&up) {
-            meter.step()?;
-            assigned.insert(member.clone());
-            group.insert(member.clone());
-        }
-        groups.push(group);
-    }
-    Ok(groups)
+    strongly_connected_with_work(graph, budget).map(|(groups, _)| groups)
 }
 
-pub(crate) fn walk<N: Ord + Clone>(
+type MeteredComponents<N> = (Vec<BTreeSet<N>>, usize);
+
+pub(crate) fn strongly_connected_with_work<N: Ord + Clone>(
     graph: &Graph<N>,
-    seeds: &[N],
-    direction: Direction,
     budget: Budget,
-) -> Result<BTreeSet<N>, Error<N>> {
+) -> Result<MeteredComponents<N>, Error<N>> {
     let mut meter = Meter::new(budget, graph.nodes.len(), graph.edges.len())?;
-    let prepared = Prepared::new(graph, &mut meter)?;
-    let mut found = BTreeSet::new();
-    let mut pending: Vec<&N> = Vec::new();
-    for seed in seeds {
+    let mut index = BTreeMap::new();
+    for node in &graph.nodes {
         meter.step()?;
-        prepared.links(seed)?;
-        if found.insert(seed.clone()) {
-            pending.push(seed);
+        if index.insert(node, 0).is_some() {
+            return Err(Error::DuplicateNode(node.clone()));
         }
     }
-    while let Some(node) = pending.pop() {
+    let mut nodes = Vec::with_capacity(index.len());
+    for (node, id) in &mut index {
         meter.step()?;
-        for next in prepared.neighbors(node, direction)? {
+        *id = nodes.len();
+        nodes.push(*node);
+    }
+    let mut outgoing = vec![Vec::new(); nodes.len()];
+    for (from, to) in &graph.edges {
+        meter.step()?;
+        let from = *index
+            .get(from)
+            .ok_or_else(|| Error::UnknownNode(from.clone()))?;
+        let to = *index
+            .get(to)
+            .ok_or_else(|| Error::UnknownNode(to.clone()))?;
+        outgoing.get_mut(from).ok_or(Error::Invariant)?.push(to);
+    }
+    let groups = Components::new(&nodes, &outgoing).collect(&mut meter)?;
+    Ok((groups, meter.steps()))
+}
+
+#[derive(Clone, Copy)]
+enum Visit {
+    Unseen,
+    Active { discovery: usize },
+    Complete,
+}
+
+struct Frame {
+    node: usize,
+    discovery: usize,
+    low: usize,
+    next_edge: usize,
+}
+
+struct Components<'a, N> {
+    nodes: &'a [&'a N],
+    outgoing: &'a [Vec<usize>],
+    visits: Vec<Visit>,
+    frames: Vec<Frame>,
+    active: Vec<usize>,
+    groups: Vec<Vec<N>>,
+    discovered: usize,
+}
+
+impl<'a, N: Ord + Clone> Components<'a, N> {
+    fn new(nodes: &'a [&'a N], outgoing: &'a [Vec<usize>]) -> Self {
+        Self {
+            nodes,
+            outgoing,
+            visits: vec![Visit::Unseen; nodes.len()],
+            frames: Vec::new(),
+            active: Vec::new(),
+            groups: vec![Vec::new(); nodes.len()],
+            discovered: 0,
+        }
+    }
+
+    fn discover(&mut self, node: usize, meter: &mut Meter) -> Result<(), Error<N>> {
+        meter.step()?;
+        let discovery = self.discovered;
+        self.discovered = discovery.checked_add(1).ok_or(Error::Invariant)?;
+        *self.visits.get_mut(node).ok_or(Error::Invariant)? = Visit::Active { discovery };
+        self.frames.push(Frame {
+            node,
+            discovery,
+            low: discovery,
+            next_edge: 0,
+        });
+        self.active.push(node);
+        Ok(())
+    }
+
+    fn collect(mut self, meter: &mut Meter) -> Result<Vec<BTreeSet<N>>, Error<N>> {
+        for node in 0..self.nodes.len() {
             meter.step()?;
-            if found.insert(next.clone()) {
-                pending.push(next);
+            if !matches!(self.visits.get(node), Some(Visit::Unseen)) {
+                continue;
+            }
+            self.discover(node, meter)?;
+            while let Some(frame) = self.frames.last_mut() {
+                let edges = self.outgoing.get(frame.node).ok_or(Error::Invariant)?;
+                if let Some(&next) = edges.get(frame.next_edge) {
+                    meter.step()?;
+                    frame.next_edge = frame.next_edge.checked_add(1).ok_or(Error::Invariant)?;
+                    match *self.visits.get(next).ok_or(Error::Invariant)? {
+                        Visit::Unseen => self.discover(next, meter)?,
+                        Visit::Active { discovery } => frame.low = frame.low.min(discovery),
+                        Visit::Complete => {}
+                    }
+                } else {
+                    self.finish(meter)?;
+                }
             }
         }
+        let mut result = Vec::new();
+        for group in self.groups {
+            meter.step()?;
+            if !group.is_empty() {
+                meter.charge(group.len())?;
+                result.push(group.into_iter().collect());
+            }
+        }
+        Ok(result)
     }
-    Ok(found)
+
+    fn finish(&mut self, meter: &mut Meter) -> Result<(), Error<N>> {
+        meter.step()?;
+        let frame = self.frames.pop().ok_or(Error::Invariant)?;
+        if let Some(parent) = self.frames.last_mut() {
+            parent.low = parent.low.min(frame.low);
+        }
+        if frame.low == frame.discovery {
+            let mut first = frame.node;
+            let mut group = Vec::new();
+            loop {
+                meter.step()?;
+                let member = self.active.pop().ok_or(Error::Invariant)?;
+                *self.visits.get_mut(member).ok_or(Error::Invariant)? = Visit::Complete;
+                first = first.min(member);
+                group.push((*self.nodes.get(member).ok_or(Error::Invariant)?).clone());
+                if member == frame.node {
+                    break;
+                }
+            }
+            *self.groups.get_mut(first).ok_or(Error::Invariant)? = group;
+        }
+        Ok(())
+    }
 }
 
 fn step_program() -> Program {

@@ -3,8 +3,8 @@ use std::{
     collections::BTreeMap, collections::BTreeSet, error::Error, io::Read as _, io::Write as _,
 };
 
-use norn_cell::catalog::{CatalogSnapshot, resource_types};
 use norn_cell::reactive::{ReactiveLimits, SliceItem, SliceQuery};
+use norn_cell::{CatalogSnapshot, catalog_resource_types as resource_types};
 use norn_cell::{CellError, CellStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_checker::{
     EntityArtifactSetContext,

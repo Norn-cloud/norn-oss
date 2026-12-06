@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use statrs::distribution::{ChiSquared, ContinuousCDF};
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
 };
 
 /// Comparable transaction amount in integer minor units and optional model residual.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct ValuedEvent {
     pub id: String,
     /// Governed grouping identity, such as a counterparty or reporting account.
@@ -23,7 +23,7 @@ pub struct ValuedEvent {
 }
 
 /// One threshold policy applied to a homogeneous, adjudicated population.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct AnomalyPolicy {
     pub law_id: String,
     pub unit: String,

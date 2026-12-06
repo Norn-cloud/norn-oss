@@ -3,19 +3,24 @@
 use std::{collections::BTreeSet, fmt};
 
 use norn_ir::canonical::{canonical_json_of, domain_hash_hex, nfc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub mod anomaly;
 pub mod bench;
 pub mod blast_radius;
 pub mod causal;
 pub mod compliance;
+pub mod digital_twin;
+pub mod hierarchical;
 pub mod ocel;
 pub mod optimize_compiler;
+pub mod reconcile;
+pub mod stochastic;
+pub mod survival;
 pub mod variance;
 
 /// Immutable ledger and Definition provenance supplied by the snapshot reader.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Snapshot {
     pub sequence: u64,
     pub definition_sha256: String,
@@ -38,7 +43,7 @@ impl<T: Serialize> Receipt<T> {
 }
 
 /// A typed object identity. Identifiers need only be unique within an `ObjectType`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct ObjectRef {
     pub object_type: String,
     pub object_id: String,

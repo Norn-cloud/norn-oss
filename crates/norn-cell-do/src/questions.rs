@@ -566,7 +566,7 @@ pub(crate) fn with_evaluation_cutoff<E: SqlEngine>(
                 Ok(None)
             };
         };
-        let query = url::form_urlencoded::Serializer::new(String::new())
+        let query = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(query)
             .finish();
         let body = format!(r#"{{"question":{}}}"#, body.question.get());

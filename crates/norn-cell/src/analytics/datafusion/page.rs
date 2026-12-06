@@ -362,6 +362,7 @@ pub(super) fn export(
         .collect::<Outcome<Vec<_>>>()?;
     let extension = match request.format {
         ExportFormat::Parquet => "parquet",
+        ExportFormat::Vortex => "vortex",
         ExportFormat::Jsonl => "jsonl",
     };
     let path = scratch.join(format!("export-{}.{extension}", catalog::unique_suffix()));
@@ -373,7 +374,8 @@ pub(super) fn export(
         let frame = df(input.frame(&ctx).await?.select(projection(&columns)))?;
         let frame = df(frame.sort(vec![col(":id").sort(true, false)]))?;
         let mut stream = df(frame.execute_stream().await)?;
-        let mut writer = ExportWriter::new(&path, request.format, &columns, engine.memory)?;
+        let mut writer =
+            ExportWriter::new(&path, request.format, &input.table, &columns, engine.memory)?;
         while let Some(batch) = stream.next().await {
             let batch = df(batch)?;
             if batch.get_array_memory_size() > engine.memory {
@@ -397,29 +399,81 @@ type Row = (String, u64, Vec<Cell>);
 
 enum ExportWriter {
     Jsonl(std::io::BufWriter<std::fs::File>),
-    Parquet { sink: Box<Sink>, schema: SchemaRef },
+    Parquet {
+        sink: Box<Sink>,
+        schema: SchemaRef,
+    },
+    Vortex {
+        path: PathBuf,
+        table: crate::analytics::TableSchema,
+        schema: SchemaRef,
+        batches: Vec<datafusion::arrow::record_batch::RecordBatch>,
+        buffered_bytes: usize,
+        memory_limit: usize,
+    },
+}
+
+fn export_arrow_schema(columns: &[Column]) -> SchemaRef {
+    let mut fields = vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("version", DataType::UInt64, false),
+    ];
+    fields.extend(
+        columns
+            .iter()
+            .filter_map(|column| columnar::column_fields(column).into_iter().next()),
+    );
+    Arc::new(Schema::new(fields))
+}
+
+fn export_batch(
+    schema: &SchemaRef,
+    rows: &[Row],
+    columns: &[Column],
+) -> Outcome<datafusion::arrow::record_batch::RecordBatch> {
+    let ids = StringArray::from_iter_values(rows.iter().map(|(id, _, _)| id.as_str()));
+    let versions = UInt64Array::from_iter_values(rows.iter().map(|(_, version, _)| *version));
+    let mut arrays: Vec<ArrayRef> = vec![Arc::new(ids), Arc::new(versions)];
+    for (index, column) in columns.iter().enumerate() {
+        let cells = rows
+            .iter()
+            .map(|(_, _, cells)| cells.get(index).unwrap_or(&Cell::Null))
+            .collect::<Vec<_>>();
+        arrays.extend(columnar::column_arrays(column, &cells)?.into_iter().take(1));
+    }
+    columnar::batch(schema, arrays)
 }
 
 impl ExportWriter {
-    fn new(path: &Path, format: ExportFormat, columns: &[Column], memory: usize) -> Outcome<Self> {
+    fn new(
+        path: &Path,
+        format: ExportFormat,
+        table: &crate::analytics::TableSchema,
+        columns: &[Column],
+        memory: usize,
+    ) -> Outcome<Self> {
         match format {
             ExportFormat::Jsonl => Ok(Self::Jsonl(std::io::BufWriter::new(catalog::create_new(
                 path,
             )?))),
             ExportFormat::Parquet => {
-                let mut fields = vec![
-                    Field::new("id", DataType::Utf8, false),
-                    Field::new("version", DataType::UInt64, false),
-                ];
-                fields.extend(
-                    columns
-                        .iter()
-                        .filter_map(|column| columnar::column_fields(column).into_iter().next()),
-                );
-                let schema = Arc::new(Schema::new(fields));
+                let schema = export_arrow_schema(columns);
                 Ok(Self::Parquet {
                     sink: Box::new(Sink::bounded(path, &schema, memory.saturating_div(4))?),
                     schema,
+                })
+            }
+            ExportFormat::Vortex => {
+                let schema = export_arrow_schema(columns);
+                let mut exported_table = table.clone();
+                exported_table.columns = columns.to_vec();
+                Ok(Self::Vortex {
+                    path: path.to_path_buf(),
+                    table: exported_table,
+                    schema,
+                    batches: Vec::new(),
+                    buffered_bytes: 0,
+                    memory_limit: memory,
                 })
             }
         }
@@ -448,19 +502,24 @@ impl ExportWriter {
                 }
                 Ok(())
             }
-            Self::Parquet { sink, schema } => {
-                let ids = StringArray::from_iter_values(rows.iter().map(|(id, _, _)| id.as_str()));
-                let versions =
-                    UInt64Array::from_iter_values(rows.iter().map(|(_, version, _)| *version));
-                let mut arrays: Vec<ArrayRef> = vec![Arc::new(ids), Arc::new(versions)];
-                for (index, column) in columns.iter().enumerate() {
-                    let cells = rows
-                        .iter()
-                        .map(|(_, _, cells)| cells.get(index).unwrap_or(&Cell::Null))
-                        .collect::<Vec<_>>();
-                    arrays.extend(columnar::column_arrays(column, &cells)?.into_iter().take(1));
+            Self::Parquet { sink, schema } => sink.write(&export_batch(schema, rows, columns)?),
+            Self::Vortex {
+                schema,
+                batches,
+                buffered_bytes,
+                memory_limit,
+                ..
+            } => {
+                let batch = export_batch(schema, rows, columns)?;
+                *buffered_bytes = buffered_bytes.saturating_add(batch.get_array_memory_size());
+                if *buffered_bytes > *memory_limit {
+                    return Err(refusal(
+                        EXHAUSTED,
+                        "the vortex export exceeds the memory bound",
+                    ));
                 }
-                sink.write(&columnar::batch(schema, arrays)?)
+                batches.push(batch);
+                Ok(())
             }
         }
     }
@@ -473,6 +532,16 @@ impl ExportWriter {
                 .sync_all()
                 .map_err(|error| engine_error(error.to_string())),
             Self::Parquet { sink, .. } => sink.finish().map(|_| ()),
+            Self::Vortex {
+                path,
+                table,
+                batches,
+                ..
+            } => crate::analytics::vortex_format::table::write_vortex_batches(
+                &path, &table, &batches,
+            )
+            .map(|_| ())
+            .map_err(|error| engine_error(error.to_string())),
         }
     }
 }

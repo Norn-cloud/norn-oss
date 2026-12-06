@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{IntelligenceError, Receipt, Snapshot, identifier, invalid, receipt, unique};
 
 /// Comparable measures expressed in a single declared price and quantity scale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct MeasureScope {
     pub measure_id: String,
     pub currency: String,
@@ -16,7 +16,7 @@ pub struct MeasureScope {
 
 /// Period slice. Use a zero quantity for introductions and retirements, with
 /// an explicit reference price for each period, even when its quantity is zero.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Slice {
     pub id: String,
     pub scope: MeasureScope,

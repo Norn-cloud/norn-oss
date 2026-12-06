@@ -1,5 +1,4 @@
-//! The executor against independent oracles: reachability computed by plain
-//! graph search, and the set identities of stratified negation.
+//! Executor checks against plain graph search and stratified negation identities.
 
 #![allow(
     clippy::expect_used,
@@ -41,6 +40,10 @@ fn over(predicate: &str, variables: &[&str]) -> Atom {
     )
 }
 
+fn positive(predicate: &str, variables: &[&str]) -> Literal {
+    Literal::Positive(over(predicate, variables))
+}
+
 fn rule(id: &str, head: Atom, body: Vec<Literal>) -> Rule {
     Rule {
         id: id.to_owned(),
@@ -75,35 +78,29 @@ fn reachability() -> Program {
             rule(
                 "path.edge",
                 over("path", &["a", "b"]),
-                vec![Literal::Positive(over("edge", &["a", "b"]))],
+                vec![positive("edge", &["a", "b"])],
             ),
             rule(
                 "path.step",
                 over("path", &["a", "c"]),
-                vec![
-                    Literal::Positive(over("path", &["a", "b"])),
-                    Literal::Positive(over("edge", &["b", "c"])),
-                ],
+                vec![positive("path", &["a", "b"]), positive("edge", &["b", "c"])],
             ),
             rule(
                 "reached.start",
                 over("reached", &["a"]),
-                vec![Literal::Positive(over("start", &["a"]))],
+                vec![positive("start", &["a"])],
             ),
             rule(
                 "reached.path",
                 over("reached", &["b"]),
-                vec![
-                    Literal::Positive(over("start", &["a"])),
-                    Literal::Positive(over("path", &["a", "b"])),
-                ],
+                vec![positive("start", &["a"]), positive("path", &["a", "b"])],
             ),
             rule(
                 "isolated",
                 over("isolated", &["a"]),
                 vec![
                     Literal::Negative(over("reached", &["a"])),
-                    Literal::Positive(over("node", &["a"])),
+                    positive("node", &["a"]),
                 ],
             ),
         ],
@@ -195,8 +192,8 @@ fn constants_seeds_and_every_value_kind_take_part_in_joins() {
                 "rooted",
                 over("rooted", &["id"]),
                 vec![
-                    Literal::Positive(over("root", &["id"])),
-                    Literal::Positive(over("flagged", &["scope", "id"])),
+                    positive("root", &["id"]),
+                    positive("flagged", &["scope", "id"]),
                 ],
             ),
         ],
@@ -226,8 +223,9 @@ fn an_exhausted_budget_refuses_and_names_the_rule_that_was_running() {
     let chain: Vec<(usize, usize)> = (0..40).map(|node| (node, node + 1)).collect();
     let facts = graph_facts(41, &chain, &[0]);
     let program = reachability();
-    assert_eq!(run(&program, &facts).tuples("path").len(), 820);
-    let needed = run(&program, &facts).usage.work;
+    let result = run(&program, &facts);
+    assert_eq!(result.tuples("path").len(), 820);
+    let needed = result.usage.work;
     let exact = ExecBudget {
         max_work: needed,
         ..ExecBudget::default()
@@ -245,41 +243,27 @@ fn an_exhausted_budget_refuses_and_names_the_rule_that_was_running() {
         (work.code, work.rule_id.as_deref()),
         (Code::BudgetExhausted, Some("isolated"))
     );
-    let derived = refused(
-        &program,
-        &facts,
-        ExecBudget {
-            max_derived_facts: 60,
-            ..ExecBudget::default()
-        },
-    );
+    let mut limits = exact;
+    limits.max_derived_facts = 60;
+    let derived = refused(&program, &facts, limits);
+    assert_eq!(derived.code, Code::BudgetExhausted);
+    assert_eq!(derived.rule_id.as_deref(), Some("path.step"));
+
+    let mut limits = exact;
+    limits.max_input_facts = 81;
     assert_eq!(
-        (derived.code, derived.rule_id.as_deref()),
-        (Code::BudgetExhausted, Some("path.step"))
+        refused(&program, &facts, limits).code,
+        Code::BudgetExhausted
     );
-    let input = refused(
-        &program,
-        &facts,
-        ExecBudget {
-            max_input_facts: 81,
-            ..ExecBudget::default()
-        },
+    limits.max_input_facts = ExecBudget::default().max_input_facts;
+    limits.max_text_bytes = 100;
+    assert_eq!(
+        refused(&program, &facts, limits).code,
+        Code::BudgetExhausted
     );
-    assert_eq!(input.code, Code::BudgetExhausted);
-    let bytes = refused(
-        &program,
-        &facts,
-        ExecBudget {
-            max_text_bytes: 100,
-            ..ExecBudget::default()
-        },
-    );
-    assert_eq!(bytes.code, Code::BudgetExhausted);
 }
 
-/// The reviewers' size programs: a rule that would copy one large value into
-/// a million facts, and a rule too wide to bind. Both refuse before any large
-/// allocation.
+/// A large result and an overly wide rule both refuse before allocating.
 #[test]
 fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
     let program = Program {
@@ -293,9 +277,9 @@ fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
             "d",
             over("d", &["x", "y", "z"]),
             vec![
-                Literal::Positive(over("big", &["x"])),
-                Literal::Positive(over("e", &["y"])),
-                Literal::Positive(over("e", &["z"])),
+                positive("big", &["x"]),
+                positive("e", &["y"]),
+                positive("e", &["z"]),
             ],
         )],
     };
@@ -324,9 +308,9 @@ fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
             "h",
             over("h", &["a"]),
             vec![
-                Literal::Positive(over("e", &["a"])),
-                Literal::Positive(over("e", &["b"])),
-                Literal::Positive(over("w", &wide)),
+                positive("e", &["a"]),
+                positive("e", &["b"]),
+                positive("w", &wide),
             ],
         )],
     };
@@ -334,36 +318,20 @@ fn result_size_and_rule_width_are_bounded_before_anything_large_is_held() {
     assert_eq!(refusal.code, Code::BudgetExhausted);
 }
 
-/// Two premises from the stratum being evaluated grow in the same round:
-/// `a` gains `2` and `b` gains `9` in round three, while `a` already holds
-/// `1`. `h(1, 9)` joins an old `a` with a new `b`, so it is found only if the
-/// new facts are tried at the second premise as well as the first. (Plain
-/// transitive closure cannot show this: it always has a derivation that only
-/// needs the first premise's new facts.)
+/// In round three, `h(1, 9)` joins an old `a` with a new `b`, requiring the
+/// executor to try new facts at the second premise.
 #[test]
 fn new_facts_are_tried_at_every_recursive_premise() {
     let unary = |name: &str| predicate(name, 1, RelationKind::Derived);
-    let copy = |id: &str, head: &str, from: &str| {
-        rule(
-            id,
-            over(head, &["x"]),
-            vec![Literal::Positive(over(from, &["x"]))],
-        )
-    };
+    let copy = |id, head, from| rule(id, over(head, &["x"]), vec![positive(from, &["x"])]);
+    let mut predicates = ["s", "s2", "s3"]
+        .map(|name| predicate(name, 1, RelationKind::Input))
+        .to_vec();
+    predicates.extend(["a", "b", "d1", "d2", "e1", "e2"].map(unary));
+    predicates.push(predicate("h", 2, RelationKind::Derived));
     let program = Program {
         version: Version::V1,
-        predicates: vec![
-            predicate("s", 1, RelationKind::Input),
-            predicate("s2", 1, RelationKind::Input),
-            predicate("s3", 1, RelationKind::Input),
-            unary("a"),
-            unary("b"),
-            unary("d1"),
-            unary("d2"),
-            unary("e1"),
-            unary("e2"),
-            predicate("h", 2, RelationKind::Derived),
-        ],
+        predicates,
         rules: vec![
             copy("a.s", "a", "s"),
             copy("d1", "d1", "s2"),
@@ -375,10 +343,7 @@ fn new_facts_are_tried_at_every_recursive_premise() {
             rule(
                 "h",
                 over("h", &["x", "y"]),
-                vec![
-                    Literal::Positive(over("a", &["x"])),
-                    Literal::Positive(over("b", &["y"])),
-                ],
+                vec![positive("a", &["x"]), positive("b", &["y"])],
             ),
         ],
     };
@@ -418,16 +383,16 @@ fn facts_that_do_not_fit_the_declared_signatures_are_refused() {
         facts.entry(relation.to_owned()).or_default().push(tuple);
         refused(&program, &facts, ExecBudget::default())
     };
-    let undefined = with("missing", vec![text("x")]);
-    assert_eq!(
-        (undefined.code, undefined.symbol.as_deref()),
-        (Code::UndefinedPredicate, Some("missing"))
-    );
-    let derived = with("path", vec![text("x"), text("y")]);
-    assert_eq!(
-        (derived.code, derived.symbol.as_deref()),
-        (Code::DerivedInInput, Some("path"))
-    );
+    for (relation, tuple, code) in [
+        ("missing", vec![text("x")], Code::UndefinedPredicate),
+        ("path", vec![text("x"), text("y")], Code::DerivedInInput),
+    ] {
+        let diagnostic = with(relation, tuple);
+        assert_eq!(
+            (diagnostic.code, diagnostic.symbol.as_deref()),
+            (code, Some(relation))
+        );
+    }
     assert_eq!(with("edge", vec![text("x")]).code, Code::ArityMismatch);
     assert_eq!(
         with("node", vec![text("e\u{301}")]).code,
@@ -442,7 +407,7 @@ fn a_program_the_contract_refuses_is_never_run() {
         "reached.loop",
         over("reached", &["a"]),
         vec![
-            Literal::Positive(over("node", &["a"])),
+            positive("node", &["a"]),
             Literal::Negative(over("isolated", &["a"])),
         ],
     ));
@@ -546,7 +511,7 @@ fn recursion_and_negation_agree_with_graph_search() {
             .iter_mut()
             .find(|rule| rule.id == "path.step")
             .unwrap();
-        step.body[1] = Literal::Positive(over("path", &["b", "c"]));
+        step.body[1] = positive("path", &["b", "c"]);
         let facts = Facts::from([("edge".to_owned(), edge_tuples(graph.edges.iter().copied()))]);
         let result = run(&program, &facts);
         assert_eq!(result.tuples("path"), edge_tuples(expected));
@@ -596,4 +561,39 @@ fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     })
     .settings(Settings::new().test_cases(256))
     .run();
+}
+
+#[test]
+fn scc_partitions_a_chain_of_cycles_at_its_linear_budget() {
+    use norn_datalog::graph::{Budget, BudgetExceeded, Error, Graph, Limit, strongly_connected};
+
+    for count in [8, 1024] {
+        let edges: Vec<_> = (0..count)
+            .step_by(2)
+            .flat_map(|node| [(node, node + 1), (node + 1, node), (node + 1, node + 2)])
+            .collect();
+        let graph = Graph {
+            nodes: (0..=count).rev().collect(),
+            edges,
+        };
+        let expected = (0..count)
+            .step_by(2)
+            .map(|node| BTreeSet::from([node, node + 1]))
+            .chain([BTreeSet::from([count])])
+            .collect::<Vec<_>>();
+        let mut budget = Budget {
+            max_nodes: graph.nodes.len(),
+            max_edges: graph.edges.len(),
+            max_steps: 8 * graph.nodes.len() + 2 * graph.edges.len(),
+        };
+        assert_eq!(strongly_connected(&graph, budget), Ok(expected));
+        budget.max_steps -= 1;
+        assert_eq!(
+            strongly_connected(&graph, budget),
+            Err(Error::BudgetExceeded(BudgetExceeded {
+                resource: Limit::Steps,
+                limit: budget.max_steps
+            }))
+        );
+    }
 }

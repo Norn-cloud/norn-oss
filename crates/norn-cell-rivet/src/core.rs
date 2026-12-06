@@ -11,7 +11,7 @@ use norn_cell::analytics::TenantId;
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::principal::{PrincipalResolver, RequestScope, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
-use norn_cell_do::{connect, seed, server};
+use norn_cell_do::{connect, connections, seed, server};
 use std::sync::Arc;
 
 use crate::config::HostProfile;
@@ -149,6 +149,7 @@ pub struct CellCore {
     tenant: Tenant<RivetEngine>,
     principals: Principals,
     connect: Option<connect::Connect>,
+    connections: connections::Routes<RivetEngine>,
     worlds: Option<Arc<RivetWorlds>>,
     live_policy: Option<(u64, Option<u64>, bool)>,
 }
@@ -231,6 +232,11 @@ impl CellCore {
             tenant,
             principals,
             connect: None,
+            connections: connections::Routes::new(
+                Ok(None),
+                || Err("connections not configured".to_owned()),
+                Arc::new(connections::egress::SystemLookup),
+            ),
             worlds: None,
             live_policy: None,
         })
@@ -296,6 +302,17 @@ impl CellCore {
     pub fn configure_connect(&mut self, config: &str, vars: &str) -> Result<(), String> {
         self.connect = Some(connect::Connect::new(self.tenant.scope(), config, vars)?);
         Ok(())
+    }
+
+    /// Mount `/v1/connections/*` credential and OAuth routes over the actor's
+    /// SQLite database using the host environment's vault KEK configuration.
+    pub fn configure_connections(
+        &mut self,
+        engine: impl Fn() -> Result<RivetEngine, String> + Send + Sync + 'static,
+    ) {
+        let config = connections::Config::from_env(false);
+        self.connections =
+            connections::Routes::new(config, engine, Arc::new(connections::egress::SystemLookup));
     }
 
     /// Whether this cell is provisioned and served.
@@ -410,6 +427,13 @@ impl CellCore {
     /// Serve one request.
     pub fn fetch(&mut self, call: &Call) -> Reply {
         let request = call.request();
+        if let Some(host) = self.tenant.serving_host()
+            && let Some(response) =
+                self.connections
+                    .route(host, self.principals.resolver(), &request, call.now_ms)
+        {
+            return Reply::plain(response);
+        }
         if let Some(connect) = self.connect.as_mut()
             && let Some(routed) = connect.route(
                 self.tenant.serving_host(),

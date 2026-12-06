@@ -200,11 +200,18 @@ mod sink {
     }
 
     /// 128 bits of OS entropy for an opaque incident identifier.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn random_bytes() -> Result<[u8; 16], String> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes)
             .map(|()| bytes)
             .map_err(|err| err.to_string())
+    }
+
+    /// Fallback when compiled for `wasm32` without a native OS entropy source.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn random_bytes() -> Result<[u8; 16], String> {
+        Err("incident entropy unavailable on wasm32".to_owned())
     }
 
     /// The lines kept on this thread since it began to [`capture`].

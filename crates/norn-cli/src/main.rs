@@ -2,6 +2,7 @@
 use std::io::{BufRead as _, Read as _, Write as _};
 mod authoring;
 mod cell;
+mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
@@ -12,6 +13,8 @@ mod eval;
 mod explain;
 mod explain_support;
 mod explore_mcp;
+mod intake_cmd;
+mod intelligence_cmd;
 mod local;
 mod mcp;
 mod mcp_tools;
@@ -21,6 +24,7 @@ mod red_team;
 mod remote;
 mod source;
 mod verify;
+mod worker_cmd;
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -200,6 +204,16 @@ pub(crate) enum Command {
     Openapi,
     /// Solve a governed LP, MILP, lexicographic, `CVaR`, or decision-economics optimization problem.
     Optimize(optimize::OptimizeArgs),
+    /// Run a deterministic ontology intelligence compiler against a hosted cell.
+    Analyze(intelligence_cmd::AnalyzeArgs),
+    /// Run a Ring-0 data science, lifecycle, or lineage operation against a hosted cell.
+    Science(intelligence_cmd::ScienceArgs),
+    /// Run Ring-0 Fellegi-Sunter entity resolution and vector ANN search against a hosted cell.
+    Resolve(intelligence_cmd::ResolveArgs),
+    /// Parse or ingest multimodal `WhatsApp` group exports via the Ring-1 intake gateway.
+    Intake(intake_cmd::IntakeArgs),
+    /// Run stateless pure-Rust document, media, and business utility workers.
+    Worker(worker_cmd::WorkerArgs),
     /// Print the HOST-TREE-1 source-tree digest of a directory.
     #[command(
         long_about = "Print the HOST-TREE-1 source-tree digest of a directory (FUNCTION-HOST-1's implementation.digest for a built-in crate). Every regular file below the directory counts, except entries whose name starts with '.' and directories named 'target'. Symlinks and non-UTF-8 names refuse. Run it on a clean checkout."
@@ -399,8 +413,41 @@ fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::Comman
     }
 }
 
-pub(crate) fn run(command: Command) -> authoring::CommandOutput {
+fn command_wants_json(command: &Command) -> bool {
     match command {
+        Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
+        Command::Cell(args) => args.wants_json(),
+        Command::Optimize(args) => args.json,
+        Command::Analyze(args) => args.json,
+        Command::Science(args) => args.json,
+        Command::Resolve(args) => args.json,
+        Command::Intake(args) => args.wants_json(),
+        Command::Worker(args) => args.wants_json(),
+        Command::Test(args) => args.json,
+        Command::Perform(_) => true,
+        Command::Version { json } => *json,
+        Command::Explain(_)
+        | Command::Mcp(_)
+        | Command::Remote(_)
+        | Command::Source(_)
+        | Command::Compile(_)
+        | Command::Fmt(_)
+        | Command::Profile(_)
+        | Command::Question(_)
+        | Command::Dashboard(_)
+        | Command::Pack(_)
+        | Command::Dev(_)
+        | Command::Capabilities { .. }
+        | Command::Eval { .. }
+        | Command::Openapi
+        | Command::SourceDigest { .. }
+        | Command::Verify(_) => false,
+    }
+}
+
+pub(crate) fn run(command: Command) -> authoring::CommandOutput {
+    let wants_json = command_wants_json(&command);
+    let output = match command {
         Command::Explain(args) => legacy_to_output(explain::execute(&args)),
         Command::Mcp(args) => legacy_to_output(mcp::serve(args.explore)),
         Command::Capabilities { cursor } => legacy_to_output(mcp::capabilities(cursor.as_deref())),
@@ -422,6 +469,11 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
                 .map_err(|error| error.to_string()),
         ),
         Command::Optimize(args) => optimize::execute(&args),
+        Command::Analyze(args) => legacy_to_output(intelligence_cmd::execute_analyze(&args)),
+        Command::Science(args) => legacy_to_output(intelligence_cmd::execute_science(&args)),
+        Command::Resolve(args) => legacy_to_output(intelligence_cmd::execute_resolve(&args)),
+        Command::Intake(args) => legacy_to_output(intake_cmd::execute(&args)),
+        Command::Worker(args) => legacy_to_output(worker_cmd::execute(&args)),
         Command::Eval {
             defs,
             org,
@@ -444,6 +496,11 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
             run_check_args_with_boundary(&args, None),
             args.output_format(),
         ),
+    };
+    if wants_json {
+        output.with_json_error_envelope()
+    } else {
+        output
     }
 }
 
@@ -760,11 +817,7 @@ mod tests {
         )
         .unwrap();
         symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
-        assert_eq!(
-            hidden.digest().unwrap(),
-            base,
-            "a hidden symlink is never followed"
-        );
+        assert_eq!(hidden.digest().unwrap(), base);
         let unvisited = Tree::new("hidden-dir");
         std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
         symlink(
@@ -777,19 +830,11 @@ mod tests {
             let name = std::ffi::OsStr::from_bytes(b"\xff");
             let _optional = std::fs::write(unvisited.path().join(".git").join(name), b"x");
         }
-        assert_eq!(
-            unvisited.digest().unwrap(),
-            base,
-            "nothing below a hidden directory is read or refused"
-        );
+        assert_eq!(unvisited.digest().unwrap(), base);
         for name in ["link", "target"] {
             let tree = Tree::new(&format!("visible-{name}"));
             symlink(tree.path().join("src"), tree.path().join(name)).unwrap();
-            let refused = tree.digest().unwrap_err();
-            assert!(
-                refused.contains("symlinks are refused"),
-                "{name}: {refused}"
-            );
+            assert!(tree.digest().unwrap_err().contains("symlinks are refused"));
         }
     }
 

@@ -400,14 +400,12 @@ impl CheckCtx<'_> {
             .object_lineage_names(target)
             .into_iter()
             .collect();
-        !super::linear::navigated_peer_triggers(
+        super::linear::has_navigated_peer_action_trigger(
             self.owner,
             self.ux,
             self.ontology,
-            None,
             &target_lineage,
         )
-        .is_empty()
     }
 }
 

@@ -1,5 +1,5 @@
 //! Thin remote client: the server's live MCP catalog supplies every tool.
-use super::cell::{Endpoint, read_bounded_response};
+use super::cell::{Endpoint, encode, read_bounded_response};
 use clap::{Args, Subcommand};
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
@@ -102,6 +102,15 @@ fn request(command: &RemoteCommand, input: &str) -> Result<String, String> {
     }
 }
 
+fn scoped_mcp_url(base_url: &str, org: &str, env: &str) -> String {
+    let separator = if base_url.contains('?') { '&' } else { '?' };
+    format!(
+        "{base_url}{separator}orgId={}&environmentId={}",
+        encode(org),
+        encode(env)
+    )
+}
+
 pub(super) fn execute(args: &RemoteArgs) -> Result<(String, bool), String> {
     let endpoint = Endpoint::parse(&args.url).map_err(|e| format!("MCP {e}"))?;
     if args.token_env.is_some() && !endpoint.is_https() {
@@ -125,13 +134,12 @@ pub(super) fn execute(args: &RemoteArgs) -> Result<(String, bool), String> {
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into();
+    let target_url = scoped_mcp_url(&args.url, &args.org, &args.env);
     let mut call = agent
-        .post(&args.url)
+        .post(&target_url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .header("x-norn-org-id", &args.org)
-        .header("x-norn-environment-id", &args.env);
+        .header("mcp-protocol-version", "2025-11-25");
     if let Some(variable) = &args.token_env {
         let token =
             std::env::var(variable).map_err(|_e| "token environment variable is unavailable")?;

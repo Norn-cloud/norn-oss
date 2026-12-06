@@ -212,84 +212,99 @@ fn version_pinned_action_and_per_binding_linear_discharge() -> TestResult {
         fire_ver("shop.ver_act.action", "0.1.0", "shop.Shift", "noop")?,
         fire_ver("shop.ver_act.action", "0.2.0", "shop.Hold", "settle")?,
     ]);
-    let deps_for = |aid: &str, ver: &str| {
+    let deps_for = |a: &str, v: &str| {
         json!([
             dep("entity", "shop.Hold.entity", "0.1.0"),
-            dep("action", aid, ver)
+            dep("action", a, v)
         ])
     };
     let (e, badge, meas) = (json!([]), hold_badge(), hold_measure());
-    let (va, h) = ("shop.ver_act.action", Some("shop.Hold"));
-    for (binding, version, admitted) in [("v1", "0.1.0", false), ("v2", "0.2.0", true)] {
-        let widget = w_ux(
-            &deps_for(va, version),
-            &e,
-            &json!([hold_ab(binding, va, version, None)]),
-            &json!([meas, badge, trig("t", binding, h)]),
-        )?;
-        let found = codes_of(&base, widget);
-        if admitted {
-            assert_eq!(found, NONE, "{version}");
+    let (va, h, sa) = (
+        "shop.ver_act.action",
+        Some("shop.Hold"),
+        "shop.settle_hold.action",
+    );
+    for (b, v, ok) in [("v1", "0.1.0", false), ("v2", "0.2.0", true)] {
+        let ab = json!([hold_ab(b, va, v, None)]);
+        let an = json!([meas, badge, trig("t", b, h)]);
+        let f = codes_of(&base, w_ux(&deps_for(va, v), &e, &ab, &an)?);
+        assert!(if ok {
+            f == NONE
         } else {
-            assert!(has(&found, codes::LINEAR_ORPHAN), "{found:?}");
-        }
+            has(&f, codes::LINEAR_ORPHAN)
+        });
     }
-
-    let sa = "shop.settle_hold.action";
     let dh = deps_for(sa, "0.1.0");
+    let p1 = json!([db("primary_hold", "shop.Hold.entity")]);
     let two = json!([
         db("primary_hold", "shop.Hold.entity"),
         db("secondary_hold", "shop.Hold.entity")
     ]);
-    let (ab_p, ab_s) = (
-        hold_ab("sp", sa, "0.1.0", Some("primary_hold")),
-        hold_ab("ss", sa, "0.1.0", Some("secondary_hold")),
-    );
+    let ab_p = hold_ab("sp", sa, "0.1.0", Some("primary_hold"));
+    let ab_s = hold_ab("ss", sa, "0.1.0", Some("secondary_hold"));
     let (tp, ts) = (trig("p", "sp", h), trig("s", "ss", h));
-    for (bindings, anchors, expected) in [
-        (
-            json!([ab_p]),
-            json!([meas, badge, tp]),
-            &[codes::LINEAR_ORPHAN][..],
-        ),
-        (json!([ab_p, ab_s]), json!([meas, badge, tp, ts]), NONE),
-    ] {
-        assert_eq!(
-            codes_of(&base, w_ux(&dh, &two, &bindings, &anchors)?),
-            expected
-        );
-    }
-    let only = json!([db("only", "shop.Hold.entity")]);
-    let anchors = json!([meas, badge, trig("p", sa, h)]);
-    assert_eq!(codes_of(&base, w_ux(&dh, &only, &e, &anchors)?), NONE);
-
-    let det = widget_named(
+    let w1 = w_ux(&dh, &two, &json!([ab_p]), &json!([meas, badge, tp]))?;
+    assert_eq!(codes_of(&base, w1), &[codes::LINEAR_ORPHAN][..]);
+    let w2 = w_ux(
+        &dh,
+        &two,
+        &json!([ab_p, ab_s]),
+        &json!([meas, badge, tp, ts]),
+    )?;
+    assert_eq!(codes_of(&base, w2), NONE);
+    let only_d = json!([db("only", "shop.Hold.entity")]);
+    let only_a = json!([meas, badge, trig("p", sa, h)]);
+    assert_eq!(codes_of(&base, w_ux(&dh, &only_d, &e, &only_a)?), NONE);
+    let nav: Value = serde_json::from_str(
+        r#"[{"itemId":"open","label":{"en":"Open"},"destination":{"kind":"object","object":{"id":"shop.Hold.entity","version":"0.1.0"},"dataBindingId":"primary_hold"},"requiredCapability":"shop.read"}]"#,
+    )?;
+    let sum_a = json!([meas, badge]);
+    let sum = widget_named("shop.hold_workbench.widget", &dh, (&p1, &e, &nav, &sum_a))?;
+    assert!(has(&codes_of(&base, sum.clone()), codes::LINEAR_ORPHAN));
+    let det_d = json!([db("h", "shop.Hold.entity")]);
+    let det_a = json!([meas, badge, trig("s", sa, h)]);
+    base.push(widget_named(
         "shop.hold_detail.widget",
         &dh,
-        (
-            &json!([db("h", "shop.Hold.entity")]),
-            &e,
-            &e,
-            &json!([meas, badge, trig("s", sa, h)]),
-        ),
-    )?;
-    let nav = json!([{ "itemId": "open", "label": { "en": "Open" }, "destination": { "kind": "object", "object": { "id": "shop.Hold.entity", "version": "0.1.0" }, "dataBindingId": "primary_hold" }, "requiredCapability": "shop.read" }]);
-    let sum_a = json!([meas, badge]);
-    let sum = widget_named(
-        "shop.hold_workbench.widget",
-        &dh,
-        (
-            &json!([db("primary_hold", "shop.Hold.entity")]),
-            &e,
-            &nav,
-            &sum_a,
-        ),
-    )?;
-    assert!(has(&codes_of(&base, sum.clone()), codes::LINEAR_ORPHAN));
-    base.push(det);
+        (&det_d, &e, &e, &det_a),
+    )?);
     assert_eq!(codes_of(&base, sum), NONE);
     let half = widget_named("shop.hold_workbench.widget", &dh, (&two, &e, &nav, &sum_a))?;
     assert_eq!(codes_of(&base, half), vec![codes::LINEAR_ORPHAN]);
+    let mut b2 = base_ontology()?;
+    let np_p: Value = serde_json::from_str(
+        r#"{"actionId":"shop.noprog.action","scopeRequired":["orgId"],"idempotent":true,"ledgered":false,"inputSchema":{"type":"object","properties":{},"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false}}"#,
+    )?;
+    b2.push(env("action", "shop.noprog.action", &e, &np_p)?);
+    let np_dep = deps_for("shop.noprog.action", "0.1.0");
+    let np_an = json!([meas, badge, trig("s", "shop.noprog.action", h)]);
+    b2.push(widget_named(
+        "shop.np_peer.widget",
+        &np_dep,
+        (&det_d, &e, &e, &np_an),
+    )?);
+    let h_dep = json!([dep("entity", "shop.Hold.entity", "0.1.0")]);
+    let np = codes_of(
+        &b2,
+        widget_named("shop.wb_np.widget", &h_dep, (&p1, &e, &nav, &sum_a))?,
+    );
+    assert!(has(&np, codes::LINEAR_ORPHAN) && !has(&np, codes::UNBOUND_TRAIT));
+    let mut b3 = base_ontology()?;
+    let mp: Value = serde_json::from_str(
+        r#"{"pages":[{"pageId":"summary","name":"S","contextParams":[],"root":{"nodeId":"sr","component":{"kind":"section","section":{"sectionId":"s","kind":"section","label":{"en":"S"},"fields":[],"order":1}},"children":[]}},{"pageId":"actions","name":"A","contextParams":[],"root":{"nodeId":"ar","component":{"kind":"action","placementId":"do-settle"},"children":[]}}],"actionBindings":[{"bindingId":"b-settle","action":{"id":"shop.settle_hold.action","version":"0.1.0"},"inputMapping":{},"inputs":{},"requiredCapability":"shop.write"}],"actionPlacements":[{"placementId":"do-settle","bindingId":"b-settle","label":{"en":"S"},"location":"toolbar","order":1,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"}}],"semanticAnchors":[{"kind":"action_trigger","slot":"do-settle","actionId":"b-settle","objectType":"shop.Hold","bindsIdempotencyKey":true,"locksOnPending":true,"locksOnTerminal":true,"resetsToIdleAfterSuccess":false}]}"#,
+    )?;
+    b3.push(widget_ux_patch("shop.multi.widget", &dh, &mp)?);
+    let cd = json!([
+        dep("entity", "shop.Hold.entity", "0.1.0"),
+        dep("widget", "shop.multi.widget", "0.1.0")
+    ]);
+    for (pid, exp) in [("summary", true), ("actions", false)] {
+        let hp: Value = serde_json::from_str(&format!(
+            r#"{{"pages":[{{"pageId":"host","name":"H","contextParams":[],"root":{{"nodeId":"h","component":{{"kind":"composition","widget":{{"id":"shop.multi.widget","version":"0.1.0"}},"pageId":"{pid}"}},"children":[]}}}}],"dataBindings":[{{"bindingId":"primary_hold","object":{{"id":"shop.Hold.entity","version":"0.1.0"}},"query":{{"kind":"object_detail","key":[{{"propertyId":"id","value":{{"kind":"literal","value":"primary_hold"}}}}]}}}}],"semanticAnchors":[{{"kind":"measure_display","slot":"amt","objectType":"shop.Hold","property":"amount","bindsUnitOrCurrency":true}},{{"kind":"lifecycle_badge","slot":"st","objectType":"shop.Hold","lifecycleProperty":"status","coveredStates":["open","settled"]}}]}}"#
+        ))?;
+        let hw = widget_ux_patch("shop.comp_host.widget", &cd, &hp)?;
+        assert_eq!(has(&codes_of(&b3, hw), codes::UNBOUND_TRAIT), exp);
+    }
     Ok(())
 }
 
@@ -315,14 +330,9 @@ fn reverse_traits_and_raw_escapes() -> TestResult {
         db("s", "shop.SignOff.entity"),
         db("p", "shop.Priced.entity")
     ]);
+    let count = |w, code| codes_of(&base, w).iter().filter(|c| *c == code).count();
     let unanchored = w_ux(&deps, &dbs, &json!([]), &json!([]))?;
-    assert_eq!(
-        codes_of(&base, unanchored.clone())
-            .iter()
-            .filter(|c| c.as_str() == codes::UNBOUND_TRAIT)
-            .count(),
-        2
-    );
+    assert_eq!(count(unanchored.clone(), codes::UNBOUND_TRAIT), 2);
     let full = json!([
         { "kind": "approval_gate", "slot": "apr", "objectType": "shop.SignOff", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true },
         { "kind": "measure_display", "slot": "p1", "objectType": "shop.Priced", "property": "price", "bindsUnitOrCurrency": true },
@@ -341,53 +351,34 @@ fn reverse_traits_and_raw_escapes() -> TestResult {
             ]
         }),
     )?;
-    assert_eq!(
-        codes_of(&base, esc)
-            .iter()
-            .filter(|c| c.as_str() == codes::RAW_VALUE_ESCAPE)
-            .count(),
-        2
-    );
+    assert_eq!(count(esc, codes::RAW_VALUE_ESCAPE), 2);
     let reg = BTreeSet::new();
     let ctx = crate::context(&base, &reg);
-    assert!(
-        (check_artifact_set_report(&[unanchored], &ctx)
+    for (w, want) in [(unanchored, 0.0), (anchored_ok, 1.0)] {
+        let got = check_artifact_set_report(&[w], &ctx)
             .telemetry
-            .bound_trait_coverage
-            - 0.0)
-            .abs()
-            < 1e-9
-    );
-    assert!(
-        (check_artifact_set_report(&[anchored_ok], &ctx)
-            .telemetry
-            .bound_trait_coverage
-            - 1.0)
-            .abs()
-            < 1e-9
-    );
+            .bound_trait_coverage;
+        assert!((got - want).abs() < 1e-9);
+    }
     Ok(())
 }
 
 #[test]
 fn tier2_gating_and_composition_telemetry() -> TestResult {
-    let base = base_ontology()?;
-    let empty = json!([]);
-    let unwaived = widget_ux_patch(
-        "shop.t2_none.widget",
-        &empty,
-        &json!({ "tier": "escape_hatch_t2" }),
-    )?;
-    assert!(has(&codes_of(&base, unwaived), codes::TIER2_UNWAIVED));
-    let dup = widget_ux_patch(
-        "shop.t2_dup.widget",
-        &empty,
-        &json!({
-            "tier": "escape_hatch_t2", "tier2Waiver": { "reason": "custom", "justification": "Bespoke approval inbox override for reviewers." },
-            "semanticAnchors": [{ "kind": "approval_gate", "slot": "a", "objectType": "shop.SignOff", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true }]
-        }),
-    )?;
-    assert!(has(&codes_of(&base, dup), codes::TIER2_UNWAIVED));
+    let (base, empty) = (base_ontology()?, json!([]));
+    for (id, patch) in [
+        ("shop.t2_none.widget", json!({ "tier": "escape_hatch_t2" })),
+        (
+            "shop.t2_dup.widget",
+            json!({
+                "tier": "escape_hatch_t2", "tier2Waiver": { "reason": "custom", "justification": "Bespoke approval inbox override for reviewers." },
+                "semanticAnchors": [{ "kind": "approval_gate", "slot": "a", "objectType": "shop.SignOff", "enforcesSodInEnabledWhen": true, "exposesApprove": true, "exposesRefuseOrReturn": true }]
+            }),
+        ),
+    ] {
+        let w = widget_ux_patch(id, &empty, &patch)?;
+        assert!(has(&codes_of(&base, w), codes::TIER2_UNWAIVED));
+    }
     let waived = widget_ux_patch(
         "shop.t2_ok.widget",
         &empty,
@@ -398,16 +389,13 @@ fn tier2_gating_and_composition_telemetry() -> TestResult {
     assert_eq!(codes_of(&base, waived.clone()), NONE);
     let t1 = widget_ux_patch("shop.t1_ok.widget", &empty, &json!({}))?;
     let reg = BTreeSet::new();
-    let ctx = crate::context(&base, &reg);
-    let rep = check_artifact_set_report(&[t1, waived], &ctx);
-    assert_eq!(rep.telemetry.waived_escape_hatches, 1);
-    assert!((rep.telemetry.tier1_catalog_ratio - 0.5).abs() < 1e-9);
-    assert!((rep.telemetry.trait_generic_screen_ratio - 0.5).abs() < 1e-9);
-    let rep_json = rep.to_json_value();
-    assert_eq!(
-        rep_json["uiComposition"]["format"],
-        json!(UI_COMPOSITION_FORMAT)
-    );
-    assert_eq!(rep_json["uiComposition"]["waivedEscapeHatches"], json!(1));
+    let rep = check_artifact_set_report(&[t1, waived], &crate::context(&base, &reg));
+    let t = &rep.telemetry;
+    assert_eq!(t.waived_escape_hatches, 1);
+    assert!((t.tier1_catalog_ratio - 0.5).abs() < 1e-9);
+    assert!((t.trait_generic_screen_ratio - 0.5).abs() < 1e-9);
+    let ui = &rep.to_json_value()["uiComposition"];
+    assert_eq!(ui["format"], json!(UI_COMPOSITION_FORMAT));
+    assert_eq!(ui["waivedEscapeHatches"], json!(1));
     Ok(())
 }

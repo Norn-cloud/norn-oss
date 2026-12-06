@@ -59,7 +59,7 @@ fn pack_step_schema(op: &str, extra_version: bool, actor: &Value) -> Value {
 }
 
 fn step_schema() -> Value {
-    let actor = actor_schema();
+    let actor = json!({ "$ref": "#/$defs/actor" });
     let non_neg = json!({ "type": "integer", "minimum": 0 });
     let raw_debug = json!({
         "type": "boolean",
@@ -185,14 +185,14 @@ pub(crate) fn tools() -> Result<Vec<McpTool>, String> {
             "basePacks":{"type":"array","items":{"type":"string"}},
             "org":{"type":"string"},"env":{"type":"string"},"clockMs":identity,
             "principals":{"type":"array","items":actor_schema()}
-        }), &[][..], false),
+        }), &[][..], false, None),
         ("explore_step", "Execute one scenario step from an existing world.", json!({
             "sessionId":session,"worldId":identity,"step":step_schema()
-        }), &["sessionId","step"][..], false),
+        }), &["sessionId","step"][..], false, Some(json!({ "actor": actor_schema() }))),
         ("explore_inspect", "Inspect an exploration world's schema, evidence, diff, or test scenario.", json!({
             "sessionId":session,"worldId":identity,"compareWorldId":identity,
             "view":{"enum":["schema","frontier","diff","explain_allow","export_test"]}
-        }), &["sessionId","view"][..], true),
+        }), &["sessionId","view"][..], true, None),
         ("explore_search", "Probe for bounded witnesses or minimize a scenario trace.", json!({
             "sessionId":session,"worldId":identity,"mode":{"enum":["probe","search","explore","minimize"]},
             "seed":identity,"maxSteps":{"type":"integer","minimum":1,"maximum":200},
@@ -200,10 +200,14 @@ pub(crate) fn tools() -> Result<Vec<McpTool>, String> {
             "target":target_schema(),"preserve":{"enum":["same_outcome","action_allowed","refusal_code","invariant_violated"]},
             "refusalCode":{"type":"string"},"actionId":{"type":"string"},
             "expr":{"type":"string"},"objectType":{"type":"string"}
-        }), &["sessionId","mode"][..], false),
-    ].into_iter().map(|(name,description,properties,required,read_only)| {
+        }), &["sessionId","mode"][..], false, None),
+    ].into_iter().map(|(name,description,properties,required,read_only,defs)| {
+        let mut input_schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
+        if let (Some(defs), Some(obj)) = (defs, input_schema.as_object_mut()) {
+            obj.insert("$defs".to_owned(), defs);
+        }
         serde_json::from_value(json!({"name":format!("norn.{name}"),"description":description,
-            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "inputSchema":input_schema,
             "annotations":{"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false}}))
             .map_err(|error| error.to_string())
     }).collect()

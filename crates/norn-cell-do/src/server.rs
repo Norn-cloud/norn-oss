@@ -13,8 +13,12 @@
 //! the host's [`norn_api::authz::Authorizer`]. No SQL, schema or table name is
 //! ever accepted or returned.
 
+mod entities;
+mod intelligence;
+mod lake_transparency;
+mod science;
 mod trace_query;
-use trace_query::trace_query;
+use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
 
 use std::collections::BTreeMap;
 
@@ -187,6 +191,10 @@ routes! {
     QuestionsTrace => ("POST", "/v1/questions:trace"),
     QuestionsCompose => ("POST", "/v1/questions:compose"),
     Optimize => ("POST", "/v1/optimize"),
+    Intelligence => ("POST", "/v1/intelligence/{compiler}"),
+    Science => ("POST", "/v1/science/{op}"),
+    EntitiesResolve => ("POST", "/v1/entities:resolve"),
+    MiningDiscover => ("POST", "/v1/mining:discover"),
     SourceSync => ("POST", "/v1/sources/{id}:sync"),
     UploadBegin => ("POST", "/v1/uploads:begin"),
     UploadRead => ("POST", "/v1/uploads:read"),
@@ -210,9 +218,19 @@ routes! {
     TransformPlan => ("GET", "/v1/transforms/{transform}/plan"),
     ObjectExport => ("GET", "/v1/objects/{type}:export"),
     DatasetLoad => ("POST", "/v1/datasets:load"),
+    /// `GET /v1/datasets/{type}:iceberg` (Apache Iceberg v2 federation export).
+    DatasetIceberg => ("GET", "/v1/datasets/{type}:iceberg"),
+    /// `POST /v1/datasets:import-iceberg` (Apache Iceberg v2 federation import).
+    DatasetImportIceberg => ("POST", "/v1/datasets:import-iceberg"),
     /// `GET /v1/datasets/{type}/rows/{row}:lineage`, served by [`analytics`]
     /// on a host with an analytics engine (MANIFEST-LINEAGE-1).
     DatasetLineage => ("GET", "/v1/datasets/{type}/rows/{row}:lineage"),
+    /// `GET /v1/transparency/checkpoint` (RFC 6962 tree head).
+    TransparencyCheckpoint => ("GET", "/v1/transparency/checkpoint"),
+    /// `GET /v1/transparency/inclusion` (RFC 6962 inclusion proof).
+    TransparencyInclusion => ("GET", "/v1/transparency/inclusion"),
+    /// `GET /v1/transparency/consistency` (RFC 6962 consistency proof).
+    TransparencyConsistency => ("GET", "/v1/transparency/consistency"),
     TransformsCompile => ("POST", "/v1/transforms:compile"),
     TransformRefresh => ("POST", "/v1/transforms/{transform}:refresh"),
     Inbox => ("GET", "/v1/inbox"),
@@ -269,6 +287,8 @@ impl Route {
             "/v1/questions:trace" => return Some(Self::QuestionsTrace),
             norn_api::compose_routes::COMPOSE_PATH => return Some(Self::QuestionsCompose),
             norn_api::optimize_routes::OPTIMIZE_PATH => return Some(Self::Optimize),
+            norn_api::entity_routes::ENTITIES_RESOLVE_PATH => return Some(Self::EntitiesResolve),
+            norn_api::mining_routes::MINING_DISCOVER_PATH => return Some(Self::MiningDiscover),
             crate::mcp::MCP_PATH => return Some(Self::Mcp),
             "/v1/questions:metrics" => return Some(Self::QuestionsMetrics),
             "/v1/runs" => return Some(Self::RunStart),
@@ -276,6 +296,10 @@ impl Route {
             "/v1/decisions" => return Some(Self::Decisions),
             "/v1/decisions:requested" => return Some(Self::DecisionsRequested),
             "/v1/datasets:load" => return Some(Self::DatasetLoad),
+            "/v1/datasets:import-iceberg" => return Some(Self::DatasetImportIceberg),
+            "/v1/transparency/checkpoint" => return Some(Self::TransparencyCheckpoint),
+            "/v1/transparency/inclusion" => return Some(Self::TransparencyInclusion),
+            "/v1/transparency/consistency" => return Some(Self::TransparencyConsistency),
             "/v1/transforms:compile" => return Some(Self::TransformsCompile),
             "/v1/guard:prompt" => return Some(Self::GuardPrompt),
             "/v1/inbox" => return Some(Self::Inbox),
@@ -361,6 +385,15 @@ impl Route {
                 _ => None,
             };
         }
+        if lake_transparency::dataset_iceberg_type(path).is_some() {
+            return Some(Self::DatasetIceberg);
+        }
+        if intelligence::intelligence_compiler(path).is_some() {
+            return Some(Self::Intelligence);
+        }
+        if intelligence::science_op(path).is_some() {
+            return Some(Self::Science);
+        }
         if dataset_lineage_path(path).is_some() {
             return Some(Self::DatasetLineage);
         }
@@ -378,14 +411,6 @@ impl Route {
             .filter(|id| !id.is_empty() && !id.contains('/'))
             .map(|_| Self::Action)
     }
-}
-
-/// What `/v1/transforms/{transform}/…` reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransformLeaf<'p> {
-    Rows,
-    Lineage(&'p str),
-    Plan,
 }
 
 /// VIEW-SQL-1: `POST /v1/transforms:compile`, scoped by the query string and
@@ -413,34 +438,6 @@ fn compile<E: SqlEngine>(
     let request: CompileTransformRequest = serde_json::from_str(body)
         .map_err(|_invalid| Refusal::invalid("the body is not a transform compile request"))?;
     document_json(&compile_transform(host, &scope, actor, &request)?)
-}
-
-/// The transform id and leaf of a `/v1/transforms/...` path.
-fn transform_path(path: &str) -> Option<(&str, TransformLeaf<'_>)> {
-    let rest = path.strip_prefix("/v1/transforms/")?;
-    let mut segments = rest.split('/');
-    let transform = segments.next().filter(|id| !id.is_empty())?;
-    let leaf = match (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) {
-        (Some("rows"), None, None, None) => TransformLeaf::Rows,
-        (Some("plan"), None, None, None) => TransformLeaf::Plan,
-        (Some("rows"), Some(row), Some("lineage"), None) if !row.is_empty() => {
-            TransformLeaf::Lineage(row)
-        }
-        _ => return None,
-    };
-    Some((transform, leaf))
-}
-
-/// The transform id of a `/v1/transforms/{transform}:refresh` path.
-fn transform_refresh_path(path: &str) -> Option<&str> {
-    path.strip_prefix("/v1/transforms/")?
-        .strip_suffix(":refresh")
-        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// `POST /v1/transforms/{transform}:refresh` (VIEW-MAT-1), scoped by the
@@ -746,6 +743,10 @@ fn route<E: SqlEngine>(
         route_of.filter(|route| matches!(route, Route::Optimize | Route::QuestionsCompose))
     {
         crate::optimize_compose::dispatch(host, actor, route, method, query, body)
+    } else if let Some(target) = route_of.and_then(intelligence::target) {
+        intelligence::dispatch(host, actor, target, request)
+    } else if let Some(target) = route_of.and_then(lake_transparency::target) {
+        lake_transparency::dispatch(host, actor, target, request)
     } else if route_of == Some(Route::Inbox) {
         inbox(
             cell(host)?,

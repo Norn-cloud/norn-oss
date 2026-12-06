@@ -441,12 +441,7 @@ fn write_compact(value: &Value, out: &mut String) {
 /// Computes the lower-case hexadecimal `SHA-256` digest of `bytes`.
 #[must_use]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        let _written = write!(out, "{byte:02x}");
-    }
-    out
+    norn_canonical::hex::encode(&Sha256::digest(bytes))
 }
 
 /// Computes the lower-case 64-hex `Norn1` `SHA-256` hash of `value` through

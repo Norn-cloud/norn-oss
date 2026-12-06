@@ -97,6 +97,7 @@ impl Call<'_> {
         };
         let content_type = match request.format {
             ExportFormat::Parquet => "application/vnd.apache.parquet",
+            ExportFormat::Vortex => "application/vnd.norn.vortex",
             ExportFormat::Jsonl => "application/x-ndjson",
         };
         match engine.export_dataset(&request) {

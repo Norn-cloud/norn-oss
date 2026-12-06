@@ -16,12 +16,14 @@
     "norn-decisions": 1347,
     "norn-expr": 4238,
     "norn-formats": 1145,
+    "norn-intake-gateway": 668,
     "norn-ir": 3857,
     "norn-kernel": 12539,
     "norn-projections": 2232,
     "norn-skeleton-guard": 3903,
     "norn-testkit": 17045,
-    "norn-ui-checker": 2707
+    "norn-ui-checker": 2707,
+    "norn-workers": 546
   },
   "ts": {
     "@norn/authoring": 12315,

@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use statrs::distribution::{ContinuousCDF, StudentsT};
 
 use super::{IntelligenceError, Receipt, Snapshot, count, finite, identifier, invalid, receipt};
 
 /// Windows are equally wide and adjacent to the revision. Observations from
 /// the revision instant enter the post-period.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Experiment {
     pub definition_id: String,
     pub revision_ms: i64,
@@ -21,7 +21,7 @@ pub struct Experiment {
     pub cohorts: BTreeMap<String, Cohort>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Cohort {
     Treated,
     Control,
@@ -29,7 +29,7 @@ pub enum Cohort {
 
 /// A governed outcome revision. Later known revisions replace earlier ones
 /// at the same unit and observation timestamp.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Observation {
     pub unit_id: String,
     pub observed_at_ms: i64,

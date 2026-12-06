@@ -942,6 +942,218 @@
         ]
       }
     },
+    "/v1/datasets/{type}:iceberg": {
+      "get": {
+        "tags": [
+          "crate::lake_routes"
+        ],
+        "summary": "Export a committed [`norn_cell::dataset_manifest::DatasetManifest`] for\n`object_type` as an Apache Iceberg v2 `metadata.json` bundle under the\ncell's uniform read gate and sealed export disclosure check.",
+        "description": "# Errors\nRefuses unauthorized callers (403), missing dataset manifests (404), or\ninvalid export locations (400).",
+        "operationId": "export_iceberg",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "Admitted object type with a committed dataset manifest.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "description": "Optional table base URI override for the exported Iceberg v2 metadata.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deterministic Apache Iceberg v2 metadata bundle and DCAT interop context.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornIcebergExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No committed dataset manifest exists for this object type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/datasets:import-iceberg": {
+      "post": {
+        "tags": [
+          "crate::lake_routes"
+        ],
+        "summary": "Validate an external Apache Iceberg v2 `metadata.json` snapshot against an\nadmitted Norn object type's schema, producing a deterministic\n[`NornIcebergImportPlan`] and optionally committing a single-file\n`DatasetManifest`.",
+        "description": "# Errors\nRefuses unauthorized callers (403), unknown object types (404), schema drift\nor malformed Iceberg v2 metadata (400), or duplicate/conflicting request keys (409).",
+        "operationId": "import_iceberg",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IcebergImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Validated Iceberg v2 import plan (and committed manifest hash when commit=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornIcebergImportPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Iceberg schema drift or invalid metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target object type does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting request key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/datasets:load": {
       "post": {
         "tags": [
@@ -2968,6 +3180,112 @@
         ]
       }
     },
+    "/v1/entities:resolve": {
+      "post": {
+        "tags": [
+          "crate::entity_routes"
+        ],
+        "summary": "`OpenAPI` contract for `POST /v1/entities:resolve`.",
+        "operationId": "resolve_entities",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic Fellegi-Sunter match proposals, clusters, and optional vector ANN hits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornEntityResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid records, blocking rules, comparison rules, or vector query.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or read authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeded the host compute size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Entity resolution precondition failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/guard/{id}:restore": {
       "post": {
         "tags": [
@@ -3279,6 +3597,121 @@
         }
       }
     },
+    "/v1/intelligence/{compiler}": {
+      "post": {
+        "tags": [
+          "crate::intelligence_routes"
+        ],
+        "summary": "`OpenAPI` contract for `POST /v1/intelligence/{compiler}`.",
+        "operationId": "run_intelligence_compiler",
+        "parameters": [
+          {
+            "name": "compiler",
+            "in": "path",
+            "description": "Deterministic ontology intelligence compiler to execute.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntelligenceCompiler"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntelligenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Canonical intelligence receipt with SHA-256 input and receipt commitments.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornIntelligenceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown compiler or invalid compiler input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or read authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeded the host compute size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Compiler solver or arithmetic precondition failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/mcp": {
       "post": {
         "tags": [
@@ -3363,6 +3796,112 @@
           },
           "500": {
             "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/mining:discover": {
+      "post": {
+        "tags": [
+          "crate::mining_routes"
+        ],
+        "summary": "Execute bounded exact conservation discovery (`MINE-CONS-1`) under caller scope and read authority.",
+        "operationId": "discover_conservation",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiningDiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Suggested conservation candidate with full-window supporting records and counterexamples.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornMiningDiscoverResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed window, coordinates, deltas, or anchors.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or read authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeded the host compute size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No feasible nonzero anchored conservation candidate exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4738,7 +5277,7 @@
           {
             "name": "format",
             "in": "query",
-            "description": "`parquet` (the default) or `jsonl`.",
+            "description": "`parquet` (the default), `vortex`, or `jsonl`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -7885,6 +8424,121 @@
         ]
       }
     },
+    "/v1/science/{op}": {
+      "post": {
+        "tags": [
+          "crate::science_routes"
+        ],
+        "summary": "`OpenAPI` contract for `POST /v1/science/{op}`.",
+        "operationId": "run_science_op",
+        "parameters": [
+          {
+            "name": "op",
+            "in": "path",
+            "description": "Ring-0 data science, lifecycle, or lineage operation to execute.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ScienceOp"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScienceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic Ring-0 science, lifecycle, or lineage projection result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornScienceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown operation or invalid operation input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or read authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeded the host compute size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Statistical precondition or audit check refused the input.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/transforms/{transform}/plan": {
       "get": {
         "tags": [
@@ -8440,6 +9094,289 @@
           },
           "500": {
             "description": "The request was refused: host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/transparency/checkpoint": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read the cell's current unsigned RFC 6962 transparency tree checkpoint.",
+        "description": "# Errors\nRefuses unauthorized callers (403), scenario forks (409), or host failures.",
+        "operationId": "get_checkpoint",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current RFC 6962 receipt-stream checkpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyCheckpoint"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/transparency/consistency": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read an RFC 6962 Merkle consistency proof from `query.old_size` to the\ncell's current transparency checkpoint.",
+        "description": "# Errors\nRefuses unauthorized callers (403), invalid `oldSize` (`0` or greater than\ncurrent tree size, 400), scenario forks (409), or host failures.",
+        "operationId": "get_consistency",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldSize",
+            "in": "query",
+            "description": "Previously retained nonempty tree size (`0 < oldSize <= treeSize`).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RFC 6962 consistency proof extending oldSize to the current checkpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyConsistency"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid oldSize parameter (must satisfy 0 < oldSize <= treeSize).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/transparency/inclusion": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read an RFC 6962 Merkle inclusion proof for the committed receipt at\n`query.index`.",
+        "description": "# Errors\nRefuses unauthorized callers (403), out-of-range indices (404), scenario\nforks (409), or host failures.",
+        "operationId": "get_inclusion",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "query",
+            "description": "Zero-based receipt index in the cell's Merkle transparency tree.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RFC 6962 inclusion proof for the requested receipt index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyInclusion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid index parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No receipt exists at the requested index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9965,6 +10902,118 @@
           }
         }
       },
+      "EntityBlockingRule": {
+        "type": "object",
+        "description": "Blocking rule pairing a record field with a blocking key strategy.",
+        "required": [
+          "field",
+          "strategy"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "Field name read from each record."
+          },
+          "prefixChars": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Prefix length for `prefix` or `token_prefix` (defaults to `4`).",
+            "minimum": 0
+          },
+          "strategy": {
+            "type": "string",
+            "description": "Blocking strategy (`exact`, `prefix`, `phonetic`, or `token_prefix`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EntityComparisonRule": {
+        "type": "object",
+        "description": "Field comparison rule for Fellegi-Sunter EM fitting and pair scoring.",
+        "required": [
+          "field",
+          "comparator"
+        ],
+        "properties": {
+          "comparator": {
+            "type": "string",
+            "description": "Comparator kind (`exact`, `jaro_winkler`, `levenshtein`, `token_jaccard`, or `numeric_tolerance`)."
+          },
+          "field": {
+            "type": "string",
+            "description": "Field name read from each record."
+          },
+          "threshold": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Similarity threshold or numeric tolerance (defaults to `0.85` for fuzzy comparators or `0.0` for exact/numeric)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EntityResolveRecord": {
+        "type": "object",
+        "description": "One source record submitted to `POST /v1/entities:resolve`.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "fields": {
+            "type": "object",
+            "description": "Deterministic attribute map (`field_name -> raw_value`).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable unique record identifier."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EntityResolveRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/entities:resolve`.",
+        "properties": {
+          "blockingRules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityBlockingRule"
+            },
+            "description": "Optional blocking rules; when empty all pairwise record combinations are scored."
+          },
+          "comparisonRules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityComparisonRule"
+            },
+            "description": "Field comparison rules used for Fellegi-Sunter EM fitting and scoring."
+          },
+          "config": {
+            "description": "Optional Fellegi-Sunter EM configuration and match-probability floor."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntityResolveRecord"
+            },
+            "description": "Source records to block, score, and cluster."
+          },
+          "vectorSearch": {
+            "description": "Optional deterministic VP-Tree vector ANN query (`entries`, `query`, `k`, `metric`, `quantization`, `maxVisits`)."
+          }
+        },
+        "additionalProperties": false
+      },
       "EvaluateRequest": {
         "type": "object",
         "description": "`POST /v1/questions:evaluate`: one ad-hoc question to admit and answer.",
@@ -10045,6 +11094,51 @@
           "visibility": {
             "$ref": "#/components/schemas/ScenarioVisibility",
             "description": "Who may read the scenario; `private` when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "IcebergImportRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/datasets:import-iceberg`.",
+        "required": [
+          "objectType",
+          "metadata",
+          "dataFiles"
+        ],
+        "properties": {
+          "commit": {
+            "type": "boolean",
+            "description": "When `true`, commit the single-file dataset manifest into the cell ledger."
+          },
+          "dataFiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergDataFile"
+            },
+            "description": "Content-addressed Parquet or Vortex data files belonging to the snapshot."
+          },
+          "metadata": {
+            "description": "External Apache Iceberg v2 `metadata.json` object."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Target admitted object type to validate against and optionally bind."
+          },
+          "pinnedSnapshotId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional Iceberg snapshot ID to pin (defaults to `current-snapshot-id`)."
+          },
+          "requestKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional idempotency key when `commit` is `true`."
           }
         },
         "additionalProperties": false
@@ -10134,6 +11228,69 @@
             "minimum": 0
           }
         }
+      },
+      "IntelligenceCompiler": {
+        "type": "string",
+        "description": "Supported deterministic ontology intelligence compilers.",
+        "enum": [
+          "optimize",
+          "hierarchical",
+          "survival",
+          "reconcile",
+          "stochastic",
+          "digital_twin",
+          "ocel",
+          "anomaly",
+          "blast_radius",
+          "causal",
+          "compliance",
+          "variance"
+        ]
+      },
+      "IntelligenceRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/intelligence/{compiler}`.",
+        "required": [
+          "input"
+        ],
+        "properties": {
+          "input": {
+            "description": "Compiler-specific typed input payload."
+          },
+          "snapshot": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntelligenceSnapshot",
+                "description": "Optional snapshot provenance override; defaults to the cell's active ledger head and definitions digest."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IntelligenceSnapshot": {
+        "type": "object",
+        "description": "Optional explicit snapshot metadata for an intelligence compiler request.",
+        "required": [
+          "sequence",
+          "definitionSha256"
+        ],
+        "properties": {
+          "definitionSha256": {
+            "type": "string",
+            "description": "Lowercase hex SHA-256 commitment of the active definitions."
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ledger sequence pinned by the snapshot.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "LayoutSidecar": {
         "type": "object",
@@ -10375,6 +11532,205 @@
             "additionalProperties": true
           }
         }
+      },
+      "MiningCandidateCoordinate": {
+        "type": "object",
+        "description": "Discovered coordinate weight in the response.",
+        "required": [
+          "id",
+          "scope",
+          "unitSystem",
+          "unitCode",
+          "weight"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable coordinate identifier."
+          },
+          "scope": {
+            "type": "object",
+            "description": "Exact scope partition bindings.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "unitCode": {
+            "type": "string",
+            "description": "Exact unit code."
+          },
+          "unitSystem": {
+            "type": "string",
+            "description": "Unit system (`ucum` or `qudt`)."
+          },
+          "weight": {
+            "$ref": "#/components/schemas/MiningRational",
+            "description": "Discovered exact rational weight."
+          }
+        }
+      },
+      "MiningCoordinate": {
+        "type": "object",
+        "description": "One conserved-functional coordinate submitted to `POST /v1/mining:discover`.",
+        "required": [
+          "id",
+          "unitCode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable coordinate identifier."
+          },
+          "scope": {
+            "type": "object",
+            "description": "Exact scope partition bindings (book, currency, valuation basis).",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "unitCode": {
+            "type": "string",
+            "description": "Unit code within the declared system."
+          },
+          "unitSystem": {
+            "type": "string",
+            "description": "Unit system (`ucum` or `qudt`; defaults to `ucum`)."
+          },
+          "weight": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MiningRational",
+                "description": "Initial coordinate weight (defaults to `1/1`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "MiningCounterexample": {
+        "type": "object",
+        "description": "Unbalanced counterexample witness retained from full-window verification.",
+        "required": [
+          "record",
+          "coordinate",
+          "residual"
+        ],
+        "properties": {
+          "coordinate": {
+            "type": "string",
+            "description": "Representative coordinate of the unbalanced partition."
+          },
+          "record": {
+            "type": "string",
+            "description": "Observed record identity that failed to balance."
+          },
+          "residual": {
+            "$ref": "#/components/schemas/MiningRational",
+            "description": "Exact nonzero weighted residual."
+          }
+        }
+      },
+      "MiningDiscoverRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/mining:discover`.",
+        "required": [
+          "window",
+          "coordinates",
+          "observations",
+          "trainingRecords",
+          "anchors"
+        ],
+        "properties": {
+          "anchors": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MiningRational"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Per-coordinate anchor weights (`null` for free coordinates)."
+          },
+          "coordinates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MiningCoordinate"
+            },
+            "description": "Coordinates of the candidate conserved functional."
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MiningObservedFlow"
+            },
+            "description": "Bounded observed flows over the coordinates."
+          },
+          "trainingRecords": {
+            "type": "integer",
+            "description": "Prefix length used for discovery before checking the full window.",
+            "minimum": 0
+          },
+          "window": {
+            "type": "string",
+            "description": "Immutable caller-supplied window identity."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MiningObservedFlow": {
+        "type": "object",
+        "description": "One observed flow transition submitted to `POST /v1/mining:discover`.",
+        "required": [
+          "record",
+          "delta"
+        ],
+        "properties": {
+          "delta": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MiningRational"
+            },
+            "description": "One exact rational delta per coordinate."
+          },
+          "record": {
+            "type": "string",
+            "description": "Source record or version identity within the pinned window."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MiningRational": {
+        "type": "object",
+        "description": "Exact rational number (`numerator / denominator`) in wire JSON.",
+        "required": [
+          "numerator"
+        ],
+        "properties": {
+          "denominator": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Non-zero exact denominator (defaults to `1`)."
+          },
+          "numerator": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Signed exact numerator."
+          }
+        },
+        "additionalProperties": false
       },
       "NornActionCatalog": {
         "type": "object",
@@ -11296,6 +12652,48 @@
           }
         }
       },
+      "NornEntityResolveResponse": {
+        "type": "object",
+        "description": "Canonical response returned by `POST /v1/entities:resolve`.",
+        "required": [
+          "format",
+          "blocks",
+          "proposals",
+          "clusters"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {},
+            "description": "Deterministic candidate blocks built from the blocking rules."
+          },
+          "clusters": {
+            "type": "array",
+            "items": {},
+            "description": "Union-Find proposed clusters derived from accepted proposals."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable wire contract format identifier (`norn.entity_resolution/1`)."
+          },
+          "model": {
+            "description": "Fitted Fellegi-Sunter model summary when record comparison ran."
+          },
+          "proposals": {
+            "type": "array",
+            "items": {},
+            "description": "Auditable match proposals (`SuggestedNotAdmitted`) with SHA-256 digests."
+          },
+          "vectorHits": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Optional VP-Tree vector ANN search hits when `vectorSearch` was provided."
+          }
+        }
+      },
       "NornEvidenceRef": {
         "type": "object",
         "description": "One evidence object linked to the subject: where one of its values was read.",
@@ -11691,6 +13089,235 @@
         },
         "additionalProperties": false
       },
+      "NornIcebergDataFile": {
+        "type": "object",
+        "description": "One Iceberg v2 manifest data-file entry in wire JSON.",
+        "required": [
+          "filePath",
+          "fileFormat",
+          "recordCount",
+          "fileSizeInBytes",
+          "sha256"
+        ],
+        "properties": {
+          "content": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Iceberg manifest content code (`0` = DATA).",
+            "minimum": 0
+          },
+          "fileFormat": {
+            "type": "string",
+            "description": "Columnar format name (`PARQUET` or `VORTEX`)."
+          },
+          "filePath": {
+            "type": "string",
+            "description": "Immutable object-store URI or path."
+          },
+          "fileSizeInBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Byte length of this file.",
+            "minimum": 0
+          },
+          "recordCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Row count in this file.",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "description": "64-character lowercase hex SHA-256 content digest."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIcebergExport": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/datasets/{type}:iceberg`.",
+        "required": [
+          "format",
+          "objectType",
+          "snapshot",
+          "cellExportFormat",
+          "interopResourceId",
+          "metadataSha256",
+          "metadata",
+          "manifestEntries"
+        ],
+        "properties": {
+          "cellExportFormat": {
+            "type": "string",
+            "description": "Cell commit-export contract version (`norn.cell.export/5`)."
+          },
+          "dcatCatalog": {
+            "description": "Optional W3C DCAT-AP JSON-LD catalog projection."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "interopResourceId": {
+            "type": "string",
+            "description": "Scoped opaque interop resource identifier (`norn-projections::interop`)."
+          },
+          "manifestEntries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergDataFile"
+            },
+            "description": "Immutable Parquet/Vortex manifest data-file entries."
+          },
+          "metadata": {
+            "description": "Apache Iceberg v2 `metadata.json` document."
+          },
+          "metadataSha256": {
+            "type": "string",
+            "description": "SHA-256 digest of the canonical Iceberg v2 `metadata.json`."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Admitted object type whose committed dataset manifest was exported."
+          },
+          "snapshot": {
+            "type": "string",
+            "description": "Snapshot token authorized by sealed export disclosure (`c<commit>` or `l<load>`)."
+          }
+        }
+      },
+      "NornIcebergImportPlan": {
+        "type": "object",
+        "description": "Wire response for `POST /v1/datasets:import-iceberg`.",
+        "required": [
+          "format",
+          "objectType",
+          "interopResourceId",
+          "planSha256",
+          "tableUuid",
+          "location",
+          "snapshotId",
+          "sequenceNumber",
+          "schemaId",
+          "tablePin",
+          "totalRows",
+          "totalBytes",
+          "files",
+          "committed"
+        ],
+        "properties": {
+          "committed": {
+            "type": "boolean",
+            "description": "Whether the plan was committed as a live `DatasetManifest`."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergPlannedFile"
+            },
+            "description": "Validated data files ready for admission."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "interopResourceId": {
+            "type": "string",
+            "description": "Scoped opaque interop resource identifier."
+          },
+          "location": {
+            "type": "string",
+            "description": "External Iceberg table base location."
+          },
+          "manifestHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Committed manifest hash when `committed` is `true`."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Target admitted object type."
+          },
+          "planSha256": {
+            "type": "string",
+            "description": "Deterministic SHA-256 digest of the import plan."
+          },
+          "schemaId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Validated Iceberg schema ID."
+          },
+          "sequenceNumber": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Iceberg v2 sequence number."
+          },
+          "snapshotId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Resolved Iceberg snapshot ID."
+          },
+          "tablePin": {
+            "type": "string",
+            "description": "Target Norn table pin digest."
+          },
+          "tableUuid": {
+            "type": "string",
+            "description": "External Iceberg table UUID."
+          },
+          "totalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total bytes across planned data files.",
+            "minimum": 0
+          },
+          "totalRows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total rows across planned data files.",
+            "minimum": 0
+          }
+        }
+      },
+      "NornIcebergPlannedFile": {
+        "type": "object",
+        "description": "One validated planned file in [`NornIcebergImportPlan`].",
+        "required": [
+          "uri",
+          "format",
+          "sha256",
+          "rows",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Byte length.",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "Normalized columnar format (`parquet` or `vortex`)."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Row count.",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "description": "64-character lowercase hex SHA-256 digest."
+          },
+          "uri": {
+            "type": "string",
+            "description": "Immutable URI or object-store path."
+          }
+        }
+      },
       "NornInbox": {
         "type": "object",
         "description": "`GET /v1/inbox`: what needs the caller's attention.",
@@ -11959,6 +13586,43 @@
           }
         },
         "additionalProperties": false
+      },
+      "NornIntelligenceResponse": {
+        "type": "object",
+        "description": "Canonical receipt response returned by `POST /v1/intelligence/{compiler}`.",
+        "required": [
+          "format",
+          "compiler",
+          "snapshot",
+          "inputSha256",
+          "receiptSha256",
+          "evidence"
+        ],
+        "properties": {
+          "compiler": {
+            "type": "string",
+            "description": "Executed compiler identifier."
+          },
+          "evidence": {
+            "description": "Deterministic compiler evidence document."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable wire contract format identifier (`norn.intelligence/1`)."
+          },
+          "inputSha256": {
+            "type": "string",
+            "description": "Domain-separated SHA-256 commitment to the canonical compiler input."
+          },
+          "receiptSha256": {
+            "type": "string",
+            "description": "Domain-separated SHA-256 commitment to the canonical receipt."
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/IntelligenceSnapshot",
+            "description": "Snapshot provenance pinned by the receipt."
+          }
+        }
       },
       "NornIrArtifactDependency": {
         "type": "object",
@@ -14648,6 +16312,59 @@
           }
         }
       },
+      "NornMiningDiscoverResponse": {
+        "type": "object",
+        "description": "Canonical response returned by `POST /v1/mining:discover`.",
+        "required": [
+          "format",
+          "status",
+          "window",
+          "coordinates",
+          "trainingRecords",
+          "supportingRecords",
+          "counterexamples"
+        ],
+        "properties": {
+          "coordinates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MiningCandidateCoordinate"
+            },
+            "description": "Candidate coordinates with discovered exact rational weights."
+          },
+          "counterexamples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MiningCounterexample"
+            },
+            "description": "Observed record identities that did not balance, with exact residuals."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable wire contract format identifier (`norn.mining.conservation/1`)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `\"suggested_not_admitted\"` (`MINE-CONS-1`)."
+          },
+          "supportingRecords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Observed record identities that balanced under the candidate functional."
+          },
+          "trainingRecords": {
+            "type": "integer",
+            "description": "Number of initial records used for discovery.",
+            "minimum": 0
+          },
+          "window": {
+            "type": "string",
+            "description": "Pinned window identity echoed from the request."
+          }
+        }
+      },
       "NornNumericContribution": {
         "type": "object",
         "description": "One original numeric member; enrichment does not enter this list.",
@@ -16445,6 +18162,28 @@
           }
         }
       },
+      "NornScienceResponse": {
+        "type": "object",
+        "description": "Canonical response returned by `POST /v1/science/{op}`.",
+        "required": [
+          "format",
+          "op",
+          "result"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Stable wire contract format identifier (`norn.science/1`)."
+          },
+          "op": {
+            "type": "string",
+            "description": "Executed operation identifier."
+          },
+          "result": {
+            "description": "Deterministic operation result payload."
+          }
+        }
+      },
       "NornSortDirection": {
         "type": "string",
         "description": "A sort direction.",
@@ -16996,6 +18735,127 @@
             "type": "object",
             "description": "Every column value by column name; decimals are exact JSON number tokens.",
             "additionalProperties": true
+          }
+        }
+      },
+      "NornTransparencyCheckpoint": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/checkpoint`.",
+        "required": [
+          "format",
+          "treeSize",
+          "sha256RootHash",
+          "sthJson",
+          "cellExportFormat"
+        ],
+        "properties": {
+          "cellExportFormat": {
+            "type": "string",
+            "description": "Cell commit-export contract version."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 RFC 6962 Merkle root digest."
+          },
+          "sthJson": {
+            "type": "string",
+            "description": "Deterministic RFC 6962 `get-sth` JSON string."
+          },
+          "treeSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of committed receipt leaves in the tree.",
+            "minimum": 0
+          }
+        }
+      },
+      "NornTransparencyConsistency": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/consistency`.",
+        "required": [
+          "format",
+          "oldSize",
+          "newSize",
+          "sha256RootHash",
+          "proofBase64",
+          "hashesCount"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "hashesCount": {
+            "type": "integer",
+            "description": "Number of 32-byte hashes in the consistency proof.",
+            "minimum": 0
+          },
+          "newSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current tree size extending `oldSize`.",
+            "minimum": 0
+          },
+          "oldSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Previously retained nonempty tree size.",
+            "minimum": 0
+          },
+          "proofBase64": {
+            "type": "string",
+            "description": "Base64-encoded concatenated 32-byte RFC 6962 consistency hashes."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 Merkle root digest of the current checkpoint."
+          }
+        }
+      },
+      "NornTransparencyInclusion": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/inclusion`.",
+        "required": [
+          "format",
+          "index",
+          "treeSize",
+          "sha256RootHash",
+          "proofBase64",
+          "hashesCount"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "hashesCount": {
+            "type": "integer",
+            "description": "Number of 32-byte sibling hashes in the audit path.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Zero-based receipt index proved by this audit path.",
+            "minimum": 0
+          },
+          "proofBase64": {
+            "type": "string",
+            "description": "Base64-encoded concatenated 32-byte RFC 6962 audit-path hashes."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 Merkle root digest of the checkpoint."
+          },
+          "treeSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tree size of the checkpoint this inclusion proof targets.",
+            "minimum": 0
           }
         }
       },
@@ -18723,6 +20583,32 @@
           "private",
           "cell"
         ]
+      },
+      "ScienceOp": {
+        "type": "string",
+        "description": "Supported Ring-0 data science, lifecycle, and lineage operations.",
+        "enum": [
+          "forecast",
+          "survival",
+          "conformal",
+          "drift",
+          "audit",
+          "lifecycle",
+          "lineage"
+        ]
+      },
+      "ScienceRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/science/{op}`.",
+        "required": [
+          "input"
+        ],
+        "properties": {
+          "input": {
+            "description": "Operation-specific typed input payload."
+          }
+        },
+        "additionalProperties": false
       },
       "SignoffDocument": {
         "type": "object",

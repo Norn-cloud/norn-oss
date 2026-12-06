@@ -32,18 +32,18 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod action_observer;
-pub mod admitted;
+pub(crate) mod admitted;
 pub mod analytics;
 pub mod automation_outbox;
-pub mod catalog;
+pub(crate) mod catalog;
 pub mod cell_identity;
 pub mod classification;
 mod codec;
 pub mod combined_view;
 pub mod compose;
 pub mod compute;
-pub mod coverage_observer;
-pub mod dataset_laws;
+pub(crate) mod coverage_observer;
+pub(crate) mod dataset_laws;
 pub mod dataset_manifest;
 pub mod decision_ledger;
 mod definition_scope;
@@ -65,12 +65,12 @@ mod history;
 mod history_selection;
 pub mod host;
 pub mod install_backfill;
-pub mod link_claim_frontier;
+pub(crate) mod link_claim_frontier;
 mod link_claim_frontier_verify;
 mod link_guard;
 mod link_laws;
 pub mod mapping_bundle;
-pub mod mapping_conflict;
+pub(crate) mod mapping_conflict;
 mod mapping_conflict_scoped;
 pub(crate) mod mapping_delete;
 pub mod mapping_dispute_resolve;
@@ -88,7 +88,7 @@ mod observation_quality;
 mod open_checkpoint;
 pub use open_checkpoint::CheckpointKey;
 mod outbox_generations;
-pub mod outbox_ledger;
+pub(crate) mod outbox_ledger;
 mod outbox_ledger_migrate;
 pub mod provision;
 mod reveal_policy;
@@ -97,7 +97,7 @@ mod identity;
 pub mod model;
 mod payload_storage;
 mod predicate_scan;
-pub mod quantity;
+pub(crate) mod quantity;
 pub mod reactive;
 mod reactive_read;
 pub mod read;
@@ -107,9 +107,9 @@ pub mod restore;
 pub mod retained;
 mod scrub;
 pub use scrub::ScrubStatus;
-pub mod sealed_fields;
-pub mod snapshot;
-pub mod source_agreement;
+pub(crate) mod sealed_fields;
+pub(crate) mod snapshot;
+pub(crate) mod source_agreement;
 pub mod source_cursor;
 pub mod source_provenance;
 pub mod store;
@@ -133,16 +133,24 @@ pub mod transparency;
 mod write;
 
 pub use admitted::{AdmittedAction, AdmittedDefinitions};
+pub use catalog::{CatalogReadError, CatalogSnapshot, resource_types as catalog_resource_types};
 pub use coverage_observer::{
     CedarRuleKey, DomainCoverageRecorder, DomainCoverageSnapshot, ImmutableRefusalKey,
     ObservedSqliteCell, TransitionKey,
 };
+#[doc(hidden)]
+pub use dataset_laws::rule_key as dataset_law_rule_key;
 pub use definition_scope::{
     PRINCIPAL_INPUTS_PROPERTY, function_command_record_type, is_reserved_kernel_name,
     kernel_record_types, kernel_record_types_recording_principal_inputs,
     observed_tombstone_record_type,
 };
 pub use error::CellError;
+#[doc(hidden)]
+pub use outbox_ledger::{
+    outcome_digest as outbox_outcome_digest, payload_digest as outbox_payload_digest,
+};
+pub use source_agreement::{SourceDisagreement, SourceDisagreementCount, SourceDisagreementCounts};
 
 pub use fork::{ForkEngine, ForkPin, ForkState, StoreImage, adopt_fork};
 pub use fork_evidence::{
@@ -159,6 +167,7 @@ pub use history::{FactSnapshot, FactVersionEvidence, HistoricalEvidence, Knowled
 pub use host::{ClaimOutcome, CommitRecord, Responder, Settlement, SqliteCell};
 pub use install_backfill::BackfillActionCall;
 pub use link_claim_frontier::DisputeResolutionRecord;
+pub use mapping_conflict::MappingConflict;
 pub use mapping_dispute_resolve::{
     DisputeDecision, DisputeResolutionInput, DisputeResolutionOutcome,
     MAPPING_DISPUTE_RESOLVE_ACTION,
@@ -198,7 +207,9 @@ pub fn builtin_registered(function_id: &str, version: u32) -> bool {
 
 /// Workers/Durable Objects SQLite adapter (workerd).
 #[cfg(target_arch = "wasm32")]
-pub mod workers;
+pub(crate) mod workers;
+#[cfg(target_arch = "wasm32")]
+pub use workers::WorkersEngine;
 
 mod read_envelope;
 

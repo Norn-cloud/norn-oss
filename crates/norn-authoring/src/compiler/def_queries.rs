@@ -727,21 +727,7 @@ fn question_path_json(links: &[String], property: &str) -> Value {
 }
 
 fn encoded_hex_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len().saturating_mul(2));
-    for byte in name.as_bytes() {
-        let hi = byte >> 4;
-        let lo = byte & 0x0f;
-        let hex = |n: u8| -> char {
-            if n < 10 {
-                char::from(b'0'.saturating_add(n))
-            } else {
-                char::from(b'a'.saturating_add(n.saturating_sub(10)))
-            }
-        };
-        out.push(hex(hi));
-        out.push(hex(lo));
-    }
-    out
+    norn_canonical::hex::encode(name.as_bytes())
 }
 
 fn metric_field_name(links: &[String], property: &str) -> String {

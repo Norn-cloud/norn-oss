@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer as _, SigningKey};
 use http::StatusCode;
+use norn_api::route_table::{self as rt, ScenarioExchange as Ex};
 use norn_cell_rivet::actor::{MAX_PROVISION_BODY, now_ms};
 use norn_cell_rivet::config::{CELL_ZERO_ORG, HostAuthentication, HostConfig, HostProfile};
 use norn_cell_rivet::gate::COLD_BACKOFF;
@@ -124,10 +125,7 @@ async fn refusal(r: reqwest::Response) -> (u16, String) {
 #[tokio::test]
 async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() {
     let h = host(HostProfile::Standard, false, "dev").await;
-    assert_eq!(
-        h.send("/healthz", None, None).await.status(),
-        StatusCode::OK
-    );
+    assert_eq!(h.send("/healthz", None, None).await.status(), 200);
     let ws = format!("{}/v1/subscribe?orgId=org_a&environmentId=dev", h.url);
     let key = URL_SAFE_NO_PAD.encode([7_u8; 16]);
     let up = |auth: Option<&str>| {
@@ -140,19 +138,15 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
         }
         req.send()
     };
+    let forged = jwt("org_a", "user", "owner", "password", 10, 9);
+    let expired = jwt("org_a", "user", "owner", "password", 3600, 3);
     for (case, auth) in [
         ("no token", None),
         ("not bearer", Some("Basic dTpw".into())),
         ("garbage", Some("Bearer not.a.token".into())),
-        (
-            "forged",
-            Some(jwt("org_a", "user", "owner", "password", 10, 9)),
-        ),
+        ("forged", Some(forged)),
         ("other org", Some(token("org_b"))),
-        (
-            "expired",
-            Some(jwt("org_a", "user", "owner", "password", 3600, 3)),
-        ),
+        ("expired", Some(expired)),
     ] {
         let big = vec![b'x'; MAX_PROVISION_BODY.saturating_add(1)];
         let auth = auth.as_deref();
@@ -173,26 +167,19 @@ async fn standard_http_and_websocket_gate_verify_before_contacting_the_engine() 
     }
     let valid = token("org_a");
     for (path, auth) in [(ME_DEV, None), ("/v1/me", Some(valid.as_str()))] {
-        assert_eq!(
-            h.send(path, auth, None).await.status(),
-            StatusCode::FORBIDDEN
-        );
+        assert_eq!(h.send(path, auth, None).await.status(), 403);
     }
     assert_eq!(h.hits(), 0);
-    assert_eq!(
-        up(Some(&valid)).await.unwrap().status(),
-        StatusCode::SWITCHING_PROTOCOLS
-    );
+    assert_eq!(up(Some(&valid)).await.unwrap().status(), 101);
     tokio::time::timeout(Duration::from_secs(5), h.engine.1.notified())
         .await
         .expect("engine hit");
     let before = h.hits();
-    assert_eq!(
-        h.send(SCOPED, Some(&valid), Some(b"{}".to_vec()))
-            .await
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    let st = h
+        .send(SCOPED, Some(&valid), Some(b"{}".to_vec()))
+        .await
+        .status();
+    assert_eq!(st, 503);
     assert!(h.hits() > before);
 }
 
@@ -203,11 +190,10 @@ async fn jwks_unreachable_at_cold_start_backs_off_and_recovers() {
     let tok = token("org_a");
     let send = || h.send(SCOPED, Some(&tok), Some(b"{}".to_vec()));
     let (r1, r2, r3, r4, r5) = tokio::join!(send(), send(), send(), send(), send());
-    assert!(
-        [r1, r2, r3, r4, r5]
-            .iter()
-            .all(|r| r.status().as_u16() == 503)
-    );
+    let ok = [r1, r2, r3, r4, r5]
+        .iter()
+        .all(|r| r.status().as_u16() == 503);
+    assert!(ok);
     assert_eq!((h.fetches(), h.hits()), (1, 0));
     h.issuer.1.store(true, Ordering::SeqCst);
     assert_eq!((send().await.status().as_u16(), h.fetches()), (503, 1));
@@ -250,8 +236,14 @@ async fn cell_zero_profile_refuses_bad_and_admits_verified_cloud_principals() {
         assert!(h.hits() > before, "{role}");
     }
     let bad = host(HostProfile::Standard, true, "dev").await;
-    let tok = token("org_a");
-    let res = refusal(bad.send(ME_DEV, Some(&tok), None).await).await;
+    let res = refusal(bad.send(ME_DEV, Some(&token("org_a")), None).await).await;
     let got = (res, bad.hits(), bad.fetches());
     assert_eq!(got, ((503, "host.unavailable".into()), 0, 0));
+    let lim = |p| rt::max_body_bytes("POST", p);
+    let ex = |p| rt::scenario_exchange("POST", p);
+    assert_eq!(lim("/v1/optimize"), rt::LARGE_COMPUTE_MAX_BODY_BYTES);
+    assert_eq!(lim("/v1/questions:compose"), lim("/v1/optimize"));
+    assert_eq!(lim("/v1/uploads/u:ingest-batch"), MAX_PROVISION_BODY);
+    assert_eq!(ex("/v1/mcp"), Ex::McpBody);
+    assert_eq!(ex("/v1/scenarios:fork"), Ex::Always);
 }

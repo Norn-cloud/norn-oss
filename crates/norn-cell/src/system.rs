@@ -959,6 +959,5 @@ pub(crate) fn init_core_tables<E: crate::engine::SqlEngine>(
         conn.execute_batch(statement)?;
     }
     conn.execute_batch(crate::decision_ledger::BACKFILL_APPROVED_CALLS)?;
-    crate::history::backfill_fact_time_index(conn)?;
     Ok(())
 }

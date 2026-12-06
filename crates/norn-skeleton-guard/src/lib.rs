@@ -247,6 +247,8 @@ pub const CRATES: &[CrateRule] = &[
             "norn-ir",
             "norn-expr",
             "norn-decisions",
+            "norn-intake-gateway",
+            "norn-workers",
         ],
     ),
     rule(
@@ -267,6 +269,12 @@ pub const CRATES: &[CrateRule] = &[
         dev_only_norn: &["norn-checker"],
         third_party: &[],
     },
+    rule(
+        "norn-intake-gateway",
+        Ring::One,
+        &["norn-authz", "norn-canonical", "norn-ir"],
+    ),
+    rule("norn-workers", Ring::One, &["norn-canonical"]),
     CrateRule {
         name: "norn-testkit",
         ring: Ring::TestSupport,
@@ -546,59 +554,7 @@ fn json_object<'a>(
         .ok_or_else(|| PinError(format!("zen-pin.json: missing object `{pointer}`")))
 }
 
-fn is_git_object_id(id: &str) -> bool {
-    id.len() == 40
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// A non-empty relative `/`-separated path with no `.`, `..`, or empty
-/// component, so a vendored path cannot escape the workspace.
-fn is_plain_relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains('\\'))
-}
-
-/// Field-level checks of the provenance record: the fork tag is `norn-v*`,
-/// the upstream base tag is `zen-engine-v*`, every git object id is 40
-/// lowercase hex, every path is plain relative, and no licence field is empty.
-fn check_provenance_fields(
-    tag: &str,
-    upstream_base_tag: &str,
-    ids: &[(&str, &str)],
-    paths: &[&str],
-    license: &[&str],
-) -> Result<(), PinError> {
-    if !tag.starts_with("norn-v") {
-        return Err(PinError(format!(
-            "zen-pin.json: fork tag `{tag}` is not a norn-v* tag"
-        )));
-    }
-    if !upstream_base_tag.starts_with("zen-engine-v") {
-        return Err(PinError(format!(
-            "zen-pin.json: upstream base tag `{upstream_base_tag}` is not a zen-engine-v* tag"
-        )));
-    }
-    if let Some((what, id)) = ids.iter().find(|(_, id)| !is_git_object_id(id)) {
-        return Err(PinError(format!(
-            "zen-pin.json: {what} `{id}` is not 40 lowercase hex"
-        )));
-    }
-    if paths.iter().any(|path| !is_plain_relative_path(path)) {
-        return Err(PinError(
-            "zen-pin.json: vendor path and licence file must be plain relative paths".to_owned(),
-        ));
-    }
-    if license.iter().any(|field| field.is_empty()) {
-        return Err(PinError(
-            "zen-pin.json: the vendored licence must name its SPDX id and copyright".to_owned(),
-        ));
-    }
-    Ok(())
-}
+use crate::workspace_policy::{check_provenance_fields, is_plain_relative_path};
 
 impl ZenPin {
     /// Parses a `zen-pin.json` document.

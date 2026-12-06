@@ -423,16 +423,41 @@ fn numeric_law_comparisons(source: &str) -> bool {
     let Ok(tokens) = tokenize(&scaled) else {
         return false;
     };
+    let boundary = |token: Option<&Token>| {
+        matches!(
+            token,
+            None | Some(Token::And | Token::Or | Token::Not | Token::LParen)
+        )
+    };
+    let rhs_literal = |tail: Option<&[Token]>| {
+        matches!(
+            tail,
+            Some(
+                [Token::Cmp(_), Token::Int(_), ..]
+                    | [Token::Cmp(_), Token::Plus | Token::Minus, Token::Int(_), ..]
+            )
+        )
+    };
+    let lhs_literal = |head: &[Token]| {
+        matches!(
+            head,
+            [.., Token::Int(_), Token::Cmp(_)]
+                if boundary(head.len().checked_sub(3).and_then(|j| head.get(j)))
+        ) || matches!(
+            head,
+            [.., Token::Plus | Token::Minus, Token::Int(_), Token::Cmp(_)]
+                if boundary(head.len().checked_sub(4).and_then(|j| head.get(j)))
+        )
+    };
     tokens.iter().enumerate().all(|(i, token)| {
         !matches!(token, Token::Ident(_))
-            || (matches!(
-                tokens.get(i.saturating_add(1)..),
-                Some([Token::Cmp(_), Token::Int(_), ..])
-            ) && (i == 0
-                || matches!(
-                    tokens.get(i.saturating_sub(1)),
-                    Some(Token::And | Token::Or | Token::Not | Token::LParen)
-                )))
+            || (rhs_literal(tokens.get(i.saturating_add(1)..))
+                && boundary(i.checked_sub(1).and_then(|j| tokens.get(j))))
+            || (tokens.get(..i).is_some_and(lhs_literal)
+                && matches!(
+                    tokens.get(i.saturating_add(1)),
+                    None | Some(Token::And | Token::Or | Token::RParen)
+                ))
     })
 }
 

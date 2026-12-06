@@ -8,21 +8,21 @@ use petgraph::{
     graph::{DiGraph, NodeIndex},
     visit::{EdgeRef, Reversed},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     IntelligenceError, ObjectRef, Receipt, Snapshot, identifier, invalid, receipt, unique,
 };
 
 /// Object and its governing Definition identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Node {
     pub object: ObjectRef,
     pub definition_id: String,
 }
 
 /// A dependency oriented from prerequisite to dependent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Link {
     pub id: String,
     pub link_type: String,
@@ -31,7 +31,7 @@ pub struct Link {
 }
 
 /// Starting point for an impact query.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Origin {
     Object(ObjectRef),
     Definition(String),

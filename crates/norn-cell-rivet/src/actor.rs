@@ -58,32 +58,13 @@ mod scenarios;
 pub const CELL_ACTOR: &str = "cell";
 /// The header the router names the cell's scope in, `[orgId, environmentId]`.
 pub const CELL_HEADER: &str = "x-norn-cell";
-/// The largest submission a cell accepts (an ad-hoc `QuestionIR`), in bytes.
-pub const MAX_BODY: usize = 65_536;
+/// The largest default submission a cell accepts, in bytes.
+pub const MAX_BODY: usize = norn_api::route_table::DEFAULT_MAX_BODY_BYTES;
 /// The largest provisioning or definitions submission, in bytes.
-pub const MAX_PROVISION_BODY: usize = 1_048_576;
-/// Paths that carry a pack, bounded like a provisioning set.
-pub const LARGE_BODY_PATHS: &[&str] = &[
-    "/v1/cell:provision",
-    "/v1/cell/definitions:plan",
-    "/v1/cell/definitions:apply",
-];
+pub const MAX_PROVISION_BODY: usize = norn_api::route_table::PROVISION_MAX_BODY_BYTES;
 
 pub(crate) fn request_body_limit(path: &str, method: &http::Method) -> usize {
-    if *method == http::Method::PUT
-        && matches!(
-            norn_api::definition_staging::parse_stage_route(path),
-            Some(norn_api::definition_staging::StageRoute::Part(_, _))
-        )
-    {
-        norn_api::definition_staging::MAX_STAGE_PART_BYTES
-            .saturating_mul(6)
-            .saturating_add(1024)
-    } else if LARGE_BODY_PATHS.contains(&path) {
-        MAX_PROVISION_BODY
-    } else {
-        MAX_BODY
-    }
+    norn_api::route_table::max_body_bytes(method.as_str(), path)
 }
 /// How long a guard or recovery wake waits (`wake.mjs` `RECOVERY_MS`).
 pub const RECOVERY_MS: u64 = 60_000;
@@ -727,6 +708,7 @@ impl CellActor {
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
                 }
+                core.configure_connections(slot.connections_engine());
                 if embedded {
                     core.enable_embedded_analytics();
                 } else if let Some(olap) = olap
@@ -969,7 +951,7 @@ impl CellActor {
         call: &Call,
     ) -> Result<ActorHttpResponse> {
         let dispatch = || async {
-            if scenarios::may_forward(&call.path) {
+            if scenarios::may_forward(call) {
                 self.scenario_call(ctx, call.clone()).await
             } else {
                 self.cell_fetch(call.clone()).await.map_err(Into::into)

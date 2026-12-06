@@ -20,6 +20,17 @@ pub(super) struct CellArgs {
     command: CellCommand,
 }
 
+impl CellArgs {
+    pub(super) const fn wants_json(&self) -> bool {
+        match &self.command {
+            CellCommand::Plan(target) | CellCommand::Apply { target, .. } => target.json,
+            CellCommand::Backup(args) => args.json,
+            CellCommand::Restore(args) => args.json,
+            CellCommand::VerifyProof(args) => args.json,
+        }
+    }
+}
+
 #[derive(Debug, Args, Default)]
 pub(super) struct Target {
     #[command(flatten)]
@@ -95,6 +106,12 @@ enum CellCommand {
         #[arg(long)]
         expected_version: Option<u64>,
     },
+    /// Export a local SQLite cell's proven commit journal to a content-addressed backup directory.
+    Backup(crate::cell_ops::BackupArgs),
+    /// Diagnose or rebuild a local SQLite cell's proven history prefix into an absent target file.
+    Restore(crate::cell_ops::RestoreArgs),
+    /// Verify an RFC 6962 receipt inclusion or consistency proof against retained checkpoints.
+    VerifyProof(crate::cell_ops::VerifyProofArgs),
 }
 
 pub(super) type Artifact = Box<serde_json::value::RawValue>;
@@ -833,6 +850,9 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             shown.push_str(&text);
             Ok((shown, accepted))
         }
+        CellCommand::Backup(backup) => crate::cell_ops::execute_backup(backup),
+        CellCommand::Restore(restore) => crate::cell_ops::execute_restore(restore),
+        CellCommand::VerifyProof(verify) => crate::cell_ops::execute_verify_proof(verify),
     }
 }
 

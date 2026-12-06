@@ -14,6 +14,18 @@ impl Rational {
         Self::normalize(i128::from(numerator), i128::from(denominator))
     }
 
+    /// Exact numerator of this normalized rational.
+    #[must_use]
+    pub const fn numerator(self) -> i64 {
+        self.numerator
+    }
+
+    /// Exact positive denominator of this normalized rational.
+    #[must_use]
+    pub const fn denominator(self) -> i64 {
+        self.denominator
+    }
+
     /// Normalize an i128 fraction into the bounded representation.
     /// Returns None for zero denominators or intermediate/representation overflow.
     #[must_use]

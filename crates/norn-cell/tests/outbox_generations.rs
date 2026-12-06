@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::engine_release::{STAMP_FORMAT, STAMP_KEY};
-use norn_cell::outbox_ledger::{outcome_digest, payload_digest};
 use norn_cell::{CellError, CellStore, ClaimOutcome, Model, SqliteCell, StoreOptions};
+use norn_cell::{outbox_outcome_digest as outcome_digest, outbox_payload_digest as payload_digest};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox::{OutboxState, Queue};

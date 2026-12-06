@@ -1,4 +1,5 @@
 pub mod diff;
+mod evidence;
 mod journal;
 pub mod paths;
 pub mod remote;
@@ -909,6 +910,7 @@ pub fn propose_scenario<E: SqlEngine>(
     if scenario.owner != actor {
         return Err(owner_only());
     }
+    evidence::verify_proposal_boundary(host, &scenario.id)?;
     let calls = scenario.calls()?.clone();
     let now = LogicalTime::from_millis(now_ms);
     let mut items = Vec::with_capacity(calls.len());
