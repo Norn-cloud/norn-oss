@@ -332,7 +332,7 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
 fn walk(live: &Cell) -> Vec<(u16, Value)> {
     let prefix = format!("/v1/scenarios/{}", fork(live, OPERATOR, "parity"));
     let object = format!("/objects/{MELT}/melt-7");
-    let get = |leaf| call(live, "GET", &format!("{prefix}{leaf}"), OPERATOR, "");
+    let get = |leaf: &str| call(live, "GET", &format!("{prefix}{leaf}"), OPERATOR, "");
     let post = |verb| call(live, "POST", &format!("{prefix}:{verb}"), OPERATOR, "");
     let project = |(status, value): (u16, Value), paths: &[&str]| {
         let fields = paths

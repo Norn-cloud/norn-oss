@@ -910,7 +910,7 @@ impl<E: SqlEngine> Loopback<'_, E> {
         let key = if let Some(RuntimeValue::String(key)) = metadata.get("norn/idempotencyKey") {
             key.clone()
         } else {
-            idempotency_key(action, input, trace.as_ref())?
+            idempotency_key(action, input, trace.as_ref(), scenario)?
         };
         let mut scoped = self.scope.pairs();
         if scenario.is_none() {
@@ -943,6 +943,7 @@ fn idempotency_key(
     action: &str,
     arguments: &RuntimeObject,
     trace: Option<&norn_ir::TraceContext>,
+    scenario: Option<&str>,
 ) -> Result<String, Refusal> {
     let mut fields = vec![
         ("action", RuntimeValue::String(action.to_owned())),
@@ -950,6 +951,9 @@ fn idempotency_key(
     ];
     if let Some(trace) = trace {
         fields.push(("trace", trace.to_runtime_value()));
+    }
+    if let Some(id) = scenario {
+        fields.push(("scenarioId", string(id)));
     }
     let content = json_text(&object(fields))?;
     let digest = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(content.as_bytes());

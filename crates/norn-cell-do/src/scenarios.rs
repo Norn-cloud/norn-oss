@@ -208,7 +208,9 @@ fn evaluate<E: SqlEngine>(
     let runtime = questions
         .filter(|runtime| runtime.publishes_questions())
         .ok_or_else(norn_api::authz::read_denied)?;
-    let actor = principals.resolve(request.authorization, request.now);
+    let actor = principals
+        .resolve(request.authorization, request.now)
+        .ok_or_else(norn_api::authz::read_denied)?;
     let scope = scope_of(request.query)?;
     let asked: EvaluateRequest = serde_json::from_str(request.body).map_err(|error| {
         Refusal::invalid(format!(
@@ -218,7 +220,7 @@ fn evaluate<E: SqlEngine>(
     norn_api::privacy::serialize_disclosed(&evaluate_fork_question(
         host,
         &scope,
-        actor.as_deref(),
+        Some(&actor),
         &asked,
         runtime,
     )?)
