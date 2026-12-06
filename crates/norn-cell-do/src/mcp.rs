@@ -1136,16 +1136,17 @@ impl<E: SqlEngine> Loopback<'_, E> {
         routed: &Routed,
     ) -> Result<CallOutput, Refusal> {
         let sections = RecordSection::included(arguments)?;
-        let (ok, mut value) = self.send(routed)?;
+        let (mut ok, mut value) = self.send(routed)?;
         if ok && let Some(record) = value.as_object_mut() {
             for section in sections {
                 let key = section.path_leaf();
-                let (_, document) = self.send(&Routed {
+                let (section_ok, document) = self.send(&Routed {
                     method: "GET",
                     path: format!("{}/{key}", routed.path),
                     query: routed.query.clone(),
                     body: String::new(),
                 })?;
+                ok &= section_ok;
                 record.insert(key.to_owned(), document);
             }
         }

@@ -200,8 +200,8 @@ pub fn evaluate_fork_question<E: SqlEngine>(
     runtime: &dyn AdHocQuestions<E>,
 ) -> Result<DisclosedForkAnswer, Refusal> {
     let actor = actor.ok_or_else(read_denied)?;
-    let (plan, key) = admit_ad_hoc(host, scope, actor, &request.question, runtime)?;
     let _epoch = collection_epoch(host, scope, runtime, actor, &request.question)?;
+    let (plan, key) = admit_ad_hoc(host, scope, actor, &request.question, runtime)?;
     let answer = fork_answer_plan(host, runtime, actor, &request.question.name, &plan, key)?;
     if answer.as_inner().result.rows.len() > runtime.max_buckets() {
         return Err(bucket_bound_exceeded());

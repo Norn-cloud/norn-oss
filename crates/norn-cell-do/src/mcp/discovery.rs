@@ -26,6 +26,23 @@ impl DiscoveryFilter {
         name.starts_with(&self.prefix) && name.contains(&self.search)
     }
 
+    fn retain_matches(&self, items: &mut Vec<RuntimeValue>) {
+        items.retain(|entry| {
+            if let Some(name) = entry.as_str() {
+                return self.matches(name);
+            }
+            ["id", "artifactId", "name", "title"]
+                .iter()
+                .filter_map(|key| super::field(entry, key))
+                .chain(
+                    entry
+                        .pointer("/type_params/metric_aggregation_params/semantic_model")
+                        .and_then(RuntimeValue::as_str),
+                )
+                .any(|name| self.matches(name))
+        });
+    }
+
     pub(super) fn apply(&self, mut catalog: RuntimeValue, fields: &[&str]) -> RuntimeValue {
         if self.search.is_empty() && self.prefix.is_empty() {
             return catalog;
@@ -35,20 +52,7 @@ impl DiscoveryFilter {
         };
         for field in fields {
             if let Some(RuntimeValue::Array(items)) = root.get_mut(*field) {
-                items.retain(|entry| {
-                    if let Some(name) = entry.as_str() {
-                        return self.matches(name);
-                    }
-                    ["id", "artifactId", "name", "title"]
-                        .iter()
-                        .filter_map(|key| super::field(entry, key))
-                        .chain(
-                            entry
-                                .pointer("/type_params/metric_aggregation_params/semantic_model")
-                                .and_then(RuntimeValue::as_str),
-                        )
-                        .any(|name| self.matches(name))
-                });
+                self.retain_matches(items);
             }
         }
         catalog
