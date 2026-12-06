@@ -11,7 +11,10 @@
 //! platform sees it, and refuses SQL that would control a transaction itself.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
+
+use crate::live::changes::{Changes, Committed};
 
 use norn_cell::CellError;
 use norn_cell::engine::{ReadIsolation, SqlEngine, SqlValue, WriteRevision, validate_bindings};
@@ -45,6 +48,8 @@ pub struct RivetEngine {
     runtime: Handle,
     active: RefCell<Option<SqliteTransaction>>,
     revision: WriteRevision,
+    committed: Option<Rc<RefCell<Committed>>>,
+    pending: RefCell<Changes>,
     hook: Option<std::rc::Rc<dyn StatementHook>>,
     checkpoint_key: Option<norn_cell::CheckpointKey>,
 }
@@ -67,6 +72,8 @@ impl RivetEngine {
             runtime,
             active: RefCell::new(None),
             revision: WriteRevision::new(),
+            committed: None,
+            pending: RefCell::default(),
             hook: None,
             checkpoint_key: None,
         }
@@ -84,6 +91,27 @@ impl RivetEngine {
     pub fn with_hook(mut self, hook: std::rc::Rc<dyn StatementHook>) -> Self {
         self.hook = Some(hook);
         self
+    }
+
+    pub(crate) fn track(mut self, committed: Rc<RefCell<Committed>>) -> Self {
+        self.committed = Some(committed);
+        self
+    }
+
+    fn capture(&self, sql: &str, params: &[SqlValue]) {
+        let Some(committed) = &self.committed else {
+            return;
+        };
+        let Some((verb, table)) = mutated_table(sql) else {
+            return;
+        };
+        if self.active.borrow().is_some() {
+            self.pending.borrow_mut().note(&verb, table, params);
+        } else {
+            let mut changes = Changes::default();
+            changes.note(&verb, table, params);
+            committed.borrow_mut().push(changes);
+        }
     }
 
     fn block<T>(&self, future: impl Future<Output = anyhow::Result<T>>) -> Result<T, CellError> {
@@ -109,7 +137,9 @@ impl RivetEngine {
             None => self.block(self.db.execute(sql, Some(bindings))),
         };
         self.note();
-        result?
+        let result = result?;
+        self.capture(sql, params);
+        result
             .rows
             .into_iter()
             .map(|row| row.into_iter().map(decode).collect())
@@ -219,7 +249,7 @@ fn skip_block_comment(bytes: &[u8], from: usize) -> usize {
 }
 
 /// The statement's first word, past whitespace and comments.
-fn first_keyword(statement: &str) -> &str {
+fn skip_comments(statement: &str) -> &str {
     let mut rest = statement;
     loop {
         rest = rest.trim_start();
@@ -231,10 +261,43 @@ fn first_keyword(statement: &str) -> &str {
             break;
         }
     }
+    rest
+}
+
+fn first_keyword(statement: &str) -> &str {
+    let rest = skip_comments(statement);
     let end = rest
         .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .unwrap_or(rest.len());
     rest.get(..end).unwrap_or_default()
+}
+
+/// Table targeted by a mutation emitted by `SqlEngine` callers. Identifiers
+/// and grammar keywords are parsed separately from literals and bindings.
+fn mutated_table(sql: &str) -> Option<(String, &str)> {
+    let sql = skip_comments(sql);
+    let verb = first_keyword(sql);
+    let normalized = verb.to_ascii_uppercase();
+    let mut words = sql.get(verb.len()..)?.split_whitespace();
+    let table = match normalized.as_str() {
+        "INSERT" | "REPLACE" => {
+            words.find(|word| word.eq_ignore_ascii_case("INTO"))?;
+            words.next()?
+        }
+        "UPDATE" => match words.next()? {
+            keyword if keyword.eq_ignore_ascii_case("OR") => {
+                words.next()?;
+                words.next()?
+            }
+            name => name,
+        },
+        "DELETE" => {
+            words.find(|word| word.eq_ignore_ascii_case("FROM"))?;
+            words.next()?
+        }
+        _ => return None,
+    };
+    Some((normalized, table.split('(').next()?.trim_matches('"')))
 }
 
 /// Ends the open transaction on every exit, unwinding included: whatever is
@@ -244,6 +307,7 @@ struct Active<'a>(&'a RivetEngine);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
         let open = self.0.active.borrow_mut().take();
+        self.0.pending.take();
         if let Some(tx) = open
             && let Err(error) = self.0.runtime.block_on(tx.rollback())
         {
@@ -292,7 +356,13 @@ impl SqlEngine for RivetEngine {
             None => self.block(self.db.exec(sql)),
         };
         self.note();
-        result.map(|_| ())
+        result?;
+        if self.committed.is_some() {
+            for statement in statements(sql) {
+                self.capture(statement, &[]);
+            }
+        }
+        Ok(())
     }
 
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
@@ -311,6 +381,7 @@ impl SqlEngine for RivetEngine {
             hook.before_commit();
         }
         let tx = self.active.borrow_mut().take();
+        let changes = self.pending.take();
         drop(guard);
         let Some(tx) = tx else {
             return Err(
@@ -323,20 +394,37 @@ impl SqlEngine for RivetEngine {
             }
             return Err(backend(&error).into());
         }
+        if let Some(committed) = &self.committed {
+            committed.borrow_mut().push(changes);
+        }
         Ok(value)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{first_keyword, refuse_transaction_control, statements};
+    use super::{SqlValue, first_keyword, refuse_transaction_control, statements};
 
     #[test]
-    fn splits_outside_quotes_and_comments() {
-        assert_eq!(
-            statements("SELECT ';'; -- a;b\nSELECT 2 /* ; */; SELECT [x;y]"),
-            vec!["SELECT ';'", " -- a;b\nSELECT 2 /* ; */", " SELECT [x;y]"]
-        );
+    fn unrelated_type_and_key_schedule_no_reads() -> anyhow::Result<()> {
+        let mut changes = crate::live::changes::Changes::default();
+        let sql = "SELECT ';'; -- a;b
+ INSERT INTO _norn_fact_values VALUES (?)";
+        let parts = statements(sql);
+        assert_eq!(parts.len(), 2);
+        let (verb, table) = parts
+            .last()
+            .and_then(|part| super::mutated_table(part))
+            .ok_or_else(|| anyhow::anyhow!("missing fact mutation"))?;
+        let bindings = ["main", "Sensor", "Sensor", "s1"].map(SqlValue::from);
+        changes.note(&verb, table, &bindings);
+        let affected = |path| {
+            norn_api::live::object_dependency(path).is_some_and(|dep| changes.intersects(&dep))
+        };
+        assert!(affected("/v1/objects/Sensor/s1"));
+        assert!(!affected("/v1/objects/Sensor/s2"));
+        assert!(!affected("/v1/objects/Turbine"));
+        Ok(())
     }
 
     #[test]

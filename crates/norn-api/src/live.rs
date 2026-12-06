@@ -3,12 +3,19 @@
 //!
 //! A client opens one WebSocket per page and subscribes to GET routes of the
 //! cell. The cell answers each subscription the way it answers that GET, as
-//! the subscriber, and again after every commit; only a changed answer is
+//! the subscriber, when its inputs change; only a changed answer is
 //! sent. The frames carry nothing the GET would not. These types are the wire
 //! shape both hosts send (`crates/norn-cell-rivet/src/live.rs` and
 //! `apps/norn-cell-do/subscribe.mjs`), published in the `OpenAPI` document so
 //! generated clients type them.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+use crate::{host::DevHost, refusal::Refusal};
+use norn_cell::engine::SqlEngine;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use utoipa::ToSchema;
@@ -180,4 +187,337 @@ fn body_schema() -> Schema {
             .to_owned(),
     );
     Schema::Object(schema)
+}
+
+/// Cell data that can change the answer to a live GET.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dependency {
+    /// An `ObjectType` collection or one key in it.
+    Object {
+        /// `ObjectType` as named on the route.
+        object_type: String,
+        /// The row key, or the whole collection.
+        key: Option<String>,
+    },
+    /// A derived view whose inputs may span object types.
+    View,
+    /// The caller's inbox and quality-review projection.
+    Inbox,
+    /// Decision-ledger entries.
+    Decisions,
+    /// Flow run projections.
+    Runs,
+    /// Scenario metadata or the result of reading a child world.
+    Scenarios,
+    /// The route reads definitions and policy only.
+    Policy,
+}
+
+/// Dependencies of an object route whose row or collection is explicit.
+/// Multi-object projections use the view or inbox domain.
+#[must_use]
+pub fn object_dependency(path: &str) -> Option<Dependency> {
+    let path = path.strip_prefix("/v1/objects/")?;
+    let (kind, key) = match path.split_once('/') {
+        Some((kind, key)) if !kind.is_empty() && !key.is_empty() && !key.contains('/') => {
+            (kind, Some(key))
+        }
+        Some(_) => return None,
+        None => (
+            [":profile", ":facets", ":quarantined", ":export"]
+                .into_iter()
+                .find_map(|suffix| path.strip_suffix(suffix))
+                .unwrap_or(path),
+            None,
+        ),
+    };
+    Some(Dependency::Object {
+        object_type: path_segment(kind),
+        key: key.map(path_segment),
+    })
+}
+
+/// Use the URL library's percent decoder, protecting literal delimiters that
+/// have special meaning in form data but are ordinary path characters.
+fn path_segment(segment: &str) -> String {
+    let escaped = segment
+        .replace('+', "%2B")
+        .replace('&', "%26")
+        .replace('=', "%3D");
+    url::form_urlencoded::parse(escaped.as_bytes())
+        .next()
+        .map_or_else(String::new, |(name, _)| name.into_owned())
+}
+
+/// Whether the GET names a cursor pinned to the Cell's read frontier.
+#[must_use]
+pub fn has_cursor(query: &str) -> bool {
+    url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "after")
+}
+
+/// Object GETs whose data can be shared once per-principal policy and marking
+/// decisions are equivalent. A grid request supplying a bound cursor always
+/// uses the individual subject's authorization context.
+#[must_use]
+pub fn shareable_object(path: &str, query: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/v1/objects/") else {
+        return false;
+    };
+    (rest.contains('/') || !rest.contains(':'))
+        && !has_cursor(query)
+        && matches!(object_dependency(path), Some(Dependency::Object { .. }))
+}
+
+/// Plain collection GETs can emit a subject-bound cursor, which keeps the
+/// resulting page specific to its original requester.
+#[must_use]
+pub fn object_page(path: &str) -> bool {
+    path.strip_prefix("/v1/objects/")
+        .is_some_and(|rest| !rest.contains(['/', ':']))
+}
+
+/// Inspect only the page's cursor, leaving response values as received.
+#[must_use]
+pub fn cursorless_page(body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Page {
+        next: serde_json::Value,
+    }
+    serde_json::from_str::<Page>(body).is_ok_and(|page| page.next.is_null())
+}
+
+impl<E: SqlEngine> DevHost<E> {
+    /// Identify declared types that include each changed concrete record type.
+    ///
+    /// # Errors
+    /// The cell's current model cannot be read.
+    pub fn live_object_types(
+        &self,
+        changed: &BTreeSet<(String, String)>,
+    ) -> Result<BTreeSet<(String, String)>, Refusal> {
+        let _epoch = self.definition_read()?;
+        let cell = self.cell()?;
+        let model = cell.store().model();
+        let mut expanded = changed.clone();
+        let mut types = BTreeMap::new();
+        for (concrete, key) in changed {
+            let ancestors = types.entry(concrete).or_insert_with(|| {
+                model
+                    .object_types()
+                    .filter(|ty| model.is_a(concrete, ty.name.as_str()))
+                    .map(|ty| ty.name.as_str())
+                    .collect::<Vec<_>>()
+            });
+            expanded.extend(
+                ancestors
+                    .iter()
+                    .map(|name| ((*name).to_owned(), key.clone())),
+            );
+        }
+        Ok(expanded)
+    }
+
+    /// The active policy revision and whether its reads and reveal decisions
+    /// use scope, roles and record attributes without a subject predicate.
+    ///
+    /// # Errors
+    /// The active definitions cannot be read or decoded.
+    pub fn live_policy(&self) -> Result<(Option<u64>, bool), Refusal> {
+        use norn_ir::access::{AccessCondition, PolicyRoot};
+
+        let Some(active) = self.active_definitions()? else {
+            return Ok((None, true));
+        };
+        let artifacts =
+            crate::kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+        let independent = artifacts
+            .iter()
+            .filter(|artifact| artifact.kind() == norn_ir::ArtifactKind::Policy)
+            .all(|artifact| {
+                let Ok(policy) = serde_json::to_value(artifact.payload.to_json_value())
+                    .and_then(serde_json::from_value::<PolicyRoot>)
+                else {
+                    return false;
+                };
+                match policy {
+                    PolicyRoot::Access(access) => {
+                        access.generic_rules.is_empty()
+                            && access.rules.iter().all(|rule| {
+                                rule.all_of.iter().all(|condition| {
+                                    matches!(
+                                        condition,
+                                        AccessCondition::Role(_) | AccessCondition::Marking(_)
+                                    )
+                                })
+                            })
+                    }
+                    PolicyRoot::Obligations(_) | PolicyRoot::Approval(_) => true,
+                }
+            });
+        Ok((Some(active.version), independent))
+    }
+
+    /// Markings the current verified actor can reveal under the installed
+    /// policy. The resolver's request scope must be active.
+    ///
+    /// # Errors
+    /// The marking catalog cannot be read.
+    pub fn live_markings(&self, actor: &str) -> Result<Vec<String>, Refusal> {
+        let _epoch = self.definition_read()?;
+        let cell = self.cell()?;
+        Ok(self
+            .marking_catalog(&cell.store().read())?
+            .keys()
+            .filter(|marking| self.reveals(actor, marking))
+            .cloned()
+            .collect())
+    }
+}
+
+/// A finite GET answer authorized by the Cell.
+#[derive(Debug, Default)]
+pub struct LiveReply {
+    /// HTTP status.
+    pub status: u16,
+    /// Original JSON response body.
+    pub body: String,
+}
+
+/// The verified disclosure context for a live evaluation.
+#[derive(Debug, Ord, PartialOrd, PartialEq, Eq)]
+pub struct LiveAuthority {
+    /// The Cell scope.
+    pub scope: String,
+    /// Verified roles.
+    pub roles: Vec<String>,
+    /// Markings the caller may reveal.
+    pub markings: Vec<String>,
+    /// The active policy revision.
+    pub policy: Option<u64>,
+    /// Role declarations that verified the token.
+    pub role_table: &'static str,
+    /// Kind of the verified caller.
+    pub actor_kind: &'static str,
+    /// The subject and accountable person for subject-specific responses.
+    pub subject: Option<(String, Option<String>)>,
+}
+
+type Key = (u64, LiveAuthority, String, String);
+
+/// Answers shared only for the lifetime of one invalidation batch.
+#[derive(Default)]
+pub struct LiveBatch(Mutex<BTreeMap<Key, Arc<LiveReply>>>);
+
+impl LiveBatch {
+    /// Resolve a candidate already authorized by the Cell. A missing
+    /// context means the caller is invalid or expired. Pages containing a
+    /// subject-bound cursor are never reused across subjects.
+    #[must_use]
+    pub fn read(
+        &self,
+        authority: Option<LiveAuthority>,
+        epoch: u64,
+        (path, query): (&str, &str),
+        evaluate: impl FnOnce() -> LiveReply,
+    ) -> Option<Arc<LiveReply>> {
+        let authority = authority?;
+        let subject_shared = authority.subject.is_none();
+        let key = (epoch, authority, path.to_owned(), query.to_owned());
+        let mut replies = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(reply) = replies.get(&key) {
+            return Some(Arc::clone(reply));
+        }
+        let reply = Arc::new(evaluate());
+        if !subject_shared
+            || !object_page(path)
+            || (reply.status == 200 && cursorless_page(&reply.body))
+        {
+            replies.insert(key, Arc::clone(&reply));
+        }
+        Some(reply)
+    }
+}
+
+/// Read the expiry only for scheduling. The signed token is still resolved
+/// independently on the Cell worker before a reply can use the batch cache.
+#[must_use]
+pub fn expires_at(authorization: &str) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Claims {
+        exp: u64,
+    }
+
+    let payload = authorization.strip_prefix("Bearer ")?.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: Claims = serde_json::from_slice(&bytes).ok()?;
+    Some(claims.exp.saturating_mul(1000))
+}
+
+/// Whether the authorization's claimed expiry has passed. This check is
+/// used in addition to the signed-token verifier.
+#[must_use]
+pub fn expired(authorization: Option<&str>, now: u64) -> bool {
+    authorization
+        .and_then(expires_at)
+        .is_some_and(|at| at <= now)
+}
+
+#[test]
+fn evaluation_requires_equivalent_authority_and_a_live_token() {
+    let count = std::cell::Cell::new(0_u32);
+    let batch = LiveBatch::default();
+    let path = ("/v1/objects/plant.Sensor/s1", "");
+    let context = || LiveAuthority {
+        scope: "org/test".to_owned(),
+        roles: vec!["operator".to_owned()],
+        markings: vec!["financial".to_owned()],
+        policy: Some(4),
+        role_table: "v1",
+        actor_kind: "user",
+        subject: None,
+    };
+    let evaluate = || {
+        count.set(count.get().saturating_add(1));
+        LiveReply {
+            status: 200,
+            body: count.get().to_string(),
+        }
+    };
+    let first = batch.read(Some(context()), 4, path, evaluate);
+    let shared = batch.read(Some(context()), 4, path, evaluate);
+    assert_eq!(
+        first.as_ref().map(|reply| &reply.body),
+        shared.as_ref().map(|reply| &reply.body)
+    );
+    assert_eq!(count.get(), 1);
+    for different in [
+        LiveAuthority {
+            roles: Vec::new(),
+            ..context()
+        },
+        LiveAuthority {
+            markings: Vec::new(),
+            ..context()
+        },
+        LiveAuthority {
+            scope: "other/test".to_owned(),
+            ..context()
+        },
+        LiveAuthority {
+            policy: Some(5),
+            ..context()
+        },
+    ] {
+        let reply = batch.read(Some(different), 4, path, evaluate);
+        assert_ne!(
+            reply.as_ref().map(|reply| &reply.body),
+            first.as_ref().map(|reply| &reply.body)
+        );
+    }
+    let verified = (!expired(Some("Bearer e30.eyJleHAiOjF9.sig"), 1000)).then(context);
+    assert!(batch.read(verified, 4, path, evaluate).is_none());
+    assert_eq!(count.get(), 5);
 }

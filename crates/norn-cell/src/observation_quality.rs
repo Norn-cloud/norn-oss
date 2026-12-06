@@ -13,6 +13,10 @@ use norn_ir::{DataQualityFinding, DataQualityFindingStatus, ObjectTypeName, Runt
 use norn_kernel::{FactKey, TypeCatalog};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod inbox_batch;
+
+const FINDING_PAGE: usize = 64;
+
 /// Largest receipt row (every fetched column, plus `EVIDENCE_ROW_BYTES`) one
 /// quarantine batch prefetches; a record written by a larger one is proven by
 /// the point read under that read's own limits.
@@ -201,7 +205,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             return Ok(Some(flags));
         }
         self.check_history("observation quality findings")?;
-        let Some(facts) = self.quarantine_evidence(&candidates)? else {
+        let Some(facts) = self.quarantine_evidence(&candidates, receipt_prefetch_bytes())? else {
             return Ok(None);
         };
         let active = self.active_definitions_version()?.unwrap_or(0);
@@ -246,6 +250,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
     fn quarantine_evidence(
         &self,
         candidates: &[(&ObjectRecord, &str)],
+        receipt_prefetch: usize,
     ) -> Result<Option<Vec<Option<QuarantineEvidence>>>, CellError> {
         let keys = candidates
             .iter()
@@ -262,7 +267,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             return Ok(None);
         };
         let rows = self.conn.query(
-            &quarantine_evidence_sql(receipt_prefetch_bytes()),
+            &quarantine_evidence_sql(receipt_prefetch),
             params![crate::MAIN_WORLD, binding, evidence_budget_binding()],
         )?;
         #[cfg(test)]
@@ -600,31 +605,49 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         current: Option<&ObjectRecord>,
         frontier: Option<u64>,
     ) -> Result<Vec<(DataQualityFinding, bool)>, CellError> {
+        self.review_finding_sequences((world, object_type, key), current, frontier, None)
+    }
+
+    /// The optional first sequence page comes from the same locked batch as
+    /// the authenticated current row. A single-record caller supplies neither.
+    fn review_finding_sequences(
+        &self,
+        (world, object_type, key): (&str, &str, &str),
+        current: Option<&ObjectRecord>,
+        frontier: Option<u64>,
+        mut prefetched: Option<Vec<i64>>,
+    ) -> Result<Vec<(DataQualityFinding, bool)>, CellError> {
         self.check_history("observation quality findings")?;
         let subject_type = current.map_or(object_type, |record| record.object_type.as_str());
         let subject_types =
             serde_json::to_string(&self.finding_subject_types(object_type, current))?;
+        let proven = prefetched.is_some();
         let mut seen = BTreeSet::new();
         let mut findings = Vec::new();
         let mut after = 0i64;
         loop {
-            let sequences = self.conn.query(
-                &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding' AND json_extract(event, '$.fact.subjects[0].objectType') IN (SELECT value FROM json_each(?2)) AND json_extract(event, '$.fact.subjects[0].key') = ?3 AND seq > ?4 AND (?5 IS NULL OR commit_seq <= ?5) ORDER BY seq LIMIT 64"),
-                params![world, &subject_types, key, after, frontier.map(|f| to_i64(f, "finding frontier")).transpose()?],
-            )?;
+            let sequences = if let Some(first) = prefetched.take() {
+                first
+            } else {
+                self.conn.query(
+                    &format!("SELECT seq FROM {LEDGER} WHERE world = ?1 AND json_extract(event, '$.op') = 'data_quality_finding' AND json_extract(event, '$.fact.subjects[0].objectType') IN (SELECT value FROM json_each(?2)) AND json_extract(event, '$.fact.subjects[0].key') = ?3 AND seq > ?4 AND (?5 IS NULL OR commit_seq <= ?5) ORDER BY seq LIMIT {FINDING_PAGE}"),
+                    params![world, &subject_types, key, after, frontier.map(|f| to_i64(f, "finding frontier")).transpose()?],
+                )?.into_iter().map(|row| SqlRow(row).get(0)).collect::<Result<Vec<_>, _>>()?
+            };
             if sequences.is_empty() {
                 break;
             }
-            if let Some(record) = current
+            if !proven
+                && let Some(record) = current
                 && !self.proves(world, subject_type, key, record)?
             {
                 return Err(CellError::UnprovenCorrection);
             }
-            for values in sequences {
-                let seq: i64 = crate::engine::SqlRow(values).get(0)?;
+            let last_page = sequences.len() < FINDING_PAGE;
+            for seq in sequences {
                 after = seq;
                 if let Some((event, definitions_version)) =
-                    self.verified_finding_at(crate::read::to_u64(seq, "finding sequence")?)?
+                    self.verified_finding_at(to_u64(seq, "finding sequence")?)?
                 {
                     let mut finding: DataQualityFinding = norn_ir::runtime::decode(
                         event
@@ -671,6 +694,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                         findings.push((finding, quarantines));
                     }
                 }
+            }
+            if last_page {
+                break;
             }
         }
         Ok(findings)

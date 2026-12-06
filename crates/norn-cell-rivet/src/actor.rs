@@ -49,8 +49,10 @@ use crate::egress::perform;
 use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
+mod live;
 #[cfg(feature = "datafusion")]
 mod mirror;
+mod scenarios;
 
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
@@ -293,6 +295,7 @@ pub struct CellActor {
     /// write's deadline update, and the wake's final deadline decision and
     /// its update: the three never interleave.
     deadline: Mutex<()>,
+    scenario_lane: Mutex<()>,
     live: crate::live::Sockets,
     http: crate::egress::Outbound,
     olap: Option<Arc<EmbeddedOlap>>,
@@ -337,12 +340,13 @@ impl Actor for CellActor {
             .map_err(|error| anyhow!("NORN_CHECKPOINT_KEY: {error}"))?;
         let http = crate::egress::Outbound::new(&config.connect_vars)?;
         let olap = crate::olap::shared(&config)?;
+        let live = crate::live::Sockets::default();
         let cell = CellThread::spawn(
-            ctx.actor_id(),
             ctx.sql().clone(),
             tokio::runtime::Handle::current(),
             checkpoint_key,
             config.conformance,
+            live.generation(),
         )?;
         Ok(Self {
             config,
@@ -351,7 +355,8 @@ impl Actor for CellActor {
             open: Mutex::new(OpenState::default()),
             writing: AtomicU32::new(0),
             deadline: Mutex::new(()),
-            live: crate::live::Sockets::default(),
+            scenario_lane: Mutex::new(()),
+            live,
             http,
             olap,
             #[cfg(feature = "datafusion")]
@@ -609,39 +614,11 @@ impl CellActor {
                     .is_some_and(|core| core.jwks_due(now_ms()))
             })
             .await?
+            && self.refresh_jwks().await
         {
-            self.refresh_jwks().await;
+            self.publish_live(ctx);
         }
         Ok(())
-    }
-
-    /// The pinned JWKS document and when it was fetched (`jwks::fetch_jwks`).
-    async fn jwks(&self, reuse: bool) -> Result<crate::jwks::Jwks> {
-        let url = self
-            .config
-            .jwks_url
-            .clone()
-            .context("NORN_HOST_JWKS_URL is not set")?;
-        crate::jwks::fetch_jwks(&self.http.any, url, reuse).await
-    }
-
-    async fn refresh_jwks(&self) -> bool {
-        let fetched = match self.jwks(false).await {
-            Ok(fetched) => fetched,
-            Err(error) => {
-                tracing::error!(error = %format!("{error:#}"), "JWKS refresh failed");
-                return false;
-            }
-        };
-        let installed = self
-            .cell
-            .call(move |slot| {
-                slot.core
-                    .as_ref()
-                    .map(|core| core.replace_jwks(&fetched.text, fetched.at))
-            })
-            .await;
-        matches!(installed, Ok(Some(Ok(()))))
     }
 
     /// One opening at a time; a failed open is refused at once for
@@ -731,7 +708,8 @@ impl CellActor {
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
                 if let Some(worlds) = worlds {
-                    core.enable_forks(worlds);
+                    core.enable_forks(worlds)
+                        .map_err(|error| error.to_string())?;
                 }
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
@@ -923,20 +901,19 @@ impl CellActor {
         }
         if due.committed {
             self.publish(ctx);
+        } else {
+            self.publish_live(ctx);
         }
+        let actor = Arc::clone(self);
+        ctx.wait_until(async move {
+            if let Err(error) = actor.recover_scenarios().await {
+                tracing::warn!(%error, "scenario recovery will retry");
+            }
+        });
         if let Some(sync) = sync {
             self.run_sync(ctx, sync).await;
         }
         Ok(())
-    }
-
-    /// The cell's own answer to `call`, as its caller (a live subscription's
-    /// re-read): no wake, no continuation, no engine call.
-    ///
-    /// # Errors
-    /// The cell call panicked or the cell stopped.
-    pub async fn ask(&self, call: Call) -> Result<Reply, CellGone> {
-        self.cell_fetch(call).await
     }
 
     async fn cell_fetch(&self, mut call: Call) -> Result<Reply, CellGone> {
@@ -960,7 +937,11 @@ impl CellActor {
 
     /// Serve one request on the opened cell (`Cell.respond`).
     pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> ActorHttpResponse {
-        match self.respond_inner(ctx, &call).await {
+        let response = self.respond_inner(ctx, &call).await;
+        if call.method != "GET" {
+            self.publish_live(ctx);
+        }
+        match response {
             Ok(response) => response,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "request failed");
@@ -974,9 +955,20 @@ impl CellActor {
         ctx: &Ctx<Self>,
         call: &Call,
     ) -> Result<ActorHttpResponse> {
-        let mut reply = self.cell_fetch(call.clone()).await?;
+        let dispatch = || async {
+            if scenarios::may_forward(&call.path) {
+                self.scenario_call(ctx, call.clone()).await
+            } else {
+                self.cell_fetch(call.clone()).await.map_err(Into::into)
+            }
+        };
+        let mut reply = dispatch().await?;
         if reply.refresh_jwks && self.refresh_jwks().await {
-            reply = self.cell_fetch(call.clone()).await?;
+            self.publish_live(ctx);
+            reply = dispatch().await?;
+        }
+        if call.method != "GET" {
+            self.publish_live(ctx);
         }
         let mut then_steps = 0_usize;
         while let Some((token, planned)) = reply.then.take() {
@@ -1079,17 +1071,6 @@ impl CellActor {
         Ok(Settled::Reply(Box::new(reply)))
     }
 
-    /// After a commit, every live subscription on this actor is answered again.
-    pub fn publish(self: &Arc<Self>, ctx: &Ctx<Self>) {
-        #[cfg(feature = "datafusion")]
-        self.schedule_mirror(ctx);
-        if self.live.is_empty() {
-            return;
-        }
-        let actor = Arc::clone(self);
-        ctx.wait_until(async move { crate::live::publish(&actor).await });
-    }
-
     /// The actor's live sockets.
     #[must_use]
     pub const fn sockets(&self) -> &crate::live::Sockets {
@@ -1153,6 +1134,7 @@ impl CellActor {
         loop {
             let before = std::time::Instant::now();
             let step = self.sync_step(id, response.take(), rows).await?;
+            self.publish_live(ctx);
             tokio::task::yield_now().await;
             steps = steps.saturating_add(1);
             let spent = before.elapsed().as_millis().max(1);

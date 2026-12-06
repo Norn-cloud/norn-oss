@@ -11,6 +11,8 @@
 //! remaining channel. An absent, an invisible and a quarantined object refuse
 //! the same way. No table, column, row locator or SQL crosses this boundary
 
+mod indexed_grid;
+
 use crate::{
     authz::{
         ReadCapability::{self, Population, Values},
@@ -406,17 +408,15 @@ pub fn get_object_page<E: SqlEngine>(
             if !reader.model().has_type(object_type) {
                 return Err(not_found());
             }
-            let rows = reader
-                .list_after(MAIN_WORLD, object_type, cursor.as_deref(), SCAN_BATCH)
-                .map_err(Refusal::host)?;
-            rows.into_iter()
-                .map(|row| {
-                    let sources = reader
-                        .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
-                        .map_err(Refusal::host)?;
-                    Ok((row, sources))
-                })
-                .collect::<Result<Vec<_>, Refusal>>()
+            rows_with_sources(
+                reader,
+                reader.governed_objects_after(
+                    MAIN_WORLD,
+                    object_type,
+                    cursor.as_deref(),
+                    SCAN_BATCH,
+                ),
+            )
         })?;
         let exhausted = batch.len() < SCAN_BATCH;
         let visible: Vec<(bool, ObjectRecord)> = batch
@@ -536,10 +536,8 @@ pub fn get_object<E: SqlEngine>(
     ))
 }
 
-/// Visible rows one grid query reads at most. A sort or filter needs every
-/// row before its first page, so over a larger visible collection it refuses
-/// rather than order a part; an unsorted, unfiltered page streams by id and
-/// counts approximately. Rows the caller may not see never count toward it.
+/// Maximum visible rows retained for a residual sort or summary. Indexed
+/// pages use bounded candidate batches and a snapshot-bound continuation.
 pub const MAX_QUERY_SCAN: usize = 10_000;
 
 /// The rows one snapshot holds after `after`, up to the visible bound, with what the
@@ -617,6 +615,38 @@ pub(crate) fn locked<E: SqlEngine, T>(
     Ok(value)
 }
 
+type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
+
+fn rows_with_sources<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+    rows: Result<Vec<ObjectRecord>, norn_cell::CellError>,
+) -> Result<Vec<RowWithSources>, Refusal> {
+    let rows = rows.map_err(Refusal::host)?;
+    let sources = reader
+        .run_question_sources_batch(MAIN_WORLD, &rows.iter().collect::<Vec<_>>())
+        .map_err(Refusal::host)?;
+    Ok(rows.into_iter().zip(sources).collect())
+}
+
+fn grid_visibility<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    rows: Vec<RowWithSources>,
+) -> Vec<(bool, ObjectRecord)> {
+    rows.into_iter()
+        .filter(|(row, sources)| {
+            permitted(host, access, actor, row, Population)
+                && question_sources_permitted(host, access, actor, sources, Population)
+        })
+        .map(|(row, sources)| {
+            let readable = permitted(host, access, actor, &row, Values)
+                && question_sources_permitted(host, access, actor, &sources, Values);
+            (readable, row)
+        })
+        .collect()
+}
+
 /// Scan the type's rows after `after` under one snapshot, stopping once more
 /// than `max` visible rows are read or `want` rows are listed. Authorization runs
 /// outside the cell lock, as for HOST-READ-2 pages. A readable row is held
@@ -629,10 +659,33 @@ pub(crate) fn scan_listed<E: SqlEngine>(
     object_type: &str,
     (after, want, max): (Option<&str>, usize, usize),
 ) -> Result<Scan, Refusal> {
+    scan_listed_where(host, access, actor, object_type, (after, want, max), &[])
+}
+
+fn scan_listed_where<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    actor: &str,
+    object_type: &str,
+    (after, want, max): (Option<&str>, usize, usize),
+    filter: &[object_query::Clause],
+) -> Result<Scan, Refusal> {
     let mut start = None;
+    let index = if filter.is_empty() {
+        None
+    } else {
+        locked(host, access, &mut start, |reader| {
+            indexed_grid::residual_filter_index(host, reader, object_type, filter)
+        })?
+    };
+    let quarantined = if index.is_some() {
+        indexed_grid::quarantine_count(host, access, (actor, object_type), &mut start)?
+    } else {
+        0
+    };
     let mut scan = Scan {
         listed: Vec::new(),
-        quarantined: 0,
+        quarantined,
         exhausted: false,
         version: (0, None),
     };
@@ -643,55 +696,56 @@ pub(crate) fn scan_listed<E: SqlEngine>(
             if !reader.model().has_type(object_type) {
                 return Err(not_found());
             }
-            let rows = reader
-                .list_after(MAIN_WORLD, object_type, cursor.as_deref(), take)
-                .map_err(Refusal::host)?;
-            rows.into_iter()
-                .map(|row| {
-                    let sources = reader
-                        .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
-                        .map_err(Refusal::host)?;
-                    Ok((row, sources))
-                })
-                .collect::<Result<Vec<_>, Refusal>>()
+            let rows = if let Some((index, equal)) = &index {
+                reader.governed_grid_candidates(
+                    MAIN_WORLD,
+                    object_type,
+                    norn_cell::flow_run::GridIndexPage {
+                        index,
+                        equal: Some(equal),
+                        seek: norn_cell::flow_run::GridSeek::Id(cursor.as_deref()),
+                        limit: take,
+                    },
+                )
+            } else {
+                reader.governed_objects_after(MAIN_WORLD, object_type, cursor.as_deref(), take)
+            };
+            rows_with_sources(reader, rows)
         })?;
         let ended = batch.len() < take;
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
-        let seen: Vec<(bool, ObjectRecord)> = batch
-            .into_iter()
-            .filter(|(row, sources)| {
-                permitted(host, access, actor, row, Population)
-                    && question_sources_permitted(host, access, actor, sources, Population)
-            })
-            .map(|(row, sources)| {
-                let readable = permitted(host, access, actor, &row, Values)
-                    && question_sources_permitted(host, access, actor, &sources, Values);
-                (readable, row)
-            })
-            .collect();
+        let seen = grid_visibility(host, access, actor, batch);
         let (held, catalog, marked) = locked(host, access, &mut start, |reader| {
             held_and_marked(host, reader, &seen)
         })?;
         scan.version = start.unwrap_or_default();
         for (((readable, row), quarantined), markings) in seen.into_iter().zip(held).zip(marked) {
             if quarantined {
-                scan.quarantined = scan.quarantined.saturating_add(1);
+                if index.is_none() {
+                    scan.quarantined = scan.quarantined.saturating_add(1);
+                }
             } else {
-                scan.listed.push(project_listed_row(
+                let listed = project_listed_row(
                     host,
                     actor,
                     readable,
                     Some(&catalog),
                     markings.as_ref(),
                     row,
-                ));
+                );
+                if object_query::matches(filter, values(&listed)) {
+                    scan.listed.push(listed);
+                }
             }
-            let visible = scan
-                .listed
-                .len()
-                .saturating_add(usize::try_from(scan.quarantined).unwrap_or(usize::MAX));
+            let visible = if filter.is_empty() {
+                scan.listed
+                    .len()
+                    .saturating_add(usize::try_from(scan.quarantined).unwrap_or(usize::MAX))
+            } else {
+                scan.listed.len()
+            };
             if visible > max || scan.listed.len() >= want {
                 return Ok(scan);
             }
@@ -735,9 +789,9 @@ fn continued(text: Option<&str>, bound: [&str; 3]) -> Result<Option<Cursor>, Ref
 /// A denied gate (the opaque 403), an undeclared type (404), an invalid query
 /// (400 with every violation), a cursor that does not continue it (400
 /// `query.cursor_invalid`), a commit since the cursor (409
-/// `object.snapshot_moved`), a sort or filter over more visible rows than one scan
+/// `object.snapshot_moved`), a residual sort over more matches than one scan
 /// (413), or a host failure.
-#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a sort or filter would read more than 10,000 visible rows in one scan; page without sort or filter instead, which streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
+#[utoipa::path(get, path = "/v1/objects/{type}", operation_id = "query_objects", params(ScopeQuery, ObjectQueryParams, ("type" = String, Path, description = "The object type (concept) name; percent-escapes are decoded.")), responses((status = 200, description = "One page of the concept's objects in the applied order, under the caller's visibility: a row it may count but not read is listed as withheld, with nothing value-derived.", body = crate::objects::NornObjectQueryPage), (status = 400, description = "The request was refused as invalid. `request.invalid`: an unknown or repeated query parameter, a query over the host bound, or a path segment that is not UTF-8 once decoded. `query.invalid`: the limit, sort, filter or cursor does not hold, with every violation as a diagnostic and a pointer into the request; a cursor that does not continue this query for this caller is the diagnostic `query.cursor_invalid`.", body = Refusal), (status = 403, description = "The request was refused: scope or authority denied, with the same document whatever the reason.", body = Refusal), (status = 404, description = "The request was refused: the type is not declared in this cell.", body = Refusal), (status = 409, description = "The request was refused (`object.snapshot_moved`, retryable from the first page): the cell committed while the page was read, between two scan batches of a first page or since the cursor was issued; a page is never assembled from two snapshots.", body = Refusal), (status = 413, description = "The request was refused (`object.scan_bound_exceeded`): a residual sort would retain more than 10,000 matching rows in one scan; a query without a sort streams by id.", body = Refusal), (status = 500, description = "The request was refused: host failure.", body = Refusal), (status = 503, description = "The request was refused (`object.snapshot_unavailable`): the engine cannot pin one snapshot for the read. The shipped engines do not return it.", body = Refusal)))]
 pub fn get_object_query<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,
@@ -784,11 +838,22 @@ pub fn get_object_query_within<E: SqlEngine>(
         ],
     )?;
     let full = query.needs_full_scan();
+    if full
+        && let Some(page) = indexed_grid::page(
+            host,
+            access,
+            (&actor, object_type),
+            (&query, &digest, cursor.as_ref()),
+        )?
+    {
+        return Ok(page);
+    }
     let (from, want) = match (&cursor, full) {
         (Some(cursor), false) => (Some(cursor.p.as_str()), query.limit.saturating_add(1)),
         _ => (None, usize::MAX),
     };
-    let scan = scan_listed(host, access, &actor, object_type, (from, want, max_scan))?;
+    let bounds = (from, want, max_scan);
+    let scan = scan_listed_where(host, access, &actor, object_type, bounds, &query.filter)?;
     if let Some(cursor) = &cursor
         && (cursor.c, cursor.r) != scan.version
     {
@@ -797,11 +862,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     if full && !scan.exhausted {
         return Err(scan_bound_exceeded());
     }
-    let mut matched: Vec<&DisclosedListed> = scan
-        .listed
-        .iter()
-        .filter(|listed| object_query::matches(&query.filter, values(listed)))
-        .collect();
+    let mut matched: Vec<&DisclosedListed> = scan.listed.iter().collect();
     if !query.sort.is_empty() {
         matched.sort_by_cached_key(|&listed| {
             (
@@ -825,25 +886,22 @@ pub fn get_object_query_within<E: SqlEngine>(
         .copied()
         .collect();
     let more = begin.saturating_add(page.len()) < matched.len() || !scan.exhausted;
-    let next = match page.last() {
-        Some(last) if more => Some(
-            Cursor {
-                v: 2,
-                q: digest,
-                s: Cursor::scope_digest(&host.scope().key()),
-                a: Cursor::actor_digest(&actor),
-                c: scan.version.0,
-                r: scan.version.1,
-                p: if full {
-                    Cursor::row_digest(last.id())
-                } else {
-                    last.id().to_owned()
-                },
-            }
-            .encode(),
-        ),
-        _ => None,
-    };
+    let next = page.last().filter(|_| more).map(|last| {
+        Cursor {
+            v: 2,
+            q: digest,
+            s: Cursor::scope_digest(&host.scope().key()),
+            a: Cursor::actor_digest(&actor),
+            c: scan.version.0,
+            r: scan.version.1,
+            p: if full {
+                Cursor::row_digest(last.id())
+            } else {
+                last.id().to_owned()
+            },
+        }
+        .encode()
+    });
     let total = (cursor.is_none() || full).then(|| NornQueryTotal {
         count: u64::try_from(matched.len()).unwrap_or(u64::MAX),
         approximate: !scan.exhausted,
