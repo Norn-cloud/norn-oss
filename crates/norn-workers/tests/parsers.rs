@@ -43,6 +43,8 @@ fn html_filters_executable_and_hidden_elements() {
     let source = b"<h1>Title</h1><p>Hello <em>world</em> <a href='javascript:x'>link</a></p><script>drop()</script><span hidden>secret</span>";
     let parsed = html::parse(source, TextEncoding::Utf8).expect("HTML");
     assert_eq!(parsed.value, "# Title\n\nHello *world* link");
+    let pre = html::parse(b"<pre>one\ntwo</pre>", TextEncoding::Utf8).expect("leading code");
+    assert_eq!(pre.value, "    one\n    two");
     assert!(
         parsed
             .losses
@@ -91,7 +93,7 @@ fn office_extracts_ordered_blocks_and_attachment_evidence() {
 
 #[test]
 fn pdf_routes_text_and_visual_pages_and_preserves_selection_order() {
-    let bytes = fixture_pdf();
+    let bytes = fixture_pdf(false);
     let parsed = pdf::parse(&bytes).expect("PDF");
     let [first, second] = parsed.value.as_slice() else {
         unreachable!("fixture has two pages")
@@ -105,12 +107,14 @@ fn pdf_routes_text_and_visual_pages_and_preserves_selection_order() {
             .iter()
             .any(|loss| loss.location == "page 2" && loss.kind == LossKind::VisionRequired)
     );
+    assert!(pdf_transform::select(&fixture_pdf(true), &[1]).is_err());
     let selected = pdf_transform::select(&bytes, &[2, 1, 1]).expect("selected pages");
     let parsed = pdf::parse(&selected.bytes).expect("selected PDF");
     let [visual, digital, duplicate] = parsed.value.as_slice() else {
         unreachable!("three selected pages")
     };
     assert!(visual.needs_vision_ocr);
+    assert!(visual.text.contains('2'));
     assert_eq!(digital.text, duplicate.text);
     let joined =
         pdf_transform::merge(&[bytes.as_slice(), selected.bytes.as_slice()]).expect("joined PDF");
@@ -121,20 +125,20 @@ fn pdf_routes_text_and_visual_pages_and_preserves_selection_order() {
 }
 
 #[expect(clippy::expect_used, reason = "PDF fixture serialization must succeed")]
-fn fixture_pdf() -> Vec<u8> {
+fn fixture_pdf(layered: bool) -> Vec<u8> {
     let mut document = Document::with_version("1.7");
     let pages = document.new_object_id();
     let font = document.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1",
     "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
     let image = document.add_object(Stream::new(
         dictionary! { "Type" => "XObject", "Subtype" => "Image",
-        "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8 },
-        vec![255, 0, 0],
+        "Width" => 600, "Height" => 600, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8 },
+        vec![0; 1_080_000],
     ));
     let mut kids = Vec::new();
     for content in [
         b"BT /F1 12 Tf 10 70 Td (First page) Tj ET".as_slice(),
-        b"q 50 0 0 50 0 0 cm /Im0 Do Q",
+        b"q 50 0 0 50 0 0 cm /Im0 Do Q BT /F1 12 Tf (2) Tj ET",
     ] {
         let contents = document.add_object(Stream::new(dictionary! {}, content.to_vec()));
         let page = document.add_object(
@@ -146,9 +150,46 @@ fn fixture_pdf() -> Vec<u8> {
         "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
         "Resources" => dictionary! { "Font" => dictionary! { "F1" => font }, "XObject" => dictionary! { "Im0" => image } },
     }.into());
-    let root = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages };
+    if layered {
+        catalog.set("OCProperties", dictionary! {});
+    }
+    let root = document.add_object(catalog);
     document.trailer.set("Root", root);
     let mut bytes = Vec::new();
     document.save_to(&mut bytes).expect("PDF fixture");
     bytes
+}
+
+#[test]
+fn openapi_retains_unmodeled_constraints() {
+    use norn_workers::parsers::schema::{self, SchemaFormat};
+    let spec = br"openapi: 3.1.0
+info: { title: Example, version: '1' }
+paths: {}
+components: { schemas: { Input: { not: { type: 'null' } } } }
+";
+    let parsed = schema::parse(spec, SchemaFormat::OpenApiYaml).expect("OpenAPI");
+    let definition = parsed.value.definitions.first().expect("definition");
+    assert_eq!(
+        definition
+            .shape
+            .pointer("/components/schemas/Input/not/type"),
+        Some(&json!("null"))
+    );
+}
+
+#[test]
+fn spreadsheet_rejects_sparse_coordinates_before_expansion() {
+    let mut workbook = rust_xlsxwriter::Workbook::new();
+    let sheet = workbook.add_worksheet();
+    sheet.write_string(0, 0, "start").expect("first cell");
+    sheet
+        .write_string(6102, 16383, "end")
+        .expect("distant cell");
+    let bytes = workbook.save_to_buffer().expect("sparse XLSX");
+    assert!(matches!(
+        table::spreadsheet(&bytes),
+        Err(norn_workers::WorkerError::Limit("table cells"))
+    ));
 }

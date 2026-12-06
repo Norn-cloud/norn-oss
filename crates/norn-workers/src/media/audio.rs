@@ -175,19 +175,27 @@ fn decode(bytes: &[u8], mode: DecodeMode) -> Result<(AudioInfo, Vec<i16>)> {
 }
 
 fn resample(samples: &[i16], info: AudioInfo, target: u32) -> Result<Vec<i16>> {
-    let target = usize::try_from(target).map_err(|error| invalid("audio sample rate", error))?;
-    let source = usize::try_from(info.sample_rate_hz)
-        .map_err(|error| invalid("audio sample rate", error))?;
+    let denominator = i64::from(target);
+    let target = u64::from(target);
+    let source = u64::from(info.sample_rate_hz);
     let channels = usize::from(info.channels);
-    let output_frames = info.frames.saturating_mul(target).div_ceil(source);
-    if output_frames.saturating_mul(channels) > MAX_SAMPLES {
-        return Err(WorkerError::Limit("resampled audio samples"));
-    }
-    let denominator = i64::try_from(target).map_err(|error| invalid("audio sample rate", error))?;
-    let mut output = Vec::new();
+    let frames = u64::try_from(info.frames).map_err(|error| invalid("audio frames", error))?;
+    let output_frames = frames
+        .checked_mul(target)
+        .ok_or(WorkerError::Limit("resampled audio frames"))?
+        .div_ceil(source);
+    let output_samples = output_frames
+        .checked_mul(u64::from(info.channels))
+        .filter(|&count| count <= u64::try_from(MAX_SAMPLES).unwrap_or(u64::MAX))
+        .and_then(|count| usize::try_from(count).ok())
+        .ok_or(WorkerError::Limit("resampled audio samples"))?;
+    let mut output = Vec::with_capacity(output_samples);
     for frame in 0..output_frames {
-        let position = frame.saturating_mul(source);
-        let index = position.checked_div(target).unwrap_or_default();
+        let position = frame
+            .checked_mul(source)
+            .ok_or(WorkerError::Limit("audio source position"))?;
+        let index = usize::try_from(position.checked_div(target).unwrap_or_default())
+            .map_err(|error| invalid("audio frame index", error))?;
         let weight =
             i64::try_from(position.checked_rem(target).unwrap_or_default()).unwrap_or_default();
         let left = index.saturating_mul(channels);

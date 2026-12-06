@@ -49,8 +49,8 @@ pub fn report(report: &Report, format: Format<'_>) -> Result<Artifact> {
     if report.rows.len() > MAX_ROWS {
         return Err(WorkerError::Limit("report rows"));
     }
-    let source =
-        serde_json_canonicalizer::to_vec(report).map_err(|error| invalid("report", error))?;
+    let source = norn_canonical::canonical_json_exact_of(report)
+        .map_err(|error| invalid("report", error))?;
     limit_input(&source)?;
     match format {
         Format::Html => Ok(Artifact::new(
@@ -65,7 +65,7 @@ pub fn report(report: &Report, format: Format<'_>) -> Result<Artifact> {
                     "Latin and Arabic font bytes are required",
                 ));
             }
-            let source = serde_json_canonicalizer::to_vec(&(
+            let source = norn_canonical::canonical_json_exact_of(&(
                 EvidenceProvenance::of(&source),
                 EvidenceProvenance::of(fonts.latin),
                 EvidenceProvenance::of(fonts.arabic),

@@ -138,8 +138,8 @@ impl Invoice {
 
     /// Generate a UBL 2.1 invoice with one VAT subtotal and no allowances or
     /// charges. Jurisdiction-specific fields can be added by the caller.
-    pub fn ubl(&self) -> Result<Artifact> {
-        let totals = self.totals(Rounding::HalfUp)?;
+    pub fn ubl(&self, rounding: Rounding) -> Result<Artifact> {
+        let totals = self.totals(rounding)?;
         let mut xml = String::from(concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
             "<Invoice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:Invoice-2\" ",
@@ -201,7 +201,7 @@ impl Invoice {
             xml.push_str("</cac:Price></cac:InvoiceLine>");
         }
         xml.push_str("</Invoice>");
-        let source = serde_json_canonicalizer::to_vec(self)
+        let source = norn_canonical::canonical_json_exact_of(self)
             .map_err(|error| invalid("UBL invoice provenance", error))?;
         crate::limit_input(&source)?;
         let losses = vec![crate::loss(

@@ -33,7 +33,7 @@ pub fn merge(sources: &[&[u8]]) -> Result<Artifact> {
         .iter()
         .map(|source| EvidenceProvenance::of(source))
         .collect();
-    let fingerprint = serde_json_canonicalizer::to_vec(&entries)
+    let fingerprint = norn_canonical::canonical_json_exact_of(&entries)
         .map_err(|error| invalid("PDF merge provenance", error))?;
     let documents = sources
         .iter()
@@ -60,6 +60,12 @@ fn assemble(documents: Vec<(Document, Vec<ObjectId>)>) -> Result<Vec<u8>> {
     let parent = output.new_object_id();
     let mut kids = Vec::new();
     for (mut document, ids) in documents {
+        let catalog = document
+            .catalog()
+            .map_err(|error| invalid("PDF catalog", error))?;
+        if catalog.has(b"OCProperties") {
+            return Err(invalid("PDF", "optional-content layers are unsupported"));
+        }
         let requested: Vec<_> = ids
             .iter()
             .map(|&id| {

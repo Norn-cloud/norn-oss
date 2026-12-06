@@ -13,10 +13,14 @@ pub fn parse(bytes: &[u8], encoding: TextEncoding) -> Result<Parsed<String>> {
     let mut markdown = Markdown {
         output: String::new(),
         losses: source.losses,
+        table_limit_exceeded: false,
     };
     markdown.node(&dom.document, 0);
+    if markdown.table_limit_exceeded {
+        return Err(crate::WorkerError::Limit("Markdown table bytes"));
+    }
     Ok(Parsed {
-        value: markdown.output.trim().to_owned(),
+        value: markdown.output.trim_end().to_owned(),
         source: source.source,
         losses: markdown.losses,
     })
@@ -25,11 +29,12 @@ pub fn parse(bytes: &[u8], encoding: TextEncoding) -> Result<Parsed<String>> {
 struct Markdown {
     output: String,
     losses: Vec<Loss>,
+    table_limit_exceeded: bool,
 }
 
 impl Markdown {
     fn node(&mut self, node: &Handle, depth: usize) {
-        if depth > 128 {
+        if self.table_limit_exceeded || depth > 128 {
             self.note(
                 LossKind::UnsupportedContent,
                 "HTML nesting exceeded the extraction limit",
@@ -144,8 +149,13 @@ impl Markdown {
                 let mut value = Self {
                     output: String::new(),
                     losses: Vec::new(),
+                    table_limit_exceeded: false,
                 };
                 value.children(cell, depth.saturating_add(1));
+                if value.table_limit_exceeded {
+                    self.table_limit_exceeded = true;
+                    return;
+                }
                 self.losses.extend(value.losses);
                 cells.push(
                     value
@@ -161,6 +171,20 @@ impl Markdown {
         }
         let width = rendered.iter().map(Vec::len).max().unwrap_or_default();
         if width == 0 {
+            return;
+        }
+        let row_count = rendered
+            .len()
+            .saturating_add(1)
+            .saturating_add(usize::from(!header_row));
+        let text_bytes = rendered.iter().flatten().map(String::len).sum::<usize>();
+        let padded_bytes = row_count
+            .saturating_mul(width.saturating_mul(3).saturating_add(2))
+            .saturating_add(width.saturating_mul(3))
+            .saturating_add(text_bytes)
+            .saturating_add(self.output.len());
+        if padded_bytes > crate::MAX_EXPANDED_BYTES {
+            self.table_limit_exceeded = true;
             return;
         }
         self.break_lines(2);

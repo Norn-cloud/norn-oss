@@ -53,7 +53,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
             .get_page_content_with_limit(id, MAX_PAGE_CONTENT)
             .ok()
             .and_then(|content| lopdf::content::Content::decode(&content).ok());
-        let has_graphics = operations.is_some_and(|content| {
+        let has_graphics = operations.as_ref().is_some_and(|content| {
             content.operations.iter().any(|operation| {
                 matches!(
                     operation.operator.as_str(),
@@ -61,7 +61,24 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed<Vec<PdfPage>>> {
                 )
             })
         });
-        let needs_vision_ocr = incomplete || (text.trim().is_empty() && has_graphics);
+        let text_chars = text.trim().chars().take(65).count();
+        let has_large_image = text_chars <= 64
+            && operations.as_ref().is_some_and(|content| {
+                content
+                    .operations
+                    .iter()
+                    .any(|operation| operation.operator == "BI")
+                    || (content
+                        .operations
+                        .iter()
+                        .any(|operation| operation.operator == "Do")
+                        && document.get_page_images(id).is_ok_and(|images| {
+                            images
+                                .iter()
+                                .any(|image| image.width >= 256 && image.height >= 256)
+                        }))
+            });
+        let needs_vision_ocr = incomplete || (text_chars == 0 && has_graphics) || has_large_image;
         if needs_vision_ocr {
             losses.push(loss(
                 LossKind::VisionRequired,

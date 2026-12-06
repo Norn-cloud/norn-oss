@@ -51,8 +51,8 @@ static DETECTORS: LazyLock<Result<Vec<Detector>>> = LazyLock::new(|| {
         (Kind::Email, r"(?i)[a-z0-9.!#$%&'*+/=?^_`{|}~\-]+@[a-z0-9](?:[a-z0-9\-]{0,62})(?:\.[a-z0-9](?:[a-z0-9\-]{0,62}))+\b", 0),
         (Kind::NationalId, r"(?i)(?:national[ -]?id|ssn|iqama|رقم الهوية|الرقم القومي)\s*[:#]?\s*(\b[0-9](?:[ -]?[0-9]){7,15}\b)", 1),
         (Kind::Pan, r"\b[0-9](?:[ -]?[0-9]){12,18}\b", 0),
-        (Kind::Phone, r"(?:\+[0-9][0-9 .()\-]{6,23}[0-9]|\b[0-9]{3}[.\-][0-9]{3}[.\-][0-9]{4}\b|\([0-9]{3}\)[ ]?[0-9]{3}[.\-][0-9]{4}\b)", 0),
-        (Kind::Phone, r"(?i)(?:phone|mobile|tel|هاتف|جوال)\s*[:#]?\s*(\+?[0-9][0-9 .()\-]{5,23}[0-9])", 1),
+        (Kind::Phone, r"(?:\+[0-9][0-9 .()\-]{6,94}[0-9]\b|\b[0-9]{3}[.\-][0-9]{3}[.\-][0-9]{4}\b|\([0-9]{3}\)[ ]?[0-9]{3}[.\-][0-9]{4}\b)", 0),
+        (Kind::Phone, r"(?i)(?:phone|mobile|tel|هاتف|جوال)\s*[:#]?\s*(\+?[0-9][0-9 .()\-]{5,94}[0-9]\b)", 1),
     ].into_iter().map(|(kind, pattern, group)|
         Regex::new(pattern).map(|regex| (kind, regex, group)).map_err(|error| invalid("PII detector", error))
     ).collect()
@@ -72,17 +72,31 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
         .map_err(|error| invalid("PII detector", error))?;
     let mut candidates = Vec::new();
     for (kind, pattern, group) in detectors {
-        for capture in pattern.captures_iter(&normalized) {
+        let mut offset = 0;
+        while let Some(capture) = pattern.captures_at(&normalized, offset) {
             let Some(found) = capture.get(*group) else {
-                continue;
+                break;
             };
-            let candidate = &found.as_str();
-            let canonical = canonical(*kind, candidate);
-            if let Some((length, canonical)) = valid_prefix(*kind, candidate, canonical) {
-                let end = found.start().saturating_add(length);
-                if let (Some(&start), Some(&end)) = (offsets.get(found.start()), offsets.get(end)) {
-                    candidates.push((*kind, start, end, canonical));
-                }
+            let raw = found.as_str();
+            offset = found.end();
+            if *kind == Kind::Phone {
+                phone_candidates(raw, found.start(), &offsets, &mut candidates);
+            } else if let Some((length, canonical)) =
+                valid_prefix(*kind, raw, canonical(*kind, raw))
+            {
+                offset = found.start().saturating_add(length);
+                candidates.push((
+                    *kind,
+                    *offsets
+                        .get(found.start())
+                        .ok_or_else(|| invalid("PII", "invalid match start"))?,
+                    *offsets
+                        .get(offset)
+                        .ok_or_else(|| invalid("PII", "invalid match end"))?,
+                    canonical,
+                ));
+            } else if let Some((length, _)) = raw.split_once(' ') {
+                offset = found.start().saturating_add(length.len()).saturating_add(1);
             }
         }
     }
@@ -91,15 +105,21 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
     let mut text = String::new();
     let mut findings = Vec::new();
     let mut cursor = 0;
-    for (kind, start, end, canonical) in candidates {
-        if start < cursor {
-            continue;
+    let mut candidates = candidates.into_iter().peekable();
+    while let Some((kind, start, primary_end, canonical)) = candidates.next() {
+        let mut end = primary_end;
+        while let Some((_, next_start, next_end, _)) = candidates.peek() {
+            if *next_start >= end {
+                break;
+            }
+            end = end.max(*next_end);
+            candidates.next();
         }
         let prefix = input
             .get(cursor..start)
             .ok_or_else(|| invalid("PII", "invalid match boundary"))?;
         let original = input
-            .get(start..end)
+            .get(start..primary_end)
             .ok_or_else(|| invalid("PII", "invalid match boundary"))?;
         let (replacement, join_key) = match treatment {
             Treatment::Redact => (format!("[{kind:?}]"), None),
@@ -126,6 +146,47 @@ pub fn scrub(input: &str, treatment: Treatment<'_>) -> Result<Scrubbed> {
         findings,
         source: EvidenceProvenance::of(input.as_bytes()),
     })
+}
+
+fn phone_candidates(
+    mut raw: &str,
+    mut start: usize,
+    offsets: &[usize],
+    candidates: &mut Vec<(Kind, usize, usize, String)>,
+) {
+    while !raw.is_empty() {
+        let digits = canonical(Kind::Phone, raw);
+        let split = |(end, _)| {
+            let (left, right) = raw.split_at(end);
+            let left_digits = canonical(Kind::Phone, left);
+            let right = right.trim_start();
+            let right_digits = canonical(Kind::Phone, right);
+            let right_token = right.split_ascii_whitespace().next().unwrap_or_default();
+            let separate = (7..=15).contains(&canonical(Kind::Phone, right_token).len())
+                || right.starts_with('(');
+            let valid_left = (7..=15).contains(&left_digits.len());
+            let overlong_token = left_digits.len() > 15 && !left.contains(' ');
+            (right_digits.len() >= 7
+                && (valid_left || overlong_token)
+                && (separate || digits.len() > 15))
+                .then_some((separate, end, left_digits))
+        };
+        let boundary = raw
+            .match_indices(' ')
+            .filter_map(split)
+            .max_by_key(|(separate, end, _)| (*separate, std::cmp::Reverse(*end)));
+        let (_, end, digits) = boundary.unwrap_or((false, raw.len(), digits));
+        if (7..=15).contains(&digits.len())
+            && let (Some(&original_start), Some(&original_end)) =
+                (offsets.get(start), offsets.get(start.saturating_add(end)))
+        {
+            candidates.push((Kind::Phone, original_start, original_end, digits));
+        }
+        let (_, remaining) = raw.split_at(end);
+        let trimmed = remaining.trim_start();
+        start = start.saturating_add(raw.len().saturating_sub(trimmed.len()));
+        raw = trimmed;
+    }
 }
 
 fn detection_text(input: &str) -> (String, Vec<usize>) {
@@ -174,7 +235,6 @@ fn valid_prefix(kind: Kind, raw: &str, value: String) -> Option<(usize, String)>
                 valid_pan(&prefix).then_some((end, prefix))
             })
         }
-        Kind::Phone if (7..=15).contains(&value.len()) => Some((raw.len(), value)),
         Kind::Email if value.len() <= 254 => Some((raw.len(), value)),
         Kind::NationalId => Some((raw.len(), value)),
         Kind::Phone | Kind::Email => None,

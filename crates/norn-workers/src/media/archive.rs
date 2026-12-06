@@ -35,7 +35,7 @@ pub fn pack(members: &[Member], format: ArchiveFormat) -> Result<Artifact> {
         .iter()
         .map(|member| (&member.name, EvidenceProvenance::of(&member.bytes)))
         .collect();
-    let inventory = serde_json_canonicalizer::to_vec(&inventory)
+    let inventory = norn_canonical::canonical_json_exact_of(&inventory)
         .map_err(|error| invalid("archive inventory", error))?;
     let bytes = match format {
         ArchiveFormat::Zip => zip(&members)?,
@@ -85,6 +85,9 @@ fn decompress(bytes: &[u8]) -> Result<Vec<u8>> {
 
 pub(crate) fn check_zip(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| invalid("ZIP", error))?;
+    if archive.has_duplicate_names() {
+        return Err(invalid("ZIP", "duplicate member name"));
+    }
     if archive.len() > MAX_MEMBERS {
         return Err(WorkerError::Limit("archive members"));
     }

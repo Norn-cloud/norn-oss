@@ -88,12 +88,9 @@ fn signed_pcm_normalization_preserves_channel_and_frame_counts() {
     wav.extend(44_u32.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend(16_u32.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(1_u16.to_le_bytes());
-    wav.extend(8_000_u32.to_le_bytes());
-    wav.extend(16_000_u32.to_le_bytes());
-    wav.extend(2_u16.to_le_bytes());
-    wav.extend(16_u16.to_le_bytes());
+    wav.extend([1_u16, 1].into_iter().flat_map(u16::to_le_bytes));
+    wav.extend([8_000_u32, 16_000].into_iter().flat_map(u32::to_le_bytes));
+    wav.extend([2_u16, 16].into_iter().flat_map(u16::to_le_bytes));
     wav.extend_from_slice(b"data");
     wav.extend(8_u32.to_le_bytes());
     wav.extend([0_i16, 200, -200, 0].into_iter().flat_map(i16::to_le_bytes));

@@ -351,6 +351,34 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     if columns.len() > 1024 || row_count.saturating_mul(columns.len().max(1)) > MAX_TABLE_CELLS {
         return Err(WorkerError::Limit("Parquet cells"));
     }
+    let mut decoded_values = 0_usize;
+    for group_index in 0..reader.num_row_groups() {
+        let group = reader
+            .get_row_group(group_index)
+            .map_err(|error| invalid("Parquet row group", error))?;
+        for index in 0..columns.len() {
+            let mut pages = group
+                .get_column_page_reader(index)
+                .map_err(|error| invalid("Parquet column", error))?;
+            while let Some(page) = pages
+                .peek_next_page()
+                .map_err(|error| invalid("Parquet page", error))?
+            {
+                if !page.is_dict {
+                    let levels = page
+                        .num_levels
+                        .ok_or_else(|| invalid("Parquet page", "missing value count"))?;
+                    decoded_values = decoded_values.saturating_add(levels);
+                    if decoded_values > MAX_TABLE_CELLS {
+                        return Err(WorkerError::Limit("Parquet values"));
+                    }
+                }
+                pages
+                    .skip_next_page()
+                    .map_err(|error| invalid("Parquet page", error))?;
+            }
+        }
+    }
     let generated = metadata.created_by() == Some("norn-workers");
     let mut rows = Vec::new();
     let mut losses = Vec::new();
@@ -372,6 +400,14 @@ fn parse_parquet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
         .get_row_iter(None)
         .map_err(|error| invalid("Parquet", error))?;
     for row in fields {
+        if rows
+            .len()
+            .saturating_add(1)
+            .saturating_mul(columns.len().max(1))
+            > MAX_TABLE_CELLS
+        {
+            return Err(WorkerError::Limit("Parquet cells"));
+        }
         let row = row.map_err(|error| invalid("Parquet row", error))?;
         let values = row
             .get_column_iter()

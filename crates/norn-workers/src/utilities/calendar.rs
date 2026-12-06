@@ -124,19 +124,49 @@ pub fn expand_recurrence(rules: &str, max_results: u16) -> Result<Recurrences> {
     let rules = rules
         .parse::<RRuleSet>()
         .map_err(|error| invalid("RFC 5545 recurrence", error))?;
-    let result = rules.all(max_results.saturating_add(1));
-    let completeness = if result.limited || result.dates.len() > usize::from(max_results) {
+    let mut dates = rules.get_rdate().clone();
+    if rules.get_rrule().is_empty() && !dates.is_empty() {
+        dates.push(*rules.get_dt_start());
+    }
+    dates.sort_unstable();
+    dates.dedup();
+
+    let limit = max_results.saturating_add(1);
+    let explicit = rules
+        .clone()
+        .set_rrules(Vec::new())
+        .set_rdates(dates)
+        .all(limit);
+    let mut timestamps: std::collections::BTreeSet<_> = explicit
+        .dates
+        .into_iter()
+        .map(|date| date.timestamp())
+        .collect();
+    let mut limited = explicit.limited;
+    for rule in rules.get_rrule() {
+        let result = rules
+            .clone()
+            .set_rrules(vec![rule.clone()])
+            .set_rdates(Vec::new())
+            .all(limit);
+        limited |= result.limited;
+        for date in result.dates {
+            timestamps.insert(date.timestamp());
+            if timestamps.len() > usize::from(limit) {
+                timestamps.pop_last();
+            }
+        }
+    }
+    let completeness = if limited || timestamps.len() > usize::from(max_results) {
         Completeness::Limited
     } else {
         Completeness::Complete
     };
-    let occurrences = result
-        .dates
+    let occurrences = timestamps
         .into_iter()
         .take(usize::from(max_results))
-        .map(|date| {
-            Timestamp::from_second(date.timestamp())
-                .map_err(|error| invalid("UTC recurrence", error))
+        .map(|seconds| {
+            Timestamp::from_second(seconds).map_err(|error| invalid("UTC recurrence", error))
         })
         .collect::<Result<_>>()?;
     Ok(Recurrences {

@@ -130,5 +130,6 @@ fn manifest<'a>(members: impl Iterator<Item = &'a Member>) -> Manifest {
 }
 
 fn canonical(manifest: &Manifest) -> Result<Vec<u8>> {
-    serde_json_canonicalizer::to_vec(manifest).map_err(|error| invalid("evidence manifest", error))
+    norn_canonical::canonical_json_exact_of(manifest)
+        .map_err(|error| invalid("evidence manifest", error))
 }

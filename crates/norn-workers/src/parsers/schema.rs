@@ -59,12 +59,12 @@ pub fn parse(bytes: &[u8], format: SchemaFormat) -> Result<Parsed<SourceSchemaIr
             ("sql", definitions)
         }
         SchemaFormat::OpenApiJson | SchemaFormat::OpenApiYaml => {
-            let spec = if format == SchemaFormat::OpenApiJson {
-                oas3::from_json(input).map_err(|error| invalid("OpenAPI JSON", error))?
+            let shape: Value = if format == SchemaFormat::OpenApiJson {
+                serde_json::from_str(input).map_err(|error| invalid("OpenAPI JSON", error))?
             } else {
-                oas3::from_yaml(input).map_err(|error| invalid("OpenAPI YAML", error))?
+                yaml_serde::from_str(input).map_err(|error| invalid("OpenAPI YAML", error))?
             };
-            let shape = serde_json::to_value(spec).map_err(|error| invalid("OpenAPI", error))?;
+            oas3::Spec::deserialize(&shape).map_err(|error| invalid("OpenAPI", error))?;
             (
                 "openapi",
                 vec![SourceDefinition {

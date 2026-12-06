@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use calamine::{Data, Reader, open_workbook_auto_from_rs};
+use calamine::{Cell, Data, DataRef, DataType, Reader, Sheets, open_workbook_auto_from_rs};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
@@ -91,6 +91,21 @@ pub fn spreadsheet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
     let mut tables = Vec::new();
     let mut cells = 0_usize;
     for name in workbook.sheet_names() {
+        let remaining = MAX_TABLE_CELLS.saturating_sub(cells);
+        match &mut workbook {
+            Sheets::Xlsx(workbook) => match workbook.worksheet_cells_reader(&name) {
+                Ok(mut reader) => check_sparse_cells(|| reader.next_cell(), remaining)?,
+                Err(calamine::XlsxError::NotAWorksheet(_)) => {}
+                Err(error) => return Err(invalid("worksheet", error)),
+            },
+            Sheets::Xlsb(workbook) => {
+                let mut reader = workbook
+                    .worksheet_cells_reader(&name)
+                    .map_err(|error| invalid("worksheet", error))?;
+                check_sparse_cells(|| reader.next_cell(), remaining)?;
+            }
+            Sheets::Xls(_) | Sheets::Ods(_) => {}
+        }
         let range = workbook
             .worksheet_range(&name)
             .map_err(|error| invalid("worksheet", error))?;
@@ -118,6 +133,25 @@ pub fn spreadsheet(bytes: &[u8]) -> Result<Parsed<Vec<Table>>> {
         tables.push(Table { name, rows });
     }
     Ok(Parsed::new(bytes, tables, losses))
+}
+
+fn check_sparse_cells<'a, E: std::fmt::Display>(
+    mut next: impl FnMut() -> std::result::Result<Option<Cell<DataRef<'a>>>, E>,
+    remaining: usize,
+) -> Result<()> {
+    let (mut height, mut width) = (0_u64, 0_u64);
+    while let Some(cell) = next().map_err(|error| invalid("worksheet", error))? {
+        if cell.get_value().is_empty() {
+            continue;
+        }
+        let (row, column) = cell.get_position();
+        height = height.max(u64::from(row).saturating_add(1));
+        width = width.max(u64::from(column).saturating_add(1));
+        if height.saturating_mul(width) > u64::try_from(remaining).unwrap_or(u64::MAX) {
+            return Err(WorkerError::Limit("table cells"));
+        }
+    }
+    Ok(())
 }
 
 fn spreadsheet_cell(

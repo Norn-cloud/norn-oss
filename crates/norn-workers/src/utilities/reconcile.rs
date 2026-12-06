@@ -375,7 +375,7 @@ fn certify(
 }
 
 fn fingerprint<T: Serialize>(input: &T) -> Result<EvidenceProvenance> {
-    let bytes = serde_json_canonicalizer::to_vec(input)
+    let bytes = norn_canonical::canonical_json_exact_of(input)
         .map_err(|error| invalid("reconciliation input", error))?;
     Ok(EvidenceProvenance::of(&bytes))
 }

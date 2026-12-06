@@ -53,25 +53,22 @@ fn pii_join_keys_ignore_display_separators_and_arabic_digits() {
         .find(|finding| finding.kind == Kind::Iban)
         .expect("IBAN");
     assert!(iban.replacement.parse::<iban::Iban>().is_ok());
-    assert_eq!(
-        pii::scrub("4111 1111 1111 1111 43", Treatment::Redact)
-            .expect("PAN followed by a number")
-            .text,
-        "[Pan] 43",
-    );
     assert!(!tokenized.text.contains("4111 1111 1111 1111"));
-    assert_eq!(
-        pii::scrub("4111 1111 1111 1112", Treatment::Redact)
-            .expect("invalid PAN")
-            .findings,
-        [],
-    );
-    assert_eq!(
-        pii::scrub("4111111111111111", Treatment::Redact)
-            .expect("redaction")
-            .text,
-        "[Pan]"
-    );
+    for (input, expected) in [
+        ("4111 1111 1111 1111 43", "[Pan] 43"),
+        ("4111 1111 1111 1112", "4111 1111 1111 1112"),
+        ("4111111111111111", "[Pan]"),
+        ("Phone: 212-555-0123 415-555-0167", "Phone: [Phone] [Phone]"),
+        (
+            "Phone: 1234567890123456 2125550123",
+            "Phone: 1234567890123456 [Phone]",
+        ),
+        ("4111 1111 1111 1111 5555 5555 5555 4444", "[Pan] [Pan]"),
+        ("(212) 555-0123@example.test", "[Phone]"),
+    ] {
+        let scrubbed = pii::scrub(input, Treatment::Redact).expect("redaction");
+        assert_eq!(scrubbed.text, expected);
+    }
 }
 
 #[test]
@@ -80,38 +77,24 @@ fn solve_exact_groups_and_subset_amounts() {
         id: id.into(),
         amount,
     };
-    let invoices = [
-        line("i1", 31),
-        line("i2", 53),
-        line("i3", 17),
-        line("i4", 7),
-        line("i5", 72),
-    ];
-    let payments = [
-        line("p1", 27),
-        line("p2", 57),
-        line("p3", 10),
-        line("p4", 7),
-        line("p5", 72),
-        line("p6", 7),
-    ];
+    let invoices = [("i1", 31), ("i2", 53), ("i3", 17), ("i4", 7), ("i5", 72)]
+        .map(|(id, amount)| line(id, amount));
+    let payments = ["p1", "p2", "p3", "p4", "p5", "p6"]
+        .into_iter()
+        .zip([27, 57, 10, 7, 72, 7])
+        .map(|(id, amount)| line(id, amount))
+        .collect::<Vec<_>>();
     let report = reconcile::reconcile(&invoices, &payments, 0).expect("reconciliation");
     assert_eq!(report.optimality.matched_minor_units, 180);
     assert_eq!(report.optimality.groups, 4);
     assert_eq!(report.net_variance, 0);
     assert_eq!(report.unmatched_invoices, []);
-    assert!(
-        report
-            .matches
-            .iter()
-            .any(|group| group.invoices.len() == 2 && group.payments.len() == 2)
-    );
-    assert!(
-        report
-            .matches
-            .iter()
-            .any(|group| group.invoices.len() == 1 && group.payments.len() == 2)
-    );
+    let group_sizes: BTreeSet<_> = report
+        .matches
+        .iter()
+        .map(|group| (group.invoices.len(), group.payments.len()))
+        .collect();
+    assert!(group_sizes.contains(&(2, 2)) && group_sizes.contains(&(1, 2)));
     let reversed: Vec<_> = invoices.iter().rev().cloned().collect();
     assert_eq!(
         reconcile::reconcile(&reversed, &payments, 0).expect("same sorted model"),
@@ -130,20 +113,11 @@ fn solve_exact_groups_and_subset_amounts() {
 fn pack_is_reproducible_and_rejects_modified_members() {
     let key = SigningKey::from_bytes(&[11; 32]);
     let verifying_key = key.verifying_key();
-    let members = [
-        Member {
-            name: "z.txt".into(),
-            bytes: b"one".to_vec(),
-        },
-        Member {
-            name: "a.txt".into(),
-            bytes: b"two".to_vec(),
-        },
-    ];
-    let reversed = [
-        members.last().expect("second artifact").clone(),
-        members.first().expect("first artifact").clone(),
-    ];
+    let members = [("z.txt", b"one"), ("a.txt", b"two")].map(|(name, bytes)| Member {
+        name: name.into(),
+        bytes: bytes.to_vec(),
+    });
+    let reversed: Vec<_> = members.iter().rev().cloned().collect();
     let signed = evidence::pack(&members, Signing::Ed25519(&key)).expect("signed ZIP");
     assert_eq!(
         evidence::pack(&reversed, Signing::Ed25519(&key)).expect("reordered ZIP"),
@@ -168,29 +142,14 @@ fn pack_is_reproducible_and_rejects_modified_members() {
 
 #[test]
 fn bilingual_rank_vat_date_and_qr() {
-    let index = Index::new([
-        Entity {
-            id: "1",
-            name: "المورد ١٢ / Blue Parts",
-        },
-        Entity {
-            id: "2",
-            name: "Blue Cars",
-        },
-        Entity {
-            id: "3",
-            name: "Unrelated",
-        },
-    ])
-    .expect("index");
-    assert_eq!(
-        index
-            .rank("المورد 12 Blue Parts", 5)
-            .first()
-            .expect("rank")
-            .id,
-        "1"
-    );
+    let entities = [
+        ("1", "المورد ١٢ / Blue Parts"),
+        ("2", "Blue Cars"),
+        ("3", "Unrelated"),
+    ];
+    let index = Index::new(entities.map(|(id, name)| Entity { id, name })).expect("index");
+    let ranked = index.rank("المورد 12 Blue Parts", 5);
+    assert_eq!(ranked.first().expect("rank").id, "1");
     assert_eq!(
         invoice::vat(1005, 1000, Rounding::HalfEven).expect("half even"),
         100
@@ -202,14 +161,7 @@ fn bilingual_rank_vat_date_and_qr() {
 
     let date = Date::new(2025, 3, 1).expect("Gregorian date");
     let hijri = HijriDate::from_gregorian(date).expect("Hijri date");
-    assert_eq!(
-        hijri,
-        HijriDate {
-            year: 1446,
-            month: 9,
-            day: 1
-        }
-    );
+    assert_eq!((hijri.year, hijri.month, hijri.day), (1446, 9, 1));
     assert_eq!(hijri.to_gregorian().expect("round trip"), date);
     let calendar = BusinessCalendar {
         weekend: vec![Weekday::Friday, Weekday::Saturday],
@@ -226,6 +178,19 @@ fn bilingual_rank_vat_date_and_qr() {
         calendar::expand_recurrence("DTSTART:20250301T090000Z\nRRULE:FREQ=MONTHLY;COUNT=3", 3)
             .expect("recurrence");
     assert_eq!(occurrences.occurrences.len(), 3);
+    let overlap = calendar::expand_recurrence(
+        "DTSTART:20250301T090000Z\nRRULE:FREQ=MONTHLY;COUNT=3\nRDATE:20250301T090000Z",
+        3,
+    )
+    .expect("overlap");
+    assert_eq!(overlap.occurrences, occurrences.occurrences);
+    assert_eq!(overlap.completeness, calendar::Completeness::Complete);
+    let dates = calendar::expand_recurrence("DTSTART:20250301T090000Z\nRDATE:20250401T090000Z", 2)
+        .expect("DTSTART and RDATE");
+    assert_eq!(
+        Some(dates.occurrences.as_slice()),
+        occurrences.occurrences.get(..2)
+    );
 
     let invoice = QrInvoice {
         seller: "متجر",
@@ -248,26 +213,18 @@ fn bilingual_rank_vat_date_and_qr() {
 
 #[test]
 fn report_escapes_text_and_marks_arabic_as_rtl() {
-    let output = render::report(
-        &Report {
-            title: Bilingual {
-                en: "<script>".to_owned(),
-                ar: "فاتورة".to_owned(),
-            },
-            rows: vec![ReportRow {
-                label: Bilingual {
-                    en: "Total".to_owned(),
-                    ar: "الإجمالي".to_owned(),
-                },
-                value: Bilingual {
-                    en: "10.00".to_owned(),
-                    ar: "١٠٫٠٠".to_owned(),
-                },
-            }],
-        },
-        Format::Html,
-    )
-    .expect("invoice HTML");
+    let bilingual = |en: &str, ar: &str| Bilingual {
+        en: en.into(),
+        ar: ar.into(),
+    };
+    let report = Report {
+        title: bilingual("<script>", "فاتورة"),
+        rows: vec![ReportRow {
+            label: bilingual("Total", "الإجمالي"),
+            value: bilingual("10.00", "١٠٫٠٠"),
+        }],
+    };
+    let output = render::report(&report, Format::Html).expect("invoice HTML");
     let html = String::from_utf8(output.bytes).expect("UTF-8");
     assert!(html.contains("&lt;script&gt;"));
     assert!(html.contains("lang=\"ar\" dir=\"rtl\">فاتورة"));

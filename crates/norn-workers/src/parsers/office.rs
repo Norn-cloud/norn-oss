@@ -120,7 +120,7 @@ fn presentation_parts(entries: &BTreeMap<&str, &[u8]>) -> Result<Vec<(String, Se
     let xml = entries
         .get("ppt/presentation.xml")
         .ok_or_else(|| invalid("PPTX", "missing presentation part"))?;
-    let ids = elements(xml, "sldId", |tag| {
+    let ids = elements(xml, "sldId", Some("sldIdLst"), |tag| {
         let id = tag
             .attributes()
             .filter_map(std::result::Result::ok)
@@ -165,7 +165,7 @@ fn presentation_parts(entries: &BTreeMap<&str, &[u8]>) -> Result<Vec<(String, Se
 }
 
 fn relationships(xml: &[u8]) -> Result<Vec<(String, String, String)>> {
-    let candidates = elements(xml, "Relationship", |tag| {
+    let candidates = elements(xml, "Relationship", None, |tag| {
         if tag
             .try_get_attribute("TargetMode")
             .map_err(|error| invalid("OOXML", error))?
@@ -193,23 +193,34 @@ fn relationships(xml: &[u8]) -> Result<Vec<(String, String, String)>> {
 fn elements<T>(
     xml: &[u8],
     name: &str,
+    parent: Option<&str>,
     mut parse: impl FnMut(&BytesStart<'_>) -> Result<T>,
 ) -> Result<Vec<T>> {
     let mut reader = Reader::from_reader(xml);
+    reader.config_mut().expand_empty_elements = true;
     let mut items = Vec::new();
+    let mut ancestors = Vec::new();
     loop {
         match reader
             .read_event()
             .map_err(|error| invalid("OOXML", error))?
         {
-            Event::Start(tag) | Event::Empty(tag) if tag.local_name().as_ref() == name => {
-                items.push(parse(&tag)?);
+            Event::Start(tag) => {
+                let local_name = tag.local_name();
+                let local_name: &str = local_name.as_ref();
+                if local_name == name
+                    && (parent.is_none() || ancestors.len() == 2 && ancestors.last() == Some(&true))
+                {
+                    items.push(parse(&tag)?);
+                }
+                ancestors.push(parent == Some(local_name));
+            }
+            Event::End(_) => {
+                ancestors.pop();
             }
             Event::DocType(_) => return Err(invalid("OOXML", "DTD declarations are unsupported")),
             Event::Eof => return Ok(items),
-            Event::Start(_)
-            | Event::End(_)
-            | Event::Empty(_)
+            Event::Empty(_)
             | Event::Text(_)
             | Event::CData(_)
             | Event::Comment(_)
