@@ -3,7 +3,6 @@
   "ring": "One",
   "allowed_norn": [
     "norn-checker",
-    "norn-datalog",
     "norn-expr",
     "norn-ir"
   ],

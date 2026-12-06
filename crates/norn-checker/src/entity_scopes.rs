@@ -267,15 +267,13 @@ pub(crate) fn scoped_path_equation_findings(
     let mut findings = Vec::new();
     for (scope, owned_ids) in groups.into_values() {
         let view = ScopedView::bound(scope, artifacts, base, registry);
-        if let Err(group_findings) = crate::consistency::lower_path_equations(view.pool(), registry)
-        {
-            findings.extend(group_findings.into_iter().filter(|diagnostic| {
-                diagnostic
-                    .artifact_id
-                    .as_deref()
-                    .is_some_and(|id| owned_ids.contains(id))
-            }));
-        }
+        let group_findings = match crate::consistency::lower_path_equations(view.pool(), registry) {
+            Ok(theory) => crate::consistency::check_non_vacuity(&theory, crate::consistency::ChaseBudget::default()),
+            Err(findings) => findings,
+        };
+        findings.extend(group_findings.into_iter().filter(|diagnostic| {
+            diagnostic.artifact_id.as_deref().is_none_or(|id| owned_ids.contains(id))
+        }));
     }
     findings
 }

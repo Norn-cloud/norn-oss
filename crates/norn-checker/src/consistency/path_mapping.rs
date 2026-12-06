@@ -53,9 +53,11 @@ impl PreservationClass {
 }
 
 /// What an admitted mapping establishes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PreservationEvidence {
+    /// Source relations and columns without target coverage.
+    pub coverage: Vec<Diagnostic>,
     /// Target dependencies checked (path equations and functional links).
     pub obligations: usize,
     /// Dependencies in the lowered exchange.
@@ -322,6 +324,8 @@ pub(crate) fn admit_with_work(
         mapping: &lowered,
         target: &target_theory,
     };
+    let coverage = super::check_mapping_totality(&exchange, &BTreeSet::new());
+    if coverage.iter().any(Diagnostic::is_error) { return Err(coverage); }
     let obligations = target_theory.dependencies.len();
     if obligations > 0 {
         exchange
@@ -331,6 +335,7 @@ pub(crate) fn admit_with_work(
             .map_err(|error| vec![super::refusal(&lowered, &error)])?
         {
             return Ok(PreservationEvidence {
+                coverage,
                 obligations,
                 dependencies,
                 evidence: PreservationClass::Certified,
@@ -340,6 +345,7 @@ pub(crate) fn admit_with_work(
     let findings = check_schema_compatibility_with_work(&exchange, budget, work);
     if findings.is_empty() {
         Ok(PreservationEvidence {
+            coverage,
             obligations,
             dependencies,
             evidence: if obligations == 0 {

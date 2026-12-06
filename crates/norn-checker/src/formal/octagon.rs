@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 mod guard_lowering;
+pub(super) mod scaled;
 
 pub use guard_lowering::{
     AllenRelation, GuardEntailment, GuardLoweringResult, GuardSatResult, add_allen_relation,

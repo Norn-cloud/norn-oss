@@ -1,0 +1,146 @@
+//! Declaration-level verification. Only co-enabled transitions compete. Named
+//! action transitions and ordered decision rows can legitimately be disjoint or overlap.
+
+use norn_ir::{
+    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, RuleRoot,
+    ZenExpression,
+};
+use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
+use crate::{Diagnostic, DiagnosticSeverity};
+use super::{
+    LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
+    check_size_change_termination, finding, law_lock::rational_satisfiable,
+};
+
+const DEAD: &str = "verification.guard.unsatisfiable";
+const OVERLAP: &str = "verification.guard.ambiguous";
+const ADVISORY: &str = "verification.analysis.advisory";
+
+fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
+    expressions.into_iter().map(|s| format!("({s})")).collect::<Vec<_>>().join(" and ")
+}
+
+struct Checks<'a> {
+    id: &'a str,
+    out: Vec<Diagnostic>,
+}
+
+impl Checks<'_> {
+    fn emit(&mut self, code: &str, at: &str, message: String) {
+        let severity = if code == ADVISORY { DiagnosticSeverity::Warning } else { DiagnosticSeverity::Error };
+        self.out.push(finding(code, severity, self.id, at, message));
+    }
+
+    fn dead(&mut self, guard: &str, at: &str) {
+        if rational_satisfiable(guard) == Ok(false) {
+            self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
+        }
+    }
+
+    fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
+        let always = conjunction(invariants.iter().filter(|i| i.classification.is_integrity()).map(|i| i.expression.as_str()));
+        self.dead(&always, &format!("{at}/invariants"));
+        for (i, machine) in machines.iter().enumerate() {
+            let at = format!("{at}/lifecycles/{i}");
+            let graph = LivenessGraph::from_lifecycle(machine);
+            if !graph.terminal.is_empty()
+                && let LivenessVerdict::Livelock { lassos, .. } = check_fair_liveness(&graph)
+                && let Some(lasso) = lassos.first()
+            {
+                self.emit(ADVISORY, &at, format!("a fair execution can remain in states {:?}", lasso.scc_states));
+            }
+            let mut guards = Vec::new();
+            for (j, t) in machine.transitions.iter().enumerate() {
+                let guard = conjunction(t.guards.iter().map(ZenExpression::as_str)
+                    .chain((!always.is_empty()).then_some(always.as_str())));
+                self.dead(&guard, &format!("{at}/transitions/{j}/guards"));
+                guards.push(if guard.is_empty() { "true".into() } else { guard });
+            }
+            for (j, (t, guard)) in machine.transitions.iter().zip(&guards).enumerate() {
+                if t.trigger.is_none() {
+                    continue;
+                }
+                for (u, other) in machine.transitions.iter().zip(&guards).take(j) {
+                    if t.trigger == u.trigger && t.to != u.to && t.from.iter().any(|s| u.from.contains(s))
+                        && rational_satisfiable(&conjunction([guard.as_str(), other.as_str()])) == Ok(true) {
+                        self.emit(OVERLAP, &format!("{at}/transitions/{j}"), format!("{} and {} enable different destinations for the same trigger", t.id.as_str(), u.id.as_str()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn rule(&mut self, rule: &RuleRoot) {
+        if let Some(RuleDecisionV1::DecisionTable { hit_policy, rows, .. }) = &rule.decision {
+            let mut earlier = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                let at = format!("/payload/decision/rows/{i}/when");
+                let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else { continue };
+                let guard = if atoms.is_empty() { "true".into() } else { conjunction(atoms.iter().map(String::as_str)) };
+                self.dead(&guard, &at);
+                if *hit_policy == RuleHitPolicyV1::Unique {
+                    for (id, other) in &earlier {
+                        if rational_satisfiable(&format!("({guard}) and ({other})")) == Ok(true) {
+                            self.emit(OVERLAP, &at, format!("unique table rows {id} and {} overlap", row.row_id));
+                            break;
+                        }
+                    }
+                    earlier.push((&row.row_id, guard));
+                }
+            }
+        }
+        let Some(graph) = &rule.graph else { return };
+        for (i, node) in graph.nodes.iter().enumerate() {
+            if let JdmNode::SwitchNode { content, .. } = node {
+                for (j, branch) in content.statements.iter().enumerate() {
+                    self.dead(branch.condition.as_str(), &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"));
+                }
+            }
+        }
+        let edges: Vec<_> = graph.edges.iter().map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[])).collect();
+        if let TerminationVerdict::NonTerminating { witness_cycle, .. } = check_size_change_termination(&edges) {
+            self.emit(DEAD, "/payload/graph/edges", format!("flow cycle has no decreasing measure: {witness_cycle:?}"));
+        }
+    }
+}
+
+fn condition(c: &RuleConditionV1) -> Option<String> {
+    use RuleConditionV1 as C;
+    let (field, op, value) = match c {
+        C::Eq { field, value } => (field, "==", value),
+        C::Neq { field, value } => (field, "!=", value),
+        C::Lt { field, value } => (field, "<", value),
+        C::Lte { field, value } => (field, "<=", value),
+        C::Gt { field, value } => (field, ">", value),
+        C::Gte { field, value } => (field, ">=", value),
+        _ => return None,
+    };
+    let norn_ir::JsonValue::Number(number) = value else { return None };
+    if !field.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return None;
+    }
+    Some(format!("input.{field} {op} {number}"))
+}
+
+pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
+    let mut checks = Checks { id: &artifact.artifact_id, out: Vec::new() };
+    match &artifact.payload {
+        ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => match p.to_json_value().decode::<EntityRoot>() {
+            Ok(EntityRoot::V2(r)) => checks.declarations("/payload/objectType", &r.object_type.invariants, &r.object_type.lifecycles),
+            Ok(EntityRoot::V2Interface(r)) => checks.declarations("/payload/interface", &r.interface.invariants, &r.interface.lifecycles),
+            _ => {}
+        },
+        ArtifactPayload::Action(_) => {
+            if let Some(action) = crate::core_preservation::decode_action(artifact) {
+                checks.dead(&conjunction(action.preconditions.iter().map(ZenExpression::as_str)), "/payload/preconditions");
+            }
+        }
+        ArtifactPayload::Rule(p) => {
+            if let Ok(rule) = p.to_json_value().decode::<RuleRoot>() {
+                checks.rule(&rule);
+            }
+        }
+        _ => {}
+    }
+    checks.out
+}

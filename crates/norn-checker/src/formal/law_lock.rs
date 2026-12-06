@@ -247,6 +247,29 @@ pub fn check_law_set_lock_with_approvals(
     }
 }
 
+/// Decide a bounded Boolean combination of rational octagonal comparisons.
+pub(super) fn rational_satisfiable(source: &str) -> Result<bool, String> {
+    let scaled = super::octagon::scaled::normalize(source)
+        .ok_or("rational literal or formula exceeds the exact octagon profile")?;
+    let mut vars = BTreeSet::new();
+    let formula = parse_formula(&scaled, &mut vars)?;
+    let names: Vec<_> = vars.iter().map(String::as_str).collect();
+    for branch in to_dnf(&formula, false, MAX_DNF_BRANCHES)? {
+        let mut domain = OctagonDomain::with_vars(&names).map_err(|error| format!("{error:?}"))?;
+        let mut consistent = true;
+        for atom in &branch {
+            if !apply_oct_le(&mut domain, atom)? {
+                consistent = false;
+                break;
+            }
+        }
+        if consistent && domain.is_satisfiable() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn prepare_branches(
     old_expr: &str,
     new_expr: &str,
@@ -311,8 +334,13 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
         (Ok(o), Ok(n)) => (o, n),
         (Err(reason), _) | (_, Err(reason)) => return LawSetEntryStatus::Unknown { reason },
     };
+    match rational_satisfiable(&format!("({new_expr}) and not ({old_expr})")) {
+        Ok(false) => return LawSetEntryStatus::Kept { evidence: LockEvidence::CheckedProof },
+        Err(reason) => return LawSetEntryStatus::Unknown { reason },
+        Ok(true) => {}
+    }
     match check_law_weakening(&old_expr, &new_expr, &[]).verdict {
-        LawLockVerdict::Kept { evidence } => LawSetEntryStatus::Kept { evidence },
+        LawLockVerdict::Kept { .. } => LawSetEntryStatus::Unknown { reason: "a fractional counterexample prevents preservation".into() },
         LawLockVerdict::Weaker {
             counterexample,
             runtime_confirmed,
@@ -825,7 +853,13 @@ fn parse_formula(source: &str, vars: &mut BTreeSet<String>) -> Result<BoolFormul
     if source.trim().is_empty() {
         return Err("empty expression".to_owned());
     }
+    if source.len() > 16384 {
+        return Err("octagon expression byte budget exceeded".into());
+    }
     let tokens = tokenize(source)?;
+    if tokens.len() > 256 {
+        return Err("octagon expression token budget exceeded".into());
+    }
     for tok in &tokens {
         if let Token::Ident(name) = tok {
             vars.insert(name.clone());

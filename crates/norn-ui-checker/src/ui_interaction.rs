@@ -621,11 +621,11 @@ impl Facts {
     }
 }
 
-fn evaluation_refusal(error: &norn_datalog::Diagnostic) -> Finding {
+fn evaluation_refusal(error: &str) -> Finding {
     Finding {
         code: "widget.interaction.evaluation_refused",
         pointer: "/payload/ux".into(),
-        message: format!("interaction closure could not be evaluated: {:?}", error.code),
+        message: format!("interaction closure could not be evaluated: {error}"),
     }
 }
 
@@ -638,8 +638,8 @@ fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
 /// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
 fn derive(facts: &Facts) -> Vec<Finding> {
     let parent = facts.parent.iter().map(|(child, parent)| (child.as_str(), parent.as_str()));
-    let ancestor = match norn_datalog::dataflow::propagate(
-        parent.clone(), parent.map(|(child, parent)| (parent, child)), norn_datalog::ExecBudget::default(),
+    let ancestor = match norn_checker::formal::propagate_labels(
+        parent.clone(), parent.map(|(child, parent)| (parent, child)),
     ) {
         Ok(labels) => labels,
         Err(error) => return vec![evaluation_refusal(&error)],
@@ -667,9 +667,9 @@ fn derive(facts: &Facts) -> Vec<Finding> {
             }
         }
     }
-    let reach = match norn_datalog::dataflow::propagate(
+    let reach = match norn_checker::formal::propagate_labels(
         seed.iter().map(|node| (node.as_str(), "reachable")),
-        edges.iter().map(|(from, to)| (from.as_str(), to.as_str())), norn_datalog::ExecBudget::default(),
+        edges.iter().map(|(from, to)| (from.as_str(), to.as_str())),
     ) {
         Ok(labels) => labels.into_keys().collect(),
         Err(error) => return vec![evaluation_refusal(&error)],
