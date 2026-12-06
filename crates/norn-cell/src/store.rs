@@ -2488,6 +2488,7 @@ impl<E: SqlEngine> CellStore<E> {
         crate::retained::init(conn)?;
         crate::compute::materialize::init(conn)?;
         crate::payload_storage::init(conn)?;
+        crate::open_checkpoint::init_auxiliary_tables(conn)?;
         Self::backfill_verified_claim_endpoints(conn, model)?;
         crate::migration::upgrade_raw_property_columns(conn, model)?;
         for statement in model.schema().statements() {
@@ -2576,9 +2577,13 @@ impl<E: SqlEngine> CellStore<E> {
             if let Some(active) = Self::read_active_definitions(&store.conn)? {
                 crate::definition_scope::verify_active(&store.conn, &store.model, &active)?;
             }
-            crate::link_claim_frontier::verify_or_rebuild_on_open(&store.verifier(), matches!(admission, crate::engine_release::Admission::Upgrade { from } if from < 13))?;
-            let fork = crate::fork::load_pin(&store.conn)?;
-            refuse_pin_past(fork.as_ref(), verified.head.commits)?;
+            crate::link_claim_frontier_verify::verify_open(
+                &store.verifier(),
+                admission,
+                verified.trusted.as_ref(),
+            )?;
+            let fork =
+                crate::open_checkpoint::load_checked_fork_pin(&store.conn, verified.head.commits)?;
             store.finish_open_scrub(upgrading, &verified)?;
             Ok::<_, CellError>((verified, fork))
         })?;
@@ -2592,22 +2597,7 @@ impl<E: SqlEngine> CellStore<E> {
         store.conn.admitted()?;
         Ok(store)
     }
-}
 
-/// FORK-PIN-1: a fork's base is never past its store's head.
-fn refuse_pin_past(
-    fork: Option<&crate::fork::ForkPin>,
-    head_commits: u64,
-) -> Result<(), CellError> {
-    if fork.is_some_and(|pin| pin.base.commits > head_commits) {
-        return Err(CellError::Encoding(
-            "fork pin: the base is past the store's head".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-impl<E: SqlEngine> CellStore<E> {
     pub(crate) fn quantity_boundary_cached(&self) -> Option<crate::quantity::FormatBoundary> {
         self.quantity_boundary.get()
     }
@@ -3197,7 +3187,7 @@ impl<E: SqlEngine> CellStore<E> {
                     let verified = self.verify_history(&pass)?;
                     crate::definition_scope::verify_active(&self.conn, &self.model, &active)?;
                     crate::link_claim_frontier::verify_or_rebuild_on_open(&self.verifier(), matches!(admission, crate::engine_release::Admission::Upgrade { from } if from < 13))?;
-                    refuse_pin_past(self.fork.as_ref(), verified.head.commits)?;
+                    crate::open_checkpoint::refuse_pin_past(self.fork.as_ref(), verified.head.commits)?;
                     self.finish_open_scrub(upgrading, &verified)?;
                     self.transparency.replace(verified.transparency);
                     self.verified.replace(verified.head);
@@ -3431,6 +3421,10 @@ impl<E: SqlEngine> CellStore<E> {
                             to_i64(record.installed.installed_at, "definitions installed_at")?,
                             to_i64(commit_seq, "commit_seq")?,
                         ],
+                    )?;
+                    crate::compute::freshness::record_mapping_bindings(
+                        &self.conn,
+                        &record.installed,
                     )?;
                     let registry_json = serde_json::to_string(&record.installed.registry)
                         .map_err(CellError::Json)?;

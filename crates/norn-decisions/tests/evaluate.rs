@@ -198,7 +198,7 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     v2j["inputSchema"]["properties"]["slice"] = cs(r#"{"a":{"type":"integer"}}"#);
     let (v1, v2, same) = (ad(&v1j), ad(&v2j), ad(&v1j));
     let sl = v1.validate_slice(vo([("a", num("1.5"))]))?;
-    let e = v1.type_event(ev)?;
+    let e = v1.type_event(ev.clone())?;
     assert!(evaluate(&v1, &sl, &e, b).is_ok() && evaluate(&same, &sl, &e, b).is_ok());
     eh(evaluate(&v2, &sl, &e, b), "InputBinding");
     let sr = |id: &str, i: &Json, o: &Json, m: Vec<Json>| rule(&mk_r(id, "sub_decision", i, o, m));
@@ -687,18 +687,18 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         let ok = matches!(o, Err(DE::Strict { site: StrictSite::DecisionTableOutput, message, .. }) if message.to_lowercase().contains(p[3]));
         assert!(ok);
     }
-    let (older, newer) = (Tz::v2025b(), Tz::v2026c());
+    let (o, n) = (Tz::v2025b(), Tz::v2026c());
     let ej = json!({"start_local_at":"2026-12-31T23:30:00","end_local_at":"2027-01-01T00:30:00","iana_timezone":"America/Edmonton","dst_policy":"reject"});
-    let ed_in = value(&ej);
-    let (ea, eb) = ("2027-01-01T06:30:00Z", "2027-01-01T05:30:00Z");
-    for (bundle, wrong, exp) in [(older, newer, ea), (newer, older, eb)] {
-        let d = AD::admit_in(&wroot, &wsubs, binding(), bundle)?;
-        let sl = d.validate_slice(ed_in.clone())?;
-        let e = d.type_event(vo([("kind", "k".into())]))?;
+    let (ed_in, ea, eb) = (value(&ej), "2027-01-01T06:30:00Z", "2027-01-01T05:30:00Z");
+    let adm = |tz| AD::admit_in(&wroot, &wsubs, binding(), tz);
+    for (bundle, wrong, exp) in [(o, n, ea), (n, o, eb)] {
+        let (d, c) = (adm(bundle)?, AD::compiled_count());
+        assert!(adm(bundle)?.tzdb_sha256() == d.tzdb_sha256() && AD::compiled_count() == c);
+        let (sl, e) = (d.validate_slice(ed_in.clone())?, d.type_event(ev.clone())?);
         let o = evaluate_in(&d, &sl, &e, b, bundle)?;
         assert!(d.tzdb_sha256() == bundle.sha256() && c0(&o, "starts_at").as_str() == Some(exp));
         eh(evaluate_in(&d, &sl, &e, b, wrong), "TzdbMismatch");
-        (bundle.sha256() == newer.sha256()).then(|| eh(evaluate(&d, &sl, &e, b), "TzdbMismatch"));
+        (bundle.sha256() == n.sha256()).then(|| eh(evaluate(&d, &sl, &e, b), "TzdbMismatch"));
     }
     Ok(())
 }

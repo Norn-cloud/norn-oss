@@ -397,7 +397,17 @@ impl<E: SqlEngine> CellStore<E> {
             open_checkpoint::root_hex(log.root().as_bytes()),
             quantity_receipts,
         )?;
-        Ok(open_checkpoint::record(&self.conn, &checkpoint)?.then_some(checkpoint))
+        let recorded = open_checkpoint::record(&self.conn, &checkpoint)?;
+        if recorded {
+            crate::transparency::persist_frontier(
+                &self.conn,
+                checkpoint.head.commits,
+                &checkpoint.receipts_root,
+                log,
+            )?;
+            crate::link_claim_frontier_verify::record_checkpoint(&self.conn, &checkpoint.head)?;
+        }
+        Ok(recorded.then_some(checkpoint))
     }
 
     /// The checkpoint at `head` with its receipt root and quantity digest:
@@ -830,6 +840,7 @@ impl<E: SqlEngine> CellStore<E> {
     pub(crate) fn record_scrub_checkpoint(
         &self,
         checkpoint: OpenCheckpoint,
+        log: &ReceiptLog,
     ) -> Result<Option<OpenCheckpoint>, CellError> {
         let db_commits: i64 = self.conn.query_row(
             &format!("SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"{RECEIPT}\""),
@@ -844,6 +855,15 @@ impl<E: SqlEngine> CellStore<E> {
             return Ok(Some(existing));
         }
         let recorded = open_checkpoint::record(&self.conn, &checkpoint)?;
+        if recorded {
+            crate::transparency::persist_frontier(
+                &self.conn,
+                checkpoint.head.commits,
+                &checkpoint.receipts_root,
+                log,
+            )?;
+            crate::link_claim_frontier_verify::record_checkpoint(&self.conn, &checkpoint.head)?;
+        }
         Ok(recorded.then_some(checkpoint))
     }
 }

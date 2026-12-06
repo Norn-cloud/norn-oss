@@ -413,23 +413,18 @@ fn lower_document(
             continue;
         }
         let mut rule_diagnostics = Vec::new();
-        let (text, scope_probe) = lower_rule(rule, projection, &mut rule_diagnostics);
-        if rule_diagnostics.is_empty() {
-            compiled.push(CompiledPolicy {
-                id,
-                source_policy_id: access.policy_id.clone(),
-                source_rule_id: rule.rule_id.clone(),
-                text,
-                scope_probe,
-                uses_entitlements: false,
-            });
-        } else {
-            diagnostics.extend(
-                rule_diagnostics
-                    .into_iter()
-                    .map(|diagnostic| diagnostic.for_policy(id.as_str())),
-            );
-        }
+        let lowered = lower_rule(rule, projection, &mut rule_diagnostics);
+        CompiledPolicy::record(
+            id,
+            &access.policy_id,
+            &rule.rule_id,
+            &rule.actions,
+            lowered,
+            false,
+            rule_diagnostics,
+            compiled,
+            diagnostics,
+        );
     }
     lower_generic_rules(
         access,
@@ -519,34 +514,30 @@ fn lower_generic_rules<'a>(
         for lowered in generic_expansions(rule, catalog) {
             let cedar_id = format!("{}/{}", access.policy_id, lowered.rule_id);
             let mut rule_diagnostics = Vec::new();
-            let (text, scope_probe) = lower_rule(&lowered, projection, &mut rule_diagnostics);
-            if rule_diagnostics.is_empty() {
-                compiled.push(CompiledPolicy {
-                    id: cedar_id.clone(),
-                    source_policy_id: access.policy_id.clone(),
-                    source_rule_id: rule.rule_id.clone(),
-                    text,
-                    scope_probe,
-                    uses_entitlements: true,
-                });
-            } else {
-                diagnostics.extend(
-                    rule_diagnostics
-                        .into_iter()
-                        .map(|diagnostic| diagnostic.for_policy(cedar_id.as_str())),
-                );
-            }
+            let result = lower_rule(&lowered, projection, &mut rule_diagnostics);
+            CompiledPolicy::record(
+                cedar_id,
+                &access.policy_id,
+                &rule.rule_id,
+                &lowered.actions,
+                result,
+                true,
+                rule_diagnostics,
+                compiled,
+                diagnostics,
+            );
         }
     }
 }
 
-/// Lower one rule to its policy text and its scope-type probe. Findings go to
-/// `diagnostics`; the texts are meaningful only when none were pushed.
+/// Lower one rule to its policy text, its scope-type probe, and its Cedar
+/// resource entity type name. Findings go to `diagnostics`; the texts are
+/// meaningful only when none were pushed.
 fn lower_rule(
     rule: &AccessRule,
     projection: Option<&CedarSchemaProjection>,
     diagnostics: &mut Vec<AuthzDiagnostic>,
-) -> (String, String) {
+) -> (String, String, String) {
     if rule.rule_id.trim().is_empty() {
         diagnostics.push(AuthzDiagnostic::new(
             AuthzCode::AccessIdEmpty,
@@ -602,17 +593,17 @@ fn lower_rule(
         }
     }
 
+    let resource_type = resource.unwrap_or_default();
     let head = format!(
-        "permit (\n  principal is {ACTOR_TYPE},\n  action in [{actions}],\n  resource is {resource}\n)",
+        "permit (\n  principal is {ACTOR_TYPE},\n  action in [{actions}],\n  resource is {resource_type}\n)",
         actions = actions.join(", "),
-        resource = resource.unwrap_or_default(),
     );
     let text = format!(
         "@id({id})\n{head}\nwhen {{\n  {when}\n}};\n",
         id = string_literal(&rule.rule_id),
         when = conjuncts.join(" &&\n  "),
     );
-    (text, scope_type_probe(&head))
+    (text, scope_type_probe(&head), resource_type)
 }
 
 /// A validation-only policy over the same head that type-checks only when the
