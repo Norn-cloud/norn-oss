@@ -25,7 +25,7 @@ fn unit(artifact: &ArtifactEnvelope) -> Option<(IrSurface, String)> {
             IrSurface::Law,
             crate::core_preservation::decode_law(artifact)?.id,
         )),
-        _ => None,
+        ArtifactKind::Entity | ArtifactKind::Relation | ArtifactKind::Connector | ArtifactKind::Widget | ArtifactKind::Customization | ArtifactKind::Setting | ArtifactKind::BusinessPack | ArtifactKind::Policy | ArtifactKind::Derived | ArtifactKind::SourceSchema | ArtifactKind::Mapping | ArtifactKind::DefinedConcept | ArtifactKind::Labels | ArtifactKind::Model => None,
     }
 }
 

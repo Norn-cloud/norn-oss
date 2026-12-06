@@ -47,16 +47,13 @@ impl Checks<'_> {
             return;
         }
         let decimal = (!guard.contains('/')).then(|| scaled::check_guard_satisfiable(guard));
-        let contradiction = match decimal {
-            Some(Ok(sat)) => !sat,
-            _ => {
+        let contradiction = if let Some(Ok(sat)) = decimal { !sat } else {
                 let proof = RelationProver::prove_aligned(
                     &CanonicalNormalizer::normalize(guard),
                     &CanonicalNormalizer::normalize("true"),
                 );
                 proof.relation == SemanticRelation::Contradictory
                     && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite
-            }
         };
         if contradiction {
             self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
@@ -227,7 +224,7 @@ fn condition(c: &RuleConditionV1) -> Option<String> {
         C::Lte { field, value } => (field, "<=", value),
         C::Gt { field, value } => (field, ">", value),
         C::Gte { field, value } => (field, ">=", value),
-        _ => return None,
+        C::Exists { .. } | C::In { .. } | C::Between { .. } => return None,
     };
     let norn_ir::JsonValue::Number(number) = value else {
         return None;
@@ -287,7 +284,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
                 checks.rule(&rule);
             }
         }
-        _ => {}
+        ArtifactPayload::Entity(_) | ArtifactPayload::Relation(_) | ArtifactPayload::Connector(_) | ArtifactPayload::Widget(_) | ArtifactPayload::Customization(_) | ArtifactPayload::Setting(_) | ArtifactPayload::BusinessPack(_) | ArtifactPayload::Policy(_) | ArtifactPayload::Derived(_) | ArtifactPayload::SourceSchema(_) | ArtifactPayload::Mapping(_) | ArtifactPayload::Law(_) | ArtifactPayload::DefinedConcept(_) | ArtifactPayload::Labels(_) | ArtifactPayload::Model(_) => {}
     }
     checks.out
 }

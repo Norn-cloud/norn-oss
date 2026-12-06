@@ -9,7 +9,7 @@ use crate::red_team::{GovernanceGraphFacts, analyze_governance_graph};
 
 fn governance(pool: &[ArtifactEnvelope]) -> Value {
     let mut facts = GovernanceGraphFacts::default();
-    let mut declarations = 0;
+    let mut declared = false;
     for setting in pool.iter().filter(|a| a.kind() == ArtifactKind::Setting) {
         let payload = setting.payload.to_json_value();
         let Some(data) = payload
@@ -23,7 +23,7 @@ fn governance(pool: &[ArtifactEnvelope]) -> Value {
         let Some(data) = data.as_object() else {
             return json!({"status":"invalid","artifactId":setting.artifact_id});
         };
-        declarations += 1;
+        declared = true;
         for (relation, rows) in data {
             let target = match relation.as_str() {
                 "reportsTo" => &mut facts.reports_to,
@@ -49,7 +49,7 @@ fn governance(pool: &[ArtifactEnvelope]) -> Value {
             target.extend(pairs);
         }
     }
-    if declarations == 0 {
+    if !declared {
         return json!({"status":"no_declared_facts"});
     }
     analyze_governance_graph(&facts).to_json_value()

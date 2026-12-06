@@ -25,13 +25,13 @@ fn constrain(domain: &mut OctagonDomain, guard: &str) -> Option<()> {
             "<" | "<=" => domain
                 .add_constraint(C::UpperBound {
                     var,
-                    bound: value - i128::from(op == "<"),
+                    bound: value.checked_sub(i128::from(op == "<"))?,
                 })
                 .ok()?,
             ">" | ">=" => domain
                 .add_constraint(C::LowerBound {
                     var,
-                    bound: value + i128::from(op == ">"),
+                    bound: value.checked_add(i128::from(op == ">"))?,
                 })
                 .ok()?,
             _ => {
