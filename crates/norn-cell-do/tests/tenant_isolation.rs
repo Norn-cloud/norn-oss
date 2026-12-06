@@ -36,7 +36,6 @@ use norn_testkit::{hegel::generators::integers, insta};
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-
 const A: &str = "org_a";
 const ROLES: [&str; 4] = ["owner", "admin", "member", "viewer"];
 const ITEMS: &str = "/v1/objects/canon.Item";
