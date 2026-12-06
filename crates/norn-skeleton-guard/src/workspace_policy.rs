@@ -392,17 +392,23 @@ pub(crate) fn ring0_io(metadata: &Metadata) -> Findings {
 pub(crate) fn machine_boundaries(root: &Path, selected: impl Fn(&Path) -> bool) -> Findings {
     let mut out = Vec::new();
     for rule in CRATES.iter().filter(|rule| rule.ring != Ring::Vendored) {
-        let path = Path::new("crates").join(rule.name).join("boundary.json");
+        let path = Path::new("crates").join(rule.name).join("boundary.toml");
         if !selected(&path) {
             continue;
         }
-        let doc = json_file(&root.join(&path))?;
+        let doc = manifest(&root.join(&path))?;
         for (field, expected) in [
-            ("name", json!(rule.name)),
-            ("ring", json!(format!("{:?}", rule.ring))),
-            ("allowed_norn", json!(rule.allowed_norn)),
-            ("dev_only_norn", json!(rule.dev_only_norn)),
-            ("third_party", json!(rule.third_party)),
+            ("name", toml::Value::from(rule.name)),
+            ("ring", toml::Value::from(format!("{:?}", rule.ring))),
+            (
+                "allowed_norn",
+                toml::Value::from(rule.allowed_norn.to_vec()),
+            ),
+            (
+                "dev_only_norn",
+                toml::Value::from(rule.dev_only_norn.to_vec()),
+            ),
+            ("third_party", toml::Value::from(rule.third_party.to_vec())),
         ] {
             finding(
                 &mut out,
@@ -429,27 +435,39 @@ pub(crate) fn check_member_layout(
         if crate_rule(name).is_some_and(|rule| rule.ring == Ring::Vendored) {
             match &vendor_root {
                 Ok(dir) => {
-                    dirs.insert(format!("vendored {name}"), dir.clone());
+                    dirs.insert(format!("vendored {name}"), (dir.clone(), "boundary.json"));
                 }
                 Err(err) => return vec![violation("zen-pin-file", err.0.clone())],
             }
         } else {
-            dirs.insert(format!("crate {name}"), dir.clone());
+            dirs.insert(format!("crate {name}"), (dir.clone(), "boundary.toml"));
         }
     }
     for surface in crate::NON_CARGO_SURFACES {
         let dir = workspace_root.join(surface);
-        dirs.insert(format!("surface {surface}/"), dir);
+        let file = if *surface == "tools/norn-ts" {
+            "boundary.toml"
+        } else {
+            "boundary.json"
+        };
+        dirs.insert(format!("surface {surface}/"), (dir, file));
     }
     let mut out = Vec::new();
-    for (label, dir) in dirs {
-        for file in ["README.md", "boundary.json"] {
+    for (label, (dir, boundary)) in dirs {
+        for file in ["README.md", boundary] {
             let path = dir.join(file);
-            if selected(&path) && !path.is_file() {
+            if !selected(&path) {
+                continue;
+            }
+            if !path.is_file() {
                 out.push(violation(
                     "boundary-file",
                     format!("{label} is missing {file} ({})", dir.display()),
                 ));
+            } else if file == "boundary.toml"
+                && let Err(err) = manifest(&path)
+            {
+                out.push(violation("boundary-file", err));
             }
         }
     }

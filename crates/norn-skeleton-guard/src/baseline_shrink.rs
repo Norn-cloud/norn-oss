@@ -12,6 +12,7 @@ use crate::config::ProductionAst;
 use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
 use crate::script_hygiene::{ALLOWLIST, script_path};
 use crate::source_guards::{Counts, read_counts};
+use crate::workspace_files::{NON_TOML_ALLOWLIST, non_toml_paths, requires_toml};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -96,6 +97,7 @@ pub(crate) fn check(
             crate::laws::MANIFEST,
             crate::disclosure_boundary::BASELINE,
             SHELFWARE,
+            NON_TOML_ALLOWLIST,
             NON_CODE_LITERALS,
             crate::perf_antipatterns::BASELINE,
             crate::no_float_money::BASELINE,
@@ -138,6 +140,7 @@ pub(crate) fn check(
         commit,
         blobs: &blobs,
     };
+    comparison.non_toml(base, &mut findings)?;
     comparison.skeleton(&mut findings)?;
     comparison.loc(&mut findings)?;
     comparison.quality(&mut findings)?;
@@ -372,6 +375,29 @@ struct Comparison<'a> {
 }
 
 impl Comparison<'_> {
+    fn non_toml(&self, base: &str, findings: &mut Vec<Violation>) -> Result<(), String> {
+        let path = self.root.join(NON_TOML_ALLOWLIST);
+        let old = self.blobs.get(NON_TOML_ALLOWLIST);
+        if old.is_none() && !path.exists() {
+            return Ok(());
+        }
+        let current = non_toml_paths(&read(&path)?)?;
+        let old = if let Some(text) = old {
+            non_toml_paths(text)?
+        } else {
+            git(
+                self.root,
+                &["ls-tree", "-r", "-z", "--name-only", self.commit],
+            )?
+            .split_terminator('\0')
+            .filter(|path| requires_toml(path))
+            .map(str::to_owned)
+            .collect()
+        };
+        findings.extend(additions(&current, &old, NON_TOML_ALLOWLIST, base));
+        Ok(())
+    }
+
     fn skeleton(&self, findings: &mut Vec<Violation>) -> Result<(), String> {
         let Some((now, Some(old))) = documents::<Skeleton>(self.root, self.blobs, SKELETON)? else {
             return Ok(());
