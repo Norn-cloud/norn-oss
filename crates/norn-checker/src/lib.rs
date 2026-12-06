@@ -133,8 +133,8 @@ pub use definitions_diff::{
 };
 pub use diagnostic::{
     CounterexampleWitness, DIAGNOSTICS_FORMAT, Diagnostic, DiagnosticCode, DiagnosticRemediation,
-    DiagnosticSeverity, DiagnosticWitness, SourceSpan, Span, StructuralEvidence, WitnessMove,
-    WitnessSide, WitnessStep, diagnostics_to_json,
+    DiagnosticSeverity, DiagnosticWitness, RemediationHint, SourceSpan, Span, StructuralEvidence,
+    WitnessMove, WitnessSide, WitnessStep, diagnostics_to_json,
 };
 pub use engine_release::{ENGINE_DOWNGRADE, ENGINE_UNKNOWN_VERSION, ENGINE_UPGRADE_UNSUPPORTED};
 pub use entity_artifacts::{
@@ -144,8 +144,8 @@ pub use entity_artifacts::{
 pub use entity_instance::{
     ComputedInputs, EffectiveCatalog, EffectiveKey, EffectiveKind, EffectiveLifecycle,
     EffectiveLink, EffectiveObjectType, EffectiveProperty, IDENTITY_COLLISION, IDENTITY_REUSE,
-    IDENTITY_REUSE_MESSAGE, InstanceError, KeyComponent, PostCreateMutability, PropertyKind,
-    Unsupported, WriteAuthority, normalize_text,
+    IDENTITY_REUSE_MESSAGE, InstanceError, InvariantPresence, KeyComponent, LinkPresence,
+    PostCreateMutability, PropertyKind, Unsupported, WriteAuthority, normalize_text,
 };
 pub use entity_lowering::{
     EntityForm, EntityObjectType, LoweredRelation, entity_object_type, entity_v1_deprecation,

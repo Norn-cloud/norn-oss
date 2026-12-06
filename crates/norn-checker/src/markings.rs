@@ -345,7 +345,7 @@ fn finding(
         message,
         span: Some(Span::from_segments(path)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 

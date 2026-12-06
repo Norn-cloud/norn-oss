@@ -17,6 +17,14 @@ pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PIN: &str = include_str!("../../../registry/builtins/norn-builtins.json");
 pub const BUILT_SOURCE_TREE: &str = env!("NORN_BUILTINS_SOURCE_TREE");
 
+/// Optional artifact identity pin shared by action and question step pins.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ArtifactPin {
+    pub artifact_id: Option<String>,
+    pub version: Option<String>,
+    pub digest: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError {
     PinMismatch,

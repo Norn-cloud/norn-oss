@@ -123,7 +123,7 @@ pub use expression::{
     check_unary_syntax,
 };
 pub use fuel::{TurnFuel, sort_cost};
-pub use literals::{FieldValue, ObjectLiteral, command_records, object_literals};
+pub use literals::{FieldValue, ObjectKeyShape, ObjectLiteral, command_records, object_literals};
 pub use reads::{
     ExpressionReads, expression_element_paths, expression_read_paths,
     expression_read_paths_with_closures, expression_reads, unary_test_reads,

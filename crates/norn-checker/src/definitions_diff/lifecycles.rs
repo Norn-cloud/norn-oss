@@ -226,14 +226,19 @@ impl EntityModelSnapshot {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct TransitionMetadata {
+    pub(super) compensated_by: Option<String>,
+    pub(super) guard_refusal_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TransitionSnapshot {
     pub(super) from: BTreeSet<String>,
     pub(super) to: String,
     pub(super) guards: Vec<String>,
     pub(super) mode: Option<String>,
     pub(super) trigger: Option<Value>,
-    pub(super) compensated_by: Option<String>,
-    pub(super) guard_refusal_code: Option<String>,
+    pub(super) metadata: TransitionMetadata,
 }
 
 impl TransitionSnapshot {
@@ -276,14 +281,16 @@ impl LifecycleSnapshot {
                             .and_then(Value::as_str)
                             .map(str::to_owned),
                         trigger: transition.get("trigger").cloned(),
-                        compensated_by: transition
-                            .get("compensatedBy")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                        guard_refusal_code: transition
-                            .get("guardRefusalCode")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
+                        metadata: TransitionMetadata {
+                            compensated_by: transition
+                                .get("compensatedBy")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            guard_refusal_code: transition
+                                .get("guardRefusalCode")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        },
                     },
                 ))
             })
@@ -353,13 +360,17 @@ impl LifecycleSnapshot {
                 if transition.trigger.is_none() {
                     transition.trigger.clone_from(&parent.trigger);
                 }
-                if transition.compensated_by.is_none() {
-                    transition.compensated_by.clone_from(&parent.compensated_by);
-                }
-                if parent.guard_refusal_code.is_some() {
+                if transition.metadata.compensated_by.is_none() {
                     transition
+                        .metadata
+                        .compensated_by
+                        .clone_from(&parent.metadata.compensated_by);
+                }
+                if parent.metadata.guard_refusal_code.is_some() {
+                    transition
+                        .metadata
                         .guard_refusal_code
-                        .clone_from(&parent.guard_refusal_code);
+                        .clone_from(&parent.metadata.guard_refusal_code);
                 }
                 transition.guards.extend(parent.guards.iter().cloned());
                 transition.guards.sort();
@@ -401,12 +412,14 @@ impl LifecycleSnapshot {
                 || (transition.trigger.is_some()
                     && other_transition.trigger.is_some()
                     && transition.trigger != other_transition.trigger)
-                || (transition.compensated_by.is_some()
-                    && other_transition.compensated_by.is_some()
-                    && transition.compensated_by != other_transition.compensated_by)
-                || (transition.guard_refusal_code.is_some()
-                    && other_transition.guard_refusal_code.is_some()
-                    && transition.guard_refusal_code != other_transition.guard_refusal_code)
+                || (transition.metadata.compensated_by.is_some()
+                    && other_transition.metadata.compensated_by.is_some()
+                    && transition.metadata.compensated_by
+                        != other_transition.metadata.compensated_by)
+                || (transition.metadata.guard_refusal_code.is_some()
+                    && other_transition.metadata.guard_refusal_code.is_some()
+                    && transition.metadata.guard_refusal_code
+                        != other_transition.metadata.guard_refusal_code)
             {
                 conflict = true;
                 return false;
@@ -420,15 +433,17 @@ impl LifecycleSnapshot {
             if transition.trigger.is_none() {
                 transition.trigger.clone_from(&other_transition.trigger);
             }
-            if transition.compensated_by.is_none() {
+            if transition.metadata.compensated_by.is_none() {
                 transition
+                    .metadata
                     .compensated_by
-                    .clone_from(&other_transition.compensated_by);
+                    .clone_from(&other_transition.metadata.compensated_by);
             }
-            if transition.guard_refusal_code.is_none() {
+            if transition.metadata.guard_refusal_code.is_none() {
                 transition
+                    .metadata
                     .guard_refusal_code
-                    .clone_from(&other_transition.guard_refusal_code);
+                    .clone_from(&other_transition.metadata.guard_refusal_code);
             }
             transition
                 .guards
@@ -442,6 +457,7 @@ impl LifecycleSnapshot {
         }
         !self.transitions.iter().any(|(id, transition)| {
             transition
+                .metadata
                 .compensated_by
                 .as_ref()
                 .is_some_and(|comp| comp == id || !self.transitions.contains_key(comp))

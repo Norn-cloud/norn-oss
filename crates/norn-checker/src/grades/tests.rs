@@ -4,23 +4,22 @@ use super::{
     sidecar,
 };
 use crate::law_honesty::LawProofStatus;
-use crate::obligations::agreement::{Field, Mismatch, Rule, RuleKind, Verdict};
+use crate::obligations::agreement::{
+    Field, Mismatch, Rule, RuleEnforcement, RuleKind, RuleProtection, Verdict,
+};
 use crate::obligations::evidence::EvidenceIdentity;
 use crate::receipt::{ArtifactRef, RECEIPT_HASH_PROFILE};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn rule(enforced: bool, protected: bool) -> Rule {
+    let prefix = if protected { "core" } else { "test" };
     Rule {
         kind: RuleKind::Law,
-        artifact_id: if protected {
-            "core.Amount.positive.law".into()
-        } else {
-            "test.Amount.positive.law".into()
-        },
+        artifact_id: format!("{prefix}.Amount.positive.law"),
         member: "test.amount_positive".into(),
-        protected,
-        enforced,
+        protection: RuleProtection::from_protected(protected),
+        enforcement: RuleEnforcement::from_enforced(enforced),
         expressions: vec!["self.amount > 0".into()],
         fields: Ok(BTreeMap::from([("amount".to_owned(), Field::decimal(2))])),
     }

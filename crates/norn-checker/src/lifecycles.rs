@@ -110,6 +110,39 @@ pub(crate) struct MachineEvent<'a> {
     pub(crate) ignored_in: Vec<(BTreeSet<&'a str>, &'a str)>,
 }
 
+/// Custom guard refusal code attached to a lifecycle edge, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardRefusal<'a> {
+    /// Use the default guard refusal code.
+    Default,
+    /// Emit an explicit domain refusal code.
+    Code(&'a str),
+}
+
+impl<'a> GuardRefusal<'a> {
+    pub(crate) fn from_option(code: Option<&'a str>) -> Self {
+        code.map_or(Self::Default, Self::Code)
+    }
+
+    pub(crate) const fn as_str(self) -> Option<&'a str> {
+        match self {
+            Self::Default => None,
+            Self::Code(code) => Some(code),
+        }
+    }
+
+    pub(crate) const fn is_explicit(self) -> bool {
+        matches!(self, Self::Code(_))
+    }
+
+    pub(crate) const fn or(self, fallback: Self) -> Self {
+        match self {
+            Self::Code(_) => self,
+            Self::Default => fallback,
+        }
+    }
+}
+
 /// One transition of a [`Machine`].
 #[derive(Debug, Clone)]
 pub struct Edge<'a> {
@@ -119,7 +152,7 @@ pub struct Edge<'a> {
     pub(crate) to: &'a str,
     /// Every guard that applies (their conjunction), inherited ones first.
     pub(crate) guards: Vec<&'a str>,
-    pub(crate) guard_refusal_code: Option<&'a str>,
+    pub(crate) guard_refusal: GuardRefusal<'a>,
     /// A timer or external event that fires it (LIFE-SOUND-3).
     pub(crate) trigger: Option<&'a TransitionTrigger>,
     /// Declared fact or request (LIFE-SOUND-5).
@@ -170,7 +203,9 @@ impl<'a> Machine<'a> {
                     id: &transition.id,
                     from: transition.from.iter().map(String::as_str).collect(),
                     to: transition.to.as_str(),
-                    guard_refusal_code: transition.guard_refusal_code.as_deref(),
+                    guard_refusal: GuardRefusal::from_option(
+                        transition.guard_refusal_code.as_deref(),
+                    ),
                     trigger: transition.trigger.as_ref(),
                     mode: transition.mode,
                     compensated_by: transition.compensated_by.as_ref(),
@@ -289,7 +324,7 @@ impl<'a> Machine<'a> {
                         description: None,
                         from: ordered(&edge.from),
                         to: edge.to.to_owned(),
-                        guard_refusal_code: edge.guard_refusal_code.map(str::to_owned),
+                        guard_refusal_code: edge.guard_refusal.as_str().map(str::to_owned),
                         trigger: edge.trigger.cloned(),
                         mode: edge.mode,
                         compensated_by: edge.compensated_by.cloned(),

@@ -127,7 +127,7 @@ fn invalid_source_diagnostic(artifact_id: Option<String>, message: &str) -> Diag
         message: message.to_owned(),
         span: Some(Span::pointer("/payload/graph")),
         artifact_id,
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 
@@ -454,7 +454,7 @@ fn duplicate_jdm_id<const N: usize>(
         message: format!("{kind} id {id:?} is not unique"),
         span: Some(Span::from_segments(path)),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 
@@ -499,7 +499,7 @@ fn invalid_inline_field(artifact_id: &str, path: &[impl AsRef<str>], detail: &st
         message: format!("legacy layout field is invalid: {detail}"),
         span: Some(Span::from_segments(path.iter())),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 
@@ -1069,7 +1069,7 @@ pub fn layout_merge_conflict_diagnostic(artifact_id: &str, path: &str) -> Diagno
         ),
         span: Some(Span::pointer(path.to_owned())),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 
@@ -1092,7 +1092,7 @@ fn orphaned_layout_diagnostic<const N: usize>(
         ),
         span: Some(Span::from_segments(path)),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 

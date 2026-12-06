@@ -16,6 +16,7 @@
 # still validated when present on disk).
 # Markdown also freezes paths and ceilings. Its first baseline may list only
 # Markdown already present on the base, and strict entries may only shrink.
+# Shelfware entries can only be removed after the first baseline.
 # Quality freezes each crate's count per category after the first baseline.
 # Pass the built norn-guard to run the workspace guards against the same base.
 # Usage: baseline-shrink-only.sh [base-ref] [norn-guard]
@@ -85,6 +86,27 @@ validate_test_loc_schema() {
 if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
   printf '::error::base ref %s does not resolve to a commit.\n' "${base}"
   exit 1
+fi
+
+shelfware_file="crates/norn-skeleton-guard/shelfware-baseline.json"
+shelfware_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${shelfware_file}")"
+if [[ -n "${shelfware_entry}" || -e "${shelfware_file}" ]]; then
+  if ! jq -ne --slurpfile new "${shelfware_file}" '
+    ($new | length == 1) and ($new[0] | type == "array" and all(.[]; type == "string")
+      and . == unique)
+  ' >/dev/null 2>&1; then
+    printf '::error::%s is missing or is not a sorted array of unique entries.\n' "${shelfware_file}"
+    exit 1
+  fi
+  if [[ -n "${shelfware_entry}" ]]; then
+    shelfware_old="$(git show "${base}:${shelfware_file}")"
+    shelfware_added="$(jq -r --argjson old "${shelfware_old}" '(. - $old)[]' "${shelfware_file}")"
+    if [[ -n "${shelfware_added}" ]]; then
+      printf '::error::%s gained entries relative to %s (baseline is shrink-only):\n%s\n' "${shelfware_file}" "${base}" "${shelfware_added}"
+      exit 1
+    fi
+    echo "${shelfware_file}: no entries added relative to ${base}."
+  fi
 fi
 
 quality_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${quality_file}")"

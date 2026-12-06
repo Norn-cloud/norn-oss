@@ -416,8 +416,10 @@ export async function change(target: Target, command: "plan" | "apply", artifact
   let planned: Doc | undefined
   if (command === "plan" || expected === undefined || approvals.length > 0) {
     const plan = await post(target, PLAN_PATH, body(new Map()))
-    if (!show(plan.status, plan.document, (d) => [planSummary(d), ...approvalLines(d, "signs")].join("\n"))) return { out, ok: false }
-    if (command === "plan") return { out, ok: true }
+    if (command === "plan" || !json || plan.status < 200 || plan.status >= 300) {
+      const ok = show(plan.status, plan.document, (d) => [planSummary(d), ...approvalLines(d, "signs")].join("\n"))
+      if (!ok || command === "plan") return { out, ok }
+    }
     planned = plan.document
     expected ??= planned.baseVersion
     if (typeof expected !== "number") throw new Error("the plan names no base revision")

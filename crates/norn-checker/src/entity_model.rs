@@ -615,11 +615,12 @@ impl<'a, 'r> Checker<'a, 'r> {
                     .collect()
             },
             keys,
-            has_links: extension_links || lineage_defs.iter().any(|owner| !owner.links.is_empty()),
-            has_invariants: lineage_defs
-                .iter()
-                .any(|owner| !owner.invariants.is_empty())
-                || has_interface_invariants,
+            links: crate::entity_instance::LinkPresence::from_present(
+                extension_links || lineage_defs.iter().any(|owner| !owner.links.is_empty()),
+            ),
+            invariants: crate::entity_instance::InvariantPresence::from_present(
+                has_interface_invariants || lineage_defs.iter().any(|o| !o.invariants.is_empty()),
+            ),
             lifecycles: self
                 .machines(&def.name)
                 .iter()

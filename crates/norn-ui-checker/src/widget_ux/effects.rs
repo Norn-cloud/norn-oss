@@ -1,15 +1,21 @@
 //! UI effect laws, lexical handler subtraction, and lifecycle transition conditions.
 
+mod support;
+
 use std::collections::BTreeSet;
 
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, ArtifactKind,
-    ArtifactPayload, WidgetActionConfirmation, WidgetComponent, WidgetDataBinding,
-    WidgetEffectHandler, WidgetExpressionInputs, WidgetNode, WidgetOutcomeState,
-    WidgetOverrideValue, WidgetUx, ZenCondition, ZenExpression,
+    ArtifactPayload, WidgetComponent, WidgetDataBinding, WidgetEffectHandler,
+    WidgetExpressionInputs, WidgetNode, WidgetOverrideValue, WidgetUx, ZenCondition, ZenExpression,
 };
 
 use norn_checker::entity_instance::EffectiveObjectType;
+
+use self::support::{
+    EffectInvocation, EffectRenderSite, ExternalCoverage, effect_label, subtract_confirmation,
+    subtract_handlers, valid_effect_ref,
+};
 
 use super::{
     MAX_COMPOSITION_EXPANSIONS, UxChecker, action_cache_key, dependency_matches,
@@ -262,8 +268,7 @@ impl UxChecker<'_, '_, '_, '_> {
             (site.pointer != site.path).then_some(site.pointer.as_str()),
         );
         for invocation in &mut invocations {
-            invocation.unknown_covered |=
-                complete_unknown_surface(&node.handlers, &invocation.currencies);
+            invocation.mark_unknown_covered(&node.handlers);
             subtract_handlers(invocation, &node.handlers, false);
         }
         if let WidgetComponent::Dialog {
@@ -478,8 +483,7 @@ impl UxChecker<'_, '_, '_, '_> {
         }
         invocation.effects.remove(&ActionUiEffect::Idempotent);
         subtract_confirmation(&mut invocation.effects, &placement.confirmation);
-        invocation.unknown_covered =
-            complete_unknown_surface(&placement.handlers, &invocation.currencies);
+        invocation.mark_unknown_covered(&placement.handlers);
         subtract_handlers(&mut invocation, &placement.handlers, false);
         Some(invocation)
     }
@@ -508,8 +512,7 @@ impl UxChecker<'_, '_, '_, '_> {
             Self::effect_invocation(owner, ux, &form.submit_binding_id, &root, site)?;
         invocation.effects.remove(&ActionUiEffect::Idempotent);
         subtract_confirmation(&mut invocation.effects, &form.submit.confirmation);
-        invocation.unknown_covered =
-            complete_unknown_surface(&form.submit.handlers, &invocation.currencies);
+        invocation.mark_unknown_covered(&form.submit.handlers);
         subtract_handlers(&mut invocation, &form.submit.handlers, false);
         Some(invocation)
     }
@@ -525,7 +528,7 @@ impl UxChecker<'_, '_, '_, '_> {
     ) {
         let external: Vec<_> = invocations
             .iter()
-            .filter(|invocation| invocation.external)
+            .filter(|invocation| invocation.external_coverage != ExternalCoverage::Internal)
             .collect();
         if dismissal_methods.is_empty() {
             self.error(
@@ -563,7 +566,7 @@ impl UxChecker<'_, '_, '_, '_> {
             }
             if external
                 .iter()
-                .any(|invocation| !invocation.unknown_covered)
+                .any(|invocation| invocation.external_coverage == ExternalCoverage::Uncovered)
             {
                 self.error(&site.member("handlers"), "UI law: blocking dialog requires its own or descendant complete outcome surface including unknown outcome");
             }
@@ -653,7 +656,11 @@ impl UxChecker<'_, '_, '_, '_> {
             pointer: site.pointer.clone(),
             owner_id: owner.artifact_id.clone(),
             owner_version: owner.version.clone(),
-            external: effects.contains(&ActionUiEffect::External),
+            external_coverage: if effects.contains(&ActionUiEffect::External) {
+                ExternalCoverage::Uncovered
+            } else {
+                ExternalCoverage::Internal
+            },
             currencies: effects
                 .iter()
                 .filter_map(|effect| {
@@ -665,7 +672,6 @@ impl UxChecker<'_, '_, '_, '_> {
                 })
                 .collect(),
             effects,
-            unknown_covered: false,
         })
     }
 
@@ -834,164 +840,6 @@ impl UxChecker<'_, '_, '_, '_> {
             if !valid_effect_ref(reference) || !seen.insert(reference) {
                 self.error(anchor.unwrap_or(&format!("{path}/{index}")), "UI law: references must be exact, nonblank, unique, and contain no wildcard, whitespace, or control characters");
             }
-        }
-    }
-}
-
-/// Requirements and provenance of one actual invocation, never of a form opener.
-struct EffectInvocation {
-    action_id: String,
-    action_version: String,
-    binding_id: String,
-    path: String,
-    pointer: String,
-    owner_id: String,
-    owner_version: String,
-    effects: BTreeSet<ActionUiEffect>,
-    external: bool,
-    currencies: BTreeSet<String>,
-    unknown_covered: bool,
-}
-
-fn valid_effect_ref(reference: &str) -> bool {
-    !reference.is_empty()
-        && !reference.chars().any(|character| {
-            character.is_whitespace() || character.is_control() || matches!(character, '*' | '?')
-        })
-}
-
-fn valid_typed_confirmation(confirmation: &WidgetActionConfirmation) -> bool {
-    confirmation.strength == norn_ir::WidgetConfirmationStrength::Typed
-        && confirmation
-            .phrase
-            .as_ref()
-            .is_some_and(|phrase| !phrase.is_blank())
-}
-
-fn subtract_confirmation(
-    effects: &mut BTreeSet<ActionUiEffect>,
-    confirmation: &WidgetActionConfirmation,
-) {
-    if valid_typed_confirmation(confirmation) {
-        effects.remove(&ActionUiEffect::Irreversible);
-        effects.remove(&ActionUiEffect::Destructive);
-    } else if confirmation.strength == norn_ir::WidgetConfirmationStrength::Click {
-        effects.remove(&ActionUiEffect::Destructive);
-    }
-}
-
-fn complete_unknown_surface(
-    handlers: &[WidgetEffectHandler],
-    currencies: &BTreeSet<String>,
-) -> bool {
-    handlers.iter().any(|handler| {
-        matches!(handler, WidgetEffectHandler::OutcomeSurface { states, currency_refs } if complete_outcome_states(states) && currencies.iter().all(|currency| currency_refs.contains(currency)))
-    })
-}
-
-fn complete_outcome_states(states: &[WidgetOutcomeState]) -> bool {
-    [
-        WidgetOutcomeState::Success,
-        WidgetOutcomeState::Failure,
-        WidgetOutcomeState::UnknownOutcome,
-    ]
-    .iter()
-    .all(|state| states.contains(state))
-}
-
-fn subtract_handlers(
-    invocation: &mut EffectInvocation,
-    handlers: &[WidgetEffectHandler],
-    shell: bool,
-) {
-    let effects = &mut invocation.effects;
-    for handler in handlers {
-        match handler {
-            WidgetEffectHandler::ConfirmGuard { confirmation } if !shell => {
-                subtract_confirmation(effects, confirmation);
-            }
-            WidgetEffectHandler::OutcomeSurface {
-                states,
-                currency_refs,
-            } if !shell => {
-                let complete = complete_outcome_states(states);
-                let covers_currencies = invocation
-                    .currencies
-                    .iter()
-                    .all(|currency| currency_refs.contains(currency));
-                if complete && covers_currencies {
-                    effects.remove(&ActionUiEffect::External);
-                }
-                if states.contains(&WidgetOutcomeState::Pending) {
-                    effects.remove(&ActionUiEffect::Async);
-                }
-                if states.contains(&WidgetOutcomeState::UnknownOutcome) {
-                    effects.remove(&ActionUiEffect::Error {
-                        code: "OutcomeUnknown".to_owned(),
-                    });
-                }
-                if covers_currencies && (!invocation.external || complete) {
-                    for currency_ref in &invocation.currencies {
-                        effects.remove(&ActionUiEffect::Money {
-                            currency_ref: currency_ref.clone(),
-                        });
-                    }
-                }
-            }
-            WidgetEffectHandler::ErrorBanner { codes } => {
-                for code in codes.iter().filter(|code| valid_effect_ref(code)) {
-                    effects.remove(&ActionUiEffect::Error { code: code.clone() });
-                }
-            }
-            WidgetEffectHandler::ResultSurface { codes } => {
-                for code in codes.iter().filter(|code| valid_effect_ref(code)) {
-                    effects.remove(&ActionUiEffect::Result { code: code.clone() });
-                }
-            }
-            WidgetEffectHandler::ConfirmGuard { .. }
-            | WidgetEffectHandler::OutcomeSurface { .. } => {}
-        }
-    }
-}
-
-fn effect_label(effect: &ActionUiEffect) -> String {
-    match effect {
-        ActionUiEffect::External => "external".to_owned(),
-        ActionUiEffect::Irreversible => "irreversible".to_owned(),
-        ActionUiEffect::Destructive => "destructive".to_owned(),
-        ActionUiEffect::Money { currency_ref } => format!("money({currency_ref:?})"),
-        ActionUiEffect::Async => "async".to_owned(),
-        ActionUiEffect::Idempotent => "idempotent".to_owned(),
-        ActionUiEffect::Error { code } => format!("error({code:?})"),
-        ActionUiEffect::Result { code } => format!("result({code:?})"),
-    }
-}
-
-struct EffectRenderSite {
-    path: String,
-    pointer: String,
-}
-
-impl EffectRenderSite {
-    fn child(&self, index: usize) -> Self {
-        Self {
-            path: format!("{}/children/{index}", self.path),
-            pointer: self.member(&format!("children/{index}")),
-        }
-    }
-
-    fn composed(&self, page: &str) -> Self {
-        Self {
-            path: format!("{}/composed/{page}/root", self.path),
-            pointer: self.pointer.clone(),
-        }
-    }
-
-    fn member(&self, member: &str) -> String {
-        if self.path == self.pointer {
-            format!("{}/{member}", self.pointer)
-        } else {
-            self.pointer.clone()
         }
     }
 }

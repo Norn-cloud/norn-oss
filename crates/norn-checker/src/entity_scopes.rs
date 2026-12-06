@@ -480,7 +480,9 @@ fn dup_finding(
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(
+            norn_ir::DiagnosticRemediation::FixDefinition,
+        ),
     }
 }
 

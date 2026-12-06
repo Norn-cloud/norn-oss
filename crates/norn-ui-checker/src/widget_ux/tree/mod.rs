@@ -269,10 +269,6 @@ impl UxChecker<'_, '_, '_, '_> {
         }) {
             self.error(&format!("{path}/target/inputName"), "parent values and row operations are composed by nested fields and ChildGrid, not scalar form inputs");
         }
-        let mut initialization = FormInputInitialization {
-            required,
-            source_available: false,
-        };
         let input_type = self.schema_control_type(&schema);
         self.check_control_type(
             field.control,
@@ -281,13 +277,16 @@ impl UxChecker<'_, '_, '_, '_> {
             &input_type,
             path,
         );
-        if let Some(initial) = initial {
-            initialization.source_available =
-                self.check_form_input_initial(form, initial, &schema, path);
-        }
+        let source_available = initial
+            .is_some_and(|initial| self.check_form_input_initial(form, initial, &schema, path));
+        let initialization = match (required, source_available) {
+            (false, _) => FormInputInitialization::NotRequired,
+            (true, false) => FormInputInitialization::RequiredMissingSource,
+            (true, true) => FormInputInitialization::RequiredWithSource,
+        };
         self.check_display_initialization(
             field.control,
-            &initialization,
+            initialization,
             &format!("{path}/target/initial"),
         );
         self.form_input_initialization
@@ -681,12 +680,11 @@ impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_display_initialization(
         &self,
         control: WidgetFieldControl,
-        initialization: &FormInputInitialization,
+        initialization: FormInputInitialization,
         path: &str,
     ) {
         if control == WidgetFieldControl::Display
-            && initialization.required
-            && !initialization.source_available
+            && initialization == FormInputInitialization::RequiredMissingSource
         {
             self.error(
                 path,

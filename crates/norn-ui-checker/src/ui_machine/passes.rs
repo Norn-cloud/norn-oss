@@ -12,7 +12,7 @@ use norn_ir::{
 
 use super::{
     ABSORBING_STATE, AWAIT_OUTSIDE_PENDING, CANCEL_OUTSIDE_PENDING, COMPLETION_UNKNOWN,
-    COMPONENT_GUARD_OUTSIDE_CATALOG, CONTROL_WITHOUT_EVENT, ERROR_WITHOUT_RECOVERY,
+    COMPONENT_GUARD_OUTSIDE_CATALOG, CONTROL_WITHOUT_EVENT, CancelPolicy, ERROR_WITHOUT_RECOVERY,
     FAILURE_WITHOUT_RETRY_OR_CLOSE, Facts, Finding, INITIAL_NOT_IDLE, INPUT_FREE_CYCLE,
     INVALID_EVENT, INVALID_EXPRESSION, MachineChecker, NONDETERMINISTIC, OUTCOME_CODE_UNDECLARED,
     OUTCOME_IMPOSSIBLE, OUTCOME_OUTSIDE_PENDING, OutcomeValue, PENDING_ABANDONED,
@@ -502,7 +502,11 @@ impl<'m> MachineChecker<'m> {
                     if outcome == WidgetCallOutcome::Cancelled {
                         facts.cancelled_transitions.push((index, from));
                     }
-                    let possible = possible_outcomes(call, true, subscribed(self.machine, call));
+                    let possible = possible_outcomes(
+                        call,
+                        CancelPolicy::Offered,
+                        subscribed(self.machine, call),
+                    );
                     let matched = matched_outcomes(outcome, category);
                     if matched.iter().all(|value| !possible.contains(value)) {
                         self.push(
@@ -730,12 +734,16 @@ impl<'m> MachineChecker<'m> {
             let id = state.state_id.as_str();
             let have = facts.covered.get(id);
             let live = subscribed(self.machine, call);
-            let missing: Vec<String> =
-                possible_outcomes(call, facts.cancellable.contains(id), live)
-                    .iter()
-                    .filter(|value| have.is_none_or(|have| !have.contains_key(*value)))
-                    .map(|value| show_outcome(*value))
-                    .collect();
+            let cancel = if facts.cancellable.contains(id) {
+                CancelPolicy::Offered
+            } else {
+                CancelPolicy::Unavailable
+            };
+            let missing: Vec<String> = possible_outcomes(call, cancel, live)
+                .iter()
+                .filter(|value| have.is_none_or(|have| !have.contains_key(*value)))
+                .map(|value| show_outcome(*value))
+                .collect();
             if !missing.is_empty() {
                 self.push(
                     PENDING_OUTCOME_UNCOVERED,
@@ -765,7 +773,7 @@ impl<'m> MachineChecker<'m> {
             let Some(found) = verdict.states.get(index) else {
                 continue;
             };
-            if seeded && !found.reachable {
+            if seeded && !found.is_reachable() {
                 self.push(
                     UNREACHABLE_STATE,
                     pointer.clone(),
@@ -782,7 +790,7 @@ impl<'m> MachineChecker<'m> {
             if state.role == WidgetStateRole::Terminal {
                 continue;
             }
-            if found.deadlock {
+            if found.is_deadlock() {
                 self.push(
                     ABSORBING_STATE,
                     pointer,

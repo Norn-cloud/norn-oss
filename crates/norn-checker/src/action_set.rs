@@ -2690,7 +2690,7 @@ fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &s
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 

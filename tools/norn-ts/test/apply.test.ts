@@ -43,6 +43,8 @@ test("apply plans first, applies against the planned revision, and stops at a re
     expect(seen[1]!.auth).toBe("Bearer t")
     expect(applied.out.join("\n")).toContain("new types: lab.Batch")
     expect(applied.out.join("\n")).toContain("installed revision 3 over 2")
+    const machine = await change(target, "apply", [], true)
+    expect(JSON.parse(machine.out.join("\n"))).toMatchObject({ outcome: "installed", definitionsVersion: 3 })
 
     refuse = true
     seen.length = 0

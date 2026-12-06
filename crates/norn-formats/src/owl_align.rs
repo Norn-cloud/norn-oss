@@ -230,6 +230,12 @@ struct Class {
     members: Vec<Member>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Multiplicity {
+    Many,
+    One,
+}
+
 /// One declared member of an imported interface, as its shape field sees it.
 struct Member {
     id: String,
@@ -238,7 +244,7 @@ struct Member {
     /// The link target's interface name.
     target: Option<String>,
     required: bool,
-    to_one: bool,
+    multiplicity: Multiplicity,
 }
 
 /// The members an interface declares: properties (one value each) and links.
@@ -275,7 +281,7 @@ fn members_of(interface: &Value) -> Vec<Member> {
             value_type,
             target: None,
             required: !nullable,
-            to_one: true,
+            multiplicity: Multiplicity::One,
         });
     }
     for link in list("links") {
@@ -290,7 +296,11 @@ fn members_of(interface: &Value) -> Vec<Member> {
                 .pointer("/cardinality/required")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            to_one: text(link, "/cardinality/to").as_deref() == Some("one"),
+            multiplicity: if text(link, "/cardinality/to").as_deref() == Some("one") {
+                Multiplicity::One
+            } else {
+                Multiplicity::Many
+            },
         });
     }
     members
@@ -306,7 +316,7 @@ fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
         value_type: &'static str,
         target: Option<&'a str>,
         required: bool,
-        to_one: bool,
+        multiplicity: Multiplicity,
     }
     let mut fields = vec![json!({
         "fieldId": "source_iri", "valueType": "iri", "minCount": 1, "maxCount": 1,
@@ -328,8 +338,10 @@ fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
             }
             if let Some(existing) = merged.get_mut(member.id.as_str()) {
                 existing.required |= member.required;
-                if !existing.to_one && member.to_one {
-                    existing.to_one = true;
+                if existing.multiplicity == Multiplicity::Many
+                    && member.multiplicity == Multiplicity::One
+                {
+                    existing.multiplicity = Multiplicity::One;
                     existing.value_type = member.value_type;
                     if member.target.is_some() {
                         existing.target = member.target.as_deref();
@@ -343,7 +355,7 @@ fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
                         value_type: member.value_type,
                         target: member.target.as_deref(),
                         required: member.required,
-                        to_one: member.to_one,
+                        multiplicity: member.multiplicity,
                     },
                 );
             }
@@ -354,7 +366,7 @@ fn shape_of(name: &str, by_name: &BTreeMap<String, Class>) -> Value {
         let Some(member) = merged.get(id) else {
             continue;
         };
-        if !member.to_one {
+        if member.multiplicity != Multiplicity::One {
             continue;
         }
         let mut field = json!({

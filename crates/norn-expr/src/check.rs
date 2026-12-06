@@ -105,6 +105,7 @@ mod cost;
 mod currency;
 mod guards;
 mod lowered;
+mod mode;
 mod sites;
 mod tzdb;
 pub(crate) mod units;
@@ -114,6 +115,7 @@ use guards::{
     CurrencyGuard, condition_currency_guards, guard_key, narrow_zen_assumed, null_guards,
 };
 use lowered::{lowered_cost, validate_lowered_source, within_budget};
+use mode::{CheckMode, CheckOptions};
 use units::{Operand, Operation, exact_type, expected_exact_type};
 pub(crate) use units::{decimal_destination, validate_exact_environment};
 
@@ -901,8 +903,7 @@ struct AnalysisContext<'a> {
     expected: &'a Type,
     limits: &'a ResourceLimitProfile,
     root_bounds: Option<&'a BTreeMap<String, RootCostBounds>>,
-    exact_enabled: bool,
-    allow_narrowed_null_checks: bool,
+    mode: CheckMode,
     /// Read paths a guarding condition proved non-null.
     assumed: &'a [Vec<String>],
     /// Currency equality constraints a guarding condition proved.
@@ -931,8 +932,7 @@ fn analyze_expression(
         expected,
         limits,
         root_bounds,
-        exact_enabled,
-        allow_narrowed_null_checks,
+        mode,
         assumed,
         assumed_currencies,
         tzdb,
@@ -961,13 +961,14 @@ fn analyze_expression(
         };
     }
     let mut checker = Checker::new(env, metadata, None, tzdb);
-    checker.exact_math = exact_enabled;
-    checker.allow_narrowed_null_checks = allow_narrowed_null_checks;
+    checker.mode = mode;
     checker.non_null = assumed.to_vec();
     checker.currency_guards = assumed_currencies.to_vec();
     let expectation = checker.expectation(expected);
     let found = checker.infer(ast, expectation.as_ref());
-    if exact_enabled && let (Some(found), Some(expected)) = (&found, &expectation) {
+    if mode.is_exact()
+        && let (Some(found), Some(expected)) = (&found, &expectation)
+    {
         checker.check_destination(ast, found, expected);
     }
     let inferred = found.and_then(|ty| checker.representable(&ty, whole));
@@ -978,7 +979,7 @@ fn analyze_expression(
     });
     let construction = construction_source(ast, metadata, source);
     let exact = checker.exact || expected_exact_type(expected, env);
-    let runtime_source = if exact_enabled && exact {
+    let runtime_source = if mode.is_exact() && exact {
         if checker
             .types
             .values()
@@ -1008,16 +1009,6 @@ fn analyze_expression(
     }
 }
 
-pub(super) struct CheckOptions<'a> {
-    pub(super) limits: &'a ResourceLimitProfile,
-    pub(super) root_bounds: Option<&'a BTreeMap<String, RootCostBounds>>,
-    pub(super) exact_enabled: bool,
-    pub(super) allow_narrowed_null_checks: bool,
-    pub(super) assumed: &'a [Vec<String>],
-    pub(super) assumed_currencies: &'a [CurrencyGuard],
-    pub(super) tzdb: &'a crate::temporal::TzdbBundle,
-}
-
 pub(super) fn check_expression_with_sources_and_root_bounds(
     expr: &Expression,
     env: &ZenTypeEnv,
@@ -1034,8 +1025,7 @@ pub(super) fn check_expression_with_sources_and_root_bounds(
         &CheckOptions {
             limits,
             root_bounds,
-            exact_enabled,
-            allow_narrowed_null_checks: false,
+            mode: CheckMode::from_exact(exact_enabled),
             assumed: &[],
             assumed_currencies: &[],
             tzdb,
@@ -1061,8 +1051,7 @@ pub(super) fn check_guarded(
         expected,
         limits: options.limits,
         root_bounds: options.root_bounds,
-        exact_enabled: options.exact_enabled,
-        allow_narrowed_null_checks: options.allow_narrowed_null_checks,
+        mode: options.mode,
         assumed: options.assumed,
         assumed_currencies: options.assumed_currencies,
         tzdb: options.tzdb,
@@ -1088,13 +1077,13 @@ pub(super) fn check_guarded(
             span: (0, 0),
         }]);
     };
-    if options.exact_enabled && !exact {
+    if options.mode.is_exact() && !exact {
         return check_guarded(
             expr,
             env,
             expected,
             &CheckOptions {
-                exact_enabled: false,
+                mode: options.mode.without_exact(),
                 ..*options
             },
         );
@@ -1116,7 +1105,7 @@ pub(super) fn check_guarded(
             span,
         }]
     })?;
-    if options.exact_enabled && exact {
+    if options.mode.is_exact() && exact {
         diagnostics.extend(validate_lowered_source(&runtime_source.text, span));
     }
     let mut cross_check_guards = cross_check_guards;
@@ -1592,8 +1581,7 @@ struct Checker<'a> {
     /// estimate.
     types: HashMap<usize, T>,
     exact: bool,
-    exact_math: bool,
-    allow_narrowed_null_checks: bool,
+    mode: CheckMode,
     /// Literal read paths a guarding condition proved non-null: a law's
     /// response is evaluated only when its condition holds. Short-circuit
     /// operands and selected conditional branches retain only their guards.
@@ -1666,8 +1654,7 @@ impl<'a> Checker<'a> {
             notes: Vec::new(),
             types: HashMap::new(),
             exact: false,
-            exact_math: false,
-            allow_narrowed_null_checks: false,
+            mode: CheckMode::LEGACY_STRICT,
             non_null: Vec::new(),
             currency_guards: Vec::new(),
             cross_check_guards: Vec::new(),
@@ -1740,7 +1727,7 @@ impl<'a> Checker<'a> {
             self.env.options().max_link_depth,
             self.env,
             None,
-            self.exact_math,
+            self.mode.is_exact(),
         )
     }
 
@@ -1860,7 +1847,7 @@ impl<'a> Checker<'a> {
                             } else {
                                 *links
                             };
-                            lower(&field.ty, next, self.env, Some(name), self.exact_math)
+                            lower(&field.ty, next, self.env, Some(name), self.mode.is_exact())
                                 .map(|ty| (field_name.clone(), ty))
                         })
                         .collect();
@@ -1876,7 +1863,13 @@ impl<'a> Checker<'a> {
                 if let Some(record) = self.env.record(name) {
                     for (field_name, found) in fields {
                         if let Some(expected) = record.fields.get(field_name).and_then(|field| {
-                            lower(&field.ty, *links, self.env, Some(name), self.exact_math)
+                            lower(
+                                &field.ty,
+                                *links,
+                                self.env,
+                                Some(name),
+                                self.mode.is_exact(),
+                            )
                         }) {
                             self.check_destination_at(
                                 node,
@@ -2361,7 +2354,13 @@ impl<'a> Checker<'a> {
                     .record(record)
                     .and_then(|r| r.fields.get(*name))
                     .and_then(|field| {
-                        lower(&field.ty, *depth, self.env, Some(record), self.exact_math)
+                        lower(
+                            &field.ty,
+                            *depth,
+                            self.env,
+                            Some(record),
+                            self.mode.is_exact(),
+                        )
                     }),
                 _ => None,
             };
@@ -2400,7 +2399,7 @@ impl<'a> Checker<'a> {
             _ => self.env.variables().get(name),
         };
         self.exact |= declared.is_some_and(exact_type);
-        match declared.map(|ty| (ty, lower(ty, depth, self.env, None, self.exact_math))) {
+        match declared.map(|ty| (ty, lower(ty, depth, self.env, None, self.mode.is_exact()))) {
             Some((declared_ty, Some(mut ty))) => {
                 self.narrow_currency_operand(declared_ty, None, &mut ty);
                 Some(ty)
@@ -2493,9 +2492,9 @@ impl<'a> Checker<'a> {
             FieldSource::Property { .. } | FieldSource::Builtin => depth,
         };
         self.exact |= exact_type(&field.ty);
-        match lower(&field.ty, depth, self.env, Some(name), self.exact_math) {
+        match lower(&field.ty, depth, self.env, Some(name), self.mode.is_exact()) {
             Some(mut ty) => {
-                if self.exact_math
+                if self.mode.is_exact()
                     && let Some(group) = units::decimal_binding_group(&field.ty)
                 {
                     let owner = self.env.decimal_binding_owner(name, key);
@@ -2769,7 +2768,7 @@ impl<'a> Checker<'a> {
                 let result = self.numeric_binary(left, right, Operation::Divide)?;
                 let bounded_literal =
                     matches!(right, Node::Number(divisor) if divisor.abs() >= 1.into());
-                Some(if bounded_literal || self.exact_math {
+                Some(if bounded_literal || self.mode.is_exact() {
                     result
                 } else {
                     optional(result)
@@ -2808,7 +2807,7 @@ impl<'a> Checker<'a> {
                         | T::ParsedTimestamp
                         | T::List(_)
                         | T::Record(_)) => {
-                            if self.allow_narrowed_null_checks || self.guarded(left) {
+                            if self.mode.allows_narrowed_null_checks() || self.guarded(left) {
                                 ty
                             } else {
                                 return self.report(
@@ -2852,7 +2851,7 @@ impl<'a> Checker<'a> {
                         | T::ParsedTimestamp
                         | T::List(_)
                         | T::Record(_)) => {
-                            if self.allow_narrowed_null_checks || self.guarded(other) {
+                            if self.mode.allows_narrowed_null_checks() || self.guarded(other) {
                                 Some(T::Bool)
                             } else {
                                 self.report(
@@ -3354,7 +3353,7 @@ impl<'a> Checker<'a> {
                         field_depth,
                         self.env,
                         Some(name),
-                        self.exact_math,
+                        self.mode.is_exact(),
                     ) else {
                         self.diagnostics.push(Diagnostic {
                             code: codes::OPAQUE_READ,

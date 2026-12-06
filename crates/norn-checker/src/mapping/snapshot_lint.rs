@@ -49,7 +49,7 @@ pub fn lint_observed_deviations(findings: &[DataQualityFinding]) -> Vec<Diagnost
                     ),
                     span: None,
                     artifact_id: None,
-                    remediation: None,
+                    remediation: crate::RemediationHint::None,
                 });
             }
         }

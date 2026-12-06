@@ -1,53 +1,13 @@
 import { expect, test } from "bun:test"
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TOOL_ROOT } from "../src/profile.ts"
 
-const native = process.env.NORN_DEV_HOST_BIN
-if (process.env.CI && !native) throw new Error("dev install tests require NORN_DEV_HOST_BIN")
-const CLI = join(TOOL_ROOT, "src/cli.ts")
+import { CLI, Dev, env, native, type Event } from "./dev-harness.ts"
+
 const REPO = join(TOOL_ROOT, "../..")
-const env = { ...process.env, NORN_DEV_HOST_BIN: native ?? "" }
-
-type Event = Record<string, any>
-
-class Dev {
-  readonly events: Event[] = []
-  readonly child: ChildProcessWithoutNullStreams
-  stderr = ""
-  constructor(dir: string) {
-    this.child = spawn(process.execPath, [CLI, "dev", "--json", "--port", "0"], { cwd: dir, env })
-    let buffer = ""
-    this.child.stdout.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString()
-      let newline: number
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, newline)
-        buffer = buffer.slice(newline + 1)
-        if (line.trim()) this.events.push(JSON.parse(line))
-      }
-    })
-    this.child.stderr.on("data", (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-16_384) })
-  }
-  async next(kind: string, from: number, timeoutMs = 90_000): Promise<Event> {
-    const deadline = Date.now() + timeoutMs
-    for (;;) {
-      const found = this.events.slice(from).find((event) => event.event === kind)
-      if (found) return found
-      if (this.child.exitCode !== null) throw new Error(`norn dev exited ${this.child.exitCode} waiting for ${kind}: ${JSON.stringify(this.events)}\n${this.stderr}`)
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${kind}: ${JSON.stringify(this.events)}\n${this.stderr}`)
-      await new Promise((wake) => setTimeout(wake, 250))
-    }
-  }
-  async stop(): Promise<void> {
-    if (this.child.exitCode !== null) return
-    const exited = new Promise((done) => this.child.on("exit", done))
-    this.child.kill("SIGTERM")
-    await exited
-  }
-}
 
 test("a pack installs live on norn dev: broken pack refused, the pack installs, a lossy batch refused, a correct one accepted", async () => {
   if (!native) return
@@ -74,7 +34,7 @@ test("a pack installs live on norn dev: broken pack refused, the pack installs, 
     rmSync(join(dir, "src"), { recursive: true, force: true })
 
     dev = new Dev(dir)
-    const ready = await dev.next("ready", 0)
+    const ready = await dev.next("ready", 0, 90_000)
     const serving = ready.active.version
     const token = readFileSync(join(dir, ".norn/dev.token"), "utf8").trim()
     const query = `orgId=${ready.scope.orgId}&environmentId=${ready.scope.environmentId}`

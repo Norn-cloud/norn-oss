@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{Diagnostic, DiagnosticRemediation, DiagnosticSeverity, JsonValue};
 
+mod declarations;
 mod link;
 mod link_registry;
+use declarations::{MappingFields, MappingTarget, TermDeclaration, TermRelations};
 pub(crate) use link::validate_link_payload;
 pub use link_registry::{LinkCoverage, validate_link_registry};
 
@@ -914,9 +916,12 @@ fn validate_terms(
             term_id,
             term_kind,
             status,
-            parent,
-            superseded_by,
-            domain,
+            relations:
+                TermRelations {
+                    parent,
+                    superseded_by,
+                    domain,
+                },
         } = validate_term_declaration(term, &path, diagnostics, artifact_id);
         if let Some(kind) = term_kind.as_deref() {
             match &domain {
@@ -2093,15 +2098,6 @@ fn validate_shape_field_type(
     }
 }
 
-struct TermDeclaration {
-    term_id: Option<String>,
-    term_kind: Option<String>,
-    status: Option<String>,
-    parent: Option<String>,
-    superseded_by: Option<String>,
-    domain: Option<String>,
-}
-
 fn validate_term_identity(
     term: &BTreeMap<String, JsonValue>,
     path: &str,
@@ -2226,9 +2222,11 @@ fn validate_term_declaration(
         term_id,
         term_kind,
         status,
-        parent,
-        superseded_by,
-        domain,
+        relations: TermRelations {
+            parent,
+            superseded_by,
+            domain,
+        },
     }
 }
 
@@ -2304,12 +2302,6 @@ struct MappingRecord {
     source_id: Option<String>,
     superseded_by: Option<String>,
     path: String,
-}
-struct MappingFields {
-    term_id: Option<String>,
-    source_id: Option<String>,
-    relation: Option<String>,
-    superseded_by: Option<String>,
 }
 
 fn validate_mapping_identity(
@@ -2541,8 +2533,7 @@ fn validate_mapping_record(
         );
     }
     let fields = MappingFields {
-        term_id,
-        source_id,
+        target: MappingTarget { term_id, source_id },
         relation,
         superseded_by,
     };
@@ -2602,7 +2593,7 @@ fn validate_exact_mapping(
     }
 
     if exact {
-        if let Some(term_id) = fields.term_id.as_deref()
+        if let Some(term_id) = fields.target.term_id.as_deref()
             && terms.get(term_id).map(String::as_str) != Some("active")
         {
             diagnostics.push(diagnostic(
@@ -2613,8 +2604,10 @@ fn validate_exact_mapping(
             ));
         }
         if fields.superseded_by.is_none()
-            && let (Some(term_id), Some(source_id)) =
-                (fields.term_id.clone(), fields.source_id.clone())
+            && let (Some(term_id), Some(source_id)) = (
+                fields.target.term_id.clone(),
+                fields.target.source_id.clone(),
+            )
             && !exact_pairs.insert((term_id, source_id))
         {
             diagnostics.push(diagnostic(

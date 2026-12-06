@@ -222,7 +222,9 @@ fn diagnostics(owner: &ArtifactEnvelope, findings: Vec<Finding>) -> Vec<Diagnost
             message: finding.message,
             span: Some(Span::pointer(finding.pointer)),
             artifact_id: Some(owner.artifact_id.clone()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: norn_checker::RemediationHint::Suggested(
+                DiagnosticRemediation::FixDefinition,
+            ),
         })
         .collect()
 }

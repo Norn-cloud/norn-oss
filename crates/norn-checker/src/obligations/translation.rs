@@ -226,7 +226,7 @@ fn invariants(
     pool: &[ArtifactEnvelope],
     object: &EffectiveObjectType,
 ) -> Lowered<Vec<ZenExpression>> {
-    if !object.has_invariants {
+    if !object.invariants.is_declared() {
         return Ok(Vec::new());
     }
     demand(
@@ -335,7 +335,9 @@ fn lower(view: &ScopedView<'_>, id: &str) -> Lowered<Queries> {
     };
     let (source, target) = (object(&law.subject)?, object(target_type)?);
     demand(
-        !target.has_links && target.lifecycles.is_empty() && target.owned_collections.is_empty(),
+        !target.links.is_declared()
+            && target.lifecycles.is_empty()
+            && target.owned_collections.is_empty(),
         "target links, lifecycles and collections are unsupported",
     )?;
     demand(

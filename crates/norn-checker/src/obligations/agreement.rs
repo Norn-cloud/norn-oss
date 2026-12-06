@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
 pub use rules::{
-    Rule, RuleKind, Verdict, fields, rules, rules_with_pin_findings, verdict, verdict_with,
+    Rule, RuleEnforcement, RuleKind, RuleProtection, Verdict, fields, rules,
+    rules_with_pin_findings, verdict, verdict_with,
 };
 
 /// The largest decimal coefficient the evaluator holds: `2^96 - 1`.
