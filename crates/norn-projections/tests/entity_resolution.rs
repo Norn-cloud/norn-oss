@@ -29,10 +29,14 @@ fn rec(id: &str, name: &str, city: &str, phone: &str, amt: &str) -> Rec {
 
 #[test]
 fn arabic_normalization_and_multilingual_comparators_match_canonical_forms() {
-    assert_eq!(normalize_text("أحمد محمد"), normalize_text("احمد محمّد"));
-    assert_eq!(normalize_text("أحمد محمد"), "احمد محمد");
-    assert_eq!(normalize_text("١٢٣"), "123");
-    assert_eq!(normalize_text("فاطمة موسى — ١٢٣"), "فاطمه موسي 123");
+    for (input, normalized) in [
+        ("أحمد محمد", "احمد محمد"),
+        ("احمد محمّد", "احمد محمد"),
+        ("١٢٣", "123"),
+        ("فاطمة موسى — ١٢٣", "فاطمه موسي 123"),
+    ] {
+        assert_eq!(normalize_text(input), normalized);
+    }
     assert_eq!(jaro_winkler_similarity("أحمد محمد", "احمد محمّد"), 1.0);
     assert_eq!(normalized_levenshtein_similarity("١٢٣", "123"), 1.0);
     assert_eq!(token_jaccard_similarity("محمد أحمد", "احمد محمّد"), 1.0);
@@ -107,16 +111,13 @@ fn fellegi_sunter_em_recovers_duplicates_emits_proposals_and_preserves_reversibl
     assert!(props.iter().all(|p| p.status == PS::SuggestedNotAdmitted));
     let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
     let clusters = cluster_proposals(&ids, &props, 0.90);
-    assert!(
-        clusters
-            .iter()
-            .all(|c| c.status == PS::SuggestedNotAdmitted)
-    );
-    assert!(
-        clusters
-            .iter()
-            .any(|c| c.cluster_id == "cluster:r1" && c.member_ids == ["r1", "r2"])
-    );
+    let suggested = clusters
+        .iter()
+        .all(|cluster| cluster.status == PS::SuggestedNotAdmitted);
+    let duplicate = clusters
+        .iter()
+        .any(|cluster| cluster.cluster_id == "cluster:r1" && cluster.member_ids == ["r1", "r2"]);
+    assert!(suggested && duplicate);
     let mut store = EntityLineageStore::new(&ids)?;
     let merge = store.apply_merge(&MergeRequest {
         decision_id: "merge-1".into(),
@@ -169,16 +170,10 @@ fn vector_index_retrieves_exact_and_quantized_top_k_deterministically() -> TestR
     assert!(quant.storage_bytes_estimate() < full.storage_bytes_estimate());
 
     let q = [1.0, 0.02, 0.0, 0.0];
-    let h_full = full.search_exact(&q, 4)?;
-    let h_quant = quant.search_exact(&q, 4)?;
-    assert_eq!(
-        hit_ids(&h_full),
-        ["doc-a", "doc-b", "doc-tie-1", "doc-tie-2"]
-    );
-    assert_eq!(
-        hit_ids(&h_quant),
-        ["doc-a", "doc-b", "doc-tie-1", "doc-tie-2"]
-    );
+    let expected = ["doc-a", "doc-b", "doc-tie-1", "doc-tie-2"];
+    for index in [&full, &quant] {
+        assert_eq!(hit_ids(&index.search_exact(&q, 4)?), expected);
+    }
     assert_eq!(hit_ids(&quant.search_ann(&q, 2, 10)?), ["doc-a", "doc-b"]);
 
     let l2 = VectorIndex::build(&entries, DM::L2, QM::FullPrecision)?;

@@ -13,13 +13,9 @@ use norn_projections::mcp::{McpProjectionError, action_tool};
 use serde_json::{Value, json};
 
 const REORDER_JSON: &str = include_str!("../../../fixtures/ir/retail-reorder.action.json");
-fn action_from_fixture(source: &str) -> ActionRoot {
-    let envelope: Value = serde_json::from_str(source).expect("fixture should parse");
-    serde_json::from_value(envelope["payload"].clone()).expect("payload should be an ActionRoot")
-}
-
 fn fixture_action() -> ActionRoot {
-    action_from_fixture(REORDER_JSON)
+    let envelope: Value = serde_json::from_str(REORDER_JSON).expect("fixture should parse");
+    serde_json::from_value(envelope["payload"].clone()).expect("payload should be an ActionRoot")
 }
 
 fn ann(action: &ActionRoot) -> McpToolAnnotations {
@@ -29,10 +25,6 @@ fn ann(action: &ActionRoot) -> McpToolAnnotations {
         .expect("ann")
 }
 
-fn set_schema(action: &mut ActionRoot, value: Value) {
-    action.input_schema = serde_json::from_value(value).expect("schema decodes");
-}
-
 fn command(operation: &str) -> ActionCommand {
     let mut value =
         json!({"connector": "erpnext", "operation": operation, "doctype": "Purchase Request"});
@@ -40,22 +32,6 @@ fn command(operation: &str) -> ActionCommand {
         value["name"] = json!("input.requestId");
     }
     serde_json::from_value(value).expect("command should decode")
-}
-
-/// The destructive predicate from `origin/main` before outbound-command risks were projected.
-fn legacy_destructive(action: &ActionRoot) -> bool {
-    let read_only = !action.ledgered && action.effect_program.is_none() && action.writes.is_empty();
-    let additive = action.effect_program.as_ref().map_or_else(
-        || {
-            !action.writes.is_empty()
-                && action
-                    .writes
-                    .iter()
-                    .all(|w| w.change == WriteChange::Created)
-        },
-        |p| !p.changes().contains(&WriteChange::Modified),
-    );
-    !read_only && !additive
 }
 
 #[test]
@@ -96,7 +72,7 @@ fn upsert_create_only() -> ActionEffectProgram {
 #[test]
 fn non_object_input_schema_does_not_project() {
     let mut action = fixture_action();
-    set_schema(&mut action, json!({ "type": "string" }));
+    action.input_schema = serde_json::from_value(json!({"type": "string"})).expect("schema");
     assert_eq!(
         action_tool(&action),
         Err(McpProjectionError::InputSchemaNotObject)

@@ -39,11 +39,7 @@ fn lp(variables: Vec<V>, constraints: Vec<C>, objective: O) -> LinearProgram {
 }
 
 fn milp(variables: Vec<V>, constraints: Vec<C>, objective: O) -> MilpProblem {
-    MilpProblem {
-        variables,
-        constraints,
-        objective,
-    }
+    lp(variables, constraints, objective).into()
 }
 
 fn lex(variables: Vec<V>, stages: Vec<LexicographicStage>) -> LexicographicProblem {
@@ -158,37 +154,39 @@ fn po_otb_budget_lp_enforces_exact_rockafellar_uryasev_cvar_cash_trough() -> Tes
 
 #[test]
 fn lexicographic_safety_floor_strictly_dominates_profit_and_bridges_goal_spec() -> TestResult {
-    let o1 = goal_obj(
-        "o.p",
-        "g.ops",
-        "dept.profit",
-        T::OperationalTarget,
-        None,
-        1_000_000,
-    );
-    let o2 = goal_obj(
-        "o.c",
-        "g.safe",
-        "care.hours",
-        T::SafetyHarmFloor,
-        Some(60),
-        1,
-    );
+    let objectives = [
+        (
+            "o.p",
+            "g.ops",
+            "dept.profit",
+            T::OperationalTarget,
+            None,
+            1_000_000,
+        ),
+        (
+            "o.c",
+            "g.safe",
+            "care.hours",
+            T::SafetyHarmFloor,
+            Some(60),
+            1,
+        ),
+    ]
+    .into_iter()
+    .map(|(id, goal, metric, tier, cap, weight)| goal_obj(id, goal, metric, tier, cap, weight))
+    .collect();
     let goal_tiers = BTreeMap::from([
         ("g.safe".into(), T::SafetyHarmFloor),
         ("g.ops".into(), T::OperationalTarget),
     ]);
     let input = GoalProgramInput {
         goal_tiers,
-        objectives: vec![o1, o2],
+        objectives,
         ..Default::default()
     };
     let spec = compile_optimization_problem(&input)?;
-    let extra = [C::le(
-        "cap",
-        [("care.hours", 1.0), ("dept.profit", 1.0)],
-        100.0,
-    )];
+    let shared = [("care.hours", 1.0), ("dept.profit", 1.0)];
+    let extra = [C::le("cap", shared, 100.0)];
     let lex_p = lower_spec_to_lexicographic(&spec, &extra, &BTreeMap::new())?;
     let out = solve_optimization_spec(&spec, &extra, &BTreeMap::new(), &SolverConfig::default())?;
     let tiers: Vec<T> = out.stages.iter().map(|s| s.tier).collect();
@@ -305,8 +303,6 @@ fn fail_closed_statuses_and_deterministic_receipt_commitments() -> TestResult {
         R::from_milp_outcome(&prob, &o1, None, Vec::new())?,
         R::from_milp_outcome(&prob, &o2, None, Vec::new())?,
     );
-    assert_eq!(r1.problem_sha256, r2.problem_sha256);
-    assert_eq!(r1.receipt_sha256, r2.receipt_sha256);
     assert_eq!(r1.to_canonical_json_bytes()?, r2.to_canonical_json_bytes()?);
     assert!(r1.optimality_gap == Some(0.0) && r1.max_constraint_violation <= 1e-8);
 

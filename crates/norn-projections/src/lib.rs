@@ -6,6 +6,9 @@ pub mod data_science;
 /// Pure-Rust Ring-0 Fellegi-Sunter Entity Resolution with Arabic/multilingual
 /// normalization, governed lineage clustering, and deterministic vector ANN.
 pub mod entity_resolution;
+/// Deterministic ontology compilers over governed snapshots and ledger records.
+#[cfg(feature = "data-science")]
+pub mod intelligence;
 pub mod interop;
 pub mod lifecycle;
 pub mod lineage;

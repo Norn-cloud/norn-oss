@@ -23,10 +23,8 @@ fn tcfg(season_length: usize, min_train_len: usize) -> TCfg {
 }
 
 fn close(actual: f64, expected: f64, tol: f64, label: &str) {
-    assert!(
-        (actual - expected).abs() <= tol,
-        "{label}: {actual} != {expected}"
-    );
+    let distance = (actual - expected).abs();
+    assert!(distance <= tol, "{label}: {actual} != {expected}");
 }
 
 fn life(id: &str, started_at: f64, ended_at: Option<f64>) -> Life {
@@ -81,11 +79,8 @@ fn base_study(id: &str) -> Audit {
 #[test]
 fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
     bounds("commerce.Invoice", "days_to_pay", Some("status == 'open'")).validate()?;
-    assert!(
-        bounds("commerce.Invoice", "days_to_pay", None)
-            .validate()
-            .is_err()
-    );
+    let unbounded = bounds("commerce.Invoice", "days_to_pay", None);
+    assert!(unbounded.validate().is_err());
 
     let obs = derive_lifecycle_observations(&[
         life("inv-1", 0.0, Some(10.0)),
@@ -94,23 +89,21 @@ fn kaplan_meier_and_weibull_survival_match_analytic_lifecycles() -> TestResult {
         life("inv-4", 0.0, Some(45.0)),
     ])?;
     let curve = kaplan_meier(&obs)?;
-    assert_eq!(
-        (
-            curve.total_observations,
-            curve.total_events,
-            curve.total_censored
-        ),
-        (4, 2, 2)
-    );
+    assert_eq!(curve.total_observations, 4);
+    assert_eq!(curve.total_events, 2);
+    assert_eq!(curve.total_censored, 2);
     assert_eq!(curve.median_survival, Some(20.0));
-    let (p0, p1) = (
-        curve.points.first().ok_or("p0")?,
-        curve.points.get(1).ok_or("p1")?,
-    );
-    close(p0.survival, 0.75, 1e-12, "S(10)");
-    close(p0.greenwood_variance, 3.0 / 64.0, 1e-12, "Var(S(10))");
-    close(p1.survival, 0.375, 1e-12, "S(20)");
-    close(p1.greenwood_variance, 21.0 / 256.0, 1e-12, "Var(S(20))");
+    let expected = [(0.75, 3.0 / 64.0), (0.375, 21.0 / 256.0)];
+    assert_eq!(curve.points.len(), expected.len());
+    for (point, (survival, variance)) in curve.points.iter().zip(expected) {
+        close(point.survival, survival, 1e-12, "survival point");
+        close(
+            point.greenwood_variance,
+            variance,
+            1e-12,
+            "Greenwood variance",
+        );
+    }
     for (t, s) in [(5.0, 1.0), (15.0, 0.75), (25.0, 0.375)] {
         close(curve.survival_at(t), s, 1e-12, "step S(t)");
     }
@@ -274,10 +267,8 @@ fn split_conformal_aci_shift_coverage_and_drift_detection() -> TestResult {
         min_observations: 10,
         two_sided: true,
     };
-    let alert = detect_changepoints(&stream, &ph)?
-        .into_iter()
-        .next()
-        .ok_or("drift alert")?;
+    let alerts = detect_changepoints(&stream, &ph)?;
+    let alert = alerts.first().ok_or("drift alert")?;
     assert_eq!(alert.direction, DriftDirection::Upward);
     assert!((35..=55).contains(&alert.detected_at));
 
@@ -304,97 +295,73 @@ fn study_with(id: &str, f: impl FnOnce(&mut Audit)) -> Audit {
 
 #[test]
 fn statistical_checker_refuses_all_six_failure_modes_and_emits_receipt() -> TestResult {
-    let clean = study_with("study-clean", |s| {
-        s.right_censored_count = 12;
-        s.observation_bounds = Some(bounds(
-            "retail.DailySales",
-            "units_sold",
-            Some("stock_end == 0"),
-        ));
-    });
-    let (r1, r2) = (
-        check_statistical_study(&clean)?,
-        check_statistical_study(&clean)?,
-    );
-    assert_eq!(
-        (r1.verdict, r1.evidence_level),
-        (V::Admitted, E::BoundedObservational)
-    );
+    type CheckCase = (Code, fn(&mut Audit));
+    let mut clean = base_study("study-clean");
+    clean.right_censored_count = 12;
+    let censoring = bounds("retail.DailySales", "units_sold", Some("stock_end == 0"));
+    clean.observation_bounds = Some(censoring);
+    let r1 = check_statistical_study(&clean)?;
+    let again = check_statistical_study(&clean)?;
+    assert_eq!(r1.verdict, V::Admitted);
+    assert_eq!(r1.evidence_level, E::BoundedObservational);
     assert_eq!(r1.checker_version, DATA_SCIENCE_CHECKER_VERSION);
-    assert_eq!(
-        (&r1.study_sha256, &r1.receipt_sha256),
-        (&r2.study_sha256, &r2.receipt_sha256)
-    );
-    assert!(r1.canonical_json()?.contains(&r1.receipt_sha256));
+    let canonical = r1.canonical_json()?;
+    assert_eq!(canonical, again.canonical_json()?);
+    assert!(canonical.contains(&r1.receipt_sha256));
 
-    let exp_ok = study_with("exp-ok", |s| {
-        s.experiment = Some(exp("pricing-ab", Some("a".repeat(64)), vec![1005, 995]));
-    });
+    let mut exp_ok = base_study("exp-ok");
+    exp_ok.experiment = Some(exp("pricing-ab", Some("a".repeat(64)), vec![1005, 995]));
     let ok = check_statistical_study(&exp_ok)?;
-    assert_eq!(
-        (ok.verdict, ok.evidence_level),
-        (V::Admitted, E::PreregisteredRandomized)
-    );
+    assert_eq!(ok.verdict, V::Admitted);
+    assert_eq!(ok.evidence_level, E::PreregisteredRandomized);
     assert!(ok.srm_p_value.unwrap_or(0.0) > 0.5);
 
-    let cases: Vec<(Audit, Code)> = vec![
-        (
-            study_with("leak", |s| s.training_knowledge_times.push(105)),
-            Code::TemporalLeakage,
-        ),
-        (
-            study_with("censor", |s| s.right_censored_count = 14),
-            Code::UnhandledCensoring,
-        ),
-        (
-            study_with("np", |s| (s.sample_size, s.predictor_count) = (40, 5)),
-            Code::InsufficientSampleRatio,
-        ),
-        (
-            study_with("vif", |s| {
-                s.design_matrix = (0..20)
-                    .map(|i| {
-                        vec![
-                            f64::from(i),
-                            2.0 * f64::from(i) + 0.01 * (f64::from(i) * 1.1).sin(),
-                        ]
-                    })
-                    .collect();
-            }),
-            Code::SevereCollinearity,
-        ),
-        (
-            study_with("collider", |s| {
-                s.control_variables.push("fulfillment_delay".into());
-            }),
-            Code::PostTreatmentCollider,
-        ),
-        (
-            study_with("srm", |s| {
-                s.experiment = Some(exp("srm-55-45", None, vec![1100, 900]));
-            }),
-            Code::SampleRatioMismatch,
-        ),
+    let cases: [CheckCase; 5] = [
+        (Code::TemporalLeakage, |study| {
+            study.training_knowledge_times.push(105);
+        }),
+        (Code::UnhandledCensoring, |study| {
+            study.right_censored_count = 14;
+        }),
+        (Code::InsufficientSampleRatio, |study| {
+            (study.sample_size, study.predictor_count) = (40, 5);
+        }),
+        (Code::SevereCollinearity, |study| {
+            study.design_matrix = (0..20)
+                .map(|i| {
+                    let x = f64::from(i);
+                    vec![x, 2.0 * x + 0.01 * (x * 1.1).sin()]
+                })
+                .collect();
+        }),
+        (Code::PostTreatmentCollider, |study| {
+            study.control_variables.push("fulfillment_delay".into());
+        }),
     ];
-    for (study, code) in &cases {
-        let rec = check_statistical_study(study)?;
-        assert_eq!((rec.verdict, rec.evidence_level), (V::Refused, E::None));
-        assert!(
-            rec.findings
-                .iter()
-                .any(|f| f.code == *code && f.severity == Sev::Refusal)
-        );
-    }
-    let srm_r = check_statistical_study(&cases.last().ok_or("srm")?.0)?;
-    close(srm_r.srm_chi_squared.unwrap_or(0.0), 20.0, 1e-10, "chi2");
-    assert!(
-        srm_r.srm_p_value.unwrap_or(1.0) < 1e-4 && chi_squared_survival_p_value(20.0, 1) < 1e-4
-    );
-    assert!(
-        srm_r
+    let assert_refusal = |receipt: &norn_projections::AnalysisReceipt, code| {
+        assert_eq!(receipt.verdict, V::Refused);
+        assert_eq!(receipt.evidence_level, E::None);
+        let found = receipt
             .findings
             .iter()
-            .any(|f| f.code == Code::MissingPreregistration)
-    );
+            .any(|f| f.code == code && f.severity == Sev::Refusal);
+        assert!(found, "{code:?}");
+    };
+    for (code, edit) in cases {
+        let study = study_with("study-refused", edit);
+        assert_refusal(&check_statistical_study(&study)?, code);
+    }
+    let mut srm = base_study("srm");
+    srm.experiment = Some(exp("srm-55-45", None, vec![1100, 900]));
+    let srm_r = check_statistical_study(&srm)?;
+    assert_refusal(&srm_r, Code::SampleRatioMismatch);
+    close(srm_r.srm_chi_squared.unwrap_or(0.0), 20.0, 1e-10, "chi2");
+    assert!(srm_r.srm_p_value.unwrap_or(1.0) < 1e-4);
+    assert!(chi_squared_survival_p_value(20.0, 1) < 1e-4);
+    let unregistered = srm_r
+        .findings
+        .iter()
+        .any(|finding| finding.code == Code::MissingPreregistration);
+    assert!(unregistered);
     Ok(())
 }
