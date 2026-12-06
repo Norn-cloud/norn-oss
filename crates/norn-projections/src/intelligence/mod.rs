@@ -10,9 +10,12 @@ pub mod bench;
 pub mod blast_radius;
 pub mod causal;
 pub mod compliance;
+pub mod digital_twin;
+pub mod hierarchical;
 pub mod ocel;
 pub mod optimize_compiler;
 pub mod reconcile;
+pub mod stochastic;
 pub mod survival;
 pub mod variance;
 

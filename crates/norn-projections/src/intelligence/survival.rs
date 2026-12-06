@@ -100,9 +100,9 @@ fn observation(
         .transpose()?
         .filter(|duration| *duration <= censoring);
     let duration = event_duration.unwrap_or(censoring);
-    let high = u32::try_from(duration >> 32).map_err(|_| IntelligenceError::Arithmetic)?;
+    let high = u32::try_from(duration >> 32).map_err(|_error| IntelligenceError::Arithmetic)?;
     let low = u32::try_from(duration & u64::from(u32::MAX))
-        .map_err(|_| IntelligenceError::Arithmetic)?;
+        .map_err(|_error| IntelligenceError::Arithmetic)?;
     Ok(CensoredObservation {
         id: run.id.clone(),
         duration: f64::from(high) * 4_294_967_296.0 + f64::from(low),
