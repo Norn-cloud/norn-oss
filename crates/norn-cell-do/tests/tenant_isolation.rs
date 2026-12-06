@@ -491,6 +491,7 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
     } = ids;
     let action = ACTION;
     let target = json!({"type": kind, "id": object});
+    let trace = |q: Value| json!({"question": q, "lineageRef": object, "bucket": 0});
     vec![
         ("norn_catalog", json!({})),
         ("norn_inbox", json!({})),
@@ -511,21 +512,18 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ("norn_question_catalog", json!({})),
         ("norn_list_metrics", json!({})),
         ("norn_answer", json!({"question": question})),
-        (
-            "norn_trace_answer",
-            json!({"question": question, "lineageRef": object, "bucket": 0}),
-        ),
+        ("norn_trace_answer", trace(json!(question))),
         ("norn_evaluate", json!({"question": {}})),
-        (
-            "norn_trace_evaluated",
-            json!({"question": {}, "lineageRef": object, "bucket": 0}),
-        ),
+        ("norn_trace_evaluated", trace(json!({}))),
         (
             "norn_propose_definition",
             json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}}),
         ),
         ("norn_optimize", json!({"kind": "lp"})),
-        ("norn_compose_questions", json!({"sql": "SELECT 1", "inputs": []})),
+        (
+            "norn_compose_questions",
+            json!({"sql": "SELECT 1", "inputs": []}),
+        ),
         (
             "norn_call_action",
             json!({"action": action, "input": {"id": object}}),

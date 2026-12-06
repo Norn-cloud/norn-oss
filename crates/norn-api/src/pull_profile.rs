@@ -46,11 +46,16 @@ pub(super) fn project_page(
                 FeedMode::FullSnapshot => {
                     payload.insert(field.clone(), project(item, pointer, index, &shape)?);
                 }
-                FeedMode::Patch => {
-                    if let Some(value) = project_patch(item, field, pointer, &shape)? {
-                        payload.insert(field.clone(), value);
+                FeedMode::Patch => match pointer.split_once(':') {
+                    Some(("literal" | "json" | "digest" | "index" | "epoch-ms" | "param", _)) => {
+                        payload.insert(field.clone(), project(item, pointer, index, &shape)?);
                     }
-                }
+                    _ => {
+                        if let Some(value) = project_patch(item, field, pointer, &shape)? {
+                            payload.insert(field.clone(), value);
+                        }
+                    }
+                },
             }
         }
         ids.push(exact_keyset_id(id));
@@ -155,16 +160,30 @@ impl PullProfile {
             #[serde(borrow, default)]
             extensions: Option<BTreeMap<String, &'a serde_json::value::RawValue>>,
         }
+        #[derive(Deserialize)]
+        struct PollProbe {
+            #[serde(default)]
+            source: Option<Value>,
+            #[serde(default)]
+            pipeline: Option<Value>,
+        }
         let payload: RawPayload<'_> = serde_json::from_str(payload_json)
             .map_err(|error| PullError::Profile(error.to_string()))?;
         let Some(extensions) = payload.extensions else {
             return Ok(None);
         };
-        let raw = match (extensions.get(PULL_EXTENSION_KEY), extensions.get(POLL)) {
-            (Some(pull), _) => pull,
-            (None, Some(poll)) => poll,
+        let (raw, is_poll) = match (extensions.get(PULL_EXTENSION_KEY), extensions.get(POLL)) {
+            (Some(pull), _) => (pull, false),
+            (None, Some(poll)) => (poll, true),
             (None, None) => return Ok(None),
         };
+        if is_poll
+            && let Ok(probe) = serde_json::from_str::<PollProbe>(raw.get())
+            && probe.source.is_none()
+            && probe.pipeline.is_none()
+        {
+            return Ok(None);
+        }
         let profile: Self = serde_json::from_str(raw.get()).map_err(|error| {
             PullError::Profile(format!(
                 "the connector needs a source, pipeline and executable feeds: {error}"

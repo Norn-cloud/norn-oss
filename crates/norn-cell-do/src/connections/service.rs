@@ -1332,20 +1332,13 @@ impl<E: SqlEngine> Connections<E> {
         };
         let provider = self.provider(&tokens.provider)?;
         let client = self.client(provider, &tokens.params, true)?;
-        let status = std::cell::Cell::new(None);
         let refreshed = client
             .exchange_refresh_token(&RefreshToken::new(refresh))
-            .request(&|request| {
-                let response = self.egress.send_direct(request)?;
-                status.set(Some(response.status()));
-                Ok(response)
-            })
+            .request(&|request| self.egress.send_direct(request))
             .map_err(oauth_error);
         let response = match refreshed {
             Ok(response) => response,
-            Err(ConnError::Provider("invalid_grant"))
-                if status.get() == Some(http::StatusCode::BAD_REQUEST) =>
-            {
+            Err(ConnError::Provider("invalid_grant")) => {
                 return self
                     .mark_refresh_failure(
                         actor,

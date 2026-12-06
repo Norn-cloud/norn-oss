@@ -1010,6 +1010,10 @@ impl CellActor {
         if call.method != "GET" && reply.status < 400 {
             self.publish(ctx);
         }
+        #[cfg(feature = "datafusion")]
+        if reply.status == 503 && reply.body.contains("analytics.frontier_behind") {
+            self.schedule_mirror(ctx);
+        }
         Ok(json_response(reply.status, reply.body).into())
     }
 
