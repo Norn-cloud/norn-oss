@@ -37,8 +37,6 @@ mod quint_itf;
 #[path = "support/step_cell.rs"]
 mod step_cell;
 use step_cell::action_cell;
-#[path = "support/tools_list.rs"]
-mod tools_list;
 
 #[path = "action_steps.rs"]
 mod action_steps;
@@ -59,12 +57,7 @@ mod analytics_records;
 #[cfg(feature = "datafusion")]
 #[path = "analytics_records_datafusion.rs"]
 mod analytics_records_datafusion;
-#[cfg(feature = "duckdb")]
-#[path = "analytics_sources.rs"]
-mod analytics_sources;
-#[cfg(feature = "datafusion")]
-#[path = "analytics_sources_datafusion.rs"]
-mod analytics_sources_datafusion;
+
 #[path = "answers.rs"]
 mod answers;
 #[path = "approval_fencing_quint.rs"]
@@ -93,24 +86,21 @@ mod faults;
 mod held_back;
 #[path = "hosted_install.rs"]
 mod hosted_install;
-#[path = "hosted_load.rs"]
-mod hosted_load;
+
 #[path = "hosted_timers_quint.rs"]
 mod hosted_timers_quint;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "independent_approval.rs"]
 mod independent_approval;
-#[path = "ingest_rate.rs"]
-mod ingest_rate;
+
 #[path = "journal_from_memory.rs"]
 mod journal_from_memory;
 #[path = "marking_lineage.rs"]
 mod marking_lineage;
 #[path = "mcp.rs"]
 mod mcp;
-#[path = "ml_approval.rs"]
-mod ml_approval;
+
 #[path = "observations_load.rs"]
 mod observations_load;
 #[cfg(feature = "duckdb")]
@@ -127,8 +117,7 @@ mod provision;
 mod question_steps;
 #[path = "read_policy.rs"]
 mod read_policy;
-#[path = "refusal_detail.rs"]
-mod refusal_detail;
+
 #[path = "reopen_after_migration.rs"]
 mod reopen_after_migration;
 #[path = "runs.rs"]

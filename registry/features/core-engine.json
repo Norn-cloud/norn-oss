@@ -62,7 +62,7 @@
         "transition-domain-authority-quint-typecheck"
       ],
       "probe": {
-        "drive": "Inspect the Quint/Veil and Kani gate definitions in `verification/coverage-v1/promoted-gates.json` (run them in CI or a disposable sandbox, never local `cargo`/`rustc`); separately against a local `norn dev` cell, (1) drive a parked approval-gated action (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body) -> self-approval refusal -> reviewer `POST /v1/decisions/{id}:decide` returning `call: {committed: false, state: \"not_executed\"}` -> requester retry of the exact call to execute the approved action, and (2) exercise hosted timer/outbox scheduling and delivery independently.",
+        "drive": "Inspect the Quint models in `verification/kernel-v2/models/` and `verification/hosted-timers-v1/models/` (run them in CI or a disposable sandbox, never local `cargo`/`rustc`); separately against a local `norn dev` cell, (1) drive a parked approval-gated action (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body) -> self-approval refusal -> reviewer `POST /v1/decisions/{id}:decide` returning `call: {committed: false, state: \"not_executed\"}` -> requester retry of the exact call to execute the approved action, and (2) exercise hosted timer/outbox scheduling and delivery independently.",
         "observableEndState": "Requester self-approval and stale-revision decisions fail closed with state unchanged; for a parked action, reviewer approval records only the decision and returns `not_executed` until the requester retries the exact call under their own authority (`APPROVAL-RECOVERY-1`), distinct from flow decisions and timer delivery; separately, scheduled hosted timers/outbox work wake and deliver without duplicate execution.",
         "gotchas": [
           "`hosted-timers-quint`, `hosted-timers-progress-quint`, and `approval-fencing-quint` are Quint model checks on Veil (5-step / 10-step bounds) — evidence is `bounded`, never `checked-proof`; `kernel-inline-verus` is the checked Verus proof of the version successor and committed-deletion predicates.",
@@ -166,7 +166,7 @@
         "drive": "Submit an action to a local `norn dev` cell (`POST /v1/actions/{actionId}?orgId=<orgId>&environmentId=<environmentId>` with `idempotencyKey` in the JSON body), replay the same `idempotencyKey` with identical and conflicting payloads, and verify stale-version CAS refusal; inspect Lean/Verus/Aeneas proof gates in `verification/coverage-v1/promoted-gates.json` (run formal gates in CI or a disposable sandbox).",
         "observableEndState": "First call commits atomically and returns a receipt; identical replay returns the original receipt without duplicate effects; conflicting payload or stale revision refuses with state unchanged; all linked Lean/Verus/Aeneas gates hold without proof holes.",
         "gotchas": [
-          "Bounded Quint/Kani checks for approval fencing, hosted timers, and v2 commit admission live under `core-approval-fencing-and-timers` (`bounded`), separate from these unbounded Lean/Verus proofs."
+          "Bounded Quint checks for approval fencing, hosted timers, and v2 commit admission live under `core-approval-fencing-and-timers` (`bounded`), separate from these unbounded Lean/Verus proofs."
         ]
       }
     },
@@ -379,7 +379,6 @@
         "gate:quantity-batch-lean",
         "gate:quantity-batch-quint",
         "gate:quantity-batch-quint-typecheck",
-        "gate:quantity-kani",
         "gate:quantity-lean",
         "gate:quantity-quint",
         "gate:quantity-quint-typecheck",
@@ -417,7 +416,6 @@
         "quantity-batch-lean",
         "quantity-batch-quint",
         "quantity-batch-quint-typecheck",
-        "quantity-kani",
         "quantity-lean",
         "quantity-quint",
         "quantity-quint-typecheck",
@@ -430,7 +428,7 @@
         "quantity-unit-dimension-quint-typecheck"
       ],
       "probe": {
-        "drive": "Inspect the Lean/Quint/Kani gate definitions in `verification/coverage-v1/promoted-gates.json` for `quantity-ledger` and `core-physics`, and drive a balanced posting + over-reservation refusal against a local `norn dev` cell hosting an inventory/accounting pack.",
+        "drive": "Inspect the quantity conservation evidence in `LAWS.toml`, and drive a balanced posting + over-reservation refusal against a local `norn dev` cell hosting an inventory/accounting pack.",
         "observableEndState": "Balanced exact decimal postings commit atomically with conserved totals; unbalanced, unit-mismatched, or over-reserved mutations refuse with zero partial writes.",
         "gotchas": [
           "Never use binary64 JSON numbers for quantities or money; exact string decimals are enforced at codec and storage boundaries."

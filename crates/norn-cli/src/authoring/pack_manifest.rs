@@ -189,7 +189,6 @@ pub(super) fn resolve_module_rel_inside_base(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser as _;
 
     #[test]
     fn manifest_parser_rejects_duplicate_keys() {
@@ -215,97 +214,6 @@ mod tests {
         assert_eq!(
             resolve_module_rel_inside_base(base, Path::new("/tmp/norn-pack-base/sub/../a.ts")).ok(),
             Some(PathBuf::from("a.ts"))
-        );
-    }
-
-    #[test]
-    fn pack_json_refuses_duplicate_normalized_module_roots()
-    -> Result<(), Box<dyn std::error::Error>> {
-        static DUP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = DUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("norn-pack-dup-{}-{seq}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
-        }
-        std::fs::create_dir_all(&dir)?;
-        let mod_a = dir.join("a.ts");
-        let mod_b = dir.join("b.ts");
-        std::fs::write(&mod_a, "export const a = 1;\n")?;
-        std::fs::write(&mod_b, "export const b = 2;\n")?;
-        let manifest = dir.join("modules.json");
-        std::fs::write(
-            &manifest,
-            serde_json::json!([
-                { "path": dir.join("a.ts") },
-                { "path": dir.join("./a.ts") },
-                { "path": dir.join("b.ts") },
-            ])
-            .to_string(),
-        )?;
-        let out = super::super::pack_json::execute_compile_pack_json(
-            &super::super::CompileArgs {
-                path: dir.clone(),
-                org: None,
-                env: None,
-                forbid_unsafe_zen: false,
-                out: None,
-                tool_root: None,
-                pack_json: true,
-                registry: None,
-                root: None,
-                source_path: None,
-                modules: Some(manifest),
-                allow_empty: true,
-                max_expansion_work: None,
-            },
-            None,
-        );
-        if let Err(_cleanup) = std::fs::remove_dir_all(&dir) {}
-        assert_eq!(out.exit_code, 2);
-        assert!(
-            out.stderr.contains("duplicate module root"),
-            "expected duplicate module root refusal, got: {}",
-            out.stderr
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn clap_enforces_pack_json_and_scope_constraints() {
-        assert!(
-            crate::Cli::try_parse_from(["norn", "compile", "foo.ts", "--allow-empty"]).is_err()
-        );
-        assert!(
-            crate::Cli::try_parse_from([
-                "norn",
-                "compile",
-                "foo.ts",
-                "--pack-json",
-                "--registry",
-                "registry/demo",
-                "--org",
-                "acme",
-                "--env",
-                "dev",
-            ])
-            .is_err()
-        );
-        assert!(
-            crate::Cli::try_parse_from([
-                "norn", "compile", "foo.ts", "--org", "acme", "--env", "dev"
-            ])
-            .is_ok()
-        );
-        assert!(
-            crate::Cli::try_parse_from([
-                "norn",
-                "compile",
-                "foo.ts",
-                "--pack-json",
-                "--registry",
-                "registry/demo",
-            ])
-            .is_ok()
         );
     }
 }

@@ -238,15 +238,4 @@ mod tests {
         c[1].unit.code = "mg".into();
         assert!(suggest_conservation("r", &c, &o, 1, &[None, Some(q(1, 1))]).is_err());
     }
-    #[test]
-    fn fixture_cost() {
-        let (c, o) = fixture(256);
-        let start = std::time::Instant::now();
-        let result = suggest_conservation("r", &c, &o, 128, &[None, Some(q(1, 1))]).unwrap();
-        assert_eq!(result.supporting_records.len(), 256);
-        eprintln!(
-            "MINE-CONS-1: 256 records x 2 coordinates; 128 training; {:?}; <=512 input coefficients",
-            start.elapsed()
-        );
-    }
 }

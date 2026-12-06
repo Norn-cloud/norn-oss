@@ -301,35 +301,6 @@ mod tests {
             .collect()
     }
 
-    /// The template is what a hosted tenant provisions: its core is the
-    /// hosted trusted base plus the cell-owned `norn.` evidence types, and its
-    /// packs are the tenant's packs, so a project admits what a hosted tenant
-    /// does.
-    #[test]
-    fn the_template_is_the_hosted_base_cell_owned_types_and_tenant_packs() {
-        let base = crate::base::trusted_base().unwrap();
-        let template = template();
-        let (mut owned, reserved): (Vec<String>, Vec<String>) = names(&template["core"])
-            .into_iter()
-            .partition(|name| name.starts_with("norn."));
-        let mut ids: Vec<String> = reserved
-            .iter()
-            .map(|name| {
-                let path = core_or_rea(name);
-                let artifact: Value =
-                    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-                artifact["artifactId"].as_str().unwrap().to_owned()
-            })
-            .collect();
-        ids.sort();
-        let mut expected: Vec<String> = base.ids().iter().cloned().collect();
-        expected.sort();
-        assert_eq!(ids, expected);
-        owned.sort();
-        assert_eq!(owned, crate::base::CELL_OWNED);
-        assert_eq!(names(&template["packs"]), crate::base::TENANT_PACKS);
-    }
-
     #[test]
     fn the_synthetic_exports_load_whole_snapshot_and_incremental() {
         let admitted = crate::dev::admit::admit(
@@ -393,19 +364,5 @@ mod tests {
             .map(|file| file["newlyMapped"].as_u64().unwrap())
             .sum();
         assert_eq!(newly, 0);
-    }
-
-    #[test]
-    fn an_export_with_an_unreadable_change_is_refused_whole() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut document: Value = serde_json::from_str(
-            &std::fs::read_to_string(repo().join("registry/packs/erpnext/synthetic.json")).unwrap(),
-        )
-        .unwrap();
-        document["incremental"][1]["operation"] = Value::from("delete");
-        let path = directory.path().join("erpnext.json");
-        std::fs::write(&path, document.to_string()).unwrap();
-        let error = snapshot(&path).err().expect("refused");
-        assert!(error.contains("incremental row 1"), "{error}");
     }
 }

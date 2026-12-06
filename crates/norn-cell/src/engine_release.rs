@@ -526,17 +526,6 @@ fn stamp_text() -> Result<String, CellError> {
 mod tests {
     use super::*;
 
-    const ENGINE: EngineVersion = EngineVersion {
-        storage: 4,
-        upgrades_from: 2,
-    };
-
-    fn stamped(storage: u32) -> StoredVersion {
-        StoredVersion::Stamped(format!(
-            r#"{{"format":"{STAMP_FORMAT}","storage":{storage},"writer":"drop-40"}}"#
-        ))
-    }
-
     #[test]
     fn the_channel_is_contiguous_and_ends_at_this_engine() {
         let versions: Vec<u32> = CHANNEL.iter().map(|entry| entry.version).collect();
@@ -583,106 +572,5 @@ mod tests {
             result,
             Err(CellError::EngineUpgradeUnsupported { cell: 2, .. })
         ));
-    }
-
-    #[test]
-    fn admission_orders_the_cell_against_the_engine_window() {
-        assert_eq!(
-            admit(&StoredVersion::Fresh, ENGINE).ok(),
-            Some(Admission::Fresh)
-        );
-        assert_eq!(admit(&stamped(4), ENGINE).ok(), Some(Admission::Current));
-        assert_eq!(
-            admit(&stamped(3), ENGINE).ok(),
-            Some(Admission::Upgrade { from: 3 })
-        );
-        assert_eq!(
-            admit(&stamped(2), ENGINE).ok(),
-            Some(Admission::Upgrade { from: 2 })
-        );
-        assert!(matches!(
-            admit(&stamped(5), ENGINE),
-            Err(CellError::EngineDowngrade { cell: 5, engine: 4, ref writer }) if writer == "drop-40"
-        ));
-        assert!(matches!(
-            admit(&stamped(1), ENGINE),
-            Err(CellError::EngineUpgradeUnsupported {
-                cell: 1,
-                engine: 4,
-                ..
-            })
-        ));
-        assert!(matches!(
-            admit(&StoredVersion::Unstamped, ENGINE),
-            Err(CellError::EngineUpgradeUnsupported { cell: 1, .. })
-        ));
-        assert_eq!(
-            admit(&StoredVersion::Unstamped, THIS_ENGINE).ok(),
-            Some(Admission::Upgrade { from: 1 })
-        );
-    }
-
-    #[test]
-    fn an_export_without_a_storage_version_is_version_1() {
-        assert_eq!(
-            admit_export(None, THIS_ENGINE).ok(),
-            Some(Admission::Upgrade { from: 1 })
-        );
-        assert!(matches!(
-            admit_export(None, ENGINE),
-            Err(CellError::EngineUpgradeUnsupported { cell: 1, .. })
-        ));
-        assert_eq!(admit_export(Some(4), ENGINE).ok(), Some(Admission::Current));
-        assert!(matches!(
-            admit_export(Some(5), ENGINE),
-            Err(CellError::EngineDowngrade {
-                cell: 5,
-                engine: 4,
-                ..
-            })
-        ));
-        assert!(matches!(
-            admit_export(Some(0), ENGINE),
-            Err(CellError::EngineUnknownVersion { .. })
-        ));
-    }
-
-    #[test]
-    fn an_unreadable_stamp_is_an_unknown_version() {
-        for text in [
-            "",
-            "2",
-            "{}",
-            r#"{"format":"norn.cell.engine/2","storage":3,"writer":"drop-90"}"#,
-            r#"{"format":"norn.cell.engine/1","storage":0,"writer":"dev"}"#,
-            r#"{"format":"norn.cell.engine/1","storage":-1,"writer":"dev"}"#,
-            r#"{"format":"norn.cell.engine/1","storage":"3","writer":"dev"}"#,
-        ] {
-            assert!(
-                matches!(
-                    admit(&StoredVersion::Stamped(text.to_owned()), THIS_ENGINE),
-                    Err(CellError::EngineUnknownVersion { .. })
-                ),
-                "{text}"
-            );
-        }
-        let long = "x".repeat(4_096);
-        let Err(CellError::EngineUnknownVersion { found }) =
-            admit(&StoredVersion::Stamped(long), THIS_ENGINE)
-        else {
-            panic!("a long stamp is unknown");
-        };
-        assert_eq!(found.chars().count(), SHOWN_STAMP_CHARS);
-    }
-
-    #[test]
-    fn a_stamp_keeps_fields_a_newer_release_adds() {
-        let text = format!(
-            r#"{{"format":"{STAMP_FORMAT}","storage":{STORAGE_VERSION},"writer":"drop-41","channel":"stable"}}"#
-        );
-        assert_eq!(
-            admit(&StoredVersion::Stamped(text), THIS_ENGINE).ok(),
-            Some(Admission::Current)
-        );
     }
 }

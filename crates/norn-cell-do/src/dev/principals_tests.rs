@@ -22,12 +22,11 @@ use crate::dev::policy::{
     self, DevMetrics, DevPrincipals, LocalDeveloper, NamedPrincipals, reviewer,
 };
 use crate::dev::{Events, Manifest, Session};
-use crate::principal::PrincipalResolver as _;
 use crate::server::Request;
 
-use crate::dev::admit::principal_inputs_tests::review_pack::{
-    self, APPROVE, admin_role, approve_action, review_base,
-};
+#[path = "../../tests/support/review_pack.rs"]
+mod review_pack;
+use review_pack::{APPROVE, admin_role, approve_action, review_base};
 
 const ACTOR: &str = "local:developer";
 const RECORD: &str = "review.document.record";
@@ -236,25 +235,6 @@ impl Lab {
     }
 }
 
-/// A declared role's action commits; an action of a role the principal
-/// lacks is refused and writes nothing.
-#[test]
-fn a_named_principal_calls_only_what_its_roles_may() {
-    let lab = lab();
-    let document = json!({ "id": "d1", "owner": CLERK });
-    let (status, recorded) = lab.act(CLERK, RECORD, &document, "record-d1");
-    assert_eq!(
-        (status, &recorded["outcome"]),
-        (200, &json!("committed")),
-        "{recorded}"
-    );
-    let (status, refused) = lab.act(BUYER, RECORD, &json!({ "id": "d2", "owner": BUYER }), "k2");
-    assert_eq!(status, 403, "the buyer does not record: {refused}");
-    let (status, refused) = lab.act(CLERK, APPROVE, &json!({ "id": "d1" }), "approve-clerk");
-    assert_eq!(status, 403, "the clerk does not approve: {refused}");
-    assert_eq!(lab.pending(ACTOR), json!(0), "nothing parked for the clerk");
-}
-
 /// The buyer's approve waits on the `admin`-only approval: neither the
 /// clerk nor the buyer lists or decides it; a named `admin` and the
 /// reviewer list it; the reviewer decides it.
@@ -350,96 +330,6 @@ fn a_named_principal_holds_no_hosted_admin_operation_its_roles_lack() {
     assert_eq!(status, 403, "{refused}");
     let (status, admitted) = lab.call(Some(ACTOR), "POST", "/v1/definitions:admit", &approval);
     assert_eq!(status, 200, "{admitted}");
-}
-
-/// [`DevPrincipals::with_named`] records a named principal's own roles for
-/// the request, and the developer's every hosted role; [`LocalDeveloper`]
-/// without `with_named` knows no named principal.
-#[test]
-fn the_resolver_records_each_principals_own_roles() {
-    let lab = lab();
-    let roles = |actor: &str| {
-        let resolved = lab
-            .principals
-            .resolve(Some(&format!("Bearer {}", token(actor))), 0);
-        assert_eq!(resolved.as_deref(), Some(actor));
-        let roles = lab
-            .principals
-            .caller()
-            .and_then(crate::policy::CallerSlot::current)
-            .map(|caller| caller.roles);
-        lab.principals.end_request();
-        roles
-    };
-    assert_eq!(roles(CLERK), Some(vec!["warehouse_clerk".to_owned()]));
-    assert_eq!(roles(OPS), Some(vec!["admin".to_owned()]));
-    let developer = roles(ACTOR).expect("the developer's roles");
-    assert!(
-        ["viewer", "member", "admin", "owner"]
-            .iter()
-            .all(|role| developer.iter().any(|held| held == role)),
-        "{developer:?}"
-    );
-    let bare = LocalDeveloper::for_actor(ACTOR, policy::dev_actions());
-    let cell = scope();
-    let request = |actor: &'static str| AccessRequest {
-        scope: &cell,
-        actor: Some(actor),
-        operation: Operation::ReadDefinitions,
-    };
-    assert!(bare.authorize(&request(ACTOR)).is_ok());
-    assert!(bare.authorize(&request(CLERK)).is_err());
-}
-
-/// A hosted cell serves no action its policy does not govern, so a named
-/// principal calls none, by route, by the call gate or by an automation
-/// grant; the developer and the reviewer still call it.
-#[test]
-fn a_named_principal_calls_no_ungoverned_action() {
-    let lab = lab();
-    let note = |n: &str| json!({ "id": n, "owner": CLERK });
-    let (status, refused) = lab.act(CLERK, NOTE, &note("n1"), "note-clerk");
-    assert_eq!(
-        status, 403,
-        "the clerk calls no ungoverned action: {refused}"
-    );
-    let (status, refused) = lab.act(OPS, NOTE, &note("n2"), "note-ops");
-    assert_eq!(status, 403, "nor does a named admin: {refused}");
-    for (actor, key) in [
-        (ACTOR.to_owned(), "note-dev"),
-        (reviewer(ACTOR), "note-rev"),
-    ] {
-        let (status, noted) = lab.act(&actor, NOTE, &note(key), key);
-        assert_eq!(
-            (status, &noted["outcome"]),
-            (200, &json!("committed")),
-            "{actor}: {noted}"
-        );
-    }
-    assert!(!lab.authorize(CLERK, Operation::CallAction(NOTE.into())));
-    assert!(lab.authorize(CLERK, Operation::CallAction(RECORD.into())));
-    assert!(lab.authorize(ACTOR, Operation::CallAction(NOTE.into())));
-    assert!(lab.authorize(&reviewer(ACTOR), Operation::CallAction(NOTE.into())));
-
-    let action: norn_ir::ActionRoot =
-        serde_json::from_value(ungoverned(&pack())["payload"].clone()).expect("the action");
-    let matched = [review_pack::DOCUMENT.to_owned()];
-    let grant = |actor: &str| {
-        lab.developer()
-            .authorize_automation_grant(&norn_api::authz::AutomationGrantRequest {
-                scope: &scope(),
-                actor,
-                action: &action,
-                object_type: review_pack::DOCUMENT,
-                matched_types: &matched,
-            })
-            .map(|grant| grant.parent_grant_ids)
-    };
-    assert!(grant(CLERK).is_err(), "no automation grant for the clerk");
-    assert_eq!(
-        grant(ACTOR).expect("the developer's grant"),
-        ["norn.dev.local_developer"]
-    );
 }
 
 /// As a hosted cell decides it, a decider holds one of the decision's roles

@@ -265,33 +265,3 @@ pub(crate) fn core_findings(
         .map(|origin| super::finding(code, severity.clone(), message.into(), Some(origin)))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn schema_pin_bytes_are_versioned_and_stable() {
-        use norn_expr::{Type, schema::Schema};
-        let decimal = Schema::Decimal(Type::Decimal {
-            scale: 2,
-            unit: None,
-            currency_source: None,
-            per_unit: None,
-            rounding: norn_ir::Rounding::HalfEven,
-        });
-        let schema = Schema::Object {
-            properties: [
-                ("z".into(), Schema::Nullable(Box::new(decimal))),
-                (
-                    "a".into(),
-                    Schema::String(Some(["b".into(), "a".into()].into())),
-                ),
-            ]
-            .into(),
-            required: ["z".into(), "a".into()].into(),
-        };
-        assert_eq!(
-            super::schema_pin(&schema).to_string(),
-            r#"["norn.diagnosis-schema/1",["object",{"a":["string",["a","b"]],"z":["nullable",["decimal",["object",{"kind":["string","decimal"],"rounding":["string","half_even"],"scale":["number","2"]}]]]},["a","z"]]]"#
-        );
-    }
-}

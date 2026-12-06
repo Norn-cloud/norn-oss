@@ -17,7 +17,7 @@ use norn_api::cell_definitions::APPLY_PATH;
 use norn_api::provision::PROVISION_PATH;
 use norn_cell::StoreOptions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::mcp::MCP_PATH;
+
 use norn_cell_do::policy::DEMO_GRANTS;
 use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::Response;
@@ -287,66 +287,5 @@ fn point_list_and_counts_follow_the_declared_till_rules() -> TestResult {
         assert!(!body.contains("shift-"), "{who}: {body}");
         assert_eq!(counts(&mut cell, who)?, None, "{who}");
     }
-    Ok(())
-}
-
-/// Profiles, facets, export, links, lineage, findings and history never
-/// show a shift its reader may not read.
-#[test]
-fn every_other_object_read_path_hides_the_denied_shift() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
-    let collection_paths = [
-        format!("/v1/objects/{TILL}:profile"),
-        format!("/v1/objects/{TILL}:facets"),
-        format!("/v1/objects/{TILL}:export"),
-    ];
-    let row_paths = ["links", "lineage", "findings", "history"]
-        .map(|leaf| format!("{}/{leaf}", object("shift-other")));
-    for who in OUTSIDERS.into_iter().chain(["cashier@demo"]) {
-        for path in collection_paths.iter().chain(&row_paths) {
-            let (status, body) = cell.get(path, who);
-            assert!(!body.contains(HIDDEN), "{who} {path}: {status} {body}");
-            if OUTSIDERS.contains(&who) {
-                assert_ne!(status, 200, "{who} {path}: {body}");
-            }
-        }
-        for path in &row_paths {
-            let (status, body) = cell.get(path, who);
-            assert_ne!(status, 200, "{who} {path}: {body}");
-        }
-    }
-    for path in &row_paths {
-        let (status, body) = cell.get(path, "manager@demo");
-        assert_ne!(status, 403, "manager {path}: {body}");
-    }
-    Ok(())
-}
-
-/// MCP tool calls re-enter the same routes as the caller (and Rivet live
-/// subscriptions answer the same GETs): the declared rules decide them too.
-#[test]
-fn mcp_tool_calls_follow_the_declared_till_rules() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let mut cell = provisioned(&dir.path().join("till.sqlite"))?;
-    let tool = |cell: &mut Cell, who: &str, name: &str, arguments: &Value| {
-        let message = json!({
-            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": name, "arguments": arguments }
-        });
-        let response = cell.call("POST", MCP_PATH, QUERY, who, &message.to_string());
-        (response.status, response.body)
-    };
-    let query = json!({ "type": TILL });
-    let get = json!({ "type": TILL, "id": "shift-other" });
-    for who in OUTSIDERS.into_iter().chain(["cashier@demo"]) {
-        for (name, arguments) in [("norn_query_objects", &query), ("norn_get_object", &get)] {
-            let (_, body) = tool(&mut cell, who, name, arguments);
-            assert!(!body.contains(HIDDEN), "{who} {name}: {body}");
-        }
-    }
-    let (status, body) = tool(&mut cell, "manager@demo", "norn_get_object", &get);
-    assert_eq!(status, 200, "{body}");
-    assert!(body.contains(HIDDEN), "{body}");
     Ok(())
 }

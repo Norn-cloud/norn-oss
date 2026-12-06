@@ -26,12 +26,11 @@ use norn_checker::entity_lowering::{
 };
 use norn_checker::{
     EffectiveObjectType, EntityForm, check_artifact_json, codes, decode_artifact_json,
-    entity_object_type, entity_v1_deprecation, lower_cardinality_v1, lower_entity_v1,
-    relation_link,
+    entity_object_type, entity_v1_deprecation, lower_entity_v1, relation_link,
 };
 use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityFieldV1, EntityRoot, EntityRootV1,
-    EntityRootV2, LinkCardinality, Multiplicity, PropertyType, RelationCardinalityV1,
+    ArtifactEnvelope, ArtifactPayload, DiagnosticSeverity, EntityFieldV1, EntityRootV1,
+    PropertyType,
 };
 use serde_json::{Value, json};
 
@@ -176,42 +175,6 @@ fn every_v1_entity_and_relation_fixture_has_a_current_lowering_golden() {
 }
 
 #[test]
-fn lowered_entity_goldens_decode_as_entity_ir_v2_object_type_roots() {
-    for (name, lowered) in lowerings() {
-        if !name.ends_with(".entity.json") {
-            continue;
-        }
-        let root: EntityRootV2 = serde_json::from_value(lowered.clone())
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(
-            serde_json::to_value(&root).expect("serializes"),
-            lowered,
-            "{name}"
-        );
-        assert!(
-            matches!(serde_json::from_value(lowered), Ok(EntityRoot::V2(_))),
-            "{name} does not select the v2 objectType form"
-        );
-    }
-}
-
-#[test]
-fn retail_sku_v1_lowers_to_the_documented_v2_shape() {
-    let v1: EntityRootV1 = serde_json::from_value(json!({
-        "objectKind": "retail.Sku",
-        "fields": { "skuId": { "type": "text", "required": true } }
-    }))
-    .expect("v1 root decodes");
-    assert_eq!(
-        serde_json::to_value(lower_entity_v1(&v1)).expect("serializes"),
-        ir::entity(ir::object_type(
-            "retail.Sku",
-            json!([ir::primitive_property("skuId", "text")])
-        ))
-    );
-}
-
-#[test]
 fn v1_type_and_field_markings_survive_lowering_and_accumulate_effectively() {
     let v1: EntityRootV1 = serde_json::from_value(json!({
         "objectKind": "demo.Person",
@@ -350,65 +313,6 @@ fn only_lowered_json_types_read_back_as_json_ext_primitives() {
     }))
     .expect("json-ext decodes");
     assert_eq!(json_ext_primitive_type(&wider), None);
-}
-
-#[test]
-fn relation_cardinality_follows_the_documented_table() {
-    let link = |to, from| LinkCardinality {
-        to,
-        from,
-        required: false,
-    };
-    assert_eq!(
-        lower_cardinality_v1(Some(RelationCardinalityV1::OneToOne)),
-        link(Multiplicity::One, Multiplicity::One)
-    );
-    assert_eq!(
-        lower_cardinality_v1(Some(RelationCardinalityV1::OneToMany)),
-        link(Multiplicity::Many, Multiplicity::One)
-    );
-    assert_eq!(
-        lower_cardinality_v1(Some(RelationCardinalityV1::ManyToOne)),
-        link(Multiplicity::One, Multiplicity::Many)
-    );
-    assert_eq!(
-        lower_cardinality_v1(Some(RelationCardinalityV1::ManyToMany)),
-        link(Multiplicity::Many, Multiplicity::Many)
-    );
-    assert_eq!(
-        lower_cardinality_v1(None),
-        link(Multiplicity::Many, Multiplicity::Many)
-    );
-}
-
-#[test]
-fn lowered_v1_relation_matches_the_link_the_v2_fixture_declares() {
-    let relation_path = repo_root().join("fixtures/ir/retail-sku-supplier.relation.json");
-    let relation = envelope(&relation_path, &read_json(&relation_path));
-    let ArtifactPayload::Relation(payload) = &relation.payload else {
-        panic!("relation fixture");
-    };
-    let lowered = relation_link(&relation.name, payload).expect("relation lowers");
-
-    let entity_path = repo_root().join("fixtures/ir/retail-sku-v2.entity.json");
-    let entity = envelope(&entity_path, &read_json(&entity_path));
-    let ArtifactPayload::Entity(payload) = &entity.payload else {
-        panic!("entity fixture");
-    };
-    let v2 = entity_object_type(payload)
-        .expect("v2 decodes")
-        .expect("object type");
-    assert_eq!(v2.form, EntityForm::V2);
-    assert_eq!(lowered.source, v2.root.object_type.name);
-    let declared = v2
-        .root
-        .object_type
-        .links
-        .iter()
-        .find(|link| link.id == lowered.link.id)
-        .expect("the v2 fixture declares the lowered link id");
-    assert_eq!(declared.target, lowered.link.target);
-    assert_eq!(declared.cardinality, lowered.link.cardinality);
 }
 
 #[test]

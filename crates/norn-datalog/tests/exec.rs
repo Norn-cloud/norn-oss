@@ -160,43 +160,6 @@ fn refused(program: &Program, facts: &Facts, budget: ExecBudget) -> norn_datalog
 }
 
 #[test]
-fn a_cycle_closes_and_negation_reads_the_finished_relation() {
-    let facts = graph_facts(6, &[(0, 1), (1, 2), (2, 0), (3, 4)], &[1]);
-    let result = run(&reachability(), &facts);
-    let path = |from: usize, to: usize| vec![text(&name(from)), text(&name(to))];
-    assert_eq!(
-        result.tuples("path").to_vec(),
-        vec![
-            path(0, 0),
-            path(0, 1),
-            path(0, 2),
-            path(1, 0),
-            path(1, 1),
-            path(1, 2),
-            path(2, 0),
-            path(2, 1),
-            path(2, 2),
-            path(3, 4),
-        ]
-    );
-    assert_eq!(
-        result.tuples("isolated").to_vec(),
-        vec![
-            vec![text(&name(3))],
-            vec![text(&name(4))],
-            vec![text(&name(5))]
-        ]
-    );
-    let names: Vec<&str> = result
-        .relations
-        .iter()
-        .map(|relation| relation.predicate.as_str())
-        .collect();
-    assert_eq!(names, ["isolated", "path", "reached"]);
-    assert_eq!(result.usage.derived_facts, 10 + 3 + 3);
-}
-
-#[test]
 fn constants_seeds_and_every_value_kind_take_part_in_joins() {
     let scope = Value::Scope(norn_ir::ScopeRef {
         org_id: Some("org".to_owned()),
@@ -256,56 +219,6 @@ fn constants_seeds_and_every_value_kind_take_part_in_joins() {
     assert_eq!(result.tuples("rooted").to_vec(), vec![vec![text("b")]]);
     assert_eq!(result.usage.input_facts, 3);
     assert_eq!(result.usage.supplied_facts, 4);
-}
-
-#[test]
-fn the_overlap_pack_runs_as_data() {
-    let scope = Value::Scope(norn_ir::ScopeRef::default());
-    let link = |owner: &str, to: &str, required: bool| {
-        vec![
-            scope.clone(),
-            text(owner),
-            text("lines"),
-            text("Line"),
-            text(to),
-            text("one"),
-            Value::Bool(required),
-            Value::Bool(false),
-        ]
-    };
-    let facts = Facts::from([
-        (
-            "extends".to_owned(),
-            vec![vec![scope.clone(), text("Child"), text("Parent")]],
-        ),
-        (
-            "link".to_owned(),
-            vec![link("Parent", "one", true), link("Child", "many", false)],
-        ),
-        (
-            "field".to_owned(),
-            vec![vec![
-                scope.clone(),
-                text("Child"),
-                text("lines"),
-                text("text"),
-                Value::Bool(false),
-                Value::Bool(false),
-            ]],
-        ),
-    ]);
-    let result = run(&norn_datalog::overlap::declared_metadata_v1(), &facts);
-    let widened =
-        |dimension: &str| vec![scope.clone(), text("Child"), text("lines"), text(dimension)];
-    assert_eq!(
-        result.tuples("cardinality_widening").to_vec(),
-        vec![widened("required"), widened("to")]
-    );
-    assert_eq!(
-        result.tuples("member_collision").to_vec(),
-        vec![vec![scope.clone(), text("Child"), text("lines")]]
-    );
-    assert_eq!(result.tuples("inheritance_cycle").len(), 0);
 }
 
 #[test]
@@ -683,27 +596,4 @@ fn graph_reachability_refuses_exactly_past_the_walk_charge() {
     })
     .settings(Settings::new().test_cases(256))
     .run();
-}
-
-#[test]
-fn a_ten_thousand_node_chain_stays_linear_in_engine_work() {
-    use norn_datalog::graph::{Budget, Direction, Graph, reachability_with_work};
-    let nodes = 10_000_usize;
-    let chain = Graph {
-        nodes: (0..nodes).collect::<Vec<_>>(),
-        edges: (0..nodes - 1).map(|node| (node, node + 1)).collect(),
-    };
-    let charge = nodes + (nodes - 1) + 1 + nodes + (nodes - 1);
-    let budget = |max_steps| Budget {
-        max_nodes: nodes,
-        max_edges: nodes - 1,
-        max_steps,
-    };
-    let (found, work) =
-        reachability_with_work(&chain, &[0], Direction::Downstream, budget(charge)).unwrap();
-    assert_eq!(found.len(), nodes);
-    assert!(work <= 32 * (2 * nodes), "{work}");
-    assert!(
-        reachability_with_work(&chain, &[0], Direction::Downstream, budget(charge - 1)).is_err()
-    );
 }

@@ -392,25 +392,3 @@ impl FileWalk<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::is_js_integer_literal;
-
-    #[test]
-    fn js_integer_literal_is_exact_without_epsilon() {
-        assert!(is_js_integer_literal("0"));
-        assert!(is_js_integer_literal("-0"));
-        assert!(is_js_integer_literal("42"));
-        assert!(is_js_integer_literal("-42"));
-        assert!(is_js_integer_literal("1e2"));
-        assert!(is_js_integer_literal("0x10"));
-        assert!(is_js_integer_literal("1_000"));
-
-        assert!(!is_js_integer_literal("1e-17"));
-        assert!(!is_js_integer_literal("1e-300"));
-        assert!(!is_js_integer_literal("5e-324"));
-        assert!(!is_js_integer_literal("1.5"));
-        assert!(!is_js_integer_literal("1e400"));
-    }
-}

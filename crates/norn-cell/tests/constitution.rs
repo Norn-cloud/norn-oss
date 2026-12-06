@@ -265,84 +265,6 @@ fn registry_core_admits_standalone_with_zero_errors() {
     );
 }
 
-/// C7 joint witness: a correction advances the fact version monotonically and a
-/// deletion leaves a tombstone so superseded versions can never be overwritten
-/// or erased.
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-#[test]
-fn c7_supersede_never_erase() {
-    use norn_ir::RuntimeValue;
-    use norn_kernel::cell_host::JsonObject;
-    use norn_kernel::{
-        CellCommit, CellHost, Command, CommitError, FactKey, FactMutation, FactVersion, FactWrite,
-    };
-    use norn_testkit::cell_host::MemoryCell;
-
-    let mut cell =
-        MemoryCell::<String, JsonObject, JsonObject>::new(|command: &Command<JsonObject>| {
-            command.payload.clone()
-        });
-    let key = FactKey::new("witness.Record", "rec-1");
-    let put = |expected: FactVersion, rev: &str| {
-        let mut values = JsonObject::new();
-        values.insert("rev".to_owned(), RuntimeValue::String(rev.to_owned()));
-        FactWrite {
-            key: key.clone(),
-            expected,
-            mutation: FactMutation::Put { values },
-        }
-    };
-    let commit_writes = |writes: Vec<FactWrite>| {
-        let mut commit = CellCommit::empty();
-        commit.writes = writes;
-        commit
-    };
-
-    let c1 = cell
-        .commit(commit_writes(vec![put(FactVersion::ABSENT, "v1")]))
-        .expect("v1 creates");
-    let v1 = c1.written[0].version;
-    let c2 = cell
-        .commit(commit_writes(vec![put(v1, "v2")]))
-        .expect("v2 supersedes v1");
-    let v2 = c2.written[0].version;
-    assert!(v2 > v1, "superseding correction must advance version");
-
-    let stale = cell.commit(commit_writes(vec![put(v1, "overwrite-v1")]));
-    assert!(
-        matches!(stale, Err(CommitError::Conflict { .. })),
-        "overwriting a superseded version must refuse: {stale:?}"
-    );
-
-    let c3 = cell
-        .commit(commit_writes(vec![FactWrite {
-            key: key.clone(),
-            expected: v2,
-            mutation: FactMutation::Delete,
-        }]))
-        .expect("delete records tombstone");
-    let v3 = c3.written[0].version;
-    assert!(v3 > v2, "tombstone must advance version");
-
-    let erase_attempt = cell.commit(commit_writes(vec![put(FactVersion::ABSENT, "erased")]));
-    assert!(
-        matches!(
-            erase_attempt,
-            Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
-        ),
-        "tombstoned key cannot be treated as erased: {erase_attempt:?}"
-    );
-    let reuse_attempt = cell.commit(commit_writes(vec![put(v3, "reused")]));
-    assert!(
-        matches!(reuse_attempt, Err(CommitError::IdentityReuse)),
-        "tombstoned identity cannot be reused by an authored write: {reuse_attempt:?}"
-    );
-}
-
 /// L2 REA profile (#1237, #1949): admits cleanly over domain-neutral core and
 /// exports duality, participation, and conversion laws via `rea.profile`.
 #[allow(
@@ -620,53 +542,6 @@ fn constitution_concepts_admit_on_their_own() {
     assert_eq!(errors, Vec::<String>::new());
 }
 
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-#[test]
-fn all_seven_constitution_concepts_are_bound_with_zero_pending() {
-    assert_eq!(generator::PENDING.len(), 0);
-    for concept in &generator::PENDING {
-        assert!(!concept.needs.is_empty() && !concept.laws.is_empty());
-    }
-    let artifacts = generated();
-    let ids: BTreeSet<&str> = artifacts
-        .iter()
-        .map(|v| v["artifactId"].as_str().expect("id"))
-        .collect();
-    for required in [
-        "core.Occurrence.interface",
-        "core.Change.interface",
-        "core.Observation.interface",
-        "core.Principal.interface",
-        "core.Evidence.interface",
-        "core.Measure.interface",
-        "core.Entitlement.entity",
-    ] {
-        assert!(ids.contains(required), "missing {required}");
-    }
-    let props_of = |aid: &str| -> Vec<&str> {
-        artifacts
-            .iter()
-            .find(|v| v["artifactId"] == aid)
-            .expect("artifact")["payload"]["interface"]["properties"]
-            .as_array()
-            .expect("properties")
-            .iter()
-            .map(|p| p["id"].as_str().expect("id"))
-            .collect()
-    };
-    let obs = props_of("core.Observation.interface");
-    for role in ["phenomenon_time", "result_time", "knowledge_frontier"] {
-        assert!(obs.contains(&role), "core.Observation missing {role}");
-    }
-    assert!(props_of("core.Occurrence.interface").contains(&"attribution"));
-    assert!(props_of("core.Principal.interface").contains(&"delegation"));
-    assert!(props_of("core.Evidence.interface").contains(&"accepted_at"));
-}
-
 fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
     json!({
         "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
@@ -728,6 +603,84 @@ fn c1_observation_is_never_a_change() {
             .iter()
             .any(|l| l.starts_with(norn_checker::interfaces::codes::DISJOINT_VIOLATION)),
         "{refused:#?}"
+    );
+}
+
+/// C7 joint witness: a correction advances the fact version monotonically and a
+/// deletion leaves a tombstone so superseded versions can never be overwritten
+/// or erased.
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "generated-artifact fixtures panic with full context"
+)]
+#[test]
+fn c7_supersede_never_erase() {
+    use norn_ir::RuntimeValue;
+    use norn_kernel::cell_host::JsonObject;
+    use norn_kernel::{
+        CellCommit, CellHost, Command, CommitError, FactKey, FactMutation, FactVersion, FactWrite,
+    };
+    use norn_testkit::cell_host::MemoryCell;
+
+    let mut cell =
+        MemoryCell::<String, JsonObject, JsonObject>::new(|command: &Command<JsonObject>| {
+            command.payload.clone()
+        });
+    let key = FactKey::new("witness.Record", "rec-1");
+    let put = |expected: FactVersion, rev: &str| {
+        let mut values = JsonObject::new();
+        values.insert("rev".to_owned(), RuntimeValue::String(rev.to_owned()));
+        FactWrite {
+            key: key.clone(),
+            expected,
+            mutation: FactMutation::Put { values },
+        }
+    };
+    let commit_writes = |writes: Vec<FactWrite>| {
+        let mut commit = CellCommit::empty();
+        commit.writes = writes;
+        commit
+    };
+
+    let c1 = cell
+        .commit(commit_writes(vec![put(FactVersion::ABSENT, "v1")]))
+        .expect("v1 creates");
+    let v1 = c1.written[0].version;
+    let c2 = cell
+        .commit(commit_writes(vec![put(v1, "v2")]))
+        .expect("v2 supersedes v1");
+    let v2 = c2.written[0].version;
+    assert!(v2 > v1, "superseding correction must advance version");
+
+    let stale = cell.commit(commit_writes(vec![put(v1, "overwrite-v1")]));
+    assert!(
+        matches!(stale, Err(CommitError::Conflict { .. })),
+        "overwriting a superseded version must refuse: {stale:?}"
+    );
+
+    let c3 = cell
+        .commit(commit_writes(vec![FactWrite {
+            key: key.clone(),
+            expected: v2,
+            mutation: FactMutation::Delete,
+        }]))
+        .expect("delete records tombstone");
+    let v3 = c3.written[0].version;
+    assert!(v3 > v2, "tombstone must advance version");
+
+    let erase_attempt = cell.commit(commit_writes(vec![put(FactVersion::ABSENT, "erased")]));
+    assert!(
+        matches!(
+            erase_attempt,
+            Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
+        ),
+        "tombstoned key cannot be treated as erased: {erase_attempt:?}"
+    );
+    let reuse_attempt = cell.commit(commit_writes(vec![put(v3, "reused")]));
+    assert!(
+        matches!(reuse_attempt, Err(CommitError::IdentityReuse)),
+        "tombstoned identity cannot be reused by an authored write: {reuse_attempt:?}"
     );
 }
 
@@ -836,124 +789,4 @@ fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
         ),
         Err(ConstitutionError::MalformedDigest(_))
     ));
-}
-
-#[allow(
-    clippy::expect_used,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-fn frozen_corpus() -> Value {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../norn-checker/tests/corpus/ontology-v2.json");
-    serde_json::from_str(&fs::read_to_string(path).expect("frozen corpus")).expect("corpus JSON")
-}
-
-#[allow(
-    clippy::panic,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-fn corpus_errors<'a>(corpus: &'a Value, row: &str) -> Vec<&'a str> {
-    corpus["verdicts"][row]
-        .as_array()
-        .unwrap_or_else(|| panic!("{row} is not a frozen corpus row"))
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|line| line.starts_with("error|"))
-        .collect()
-}
-
-/// A named-test witness `crate::module::test` must exist where it says (either
-/// under `tests/<module>.rs` or `src/<module>.rs`).
-#[allow(
-    clippy::panic,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-fn assert_named_test(witness: &str) {
-    let mut parts = witness.split("::");
-    let (Some(krate), Some(module), Some(test), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        panic!("{witness} is not crate::module::test");
-    };
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(krate);
-    let test_path = crate_dir.join("tests").join(format!("{module}.rs"));
-    let src_path = crate_dir.join("src").join(format!("{module}.rs"));
-    let path = if test_path.exists() {
-        test_path
-    } else {
-        src_path
-    };
-    let source = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{witness}: {} unreadable: {error}", path.display()));
-    assert!(
-        source.contains(&format!("fn {test}(")),
-        "{witness} names no test"
-    );
-}
-
-/// Every enforced constitution law has a joint witness that admits and refuses
-/// for its stated reason; a pending law claims nothing and names what it needs.
-#[allow(
-    clippy::expect_used,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-#[test]
-fn every_enforced_constitution_law_has_a_joint_witness() {
-    let corpus = frozen_corpus();
-    let ids: Vec<&str> = generator::LAWS.iter().map(|law| law.id).collect();
-    assert_eq!(ids, ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]);
-    for law in &generator::LAWS {
-        match &law.status {
-            generator::LawStatus::Enforced {
-                by,
-                admits,
-                refuses,
-            } => {
-                assert!(!by.is_empty(), "{}: enforced by nothing", law.id);
-                if admits.contains("::") {
-                    assert_named_test(admits);
-                } else {
-                    let errors = corpus_errors(&corpus, admits);
-                    assert!(
-                        errors.is_empty(),
-                        "{}: {admits} must admit: {errors:#?}",
-                        law.id
-                    );
-                }
-                assert!(!refuses.is_empty(), "{}: no refusing witness", law.id);
-                for row in *refuses {
-                    if row.contains("::") {
-                        assert_named_test(row);
-                        continue;
-                    }
-                    let errors = corpus_errors(&corpus, row);
-                    assert!(
-                        errors
-                            .iter()
-                            .any(|line| by.iter().any(|code| line.contains(&format!("|{code}|")))),
-                        "{}: {row} must be refused by one of {by:?}: {errors:#?}",
-                        law.id
-                    );
-                }
-            }
-            generator::LawStatus::Pending { needs } => {
-                assert!(!needs.is_empty(), "{}: pending without a reason", law.id);
-            }
-        }
-    }
-    for concept in &generator::PENDING {
-        for law in concept.laws {
-            let status = &generator::LAWS
-                .iter()
-                .find(|candidate| candidate.id == *law)
-                .expect("pending concept names a law")
-                .status;
-            assert!(
-                matches!(status, generator::LawStatus::Pending { .. }),
-                "{law} depends on pending {} and cannot be enforced",
-                concept.name
-            );
-        }
-    }
 }

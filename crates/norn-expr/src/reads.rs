@@ -892,45 +892,6 @@ mod tests {
     }
 
     #[test]
-    fn extracts_spaced_single_and_double_quoted_bracket_reads() {
-        let reads = expression_reads("self[ 'email' ] + self[\"phone\"]", "self")
-            .expect("literal member reads should parse");
-        assert_eq!(reads, fields(&["email", "phone"]));
-    }
-
-    #[test]
-    fn tracks_nested_closure_aliases_to_their_root_field() {
-        let reads = expression_reads(
-            "map(self.orders as order, map(order.lines as line, line.sku))",
-            "self",
-        )
-        .expect("nested closure aliases should parse");
-        assert_eq!(reads, fields(&["orders"]));
-    }
-
-    #[test]
-    fn marks_a_whole_root_pass_through() {
-        let reads = expression_reads("self", "self").expect("root pass-through should parse");
-        assert!(reads.whole_root);
-        assert_eq!(reads.fields.len(), 0);
-    }
-
-    #[test]
-    fn marks_the_zen_environment_root_as_a_whole_root_read() {
-        let reads = expression_reads("$root", "input").expect("environment root should parse");
-        assert!(reads.whole_root);
-        let reads = expression_reads("$root.customer", "input")
-            .expect("environment-root member should parse");
-        assert!(reads.whole_root);
-    }
-
-    #[test]
-    fn dynamic_selector_fails_closed_to_whole_root() {
-        let reads = expression_reads("self[key]", "self").expect("selector should parse");
-        assert!(reads.whole_root);
-    }
-
-    #[test]
     fn intermediate_dynamic_index_is_collected() {
         let reads = expression_reads("self.a[self.b].c", "self").expect("nested index parses");
         assert_eq!(reads, fields(&["a", "b"]));

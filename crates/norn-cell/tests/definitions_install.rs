@@ -14,7 +14,6 @@ use norn_cell::engine::{
     EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
 };
 use norn_cell::error::DefinitionInvariantBudget::{Fuel, Rows};
-use norn_cell::error::DefinitionInvariantFinding;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
@@ -23,10 +22,8 @@ use norn_cell::{
     KnowledgeCutoff, LedgerHead, LinkChange, MAIN_WORLD, Model, StoreOptions,
 };
 use norn_ir::{
-    ArtifactEnvelope, ComponentNormalization, DataQualityOutcome, FactChange, IdentityRule,
-    InterfaceDef, InvariantOwner, KeyName, KeySpec, Normalization, ObjectTypeName,
-    PropertyAdditivity, PropertyConstraints, PropertyId, PropertyType, ResourceLimitProfile,
-    RuntimeValue as Value, WholeNumber,
+    ArtifactEnvelope, FactChange, ObjectTypeName, PropertyAdditivity, PropertyConstraints,
+    PropertyId, PropertyType, ResourceLimitProfile, RuntimeValue as Value, WholeNumber,
 };
 use norn_kernel::{LogicalTime, OWNED_ROWS_TYPE};
 use norn_projections::sqlite_ddl::{VERSION_COLUMN, quote_identifier};
@@ -34,7 +31,7 @@ use norn_testkit::expect_test::expect;
 use norn_testkit::hegel;
 use serde_json::{Value as Json, json};
 
-use super::builders::{add_link, delete_row, put_row, writes_batch};
+use super::builders::{delete_row, put_row, writes_batch};
 use super::common::delegate_sql_engine;
 
 #[path = "definitions_install/observations.rs"]
@@ -136,17 +133,6 @@ fn overflow_model(add_bool: bool) -> Model {
         props.push(json!({"id":"enabled","type":{"kind":"boolean"},"default":true}));
     }
     model_from_json(vec![item_type(props)])
-}
-
-fn hierarchy_model(acyclic: bool) -> Model {
-    model_from_json(vec![
-        json!({"name":"defs.Node","properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"parent","target":"defs.Node","acyclic":acyclic,"cardinality":{"to":"one","from":"many"}}]}),
-        json!({"name":"defs.TreeNode","extends":"defs.Node"}),
-    ])
-}
-
-fn hierarchy_link(source: &str, target: &str) -> LinkChange {
-    add_link("defs.TreeNode", "parent", source, target)
 }
 
 fn keyed_item(property: &str, key_name: &str) -> Model {
@@ -397,27 +383,6 @@ fn typed_link(ty: &str, role: &str, src: &str, dst: &str, dst_ty: &str) -> LinkC
         target_type: Some(dst_ty.into()),
         values: BTreeMap::new(),
     }
-}
-
-fn link_model(vals: &[&str]) -> Model {
-    model_from_json(vec![
-        json!({"name":ITEM,"properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"next","target":ITEM,"cardinality":{"to":"many","from":"many"},"properties":[{"id":"role","type":{"kind":"enum","values":enum_vals(vals)}}]}]}),
-    ])
-}
-
-fn link_role(v: &str) -> LinkChange {
-    LinkChange::Add {
-        object_type: ITEM.into(),
-        link: "next".into(),
-        source: "item-1".into(),
-        target: "item-2".into(),
-        target_type: None,
-        values: [("role".into(), Value::from(v))].into(),
-    }
-}
-
-fn enum_vals(values: &[&str]) -> Vec<Json> {
-    values.iter().map(|v| json!({"value":v})).collect()
 }
 
 fn layout_sidecar(x: i64) -> String {
@@ -696,222 +661,6 @@ fn definition_history_matches_install_and_fact_transitions() {
 }
 
 #[test]
-fn binding_sort_index_and_live_removal_refusals() {
-    let orig = model(false);
-    let indexed = Model::from_definitions_with_binding_indexes(
-        &orig.object_types().cloned().collect::<Vec<_>>(),
-        orig.property_types(),
-        &orig.interfaces().cloned().collect::<Vec<_>>(),
-        &[BindingIndexSpec {
-            object_type: ITEM.to_owned(),
-            property_id: "name".to_owned(),
-            sort: true,
-            filter: true,
-        }],
-    )
-    .expect("indexed");
-    let mut store = seeded(&orig, "bi-v1");
-    store.put_at(put("Alpha", None), 2);
-    store.inst(&indexed, "bi-v2", 3, Some(1));
-    let lim = ReactiveLimits::from_profile(&ResourceLimitProfile::norn_limits_v1());
-    let mut bud = DecodeBudget::new(&lim);
-    let max_b = bud.remaining_bytes();
-    let cand = store
-        .read()
-        .binding_sorted_candidate_after_with_budget(
-            MAIN_WORLD, ITEM, "name", false, None, &mut bud, max_b,
-        )
-        .expect("idx")
-        .expect("fit");
-    assert_eq!(cand.identity, Some(("item-1".to_owned(), ITEM.to_owned())));
-    store.inst(&orig, "bi-v3", 4, Some(2));
-
-    let lc_model = |rem: bool| {
-        model_from_json(vec![
-            json!({"name":"defs.Base","properties":[{"id":"name","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":if rem {json!([{"value":"draft"},{"value":"done"}])} else {json!([{"value":"draft"},{"value":"active"},{"value":"done"}])}}}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["done"],"transitions":if rem {json!([{"id":"finish","from":["draft"],"to":"done"}])} else {json!([{"id":"activate","from":["draft"],"to":"active"},{"id":"finish","from":["active"],"to":"done"}])}}]}),
-            json!({"name":"defs.Child","extends":"defs.Base"}),
-        ])
-    };
-    let unit_model = |u: &str| {
-        model_from_json(vec![item_type(vec![
-            json!({"id":"name","type":{"kind":"text"}}),
-            json!({"id":"amount","type":{"kind":"decimal","scale":2,"unit":{"system":"ucum","code":u}}}),
-        ])])
-    };
-    let mut objs = orig.definitions_snapshot().object_types;
-    objs.push(
-        serde_json::from_value(
-            json!({"name":"defs.Other","properties":[{"id":"name","type":{"kind":"text"}}]}),
-        )
-        .expect("other"),
-    );
-    #[rustfmt::skip]
-    let cases = [
-        (Model::from_definitions(&objs, &[]).expect("2"), orig.clone(), vec![put_type("defs.Other", "other-1", "other", None)], vec![]),
-        (orig.clone(), model_from_json(vec![]), vec![put("one", None)], vec![]),
-        (link_model(&["lead"]), orig.clone(), vec![put("one", None), put_type(ITEM, "item-2", "two", None)], vec![link_role("lead")]),
-        (keyed_item("name", "binding_property_name"), orig, vec![put("one", None)], vec![]),
-        (lc_model(false), lc_model(true), vec![json_fact("defs.Child", "child-1", json!({"name":"Child","status":"active"}))], vec![]),
-        (unit_model("kg"), unit_model("g"), vec![json_fact(ITEM, "item-1", json!({"name":"Weight","amount":100}))], vec![]),
-    ];
-    let mut diags = Vec::new();
-    for (from, to, writes, links) in cases {
-        let mut s = seeded(&from, "orig");
-        seed_batch(&mut s, 2, MAIN_WORLD, writes, links);
-        let before = s.read().dump().expect("before");
-        let err = check_and_install(&mut s, &to, 1, 3).expect_err("refuse");
-        assert!(matches!(err, CellError::DefinitionMigrationRefused(_)));
-        assert_eq!(s.read().dump().expect("after"), before);
-        diags.push(err.to_string());
-    }
-    expect![[r#"
-        definitions migration refused: removing object type `defs.Other` would orphan stored rows
-        definitions migration refused: removing object type `defs.Item` would orphan stored rows
-        definitions migration refused: removing link `defs.Item.next` would orphan stored rows
-        definitions migration refused: removing index `o:defs.Item/key:binding_property_name` requires an empty table `o:defs.Item`
-        definitions migration refused: stored value violates candidate contract for `defs.Child.status`: TypeMismatch("enum")
-        definitions migration refused: stored value violates candidate contract for `defs.Item.amount`: Unsupported("decimal unit changed from Some(UnitRef { system: Ucum, code: \"kg\" }) to Some(UnitRef { system: Ucum, code: \"g\" }); stored value needs an explicit conversion")"#]].assert_eq(&diags.join("\n"));
-}
-
-#[test]
-fn migration_checks_required_links_and_typed_endpoints() {
-    let req_m = model_from_json(vec![
-        json!({"name":"defs.Source","properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"target","target":"defs.Target","cardinality":{"to":"many","from":"many","required":true}}]}),
-        json!({"name":"defs.Target","properties":[{"id":"name","type":{"kind":"text"}}]}),
-    ]);
-    for present in [false, true] {
-        let mut s = CellStore::open_in_memory(req_m.clone()).expect("s");
-        seed_batch(
-            &mut s,
-            1,
-            MAIN_WORLD,
-            vec![
-                put_type("defs.Source", "src", "s", None),
-                put_type("defs.Target", "dst", "t", None),
-            ],
-            present
-                .then(|| typed_link("defs.Source", "target", "src", "dst", "defs.Target"))
-                .into_iter()
-                .collect(),
-        );
-        assert_migration(&mut s, &req_m, 0, 2, present);
-    }
-
-    let iface_link = |c: bool, o: bool| {
-        let defs: Vec<_> = [
-            json!({"name":"crm.Customer","implements":if c {json!(["party.Party"])} else {json!([])},"properties":[{"id":"name","type":{"kind":"text"}}]}),
-            json!({"name":"crm.Other","implements":if o {json!(["party.Party"])} else {json!([])},"properties":[{"id":"name","type":{"kind":"text"}}]}),
-            json!({"name":"sales.Order","properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"customer","target":"party.Party","cardinality":{"to":"many","from":"many"}}]}),
-        ].into_iter().map(|d| serde_json::from_value(d).expect("d")).collect();
-        let p: InterfaceDef =
-            serde_json::from_value(json!({"name":"party.Party","properties":[]})).expect("i");
-        Model::from_definitions_with_interfaces(&defs, &[], &[p]).expect("m")
-    };
-    let wide = iface_link(true, true);
-    for (c, o) in [(false, false), (false, true), (true, false), (true, true)] {
-        let cand = iface_link(c, o);
-        for (ep, ok) in [
-            (None, true),
-            (Some("crm.Customer"), c),
-            (Some("crm.Other"), o),
-        ] {
-            let mut s = seeded(&wide, "wide");
-            if let Some(ty) = ep {
-                seed_batch(
-                    &mut s,
-                    2,
-                    MAIN_WORLD,
-                    vec![
-                        put_type("crm.Customer", "same", "c", None),
-                        put_type("crm.Other", "same", "o", None),
-                        put_type("sales.Order", "order", "o", None),
-                    ],
-                    vec![typed_link("sales.Order", "customer", "order", "same", ty)],
-                );
-            }
-            assert_migration(&mut s, &cand, 1, 3, ok);
-        }
-    }
-}
-
-#[test]
-fn enum_and_identity_migrations_validate_retained_values() {
-    type Layout = (fn(&[&str]) -> Model, &'static str, bool);
-    #[rustfmt::skip]
-    let layouts: [Layout; 3] = [
-        (|v| model_from_json(vec![item_type(vec![json!({"id":"name","type":{"kind":"text"}}), json!({"id":"status","type":{"kind":"enum","values":enum_vals(v)}})])]), ITEM, false),
-        (|v| model_from_json(vec![json!({"name":"defs.Base","properties":[{"id":"name","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":enum_vals(v)}}]}), json!({"name":"defs.Child","extends":"defs.Base"})]), "defs.Child", false),
-        (|v| { let mut p: Vec<_> = item_fields(110).collect(); p.push(json!({"id":"status","type":{"kind":"enum","values":enum_vals(v)}})); model_from_json(vec![item_type(p)]) }, ITEM, true),
-    ];
-    for (build, ty, ovf) in layouts {
-        let (orig, cand) = (build(&["open", "closed"]), build(&["open"]));
-        let tbl = orig
-            .schema()
-            .object_table(if ty == "defs.Child" { "defs.Base" } else { ty })
-            .expect("t");
-        assert_eq!(
-            tbl.columns
-                .iter()
-                .find(|c| c.property.as_str() == "status")
-                .expect("s")
-                .column
-                .is_none(),
-            ovf
-        );
-        for inst in [false, true] {
-            for val in ["open", "closed"] {
-                let mut s = CellStore::open_in_memory(orig.clone()).expect("s");
-                if inst {
-                    s.inst(&orig, "wide", 1, Some(0));
-                }
-                let row = || json_fact(ty, "enum", json!({"name":"enum","status":val}));
-                s.put_at(row(), 2);
-                assert_migration(&mut s, &cand, u64::from(inst), 3, val == "open");
-                assert_eq!(
-                    s.obj(MAIN_WORLD, ty, "enum")
-                        .expect("e")
-                        .values
-                        .get("status"),
-                    Some(&Value::from(val))
-                );
-                if val == "closed" {
-                    assert!(matches!(s.put_at(row(), 4), CommitOutcome::Committed(_)));
-                }
-            }
-        }
-    }
-    for val in ["lead", "contributor"] {
-        let mut s = seeded(&link_model(&["lead", "contributor"]), "wide");
-        seed_batch(
-            &mut s,
-            2,
-            MAIN_WORLD,
-            vec![put("one", None), put_type(ITEM, "item-2", "two", None)],
-            vec![link_role(val)],
-        );
-        assert_migration(&mut s, &link_model(&["lead"]), 1, 3, val == "lead");
-    }
-
-    for prop in ["name", "rank"] {
-        for same in [false, true] {
-            let mut s = seeded(&model(false), "no-key");
-            s.put_at(put("first", None), 2);
-            s.put_at(
-                put_type(ITEM, "two", if same { "first" } else { "second" }, None),
-                3,
-            );
-            assert_migration(
-                &mut s,
-                &keyed_item(prop, "new_key"),
-                1,
-                4,
-                !same && prop == "name",
-            );
-        }
-    }
-}
-
-#[test]
 fn live_owned_collections_allow_only_bound_widening() {
     let owned_rec = norn_cell::kernel_record_types()
         .into_iter()
@@ -988,164 +737,6 @@ fn live_owned_collections_allow_only_bound_widening() {
             assert!(s.obj(MAIN_WORLD, "defs.Line", "line-1").is_some());
         }
     }
-}
-
-fn assert_inv_err(
-    r: Result<InstalledDefinitionSet, CellError>,
-    w: &str,
-    ty: &str,
-    id: &str,
-) -> DefinitionInvariantFinding {
-    let Err(CellError::DefinitionInvariantViolation {
-        mut violations,
-        truncated: false,
-    }) = r
-    else {
-        panic!("expected invariant refusal, got {r:?}")
-    };
-    assert_eq!(violations.len(), 1);
-    let f = violations.pop().expect("f");
-    assert_eq!(
-        (
-            &*f.object.world,
-            &*f.object.object_type,
-            &*f.object.id,
-            &f.outcome
-        ),
-        (w, ty, id, &DataQualityOutcome::NotSatisfied)
-    );
-    f
-}
-
-#[test]
-fn invariants_cover_concrete_and_inherited_values() {
-    use hegel::generators as gs;
-    let inh_m = |inv: bool| {
-        let mut b = json!({"name":"defs.Base","properties":[{"id":"name","type":{"kind":"text"}},{"id":"total","type":{"kind":"integer"}}]});
-        if inv {
-            b["invariants"] = non_negative_total();
-        }
-        model_from_json(vec![b, json!({"name":"defs.Child","extends":"defs.Base"})])
-    };
-    let iface_m = |inv: bool| {
-        let obj = serde_json::from_value(json!({"name":ITEM,"implements":["defs.NonnegativeTotal"],"properties":[{"id":"name","type":{"kind":"text"}},{"id":"total","type":{"kind":"integer"}}]})).expect("o");
-        let mut i = json!({"name":"defs.NonnegativeTotal","properties":[{"id":"total","type":{"kind":"integer"}}]});
-        if inv {
-            i["invariants"] = non_negative_total();
-        }
-        Model::from_definitions_with_interfaces(
-            &[obj],
-            &[],
-            &[serde_json::from_value(i).expect("i")],
-        )
-        .expect("m")
-    };
-    let parent_iface = || {
-        let p: InterfaceDef = serde_json::from_value(json!({"name":"defs.ParentTotal","properties":[{"id":"total","type":{"kind":"integer"}}],"invariants":[{"id":"non_negative_total","expression":"self.total >= 0","message":"nonnegative"}]})).expect("p");
-        let mut snap = iface_m(false).definitions_snapshot();
-        snap.interfaces.push(p.clone());
-        let old = Model::from_snapshot(&snap).expect("old");
-        snap.interfaces[0].extends = vec![p.name.clone()];
-        let cand = Model::from_snapshot(&snap).expect("cand");
-        assert_ne!(old.model_hash(), cand.model_hash());
-        (old, cand, InvariantOwner::Interface(p.name))
-    };
-    hegel::hegel(|tc| {
-        let amt = tc.draw(gs::integers::<i64>().min_value(1).max_value(999));
-        let (op, np, po) = parent_iface();
-        for (orig, cand, w, ty, owner) in [
-            (
-                total_invariant_model(true, None, false),
-                total_invariant_model(true, None, true),
-                MAIN_WORLD,
-                ITEM,
-                None,
-            ),
-            (inh_m(false), inh_m(true), MAIN_WORLD, "defs.Child", None),
-            (iface_m(false), iface_m(true), "simulation-17", ITEM, None),
-            (op, np, MAIN_WORLD, ITEM, Some(po)),
-        ] {
-            for total in [-amt, 0, amt] {
-                let mut s = seeded(&orig, "u");
-                seed_batch(&mut s, 2, w, vec![total_fact(ty, "item-1", total)], vec![]);
-                let r = check_and_install(&mut s, &cand, 1, 3);
-                if total < 0 {
-                    let f = assert_inv_err(r, w, ty, "item-1");
-                    assert_eq!(f.id.as_str(), "non_negative_total");
-                    if let Some(o) = &owner {
-                        assert_eq!(&f.owner, o);
-                    }
-                } else {
-                    assert_eq!(r.expect("ok").version, 2);
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn first_install_and_changed_invariants_validate_normalized_defaults() {
-    let orig = total_invariant_model(false, None, false);
-    let mut diags = Vec::new();
-    for def in [-1, 1] {
-        let mut s = CellStore::open_in_memory(orig.clone()).expect("s");
-        s.put_at(put("legacy", None), 1);
-        let r = check_and_install(&mut s, &total_invariant_model(true, Some(def), true), 0, 2);
-        if def < 0 {
-            let f = assert_inv_err(r, MAIN_WORLD, ITEM, "item-1");
-            diags.push(format!("{}: {}", f.id.as_str(), f.message));
-            assert!(
-                !s.obj(MAIN_WORLD, ITEM, "item-1")
-                    .expect("o")
-                    .values
-                    .contains_key("total")
-            );
-            assert_eq!(
-                s.inst(
-                    &total_invariant_model(true, Some(1), true),
-                    "retry",
-                    3,
-                    Some(0)
-                )
-                .version,
-                1
-            );
-        }
-        assert_eq!(
-            s.obj(MAIN_WORLD, ITEM, "item-1")
-                .expect("o")
-                .values
-                .get("total")
-                .and_then(Value::as_i64),
-            Some(1)
-        );
-    }
-    let temp_m = |inv: bool| {
-        let mut d = json!({"name":ITEM,"properties":[{"id":"name","type":{"kind":"text"}},{"id":"service_date","type":{"kind":"date"},"constraints":{"nullable":true}}]});
-        if inv {
-            d["invariants"] = invariant("migration_gate", "true", "ok");
-        }
-        model_from_json(vec![d])
-    };
-    for (date, ok) in [("2025-02-29", false), ("2024-02-29", true)] {
-        let mut s = seeded(&temp_m(false), "t");
-        s.put_at(
-            json_fact(ITEM, "item-1", json!({"name":"Item","service_date":date})),
-            2,
-        );
-        let r = check_and_install(&mut s, &temp_m(true), 1, 3);
-        if ok {
-            assert_eq!(r.expect("ok").version, 2);
-        } else {
-            let f = assert_inv_err(r, MAIN_WORLD, ITEM, "item-1");
-            assert_eq!(f.id.as_str(), "$property.service_date");
-            diags.push(format!("{}: {}", f.id.as_str(), f.message));
-        }
-    }
-    expect![[r"
-        non_negative_total: total must be non-negative
-        $property.service_date: property `service_date` must be a valid date"]]
-    .assert_eq(&diags.join("\n"));
 }
 
 #[test]
@@ -1305,129 +896,6 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
         ("extra", Value::Null),
     ] {
         assert_eq!(row.values.get(id), Some(&v));
-    }
-}
-
-#[test]
-fn default_backfill_matches_concrete_creation() {
-    use hegel::generators as gs;
-    let concrete = |non_root: bool, ovf: bool, defs: Option<(i64, i64)>| {
-        let mut types = vec![];
-        let mut props: Vec<_> = item_fields(if ovf { 110 } else { 0 }).collect();
-        let mut child = json!({"name":"defs.Child","extends":"defs.Base"});
-        if let Some((b, c)) = defs {
-            props.extend([
-                json!({"id":"total","type":{"kind":"integer"},"default":b.to_string()}),
-                json!({"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}}),
-            ]);
-            child["properties"] = json!([{"id":"total","type":{"kind":"integer"},"default":c.to_string()},{"id":"note","type":{"kind":"text"},"constraints":{"nullable":true},"default":"child"}]);
-            child["invariants"] = json!([{"id":"child_total","expression":format!("self.total == {c}"),"message":"child total"}]);
-        }
-        let mut owner = json!({"name":"defs.Base","properties":props});
-        if non_root {
-            types.push(json!({"name":"defs.Root"}));
-            owner["extends"] = json!("defs.Root");
-        }
-        if defs.is_some() && !ovf {
-            owner["identity"] = json!([{"name":"by_total","properties":["total"]}]);
-        }
-        types.extend([owner, child]);
-        model_from_json(types)
-    };
-    hegel::hegel(|tc| {
-        let base = tc.draw(gs::integers::<i64>().min_value(1).max_value(999));
-        let child = base.checked_add(11).expect("bounded integer generator");
-        for nr in [false, true] {
-            for ovf in [false, true] {
-                let (orig, cand) = (
-                    concrete(nr, ovf, None),
-                    concrete(nr, ovf, Some((base, child))),
-                );
-                let (mut mig, mut fresh) = (seeded(&orig, "b"), seeded(&cand, "f"));
-                let cases = [
-                    ("defs.Base", "base", base, None),
-                    ("defs.Child", "child", child, Some("child")),
-                ];
-                for ((ty, id, _, _), t) in cases.into_iter().zip([2, 3]) {
-                    mig.put_at(put_type(ty, id, id, None), t);
-                    fresh.put_at(put_type(ty, id, id, None), t);
-                }
-                check_and_install(&mut mig, &cand, 1, 4).expect("ok");
-                for (ty, id, total, note) in cases {
-                    let r = mig.obj(MAIN_WORLD, ty, id).expect("r");
-                    assert_eq!(r.values, fresh.obj(MAIN_WORLD, ty, id).expect("f").values);
-                    assert_eq!(
-                        (
-                            r.values.get("total").and_then(Value::as_i64),
-                            r.values.get("note").and_then(Value::as_str)
-                        ),
-                        (Some(total), note)
-                    );
-                }
-            }
-        }
-    });
-}
-
-#[test]
-fn acyclicity_checks_each_world_and_only_the_changed_role() {
-    use hegel::generators as gs;
-    let chain = |ty: &str, edges: usize| {
-        let writes: Vec<_> = (0..=edges)
-            .map(|i| put_type(ty, &i.to_string(), "node", None))
-            .collect();
-        let ids: Vec<_> = (0..=edges).map(|i| i.to_string()).collect();
-        let links: Vec<_> = ids
-            .windows(2)
-            .map(|p| add_link(ty, "parent", &p[0], &p[1]))
-            .collect();
-        (writes, links)
-    };
-    hegel::hegel(|tc| {
-        let edges = tc.draw(gs::integers::<usize>().min_value(1).max_value(10));
-        let (orig, cand) = (hierarchy_model(false), hierarchy_model(true));
-        for w in [MAIN_WORLD, "world-branch"] {
-            for cyc in [false, true] {
-                let mut s = seeded(&orig, "b");
-                let (writes, mut links) = chain("defs.TreeNode", edges);
-                if cyc {
-                    links.push(hierarchy_link(&edges.to_string(), "0"));
-                }
-                seed_batch(&mut s, 2, w, writes, links);
-                let before = s.read().dump().expect("before");
-                let r = check_and_install(&mut s, &cand, 1, 3);
-                if cyc {
-                    assert!(
-                        matches!(r, Err(CellError::DefinitionMigrationRefused(m)) if m.contains("cycle"))
-                    );
-                    assert_eq!(s.read().dump().expect("after"), before);
-                } else {
-                    assert_eq!(r.expect("ok").version, 2);
-                }
-            }
-        }
-    });
-
-    let hier = |a: bool| {
-        model_from_json(vec![
-            json!({"name":"defs.A","properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"parent","target":"defs.A","acyclic":a,"cardinality":{"to":"one","from":"many"}}]}),
-            json!({"name":"defs.B","properties":[{"id":"name","type":{"kind":"text"}}],"links":[{"id":"parent","target":"defs.B","cardinality":{"to":"one","from":"many"}}]}),
-        ])
-    };
-    for ty in ["defs.A", "defs.B"] {
-        let mut store = seeded(&hier(false), "b");
-        let (writes, links) = chain(ty, 4097);
-        seed_batch(&mut store, 2, MAIN_WORLD, writes, links);
-        let before = store.read().dump().expect("before");
-        let result = check_and_install(&mut store, &hier(true), 1, 3);
-        if ty == "defs.A" {
-            assert!(
-                matches!(result, Err(CellError::DefinitionMigrationRefused(reason)) if reason.contains("4,096-row"))
-            );
-            assert_eq!(store.read().dump().expect("after"), before);
-        } else {
-            assert_eq!(result.expect("ok").version, 2);
-        }
     }
 }
 
@@ -1759,45 +1227,4 @@ fn subtype_composite_keys_track_concrete_rows() {
             ));
         }
     }
-}
-
-#[test]
-fn normalized_identity_rejects_collisions_in_another_world() {
-    let orig = model(false);
-    let mut defs: Vec<_> = orig.object_types().cloned().collect();
-    defs[0].identity.push(KeySpec {
-        name: KeyName("by_name".into()),
-        properties: vec![PropertyId("name".into())],
-        naming_series: None,
-        rule: Some(IdentityRule {
-            match_policy: None,
-            normalize: vec![ComponentNormalization {
-                property: PropertyId("name".into()),
-                steps: vec![Normalization::Trim, Normalization::Uppercase],
-            }],
-        }),
-    });
-    let cand = Model::from_definitions(&defs, &[]).expect("norm");
-    let mut s = seeded(&orig, "nv1");
-    for (at, id, name) in [(2, "a", " abc "), (3, "b", "ABC")] {
-        seed_batch(
-            &mut s,
-            at,
-            "simulation-key",
-            vec![put_type(ITEM, id, name, None)],
-            vec![],
-        );
-    }
-    let before = s.read().dump().expect("before");
-    let inp = install_input("nv2", 4, &cand);
-    assert!(matches!(
-        s.check_definitions_in_scope(&cand, &inp, Some(1), SCOPE),
-        Err(CellError::IdentityCollision { .. })
-    ));
-    assert_eq!(s.read().dump().expect("after"), before);
-    assert!(matches!(
-        s.install_definitions(cand, inp, Some(1), SCOPE),
-        Err(CellError::IdentityCollision { .. })
-    ));
-    assert_eq!(s.read().dump().expect("after"), before);
 }

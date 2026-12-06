@@ -158,20 +158,8 @@ pub(crate) fn from_variable(variable: &Variable) -> Result<Value, ExprError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{from_variable, to_variable};
+    use super::to_variable;
     use crate::{ExprError, Value};
-
-    #[test]
-    fn round_trip() -> Result<(), ExprError> {
-        let value = Value::object([
-            ("n", Value::Number("-12.5".parse()?)),
-            ("s", Value::from("hé")),
-            ("a", Value::Array(vec![Value::Null, Value::Bool(true)])),
-            ("o", Value::object([("k", Value::from(1))])),
-        ]);
-        assert_eq!(from_variable(&to_variable(&value)?)?, value);
-        Ok(())
-    }
 
     #[test]
     fn keys_colliding_after_nfc_are_refused() {

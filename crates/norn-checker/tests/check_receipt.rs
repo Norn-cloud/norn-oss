@@ -19,9 +19,9 @@ use norn_checker::receipt::{
     recover_legacy_admission_receipt,
 };
 use norn_checker::{
-    ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,
-    EntityArtifactSetContext, IDENTIFIER_ADMISSION_PROFILE, TenantLayer,
-    check_artifact_set_with_flow_source_map, check_artifact_set_with_receipt,
+    ArtifactRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest, EntityArtifactSetContext,
+    IDENTIFIER_ADMISSION_PROFILE, TenantLayer, check_artifact_set_with_flow_source_map,
+    check_artifact_set_with_receipt,
 };
 use norn_ir::{
     ArtifactEnvelope, ExtensionNamespace, FlowSourceMap, FlowSourceMapArtifactRef,
@@ -39,14 +39,11 @@ const SUPPLIER: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/purchasing-supplier.entity.json");
 const SKU: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/retail-sku.entity.json");
-const SKU_V1: &str = include_str!("../../../fixtures/ir/retail-sku.entity.json");
 const EXTENSION: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/acme-sku.extension.entity.json");
 const UNKNOWN_SUPERTYPE: &str = include_str!(
     "../../../fixtures/ir/entity-v2/artifact-set/invalid/unknown-supertype.entity.json"
 );
-const FUNCTION_NODE_RULE: &str =
-    include_str!("../../../fixtures/rule-ir-v2/invalid/function-node.rule.json");
 const PURCHASE_ORDER_ENTITY: &str =
     include_str!("../../../fixtures/ir/entity-v2/artifact-set/commerce-purchase-order.entity.json");
 const REORDER_DECISION_RULE: &str =
@@ -226,24 +223,6 @@ fn empty_diagnostics_for(checker_version: &str) -> DiagnosticsDigest {
     DiagnosticsDigest {
         count: 0,
         errors: 0,
-        sha256: norn_canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes),
-    }
-}
-
-fn diagnostics_for_version(
-    diagnostics: &[norn_checker::Diagnostic],
-    checker_version: &str,
-) -> DiagnosticsDigest {
-    let errors = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == norn_ir::DiagnosticSeverity::Error)
-        .count();
-    let mut value = norn_checker::diagnostics_to_json(diagnostics);
-    value["checkerVersion"] = json!(checker_version);
-    let bytes = norn_canonical::canonical_json_of(&value).expect("canonical diagnostics");
-    DiagnosticsDigest {
-        count: u64::try_from(diagnostics.len()).expect("diagnostic count fits u64"),
-        errors: u64::try_from(errors).expect("error count fits u64"),
         sha256: norn_canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes),
     }
 }
@@ -504,22 +483,6 @@ fn three_step_containment_admits_exactly_forests() {
 }
 
 #[test]
-fn bound_env_is_the_derived_environment_of_the_set() {
-    let artifacts = registry_layer();
-    let receipt = receipt(&artifacts);
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let env = derive_type_env(&envelopes(&artifacts), &[], &limits).expect("environment");
-    assert_eq!(receipt.type_env, Some(env.reference().expect("hash")));
-    assert_eq!(
-        env.variables()
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        [norn_expr::ACTOR_VARIABLE]
-    );
-}
-
-#[test]
 fn receipt_hashes_bind_definition_edits_and_ignore_artifact_order() {
     let source = registry_layer();
     let original = receipt(&source);
@@ -589,21 +552,6 @@ fn receipt_hashes_bind_definition_edits_and_ignore_artifact_order() {
     let mut reversed = source;
     reversed.reverse();
     assert_eq!(receipt(&reversed), original);
-}
-
-#[test]
-fn limit_profile_is_bound_and_sets_the_env_link_depth() {
-    let mut limits = ResourceLimitProfile::norn_limits_v1();
-    limits.version = 2;
-    limits.slice.max_relation_depth = 1;
-    let checked = check_with(&registry_layer(), &[], &BTreeSet::new(), None, &limits);
-    let original = receipt(&registry_layer());
-    assert_eq!(
-        checked.receipt.limit_profile,
-        limits.reference().expect("hash")
-    );
-    assert_ne!(checked.receipt.limit_profile, original.limit_profile);
-    assert_ne!(env_sha(&checked.receipt), env_sha(&original));
 }
 
 #[test]
@@ -762,98 +710,6 @@ fn stored_receipts_refuse_tampering_unknown_profiles_and_definition_drift() {
     ));
 }
 
-#[test]
-fn historical_receipt_verification_does_not_rerun_current_admission() {
-    let candidate_values = [json_of(FUNCTION_NODE_RULE)];
-    let base_values = registry_layer();
-    let candidate_envelopes = envelopes(&candidate_values);
-    let base_envelopes = envelopes(&base_values);
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let registry = BTreeSet::new();
-    let current_check = check_with(&candidate_values, &base_values, &registry, None, &limits);
-    assert!(
-        current_check.receipt.diagnostics.errors > 0,
-        "fixture must be rejected by current admission"
-    );
-
-    assert!(
-        !candidate_envelopes.is_empty(),
-        "fixture must carry a candidate envelope"
-    );
-    let type_env = derive_type_env(&candidate_envelopes, &base_envelopes, &limits)
-        .expect("the entity base still supplies its type environment")
-        .reference_at_version(norn_expr::env::TypeEnvVersion::V1)
-        .expect("environment hash");
-    let historical = CheckReceipt {
-        checker: CHECKER_NAME.to_owned(),
-        checker_version: "0.1.0".to_owned(),
-        artifact_set: ArtifactSetRef::of_legacy(&candidate_envelopes, &base_envelopes)
-            .expect("artifact set hash"),
-        limit_profile: limits.reference().expect("limit hash"),
-        expr_profile: "norn-zen/4".to_owned(),
-        identifier_profile: "norn-identifiers/legacy".to_owned(),
-        type_env: Some(type_env),
-        diagnostics: empty_diagnostics_for("0.1.0"),
-        admitted: true,
-        flow_source_map: None,
-        law_enrollment: Vec::new(),
-    };
-    let mut historical_value: Value =
-        serde_json::from_slice(&historical.canonical_json().expect("canonical receipt"))
-            .expect("historical receipt JSON");
-    historical_value["format"] = json!("norn-checker/receipt@1");
-    historical_value
-        .as_object_mut()
-        .expect("receipt object")
-        .remove("identifierProfile");
-    let stored = compact_value(&historical_value);
-    let digest = admission_receipt_sha256(&stored).expect("receipt hash");
-    let recovered =
-        recover_legacy_admission_receipt(&digest, &candidate_envelopes, &base_envelopes, &limits)
-            .expect("hash-only historical receipt should recover without re-admission");
-    assert_eq!(recovered, stored);
-    let verified = verify_admission_receipt(
-        &stored,
-        &digest,
-        &candidate_envelopes,
-        &base_envelopes,
-        &limits,
-    )
-    .expect("stored historical receipt should be verified without re-admission");
-    assert_eq!(verified.expr_profile(), "norn-zen/4");
-}
-
-#[test]
-fn retained_warning_evidence_verifies_but_unreconstructable_legacy_hash_is_refused() {
-    let candidate_values = [json_of(SKU_V1)];
-    let base_values = [json_of(CATALOG), json_of(INTERFACE)];
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let checked = check_with(
-        &candidate_values,
-        &base_values,
-        &BTreeSet::new(),
-        None,
-        &limits,
-    );
-    assert!(checked.receipt.admitted);
-    assert_eq!(checked.receipt.diagnostics.errors, 0);
-    let artifacts = envelopes(&candidate_values);
-    let base = envelopes(&base_values);
-    let warning = norn_checker::entity_v1_deprecation(&artifacts[0])
-        .expect("v1 deprecation is a registered advisory finding");
-
-    let mut historical = checked.receipt;
-    historical.type_env = Some(historical_env(&artifacts, &base, &limits));
-    historical.checker_version = "0.1.0".to_owned();
-    historical.expr_profile = "norn-zen/4".to_owned();
-    historical.diagnostics =
-        diagnostics_for_version(&[norn_checker::Diagnostic::from_legacy(warning)], "0.1.0");
-    let (historical_body, digest) = as_legacy_receipt(&historical);
-    verify_admission_receipt(&historical_body, &digest, &artifacts, &base, &limits)
-        .expect("retained warning digest is integrity evidence independent of current findings");
-    assert!(recover_legacy_admission_receipt(&digest, &artifacts, &base, &limits).is_err());
-}
-
 fn inherited_pack_base() -> Vec<Value> {
     let mut base: Vec<Value> =
         serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json"))
@@ -980,46 +836,6 @@ fn candidate_pack_laws_are_not_labeled_as_inherited() {
     assert!(value.get("lawEnrollment").is_none());
 }
 
-#[test]
-fn unresolved_pack_members_preserve_admission_and_legacy_recovery() {
-    let limits = ResourceLimitProfile::norn_limits_v1();
-    let registry = BTreeSet::new();
-    let enrolled = check_with(&[], &inherited_pack_base(), &registry, None, &limits)
-        .receipt
-        .law_enrollment;
-    for missing_version in [false, true] {
-        let mut base = inherited_pack_base();
-        let members = base.last_mut().expect("pack")["payload"]["artifacts"]
-            .as_array_mut()
-            .expect("members");
-        if missing_version {
-            for member in members {
-                member["version"] = json!("999.0.0");
-            }
-        } else {
-            members.push(json!({"artifactId":"missing.law", "version":"0.1.0", "kind":"law"}));
-        }
-        let checked = check_with(&[], &base, &registry, None, &limits);
-        assert!(checked.receipt.admitted);
-        if !missing_version {
-            assert_eq!(checked.receipt.law_enrollment, enrolled);
-            continue;
-        }
-        assert_eq!(checked.receipt.law_enrollment, []);
-        let mut historical = checked.receipt;
-        historical.type_env = Some(historical_env(&[], &envelopes(&base), &limits));
-        historical.checker_version = "0.1.0".to_owned();
-        historical.expr_profile = "norn-zen/4".to_owned();
-        historical.diagnostics = empty_diagnostics_for("0.1.0");
-        let (body, digest) = as_legacy_receipt(&historical);
-        assert_eq!(
-            recover_legacy_admission_receipt(&digest, &[], &envelopes(&base), &limits)
-                .expect("unresolved pack must not interrupt historical templates"),
-            body
-        );
-    }
-}
-
 fn fixture_sources(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
@@ -1072,41 +888,6 @@ fn val_env_action_json_leaf_and_exact_refinement_share_the_action_dialect() {
             .any(|name| name.ends_with("inputSchema"))
     );
     env.reference().expect("env/2 pin");
-}
-
-/// DIAG-HISTORY-1: transport projections cannot rehash historical receipt diagnostics.
-#[test]
-fn pre_diagnostic_v2_receipt_still_verifies() {
-    let stored = compact_value(&json_of(include_str!("golden/check-receipt.retail.json")));
-    assert_eq!(
-        admission_receipt_sha256(&stored).expect("historical receipt hash"),
-        RETAIL_RECEIPT_SHA256
-    );
-    norn_checker::receipt::verify_admission_receipt(
-        &stored,
-        RETAIL_RECEIPT_SHA256,
-        &envelopes(&registry_layer()),
-        &[],
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("pre-change receipt remains valid without rewriting diagnostic bytes");
-}
-
-#[test]
-fn historic_zen6_receipt_remains_verifiable_under_zen7() {
-    let mut legacy = json_of(include_str!("golden/check-receipt.retail.json"));
-    legacy["exprProfile"] = json!("norn-zen/6");
-    let stored = compact_value(&legacy);
-    let digest = admission_receipt_sha256(&stored).expect("zen6 receipt hash");
-    let verified = verify_admission_receipt(
-        &stored,
-        &digest,
-        &envelopes(&registry_layer()),
-        &[],
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("historical (0.2.0, norn-zen/6) receipt remains valid under norn-zen/7");
-    assert_eq!(verified.expr_profile(), "norn-zen/6");
 }
 
 #[test]

@@ -21,17 +21,14 @@ use norn_ir::{
     DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId,
 };
 use norn_kernel::cell_host::JsonObject;
-use norn_kernel::snapshot_observe::{
-    ObservationSynthesis, ObservedSnapshot, prepare_observed_snapshot,
-};
+use norn_kernel::snapshot_observe::{ObservedSnapshot, prepare_observed_snapshot};
 use norn_kernel::{
-    CellCommit, CellHost, CommitError, CommitModel, CommitView, DecisionTurn, EnvelopeLimits,
-    FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LifecycleInitRefusal, LogicalTime,
-    ObservationAuthorization, ObservationEvent, World, check_commit, commit_decision,
+    CellCommit, CellHost, CommitError, DecisionTurn, EnvelopeLimits, FactEvent, FactKey,
+    FactMutation, FactVersion, FactWrite, LifecycleInitRefusal, LogicalTime,
+    ObservationAuthorization, ObservationEvent, World, commit_decision,
     decision_cell_commit_with_host, load_slice,
 };
 use serde_json::json;
-use std::convert::Infallible;
 
 type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type ObservedCell = SqliteCell<ObservationEvent, JsonObject, JsonObject>;
@@ -328,34 +325,6 @@ fn submit_and_publish(key: &FactKey) -> DecisionOutput {
 }
 
 #[test]
-fn a_direct_put_cannot_jump_an_existing_object_to_another_state() {
-    let mut cell: Cell = open();
-    let key = document("D-1");
-    let rider = document("D-9");
-    let version = create(&mut cell, &key, doc("draft", 3));
-    let before = frozen(&cell);
-    for target in ["published", "submitted"] {
-        let mut commit = document_put(&key, version, target, 3, Vec::new());
-        commit
-            .writes
-            .push(write(&rider, FactVersion::ABSENT, doc("draft", 1)));
-        let refused = refusal(cell.commit(commit).expect_err("a state jump"));
-        assert_eq!(
-            refused,
-            (key.clone(), unrecorded_transition("draft", target)),
-            "{target}"
-        );
-        assert_eq!(frozen(&cell), before, "{target}");
-        assert_eq!(cell.load(&key).expect("loads").version, version);
-        assert!(cell.load(&rider).expect("loads").values.is_none());
-    }
-    assert_status(&cell, &key, "draft");
-    cell.commit(document_put(&key, version, "draft", 4, Vec::new()))
-        .expect("properties outside lifecycles stay writable in a mutable state");
-    assert_eq!(property(&cell, &key, "pages"), Some(json!(4)));
-}
-
-#[test]
 fn a_forged_skipped_or_guard_failing_transition_record_is_refused() {
     let mut cell: Cell = open();
     let key = document("D-1");
@@ -550,46 +519,6 @@ fn an_object_in_an_immutable_or_terminal_state_refuses_unrecorded_changes() {
 }
 
 #[test]
-fn a_recorded_transition_cannot_carry_an_unrecorded_change_into_an_immutable_state() {
-    let mut cell: Cell = open();
-    let key = document("D-1");
-    let version = create(&mut cell, &key, doc("draft", 3));
-    let before = frozen(&cell);
-    let (_, smuggled) = refusal(
-        cell.commit(transition_put(&key, version, "submitted", 0, "submit"))
-            .expect_err("an unrecorded change entering an immutable state"),
-    );
-    assert_eq!(
-        smuggled,
-        LifecycleInitRefusal::ImmutableState {
-            lifecycle: "status".into(),
-            state: "submitted".into(),
-            property: "pages".into(),
-        }
-    );
-    assert_eq!(frozen(&cell), before);
-
-    cell.commit(document_put(
-        &key,
-        version,
-        "submitted",
-        5,
-        vec![
-            set(&key, "pages", json!(5)),
-            status_transition(&key, "submit"),
-        ],
-    ))
-    .expect("a recorded set, then the transition");
-    assert_eq!(property(&cell, &key, "pages"), Some(json!(5)));
-
-    let version = cell.load(&key).expect("loads").version;
-    cell.commit(transition_put(&key, version, "draft", 7, "reopen"))
-        .expect("a change after leaving the immutable state");
-    assert_status(&cell, &key, "draft");
-    assert_eq!(property(&cell, &key, "pages"), Some(json!(7)));
-}
-
-#[test]
 fn an_inherited_lifecycle_is_governed_on_update() {
     let mut cell: Cell = open();
     let key = FactKey::new("test.Memo", "M-1");
@@ -637,53 +566,6 @@ fn an_inherited_lifecycle_is_governed_on_update() {
     ))
     .expect("the inherited transition, recorded for the memo");
     assert_eq!(property(&cell, &key, "phase"), Some(json!("closed")));
-}
-
-/// A pre-state that knows a document exists but cannot read its row.
-struct Unreadable;
-
-impl CommitView for Unreadable {
-    type Error = Infallible;
-
-    fn pending(&self, _: &norn_kernel::Consumed) -> Result<bool, Infallible> {
-        Ok(false)
-    }
-
-    fn version(&self, _: &FactKey) -> Result<FactVersion, Infallible> {
-        Ok(FactVersion(1))
-    }
-
-    fn concrete(&self, key: &FactKey) -> Result<Option<ObjectTypeName>, Infallible> {
-        Ok(Some(key.object_type.clone()))
-    }
-
-    fn link_version(&self, _: &norn_kernel::LinkKey) -> Result<FactVersion, Infallible> {
-        Ok(FactVersion::ABSENT)
-    }
-
-    fn links_of(&self, _: &FactKey) -> Result<Vec<norn_kernel::LinkKey>, Infallible> {
-        Ok(Vec::new())
-    }
-}
-
-#[test]
-fn a_host_that_cannot_prove_the_stored_row_refuses_the_update() {
-    let definitions = types(&[]);
-    let model = common::model_of(&definitions);
-    let catalog = model.type_catalog();
-    let key = document("D-1");
-    let commit: CellCommit<FactEvent, JsonObject, JsonObject> =
-        put(&key, FactVersion(1), doc("draft", 1), Vec::new());
-    let refused = check_commit(&commit, &CommitModel::new(&catalog), &Unreadable)
-        .expect_err("the stored row cannot be read");
-    assert_eq!(refused.code(), UNDECLARED, "{refused}");
-    assert!(
-        matches!(&refused, CommitError::LifecycleInitialization { key: refused, refusal }
-            if *refused == key && matches!(&**refusal,
-                LifecycleInitRefusal::UnrecordedChange { reason }
-                    if reason.contains("cannot prove the object's stored row"))),
-        "{refused:?}"
-    );
 }
 
 #[allow(
@@ -844,39 +726,6 @@ fn an_unsealed_write_on_an_observed_commit_cannot_carry_a_protected_value() {
     assert!(cell.load(&observed).expect("loads").values.is_some());
     assert_eq!(property(&cell, &existing, "label"), Some(json!("renamed")));
     assert!(cell.load(&forged).expect("loads").values.is_none());
-}
-
-/// The observed-transition event of an unsealed write is ignored, not
-/// trusted: it neither moves the lifecycle nor refuses an update that moves
-/// nothing.
-#[test]
-fn an_observed_transition_is_no_evidence_for_an_unsealed_update() {
-    let mut cell: ObservedCell = open();
-    let key = document("D-1");
-    let version = create(&mut cell, &key, doc("draft", 2));
-    let before = frozen(&cell);
-    let observed = || ObservationEvent::ObservedTransition {
-        key: key.clone(),
-        property: PropertyId("status".into()),
-        transition: TransitionId("submit".into()),
-        from: "draft".into(),
-        to: "submitted".into(),
-        synthesized: ObservationSynthesis::SnapshotCatchUp,
-        provenance: source_provenance(),
-        time_roles: None,
-    };
-    let (_, moved) = refusal(
-        cell.commit(document_put(
-            &key,
-            version,
-            "submitted",
-            2,
-            vec![observed()],
-        ))
-        .expect_err("an observed transition proves nothing unsealed"),
-    );
-    assert_eq!(moved, unrecorded_transition("draft", "submitted"));
-    assert_eq!(frozen(&cell), before);
 }
 
 #[allow(

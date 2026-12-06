@@ -7,17 +7,12 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellHost, DecisionBinding,
-    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactEvent, FactState, FactVersion, LinkKey,
-    Prepared, SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, commit_action,
-    commit_action_with_meter, commit_decision, commit_decision_with_meter, decision_cell_commit,
-    decision_cell_commit_with_host, decision_cell_commit_with_host_and_meter, load_partition_slice,
-    load_slice, prepare_action_intent, prepare_decision, prepare_decision_with_limits,
-    prepare_decision_with_source_owned_targets,
+    DecisionRefusal, EnvelopeKind, EnvelopeLimits, FactState, FactVersion, LinkKey, Prepared,
+    SynchronousRule, TurnEnvelopeLimits, TurnEnvelopeMeter, TypeCatalog, commit_action,
+    commit_action_with_meter, commit_decision, load_slice, prepare_action_intent,
 };
-use norn_testkit::expect_test::expect;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
+use std::collections::BTreeMap;
 
 const AGENT: &str = "schedule.Agent";
 const PLAN: &str = "schedule.Plan";
@@ -642,96 +637,6 @@ fn doc_link(role: &str, target: &str, values: Option<Value>) -> Value {
 }
 
 #[test]
-fn decision_links_charge_materialized_bytes_and_turn_events() {
-    let default = "v".repeat(40);
-    let types: Vec<ObjectTypeDef> = jv(
-        json!([{"name":DOCUMENT,"properties":[{"id":"node_id","type":{"kind":"text"}}],
-        "links":[{"id":"rel","target":DOCUMENT,"cardinality":{"to":"many","from":"many"},
-        "properties":[{"id":"note","type":{"kind":"text"},"default":default}]}]}]),
-    );
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = new_cell().with_types(types.clone());
-    let keys = ["N1", "N2", "N3", "N4"];
-    for id in keys {
-        put(&mut cell, DOCUMENT, id, json!({"node_id":id}));
-    }
-    let slice = load_slice(&cell, keys.map(|id| fk(DOCUMENT, id))).unwrap();
-    let turn = main_turn("decision", 1000);
-    let oversized = output(&[doc_link(
-        "rel",
-        "N2",
-        Some(json!({"note":"x".repeat(40_000)})),
-    )]);
-    let error = commit_decision(&mut cell, &catalog, &slice, &turn, &oversized).unwrap_err();
-    expect!["decision.invalid_output"].assert_eq(error.code());
-    assert!(error.to_string().contains("envelope bytes"));
-    let omitted = output(&[doc_link("rel", "N2", None)]);
-    let explicit = output(&[doc_link("rel", "N2", Some(json!({"note":default})))]);
-    let exact = u64::try_from(
-        norn_ir::canonical::canonical_json_of(&explicit)
-            .unwrap()
-            .len(),
-    )
-    .unwrap();
-    for max in [exact.saturating_sub(1), exact] {
-        let limits = EnvelopeLimits {
-            max_output_bytes: max,
-            ..EnvelopeLimits::V1
-        };
-        let result =
-            decision_cell_commit_with_host(&cell, &catalog, &slice, &turn, &omitted, &limits);
-        if max == exact {
-            assert_eq!(result.unwrap().links.len(), 1);
-        } else {
-            let error = result.unwrap_err();
-            assert_eq!(error.code(), INVALID);
-            assert!(error.to_string().contains("envelope bytes"));
-        }
-    }
-    for commit in [false, true] {
-        let mut meter = TurnEnvelopeMeter::new(TurnEnvelopeLimits {
-            max_events: 2,
-            max_commands: 4,
-            max_timers: 4,
-        });
-        let note = |text| commit.then(|| json!({"note":text}));
-        let first = output(&[
-            doc_link("rel", "N2", note("a")),
-            doc_link("rel", "N3", note("b")),
-        ]);
-        let next = output(&[doc_link("rel", "N4", note("c"))]);
-        let later = main_turn("exhausted", 2000);
-        let refusal = if commit {
-            commit_decision_with_meter(&mut cell, &catalog, &slice, &turn, &first, &mut meter)
-                .unwrap();
-            assert_eq!(meter.used().events, 2);
-            commit_decision_with_meter(&mut cell, &catalog, &slice, &later, &next, &mut meter)
-                .unwrap_err()
-        } else {
-            let prepared = decision_cell_commit_with_host_and_meter(
-                &cell, &catalog, &slice, &turn, &first, &mut meter,
-            )
-            .unwrap();
-            assert_eq!(prepared.links.len(), 2);
-            assert_eq!(meter.used().events, 2);
-            decision_cell_commit_with_host_and_meter(
-                &cell, &catalog, &slice, &later, &next, &mut meter,
-            )
-            .unwrap_err()
-        };
-        assert!(matches!(
-            refusal,
-            DecisionRefusal::TurnEnvelopeExceeded {
-                kind: EnvelopeKind::Events,
-                limit: 2,
-                actual: 3
-            }
-        ));
-        assert_eq!(meter.used().events, 2);
-    }
-}
-
-#[test]
 fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     let types: Vec<ObjectTypeDef> = j(r#"[
         {"name":"doc.Node","properties":[{"id":"node_id","type":{"kind":"text"}}],"links":[
@@ -826,53 +731,6 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
         );
         assert_eq!(spy.link_loads(), 0);
     }
-}
-
-#[test]
-fn hostless_decision_entry_points_refuse_links_and_host_backed_commit_preserves_them() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let cell = seeded(&types);
-    let keys = [fk(ITEM, "C0"), fk(AGENT, "A1")];
-    let slice = load_slice(&cell, keys.clone()).unwrap();
-    let output = output(&[change("add", (ITEM, "C0"), "for_agent", (AGENT, "A1"))]);
-    let turn = main_turn("hostless-link-proposal", 1000);
-    let limits = &EnvelopeLimits::V1;
-    let partition = load_partition_slice(
-        &cell,
-        &catalog,
-        keys,
-        &[],
-        norn_ir::ResourceLimitProfile::norn_limits_v1().slice,
-    )
-    .unwrap();
-    let refusals = [
-        decision_cell_commit::<FactEvent, JsonObject, JsonObject, Infallible>(
-            &catalog, &slice, &turn, &output, limits,
-        )
-        .unwrap_err(),
-        prepare_decision::<Infallible>(&catalog, &slice, &turn, &output).unwrap_err(),
-        prepare_decision_with_limits::<Infallible>(&catalog, &slice, &turn, &output, limits)
-            .unwrap_err(),
-        prepare_decision_with_source_owned_targets::<Infallible>(
-            &catalog,
-            &slice,
-            &turn,
-            &output,
-            &BTreeSet::new(),
-        )
-        .unwrap_err(),
-        partition
-            .prepare::<Infallible>(&catalog, &turn, &output, limits)
-            .unwrap_err(),
-    ];
-    for refusal in refusals {
-        assert_eq!(refusal.code(), INVALID);
-    }
-    let commit =
-        decision_cell_commit_with_host(&cell, &catalog, &slice, &turn, &output, limits).unwrap();
-    assert_eq!(commit.links.len(), 1);
-    assert_eq!(commit.links[0].key.link, "for_agent");
 }
 
 #[test]

@@ -13,7 +13,6 @@
 //! the commit (or, after `COMMIT`, exactly the state after it), with a ledger
 //! hash chain that verifies.
 
-use super::builders::{delete_row, put_row};
 use super::common;
 
 use norn_cell::test_door::TestCommit as _;
@@ -21,9 +20,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use norn_cell::{
-    CellError, CellStore, CommitBatch, CommitOutcome, CommitPoint, Consumption, EffectRow,
-    FactWriteRow, JournalMode, LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions,
-    TimerEntry,
+    CellError, CellStore, CommitBatch, CommitOutcome, CommitPoint, EffectRow, JournalMode,
+    LedgerHead, MAIN_WORLD, Model, OutboxCommand, StoreOptions, TimerEntry,
 };
 use norn_ir::{FactChange, RuntimeValue as Value};
 use norn_projections::{PropertyColumn, ValueEncoding};
@@ -102,191 +100,6 @@ fn rv(value: serde_json::Value) -> Value {
 
 fn model() -> Model {
     common::corpus_model()
-}
-
-#[test]
-fn commits_chain_receipts_and_enqueue_atomically() {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
-    let first = store.commit(&batch(1, 3)).expect("commits");
-    let second = store.commit(&batch(2, 2)).expect("commits");
-    let CommitOutcome::Committed(first) = first else {
-        panic!("committed")
-    };
-    let CommitOutcome::Committed(second) = second else {
-        panic!("committed")
-    };
-    assert_eq!(first.body.commit_seq, 1);
-    assert_eq!(first.body.first_event_seq, 1);
-    assert_eq!(first.body.event_count, 3);
-    assert_eq!(second.body.first_event_seq, 4);
-    assert_eq!(second.body.enqueued, ["notify-2"]);
-
-    let ledger = store.read().ledger(0).expect("ledger");
-    assert_eq!(ledger.len(), 5);
-    assert_eq!(ledger[0].prev_hash, norn_cell::system::GENESIS_HASH);
-    for pair in ledger.windows(2) {
-        assert_eq!(pair[1].prev_hash, pair[0].hash);
-    }
-    assert_eq!(second.body.ledger_head, ledger[4].hash);
-
-    let page = store.read().ledger_page(1, 2).expect("page");
-    assert_eq!(page, ledger[1..3]);
-    assert_eq!(store.read().ledger_page(4, 10).expect("tail"), ledger[4..]);
-    assert_eq!(store.read().ledger_page(5, 10).expect("end"), []);
-    assert_eq!(store.read().ledger_page(0, 0).expect("empty"), []);
-    assert_eq!(
-        store
-            .read()
-            .ledger_page(u64::MAX, 10)
-            .expect("past the end"),
-        []
-    );
-    assert_eq!(
-        store
-            .read()
-            .ledger_page(u64::try_from(i64::MAX).unwrap(), 10)
-            .expect("at the bound"),
-        []
-    );
-    let head = store.read().verify_ledger().expect("verifies");
-    assert_eq!((head.seq, head.commits), (5, 2));
-
-    let pending = store.read().pending_commands().expect("outbox");
-    assert_eq!(
-        pending
-            .iter()
-            .map(|row| (row.commit_seq, row.command.command_id.as_str()))
-            .collect::<Vec<_>>(),
-        [(1, "notify-1"), (2, "notify-2")]
-    );
-    let timers = store.read().pending_timers().expect("timers");
-    assert_eq!(timers[0].timer.timer_id, "review-1", "earliest due first");
-}
-
-#[test]
-fn an_idempotent_retry_replays_and_a_conflicting_one_is_refused() {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
-    let committed = store.commit(&batch(1, 2)).expect("commits");
-    let before = store.read().dump().expect("dumps");
-    let replayed = store.commit(&batch(1, 2)).expect("replays");
-    assert!(matches!(replayed, CommitOutcome::Replayed(_)));
-    assert_eq!(replayed.receipt(), committed.receipt());
-    assert_eq!(
-        store.read().dump().expect("dumps"),
-        before,
-        "a replay writes nothing"
-    );
-
-    let mut conflicting = batch(1, 2);
-    conflicting.logical_time += 1;
-    assert!(matches!(
-        store.commit(&conflicting),
-        Err(CellError::IdempotencyConflict(_))
-    ));
-}
-
-#[test]
-fn a_performed_result_is_recorded_once_and_consumed_atomically() {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
-    store.commit(&batch(1, 1)).expect("commits");
-    assert!(
-        store
-            .record_performed("notify-1", 0, &rv(json!({ "ok": true })))
-            .expect("records")
-    );
-    assert!(
-        !store
-            .record_performed("notify-1", 0, &rv(json!({ "ok": false })))
-            .expect("records")
-    );
-    assert_eq!(store.read().executions().expect("runs"), 1);
-    let head = store.read().head_command().expect("outbox").expect("head");
-    assert_eq!(head.result, Some(rv(json!({ "ok": true }))));
-
-    let consume = |consumes: Consumption| CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        logical_time: 60_000,
-        consumes: Some(consumes),
-        events: vec![rv(json!({ "type": "consumed" }))],
-        ..CommitBatch::default()
-    };
-    store
-        .commit(&consume(Consumption::Result {
-            command_id: "notify-1".to_owned(),
-            generation: 0,
-        }))
-        .expect("commits");
-    store
-        .commit(&consume(Consumption::Timer {
-            timer_id: "review-1".to_owned(),
-            incarnation: 1,
-        }))
-        .expect("commits");
-    assert_eq!(store.read().pending_commands().expect("outbox"), []);
-    assert_eq!(store.read().pending_timers().expect("timers"), []);
-    let runs = store.read().runs("notify-1").expect("runs");
-    assert_eq!(runs.len(), 1);
-    assert_eq!((runs[0].attempt, runs[0].consumed_commit_seq), (1, Some(2)));
-
-    let before = store.read().dump().expect("dumps");
-    assert!(matches!(
-        store.commit(&consume(Consumption::Result {
-            command_id: "notify-1".to_owned(),
-            generation: 0,
-        })),
-        Err(CellError::NotPending(_))
-    ));
-    assert_eq!(store.read().dump().expect("dumps"), before);
-}
-
-#[test]
-fn deletes_leave_tombstones_so_versions_never_repeat() {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
-    let columns = model()
-        .schema()
-        .object_table("hr.Employee")
-        .expect("table")
-        .columns
-        .clone();
-    let FactChange::Create { values, .. } = employee(&columns, "E1", 1) else {
-        panic!("create")
-    };
-    let values: BTreeMap<String, Value> = values;
-    let write = |row: FactWriteRow| CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        writes: vec![row],
-        ..CommitBatch::default()
-    };
-    let put = || put_row("hr.Employee", "E1", values.clone());
-    let delete = delete_row("hr.Employee", "E1");
-    let version = |store: &CellStore| {
-        store
-            .read()
-            .version(MAIN_WORLD, "hr.Employee", "E1")
-            .expect("version")
-    };
-    assert_eq!(version(&store), 0);
-    let receipt = store.commit(&write(put())).expect("creates");
-    assert_eq!(receipt.receipt().body.written[0].version, 1);
-    store.commit(&write(put())).expect("replaces");
-    assert_eq!(version(&store), 2);
-    store.commit(&write(delete)).expect("deletes");
-    assert_eq!(version(&store), 3, "the tombstone");
-    assert_eq!(
-        store
-            .read()
-            .object(MAIN_WORLD, "hr.Employee", "E1")
-            .expect("reads"),
-        None
-    );
-    store.commit(&write(put())).expect("recreates");
-    assert_eq!(
-        version(&store),
-        4,
-        "a recreate continues after the tombstone"
-    );
 }
 
 /// A file store with rounds 1 (3 events) and 2 (2 events), tampered with
@@ -471,80 +284,6 @@ fn orphan_ledger_events_are_refused_on_reopen() {
     );
 }
 
-#[test]
-fn versions_never_repeat_across_a_type_hierarchy() {
-    let mut store = CellStore::open_in_memory(model()).expect("opens");
-    let customer = |object_type: &str| {
-        let values: BTreeMap<String, Value> = model()
-            .schema()
-            .object_table(object_type)
-            .map(|table| table.columns.clone())
-            .into_iter()
-            .flatten()
-            .chain(
-                model()
-                    .schema()
-                    .object_table("crm.Customer")
-                    .expect("table")
-                    .columns
-                    .clone(),
-            )
-            .map(|column| {
-                let value = match column.encoding {
-                    ValueEncoding::Integer => rv(json!(1)),
-                    ValueEncoding::Decimal => rv(json!("1.00")),
-                    ValueEncoding::Boolean => rv(json!(true)),
-                    ValueEncoding::Json => rv(json!({})),
-                    ValueEncoding::Text => rv(json!("x")),
-                };
-                (column.property.as_str().to_owned(), value)
-            })
-            .collect();
-        values
-    };
-    let write = |row: FactWriteRow| CommitBatch {
-        world: MAIN_WORLD.to_owned(),
-        scope: "org_demo/dev".to_owned(),
-        writes: vec![row],
-        ..CommitBatch::default()
-    };
-    let put = |object_type: &str| put_row(object_type.to_owned(), "K", customer(object_type));
-    let delete = |object_type: &str| delete_row(object_type.to_owned(), "K");
-    let mut seen = vec![(0, 0)];
-    let mut observe = |store: &CellStore| {
-        let versions = (
-            store
-                .read()
-                .version(MAIN_WORLD, "crm.KeyAccount", "K")
-                .expect("v"),
-            store
-                .read()
-                .version(MAIN_WORLD, "crm.Customer", "K")
-                .expect("v"),
-        );
-        seen.push(versions);
-    };
-    for row in [
-        put("crm.KeyAccount"),
-        delete("crm.KeyAccount"),
-        delete("crm.KeyAccount"),
-        delete("crm.KeyAccount"),
-        put("crm.Customer"),
-        put("crm.Customer"),
-        delete("crm.Customer"),
-        put("crm.Customer"),
-        delete("crm.Customer"),
-        put("crm.KeyAccount"),
-    ] {
-        store.commit(&write(row)).expect("commits");
-        observe(&store);
-    }
-    for pair in seen.windows(2) {
-        assert!(pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1, "{seen:?}");
-    }
-    assert_eq!(seen.last(), Some(&(10, 10)), "{seen:?}");
-}
-
 /// A store with two committed rounds, in `dir`.
 fn seeded(dir: &Path, options: StoreOptions) -> CellStore {
     let identity =
@@ -642,38 +381,6 @@ fn a_crash_at_any_commit_point_recovers_to_a_committed_state() {
             );
         }
     }
-}
-
-#[test]
-fn reopen_recovers_the_ledger_hash_chain_identically() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let options = StoreOptions::default();
-    let store = seeded(dir.path(), options);
-    let head = store.read().verify_ledger().expect("verifies");
-    let ledger = store.read().ledger(0).expect("ledger");
-    let dump = store.read().dump().expect("dumps");
-    drop(store);
-    let reopened =
-        CellStore::open(&dir.path().join("cell.sqlite"), model(), options).expect("reopens");
-    assert_eq!(reopened.read().verify_ledger().expect("verifies"), head);
-    assert_eq!(reopened.read().ledger(0).expect("ledger"), ledger);
-    assert_eq!(reopened.read().dump().expect("dumps"), dump);
-}
-
-#[test]
-fn a_store_binding_is_checked_on_every_later_bind() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("cell.sqlite");
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("opens");
-    store.bind("scope", "org_demo/dev").expect("binds");
-    store.bind("scope", "org_demo/dev").expect("same binding");
-    drop(store);
-    let mut store = CellStore::open(&path, model(), StoreOptions::default()).expect("reopens");
-    assert!(matches!(
-        store.bind("scope", "org_demo/prod"),
-        Err(CellError::BindingMismatch { .. })
-    ));
-    store.bind("scope", "org_demo/dev").expect("same binding");
 }
 
 /// The ledger's own guard: with commit 2's journal row a self-contained

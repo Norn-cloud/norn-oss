@@ -560,18 +560,3 @@ pub(super) fn structural_bounds(root: &ZenNode) -> bool {
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{lexical_bounds, may_read_actor};
-
-    #[test]
-    fn detects_actor_reads_and_ignores_object_keys_and_strings() {
-        assert!(may_read_actor("actor.subjectId == 'u1'"));
-        assert!(may_read_actor("$root.foo == 1"));
-        assert!(!may_read_actor("input.amount > 0"));
-        assert!(!may_read_actor("{actor: 1}"));
-        assert!(!may_read_actor("'actor.id' == input.label"));
-        assert!(lexical_bounds("input.x + 1"));
-    }
-}

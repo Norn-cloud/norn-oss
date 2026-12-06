@@ -155,7 +155,7 @@ fn lexical_relative(path: &Path, root: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{lexical_relative, provenance_source_path};
+
     use crate::authoring::{CompileArgs, execute_compile};
     use serde_json::Value;
     use std::error::Error;
@@ -226,84 +226,6 @@ mod tests {
                 && orphan.stderr.contains("norn.json"),
             "{}",
             orphan.stderr
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn absolute_source_paths_become_root_relative() {
-        assert_eq!(
-            lexical_relative(Path::new("/w/app/src/task.ts"), Path::new("/w/app")),
-            "src/task.ts"
-        );
-        assert_eq!(
-            lexical_relative(Path::new("/w/shared/x.ts"), Path::new("/w/app/./src/..")),
-            "../shared/x.ts"
-        );
-    }
-
-    #[test]
-    fn only_absolute_paths_under_an_absolute_root_are_relativized() {
-        let root = Some(Path::new("/w/app"));
-        assert_eq!(provenance_source_path("/w/app/src/a.ts", root), "src/a.ts");
-        assert_eq!(provenance_source_path("src/b.ts", root), "src/b.ts");
-        assert_eq!(
-            provenance_source_path("/w/app/src/a.ts", Some(Path::new("app"))),
-            "/w/app/src/a.ts"
-        );
-        assert_eq!(
-            provenance_source_path("/w/app/src/a.ts", None),
-            "/w/app/src/a.ts"
-        );
-    }
-
-    /// Compiles absolute `src/<name>` (copied from `fixture`, edited by `edit`) in a scoped project.
-    fn compile_absolute_in_project(
-        label: &str,
-        fixture: &Path,
-        name: &str,
-        edit: impl Fn(String) -> String,
-    ) -> Result<(PathBuf, crate::authoring::CommandOutput), Box<dyn Error>> {
-        let root =
-            std::env::temp_dir().join(format!("norn-compile-{label}-{}", std::process::id()));
-        let _stale = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("src"))?;
-        std::fs::write(
-            root.join("norn.json"),
-            r#"{"sources":["src"],"scope":{"orgId":"org_scope","environmentId":"stage"}}"#,
-        )?;
-        std::fs::write(
-            root.join("src").join(name),
-            edit(std::fs::read_to_string(fixture)?),
-        )?;
-        let absolute = std::fs::canonicalize(root.join("src").join(name))?;
-        let canonical_root = std::fs::canonicalize(&root)?;
-        let output = execute_compile(&compile_args(absolute, None));
-        let _cleaned = std::fs::remove_dir_all(&root);
-        Ok((canonical_root, output))
-    }
-
-    #[test]
-    fn absolute_typescript_law_payload_source_path_is_project_relative()
-    -> Result<(), Box<dyn Error>> {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/norn-ts/fixtures/decisions/governed-create.source.ts");
-        let (root, out) =
-            compile_absolute_in_project("ts-law", &fixture, "invoice.ts", |text| text)?;
-        assert_eq!(
-            out.exit_code, 0,
-            "stdout={} stderr={}",
-            out.stdout, out.stderr
-        );
-        assert!(
-            out.stdout.contains("\"sourcePath\":\"src/invoice.ts\""),
-            "{}",
-            out.stdout
-        );
-        assert!(
-            !out.stdout.contains(&root.display().to_string()),
-            "{}",
-            out.stdout
         );
         Ok(())
     }

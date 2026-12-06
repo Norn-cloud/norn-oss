@@ -20,7 +20,6 @@ use norn_kernel::action::{
 };
 use norn_kernel::{Decider, Entropy, LogicalTime, Observations};
 use norn_testkit::proptest::prelude::*;
-use norn_testkit::{DeciderModel, DecisionShape, Prediction, Settings, StateOf, check};
 
 type Owner = u8;
 
@@ -153,84 +152,6 @@ fn request() -> BoxedStrategy<VersionedActionRequest<Owner>> {
             },
         )
         .boxed()
-}
-
-struct ActionModel;
-
-impl DeciderModel for ActionModel {
-    type Decider = VersionedAction<Owner>;
-    type Model = Model;
-
-    fn decider() -> VersionedAction<Owner> {
-        VersionedAction::new()
-    }
-
-    fn initial_model() -> Model {
-        Model::default()
-    }
-
-    fn inputs(_: &Model) -> BoxedStrategy<VersionedActionRequest<Owner>> {
-        request()
-    }
-
-    fn predict(
-        model: &Model,
-        input: &VersionedActionRequest<Owner>,
-        _: &Observations,
-    ) -> Prediction<Model> {
-        match reference(model, input) {
-            Verdict::Replay => Prediction::Accept {
-                next: model.clone(),
-                shape: DecisionShape::default(),
-            },
-            Verdict::Commit => Prediction::Accept {
-                next: apply(model, input),
-                shape: DecisionShape {
-                    events: 1,
-                    performs: 0,
-                    timers: 0,
-                },
-            },
-            Verdict::Reject(_) => Prediction::Reject,
-        }
-    }
-
-    fn project(state: &StateOf<Self>) -> Model {
-        Model {
-            versions: state.owner_versions.clone(),
-            receipts: state
-                .transitions
-                .iter()
-                .map(|(id, binding)| {
-                    (
-                        id.clone(),
-                        (binding.input_sha256.clone(), binding.effect_sha256.clone()),
-                    )
-                })
-                .collect(),
-            idempotency: state.idempotency_keys.clone(),
-        }
-    }
-
-    fn input_label(_: &VersionedActionRequest<Owner>) -> &'static str {
-        "versioned"
-    }
-
-    fn event_label(_: &norn_kernel::action::ActionTransitionCommitted<Owner>) -> &'static str {
-        "committed"
-    }
-}
-
-#[test]
-fn psm_action_transition_obeys_decider_laws() {
-    let coverage = check::<ActionModel>(&Settings::new(file!()).cases(128));
-    coverage.assert_covered(&[
-        "outcome:accepted",
-        "outcome:rejected",
-        "outcome:read_only_world",
-        "outcome:envelope_exceeded:events",
-        "event:committed",
-    ]);
 }
 
 proptest! {

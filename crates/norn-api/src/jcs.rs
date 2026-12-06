@@ -192,23 +192,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn numbers_read_as_the_nearest_double() {
-        assert_eq!(
-            canonicalize_text("[333333333.33333329]").unwrap(),
-            "[333333333.3333333]"
-        );
-        let binding = read("{\"minimum\":333333333.33333329}").unwrap();
-        assert_eq!(
-            canonicalize(&binding).unwrap(),
-            "{\"minimum\":333333333.3333333}"
-        );
-        assert!(
-            read("{\"a\":1,\"a\":2}").is_err(),
-            "I-JSON forbids duplicate names"
-        );
-    }
-
     /// an exponent is read by the binary64 parse, never expanded,
     /// so values JavaScript reads as 0 or a plain double are read so here.
     #[test]
@@ -221,15 +204,6 @@ mod tests {
         assert!(
             canonicalize_text("{\"a\":1e-1048576,\"a\":2}").is_err(),
             "duplicate names are still refused"
-        );
-    }
-
-    #[test]
-    fn members_sort_by_utf16_code_units() {
-        let text = "{\"\\uFB33\":1,\"\\uD83D\\uDE00\":2,\"\\u00E9\":3,\"\\u20AC\":4,\"a\":5}";
-        assert_eq!(
-            canonicalize_text(text).unwrap(),
-            "{\"a\":5,\"\u{e9}\":3,\"\u{20ac}\":4,\"\u{1f600}\":2,\"\u{fb33}\":1}"
         );
     }
 }

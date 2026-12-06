@@ -14,7 +14,7 @@ use crate::error::CellError;
 use crate::export::{EXPORT_FORMAT, ExportRecord, SourceEvidenceEntry};
 #[cfg(all(test, feature = "native"))]
 pub(crate) use crate::export_evidence::{
-    members_valid, read_late_source_evidence, restore_late_source_evidence, restore_source_evidence,
+    members_valid, restore_late_source_evidence, restore_source_evidence,
 };
 pub(crate) use crate::export_evidence::{
     read_late_source_evidence_for_version, read_source_evidence, reprocessed_target,

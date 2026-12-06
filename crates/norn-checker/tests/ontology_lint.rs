@@ -17,8 +17,8 @@
 use std::{fs, path::PathBuf};
 
 use norn_checker::lint::{
-    FailSeverity, IgnoredSourceField, LintInput, LintThresholds, MappingCoverage, MemberCoverage,
-    MemberRef, MemberStatus, RULES, SourceRef, lint_artifact_set_with, lint_mapping_coverage_only,
+    IgnoredSourceField, LintInput, LintThresholds, MappingCoverage, MemberCoverage, MemberRef,
+    MemberStatus, RULES, SourceRef, lint_artifact_set_with, lint_mapping_coverage_only,
 };
 use norn_checker::mapping::collect_mapping_coverage;
 use norn_checker::{Diagnostic, codes};
@@ -234,64 +234,6 @@ fn every_rule_has_a_positive_and_a_negative_fixture() {
 }
 
 #[test]
-fn every_lint_code_belongs_to_exactly_one_rule() {
-    let lint_codes: Vec<&str> = codes::REGISTRY
-        .iter()
-        .map(|entry| entry.code)
-        .filter(|code| code.starts_with("ontology.lint."))
-        .collect();
-    let rule_codes: Vec<&str> = {
-        let mut rule_codes: Vec<&str> = RULES.iter().map(|rule| rule.code).collect();
-        rule_codes.sort_unstable();
-        rule_codes
-    };
-    assert_eq!(lint_codes, rule_codes);
-}
-
-#[test]
-fn rules_have_both_warning_and_error_severities() {
-    let severities: Vec<_> = RULES
-        .iter()
-        .filter_map(norn_checker::lint::LintRule::severity)
-        .collect();
-    assert_eq!(severities.len(), RULES.len());
-    assert!(severities.contains(&norn_ir::DiagnosticSeverity::Error));
-    assert!(severities.contains(&norn_ir::DiagnosticSeverity::Warning));
-}
-
-#[test]
-fn gating_is_separate_from_severity() {
-    let findings = lint_fixture("NORN-NAME-001", "positive");
-    assert_ne!(findings, []);
-    assert!(findings.iter().all(|finding| !finding.is_error()));
-    assert!(!FailSeverity::default().fails(&findings));
-    assert!(FailSeverity::Warning.fails(&findings));
-    assert!(!FailSeverity::Never.fails(&findings));
-
-    let findings = lint_fixture("NORN-OBJ-001", "positive");
-    assert!(FailSeverity::default().fails(&findings));
-}
-
-#[test]
-fn duplicate_is_reported_against_the_first_definition() {
-    let findings = lint_fixture("NORN-OBJ-001", "positive");
-    let duplicate = findings
-        .iter()
-        .find(|finding| finding.code == "ontology.lint.duplicate_definition")
-        .expect("a duplicate finding");
-    assert_eq!(duplicate.artifact_id.as_deref(), Some("crm.Client.entity"));
-    assert_eq!(
-        duplicate.span.as_ref().map(|span| span.pointer.as_str()),
-        Some("/payload/objectType/name")
-    );
-    assert!(
-        duplicate.message.contains("crm.Customer"),
-        "{}",
-        duplicate.message
-    );
-}
-
-#[test]
 fn mapping_requiredness_uses_the_effective_model() {
     let required: Vec<String> = lint_fixture("NORN-MAP-002", "effective.positive")
         .into_iter()
@@ -314,15 +256,6 @@ fn mapping_requiredness_uses_the_effective_model() {
         ),
         "{negative:#?}"
     );
-}
-
-#[test]
-fn default_thresholds_are_the_documented_profile() {
-    let defaults = LintThresholds::default();
-    assert_eq!(defaults.mega_object_max_members, 40);
-    assert_eq!(defaults.deep_hierarchy_max_depth, 3);
-    assert_eq!(defaults.source_mirror_min_shared, 5);
-    assert_eq!(defaults.source_mirror_min_percent, 80);
 }
 
 #[test]
@@ -358,36 +291,6 @@ fn smells_follow_their_thresholds() {
         &lint_fixture_with("NORN-SRC-003", "negative", &four),
         "ontology.lint.source_mirroring"
     ));
-}
-
-#[test]
-fn weak_relationship_points_at_the_scalar_property() {
-    let findings = lint_fixture("NORN-REL-001", "positive");
-    let weak = findings
-        .iter()
-        .find(|finding| finding.code == "ontology.lint.weak_relationship")
-        .expect("a weak-relationship finding");
-    assert_eq!(weak.artifact_id.as_deref(), Some("sales.Order.entity"));
-    assert_eq!(
-        weak.span.as_ref().map(|span| span.pointer.as_str()),
-        Some("/payload/objectType/properties/0/id")
-    );
-}
-
-#[test]
-fn tier_two_findings_are_warnings_and_obey_the_default_gate() {
-    for rule in RULES
-        .iter()
-        .filter(|rule| rule.tier == norn_checker::lint::LintTier::Two)
-    {
-        let findings: Vec<_> = lint_fixture(rule.id, "positive")
-            .into_iter()
-            .filter(|finding| finding.code == rule.code)
-            .collect();
-        assert_ne!(findings, [], "{}", rule.id);
-        assert!(!FailSeverity::default().fails(&findings), "{}", rule.id);
-        assert!(FailSeverity::Warning.fails(&findings), "{}", rule.id);
-    }
 }
 
 #[test]

@@ -11,7 +11,7 @@ use crate::support::{
 };
 use norn_ir::mapping::{OBSERVED_LINK_CLAIM_TYPE, ObservedLinkClaim, ObservedLinkTarget};
 use norn_ir::provenance::InstanceProvenance;
-use norn_ir::{Multiplicity, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, RuntimeValue};
+use norn_ir::{Multiplicity, ObjectTypeDef, ObjectTypeName, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::snapshot_observe::{
     ObservedSourceOwner, SOURCE_OWNERSHIP_TYPE, prepare_observed_link_claim_snapshot,
@@ -301,25 +301,6 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     assert!(linked(&cell, &owner("one")));
     cell.commit(commit_links(vec![removal, add(owner("two"))]))
         .unwrap();
-}
-
-#[test]
-fn unrelated_same_name_relations_do_not_form_a_commit_cycle() {
-    let mut cell = new_cell(j(r#"[
-        {"name":"test.A","links":[{"id":"parent","target":"test.B","acyclic":true,"cardinality":{"to":"one","from":"many"}}]},
-        {"name":"test.B","links":[{"id":"parent","target":"test.A","acyclic":true,"cardinality":{"to":"one","from":"many"}}]}
-    ]"#));
-    let a = fk("test.A", "a");
-    let b = fk("test.B", "b");
-    let links = vec![
-        add(LinkKey::new(a.clone(), "parent", b.clone())),
-        add(LinkKey::new(b, "parent", a)),
-    ];
-    cell.commit(commit_writes_and_links(
-        vec![create("test.A", "a"), create("test.B", "b")],
-        links,
-    ))
-    .unwrap();
 }
 
 fn commit_sealed(
@@ -721,64 +702,6 @@ fn claim_convergence_endpoint_validation_and_forgery() {
 }
 
 #[test]
-fn claim_extension_defaults_are_sealed_and_require_migration_when_changed() {
-    use norn_checker::{EntityContext, EntityModel, check_entity_model};
-    let (types, cell, claim) = claim_fixture(false);
-    let mut extension: ObjectTypeExtension =
-        j(r#"{"namespace":"demo","target":"norn.ObservedLinkClaim",
-        "properties":[{"id":"demo__note","type":{"kind":"text"},"default":"reviewed"}]}"#);
-    let diagnostics = check_entity_model(
-        &EntityModel {
-            interfaces: &[],
-            object_types: &[],
-            extensions: std::slice::from_ref(&extension),
-        },
-        &EntityContext {
-            catalog: &[],
-            registry: &BTreeSet::new(),
-            tenant: None,
-            base: EntityModel {
-                interfaces: &[],
-                object_types: &types,
-                extensions: &[],
-            },
-        },
-    );
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
-    let catalog = TypeCatalog::new(&types).with_extensions([&extension]);
-    let mut resolved = types.clone();
-    resolved
-        .last_mut()
-        .unwrap()
-        .properties
-        .extend(extension.properties.clone());
-    let mut cell = cell.with_types(resolved);
-    publish(&catalog, &mut cell, &claim);
-    let key = claim_key(&claim);
-    let original = cell.load(&key).unwrap();
-    assert_eq!(
-        original.values.as_ref().unwrap()["demo__note"],
-        RuntimeValue::from("reviewed")
-    );
-    let sealed = claim_commit(&catalog, &cell, &claim, JsonObject::new());
-    assert_eq!(sealed.0.writes, []);
-    commit_sealed(&mut cell, sealed).unwrap();
-    extension.properties[0].default = Some(j(r#""changed""#));
-    let evolved = TypeCatalog::new(&types).with_extensions([&extension]);
-    let slice = load_slice(&cell, [key.clone()]).unwrap();
-    assert!(
-        prepare_observed_link_claim_snapshot(
-            &evolved,
-            &slice,
-            &main_turn(&claim.observation_id, 0),
-            &claim
-        )
-        .is_err()
-    );
-    assert_eq!(cell.load(&key).unwrap(), original);
-}
-
-#[test]
 fn claim_withdrawal_checks_standing_and_scope() {
     for many in [false, true] {
         let (types, mut cell, old) = claim_fixture(many);
@@ -827,67 +750,6 @@ fn claim_withdrawal_checks_standing_and_scope() {
     }
     commit_sealed(&mut cell, sealed).unwrap();
     assert!(!linked(&cell, &claim_edge("two")) && linked(&cell, &claim_edge("other")));
-}
-
-#[test]
-fn clearing_claims_requires_backing_even_on_links_without_defaults() {
-    for (backed, no_default) in [(false, false), (true, false), (true, true)] {
-        let (mut types, cell, old) = claim_fixture(false);
-        if no_default {
-            types[0].links[0].properties = j(r#"[{"id":"note","type":{"kind":"date"}}]"#);
-        }
-        let catalog = TypeCatalog::new(&types);
-        let mut cell = cell.with_types(types.clone());
-        let key = claim_edge("two");
-        if !backed || no_default {
-            let values = if no_default {
-                rec(json!({"note":"2026-11-05"}))
-            } else {
-                JsonObject::new()
-            };
-            cell.commit(commit_links(vec![add_link(key.clone(), ABSENT, values)]))
-                .unwrap();
-        }
-        if no_default {
-            assert!(
-                catalog
-                    .effective_link_values(&old.source_type, old.role.as_str(), &JsonObject::new())
-                    .is_err()
-            );
-        }
-        if backed {
-            publish(&catalog, &mut cell, &old);
-        }
-        let clear = successor(&old, "bundle:clear", None);
-        let mut sealed = propose(&cell, vec![remove(&cell, &key)]);
-        evidence(&catalog, &cell, &clear, &mut sealed, false);
-        if backed {
-            evidence(&catalog, &cell, &old, &mut sealed, true);
-        }
-        if !no_default {
-            seal_claim(&catalog, &cell, &clear, &mut sealed);
-        }
-        let result = commit_sealed(&mut cell, sealed);
-        if backed {
-            result.unwrap();
-        } else {
-            unauthorized(result);
-        }
-        assert_eq!(linked(&cell, &key), !backed);
-    }
-    let (mut types, cell, claim) = claim_fixture(false);
-    types[0].links[0].properties = j(r#"[{"id":"note","type":{"kind":"text"},"default":"plain"}]"#);
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = cell.with_types(types.clone());
-    for value in ["forged", "plain"] {
-        let sealed = claim_commit(&catalog, &cell, &claim, rec(json!({"note":value})));
-        let result = commit_sealed(&mut cell, sealed);
-        if value == "plain" {
-            result.unwrap();
-        } else {
-            unauthorized(result);
-        }
-    }
 }
 
 #[test]

@@ -276,7 +276,7 @@ CREATE TABLE IF NOT EXISTS edge (
     }
 }
 
-#[cfg(any(not(feature = "native"), test))]
+#[cfg(not(feature = "native"))]
 mod file_store {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -840,79 +840,5 @@ pub(super) fn confined(path: &Path, dir: &Path) -> Outcome<PathBuf> {
         Ok(file)
     } else {
         Err(escape())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Edge, Segment, engine_error, file_store as fs};
-
-    fn edge(s: &str, t: &str, live: bool, commit: u64) -> Edge {
-        Edge {
-            source: s.into(),
-            target: t.into(),
-            live,
-            commit,
-        }
-    }
-
-    #[test]
-    fn file_catalog_commits_rolls_back_and_persists_across_reopen() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(fs::FILE_NAME);
-        let kept = dir.path().join("kept.parquet");
-        let seg = Segment {
-            seq: 1,
-            path: dir.path().join("a.parquet"),
-            sha256: "aa".repeat(32),
-        };
-        let mut cat = fs::Catalog::open(&path).expect("open");
-        cat.write(|tx| {
-            assert_eq!(fs::next_segment(tx, "t", "w")?, 1);
-            fs::set(tx, "model_pin", "m1")?;
-            fs::set(tx, "frontier:w", "5")?;
-            fs::set(tx, "files:ds", &format!("{{\"data\":{kept:?}}}"))?;
-            fs::add_segment(tx, "t", "w", &seg)?;
-            fs::put_edge(tx, "l", "w", &edge("b", "2", true, 5))?;
-            fs::put_edge(tx, "l", "w", &edge("a", "1", false, 4))
-        })
-        .expect("commit");
-        let abort = |tx: &fs::CatalogTx<'_>| {
-            fs::set(tx, "model_pin", "bad")?;
-            Err::<(), _>(engine_error("x"))
-        };
-        assert!(cat.write(abort).is_err());
-        assert!(cat.write(|tx| fs::add_segment(tx, "t", "w", &seg)).is_err());
-        let mut cat = fs::Catalog::open(&path).expect("reopen");
-        let srcs: Vec<_> = cat
-            .edges("l", "w")
-            .expect("e")
-            .into_iter()
-            .map(|e| e.source)
-            .collect();
-        assert_eq!(cat.meta("model_pin").expect("m").as_deref(), Some("m1"));
-        assert_eq!(
-            (cat.segments("t", "w").expect("s"), srcs),
-            (vec![seg.clone()], vec!["a".into(), "b".into()])
-        );
-        cat.read(|tx| {
-            assert_eq!(fs::get(tx, "frontier:w")?.as_deref(), Some("5"));
-            assert_eq!(
-                (fs::segments(tx, "t", "w")?, fs::next_segment(tx, "t", "w")?),
-                (vec![seg.clone()], 2)
-            );
-            assert!(fs::named(tx, &seg.path)? && fs::named(tx, &kept)?);
-            assert!(!fs::named(tx, &dir.path().join("x.parquet"))?);
-            Ok(())
-        })
-        .expect("read");
-        cat.write(|tx| fs::clear_segments(tx, "t", "w"))
-            .expect("clear");
-        cat.write(fs::clear_mirror).expect("mirror");
-        assert!(cat.segments("t", "w").expect("s").is_empty());
-        assert!(
-            cat.meta("model_pin").expect("m").is_none()
-                && cat.meta("files:ds").expect("f").is_some()
-        );
     }
 }

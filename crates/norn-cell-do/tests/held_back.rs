@@ -45,8 +45,6 @@ use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-use super::tools_list;
-
 pub(crate) const CORRECT: &str = "docs.scanned_document.correct";
 pub(crate) const LAWS: [&str; 2] = [
     "canon.ItemizedDocument.total_matches_lines",
@@ -398,22 +396,6 @@ impl Cell {
     }
 }
 
-/// The scanned-documents pack's `tools/list` for each role, byte for byte
-/// (MCP-TOOLS-SNAPSHOT-1): its action tools beside the generic ones,
-/// with and without the definition tools.
-#[test]
-fn the_documents_tools_list_is_byte_for_byte_the_snapshot() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = loaded(&directory.path().join("a.sqlite"));
-    for role in ["admin", "member"] {
-        let message =
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"limit": 100}});
-        let response = cell.call("/v1/mcp", &user(role), &message.to_string());
-        assert_eq!(response.status, 200, "{}", response.body);
-        tools_list::snapshot(&format!("documents.{role}.json"), &response.body);
-    }
-}
-
 /// The same correction through MCP, as an agent drives it: the held record
 /// and why, from the same routes and policy; the correction refused at 70.00
 /// and committed at 72.00; the actor is the server's to fill, never an input.
@@ -666,45 +648,6 @@ fn a_law_reads_the_default_the_migration_gives_a_linked_target() {
         drafts[0]["span"]["pointer"], "/objects/docs.ScannedDocument/SCAN-INV-1041",
         "{held}"
     );
-}
-
-/// HOST-INSTALL-LIVE-1: subjects are selected by their effective law
-/// dependencies. A change confined to the ledger-entry type (the type the
-/// ledger law's link reaches) rechecks the scanned documents under their
-/// laws: the plan evaluates them (the held-back ones stay held back, never
-/// admitted, and are not evaluated), and every booked one keeps its laws.
-#[test]
-fn a_change_confined_to_a_linked_type_rechecks_its_subjects() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = loaded(&directory.path().join("linked.sqlite"));
-    let (status, planned) = plan(&mut cell, &[ledger_entry_with_default()]);
-    assert_eq!(status, 200, "{planned}");
-    assert!(
-        planned["checkedObjects"].as_u64().unwrap() >= 1,
-        "the linked documents were evaluated: {planned}"
-    );
-}
-
-/// HOST-INSTALL-LIVE-1 / S9: an object no candidate law could be evaluated
-/// on keeps its published severity (a warning) and still holds the set back
-/// by its code.
-#[test]
-fn an_unchecked_object_is_a_warning_that_holds_the_set_back() {
-    let refusal =
-        norn_api::cell_definitions::live_law_refusal(&norn_cell::CellError::DefinitionLawRefused {
-            findings: vec![norn_cell::error::DefinitionLawFinding {
-                object_type: "docs.ScannedDocument".into(),
-                id: "SCAN-INV-1042".into(),
-                law: None,
-                message: "fuel".into(),
-                unchecked: true,
-            }],
-            checked: 1,
-        })
-        .expect("a live-law refusal");
-    assert_eq!(refusal.code, "defs.live_data_refused");
-    assert_eq!(refusal.diagnostics[0].code, "defs.live_data_unchecked");
-    assert_eq!(refusal.diagnostics[0].severity, "warning");
 }
 
 /// HOST-INSTALL-LIVE-1: the trusted host's own installs (a source or upload

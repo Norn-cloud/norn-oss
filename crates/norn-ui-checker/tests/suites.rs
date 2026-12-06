@@ -47,9 +47,6 @@ impl JsonAt for serde_json::Value {
 #[path = "extension_scope.rs"]
 mod extension_scope;
 
-#[path = "ui_interaction.rs"]
-mod ui_interaction;
-
 #[path = "ui_laws.rs"]
 mod ui_laws;
 

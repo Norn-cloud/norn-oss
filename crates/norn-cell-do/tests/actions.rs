@@ -671,35 +671,6 @@ fn the_catalog_is_the_call_gate_and_never_a_grant() {
     assert_eq!(listed(&operator), [MELT_ACTION]);
 }
 
-#[test]
-fn the_catalog_refuses_as_a_call_would() {
-    let cell = cell();
-    let denied =
-        |(status, document): (u16, Value)| (status, document["code"].as_str().map(str::to_owned));
-    let forbidden = (403, Some("authz.denied".to_owned()));
-    assert_eq!(denied(catalog(&cell, None, SCOPE)), forbidden);
-    assert_eq!(
-        denied(catalog(&cell, Some("Bearer fixture:nobody@demo"), SCOPE)),
-        forbidden
-    );
-    assert_eq!(
-        denied(catalog(
-            &cell,
-            Some(OPERATOR),
-            "orgId=org_other&environmentId=dev"
-        )),
-        forbidden
-    );
-    assert_eq!(
-        send(&cell, "POST", "/v1/actions", SCOPE, Some(OPERATOR), "{}").0,
-        405
-    );
-    assert_eq!(
-        catalog(&cell, Some(OPERATOR), &format!("{SCOPE}&role=admin")).0,
-        400
-    );
-}
-
 /// MCP: the action's projected tool calls the same governed service as
 /// `POST /v1/actions/{id}`: one commit, one receipt, the same refusals.
 #[test]

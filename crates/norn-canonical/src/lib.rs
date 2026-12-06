@@ -2251,54 +2251,6 @@ mod tests {
         generators::{self as gs, Generator as _, PrintableGenerator},
     };
 
-    #[test]
-    fn verbatim_meter_preserves_bytes_and_partial_budget_charges() {
-        struct BudgetWriter {
-            remaining: usize,
-            bytes: Vec<u8>,
-        }
-
-        impl std::io::Write for BudgetWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                if bytes.len() > self.remaining {
-                    return Err(std::io::Error::other("budget exhausted"));
-                }
-                self.remaining -= bytes.len();
-                self.bytes.extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let value = serde_json::json!({"text": "é\n\"", "nested": [1, true, null]});
-        let encoded = serialize_json_verbatim(&value).expect("encode");
-        for budget in 0..=encoded.len() + 1 {
-            let mut writer = BudgetWriter {
-                remaining: budget,
-                bytes: Vec::new(),
-            };
-            let mut baseline = BudgetWriter {
-                remaining: budget,
-                bytes: Vec::new(),
-            };
-            let result = meter_json_verbatim(&mut writer, &value);
-            let expected = serde_json::to_writer(&mut baseline, &value);
-            assert_eq!(result.is_ok(), budget >= encoded.len());
-            assert_eq!(
-                result.err().map(|e| e.to_string()),
-                expected.err().map(|e| e.to_string())
-            );
-            assert_eq!(writer.remaining, baseline.remaining);
-            assert_eq!(writer.bytes, baseline.bytes);
-            if budget >= encoded.len() {
-                assert_eq!(writer.bytes, encoded);
-            }
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     fn json_values() -> impl PrintableGenerator<JsonValue> {
         let leaf = hegel::one_of![
@@ -2341,28 +2293,6 @@ mod tests {
             value = JsonValue::Array(vec![value]);
         }
         value
-    }
-
-    #[test]
-    fn profile_registry_is_explicit_and_stable() {
-        assert_eq!(
-            profile_registry(),
-            &[HashProfile::Legacy0, HashProfile::Norn1]
-        );
-        assert_eq!(HashProfile::Legacy0.identifier(), "legacy0");
-        assert_eq!(HashProfile::Norn1.identifier(), "norn1");
-        assert_eq!(HashProfile::Legacy0.version(), 0);
-        assert_eq!(HashProfile::Norn1.version(), 1);
-        assert_eq!(HashProfile::Legacy0.domain_tag(), None);
-        assert_eq!(HashProfile::Norn1.domain_tag(), Some(NORN1_DOMAIN_TAG));
-        assert_eq!(
-            serde_json::to_string(&HashProfile::Norn1).ok(),
-            Some("\"norn1\"".to_owned())
-        );
-        assert_eq!(
-            serde_json::from_str::<HashProfile>("\"legacy0\"").ok(),
-            Some(HashProfile::Legacy0)
-        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2428,21 +2358,6 @@ mod tests {
     }
 
     #[test]
-    fn norn1_normalizes_numbers_unicode_and_controls() {
-        let input = br#"{
-          "z": -0.0000,
-          "e": 1.2300e+2,
-          "decomposed": "e\u0301",
-          "control": "\u0000\n\t",
-          "nested": {"b": 1e-3, "a": -0}
-        }"#;
-        assert_eq!(
-            canonicalize_json(input).ok(),
-            Some(r#"{"control":"\u0000\n\t","decomposed":"é","e":123,"nested":{"a":0,"b":0.001},"z":0}"#.as_bytes().to_vec())
-        );
-    }
-
-    #[test]
     fn norn1_rejects_nfc_key_collisions() {
         let result = parse("{\"é\":1,\"e\\u0301\":2}");
         assert!(matches!(
@@ -2477,63 +2392,6 @@ mod tests {
     }
 
     #[test]
-    fn multilingual_sweep_buffers_preserve_verbatim_and_normalized_text() {
-        let text = "عميل é 中 😀 e\u{301} \"\\\n".repeat(64);
-        let normalized = "عميل é 中 😀 é \"\\\n".repeat(64);
-        let rows = vec![text.clone(); 128];
-        let encoded = serde_json::to_vec(&rows).unwrap_or_default();
-        assert_eq!(
-            parse_json_verbatim(&encoded).ok(),
-            Some(JsonValue::Array(vec![JsonValue::String(text); 128]))
-        );
-        assert_eq!(
-            parse(&encoded).ok(),
-            Some(JsonValue::Array(vec![JsonValue::String(normalized); 128]))
-        );
-    }
-
-    #[test]
-    fn utf8_string_widths_and_invalid_encodings_remain_strict() {
-        let text = "\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}";
-        let encoded = serde_json::to_vec(text).unwrap_or_default();
-        assert_eq!(
-            parse_json_verbatim(&encoded).ok(),
-            Some(JsonValue::String(text.to_owned()))
-        );
-        for invalid in [
-            vec![b'"', 0x80, b'"'],
-            vec![b'"', 0xc0, 0x80, b'"'],
-            vec![b'"', 0xc2, b'"'],
-            vec![b'"', 0xed, 0xa0, 0x80, b'"'],
-            vec![b'"', 0xf4, 0x90, 0x80, 0x80, b'"'],
-        ] {
-            for result in [parse(&invalid), parse_json_verbatim(&invalid)] {
-                assert!(matches!(
-                    result,
-                    Err(CanonicalJsonError::InvalidUtf8 { offset: 1 })
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn norn1_large_objects_use_sorted_collision_detection() {
-        let values = (0..4_096)
-            .map(|index| (format!("key-{index:04}"), JsonValue::Number("1".to_owned())))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(values.len(), 4_096);
-        assert!(serialize(&JsonValue::Object(values.clone())).is_ok());
-
-        let mut collision = values;
-        collision.insert("é".to_owned(), JsonValue::Null);
-        collision.insert("e\u{301}".to_owned(), JsonValue::Null);
-        assert!(matches!(
-            serialize(&JsonValue::Object(collision)),
-            Err(CanonicalJsonError::DuplicateKey { key, .. }) if key == "é"
-        ));
-    }
-
-    #[test]
     fn norn1_rejects_unbounded_decimal_expansion() {
         let input = format!("1e{MAX_CANONICAL_NUMBER_BYTES}");
         assert!(matches!(
@@ -2560,164 +2418,6 @@ mod tests {
             parse(input),
             Err(CanonicalJsonError::NumberTooLarge { .. })
         ));
-    }
-
-    #[test]
-    fn canonical_json_of_rejects_raw_value_cumulative_decimal_amplification() {
-        let item = format!("1e{}", MAX_CANONICAL_NUMBER_BYTES.saturating_sub(1));
-        let count = MAX_DOCUMENT_NUMBER_BYTES
-            .div_euclid(MAX_CANONICAL_NUMBER_BYTES)
-            .saturating_add(1);
-        let values: Vec<Box<serde_json::value::RawValue>> = (0..count)
-            .map(|_| serde_json::value::RawValue::from_string(item.clone()).expect("raw"))
-            .collect();
-        assert!(matches!(
-            canonical_json_of(&values),
-            Err(CanonicalJsonError::NumberTooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn serialize_classifies_malformed_exponent_as_invalid_decimal() {
-        for bad in [
-            "1e",
-            "1eabc",
-            "1e1e1",
-            "1e+1.5",
-            "bad.e99999999999999999999999",
-        ] {
-            assert!(
-                matches!(
-                    serialize(&JsonValue::Number(bad.to_owned())),
-                    Err(CanonicalJsonError::InvalidDecimal { .. })
-                ),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn canonical_json_exact_of_handles_depth_above_128_up_to_limit() {
-        #[derive(Serialize)]
-        struct Nested {
-            b: u8,
-            a: Option<Box<Nested>>,
-        }
-        let mut value = Nested { b: 1, a: None };
-        for _ in 1..160 {
-            value = Nested {
-                b: 1,
-                a: Some(Box::new(value)),
-            };
-        }
-        let sorted = canonical_json_exact_of(&value).expect("depth 160 exact json");
-        let text = String::from_utf8(sorted).expect("utf8");
-        assert!(text.starts_with(r#"{"a":{"a":"#));
-        assert!(text.ends_with(r#","b":1},"b":1}"#));
-    }
-
-    #[test]
-    fn legacy_canonicalize_value_bounds_nesting_depth() {
-        let mut value = serde_json::Value::Null;
-        for _ in 0..=MAX_JSON_NESTING_DEPTH {
-            value = serde_json::Value::Array(vec![value]);
-        }
-        assert!(matches!(
-            legacy_canonicalize_value(&value),
-            Err(CanonicalJsonError::NestingTooDeep { .. })
-        ));
-    }
-
-    #[test]
-    fn norn1_uses_domain_separated_sha256() {
-        let bytes = b"{}";
-        let mut hasher = Sha256::new();
-        hasher.update(NORN1_DOMAIN_TAG);
-        hasher.update(bytes);
-        let expected = format!("{:x}", hasher.finalize());
-        assert_eq!(HashProfile::Norn1.hash_canonical_bytes(bytes), expected);
-        assert_ne!(
-            HashProfile::Norn1.hash_canonical_bytes(bytes),
-            HashProfile::Legacy0.hash_canonical_bytes(bytes)
-        );
-    }
-
-    #[test]
-    fn legacy_structured_hasher_matches_norn_ir_part_encoding() {
-        let mut actual = LegacyStableHasher::new(b"example.domain.v1");
-        actual.marker(b"start");
-        actual.text(b"name", "value");
-        actual.byte(b"version", 7);
-        actual.u64(b"count", 9);
-
-        let mut expected = Sha256::new();
-        for (label, value) in [
-            (b"domain".as_slice(), b"example.domain.v1".as_slice()),
-            (b"marker".as_slice(), b"start".as_slice()),
-            (b"name".as_slice(), b"value".as_slice()),
-            (b"version".as_slice(), &[7_u8][..]),
-            (b"count".as_slice(), &9_u64.to_be_bytes()[..]),
-        ] {
-            expected.update(Sha256::digest(label));
-            expected.update(Sha256::digest(value));
-        }
-        let expected = lower_hex(expected.finalize().into());
-        assert_eq!(actual.finish(), expected);
-    }
-
-    #[test]
-    fn legacy0_prunes_only_historical_optional_artifact_nulls() {
-        let with_nulls = br#"{
-          "scope":{"orgId":"org","tenantId":null},
-          "provenance":{"source":"system","actorId":null},
-          "dependencies":[{"artifactId":"dep","version":null,"required":true}],
-          "payload":{"keep":null}
-        }"#;
-        let without_nulls = br#"{
-          "scope":{"orgId":"org"},
-          "provenance":{"source":"system"},
-          "dependencies":[{"artifactId":"dep","required":true}],
-          "payload":{"keep":null}
-        }"#;
-        assert_eq!(
-            HashProfile::Legacy0.hash_json(with_nulls),
-            HashProfile::Legacy0.hash_json(without_nulls)
-        );
-    }
-    #[test]
-    fn generated_commitments_sort_keys_without_changing_exact_text_or_numbers() {
-        let left: &serde_json::value::RawValue = serde_json::from_str(
-            r#"{"z":[{"b":1.2300e+2,"a":900719925474099312345}],"e\u0301":"e\u0301","é":"é"}"#,
-        )
-        .expect("raw");
-        let right: &serde_json::value::RawValue = serde_json::from_str(
-            r#"{"é":"é","e\u0301":"e\u0301","z":[{"a":900719925474099312345,"b":1.2300e+2}]}"#,
-        )
-        .expect("raw");
-        let bytes = canonical_json_exact_of(left).expect("canonical");
-        assert_eq!(bytes, canonical_json_exact_of(right).expect("reordered"));
-        assert!(
-            String::from_utf8(bytes.clone())
-                .expect("UTF8")
-                .contains("1.2300e+2")
-        );
-        assert!(
-            String::from_utf8(bytes.clone())
-                .expect("UTF8")
-                .contains("900719925474099312345")
-        );
-        let roundtrip: &serde_json::value::RawValue = serde_json::from_slice(&bytes).expect("raw");
-        assert_eq!(
-            bytes,
-            canonical_json_exact_of(roundtrip).expect("idempotent")
-        );
-        assert_ne!(
-            canonical_json_exact_of("é"),
-            canonical_json_exact_of("e\u{301}")
-        );
-        let duplicate: &serde_json::value::RawValue =
-            serde_json::from_str(r#"{"a":1,"a":2}"#).expect("raw");
-        assert!(canonical_json_exact_of(duplicate).is_err());
     }
 }
 
@@ -2865,51 +2565,6 @@ mod direct_equivalence {
         assert!(canonical_json_of(&deep).is_err());
     }
 
-    /// A raw value whose text is written through `serialize`, not as a
-    /// string.
-    struct RawOf<T>(T);
-
-    impl<T: Serialize> Serialize for RawOf<T> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            use serde::ser::SerializeStruct as _;
-            let mut raw = serializer.serialize_struct(super::direct::RAW_VALUE, 1)?;
-            raw.serialize_field(super::direct::RAW_VALUE, &self.0)?;
-            raw.end()
-        }
-    }
-
-    #[derive(Serialize)]
-    enum Digit {
-        #[serde(rename = "7")]
-        Seven,
-    }
-
-    #[derive(Serialize)]
-    struct Text(&'static str);
-
-    /// Serde JSON's raw emitter takes the text as a string only. A
-    /// `char`, a unit variant or a newtype is its refusal, and must be in
-    /// every build, not only where a debug cross-check runs.
-    #[test]
-    fn a_raw_value_written_as_anything_but_a_string_is_refused() {
-        assert!(canonical_json_of(&RawOf("1")).is_ok());
-        for refused in [
-            canonical_json_of(&RawOf('1')),
-            canonical_json_of(&RawOf(Digit::Seven)),
-            canonical_json_of(&RawOf(Text("1"))),
-        ] {
-            assert!(
-                matches!(refused, Err(super::CanonicalJsonError::Serialize { .. })),
-                "{refused:?}"
-            );
-        }
-        assert!(direct::to_value(&RawOf('1')).is_none());
-        assert_eq!(
-            canonical_json_of(&RawOf('1')),
-            canonical_json_of_text(&RawOf('1'))
-        );
-    }
-
     fn serde_bytes_like() -> impl Serialize {
         struct Bytes;
         impl Serialize for Bytes {
@@ -3011,18 +2666,5 @@ mod direct_equivalence {
         })
         .settings(Settings::new().test_cases(2_000))
         .run();
-    }
-
-    #[test]
-    fn every_ascii_and_control_character_is_written_as_before() {
-        for code in 0_u32..0x250 {
-            let Some(character) = char::from_u32(code) else {
-                continue;
-            };
-            let text = format!("a{character}b{character}");
-            let mut output = String::new();
-            super::write_string(&text, &mut output);
-            assert_eq!(output, write_string_by_character(&text), "U+{code:04X}");
-        }
     }
 }

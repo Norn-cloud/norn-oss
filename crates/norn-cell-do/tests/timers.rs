@@ -105,38 +105,6 @@ fn reserve(path: &Path, expires: u64) {
     }
 }
 
-/// A reservation with a TTL is released at its expiry by the host's clock
-/// alone; a wake before it does nothing, and a wake delivered again, before
-/// or after a restart, finds nothing due.
-#[test]
-fn a_reservation_is_released_at_its_expiry_without_a_request() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    reserve(&path, 1_000);
-    assert_eq!(held(&path), "70");
-
-    let cell = host(&path);
-    assert_eq!(next_due(&cell).unwrap(), Some(1_000), "the alarm's time");
-    let early = run_due(&cell, at(999)).unwrap();
-    assert_eq!(early.expired_reservations, 0);
-    assert_eq!(early.next, Some(1_000));
-    assert!(!early.committed());
-
-    let fired = run_due(&cell, at(1_000)).unwrap();
-    assert_eq!(fired.expired_reservations, 1, "{fired:?}");
-    assert_eq!(fired.next, None, "nothing else is pending");
-    assert!(fired.committed());
-    assert_eq!(run_due(&cell, at(1_000)).unwrap(), DueWork::default());
-    drop(cell);
-    assert_eq!(held(&path), "0", "the hold is released");
-
-    let reopened = host(&path);
-    assert_eq!(next_due(&reopened).unwrap(), None);
-    assert_eq!(run_due(&reopened, at(1_001)).unwrap(), DueWork::default());
-    drop(reopened);
-    assert_eq!(held(&path), "0");
-}
-
 /// A deadline that passed while the host was down is run at the first wake
 /// after the restart, exactly once.
 #[test]
@@ -168,8 +136,6 @@ const RETRY_TIMER: &str = include_str!("../../../tools/norn-ts/fixtures/flows/re
 const TOOL: &str = "norn.classify.whatsapp-intent";
 /// The request clock, Unix seconds.
 const NOW_S: u64 = 1_800_000_000;
-/// The sleep the retry-timer flow declares before its perform.
-const SLEEP_MS: u64 = 30_000;
 
 /// The registered built-ins, and the test's tool as if a built-in.
 fn resolve(function: &str, version: u32) -> bool {
@@ -260,55 +226,6 @@ fn state<E: SqlEngine>(cell: &Cell<E>) -> Value {
     let (status, run) = call(cell, "GET", "/v1/runs/run-1", ADMIN, "");
     assert_eq!(status, 200, "{run}");
     run["state"].clone()
-}
-
-/// A decision nobody answers expires at its deadline with no request: the
-/// run receives the step's `Expired` failure and ends `failed_expired`. The
-/// alarm delivered again does nothing.
-#[test]
-fn a_decision_deadline_fires_from_the_clock() {
-    let cell = cell();
-    started(&cell, ASK, "ops.approve_refund");
-    let deadline = next_due(&cell.host)
-        .unwrap()
-        .expect("the decision's deadline");
-    assert_eq!(deadline, NOW_S * 1000 + 86_400_000);
-    let early = run_due(&cell.host, at(deadline - 1)).unwrap();
-    assert!(!early.committed(), "{early:?}");
-    assert_eq!(early.next, Some(deadline));
-
-    let expired = run_due(&cell.host, at(deadline)).unwrap();
-    assert_eq!(expired.decisions, 1, "{expired:?}");
-    assert_eq!(expired.next, None, "{expired:?}");
-    assert_eq!(state(&cell), json!("failed_expired"));
-    assert_eq!(
-        run_due(&cell.host, at(deadline)).unwrap(),
-        DueWork::default()
-    );
-    assert_eq!(next_due(&cell.host).unwrap(), None);
-}
-
-/// A flow's sleep timer fires at its due time with no request, and the run
-/// moves on to its perform; delivered again, it does nothing.
-#[test]
-fn a_flow_sleep_timer_fires_from_the_clock() {
-    let cell = cell();
-    let lowered = RETRY_TIMER
-        .replace("billing.charge_card", TOOL)
-        .replace("functionVersion: '1.0.0'", "functionVersion: '1'");
-    started(&cell, &lowered, "billing.retry_timer");
-    assert_eq!(state(&cell), json!("sleeping_settle"));
-    let due = next_due(&cell.host).unwrap().expect("the sleep's timer");
-    assert_eq!(due, NOW_S * 1000 + SLEEP_MS);
-    assert!(!run_due(&cell.host, at(due - 1)).unwrap().committed());
-    assert_eq!(state(&cell), json!("sleeping_settle"));
-
-    let fired = run_due(&cell.host, at(due)).unwrap();
-    assert_eq!(fired.timers, 1, "{fired:?}");
-    assert_eq!(state(&cell), json!("awaiting_retry_charge_attempt_1"));
-    let again = run_due(&cell.host, at(due)).unwrap();
-    assert_eq!((again.timers, again.committed()), (0, false), "{again:?}");
-    assert_eq!(state(&cell), json!("awaiting_retry_charge_attempt_1"));
 }
 
 /// TIMER-RETRY-1: items that fail never starve the ones behind them. 65

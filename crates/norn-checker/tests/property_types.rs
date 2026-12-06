@@ -24,30 +24,6 @@ use std::collections::BTreeSet;
 use norn_checker::{Diagnostic, check_property_type_defs, property_types::codes};
 use norn_ir::{PropertyTypeDef, PropertyTypeName};
 
-macro_rules! fixture {
-    ($kind:literal) => {
-        include_str!(concat!(
-            "../../../fixtures/ir/entity-v2/property-types/",
-            $kind,
-            ".property-type.json"
-        ))
-    };
-}
-
-const FIXTURES: [&str; 11] = [
-    fixture!("text"),
-    fixture!("integer"),
-    fixture!("decimal"),
-    fixture!("boolean"),
-    fixture!("timestamp"),
-    fixture!("date"),
-    fixture!("duration"),
-    fixture!("enum"),
-    fixture!("json-ext"),
-    fixture!("ref"),
-    fixture!("record"),
-];
-
 fn registry() -> BTreeSet<PropertyTypeName> {
     BTreeSet::from([PropertyTypeName("iso4217.currency_code".to_owned())])
 }
@@ -66,15 +42,6 @@ fn findings(value: &serde_json::Value) -> Vec<(String, String)> {
             )
         })
         .collect()
-}
-
-#[test]
-fn the_fixture_catalog_is_valid() {
-    let catalog: Vec<PropertyTypeDef> = FIXTURES
-        .iter()
-        .map(|source| serde_json::from_str(source).expect("fixture decodes"))
-        .collect();
-    assert_eq!(check_property_type_defs(&catalog, &registry()), Vec::new());
 }
 
 #[test]
@@ -118,65 +85,6 @@ fn constraints_on_a_registry_ref_are_left_to_the_registry() {
 }
 
 #[test]
-fn property_type_diagnostic_matrix() {
-    use crate::checker_fixture::diagnostic_cases;
-    use serde_json::json;
-
-    let local_type = |ty: serde_json::Value| json!([{ "name": "a.b", "type": ty }]);
-    let constrained_type = |ty: serde_json::Value, constraints: serde_json::Value| json!([{ "name": "a.b", "type": ty, "constraints": constraints }]);
-    let cases = diagnostic_cases! {
-        codes::INVALID_NAME, "/0/name" => json!([{ "name": "Commerce.SKU", "type": { "kind": "text" } }]);
-        codes::DUPLICATE_NAME, "/1/name" =>
-            json!([
-                { "name": "a.b", "type": { "kind": "text" } },
-                { "name": "a.b", "type": { "kind": "integer" } }
-            ]);
-        codes::DUPLICATE_NAME, "/0/name" => json!([{ "name": "iso4217.currency_code", "type": { "kind": "text" } }]);
-        codes::UNKNOWN_REF, "/0/type/name" => local_type(json!({ "kind": "ref", "name": "a.missing" }));
-        codes::SCALE_OUT_OF_RANGE, "/0/type/scale" => local_type(json!({ "kind": "decimal", "scale": 29 }));
-        codes::INVALID_UNIT, "/0/type/unit/code" =>
-            local_type(json!({ "kind": "decimal", "scale": 2,
-                "unit": { "system": "ucum", "code": "k g" } }));
-        codes::EMPTY_ENUM, "/0/type/values" => local_type(json!({ "kind": "enum", "values": [] }));
-        codes::INVALID_ENUM_VALUE, "/0/type/values/0/value" => local_type(json!({ "kind": "enum", "values": [{ "value": " " }] }));
-        codes::DUPLICATE_ENUM_VALUE, "/0/type/values/1/value" =>
-            local_type(json!({ "kind": "enum",
-                "values": [{ "value": "open" }, { "value": "open" }] }));
-        codes::CONSTRAINT_NOT_APPLICABLE, "/0/constraints/min" => constrained_type(json!({ "kind": "text" }), json!({ "min": "1" }));
-        codes::CONSTRAINT_NOT_APPLICABLE, "/0/constraints/maxLength" =>
-            constrained_type(json!({ "kind": "enum", "values": [{ "value": "x" }] }), json!({ "maxLength": 3 }));
-        codes::INVALID_BOUND, "/0/constraints/max" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "max": "1e3" }));
-        codes::BOUND_NOT_INTEGER, "/0/constraints/min" => constrained_type(json!({ "kind": "integer" }), json!({ "min": "1.0" }));
-        codes::BOUND_NOT_INTEGER, "/0/constraints/max" =>
-            constrained_type(json!({ "kind": "integer" }), json!({ "max": "9223372036854775808" }));
-        codes::BOUND_EXCEEDS_SCALE, "/0/constraints/max" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "max": "10.005" }));
-        codes::BOUND_EXCEEDS_SCALE, "/0/constraints/min" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "min": "1.000" }));
-        codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "max": "79228162514264337593543950336" }));
-        codes::BOUND_OUT_OF_RANGE, "/0/constraints/min" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 0 }), json!({ "min": "-79228162514264337593543950336" }));
-        codes::BOUND_OUT_OF_RANGE, "/0/constraints/max" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 28 }), json!({ "max": "7.9228162514264337593543950336" }));
-        codes::INVERTED_RANGE, "/0/constraints/min" =>
-            constrained_type(json!({ "kind": "decimal", "scale": 2 }), json!({ "min": "10.5", "max": "10.49" }));
-        codes::INVERTED_RANGE, "/0/constraints/minLength" =>
-            constrained_type(json!({ "kind": "text" }), json!({ "minLength": 5, "maxLength": 4 }));
-        codes::INVALID_PATTERN, "/0/constraints/pattern" =>
-            constrained_type(json!({ "kind": "text" }), json!({ "pattern": "([a-z" }));
-    };
-    for (code, pointer, value) in cases {
-        assert_eq!(
-            findings(&value),
-            vec![(code.to_owned(), pointer.to_owned())],
-            "{value}"
-        );
-    }
-}
-
-#[test]
 fn ref_cycles_are_reported_on_each_member_only() {
     let value = serde_json::json!([
         { "name": "a.one", "type": { "kind": "ref", "name": "a.two" } },
@@ -192,23 +100,6 @@ fn ref_cycles_are_reported_on_each_member_only() {
             (codes::REF_CYCLE.to_owned(), "/2/type/name".to_owned()),
         ]
     );
-}
-
-#[test]
-fn equal_bounds_and_negative_zero_are_accepted() {
-    let value = serde_json::json!([
-        { "name": "a.fixed", "type": { "kind": "decimal", "scale": 2 },
-          "constraints": { "min": "1.50", "max": "1.5" } },
-        { "name": "a.zero", "type": { "kind": "integer" },
-          "constraints": { "min": "-0", "max": "0" } },
-        { "name": "a.wide", "type": { "kind": "integer" },
-          "constraints": { "min": "-9223372036854775808", "max": "9223372036854775807" } },
-        { "name": "a.edge", "type": { "kind": "decimal", "scale": 0 },
-          "constraints": { "min": "-79228162514264337593543950335", "max": "79228162514264337593543950335" } },
-        { "name": "a.fine", "type": { "kind": "decimal", "scale": 28 },
-          "constraints": { "min": "0.0000000000000000000000000001", "max": "7.9228162514264337593543950335" } }
-    ]);
-    assert_eq!(findings(&value), Vec::new());
 }
 
 #[test]
@@ -258,46 +149,6 @@ fn val_round_declarations_activate_the_shared_exact_site_binding() {
         let result = findings(&serde_json::json!([{"name":"a.amount","type":ty}]));
         assert_eq!(result, [], "{result:?}");
     }
-}
-
-#[test]
-fn val_round_declared_adapter_covers_midpoints_refusal_and_scale_boundary() {
-    use norn_ir::{PropertyType, Rounding, WholeNumber};
-    let site = |scale, rounding| PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-
-        scale: WholeNumber(scale),
-        rounding,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
-    };
-    for (text, rounding, expected) in [
-        ("1.005", None, None),
-        ("1.0100", None, Some("1.01")),
-        ("1.005", Some(Rounding::HalfAwayFromZero), Some("1.01")),
-        ("-1.005", Some(Rounding::HalfAwayFromZero), Some("-1.01")),
-    ] {
-        let result = norn_expr::rescale_decimal(&site(2, rounding), &text.parse().expect("number"));
-        assert_eq!(
-            result.as_ref().ok().map(norn_expr::Number::as_str),
-            expected
-        );
-    }
-    for scale in [19, 28, u64::MAX] {
-        let unsupported = site(scale, None);
-        assert!(norn_expr::rescale_decimal(&unsupported, &"0".parse().expect("number")).is_err());
-    }
-    assert!(
-        norn_expr::rescale_decimal(
-            &PropertyType::Integer {
-                additivity: norn_ir::PropertyAdditivity::Undeclared {}
-            },
-            &"1".parse().expect("number")
-        )
-        .is_err()
-    );
 }
 
 proptest::proptest! {

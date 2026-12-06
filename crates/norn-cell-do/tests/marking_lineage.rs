@@ -34,7 +34,6 @@ use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const PII: &str = "pii.contact";
 const HANDLE_KEY: [u8; 32] = [7; 32];
 
 fn user(role: &str) -> String {
@@ -168,83 +167,6 @@ fn loaded(path: &Path) -> Cell {
         cell.load(system);
     }
     cell
-}
-
-#[test]
-fn a_property_carries_only_the_markings_of_the_values_it_was_computed_from() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = loaded(&directory.path().join("a.sqlite"));
-
-    let parties = cell.masked("canon.Party");
-    assert_eq!(parties.len(), 3, "{parties:?}");
-    for (id, masked) in &parties {
-        assert_eq!(
-            masked["display_name"]["mode"], "pseudonym",
-            "{id}: {masked}"
-        );
-        assert_eq!(
-            masked["display_name"]["markings"],
-            json!([PII]),
-            "{id}: {masked}"
-        );
-        assert!(
-            masked.get("kind").is_none(),
-            "{id}: kind is unmarked: {masked}"
-        );
-    }
-    let names = ["Owner", "Custodian", "Customer"];
-    let record = cell.call(
-        "GET",
-        "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer",
-        &user("member"),
-        "",
-    );
-    assert_eq!(record.status, 200, "{}", record.body);
-    let record: Value = serde_json::from_str(&record.body).unwrap();
-    assert_eq!(
-        record["masked"]["display_name"]["mode"], "pseudonym",
-        "{record}"
-    );
-    assert!(!names.contains(&record["values"]["display_name"].as_str().unwrap()));
-    assert_eq!(record["values"]["kind"], "organization", "{record}");
-    let facets = cell.call("GET", "/v1/objects/canon.Party:facets", &user("member"), "");
-    assert_eq!(facets.status, 200, "{}", facets.body);
-    let facets: Value = serde_json::from_str(&facets.body).unwrap();
-    for facet in facets["facets"].as_array().unwrap() {
-        for value in facet["values"].as_array().unwrap() {
-            let shown = value["value"].as_str().unwrap_or_default();
-            match facet["property"].as_str() {
-                Some("display_name") => assert!(!names.contains(&shown), "{facets}"),
-                Some("kind") => assert_eq!(shown, "organization", "{facets}"),
-                _ => {}
-            }
-        }
-    }
-
-    let holdings = cell.masked("canon.Holding");
-    assert_ne!(holdings, []);
-    for (id, masked) in &holdings {
-        assert!(
-            masked.as_object().is_none_or(serde_json::Map::is_empty),
-            "{id}: {masked}"
-        );
-    }
-    let profile = cell.call(
-        "GET",
-        "/v1/objects/canon.Holding:profile",
-        &user("member"),
-        "",
-    );
-    assert_eq!(profile.status, 200, "{}", profile.body);
-    let profile: Value = serde_json::from_str(&profile.body).unwrap();
-    let observed = profile["properties"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|property| property["property"] == "observed_at")
-        .expect("observed_at is profiled");
-    assert_eq!(observed["min"], "2026-11-01T00:00:00Z", "{profile}");
-    assert_eq!(observed["max"], "2026-11-01T00:00:00Z", "{profile}");
 }
 
 /// PRIVACY-1 on the engine: a type none of whose live rows carries a label

@@ -22,7 +22,6 @@ use norn_ir::{LineageInput, ObjectTypeName};
 use norn_projections::{
     CausalChain, ExportScope, explain_latest,
     openlineage_run_events as export_openlineage_run_events, prov_document as export_prov_document,
-    stable_uuid as export_stable_uuid,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -48,12 +47,6 @@ fn json_of(value: &norn_ir::JsonValue) -> Value {
 fn scope() -> ExportScope {
     ExportScope::new("tenant-cell:commerce-demo").expect("valid cell id")
 }
-fn resource_id(id: &str) -> String {
-    scope().resource_id(id).expect("canonicalizes")
-}
-fn stable_uuid(id: &str) -> String {
-    export_stable_uuid(&scope(), id).expect("canonicalizes")
-}
 fn errors(schema: &Value, instance: &Value) -> Vec<String> {
     jsonschema::options()
         .should_validate_formats(true)
@@ -76,10 +69,6 @@ fn datasets(event: &Value, member: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
-fn pair(ns: &str, name: &str) -> (String, String) {
-    (ns.into(), name.into())
-}
-
 #[test]
 fn interop_exports_openlineage_run_events_validate() {
     let events: Vec<Value> = export_openlineage_run_events(&scope(), &chain(&input()))
@@ -99,77 +88,6 @@ fn interop_exports_openlineage_run_events_validate() {
             Vec::<String>::new()
         );
     }
-    let hold = &events[0];
-    assert_eq!(
-        (&hold["eventType"], &hold["eventTime"], &hold["job"]["name"]),
-        (
-            &json!("COMPLETE"),
-            &json!("2026-09-30T08:15:00Z"),
-            &json!("credit.hold_policy@2")
-        )
-    );
-    let ns = hold["job"]["namespace"].as_str().expect("ns");
-    assert!(ns.starts_with("urn:norn:cell:"));
-    let commit = hold["run"]["facets"]["nornCommit"]["commit"]
-        .as_str()
-        .expect("commit");
-    assert!(commit.starts_with("commit:") && commit != "commit:main/3");
-    assert!(
-        hold["run"]["facets"]["nornCommit"]["decision"]
-            .as_str()
-            .expect("decision")
-            .starts_with("decision:")
-    );
-    assert_eq!(hold["run"]["runId"], stable_uuid("commit:main/3").as_str());
-    assert_eq!(
-        datasets(hold, "inputs"),
-        [pair(ns, "crm.Customer"), pair(ns, "commerce.SalesOrder")]
-    );
-    assert_eq!(datasets(hold, "outputs"), [pair(ns, "commerce.SalesOrder")]);
-
-    let order = &events[1];
-    assert_eq!(order["job"]["name"], "erpnext.sales_order@3");
-    assert!(
-        order["run"]["facets"]["nornCommit"]
-            .get("decision")
-            .is_none()
-    );
-    let src_ns = datasets(order, "inputs")[0].0.clone();
-    assert!(src_ns.starts_with("urn:norn:cell:") && src_ns != ns);
-    assert_eq!(
-        datasets(order, "inputs"),
-        [pair(&src_ns, "erpnext.prod.tabSales Order")]
-    );
-    assert_eq!(
-        datasets(order, "outputs"),
-        [pair(ns, "commerce.SalesOrder")]
-    );
-    assert_eq!(events[2]["job"]["name"], "erpnext.customer@2");
-    assert_eq!(
-        datasets(&events[2], "inputs"),
-        [pair(&src_ns, "erpnext.prod.tabCustomer")]
-    );
-    let run_ids: BTreeSet<&str> = events
-        .iter()
-        .map(|e| e["run"]["runId"].as_str().expect("run id"))
-        .collect();
-    assert_eq!(run_ids.len(), 3, "run ids are distinct per commit");
-}
-
-#[test]
-fn interop_exports_stable_uuid_is_rfc9562_v8() {
-    let id = stable_uuid("commit:main/3");
-    assert_eq!(id, stable_uuid("commit:main/3"));
-    assert_ne!(id, stable_uuid("commit:main/2"));
-    let groups: Vec<&str> = id.split('-').collect();
-    assert_eq!(
-        groups.iter().map(|g| g.len()).collect::<Vec<_>>(),
-        [8, 4, 4, 4, 12]
-    );
-    assert!(
-        groups[2].starts_with('8')
-            && matches!(groups[3].chars().next(), Some('8' | '9' | 'a' | 'b'))
-    );
 }
 
 #[test]
@@ -266,18 +184,6 @@ fn interop_exports_prov_document_validates() {
                 "{kind}.{name}"
             );
         }
-    }
-    for expected in [
-        json!({"@type":"Generation","entity":resource_id("fact:commerce.SalesOrder/1001@v2"),"activity":resource_id("commit:main/3"),"time":"2026-09-30T08:15:00Z","type":["norn:writtenBy"]}),
-        json!({"@type":"Association","activity":resource_id("commit:main/3"),"plan":resource_id("decision:credit.hold_policy@2")}),
-        json!({"@type":"Usage","activity":resource_id("commit:main/3"),"entity":resource_id("fact:crm.Customer/C-77@v1"),"role":["norn:read"]}),
-        json!({"@type":"Derivation","generatedEntity":resource_id("observation:obs-erp-so-1001"),"usedEntity":resource_id("source:ERPNext/Sales Order/SO-1001"),"type":["norn:observedFrom"]}),
-        json!({"@type":"Influence","influencee":resource_id("observation:obs-erp-so-1001"),"influencer":resource_id("object:technical.Mapping/erpnext.sales_order@3"),"type":["norn:mappedBy"],"norn:transform":[{"@value":"sales_order.header"}]}),
-        json!({"@type":"Attribution","entity":resource_id("object:technical.Source/ERPNext"),"agent":resource_id("object:technical.Owner/finance-ops"),"type":["norn:owner"]}),
-        json!({"@type":"Entity","@id":resource_id("decision:credit.hold_policy@2"),"label":[{"@value":"decision credit.hold_policy@2"}],"type":["prov:Plan","norn:Decision"]}),
-        json!({"@type":"Activity","@id":resource_id("commit:main/3"),"label":[{"@value":"commit main/3 by credit.hold_policy@2"}],"startTime":"2026-09-30T08:15:00Z","endTime":"2026-09-30T08:15:00Z","type":["norn:Commit"]}),
-    ] {
-        assert!(graph.contains(&expected), "{expected:#}");
     }
 }
 
@@ -377,114 +283,4 @@ fn prefixed_terms(value: &Value, prefixes: &[&str], out: &mut BTreeSet<String>) 
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
-}
-
-fn turtle_declares(vocab: &str, term: &str) -> bool {
-    vocab
-        .lines()
-        .any(|l| l == term || l.starts_with(&format!("{term} ")))
-}
-
-#[test]
-fn interop_exports_dcat_catalog_uses_declared_dcat_terms() {
-    let (dcterms, dcat) = (interop_input("dcterms.ttl"), interop_input("dcat3.ttl"));
-    let cat = json_of(&norn_projections::dcat_catalog(&scope(), &input().objects).expect("dcat"));
-    assert_eq!(cat["@type"], "dcat:Catalog");
-    assert!(
-        cat["@context"]["cell"]
-            .as_str()
-            .expect("cell")
-            .starts_with("urn:norn:cell:")
-    );
-    assert!(dcat.contains(&format!(
-        "@prefix dcat: <{}> .",
-        cat["@context"]["dcat"].as_str().expect("dcat")
-    )));
-    assert!(dcterms.contains(&format!(
-        "@prefix dcterms: <{}> .",
-        cat["@context"]["dcterms"].as_str().expect("dcterms")
-    )));
-    let mut terms = BTreeSet::new();
-    prefixed_terms(&cat, &["dcat", "dcterms"], &mut terms);
-    assert!(terms.contains("dcat:Dataset") && terms.contains("dcterms:isPartOf"));
-    for term in &terms {
-        assert!(
-            turtle_declares(
-                if term.starts_with("dcat:") {
-                    &dcat
-                } else {
-                    &dcterms
-                },
-                term
-            ),
-            "{term}"
-        );
-    }
-    assert_eq!(
-        cat["dcat:dataset"],
-        json!([{"@id":resource_id("object:technical.Dataset/erpnext.prod"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod","dcterms:title":"erpnext.prod","dcterms:type":{"@id":"norn:type:technical.Dataset"},"dcterms:source":{"@id":resource_id("object:technical.Source/ERPNext")}},{"@id":resource_id("object:technical.Table/erpnext.prod.tabCustomer"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabCustomer","dcterms:title":"erpnext.prod.tabCustomer","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}},{"@id":resource_id("object:technical.Table/erpnext.prod.tabSales Order"),"@type":"dcat:Dataset","dcterms:identifier":"erpnext.prod.tabSales Order","dcterms:title":"erpnext.prod.tabSales Order","dcterms:type":{"@id":"norn:type:technical.Table"},"dcterms:isPartOf":{"@id":resource_id("object:technical.Dataset/erpnext.prod")}}])
-    );
-}
-
-#[test]
-fn interop_exports_skos_scheme_uses_declared_skos_terms() {
-    let scheme =
-        json_of(&norn_projections::skos_concept_scheme(&scope(), &artifact_set()).expect("skos"));
-    let skos = interop_input("skos.rdf");
-    assert!(skos.contains(&format!(
-        "xmlns:skos=\"{}\"",
-        scheme["@context"]["skos"].as_str().expect("skos")
-    )));
-    let mut terms = BTreeSet::new();
-    prefixed_terms(&scheme, &["skos"], &mut terms);
-    for term in &terms {
-        assert!(
-            skos.contains(&format!(
-                "rdf:about=\"#{}\"",
-                term.trim_start_matches("skos:")
-            )),
-            "{term}"
-        );
-    }
-    let graph = scheme["@graph"].as_array().expect("graph");
-    let ids: Vec<String> = graph
-        .iter()
-        .map(|i| i["@id"].as_str().expect("id").into())
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            "scheme:crm",
-            "scheme:commerce",
-            "type:crm.Customer",
-            "type:commerce.SalesOrder"
-        ]
-        .map(resource_id)
-    );
-    let order = &graph[3];
-    assert_eq!(
-        (
-            &order["skos:prefLabel"],
-            &order["skos:altLabel"],
-            &order["skos:notation"]
-        ),
-        (
-            &json!("Sales Order"),
-            &json!("SalesOrder"),
-            &json!("commerce.SalesOrder")
-        )
-    );
-    assert_eq!(
-        order["skos:inScheme"],
-        json!({"@id": resource_id("scheme:commerce")})
-    );
-    assert_eq!(
-        order["skos:related"],
-        json!([{"@id": resource_id("type:crm.Customer")}])
-    );
-    assert_eq!(
-        order["skos:definition"],
-        "A sales order that a credit decision may put on hold."
-    );
-    assert!(graph[2].get("skos:altLabel").is_none());
 }

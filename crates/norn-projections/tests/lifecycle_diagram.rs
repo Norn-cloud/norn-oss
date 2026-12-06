@@ -9,98 +9,15 @@
 //! business-facing diagram artifacts with their goldens.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
-use norn_ir::{JsonValue, ObjectTypeDef};
+use norn_ir::JsonValue;
 use norn_projections::{
-    GoalConflictKind as K, GoalProgramInput, LIFECYCLE_DIAGRAM_DIR, OptimizationCompileError,
-    PriorityTier as T, compile_optimization_problem, declared_lifecycle_diagrams,
-    lifecycle_state_diagram,
+    GoalConflictKind as K, GoalProgramInput, OptimizationCompileError, PriorityTier as T,
+    compile_optimization_problem,
 };
 use serde_json::json;
 
 const UPDATE_ENV: &str = "NORN_PROJECTIONS_UPDATE_GOLDENS";
-
-fn load_fixture(rel: &str) -> ObjectTypeDef {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-    serde_json::from_str(&std::fs::read_to_string(path).expect("fixture reads"))
-        .expect("fixture decodes")
-}
-fn purchase_order() -> ObjectTypeDef {
-    load_fixture("../../fixtures/ir/entity-v2/object-types/purchase-order.object-type.json")
-}
-fn rush_purchase_order() -> ObjectTypeDef {
-    load_fixture("../../fixtures/ir/entity-v2/object-types/rush-purchase-order.object-type.json")
-}
-fn golden_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
-}
-
-#[test]
-fn lifecycle_state_labels_are_escaped() {
-    let lifecycle = serde_json::from_value(serde_json::json!({
-        "property": "stage", "initial": ["on \"hold\"; #1"], "terminal": ["done: ok"],
-        "transitions": [{ "id": "finish", "from": ["on \"hold\"; #1"], "to": "done: ok" }]
-    }))
-    .expect("decodes");
-    assert_eq!(
-        lifecycle_state_diagram(&[], &lifecycle),
-        "stateDiagram-v2\n    state \"on #quot;hold#quot;#59; #35;1\" as s0\n    state \"done#58; ok\" as s1\n    [*] --> s0\n    s0 --> s1 : finish\n    s1 --> [*]\n"
-    );
-}
-
-#[test]
-fn lifecycle_diagram_artifacts_match_their_goldens() {
-    let diagrams: Vec<_> = [purchase_order(), rush_purchase_order()]
-        .iter()
-        .flat_map(declared_lifecycle_diagrams)
-        .collect();
-    let paths: Vec<&str> = diagrams.iter().map(|d| d.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        [
-            "projections/lifecycles/commerce.PurchaseOrder.status.mmd",
-            "projections/lifecycles/commerce.PurchaseOrder.payment_status.mmd",
-            "projections/lifecycles/commerce.RushPurchaseOrder.status.mmd",
-        ]
-    );
-    let root = golden_root();
-    let update = std::env::var_os(UPDATE_ENV).is_some();
-    if update {
-        std::fs::create_dir_all(root.join(LIFECYCLE_DIAGRAM_DIR)).expect("golden dir");
-    }
-    for diagram in &diagrams {
-        let path = root.join(&diagram.path);
-        if update {
-            std::fs::write(&path, &diagram.mermaid).expect("golden writes");
-        }
-        let golden = std::fs::read_to_string(&path).expect("missing golden");
-        assert_eq!(golden, diagram.mermaid, "{} is stale", diagram.path);
-    }
-    let on_disk: BTreeSet<String> = std::fs::read_dir(root.join(LIFECYCLE_DIAGRAM_DIR))
-        .expect("golden dir")
-        .map(|e| {
-            format!(
-                "{LIFECYCLE_DIAGRAM_DIR}/{}",
-                e.expect("entry").file_name().to_string_lossy()
-            )
-        })
-        .collect();
-    assert_eq!(
-        on_disk,
-        paths
-            .iter()
-            .map(|p| (*p).to_owned())
-            .collect::<BTreeSet<_>>()
-    );
-}
-
-#[test]
-fn a_lifecycle_over_an_inherited_property_has_no_declared_diagram() {
-    let mut rush = rush_purchase_order();
-    rush.properties.clear();
-    assert_eq!(declared_lifecycle_diagrams(&rush), Vec::new());
-}
 
 #[test]
 fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {

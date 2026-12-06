@@ -23,8 +23,6 @@
 )]
 mod support;
 
-#[path = "build_support.rs"]
-mod build_support;
 #[path = "check.rs"]
 mod check;
 #[path = "corpus.rs"]
@@ -33,13 +31,9 @@ mod corpus;
 mod cost;
 #[path = "decimal_binding_zero.rs"]
 mod decimal_binding_zero;
-#[path = "fixtures.rs"]
-mod fixtures;
 #[path = "profile_conformance.rs"]
 mod profile_conformance;
 #[path = "temporal_intervals.rs"]
 mod temporal_intervals;
-#[path = "timezone_corpus.rs"]
-mod timezone_corpus;
 #[path = "type_env.rs"]
 mod type_env;

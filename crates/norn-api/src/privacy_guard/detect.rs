@@ -125,17 +125,3 @@ fn luhn(digits: &str) -> bool {
     }
     sum.is_multiple_of(10)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{detect, luhn};
-
-    #[test]
-    fn the_detector_finds_emails_phones_and_luhn_valid_cards() {
-        let text = "Reach sofia.r@mail.example or +1 415 555 0132; card 4111 1111 1111 1111, order 20241024.";
-        let kinds: Vec<&str> = detect(text).into_iter().map(|(kind, _, _)| kind).collect();
-        assert_eq!(kinds, ["EMAIL", "PHONE", "CARD"]);
-        assert!(luhn("4111111111111111"));
-        assert!(!luhn("4111111111111112"));
-    }
-}

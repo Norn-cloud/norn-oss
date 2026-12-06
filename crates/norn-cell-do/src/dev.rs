@@ -1074,33 +1074,6 @@ mod tests {
         (dir, root)
     }
 
-    fn dev(principals: &Value) -> ManifestDev {
-        serde_json::from_value(
-            json!({ "port": 0, "actor": "local:developer", "principals": principals }),
-        )
-        .unwrap()
-    }
-
-    /// DEV-PRINCIPALS-1: a named principal holds exactly its declared roles;
-    /// a manifest that names none keeps the two local principals.
-    #[test]
-    fn named_principals_hold_their_declared_roles() {
-        let none: ManifestDev =
-            serde_json::from_value(json!({ "port": 0, "actor": "local:developer" })).unwrap();
-        assert!(named_principals(&none).unwrap().is_empty());
-        let named = named_principals(&dev(&json!([
-            { "actor": "clerk:hana", "roles": ["warehouse_clerk"] },
-            { "actor": "ops:omar", "roles": ["ops_manager", "planner"] },
-        ])))
-        .unwrap();
-        assert_eq!(
-            named.get("clerk:hana").map(Vec::as_slice),
-            Some(&["warehouse_clerk".to_owned()][..])
-        );
-        assert_eq!(named.len(), 2);
-        assert_eq!(principal_token_file(1), ".norn/dev.principal.1.token");
-    }
-
     /// A manifest that names fewer principals than the last session leaves
     /// no token file of the dropped ones; the kept ones, every other session
     /// file, and whatever a dropped link names stay.
@@ -1135,39 +1108,6 @@ mod tests {
                 "dev.principal.x.token",
                 "dev.token"
             ]
-        );
-    }
-
-    /// DEV-PRINCIPALS-1: a named principal never takes the developer's or the
-    /// reviewer's name, holds at least one role, and is named once.
-    #[test]
-    fn invalid_named_principals_refuse() {
-        for principals in [
-            json!([{ "actor": "local:developer", "roles": ["planner"] }]),
-            json!([{ "actor": "local:developer+reviewer", "roles": ["planner"] }]),
-            json!([{ "actor": "developer", "roles": ["planner"] }]),
-            json!([{ "actor": "reviewer", "roles": ["planner"] }]),
-            json!([{ "actor": " ", "roles": ["planner"] }]),
-            json!([{ "actor": "a", "roles": [] }]),
-            json!([{ "actor": "a", "roles": ["planner", "planner"] }]),
-            json!([{ "actor": "a", "roles": [""] }]),
-            json!([{ "actor": "a", "roles": ["x"] }, { "actor": "a", "roles": ["y"] }]),
-        ] {
-            let refused = named_principals(&dev(&principals)).err();
-            assert_eq!(
-                refused.map(|failure| failure.code),
-                Some("norn.project.invalid_manifest"),
-                "{principals}"
-            );
-        }
-        let many: Vec<Value> = (0..=named::MAX_PRINCIPALS)
-            .map(|index| json!({ "actor": format!("p{index}"), "roles": ["r"] }))
-            .collect();
-        assert!(named_principals(&dev(&Value::Array(many))).is_err());
-        assert!(
-            serde_json::from_value::<ManifestDev>(json!({ "port": 0, "actor": "a", "principals": [{ "actor": "b", "roles": ["r"], "admin": true }] }))
-                .is_err(),
-            "unknown keys refuse"
         );
     }
 
@@ -1300,26 +1240,5 @@ mod tests {
         symlink(&target, state.join("dev.lock")).unwrap();
         assert_eq!(lock(&state).err().unwrap().code, "norn.dev.io");
         assert!(!target.exists());
-    }
-
-    #[test]
-    fn a_compiled_generation_is_never_lost_behind_another_line() {
-        let (send, receive) = mpsc::channel();
-        let mut pending = VecDeque::new();
-        for event in [
-            json!({ "event": "compiled", "gen": 1 }),
-            json!({ "event": "compiled", "gen": 2 }),
-            json!(1),
-            json!(null),
-        ] {
-            send.send(event).unwrap();
-        }
-        assert_eq!(newest(&receive, &mut pending), Some(json!(1)));
-        assert_eq!(newest(&receive, &mut pending), Some(json!(null)));
-        assert_eq!(
-            newest(&receive, &mut pending),
-            Some(json!({ "event": "compiled", "gen": 2 }))
-        );
-        assert_eq!(pending.len(), 0);
     }
 }

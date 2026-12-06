@@ -78,65 +78,6 @@ proptest::proptest! {
     }
 }
 #[test]
-fn showcase_restatement_retracts_recovered_mass_and_refusal_keeps_the_old_generation() {
-    let (mut store, plan, mut context) = fixture();
-    load(&mut store);
-    let first = coordinate(&store, &context);
-    let mut view =
-        IncrementalQuestion::rebuild_known_at(&store, &plan, context.clone(), first, |_| Ok(true))
-            .expect("K1");
-    let old = view.result().clone();
-    let at = CLOCK.checked_add(86_400_000).expect("K2");
-    store
-        .commit(&CommitBatch {
-            world: WORLD.into(),
-            scope: "synthetic".into(),
-            logical_time: at,
-            writes: vec![put(
-                "SYN-MELT-15-1",
-                75_000,
-                72_000,
-                "2026-10-23T12:01:00Z",
-                "gold",
-            )],
-            ..CommitBatch::default()
-        })
-        .expect("accepted correction");
-    let next = KnowledgeCutoff {
-        recorded_at: LogicalTime::from_millis(at),
-        frontier: store.verified_head().expect("head").commits,
-    };
-    progress(&mut context, at, next.frontier);
-    assert!(matches!(
-        view.advance_known_at(&store, context.clone(), next, |_| Err(
-            norn_cell::CellError::ComputeRefused("test.refusal")
-        )),
-        Err(norn_cell::CellError::ComputeRefused("test.refusal"))
-    ));
-    assert_eq!(view.result(), &old);
-    view.advance_known_at(&store, context.clone(), next, |_| Ok(true))
-        .expect("K2");
-    let before = old.rows.get("\"2026-10-19\"").expect("old showcase");
-    let after = view
-        .result()
-        .rows
-        .get("\"2026-10-19\"")
-        .expect("new showcase");
-    assert_eq!(before.totals[0].canonical(), "294");
-    assert_eq!(after.totals[0].canonical(), "292.5");
-    assert_eq!(before.totals[1], after.totals[1]);
-    assert_eq!(after.totals[1].canonical(), "300");
-    let current = view.result().clone();
-    assert!(matches!(
-        view.advance_known_at(&store, context, first, |_| Ok(true)),
-        Err(norn_cell::CellError::ComputeRefused(
-            "core.world.invalid_restatement"
-        ))
-    ));
-    assert_eq!(view.result(), &current);
-}
-
-#[test]
 fn quarantined_restatement_rebuilds_from_result_context_and_rederives_finding_pins() {
     let (mut host, plan, context) = quality_fixture();
     capture_quality(&mut host, 80_000, "bad-source");

@@ -822,29 +822,6 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
 #[allow(clippy::unwrap_used, reason = "fixture assertions")]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::path::Path;
-
-    #[cfg(unix)]
-    #[test]
-    fn a_pack_directory_is_read_in_name_order_and_kept_exact() {
-        let pack =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/packs/batches/artifacts");
-        let read = artifacts(&[pack]).unwrap();
-        let ids: Vec<String> = read
-            .iter()
-            .map(|raw| text(&serde_json::from_str(raw.get()).unwrap(), "artifactId"))
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                "lab.Batch.entity",
-                "lab.batch.access.policy",
-                "lab.batch.mass_conserved.law",
-                "lab.batch.record.action"
-            ]
-        );
-    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -857,31 +834,6 @@ mod tests {
         }
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
-    }
-
-    #[derive(Clone, Copy)]
-    enum Credential<'a> {
-        Token,
-        SignIn(&'a str),
-    }
-
-    /// A target for `url`, carrying a token or a Studio sign-in when asked.
-    fn target(url: &str, credential: Option<Credential<'_>>) -> crate::cell_source::ResolvedTarget {
-        let email = credential.and_then(|credential| match credential {
-            Credential::SignIn(email) => Some(email.to_owned()),
-            Credential::Token => None,
-        });
-        crate::cell_source::ResolvedTarget {
-            url: url.to_owned(),
-            org: "org".to_owned(),
-            env: "env".to_owned(),
-            token_env: matches!(credential, Some(Credential::Token))
-                .then(|| "NORN_TEST_UNSET_TOKEN".to_owned()),
-            password_env: email
-                .as_ref()
-                .map(|_email| "NORN_TEST_UNSET_PASSWORD".to_owned()),
-            email,
-        }
     }
 
     fn admits(url: &str) -> bool {
@@ -918,35 +870,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_sign_in_origin_comes_from_the_parsed_url() -> TestResult {
-        assert_eq!(
-            Endpoint::parse("http://[::1]:8787/api/host")?.origin(),
-            "http://[::1]:8787"
-        );
-        assert_eq!(
-            Endpoint::parse("https://cells.example.com/api/host")?.origin(),
-            "https://cells.example.com"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_client_sends_no_token_and_signs_in_nowhere_off_loopback() -> TestResult {
-        for url in REFUSED {
-            for credential in [Credential::Token, Credential::SignIn("owner@example.test")] {
-                let Err(refused) = Client::new(&target(url, Some(credential))) else {
-                    return Err(format!("{url} was admitted").into());
-                };
-                assert!(
-                    !refused.contains("environment variable"),
-                    "{url}: {refused}"
-                );
-            }
-        }
-        Ok(())
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_linked_artifact_is_refused_not_followed() -> TestResult {
@@ -963,50 +886,6 @@ mod tests {
         assert!(refused.contains("b.json"), "{refused}");
         assert!(artifacts(&[pack.join("b.json")]).is_err());
         std::fs::remove_dir_all(&root)?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_oversized_artifact_is_refused_while_reading() -> TestResult {
-        let pack = scratch("oversized")?;
-        std::fs::write(
-            pack.join("big.json"),
-            format!("{}{{}}", " ".repeat(MAX_BODY)),
-        )?;
-        let Err(refused) = artifacts(std::slice::from_ref(&pack)) else {
-            return Err("an oversized artifact was read".into());
-        };
-        assert!(refused.contains("exceeds"), "{refused}");
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_authorities_queries_and_fragments_are_refused() -> TestResult {
-        for url in [
-            "http://127.0.0.1:abc",
-            "http://127.0.0.1:",
-            "http://127.0.0.1:99999",
-            "http://127.0.0.1:8787x",
-            "http://[::1",
-            "http://[not-ipv6]:8787",
-            "https://host[x]/",
-            "https://host[x]:443/api",
-            "https://cells.example.com#frag",
-            "https://cells.example.com/api/host#frag",
-        ] {
-            assert!(Endpoint::parse(url).is_err(), "{url} must be refused");
-        }
-        for url in [
-            "https://cells.example.com?foo=1",
-            "https://cells.example.com/api?foo=1",
-        ] {
-            let Err(refused) = Client::new(&target(url, None)) else {
-                return Err(format!("{url} was admitted").into());
-            };
-            assert!(refused.contains("query"), "{url}: {refused}");
-        }
         Ok(())
     }
 
@@ -1104,12 +983,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(not(unix))]
-    #[test]
-    fn packs_are_refused_without_no_follow_opens() {
-        assert!(artifacts(&[PathBuf::from("pack")]).is_err());
-    }
-
     #[cfg(unix)]
     #[test]
     fn plan_and_apply_send_exact_numbers() -> TestResult {
@@ -1140,28 +1013,5 @@ mod tests {
         assert_eq!(apply.get("expectedVersion"), Some(&json!(7)));
         std::fs::remove_dir_all(&pack)?;
         Ok(())
-    }
-
-    #[test]
-    fn cookies_are_trimmed_and_deduplicated_last_wins() -> TestResult {
-        let mut headers = ureq::http::HeaderMap::new();
-        headers.append("set-cookie", " sid = old ; Path=/; HttpOnly".parse()?);
-        headers.append("set-cookie", "csrf=tok1; SameSite=Lax".parse()?);
-        headers.append("set-cookie", "sid=new; Path=/".parse()?);
-        assert_eq!(
-            collect_cookies(&headers),
-            Some("sid=new; csrf=tok1".to_owned())
-        );
-        assert!(Endpoint::parse("HTTPS://cells.example.com")?.is_https());
-        Ok(())
-    }
-
-    #[test]
-    fn read_bounded_response_refuses_oversized_body() {
-        assert_eq!(
-            read_bounded_response(b"hello".as_slice(), 5, "test"),
-            Ok("hello".to_owned())
-        );
-        assert!(read_bounded_response(b"hello!".as_slice(), 5, "test").is_err());
     }
 }

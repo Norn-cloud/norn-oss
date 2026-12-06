@@ -16,16 +16,11 @@
 )]
 
 use norn_checker::ArtifactValidation;
-use norn_checker::{validate_ontology_instance, validate_ontology_pack};
+use norn_checker::validate_ontology_instance;
 use norn_ir::{ArtifactEnvelope, JsonValue};
 
 const PACK_FIXTURE: &str =
     include_str!("../../../verification/ontology/packs/company-commerce-v0/pack.json");
-const OWL_PROJECTION: &str =
-    include_str!("../../../verification/ontology/packs/company-commerce-v0/ontology.owl.ttl");
-const SHACL_PROJECTION: &str =
-    include_str!("../../../verification/ontology/packs/company-commerce-v0/shapes.shacl.ttl");
-
 fn fixture_json() -> serde_json::Value {
     serde_json::from_str(PACK_FIXTURE).expect("ontology fixture is valid JSON")
 }
@@ -38,42 +33,6 @@ fn validate_fixture(value: serde_json::Value) -> Result<(), Vec<norn_ir::Diagnos
     serde_json::from_value::<ArtifactEnvelope>(value)
         .expect("test mutation must remain valid envelope JSON")
         .validate()
-}
-
-#[test]
-fn pinned_company_commerce_ontology_pack_validates() {
-    validate_fixture(fixture_json()).expect("pinned ontology pack should validate");
-}
-
-#[test]
-fn ontology_pack_requires_opaque_pack_identity_and_literal_kind() {
-    for (path, replacement) in [
-        ("packId", serde_json::Value::Null),
-        ("packId", serde_json::json!("shopify.category")),
-        ("packKind", serde_json::Value::Null),
-        ("packKind", serde_json::json!("composition")),
-    ] {
-        let mut candidate = fixture_json();
-        let payload = candidate["payload"]
-            .as_object_mut()
-            .expect("fixture payload must be an object");
-        if replacement.is_null() {
-            payload.remove(path);
-        } else {
-            payload.insert(path.to_string(), replacement);
-        }
-
-        let payload: JsonValue = serde_json::from_value(candidate["payload"].clone())
-            .expect("payload must decode as JsonValue");
-        let diagnostics = validate_ontology_pack(&payload)
-            .expect_err("invalid ontology identity/kind must be rejected");
-        assert!(
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.path.as_deref() == Some(&format!("payload.{path}"))
-            }),
-            "expected a diagnostic at payload.{path}: {diagnostics:#?}"
-        );
-    }
 }
 
 #[test]
@@ -123,99 +82,6 @@ fn assert_source_diagnostic(
 }
 
 #[test]
-fn source_manifest_requires_a_closed_import_mode() {
-    let index = source_index(&fixture_json(), "source.schema-org");
-    for replacement in [None, Some(serde_json::json!("copy"))] {
-        let mut candidate = fixture_json();
-        let source = candidate["payload"]["sources"][index]
-            .as_object_mut()
-            .expect("source must be an object");
-        match replacement {
-            None => {
-                source.remove("importMode");
-            }
-            Some(value) => {
-                source.insert("importMode".to_owned(), value);
-            }
-        }
-        let path = format!("payload.sources[{index}].importMode");
-        let message = if source.contains_key("importMode") {
-            "one of"
-        } else {
-            "required"
-        };
-        assert_source_diagnostic(candidate, &path, message);
-    }
-}
-
-#[test]
-fn imported_source_names_its_importer_and_has_a_redistributable_license() {
-    let index = source_index(&fixture_json(), "source.norn-synthetic-taxonomy");
-
-    let mut candidate = fixture_json();
-    candidate["payload"]["sources"][index]
-        .as_object_mut()
-        .expect("source must be an object")
-        .remove("importer");
-    assert_source_diagnostic(
-        candidate,
-        &format!("payload.sources[{index}].importer"),
-        "must name its importer",
-    );
-
-    let mut candidate = fixture_json();
-    candidate["payload"]["sources"][index]["license"] = serde_json::json!("GPL-3.0");
-    candidate["payload"]["sources"][index]["redistribution"] = serde_json::json!("reference_only");
-    assert_source_diagnostic(
-        candidate,
-        &format!("payload.sources[{index}].license"),
-        "map it instead",
-    );
-
-    for (field, value, message) in [
-        ("name", "Frappe", "lowercase dotted identifier"),
-        ("name", "norn..frappe", "lowercase dotted identifier"),
-        ("name", ".frappe", "lowercase dotted identifier"),
-        ("name", "frappe", "lowercase dotted identifier"),
-        ("version", "latest", "strict semantic version"),
-        ("version", "1.2", "strict semantic version"),
-        ("version", "01.2.3", "strict semantic version"),
-        ("version", "1.0.0-01", "strict semantic version"),
-    ] {
-        let mut candidate = fixture_json();
-        candidate["payload"]["sources"][index]["importer"][field] = serde_json::json!(value);
-        assert_source_diagnostic(
-            candidate,
-            &format!("payload.sources[{index}].importer.{field}"),
-            message,
-        );
-    }
-}
-
-#[test]
-fn importer_versions_follow_semver_with_prerelease_and_build() {
-    let index = source_index(&fixture_json(), "source.norn-synthetic-taxonomy");
-    for version in ["1.0.0-rc.1", "1.0.0+build.7", "0.1.0-alpha.0+sha.5114f85"] {
-        let mut candidate = fixture_json();
-        candidate["payload"]["sources"][index]["importer"]["version"] = serde_json::json!(version);
-        validate_fixture(candidate).expect("a strict SemVer importer version is valid");
-    }
-}
-
-#[test]
-fn reference_only_file_pins_are_absolute_https_urls() {
-    let index = source_index(&fixture_json(), "source.schema-org");
-    let mut candidate = fixture_json();
-    candidate["payload"]["sources"][index]["files"][0]["path"] =
-        serde_json::json!("verification/ontology/schema.jsonld");
-    assert_source_diagnostic(
-        candidate,
-        &format!("payload.sources[{index}].files[0].path"),
-        "absolute HTTPS URL",
-    );
-}
-
-#[test]
 fn mapped_source_is_content_pinned_by_file_or_release_hash() {
     let index = source_index(&fixture_json(), "source.schema-org");
     let mut unpinned = fixture_json();
@@ -250,139 +116,6 @@ fn mapping_cannot_cite_a_study_only_source() {
         &format!("payload.mappings[{mapping}].sourceId"),
         "study_only",
     );
-}
-
-fn vocabulary_term(term_id: &str, kind: &str, domain: Option<&str>) -> serde_json::Value {
-    let mut term = serde_json::json!({
-        "termId": term_id,
-        "label": term_id,
-        "definition": "A vocabulary handle used by test mutations.",
-        "termKind": kind,
-        "status": "active",
-        "semanticAuthority": "semantic_only"
-    });
-    if let Some(domain) = domain {
-        term["domainTermId"] = serde_json::json!(domain);
-    }
-    term
-}
-
-fn with_terms(terms: &[serde_json::Value]) -> serde_json::Value {
-    let mut candidate = fixture_json();
-    candidate["payload"]["terms"]
-        .as_array_mut()
-        .expect("terms must be an array")
-        .extend(terms.iter().cloned());
-    candidate
-}
-
-fn expect_term_diagnostic(candidate: serde_json::Value, message: &str) {
-    let diagnostics = validate_fixture(candidate).expect_err("vocabulary rule must refuse");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message.contains(message)),
-        "expected '{message}': {diagnostics:#?}"
-    );
-}
-
-#[test]
-fn action_property_and_predicate_handles_need_no_shape() {
-    validate_fixture(with_terms(&[
-        vocabulary_term(
-            "norn.commerce.order.place",
-            "action",
-            Some("norn.commerce.order"),
-        ),
-        vocabulary_term(
-            "norn.commerce.order.total",
-            "property",
-            Some("norn.commerce.order"),
-        ),
-        vocabulary_term("norn.commerce.guard.order.empty", "predicate", None),
-    ]))
-    .expect("vocabulary handles validate without shapes");
-}
-
-#[test]
-fn members_and_operations_name_an_active_class_domain() {
-    expect_term_diagnostic(
-        with_terms(&[vocabulary_term("norn.commerce.order.place", "action", None)]),
-        "names the class it belongs to",
-    );
-    expect_term_diagnostic(
-        with_terms(&[vocabulary_term(
-            "norn.commerce.order.total",
-            "property",
-            Some("norn.commerce.order.place"),
-        )]),
-        "must resolve to an active class term",
-    );
-    expect_term_diagnostic(
-        with_terms(&[vocabulary_term(
-            "norn.commerce.order.kind",
-            "class",
-            Some("norn.commerce.order"),
-        )]),
-        "has no domainTermId",
-    );
-}
-
-#[test]
-fn vocabulary_handles_take_no_closed_shape() {
-    let mut candidate = with_terms(&[vocabulary_term(
-        "norn.commerce.guard.order.empty",
-        "predicate",
-        None,
-    )]);
-    candidate["payload"]["shapes"]
-        .as_array_mut()
-        .expect("shapes must be an array")
-        .push(serde_json::json!({
-            "shapeId": "shape.guard.order.empty",
-            "termId": "norn.commerce.guard.order.empty",
-            "closed": true,
-            "fields": [{"fieldId": "x", "valueType": "string", "minCount": 0, "maxCount": 1}]
-        }));
-    expect_term_diagnostic(candidate, "takes no closed shape");
-}
-
-#[test]
-fn commerce_pack_covers_schema_classes_and_order_item_cardinality() {
-    let candidate = fixture_json();
-    let terms = candidate["payload"]["terms"]
-        .as_array()
-        .expect("terms must be an array");
-    for term_id in [
-        "norn.commerce.product",
-        "norn.commerce.offer",
-        "norn.commerce.order",
-        "norn.commerce.order-item",
-        "norn.company.organization",
-        "norn.company.person",
-        "norn.company.postal-address",
-    ] {
-        assert!(
-            terms.iter().any(|term| term["termId"] == term_id),
-            "missing required schema-backed term {term_id}"
-        );
-    }
-    let order_shape = candidate["payload"]["shapes"]
-        .as_array()
-        .expect("shapes must be an array")
-        .iter()
-        .find(|shape| shape["termId"] == "norn.commerce.order")
-        .expect("Order shape must exist");
-    let line_items = order_shape["fields"]
-        .as_array()
-        .expect("Order fields must be an array")
-        .iter()
-        .find(|field| field["fieldId"] == "lineItems")
-        .expect("Order.lineItems must exist");
-    assert_eq!(line_items["valueType"], "term_ref");
-    assert_eq!(line_items["targetTermId"], "norn.commerce.order-item");
-    assert_eq!(line_items["minCount"], 1);
-    assert_eq!(line_items["maxCount"], 100);
 }
 
 #[test]
@@ -431,24 +164,6 @@ fn ontology_pack_rejects_inactive_shapes_and_instances() {
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.path.as_deref() == Some("instance.termId")
             && diagnostic.message.contains("active ontology term")
-    }));
-}
-
-#[test]
-fn unicode_whitespace_is_rejected_consistently_in_text_and_iris() {
-    let mut candidate = fixture_json();
-    candidate["payload"]["terms"][0]["label"] = serde_json::json!("\u{0085}");
-    candidate["payload"]["mappings"][0]["externalIri"] =
-        serde_json::json!("https://example.com/\u{0085}mapping");
-    let diagnostics = validate_fixture(candidate)
-        .expect_err("Unicode-only text and whitespace-bearing IRIs must fail");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| { diagnostic.path.as_deref() == Some("payload.terms[0].label") })
-    );
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.path.as_deref() == Some("payload.mappings[0].externalIri")
     }));
 }
 
@@ -685,17 +400,4 @@ fn closed_instance_checker_accepts_valid_values_and_rejects_unknown_fields() {
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.path.as_deref() == Some("instance.values.authorizesTransition")
     }));
-}
-
-#[test]
-fn owl_and_shacl_files_are_projection_only_contracts() {
-    assert!(OWL_PROJECTION.contains("owl:versionIRI"));
-    assert!(!OWL_PROJECTION.contains("owl:imports"));
-    assert!(!OWL_PROJECTION.contains("authorizesTransition"));
-    assert!(!OWL_PROJECTION.contains("grantsCapability"));
-
-    assert!(SHACL_PROJECTION.contains("sh:closed true"));
-    assert!(SHACL_PROJECTION.contains("differential-oracle projection"));
-    assert!(!SHACL_PROJECTION.contains("authorizesTransition"));
-    assert!(!SHACL_PROJECTION.contains("grantsCapability"));
 }

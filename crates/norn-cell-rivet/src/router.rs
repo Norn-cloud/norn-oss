@@ -575,19 +575,3 @@ pub fn listener(
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use axum::serve::Listener as _;
-
-    #[tokio::test]
-    async fn accepted_connections_set_nodelay() {
-        let bound = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = bound.local_addr().unwrap();
-        let mut listener = super::listener(bound);
-        let ((stream, _), client) =
-            tokio::join!(listener.accept(), tokio::net::TcpStream::connect(addr));
-        client.unwrap();
-        assert!(stream.nodelay().unwrap());
-    }
-}

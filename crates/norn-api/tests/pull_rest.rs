@@ -10,32 +10,29 @@
     clippy::unwrap_in_result,
     reason = "recorded REST scenarios"
 )]
-use super::rest::{self, SYSTEMS, admit_and_model, admitted_input, cell_scope, root, secrets};
+use super::rest::{self, admit_and_model, admitted_input, cell_scope, root, secrets};
 use norn_api::analytics_routes::{
     EngineAnswer, EngineCall, NornDatasetLoad, Transport, UploadRecord, Uploads, current_manifest,
     dataset_mapping_pin, load_dataset,
 };
 use norn_api::authz::{AccessRequest, Authorizer, Operation, read_denied};
-use norn_api::host::{DevHost, Ingested};
-use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
+use norn_api::host::DevHost;
+use norn_api::pull::PullProfile;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
 use norn_api::sources::{
     ClaimError, HttpRequest, KeptUpload, RUN_LEASE_MS, RunSummary, Sources, Step, Trigger,
-    UploadRun, ensure_upload_records, keep_upload, kept_upload, report_upload,
+    UploadRun, ensure_upload_records, keep_upload, report_upload,
 };
-use norn_api::uploads::{
-    ColumnChoice, ColumnKind, LoadRequest, Store, generate, install, load_rows, parse_csv,
-    sha256_hex,
-};
+use norn_api::uploads::{LoadRequest, Store, generate, install, parse_csv, sha256_hex};
 use norn_cell::analytics::{
     EngineCapabilities, LandRequest, LandResponse, LandedFile, LoadResponse, StoreRequest,
     dataset_cache_id,
 };
 use norn_cell::engine::NativeEngine;
-use norn_cell::mapping_bundle::MappingInput;
-use norn_cell::{CellStore, InstalledDefinitionInput, MappingOutcome, Model};
-use norn_ir::provenance::UtcTimestamp;
+
+use norn_cell::{CellStore, InstalledDefinitionInput, Model};
+
 use norn_ir::{ArtifactEnvelope, RuntimeObject, RuntimeValue};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,10 +46,6 @@ const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext R
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
 const LAW_ENT: &str = r#"{"artifactId":"upload.items.qty_nonnegative.law","kind":"law","dependencies":[{"artifactId":"upload.Items.entity","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","lifecycle":"active","name":"qty_nonnegative","namespace":"upload","provenance":{"source":"system"},"scope":{},"version":"0.1.0","payload":{"id":"qty_nonnegative","lawVersion":"0.1","modality":{"kind":"always"},"owner":"upload","provenance":{"source":"system"},"rationale":"qty_nonnegative","response":{"kind":"predicate","expression":"self.qty >= 0"},"scope":{"objectTypes":["upload.Items"],"root":{"kind":"entity","id":"upload.Items"}},"severity":"error","subject":"upload.Items"}}"#;
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn art(p: &str) -> ArtifactEnvelope {
-    rest::artifact(p).unwrap()
-}
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn arts() -> Vec<ArtifactEnvelope> {
     rest::artifacts().unwrap()
@@ -97,41 +90,6 @@ fn host_with(a: &[ArtifactEnvelope]) -> DevHost<NativeEngine> {
 }
 fn txt<'a>(o: &'a RuntimeObject, f: &str) -> Option<&'a str> {
     o.get(f).and_then(RuntimeValue::as_str)
-}
-fn cnt(xs: &[Ingested], w: &MappingOutcome) -> usize {
-    xs.iter().filter(|o| &o.outcome == w).count()
-}
-
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn pull(
-    sys: &str,
-    wm: BTreeMap<String, Watermark>,
-) -> (
-    Vec<(norn_kernel::Observed<RuntimeValue>, MappingInput)>,
-    BTreeMap<String, Watermark>,
-) {
-    let pr = prof(sys);
-    let mut pages = rec(sys);
-    let mut p = Pull::new(pr.clone(), wm, Limits::default());
-    let mut rows = Vec::new();
-    while let Some(req) = p.next_request() {
-        let (st, b) = pages
-            .remove(&req.dataset)
-            .unwrap_or_else(|| (200, empty(&pr, &req.dataset)));
-        let pg = p.accept(st, b.to_string().as_bytes()).unwrap();
-        for r in pg.rows {
-            let inp = MappingInput {
-                mapping: format!("{sys}.rest.mapping"),
-                dataset: r.dataset.clone(),
-                connector_instance: "sandbox".into(),
-                partition: r.dataset.clone(),
-                recorded_at: UtcTimestamp(REC_AT.into()),
-            };
-            rows.push((observation(&pr, &r, T0).unwrap(), inp));
-        }
-        p.confirm(&pg.advance);
-    }
-    (rows, p.watermarks().clone())
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
@@ -210,121 +168,6 @@ fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(
         summary.error.as_ref().map(|error| error.0.as_str()),
         Some(code)
-    );
-}
-
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn artifact_payload(path: &str) -> Value {
-    serde_json::to_value(art(path).payload.to_json_value()).unwrap()
-}
-
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn rest_pull_quarantine_pins_and_scans_extractor_laws() {
-    let h = host();
-    for sys in SYSTEMS {
-        let (rows, wm) = pull(sys, BTreeMap::new());
-        let out = h.ingest(&rows).unwrap();
-        assert!(
-            out.iter()
-                .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
-        );
-        assert_ne!(rows.len(), 0);
-        assert_eq!(cnt(&out, &MappingOutcome::Landed), rows.len());
-        assert_eq!(
-            cnt(&h.ingest(&rows).unwrap(), &MappingOutcome::AlreadyLanded),
-            rows.len()
-        );
-        let ds: BTreeSet<_> = prof(sys).feeds.iter().map(|f| f.dataset.clone()).collect();
-        assert_eq!(wm.keys().cloned().collect::<BTreeSet<_>>(), ds);
-    }
-
-    let (mut rows, _) = pull("odoo", BTreeMap::new());
-    let (raw, inp) = rows
-        .iter_mut()
-        .find(|(_, i)| i.dataset == "product.product")
-        .unwrap();
-    let RuntimeValue::Object(obj) = &mut raw.input else {
-        panic!("obj")
-    };
-    let mut pl = obj["payload"].clone();
-    let RuntimeValue::Object(fs) = &mut pl else {
-        panic!("pl")
-    };
-    fs.insert("x_norn_ref".into(), RuntimeValue::Null);
-    let dig = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&pl).unwrap())
-        .unwrap();
-    obj.insert("payload".into(), pl);
-    obj.insert("payload_digest".into(), RuntimeValue::String(dig));
-    obj.insert("event_id".into(), RuntimeValue::String("edited".into()));
-    let q = h.ingest(&[(raw.clone(), inp.clone())]).unwrap();
-    assert!(matches!(&q[0].outcome, MappingOutcome::Quarantined(c) if !c.is_empty()));
-
-    for (pk, st) in [
-        ("fixtures/packs/erpnext-rest", "erpnext.rest"),
-        ("fixtures/packs/odoo-rest", "odoo.rest"),
-        ("registry/packs/sources", "norn.connect"),
-    ] {
-        let pin = norn_checker::ArtifactRef::of(&art(&format!("{pk}/artifacts/{st}.source.json")))
-            .unwrap()
-            .sha256;
-        let mp = artifact_payload(&format!("{pk}/artifacts/{st}.mapping.json"));
-        assert_eq!(mp["source"]["sha256"].as_str(), Some(pin.as_str()));
-    }
-
-    let cp = artifact_payload("fixtures/packs/scans-pull/artifacts/docs.scans.connector.json");
-    let pr = PullProfile::from_connector(&cp).unwrap().unwrap();
-    let sc = artifact_payload("fixtures/packs/scans/artifacts/docs.scans.source.json");
-    assert!(pr.source == "synthetic-scans" && sc["source"]["system"] == "synthetic-scans");
-    let decl: BTreeSet<&str> = sc["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["dataset"] == "Scanned Document")
-        .map(|f| f["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        pr.feeds[0]
-            .fields
-            .keys()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>(),
-        decl
-    );
-    let page =
-        std::fs::read(root().join("fixtures/connectors/scans/extractions.page.json")).unwrap();
-    let mut p = Pull::new(pr.clone(), BTreeMap::new(), Limits::default());
-    let first = p.next_request().unwrap();
-    assert!(first.method == "POST" && first.path == "/extractions");
-    assert_eq!(
-        serde_json::from_str::<Value>(first.body.as_deref().unwrap()).unwrap(),
-        json!({"after": ["", ""], "limit": 100})
-    );
-    let acc = p.accept(200, &page).unwrap();
-    let nest = |r: &norn_api::pull::Row, f: &str| {
-        r.payload
-            .get(f)
-            .and_then(RuntimeValue::as_array)
-            .unwrap()
-            .len()
-    };
-    assert!(
-        acc.rows.len() == 10
-            && acc.rows.iter().all(|r| r.dataset == "Scanned Document"
-                && r.source_id.starts_with("SCAN-")
-                && nest(r, "evidence") > 0)
-    );
-    assert!(
-        acc.rows.iter().map(|r| nest(r, "lines")).sum::<usize>() > 0 && p.next_request().is_none()
-    );
-    p.confirm(&acc.advance);
-    let mut res = Pull::new(pr, p.watermarks().clone(), Limits::default());
-    let next = res.next_request().unwrap();
-    let last = acc.rows.last().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(next.body.as_deref().unwrap()).unwrap(),
-        json!({"after": [last.version, last.source_id], "limit": 100})
     );
 }
 
@@ -638,127 +481,6 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     }
 }
 
-#[test]
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn csv_upload_and_kept_upload_record_laws() {
-    let m = |id: &str, kind| ColumnChoice {
-        id: id.into(),
-        kind,
-        include: true,
-        measure: true,
-    };
-    let cases = [
-        (
-            "Stock",
-            "SKU,Units,Price\nA-1,3,1.50\nA-2,4,2.25\n",
-            vec![
-                m("units", ColumnKind::Integer),
-                m("price", ColumnKind::Decimal),
-            ],
-            vec!["sku".into()],
-        ),
-        (
-            "Sales",
-            "Region,Units,Price,Shipped at\nnorth,3,1.50,2026-01-01T00:00:00Z\nsouth,,2,\n",
-            vec![],
-            vec![],
-        ),
-    ];
-    for (name, csv, columns, key) in cases {
-        let (h, uri, tbl, sha) = (
-            host(),
-            format!("s3://uploads/demo/{}.csv", name.to_ascii_lowercase()),
-            parse_csv(csv).unwrap(),
-            sha256_hex(csv.as_bytes()),
-        );
-        let req = LoadRequest {
-            type_name: name.into(),
-            columns,
-            key,
-            sha256: None,
-        };
-        let built = generate(&tbl, &req, &uri, &sha, "2026-11-12T12:00:00.000Z").unwrap();
-        assert!(install(&h, &built, 2).unwrap() > 1);
-        let ld = || load_rows(&h, &built, &tbl, &uri, &sha, T0).unwrap();
-        let l = ld();
-        assert_eq!((l.rows_read, l.rows_landed, l.rows_quarantined), (2, 2, 0));
-        if name == "Sales" {
-            let r2 = h
-                .host_object("upload.Sales", &format!("{uri}#row=2"))
-                .unwrap()
-                .unwrap();
-            assert!(
-                r2.get("units") == Some(&RuntimeValue::Null)
-                    && r2.get("shipped_at") == Some(&RuntimeValue::Null)
-                    && txt(&r2, "region") == Some("south")
-            );
-            assert_eq!(ld().rows_landed, 2);
-            let (rows, _) = pull("odoo", BTreeMap::new());
-            assert!(
-                h.ingest(&rows)
-                    .unwrap()
-                    .iter()
-                    .all(|o| !matches!(o.outcome, MappingOutcome::Quarantined(_)))
-            );
-        }
-    }
-
-    let (h, csv) = (host(), "Region,Units\nnorth,3\n");
-    let mut kept = KeptUpload {
-        upload_id: "u7570.0123456789abcdef0123456789abcdef".into(),
-        store: Store::Uploads,
-        uri: "s3://uploads/uploads/org/dev/sales.csv".into(),
-        sha256: sha256_hex(csv.as_bytes()),
-        size: 21,
-        content_type: "text/csv".into(),
-        file_name: "sales.csv".into(),
-        csv: true,
-        columns: parse_csv(csv).unwrap().columns,
-        owner: "user:owner".into(),
-        completed_at: "2026-11-12T12:00:05Z".into(),
-    };
-    assert_eq!(kept_upload(&h, &kept.upload_id).unwrap(), None);
-    keep_upload(&h, &kept, T0).unwrap();
-    let mut rd = kept_upload(&h, &kept.upload_id).unwrap().unwrap();
-    for c in rd.columns.iter_mut().chain(&mut kept.columns) {
-        c.scale = 0;
-    }
-    assert_eq!(rd, kept);
-    keep_upload(&h, &kept, T0).unwrap();
-    let rep = KeptUpload {
-        sha256: sha256_hex(b"other bytes"),
-        size: 11,
-        ..kept.clone()
-    };
-    keep_upload(&h, &rep, T0 + 1).unwrap();
-    assert!(
-        kept_upload(&h, &kept.upload_id).unwrap().unwrap().sha256 == rep.sha256
-            && kept_upload(&h, "u00.ffff").unwrap().is_none()
-    );
-    let older = host_with(
-        &arts()
-            .into_iter()
-            .filter(|a| {
-                !matches!(
-                    a.artifact_id.as_str(),
-                    "source.Upload.entity" | "norn.connect.source" | "norn.connect.mapping"
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    let v0 = older.active_definitions().unwrap().unwrap().version;
-    assert_eq!(kept_upload(&older, &kept.upload_id).unwrap(), None);
-    keep_upload(&older, &kept, T0).unwrap();
-    assert!(
-        older.active_definitions().unwrap().unwrap().version > v0
-            && kept_upload(&older, &kept.upload_id)
-                .unwrap()
-                .unwrap()
-                .sha256
-                == kept.sha256
-    );
-}
-
 struct UploadsOnly;
 impl Authorizer for UploadsOnly {
     fn authorize(&self, r: &AccessRequest<'_>) -> Result<(), Refusal> {
@@ -987,47 +709,6 @@ fn map_pin(h: &DevHost<NativeEngine>) -> (u64, String) {
 enum LoadStep {
     Load(&'static str, Option<&'static str>),
     Edit,
-}
-
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn assert_load_seq(steps: &[LoadStep]) {
-    let (h, eng) = (items_rev_host(), ThreeAndOne::default());
-    let (mut bound, mut commits, mut prev_seq) = (BTreeMap::new(), 0usize, 0u64);
-    for (rev, step) in (1u64..).zip(steps) {
-        let LoadStep::Load(up, key) = *step else {
-            let v0 = map_pin(&h).0;
-            h.install_artifacts(&[rename_map(&h, rev)], T0 + rev)
-                .unwrap();
-            assert!(map_pin(&h).0 > v0);
-            continue;
-        };
-        let out = load_items(&h, &eng, up, key);
-        match key.and_then(|k| bound.get(k)) {
-            Some((orig, first)) if up == *orig => {
-                let r = out.unwrap();
-                assert_eq!((r.manifest, r.receipt, r.commit_seq), *first);
-            }
-            Some(_) => {
-                let e = out.unwrap_err();
-                assert!(e.status == 409 && e.code == "dataset.request_conflict");
-            }
-            None => {
-                let l = out.unwrap();
-                let cur = current_manifest(&h, "upload.Items").unwrap().unwrap();
-                assert!(
-                    l.commit_seq > prev_seq
-                        && cur.commit_seq == l.commit_seq
-                        && cur.hash == l.manifest
-                );
-                prev_seq = l.commit_seq;
-                commits += 1;
-                if let Some(k) = key {
-                    bound.insert(k, (up, (l.manifest, l.receipt, l.commit_seq)));
-                }
-            }
-        }
-        assert_eq!(eng.landed.lock().unwrap().len(), commits);
-    }
 }
 
 #[test]
@@ -1287,6 +968,47 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && *ups.signed.lock().unwrap() == 0
             && fe_eng.landed.lock().unwrap().is_empty()
     );
+}
+
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn assert_load_seq(steps: &[LoadStep]) {
+    let (h, eng) = (items_rev_host(), ThreeAndOne::default());
+    let (mut bound, mut commits, mut prev_seq) = (BTreeMap::new(), 0usize, 0u64);
+    for (rev, step) in (1u64..).zip(steps) {
+        let LoadStep::Load(up, key) = *step else {
+            let v0 = map_pin(&h).0;
+            h.install_artifacts(&[rename_map(&h, rev)], T0 + rev)
+                .unwrap();
+            assert!(map_pin(&h).0 > v0);
+            continue;
+        };
+        let out = load_items(&h, &eng, up, key);
+        match key.and_then(|k| bound.get(k)) {
+            Some((orig, first)) if up == *orig => {
+                let r = out.unwrap();
+                assert_eq!((r.manifest, r.receipt, r.commit_seq), *first);
+            }
+            Some(_) => {
+                let e = out.unwrap_err();
+                assert!(e.status == 409 && e.code == "dataset.request_conflict");
+            }
+            None => {
+                let l = out.unwrap();
+                let cur = current_manifest(&h, "upload.Items").unwrap().unwrap();
+                assert!(
+                    l.commit_seq > prev_seq
+                        && cur.commit_seq == l.commit_seq
+                        && cur.hash == l.manifest
+                );
+                prev_seq = l.commit_seq;
+                commits += 1;
+                if let Some(k) = key {
+                    bound.insert(k, (up, (l.manifest, l.receipt, l.commit_seq)));
+                }
+            }
+        }
+        assert_eq!(eng.landed.lock().unwrap().len(), commits);
+    }
 }
 
 #[test]

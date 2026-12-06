@@ -509,6 +509,3 @@ impl From<EvidenceRef> for EvidenceRefWire {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

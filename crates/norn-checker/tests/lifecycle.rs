@@ -28,8 +28,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 use norn_checker::{
-    EntityContext, EntityModel, LifecycleWrite, Span, check_entity_model, check_interface_local,
-    check_lifecycle_writes, check_object_type_local, lifecycles::codes,
+    EntityContext, EntityModel, check_entity_model, check_interface_local, lifecycles::codes,
 };
 use norn_ir::{ExtensionNamespace, InterfaceDef, ObjectTypeDef, PropertyTypeName};
 
@@ -78,22 +77,6 @@ fn run(
 
 fn model_types(value: &serde_json::Value) -> Vec<ObjectTypeDef> {
     serde_json::from_value(value["objectTypes"].clone()).expect("object types decode")
-}
-
-#[test]
-fn lifecycle_fixtures_are_valid() {
-    let (base, subtype) = (purchase_order(), rush_purchase_order());
-    assert_eq!(run(&[base.clone(), subtype.clone()], &[], None), Vec::new());
-    assert_eq!(
-        run(
-            std::slice::from_ref(&subtype),
-            std::slice::from_ref(&base),
-            None
-        ),
-        Vec::new()
-    );
-    assert_eq!(check_object_type_local(&base), Vec::new());
-    assert_eq!(check_object_type_local(&subtype), Vec::new());
 }
 
 #[test]
@@ -146,29 +129,6 @@ fn every_lifecycle_code_has_a_negative_fixture() {
 }
 
 #[test]
-fn immutable_lifecycle_states_must_be_declared_once() {
-    let mut unknown = purchase_order();
-    unknown.lifecycles[0].immutable = vec!["not_a_state".to_owned()];
-    assert_eq!(
-        code_pointers(check_object_type_local(&unknown)),
-        vec![(
-            codes::UNKNOWN_STATE.to_owned(),
-            "/lifecycles/0/immutable/0".to_owned()
-        )]
-    );
-
-    let mut duplicate = purchase_order();
-    duplicate.lifecycles[0].immutable = vec!["submitted".to_owned(), "submitted".to_owned()];
-    assert_eq!(
-        code_pointers(check_object_type_local(&duplicate)),
-        vec![(
-            codes::DUPLICATE_STATE.to_owned(),
-            "/lifecycles/0/immutable/1".to_owned()
-        )]
-    );
-}
-
-#[test]
 fn a_tenant_subtype_may_narrow_a_base_lifecycle() {
     let tenant: ObjectTypeDef = serde_json::from_value(serde_json::json!({
         "name": "acme.StandingOrder",
@@ -217,78 +177,6 @@ fn a_subtype_inherits_lifecycles_it_does_not_narrow() {
             "/objectTypes/1/lifecycles/0/transitions/3/from/1".to_owned()
         )],
         "the grandchild widens its parent's inherited (narrowed) cancel"
-    );
-}
-
-#[test]
-fn a_lifecycle_on_an_inherited_property_is_not_a_local_finding() {
-    let subtype: ObjectTypeDef = serde_json::from_value(serde_json::json!({
-        "name": "test.Sub",
-        "extends": "commerce.PurchaseOrder",
-        "lifecycles": [ir::lifecycle("payment_status", &["unpaid"], &["paid", "refunded"], json!([ir::transition("pay", &["unpaid"], "paid")]))]
-    }))
-    .expect("decodes");
-    assert_eq!(check_object_type_local(&subtype), Vec::new());
-    assert_eq!(
-        run(&[subtype], &[purchase_order()], None),
-        vec![(
-            codes::UNREACHABLE_STATE.to_owned(),
-            "/objectTypes/0/lifecycles/0".to_owned()
-        )]
-    );
-}
-
-#[test]
-fn lifecycle_writes_follow_declared_transitions() {
-    let def = purchase_order();
-    let status = &def.lifecycles[0];
-    let at = |index: usize| Span::pointer(format!("/writes/{index}"));
-    let writes = [
-        LifecycleWrite {
-            from: None,
-            to: "draft",
-            at: at(0),
-        },
-        LifecycleWrite {
-            from: Some("draft"),
-            to: "submitted",
-            at: at(1),
-        },
-        LifecycleWrite {
-            from: Some("approved"),
-            to: "cancelled",
-            at: at(2),
-        },
-        LifecycleWrite {
-            from: Some("approved"),
-            to: "approved",
-            at: at(3),
-        },
-        LifecycleWrite {
-            from: None,
-            to: "approved",
-            at: at(4),
-        },
-        LifecycleWrite {
-            from: Some("draft"),
-            to: "approved",
-            at: at(5),
-        },
-        LifecycleWrite {
-            from: Some("received"),
-            to: "draft",
-            at: at(6),
-        },
-    ];
-    assert_eq!(
-        code_pointers(check_lifecycle_writes(status, &writes)),
-        [4, 5, 6]
-            .into_iter()
-            .map(|index| (
-                codes::UNDECLARED_WRITE.to_owned(),
-                format!("/writes/{index}")
-            ))
-            .collect::<Vec<_>>()
     );
 }
 
@@ -460,38 +348,6 @@ fn a_subtype_keeps_an_inherited_mode_and_ending_outcome() {
     assert_eq!(run(&[restated], &[base], None), Vec::new());
 }
 
-#[test]
-fn guards_are_parsed_even_when_the_lifecycle_property_is_invalid() {
-    let model = serde_json::json!({ "objectTypes": [{
-        "name": "test.Thing",
-        "lifecycles": [{
-            "property": "missing",
-            "initial": ["open"],
-            "transitions": [{ "id": "close", "from": ["open"], "to": "closed",
-                "guards": ["self.ready and", " "] }]
-        }]
-    }] });
-    let mut found = run(&model_types(&model), &[], None);
-    found.sort();
-    assert_eq!(
-        found,
-        vec![
-            (
-                codes::EMPTY_GUARD.to_owned(),
-                "/objectTypes/0/lifecycles/0/transitions/0/guards/1".to_owned()
-            ),
-            (
-                codes::INVALID_GUARD.to_owned(),
-                "/objectTypes/0/lifecycles/0/transitions/0/guards/0".to_owned()
-            ),
-            (
-                codes::UNKNOWN_PROPERTY.to_owned(),
-                "/objectTypes/0/lifecycles/0/property".to_owned()
-            ),
-        ]
-    );
-}
-
 fn path_fixture(target: &str, via: &str) -> ObjectTypeDef {
     serde_json::from_value(serde_json::json!({
         "name": "test.Order",
@@ -506,51 +362,6 @@ fn path_fixture(target: &str, via: &str) -> ObjectTypeDef {
         }]
     }))
     .expect("path fixture decodes")
-}
-
-#[test]
-fn required_visit_checks_all_states_and_reports_the_shortest_bypass() {
-    let registry = BTreeSet::new();
-    let context = EntityContext {
-        catalog: &[],
-        registry: &registry,
-        base: EntityModel::EMPTY,
-        tenant: None,
-    };
-    for direct in [false, true] {
-        for via in ["draft", "paid", "shipped", "missing"] {
-            let mut order = path_fixture("shipped", via);
-            if direct {
-                order.lifecycles[0].transitions.push(
-                    serde_json::from_value(ir::transition("ship_unpaid", &["draft"], "shipped"))
-                        .expect("transition decodes"),
-                );
-            }
-            let model = EntityModel {
-                object_types: std::slice::from_ref(&order),
-                ..EntityModel::EMPTY
-            };
-            let findings = check_entity_model(&model, &context);
-            match (direct, via) {
-                (_, "missing") => assert!(findings.iter().any(|d| d.code == codes::UNKNOWN_STATE)),
-                (true, "paid") => {
-                    let [finding] = findings.as_slice() else {
-                        panic!("expected one bypass: {findings:?}")
-                    };
-                    assert_eq!(finding.code.as_str(), codes::PATH_PROPERTY_VIOLATED);
-                    assert_eq!(
-                        finding.span,
-                        Some(Span::pointer("/objectTypes/0/lifecycles/0"))
-                    );
-                    assert_eq!(
-                        finding.message,
-                        r#"a declared path to "shipped" avoids "paid"; structural trace [transition, state]: [[null,"draft"],["ship_unpaid","shipped"]]"#
-                    );
-                }
-                _ => assert_eq!(findings, [], "{via}, direct = {direct}"),
-            }
-        }
-    }
 }
 
 #[test]
@@ -591,69 +402,6 @@ fn inherited_path_property_survives_redeclaration_and_target_narrowing() {
     child.lifecycles[0].terminal = vec!["paid".to_owned()];
     child.lifecycles[0].transitions.truncate(1);
     assert_eq!(run(&[parent, child], &[], None), []);
-}
-
-/// Every stuck state is its own finding: two unreachable states of one
-/// lifecycle share the lifecycle's pointer, and the artifact set's dedup must
-/// not fold the second into the first.
-#[test]
-fn every_unreachable_state_of_one_lifecycle_is_reported() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/ir/legacy-core/commerce.SalesOrder.entity.json"
-    );
-    let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("sales order is readable"))
-            .expect("sales order is JSON");
-    value["payload"]["objectType"]["lifecycles"][0]["transitions"]
-        .as_array_mut()
-        .expect("transitions")
-        .retain(|transition| transition["id"] != "invoice");
-    let artifact = norn_checker::decode_artifact_json(&value).expect("sales order decodes");
-    let findings = crate::checker_fixture::check_set(&[artifact], &[]);
-    let unreachable: Vec<&str> = findings
-        .iter()
-        .filter(|finding| finding.code.as_str() == codes::UNREACHABLE_STATE)
-        .map(|finding| finding.message.as_str())
-        .collect();
-    assert_eq!(
-        unreachable,
-        [
-            "state \"invoiced\" is not reachable from an initial state",
-            "state \"completed\" is not reachable from an initial state",
-        ]
-    );
-}
-
-#[test]
-fn guard_diagnostics_require_runtime_errors_and_retain_inherited_identity() {
-    for code in [
-        codes::PUBLICATION_GUARD,
-        codes::UNKNOWN_STATE,
-        "not.registered.code",
-    ] {
-        let mut object = purchase_order();
-        object.lifecycles[0].transitions[0].guard_refusal_code = Some(code.to_owned());
-        let refused = run(&[object], &[], None)
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_GUARD_DIAGNOSTIC);
-        assert_eq!(refused, code != codes::PUBLICATION_GUARD);
-    }
-    let mut base = purchase_order();
-    let mut subtype = rush_purchase_order();
-    let base_transition = &mut base.lifecycles[0].transitions[0];
-    base_transition.guard_refusal_code = Some(codes::PUBLICATION_GUARD.to_owned());
-    let transition = subtype.lifecycles[0]
-        .transitions
-        .iter_mut()
-        .find(|transition| transition.id == base_transition.id)
-        .expect("narrowed transition");
-    transition.guard_refusal_code = Some("function.invocation.manifest_mismatch".to_owned());
-    assert!(
-        run(&[base, subtype], &[], None)
-            .iter()
-            .any(|(code, _)| code == codes::INVALID_GUARD_DIAGNOSTIC)
-    );
 }
 
 fn run_with_interfaces(

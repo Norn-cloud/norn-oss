@@ -1,0 +1,30 @@
+{
+  "manifest_version": "norn.verification.sources.v1",
+  "retrieved_at": "2026-08-22",
+  "sources": [
+    {
+      "id": "SRC-QUDT",
+      "title": "QUDT quantities, units, dimensions and datatypes",
+      "kind": "ontology",
+      "locator": "https://github.com/qudt/qudt-public-repo/tree/v3.4.0",
+      "version": "v3.4.0 (2026-06-25)",
+      "commit": "1137205617d03d3d5c8351ea58105b6719c5d6f0",
+      "license": "CC-BY-4.0; attribution to QUDT.org required",
+      "intake": "map-vocabulary",
+      "trust": "authoritative-technical",
+      "refs": [
+        {
+          "path": "QUDT-all-in-one-SHACL.ttl",
+          "purpose": "closed validation and unit mappings"
+        },
+        {
+          "path": "QUDT-all-in-one-OWL.ttl",
+          "purpose": "quantity-kind and dimensional entailment"
+        }
+      ],
+      "caveats": [
+        "Import only a pinned, reviewed subset into Norn; retain QUDT identifiers and attribution."
+      ]
+    }
+  ]
+}

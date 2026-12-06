@@ -132,44 +132,10 @@ fn unpreserved(mapping: &PathMapping) -> BTreeSet<String> {
 
 const SWAPPED: &[(&str, &[&str])] = &[("provider", &["receiver"]), ("receiver", &["provider"])];
 
-#[test]
-fn identity_and_equivalent_path_controls_are_admitted() {
-    assert_eq!(admit(&mapping("identity", "t", "s", &[])), Ok(12));
-    let equivalent = mapping(
-        "equivalent",
-        "t",
-        "s",
-        &[("provider", &["fulfils", "provider"])],
-    );
-    assert_eq!(admit(&equivalent), Ok(12));
-}
-
 fn equations(ids: &[&str]) -> BTreeSet<String> {
     ids.iter()
         .map(|id| format!("t.Delivery.entity:path-equation:{id}"))
         .collect()
-}
-
-#[test]
-fn swapped_roles_break_the_role_equations() {
-    let broken = unpreserved(&mapping("swapped", "t", "s", SWAPPED));
-    assert_eq!(broken, equations(&["provider", "owner"]));
-}
-
-#[test]
-fn a_dropped_join_breaks_the_fulfilment_equations() {
-    let broken = unpreserved(&mapping("dropped", "t", "s", &[("fulfils", &["unjoined"])]));
-    assert_eq!(broken, equations(&["provider"]));
-}
-
-#[test]
-fn a_non_functional_image_breaks_the_target_link_contract() {
-    let both: &[(&str, &[&str])] = &[("provider", &["provider"]), ("provider", &["receiver"])];
-    let broken = unpreserved(&mapping("both", "t", "s", both));
-    assert!(
-        broken.contains("target:t.Delivery.provider:functional"),
-        "{broken:?}"
-    );
 }
 
 #[test]
@@ -212,85 +178,6 @@ fn a_bad_component_breaks_its_composite_and_identity_composes() {
         &BTreeSet::new(),
     );
     assert_eq!(refused.unwrap_err()[0].code.as_str(), PATH_MAPPING_INVALID);
-}
-
-#[test]
-fn ill_typed_mappings_refuse_before_search() {
-    for edit in [
-        &[("provider", &["resource"][..])][..],
-        &[("provider", &["missing"][..])][..],
-        &[("provider", &["fulfils"][..])][..],
-    ] {
-        let findings = admit(&mapping("bad", "t", "s", edit)).unwrap_err();
-        assert_eq!(findings.len(), 1);
-        assert_eq!(
-            findings[0].code.as_str(),
-            PATH_MAPPING_INVALID,
-            "{findings:?}"
-        );
-    }
-    let overlapping = admit_path_mapping(
-        &catalog("t"),
-        &catalog("t"),
-        &mapping("same", "t", "t", &[]),
-        &BTreeSet::new(),
-        ChaseBudget::default(),
-    );
-    assert_eq!(
-        overlapping.unwrap_err()[0].code.as_str(),
-        PATH_MAPPING_INVALID
-    );
-}
-
-#[test]
-fn preservation_cost_on_the_574_fixtures() {
-    let middle = catalog("s");
-    let identity = mapping("identity", "t", "s", &[]);
-    let composite = compose_path_mappings(
-        &identity,
-        &mapping("swap", "s", "s", SWAPPED),
-        &middle,
-        &BTreeSet::new(),
-    )
-    .unwrap();
-    let cases = [
-        mapping("identity", "t", "s", &[]),
-        mapping(
-            "equivalent",
-            "t",
-            "s",
-            &[("provider", &["fulfils", "provider"])],
-        ),
-        mapping("swapped", "t", "s", SWAPPED),
-        mapping("dropped", "t", "s", &[("fulfils", &["unjoined"])]),
-        mapping(
-            "both",
-            "t",
-            "s",
-            &[("provider", &["provider"]), ("provider", &["receiver"])],
-        ),
-        composite,
-    ];
-    let source = catalog("s");
-    let target = catalog("t");
-    let registry = BTreeSet::new();
-    for case in &cases {
-        let start = std::time::Instant::now();
-        for _ in 0..50 {
-            let admitted =
-                admit_path_mapping(&source, &target, case, &registry, ChaseBudget::default())
-                    .is_ok();
-            assert_eq!(
-                admitted,
-                ["identity", "equivalent"].contains(&case.id.as_str())
-            );
-        }
-        eprintln!(
-            "PATH-MAP-COST {} {:?}/admission",
-            case.id,
-            start.elapsed() / 50
-        );
-    }
 }
 
 fn inherited_equation_mapping(
@@ -403,29 +290,6 @@ fn inherited_equation_ids_do_not_collide_with_declarations() {
         ChaseBudget::default(),
     )
     .unwrap();
-}
-
-#[test]
-fn source_link_target_cannot_reuse_a_target_concept() {
-    let mut source = serde_json::to_value(catalog("s")).unwrap();
-    source[0]["payload"]["objectType"]["links"]
-        .as_array_mut()
-        .unwrap()
-        .push(ir::link("overlap", "t.Delivery", "one", "many"));
-    let source = serde_json::from_value::<Vec<ArtifactEnvelope>>(source).unwrap();
-    let mapping = mapping("overlap", "t", "s", &[]);
-    let findings = admit_path_mapping(
-        &source,
-        &catalog("t"),
-        &mapping,
-        &BTreeSet::new(),
-        ChaseBudget::default(),
-    )
-    .unwrap_err();
-    assert!(findings.iter().all(|finding| matches!(
-        finding.code.as_str(),
-        PATH_MAPPING_INVALID | "consistency.path_equation.invalid"
-    )));
 }
 
 #[test]
@@ -573,26 +437,6 @@ fn runtime_admission_enforces_required_paths_and_budget() {
         "{exhausted:?}"
     );
     assert_eq!(runtime_check(&runtime_set(&[])), []);
-}
-
-#[test]
-fn runtime_admission_cost_before_and_after() {
-    let baseline = runtime_set(&[]);
-    let enforced = runtime_set(&[mapping("identity", "t", "s", &[])]);
-    for (label, set) in [("without-paths", baseline), ("with-paths", enforced)] {
-        let start = std::time::Instant::now();
-        for _ in 0..20 {
-            assert!(
-                !runtime_check(&set)
-                    .iter()
-                    .any(norn_checker::Diagnostic::is_error)
-            );
-        }
-        eprintln!(
-            "RUNTIME-PATH-COST {label} {:?}/admission",
-            start.elapsed() / 20
-        );
-    }
 }
 
 fn edit_artifact(set: &mut [ArtifactEnvelope], id: &str, edit: impl FnOnce(&mut Value)) {

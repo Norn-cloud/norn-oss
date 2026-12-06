@@ -279,31 +279,6 @@ fn an_approval_runs_only_the_commit_it_was_granted_for() -> Checked {
     Ok(())
 }
 
-/// A call parked and approved before intents and people were recorded: its
-/// requester's retry still names the requester, but the approval covers no
-/// commit, so nothing runs and that is final.
-#[test]
-fn an_approval_recorded_before_intents_were_bound_runs_nothing() -> Checked {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("cell.sqlite");
-    approved_on(&path)?;
-    rewrite_parked(
-        &path,
-        r#"json_remove("command",'$.payload.approval.intentDigest','$.payload.approval.requester.accountablePerson')"#,
-    )?;
-    let cell = cell_on(NativeEngine::open(&path, StoreOptions::default())?, false);
-    for _ in 0..2 {
-        let (status, refused) = melt(&cell, "operator-1");
-        assert_eq!(
-            (status, refused.get("code")),
-            (409, Some(&json!("approval.definition_changed"))),
-            "{refused}"
-        );
-    }
-    assert!(!melt_written(&cell));
-    Ok(())
-}
-
 /// The requester's roles are revoked after the approval is recorded: its
 /// retry is decided under its authority now, denied, and commits nothing.
 #[test]

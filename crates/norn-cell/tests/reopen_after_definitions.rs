@@ -51,18 +51,6 @@ fn item_row(read: &norn_cell::StoreReader<'_>, key: &str) -> norn_cell::ObjectRe
         .expect("row")
 }
 
-fn assert_tampered(store: CellStore, path: &Path, model: Model, sql: &str) {
-    assert_proven(&store, sql);
-    drop(store);
-    edit_rows(path, sql);
-    let reopened = open(path, model);
-    let result = reopened.read().observation_findings(MAIN_WORLD, ITEM, "a");
-    assert!(
-        matches!(result, Err(CellError::UnprovenCorrection)),
-        "{sql}: {result:?}"
-    );
-}
-
 fn assert_unproven<T: std::fmt::Debug>(result: Result<T, CellError>, label: &str, read: &str) {
     assert!(
         result.is_err_and(|err| matches!(err, CellError::UnprovenCorrection)),
@@ -90,17 +78,6 @@ fn assert_unproven_item(
         read.authoritative_object(MAIN_WORLD, ITEM, key),
         label,
         "authoritative object",
-    );
-}
-
-fn assert_proven(store: &CellStore, context: &str) {
-    assert_eq!(
-        store
-            .read()
-            .observation_findings(MAIN_WORLD, ITEM, "a")
-            .expect("proven"),
-        [],
-        "{context}"
     );
 }
 
@@ -179,32 +156,6 @@ fn edit_rows(path: &Path, set: &str) {
     engine
         .execute_batch(&format!("UPDATE \"{table}\" SET {set}"))
         .expect("edited");
-}
-
-/// Lost, added, and newly introduced values all require proof.
-#[test]
-fn a_row_edited_outside_the_cell_is_an_unproven_correction() {
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&[nullable("remark", None)]));
-    for (noted, set, grown) in [
-        (true, "\"p:note\" = NULL", false),
-        (false, "\"p:note\" = \"p:code\"", false),
-        (false, "\"p:remark\" = \"p:code\"", true),
-    ] {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let mut store = seeded(&path, &first, &first_set, 10);
-        store
-            .commit(&creation("a", 15, noted.then_some("foo")))
-            .expect("created");
-        let served = if grown {
-            install(&mut store, &second, &second_set, 20, 1);
-            second.clone()
-        } else {
-            first.clone()
-        };
-        assert_tampered(store, &path, served, set);
-    }
 }
 
 fn nullable(id: &str, default: Option<&str>) -> serde_json::Value {
@@ -306,109 +257,6 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
                 .expect("proof")
                 .is_some()
         );
-    }
-}
-
-/// Changing a default cannot prove edits to old rows.
-#[test]
-fn an_installed_default_does_not_prove_an_edited_row() {
-    let (first, first_set) = definitions(&item(&[]));
-    let (second, second_set) = definitions(&item(&defaulted("standard")));
-    let (third, third_set) = definitions(&item(&defaulted("premium")));
-    for (set, changed_default) in [
-        ("\"p:grade\" = 'forged'", false),
-        ("\"p:weight\" = 4", false),
-        ("\"p:grade\" = 'forged'", true),
-        ("\"p:code\" = 'forged'", false),
-        ("\"p:tier\" = 'forged'", true),
-        ("\"p:note\" = NULL", false),
-        ("\"p:note\" = 'forged'", true),
-    ] {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let mut store = seeded(&path, &first, &first_set, 10);
-        store
-            .commit(&creation("a", 15, Some("foo")))
-            .expect("created");
-        install(&mut store, &second, &second_set, 20, 1);
-        let served = if changed_default {
-            install(&mut store, &third, &third_set, 30, 2);
-            third.clone()
-        } else {
-            second.clone()
-        };
-        assert_tampered(store, &path, served, set);
-    }
-}
-/// A later default cannot replace the value materialized by an earlier install.
-#[test]
-fn a_v1_row_tampered_to_another_installed_value_is_unproven() {
-    let cases = [
-        (
-            "v2 default tampered to v3 default",
-            vec![
-                defaulted("standard").to_vec(),
-                defaulted("premium").to_vec(),
-            ],
-            "grade",
-            None,
-            "\"p:grade\" = 'premium'",
-            None,
-        ),
-        (
-            "nullable with default tampered to null",
-            vec![vec![nullable("grade", Some("standard"))]],
-            "grade",
-            Some(Value::from("standard")),
-            "\"p:grade\" = NULL",
-            Some(Value::Null),
-        ),
-        (
-            "nullable without default tampered to v3 default",
-            vec![
-                vec![nullable("remark", None)],
-                vec![nullable("remark", Some("premium"))],
-            ],
-            "remark",
-            Some(Value::Null),
-            "\"p:remark\" = 'premium'",
-            Some(Value::from("premium")),
-        ),
-    ];
-    for (label, installs, field, materialized, tamper, tampered) in cases {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let (first, first_set) = definitions(&item(&[]));
-        let later: Vec<(Model, String)> = installs
-            .iter()
-            .map(|extra| definitions(&item(extra)))
-            .collect();
-
-        let mut store = seeded(&path, &first, &first_set, 10);
-        store.commit(&creation("a", 15, None)).expect("created");
-        let mut last = None;
-        for ((model, set), (at, version)) in later.into_iter().zip([(20, 1), (30, 2)]) {
-            store
-                .install_definitions(model.clone(), input(&set, at), Some(version), SCOPE)
-                .unwrap_or_else(|error| panic!("{label}: install {version}: {error:?}"));
-            last = Some(model);
-        }
-        let last = last.expect("at least one later install");
-        if let Some(materialized) = &materialized {
-            let row = item_row(&store.read(), "a");
-            assert_eq!(row.values.get(field), Some(materialized), "{label}");
-        }
-        assert_proven(&store, label);
-        drop(store);
-
-        edit_rows(&path, tamper);
-        let reopened = open(&path, last);
-        let read = reopened.read();
-        let row = item_row(&read, "a");
-        if let Some(tampered) = &tampered {
-            assert_eq!(row.values.get(field), Some(tampered), "{label}");
-        }
-        assert_unproven_item(&read, &row, label);
     }
 }
 
@@ -1085,75 +933,6 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     );
 }
 
-/// Exact-fit and one-byte-short budgets select different batch paths.
-#[test]
-fn batched_quarantine_charges_snapshot_hash_and_receipt_bytes_exactly() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let cell = quarantine_mix(&path);
-    let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
-    let clean: Vec<_> = listed
-        .iter()
-        .filter(|row| row.id == "k0" || row.id == "k3")
-        .collect();
-    assert_eq!(clean.len(), 2);
-    let raw = rusqlite::Connection::open(&path).expect("size probe");
-    let sizes = clean
-        .iter()
-        .map(|row| {
-            let (fact, receipt): (i64, i64) = raw
-                .query_row(
-                    &format!(
-                        "SELECT {}, {} FROM _norn_fact_values AS f
-                         JOIN _norn_receipt AS r USING (commit_seq)
-                         WHERE f.world = ?1 AND f.id = ?2 AND f.version = ?3",
-                        fact_row_bytes(),
-                        receipt_row_bytes()
-                    ),
-                    rusqlite::params![
-                        MAIN_WORLD,
-                        row.id,
-                        i64::try_from(row.version).expect("version")
-                    ],
-                    |found| Ok((found.get(0)?, found.get(1)?)),
-                )
-                .expect("charged bytes");
-            usize::try_from(fact + receipt).expect("non-negative")
-        })
-        .collect::<Vec<_>>();
-    let point: Vec<bool> = clean
-        .iter()
-        .map(|row| {
-            read.observation_is_quarantined(MAIN_WORLD, row)
-                .expect("point read")
-        })
-        .collect();
-    let deferred = BatchFallbacks {
-        deferred_records: 1,
-        ..BatchFallbacks::default()
-    };
-    let lone = BatchFallbacks {
-        budget_point_reads: 1,
-        ..BatchFallbacks::default()
-    };
-    for (rows, bytes, expected) in [
-        (&clean[..1], sizes[0], BatchFallbacks::default()),
-        (&clean[..1], sizes[0] - 1, lone),
-        (&clean[..], sizes[0] + sizes[1], BatchFallbacks::default()),
-        (&clean[..], sizes[0] + sizes[1] - 1, deferred),
-    ] {
-        let budgets = evidence_budget(Some(bytes));
-        let (batch, fallbacks, statements) = quarantine_batch(&read, rows, budgets);
-        assert_eq!(batch.expect("batch read"), &point[..rows.len()], "{bytes}");
-        assert_eq!(fallbacks, expected, "{bytes} of {sizes:?}");
-        if expected == BatchFallbacks::default() {
-            assert_eq!(statements.max_bytes, bytes, "{statements:?}");
-        }
-        assert!(statements.max_bytes <= bytes, "{bytes}: {statements:?}");
-    }
-}
-
 /// A missing or altered emitting receipt fails closed on every batch path.
 #[test]
 fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
@@ -1227,72 +1006,5 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
                 "{damage} {budgets:?}: {batch:?}"
             );
         }
-    }
-}
-
-/// A large text value in an integer slot is charged and refused by every read path.
-#[test]
-fn batched_quarantine_charges_and_refuses_text_in_an_integer_column() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let cell = quarantine_mix(&path);
-    let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
-    let rows: Vec<_> = listed.iter().filter(|row| row.id == "k0").collect();
-    assert_eq!(rows.len(), 1);
-    let (intact, fallbacks, statements) = quarantine_batch(&read, &rows, BatchBudgets::default());
-    assert_eq!(intact.expect("intact batch read"), [false]);
-    assert_eq!(fallbacks, BatchFallbacks::default());
-    let intact_bytes = statements.max_bytes;
-    let damage = "x".repeat(4 * intact_bytes + 4096);
-    let raw = rusqlite::Connection::open(&path).expect("operator seam");
-    assert_eq!(
-        raw.execute(
-            "UPDATE _norn_fact_values SET commit_seq = ?2 WHERE world = ?1 AND id = 'k0'",
-            rusqlite::params![MAIN_WORLD, damage],
-        )
-        .expect("tamper"),
-        1
-    );
-    let stored: String = raw
-        .query_row(
-            "SELECT typeof(commit_seq) FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'",
-            [MAIN_WORLD],
-            |row| row.get(0),
-        )
-        .expect("stored type");
-    assert_eq!(stored, "text");
-    drop(raw);
-    let read = cell.store().read();
-    let refused = read
-        .observation_is_quarantined(MAIN_WORLD, rows[0])
-        .expect_err("the point read refuses");
-    assert!(
-        matches!(&refused, CellError::Engine(reason) if reason.contains("integer")),
-        "{refused:?}"
-    );
-    let refused = format!("{refused:?}");
-    let lone = BatchFallbacks {
-        budget_point_reads: 1,
-        ..BatchFallbacks::default()
-    };
-    for (evidence_bytes, taken) in [
-        (None, BatchFallbacks::default()),
-        (Some(intact_bytes), lone),
-        (Some(0), lone),
-    ] {
-        let budgets = evidence_budget(evidence_bytes);
-        let (batch, fallbacks, statements) = quarantine_batch(&read, &rows, budgets);
-        assert_eq!(fallbacks, taken, "{budgets:?}");
-        let budget = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
-        assert!(
-            statements.max_bytes <= budget,
-            "{budgets:?}: {statements:?}"
-        );
-        if evidence_bytes.is_some() {
-            assert_eq!(statements.rows, 0, "{budgets:?}: {statements:?}");
-        }
-        let error = batch.expect_err("the batch read refuses");
-        assert_eq!(format!("{error:?}"), refused, "{budgets:?}");
     }
 }

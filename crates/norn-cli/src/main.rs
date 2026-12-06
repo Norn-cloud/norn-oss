@@ -193,16 +193,6 @@ pub(crate) enum Command {
     },
 }
 
-#[cfg(test)]
-pub(crate) fn run_check(artifacts: &Path, context: &Path) -> Result<(String, bool), String> {
-    const MAX_CHECK_BYTES: u64 = 16 * 1024 * 1024;
-    let artifacts =
-        cell::read_regular_file_bounded(artifacts, MAX_CHECK_BYTES, "16 MiB check input limit")?;
-    let context =
-        cell::read_regular_file_bounded(context, MAX_CHECK_BYTES, "16 MiB check input limit")?;
-    red_team::check_with_red_team(&artifacts, &context)
-}
-
 fn run_eval(
     defs: &Path,
     org: &str,

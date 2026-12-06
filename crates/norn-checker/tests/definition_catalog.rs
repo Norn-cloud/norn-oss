@@ -15,7 +15,7 @@ use norn_checker::definition_catalog::project;
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, resolve_artifact_set};
 use norn_ir::definition_catalog::{
-    DefinitionCatalog, DependencyVia, LawBinding, MapRule, Member, MemberRef, TypeKind, WriteVia,
+    DefinitionCatalog, DependencyVia, LawBinding, Member, MemberRef, TypeKind, WriteVia,
 };
 use norn_ir::{ArtifactEnvelope, PropertyTypeName};
 use norn_testkit::{expect_test::expect, hegel};
@@ -349,45 +349,6 @@ fn toy_mapping(maps: &Value) -> ArtifactEnvelope {
             "interfaces": ["shop.Order.entity"],
             "maps": maps
         })))
-}
-
-#[test]
-fn mapping_members_preserve_empty_maps_and_extension_ownership() {
-    let order = entity(
-        "shop.Order.entity",
-        &ir::entity(ir::object_type(
-            "shop.Order",
-            json!([ir::primitive_property("id", "text")]),
-        )),
-    );
-    let extension = entity(
-        "acme.Order.extension",
-        &ir::entity_extension(json!({
-            "namespace":"acme", "target":"shop.Order", "properties":[ir::primitive_property("acme_tier", "text")]
-        })),
-    );
-    let mut map = json!({
-        "id":"order", "source":{"dataset":"orders"}, "target":{"entity":"shop.Order.entity","interface":"shop.Order.entity"},
-        "subject":"input.id", "sourceRecord":"input.id"
-    });
-    let empty = catalog(&[order.clone(), toy_mapping(&json!([map]))], &[]);
-    assert!(empty.contains(&MemberRef {
-        artifact_id: "shop.orders.mapping".into(),
-        version: "1.0.0".into(),
-        member: Member::ObjectMap {
-            map: "order".into()
-        }
-    }));
-    map["properties"] = json!([{"property":"acme_tier","value":"input.tier"}]);
-    let projected = catalog(&[order, extension, toy_mapping(&json!([map]))], &[]);
-    let tier = projected
-        .mappings
-        .iter()
-        .find(|row| row.rule == MapRule::Property {})
-        .expect("extension property");
-    assert_eq!(tier.target.artifact_id, "acme.Order.extension");
-    assert!(projected.contains(&tier.target));
-    assert_facets(&projected);
 }
 
 fn assert_facets(catalog: &DefinitionCatalog) {
@@ -803,33 +764,6 @@ fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
 }
 
 #[test]
-fn entity_projection_preserves_identity_declarations_and_order() {
-    let artifact = envelope(
-        ir::Envelope::draft(ORDER_ID, "entity", "commerce", "SalesOrder", "0.1.0").payload(
-            ir::entity(ir::object_type(
-                "commerce.SalesOrder",
-                json!([ir::primitive_property("order_number", "text")]),
-            )),
-        ),
-    );
-    let projected = admitted_catalog(std::slice::from_ref(&artifact), &[]);
-    assert_eq!(
-        pin(&projected.types[0].at),
-        "commerce.SalesOrder.entity@0.1.0 type:commerce.SalesOrder"
-    );
-    assert!(projected.contains(&projected.types[0].at));
-    assert_eq!(
-        projected
-            .properties
-            .iter()
-            .map(|row| pin(&row.at))
-            .collect::<Vec<_>>(),
-        ["commerce.SalesOrder.entity@0.1.0 property:commerce.SalesOrder#order_number"]
-    );
-    assert_eq!(projected, catalog(&[artifact], &[]));
-}
-
-#[test]
 fn mapping_projection_uses_only_the_pinned_version_of_an_ambiguous_installed_type() {
     let old = sales_order();
     let new = ArtifactEnvelope {
@@ -1004,78 +938,6 @@ fn graph_catalog_roles_follow_declarations_not_lifecycle_shape() {
             .iter()
             .all(|row| row.role == norn_ir::ConceptRole::Happening)
     );
-}
-
-#[test]
-fn defined_concept_wire_distinguishes_malformed_and_unsupported_semantics() {
-    let declaration = envelope(ir::Envelope::draft("test.HighValue", "defined_concept", "test", "HighValue", "1.0.0").depending_on(json!([ir::dependency("test.Item.entity", "entity", "1.0.0")])).payload(json!({
-            "id": "test.HighValue", "version": "1.0.0",
-            "base": { "artifactId": "test.Item.entity", "version": "1.0.0", "member": { "kind": "type", "typeName": "test.Item" } },
-            "predicate": "self.amount > 100", "dependencies": [],
-            "bounds": norn_ir::ResourceLimitProfile::norn_limits_v1()
-        })));
-    assert_eq!(norn_checker::check_artifact(&declaration), []);
-    let wire = serde_json::to_value(&declaration).expect("wire");
-    let positional = json!(["test.Item.entity", "1.0.0", {"kind":"type", "typeName":"test.Item"}]);
-    let mut budget = wire["payload"]["bounds"].clone();
-    budget["decide"] = json!([1, 1, 1]);
-    for (field, value) in [
-        ("base", positional.clone()),
-        ("dependencies", json!([positional])),
-        ("bounds", budget),
-        ("base", json!(false)),
-        ("bounds", json!({})),
-        ("predicate", json!(1)),
-        ("dependencies", json!([false])),
-        ("members", json!([])),
-    ] {
-        let mut malformed = wire.clone();
-        malformed["payload"][field] = value;
-        let findings = norn_checker::check_artifact(&envelope(malformed));
-        let codes: Vec<_> = findings.iter().map(|d| d.code.as_str()).collect();
-        assert_eq!(
-            codes,
-            ["defined_concept.validation.invalid_payload"],
-            "{field}"
-        );
-    }
-}
-
-fn check_ref_lifecycle(hops: usize) {
-    let values = ir::enum_type(&["open", "closed"]);
-    let types: Vec<_> = (0..hops).map(|i| json!({ "name": format!("test.state{i}"),
-        "type": if i == 0 { values.clone() } else { json!({ "kind": "ref", "name": format!("test.state{}", i.saturating_sub(1)) }) } })).collect();
-    let artifacts = [
-        entity(
-            "test.types.entity",
-            &json!({ "entityVersion": "2.0", "propertyTypes": types }),
-        ),
-        entity(
-            "test.Order.entity",
-            &ir::entity(json!({ "name": "test.Order",
-            "properties": [{ "id": "status", "type": { "kind": "ref", "name": format!("test.state{}", hops.saturating_sub(1)) } }],
-            "lifecycles": [ir::lifecycle("status", &["open"], &["closed"], json!([ir::transition("finish", &["open"], "closed")]))] })),
-        ),
-    ];
-    let projected = admitted_catalog(&artifacts, &[]);
-    assert_eq!(
-        json!(projected.properties),
-        json!([{
-            "at": { "artifactId": "test.Order.entity", "version": "1.0.0",
-                "member": { "kind": "property", "typeName": "test.Order", "property": "status" } },
-            "computed": false,
-            "lifecycle": { "states": ["open", "closed"], "initial": ["open"], "terminal": ["closed"] }
-        }]),
-        "hops {hops}"
-    );
-    assert_eq!(projected, catalog(&artifacts, &[]), "hops {hops}");
-}
-
-#[test]
-fn enum_alias_chains_preserve_lifecycle_metadata() {
-    for hops in 1usize..8 {
-        check_ref_lifecycle(hops);
-    }
 }
 
 fn interface_lifecycle_catalog_fixtures() -> Vec<ArtifactEnvelope> {

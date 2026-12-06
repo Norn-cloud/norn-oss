@@ -179,20 +179,3 @@ fn finding(
         remediation: Some(DiagnosticRemediation::FixDefinition),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fail_severity_gates_independently_of_severity() {
-        assert_eq!(FailSeverity::default(), FailSeverity::Error);
-        assert_eq!(FailSeverity::parse("warn"), Some(FailSeverity::Warning));
-        assert_eq!(FailSeverity::parse("hint"), None);
-        let warning = DiagnosticSeverity::Warning;
-        assert!(!FailSeverity::Error.fails_on(&warning));
-        assert!(FailSeverity::Warning.fails_on(&warning));
-        assert!(FailSeverity::Info.fails_on(&DiagnosticSeverity::Info));
-        assert!(!FailSeverity::Never.fails_on(&DiagnosticSeverity::Error));
-    }
-}

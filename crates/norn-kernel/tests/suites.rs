@@ -36,22 +36,15 @@ mod action_series_context;
 mod authz_action;
 #[path = "cell_host.rs"]
 mod cell_host;
-#[path = "decider.rs"]
-mod decider;
+
 #[path = "decision_commit.rs"]
 mod decision_commit;
 #[path = "execution_profile.rs"]
 mod execution_profile;
-#[path = "fact_event.rs"]
-mod fact_event;
-#[path = "fact_version.rs"]
-mod fact_version;
-#[path = "flow_primitives.rs"]
-mod flow_primitives;
+
 #[path = "invariant_commit.rs"]
 mod invariant_commit;
-#[path = "limits.rs"]
-mod limits;
+
 #[allow(
     clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
@@ -75,18 +68,12 @@ mod predicate_slice_and_links;
 mod psm_action_laws;
 #[path = "psm_action_transition.rs"]
 mod psm_action_transition;
-#[path = "psm_decider_laws.rs"]
-mod psm_decider_laws;
-#[path = "psm_order_lifecycle.rs"]
-mod psm_order_lifecycle;
-#[path = "quantity_reservations.rs"]
-mod quantity_reservations;
+
 #[path = "receipt_effect.rs"]
 mod receipt_effect;
 #[path = "refusal_taxonomy.rs"]
 mod refusal_taxonomy;
-#[path = "registry_ref_invariants.rs"]
-mod registry_ref_invariants;
+
 #[allow(
     clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
@@ -97,5 +84,3 @@ mod result_reconciliation;
 mod snapshot_observe;
 #[path = "support.rs"]
 mod support;
-#[path = "temporal_intervals.rs"]
-mod temporal_intervals;

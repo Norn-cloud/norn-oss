@@ -174,7 +174,6 @@
       },
       "unexpected_cfgs": {
         "check-cfg": [
-          "cfg(kani)",
           "cfg(verus_keep_ghost)"
         ],
         "level": "warn"
@@ -370,24 +369,6 @@
       "clippy::match_wildcard_for_single_variants": "deny",
       "clippy::needless_pass_by_value": "deny"
     },
-    "crates/norn-checker/tests/quantity_unit_ontology_pack.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-checker/tests/technical_view.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
     "crates/norn-datalog/src/lib.rs": {
       "clippy::disallowed_types": "deny",
       "clippy::float_arithmetic": "deny",
@@ -396,25 +377,7 @@
     "crates/norn-decisions/src/lib.rs": {
       "unsafe_code": "forbid"
     },
-    "crates/norn-decisions/tests/dmn_tck.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
     "crates/norn-decisions/tests/evaluate.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-decisions/tests/flow_vertical.rs": {
       "clippy::format_collect": "deny",
       "clippy::format_push_string": "deny",
       "clippy::inefficient_to_string": "deny",
@@ -510,33 +473,6 @@
       "clippy::match_wildcard_for_single_variants": "deny",
       "clippy::needless_pass_by_value": "deny"
     },
-    "crates/norn-ir/tests/proptest_ir_roundtrip.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-ir/tests/provenance_envelope.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-ir/tests/technical_view.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
     "crates/norn-kernel/src/lib.rs": {
       "clippy::disallowed_types": "deny",
       "clippy::float_arithmetic": "deny",
@@ -599,15 +535,6 @@
       "clippy::needless_pass_by_value": "deny"
     },
     "crates/norn-projections/tests/lineage_world.rs": {
-      "clippy::format_collect": "deny",
-      "clippy::format_push_string": "deny",
-      "clippy::inefficient_to_string": "deny",
-      "clippy::large_futures": "deny",
-      "clippy::large_types_passed_by_value": "deny",
-      "clippy::match_wildcard_for_single_variants": "deny",
-      "clippy::needless_pass_by_value": "deny"
-    },
-    "crates/norn-testkit/tests/decide_commit.rs": {
       "clippy::format_collect": "deny",
       "clippy::format_push_string": "deny",
       "clippy::inefficient_to_string": "deny",

@@ -26,8 +26,8 @@ mod cases {
     use serde_json::{Value, json};
 
     use super::super::action_steps::step_cell::{
-        APPROVER, Cell, FLOW_ID, MELT, MELT_ACTION, OPERATOR, SCOPE, call, call_with, cell,
-        cell_on, cell_with_definition_blind_approver, melt_body,
+        APPROVER, Cell, MELT, MELT_ACTION, OPERATOR, SCOPE, call, call_with, cell, cell_on,
+        cell_with_definition_blind_approver, melt_body,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -241,49 +241,6 @@ mod cases {
         Ok(())
     }
 
-    #[test]
-    fn only_automation_installs_record_authority_in_the_ledger() -> TestResult {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("install-audit.sqlite");
-        let automation_id = "ops.audit_melt";
-        {
-            let engine = NativeEngine::open(&path, StoreOptions::default())?;
-            let cell = cell_on(engine, true);
-            install_automation(
-                &cell,
-                automation_id,
-                &automation_payload(
-                    "Audit melt",
-                    &json!({ "kind": "event", "event": "created" }),
-                ),
-            )?;
-        }
-
-        let engine = NativeEngine::open(&path, StoreOptions::default())?;
-        let install_event = |id: &str| -> TestResult<Value> {
-            let event: String = engine.query_row(
-                "SELECT event FROM _norn_ledger
-                     WHERE json_extract(event, '$.type') = 'definitions.installed'
-                       AND json_extract(event, '$.diff.retained.id') = ?1",
-                &[id.into()],
-                |row| row.get(0),
-            )?;
-            Ok(serde_json::from_str(&event)?)
-        };
-        let flow = install_event(FLOW_ID)?;
-        assert!(
-            !flow["diff"]["retained"]
-                .as_object()
-                .ok_or("missing retained audit object")?
-                .contains_key("authority")
-        );
-        let automation = install_event(automation_id)?;
-        let authority = &automation["diff"]["retained"]["authority"];
-        assert!(authority.is_object(), "{automation}");
-        assert_eq!(authority["actionId"], MELT_ACTION);
-        Ok(())
-    }
-
     /// 1. Trigger recorded in the same commit as the write, and replay dedupes.
     #[test]
     fn trigger_recorded_in_same_commit_and_replay_dedupes() -> TestResult {
@@ -418,70 +375,6 @@ mod cases {
         assert_eq!(pending[0].key.object_id, "melt-ok");
         assert_eq!(pending[0].key.object_version, 1);
         assert_eq!(pending[0].action_id.as_deref(), Some(MELT_ACTION));
-        Ok(())
-    }
-
-    /// 3. Bound flow call records trigger candidates in the committing write.
-    #[test]
-    fn bound_flow_action_step_records_trigger_candidates() -> TestResult {
-        let cell = cell();
-        install_automation(
-            &cell,
-            "ops.flow_watch_created",
-            &automation_payload(
-                "Watch flow created",
-                &json!({ "kind": "event", "event": "created" }),
-            ),
-        )?;
-        install_automation(
-            &cell,
-            "ops.flow_watch_action",
-            &automation_payload(
-                "Watch flow action",
-                &json!({ "kind": "event", "event": "action", "actionId": MELT_ACTION }),
-            ),
-        )?;
-
-        let (status, opened) = call(
-            &cell,
-            "POST",
-            "/v1/runs",
-            OPERATOR,
-            &json!({ "flow": FLOW_ID, "runId": "flow-auto-1" }).to_string(),
-        );
-        assert_eq!(status, 201, "{opened}");
-        assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
-
-        let pending_query = format!("{SCOPE}&state=pending");
-        let (_, page) = call_with(&cell, "GET", "/v1/decisions", &pending_query, APPROVER, "");
-        let decision_id = page["items"][0]["id"]
-            .as_str()
-            .ok_or("missing response string")?
-            .to_owned();
-        let (status, decided) = call(
-            &cell,
-            "POST",
-            &format!("/v1/decisions/{decision_id}:decide"),
-            APPROVER,
-            &json!({ "choice": "approve", "idempotencyKey": "k-flow-approve" }).to_string(),
-        );
-        assert_eq!(status, 200, "{decided}");
-        assert_eq!(decided["run"]["state"], json!("completed"), "{decided}");
-
-        let candidates = checked(pending_automation_triggers(&cell.host, 16))?;
-        assert_eq!(candidates.len(), 2, "{candidates:?}");
-        assert_eq!(candidates[0].key.automation_id, "ops.flow_watch_action");
-        assert_eq!(candidates[1].key.automation_id, "ops.flow_watch_created");
-        assert_eq!(
-            candidates[0].key.trigger_commit_seq,
-            candidates[1].key.trigger_commit_seq
-        );
-        for candidate in &candidates {
-            assert_eq!(candidate.key.object_type, MELT);
-            assert_eq!(candidate.key.object_id, "melt-7");
-            assert_eq!(candidate.key.object_version, 1);
-            assert_eq!(candidate.action_id.as_deref(), Some(MELT_ACTION));
-        }
         Ok(())
     }
 

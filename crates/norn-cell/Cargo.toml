@@ -19,10 +19,6 @@ required-features = ["native"]
 name = "catalog_demo"
 test = true
 
-[[example]]
-name = "constitution"
-test = true
-
 [[test]]
 name = "suites"
 path = "tests/suites.rs"

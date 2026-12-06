@@ -272,23 +272,6 @@ fn append_conflict_dependencies<E: SqlEngine>(
     Ok(())
 }
 
-/// Read pending mapping-evidence inbox rows first attributed between
-/// `commit_seq - 1` and `commit_seq` together with late or pending
-/// `_norn_source_evidence` attribution rows captured in that window.
-#[cfg(all(test, feature = "native"))]
-pub(crate) fn read_late_source_evidence<E: SqlEngine>(
-    conn: &E,
-    commit_seq: u64,
-) -> Result<(Vec<crate::PendingObservation>, Vec<SourceEvidenceEntry>), CellError> {
-    read_late_source_evidence_for_version(
-        conn,
-        commit_seq,
-        Some(crate::engine_release::STORAGE_VERSION),
-        None,
-        &[],
-    )
-}
-
 /// Version-aware variant of `read_late_source_evidence` so replaying pre-v13
 /// records preserves their exact `pending_observations`.
 pub(crate) fn read_late_source_evidence_for_version<E: SqlEngine>(

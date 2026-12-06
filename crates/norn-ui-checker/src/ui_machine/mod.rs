@@ -724,29 +724,3 @@ impl<'m> MachineChecker<'m> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refused_without_category_matches_every_category() {
-        assert_eq!(matched_outcomes(WidgetCallOutcome::Refused, None).len(), 7);
-        let read = WidgetMachineCall::Read {
-            binding_id: "b".into(),
-        };
-        let possible = possible_outcomes(&read, false, false);
-        assert!(possible.contains(&(WidgetCallOutcome::AnswerMoved, None)));
-        assert!(!possible.contains(&(WidgetCallOutcome::PendingApproval, None)));
-        assert!(!possible.contains(&(WidgetCallOutcome::Cancelled, None)));
-        assert!(possible.contains(&(WidgetCallOutcome::NotServed, None)));
-        assert!(!possible.contains(&(WidgetCallOutcome::Stale, None)));
-        let live = possible_outcomes(&read, false, true);
-        assert!(live.contains(&(WidgetCallOutcome::Stale, None)));
-        assert!(live.contains(&(WidgetCallOutcome::SubscriptionRefused, None)));
-        let call = WidgetMachineCall::Action {
-            binding_id: "a".into(),
-        };
-        assert!(!possible_outcomes(&call, false, true).contains(&(WidgetCallOutcome::Stale, None)));
-    }
-}

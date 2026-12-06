@@ -6,7 +6,7 @@
   },
   "domain": "verification",
   "title": "Verification Integrity & Formal Assurance",
-  "summary": "Promoted formal assurance certificate proofs (Lean, Kani, correspondence harnesses) and verification-integrity enforcement (exact source enrollment, coverage manifest, negative canaries, proof-hole audits, and executed test selectors).",
+  "summary": "Formal assurance models, executable correspondence tests, and workspace enforcement of the end-to-end law registry.",
   "features": [
     {
       "id": "verification-assurance-certificates",
@@ -47,7 +47,7 @@
         "semantics-v1-lean"
       ],
       "probe": {
-        "drive": "Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean/Kani formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
+        "drive": "Inspect `verification/coverage-v1/assurance-certificate-obligations.json` and `verification/coverage-v1/promoted-gates.json` locally; execute the Lean formal gates in CI or a disposable sandbox (`bash scripts/verify-promoted-subsystems.sh`), never via local `cargo`/`rustc` on shared hosts.",
         "observableEndState": "Every assurance-certificates gate records zero proof holes (`sorry`/`axiom` outside `trusted-assumptions.json`) and passes its correspondence harness on exact HEAD.",
         "gotchas": [
           "Reference proofs over a model do not constitute an implementation proof without the corresponding translation/evaluator correspondence gate."
@@ -56,48 +56,29 @@
     },
     {
       "id": "verification-integrity-and-enrollment",
-      "title": "Exact executable source enrollment, proof-hole audits, and negative canaries",
+      "title": "Workspace law registry and proof escape checks",
       "domain": "verification",
       "specContracts": [
-        "docs/spec/core/README.md",
-        "AGENTS.md"
+        "LAWS.toml"
       ],
       "status": "implemented",
       "evidenceTier": "runtime-enforced",
       "surfaces": [
-        "gate:coverage-manifest",
-        "gate:extraction-tool-versions",
-        "gate:source-enrollment-regressions",
-        "gate:tool-versions",
-        "gate:verification-attestation-negative-canaries",
-        "gate:verification-executed-test-selectors",
-        "gate:verification-executed-test-selectors-fast",
-        "gate:verification-proof-hole-audit-fast"
+        "guard:laws"
       ],
       "sourcePaths": [
-        "scripts/proof_enrollment.py",
-        "scripts/coverage_manifest.py",
-        "scripts/record_new_files.py",
-        "scripts/feature_map.py",
-        "verification/coverage-v1/validate.py",
-        "verification/coverage-v1/negative_canaries.py",
-        "scripts/ci/check_test_wiring.py"
+        "crates/norn-skeleton-guard/src/laws.rs",
+        "crates/norn-skeleton-guard/src/workspace.rs"
       ],
       "invariants": [
-        "coverage-manifest",
-        "extraction-tool-versions",
-        "source-enrollment-regressions",
-        "tool-versions",
-        "verification-attestation-negative-canaries",
-        "verification-executed-test-selectors",
-        "verification-executed-test-selectors-fast",
-        "verification-proof-hole-audit-fast"
+        "law-evidence",
+        "law-proof-escape"
       ],
       "probe": {
-        "drive": "Run `python3 scripts/proof_enrollment.py`, `python3 scripts/test_proof_enrollment.py`, `python3 scripts/feature_map.py check`, `python3 scripts/ci/check_test_wiring.py`, `python3 verification/coverage-v1/negative_canaries.py --workflow-contract`, and `python3 scripts/record_new_files.py --check`.",
-        "observableEndState": "All checks exit 0: every executable source has exactly one coverage owner, every tracked test is wired in CI, every provenance SHA-256 matches disk, and all 3 feature-map laws hold.",
+        "drive": "Run `norn-guard check --only laws` from the workspace.",
+        "observableEndState": "All ten laws name enabled executable evidence, and the proof escape scan accepts no new occurrences.",
         "gotchas": [
-          "Never bypass or weaken a gate or grow an allowlist to get green; enroll new sources via `python3 scripts/record_new_files.py`."
+          "The guard checks evidence registration. The corresponding test jobs execute the evidence."
         ]
       }
     }

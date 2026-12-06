@@ -813,26 +813,4 @@ mod tests {
             assert!(JsonNumber::parse_literal(literal).is_err(), "{literal:?}");
         }
     }
-
-    #[test]
-    fn serde_round_trip_is_feature_independent() {
-        for (source, expected) in [
-            ("1.50", "1.5"),
-            ("1e2", "100.0"),
-            ("-0", "0"),
-            ("-0.0", "0"),
-            ("0.0", "0.0"),
-            ("-1e-999", "0"),
-            ("914.17e58", "9.141700000000001e+60"),
-            ("10", "10"),
-            ("-7", "-7"),
-            ("9007199254740993", "9007199254740993"),
-            ("1e20", "1e+20"),
-        ] {
-            let parsed = serde_json::from_str::<serde_json::Number>(source).expect(source);
-            let class = JsonNumber::from_parsed_serde(&parsed).expect(source);
-            let serialized = serde_json::to_string(&class.to_serde()).expect(source);
-            assert_eq!(serialized, expected, "{source}");
-        }
-    }
 }

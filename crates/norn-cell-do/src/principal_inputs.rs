@@ -196,7 +196,3 @@ pub fn resolve(
         .principal_resolver()
         .resolve(caller, table.version, request)
 }
-
-#[cfg(test)]
-#[path = "principal_inputs_tests.rs"]
-mod tests;

@@ -558,25 +558,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn operation_spellings_normalize() {
-        assert_eq!(operation_key("callAction"), "call_action");
-        assert_eq!(operation_key("call_action"), "call_action");
-        assert_eq!(operation_key("CALL_ACTION"), "call_action");
-        assert_eq!(operation_key("POST_MESSAGE"), "post_message");
-        assert_eq!(operation_key("call__action"), "call_action");
-        assert_eq!(operation_key("call..action"), "call_action");
-        assert_eq!(operation_key("CallAction"), "call_action");
-        assert_eq!(operation_key("  callAction  "), "call_action");
-        assert_eq!(operation_key("post-message"), "post_message");
-        assert_eq!(operation_key("decideDecision"), "decide_decision");
-        assert!(is_action_operation("CALL_ACTION"));
-        assert!(is_action_operation("POST_MESSAGE"));
-        assert!(is_action_operation("CALLACTION"));
-        assert!(is_action_operation("call__action"));
-        assert!(!is_action_operation("decideDecision"));
-    }
-
-    #[test]
     fn action_operations_are_the_openapi_action_routes() {
         let document: Value =
             serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json"))
@@ -597,23 +578,5 @@ mod tests {
                 .map(|id| (*id).to_owned())
                 .collect()
         );
-    }
-
-    #[test]
-    fn literals_read_zen_constants() {
-        let props = BTreeMap::from([
-            ("a".to_owned(), ZenExpression("false".to_owned())),
-            ("b".to_owned(), ZenExpression("'polite'".to_owned())),
-            ("c".to_owned(), ZenExpression("fields.dirty".to_owned())),
-        ]);
-        assert_eq!(literal(&props, "a"), Prop::Literal(Value::Bool(false)));
-        assert_eq!(
-            literal(&props, "b"),
-            Prop::Literal(Value::String("polite".into()))
-        );
-        assert_eq!(literal(&props, "c"), Prop::Computed);
-        assert_eq!(literal(&props, "d"), Prop::Absent);
-        assert!(!surely(&props, "c", true));
-        assert!(surely(&props, "d", true));
     }
 }

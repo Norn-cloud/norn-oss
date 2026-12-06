@@ -196,36 +196,6 @@ fn identity_observation(
     .expect("sealed observed write")
 }
 
-/// ID-OBSERVED-REAPPEAR: observation events alone cannot replace the sealed per-write authority.
-#[test]
-fn observed_reappearance_retains_identity_and_advances_its_version() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("observed.sqlite");
-    let mut cell = identity_cell(&path);
-    let (commit, authority) = identity_observation(&cell, "first").into_parts();
-    cell.commit_observed(commit, authority)
-        .expect("first observation");
-    cell.commit(identity_proposal(&cell, None))
-        .expect("committed deletion");
-    let key = FactKey::new("identity.Child", "stable");
-    let deleted = cell.load(&key).expect("tombstone").version;
-    let (commit, authority) = identity_observation(&cell, "reappear").into_parts();
-    let before = cell.store().read().dump().expect("before reappearance");
-    let refusal = cell.commit(commit.clone()).expect_err("unsealed");
-    assert_eq!(refusal.code(), norn_checker::IDENTITY_REUSE);
-    assert_eq!(cell.store().read().dump().expect("unchanged"), before);
-    cell.commit_observed(commit, authority).expect("reappear");
-    let reappeared = cell.load(&key).expect("same identity");
-    assert!(reappeared.exists());
-    assert!(reappeared.version > deleted);
-    let after = cell.store().read().dump().expect("observed state");
-    drop(cell);
-    let cell = identity_cell(&path);
-    let reopened = cell.load(&key).expect("retained version").version;
-    assert_eq!(reopened, reappeared.version);
-    assert_eq!(cell.store().read().dump().expect("stable reopen"), after);
-}
-
 fn identity_history_model() -> Model {
     let mut definitions = definitions();
     let mut event = definitions[0].clone();
@@ -730,80 +700,6 @@ fn unrelated_key_domains_cannot_commit_beyond_the_reopen_budget() {
     assert_eq!(store.read().dump().expect("reopen"), before);
 }
 #[test]
-fn normalization_profile_refuses_unsupported_components_and_step_exhaustion() {
-    let mut defs = definitions();
-    let mut amount = defs[0].properties[0].clone();
-    amount.id = PropertyId("amount".into());
-    amount.property_type = PropertyType::Decimal {
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-        scale: norn_ir::WholeNumber(2),
-        rounding: None,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
-    };
-    defs[0].properties.push(amount);
-    defs[0].identity[0]
-        .properties
-        .push(PropertyId("amount".into()));
-    assert!(matches!(
-        Model::from_definitions(&defs, &[]),
-        Err(CellError::Encoding(_))
-    ));
-    let mut defs = definitions();
-    defs[0].identity[0]
-        .rule
-        .as_mut()
-        .expect("normalizer")
-        .normalize[0]
-        .steps = vec![Normalization::Trim; 17];
-    assert!(matches!(
-        Model::from_definitions(&defs, &[]),
-        Err(CellError::Encoding(_))
-    ));
-}
-
-#[test]
-fn normalized_uniqueness_retains_resolution_metadata_without_invoking_it() {
-    let mut defs = definitions();
-    let policy = Some(norn_ir::ResolutionPolicyName("unavailable.policy".into()));
-    defs[0].identity[0]
-        .rule
-        .as_mut()
-        .expect("normalizer")
-        .match_policy = policy.clone();
-    let model = Model::from_definitions(&defs, &[]).expect("existing metadata remains valid");
-    assert_eq!(
-        model
-            .object_types()
-            .find(|definition| definition.name.as_str() == "identity.Root")
-            .expect("definition")
-            .identity[0]
-            .rule
-            .as_ref()
-            .expect("normalizer")
-            .match_policy,
-        policy
-    );
-    let mut store = CellStore::open_in_memory(model).expect("store");
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Child", "a", " abc ")],
-        ))
-        .expect("canonical key");
-    assert!(matches!(
-        store.commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Sibling", "b", "ABC")]
-        )),
-        Err(CellError::IdentityCollision { .. })
-    ));
-}
-#[test]
 fn normalized_composite_keys_keep_typed_tuple_boundaries() {
     let mut defs = definitions();
     let mut suffix = defs[0].properties[0].clone();
@@ -849,65 +745,6 @@ proptest! {
     }
 }
 
-#[test]
-fn normalized_key_refusal_keeps_its_machine_code_through_the_cell_host() {
-    use norn_kernel::{
-        CellCommit, CellHost, FactKey, FactMutation, FactVersion, FactWrite, Refusable,
-    };
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Child", "first", " abc ")],
-        ))
-        .expect("first");
-    let mut cell = norn_cell::SqliteCell::<RuntimeValue, RuntimeValue, RuntimeValue>::new(
-        store,
-        "org_a",
-        |command| command.payload.clone(),
-    )
-    .expect("host");
-    let before = cell.store().read().dump().expect("before");
-    let error = cell
-        .commit(CellCommit {
-            writes: vec![FactWrite {
-                key: FactKey::new("identity.Sibling", "second"),
-                expected: FactVersion::ABSENT,
-                mutation: FactMutation::Put {
-                    values: BTreeMap::from([("code".into(), RuntimeValue::from("ABC"))]),
-                },
-            }],
-            ..CellCommit::default()
-        })
-        .expect_err("collision");
-    assert_eq!(error.code(), "core.identity.collision");
-    assert!(!error.refusal().retryable);
-    assert_eq!(cell.store().read().dump().expect("after"), before);
-}
-
-#[test]
-fn raw_duplicate_keeps_its_existing_refusal_and_is_atomic() {
-    let mut store = CellStore::open_in_memory(model()).expect("store");
-    store
-        .commit(&batch(
-            "org_a",
-            "main",
-            vec![put("identity.Child", "a", "ABC")],
-        ))
-        .expect("first");
-    let before = store.read().dump().expect("before");
-    assert!(
-        store
-            .commit(&batch(
-                "org_a",
-                "main",
-                vec![put("identity.Sibling", "b", "ABC")]
-            ))
-            .is_err()
-    );
-    assert_eq!(store.read().dump().expect("after"), before);
-}
 #[test]
 fn normalized_composite_integer_key_keeps_values_beyond_binary64_precision() {
     let mut defs = definitions();

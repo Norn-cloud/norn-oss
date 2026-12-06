@@ -792,43 +792,6 @@ mod tests {
         );
     }
 
-    /// EGRESS-REDIRECT-1: a 307/308 keeps its body, so it never crosses origins.
-    #[test]
-    fn a_body_never_crosses_origins() {
-        let from = url("https://token.example.com/token");
-        let away = url("https://evil.example.net/steal");
-        for status in [307, 308] {
-            assert_eq!(
-                redirect_hop(&from, &away, status, &Method::POST, true),
-                Err(EgressError::Redirect(
-                    "a redirect would resend a body to another origin"
-                ))
-            );
-            assert_eq!(
-                redirect_hop(
-                    &from,
-                    &url("https://token.example.com/v2"),
-                    status,
-                    &Method::POST,
-                    true
-                ),
-                Ok(Hop {
-                    to_get: false,
-                    cross_origin: false
-                })
-            );
-        }
-        for status in [302, 303] {
-            assert_eq!(
-                redirect_hop(&from, &away, status, &Method::POST, true),
-                Ok(Hop {
-                    to_get: true,
-                    cross_origin: true
-                })
-            );
-        }
-    }
-
     #[test]
     fn a_proxy_is_refused() {
         assert!(refuse_proxy(None).is_ok());

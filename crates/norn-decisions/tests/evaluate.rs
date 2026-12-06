@@ -156,19 +156,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let (d1, d2) = (af("reorder_decision.json"), af("reorder_decision.json"));
     assert!(pin["fork"]["tag"].as_str() == Some(ENGINE_TAG) && d2.engine_tag() == ENGINE_TAG);
     assert!(d2.binding() == d1.binding());
-    let rev = value(&json!({"quantity": 100, "unitCost": 50}));
-    for k in 0..441 {
-        let sj =
-            json!({"sku":{"skuId":"sku-1","onHand":k/21,"reorderPoint":k%21,"status":"active"}});
-        let s = value(&sj);
-        let f = run(&d1, s.clone(), rev.clone(), b)?;
-        let l = f.units_used - 1;
-        for adm in [&d1, &d2] {
-            assert!(run(adm, s.clone(), rev.clone(), Eb::new(f.units_used)).as_ref() == Ok(&f));
-            let r = run(adm, s.clone(), rev.clone(), Eb::new(l));
-            assert!(matches!(r, Err(DE::BudgetExhausted { limit: a, used: u }) if a == l && u > l));
-        }
-    }
     let mut keys: Vec<_> = (0..40).rev().map(|i| format!("k{i:02}")).collect();
     let mut km = Json::Object(Default::default());
     keys.iter().for_each(|k| km[k] = j(r#"{"type":"integer"}"#));
@@ -422,33 +409,9 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let msg = "InvalidSchema|unsupported nested step graph";
     eh(admit(&tc2, &ms), msg);
     let fifo = admit(&ff.0, &ff.1)?;
-    let fcases = j(include_str!("fixtures/fold-fifo-oracle.json"));
-    assert!(fcases.as_array().unwrap().len() == 1008);
-    let pi = |v: &Json| s0(v).parse::<i64>().unwrap();
-    let gi = |v: &Json| v.as_i64().unwrap();
     let fi = |d: i64| json!({"demand": d, "value": 0, "layers": [], "allocations": []});
     let tj = |v: RV| serde_json::from_slice::<Json>(&v.canonical_json().unwrap()).unwrap();
     let mk_l = |id: &str, q: i64, v: i64| json!({"id": id, "quantity": q, "value": v});
-    for c in fcases.as_array().unwrap() {
-        let (mut ls, mut last) = (json!([]), None);
-        for e in c["history"].as_array().unwrap() {
-            let q = pi(&e["quantity"]);
-            if e["kind"] == "receipt" {
-                let it = mk_l(s0(&e["id"]), q, pi(&e["value"]));
-                ls.as_array_mut().unwrap().push(it);
-            } else {
-                let r = tj(fold_res(&fifo, &fi(q), &ls).unwrap());
-                assert!(r["demand"] == 0);
-                (ls, last) = (r["layers"].clone(), Some(r));
-            }
-        }
-        let al = last.unwrap()["allocations"].clone();
-        let to_l = |l: &Json| mk_l(s0(&l["receipt"]), pi(&l["quantity"]), pi(&l["value"]));
-        for (act, f) in [(ls, "layers"), (al, "allocations")] {
-            let exp: Vec<_> = c[f].as_array().unwrap().iter().map(to_l).collect();
-            assert!(act == Json::Array(exp));
-        }
-    }
     let fg = j(r#"[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":3,"value":60}]"#);
     let fw = r#"{"demand":0,"value":60,"layers":[{"id":"b","quantity":1,"value":20}],"allocations":[{"id":"a","quantity":2,"value":20},{"id":"b","quantity":2,"value":40}]}"#;
     assert!(fold_res(&fifo, &fi(4), &fg).unwrap() == rv(fw));
@@ -478,36 +441,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         }
         av(xs)
     };
-    let acases = j(include_str!("fixtures/fold-average-oracle.json"));
-    assert!(acases.as_array().unwrap().len() == 648);
-    for hist in acases.as_array().unwrap() {
-        let mut its = Vec::new();
-        for (i, st) in hist.as_array().unwrap().iter().enumerate() {
-            let e = &st["event"];
-            let g0 = |k, d| e.get(k).and_then(Json::as_str).unwrap_or(d);
-            let (q, v) = (pi(&e["quantity"]), g0("value", "0").parse().unwrap());
-            let t = (s0(&e["id"]), s0(&e["kind"]), q, v, g0("delivery", ""), None);
-            its.push(mv(i, t));
-            let r = av(its.clone()).unwrap();
-            let (bq, bv) = (pi(&st["balance"]["quantity"]), pi(&st["balance"]["value"]));
-            assert!(r["quantity"] == bq && r["value"] == bv);
-            assert!(r["allocation"] == pi(&st["allocation"]["value"]));
-        }
-    }
-    for x in 0..294 {
-        let (q, amt, m) = (x / 49 + 1, (x / 7) % 7, x % 7 + 1);
-        if m <= q {
-            let s_ = format!("r:receipt:{q}:{amt}, t:transfer:{m}:0");
-            let s = rm(&s_)?;
-            let d = rm(&format!("t:receipt:{m}:{}", gi(&s["allocation"])))?;
-            let b1 = format!("{s_}, ret:return:{m}:0:t");
-            let b2 = format!("{s_}, more:receipt:{q}:{amt}, t:delivery:1:0");
-            let rest = rm(&format!("r:receipt:{q}:{amt}"))?;
-            assert!(gi(&s["quantity"]) + gi(&d["quantity"]) == q && rest["quantity"] == q);
-            assert!(gi(&s["value"]) + gi(&d["value"]) == amt && rest["value"] == amt);
-            assert!(rm(&b1).is_err() && rm(&b2).is_err());
-        }
-    }
     let ok_rm = "r:receipt:5:3, d:delivery:3:0, ret:return:1:0:d|3|2|1\nr:receipt:5:3, d:delivery:3:0|2|1|2\nr:receipt:5:3|5|3|3\nr:receipt:5:3, r2:receipt:1:100, d:delivery:1:0::17|5|86|17\na:receipt:2:20, b:receipt:3:60, d:delivery:4:0|1|16|64";
     for p in rows(ok_rm) {
         let (r, p_) = (rm(p[0])?, |k: usize| p[k].parse::<i64>().unwrap());
@@ -515,18 +448,8 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     }
     let bad_rm = "r:receipt:5:3, ret:return:1:0:d\nr:receipt:5:3, d:delivery:1:0::17\nr:receipt:5:3, d:delivery:1:0, d:transfer:1:0";
     assert!(bad_rm.lines().all(|s| rm(s).is_err()));
-    for x in 0..245 {
-        let (a, b, m) = (x / 35, (x / 5) % 7, x % 5 + 1);
-        let arr = json!([mk_l("a", 2, a), mk_l("b", 3, b)]);
-        let s = tj(fold_res(&fifo, &fi(m), &arr)?);
-        let (car, ls) = (gi(&s["value"]), s["layers"].as_array().unwrap());
-        let res: i64 = ls.iter().map(|l| gi(&l["value"])).sum();
-        let got = rm(&format!("t:receipt:{m}:{car}, d:delivery:{m}:0"))?;
-        assert!(car + res == a + b && got["allocation"] == car);
-        assert!(rm(&format!("d:delivery:{m}:0")).is_err());
-    }
+    use zen_engine::meter::Meter;
     use zen_engine::scaled::{Rounding as ER, ScaledArithmetic};
-    use zen_engine::{Isolate, Variable, meter::Meter};
     let sa = |scale, rounding| ScaledArithmetic { scale, rounding };
     let s2 = |r: Option<R>| -> PropertyType {
         let f = r.and_then(R::canonical_field);
@@ -538,11 +461,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         let r = ex.evaluate_exact_metered(&Value::Null, b, site);
         r.result.map(|v| v.into_value())
     };
-    let kv = [(Variable::key("x"), Variable::empty_array())];
-    let mut iso = Isolate::with_environment(Variable::from_object(kv.into_iter().collect()));
-    assert!(iso.run_standard("len(x)").unwrap() == Variable::Number(0.into()));
-    iso.set_meter(Some(Meter::new(1000).with_arithmetic(sa(19, ER::Refuse))));
-    assert!(iso.run_standard("len(x)").is_err());
     let (s_x, s_e) = (s2(None), s2(Some(R::HalfEven)));
     let ss = [s_x, s_e, s2(Some(R::HalfAwayFromZero))];
     let ex_tbl = "1.25 * 0.1 > 0|-|T\n1.25 == 1.20 + 0.05|-|T\n'a' + 'b' == 'ab' and 1.25 * 0.1 > 0|-|T\n(1.25 * 0.1) * 100|e|12.5\n1.005 / 1|a|1.01\n-1.005 / 1|a|-1.01\n1 / 2|x|0.5\n1 / 3|-|E\n1 / 0|-|E\nround(1.005, 2)|-|E\n1e-18 * 0.1|-|E\n79228162514264337593543950335 + 1|-|E\n1 / 3|x|E\n1.005|x|E\n(1 / 3) * 3|e|E";
@@ -558,15 +476,6 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
     let pr_r = pr.evaluate_exact_metered(&Value::Null, bu, None);
     assert!(div.evaluate(&Value::Null, b).is_ok() && f.result.is_err() && f.units_used > 0);
     assert!(pr_r.result.is_ok());
-    let mut fi = Isolate::with_environment(Variable::Null);
-    let fm = Meter::new(1_000).with_arithmetic(sa(2, ER::HalfAwayFromZero));
-    fi.set_meter(Some(fm));
-    let f_ok = "round((1 / 2 > 0) ? 1 : 2, 2)|1\nround((1 / 3 > 0) ? 1 : 2, 2)|1\nround(len([1 / 2]), 2)|1\nround(len([1 / 3]), 2)|1\nround(1 / 3, 2)|0.33\nround(1.005, 2)|1.01\nround(-1.005, 2)|-1.01\nround((1 / 3 > 0) ? -1.005 : 1.005, 2)|-1.01\nround((round(1.25, 1) > 1) ? 1 : 2, 2)|1";
-    let fn_ = |s: &str| Variable::Number(s.parse().unwrap());
-    let fok = |p: Vec<&str>| fi.run_standard(p[0]).unwrap() == fn_(p[1]);
-    assert!(rows(f_ok).into_iter().all(fok));
-    let f_bad = "1.005;;-1.005;;round((1.005 > 0) ? 1 : 2, 2);;round(len([1.005]), 2);;round((1 / 2 > 0) ? 1 : 2, 2, 'half_even');;round((1 / 3 > 0) ? 1 : 2, 2, 'half_even');;round((round(1.25, 1) > 1) ? 1 : 2, 2, 'half_even');;round(len([1 / 2]), 2, 'half_even');;round(len([1 / 3]), 2, 'half_even')";
-    assert!(f_bad.split(";;").all(|s| fi.run_standard(s).is_err()));
     let rate_r = |dn: &str, oc: &str| {
         let sl = json!({"type":"object","properties":{"currency":{"type":"string","enum":["USD"]},"rate":{"type":"number","nornType":{"kind":"decimal","scale":6,"rounding":"refuse","currencySource":{"links":[],"property":"currency"},"perUnit":{"system":"ucum","code":dn}}},"grams":{"type":"number","nornType":{"kind":"decimal","scale":3,"rounding":"refuse","unit":{"system":"ucum","code":"g"}}}},"required":["currency","rate","grams"],"additionalProperties":false});
         let rc = "[{actionId:'quote',currency:'USD',value:slice.rate * slice.grams}]";

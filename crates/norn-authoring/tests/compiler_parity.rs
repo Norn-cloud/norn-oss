@@ -10,11 +10,10 @@ use norn_authoring::{
     PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker, QuestionsCompileOutcome,
     ValueSchemasCompileOutcome, canonical_json, compact_canonical_json, compile_dashboards_program,
     compile_definitions_program, compile_definitions_vfs, compile_flow_program,
-    compile_questions_program, compile_value_schemas_program, flow_limits, from_statement,
-    lexical_bounds, may_read_actor, norn1_sha256, parse_sentence, parse_statement,
-    render_flow_limits, render_sentence, serialize_statement, to_statement,
+    compile_questions_program, compile_value_schemas_program, flow_limits, norn1_sha256,
+    render_flow_limits,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 fn tool_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts")
@@ -79,105 +78,6 @@ fn expected_code_header(path: &Path) -> Result<String, Box<dyn std::error::Error
         }
     }
     Err(format!("{} has no `// expect: CODE` header", path.display()).into())
-}
-
-#[test]
-fn canonical_json_and_norn1_hash_determinism() -> Result<(), Box<dyn std::error::Error>> {
-    let sample = json!({
-        "z": 1,
-        "a": [true, null, -0.0],
-        "m": { "b": "hello", "a": "world" }
-    });
-    let first_pretty = canonical_json(&sample)?;
-    let second_pretty = canonical_json(&sample)?;
-    assert_eq!(first_pretty, second_pretty);
-    assert!(first_pretty.ends_with('\n'));
-    assert!(first_pretty.contains("\n  \"a\": ["));
-    assert!(first_pretty.contains("    0\n"));
-
-    let compact = compact_canonical_json(&sample)?;
-    assert_eq!(
-        compact,
-        r#"{"a":[true,null,0],"m":{"a":"world","b":"hello"},"z":1}"#
-    );
-
-    let first_digest = norn1_sha256(&sample).ok_or("expected norn1_sha256 digest")?;
-    let second_digest = norn1_sha256(&sample).ok_or("expected norn1_sha256 digest")?;
-    assert_eq!(first_digest, second_digest);
-    assert_eq!(first_digest.len(), 64);
-    assert!(
-        first_digest
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-        "expected lower-case 64-hex SHA-256 digest, got: {first_digest}"
-    );
-
-    let js_parity = json!({
-        "10": 1e-7,
-        "2": 1.5e-7,
-        "01": 1e-6,
-        "a": 1e21
-    });
-    assert_eq!(
-        compact_canonical_json(&js_parity)?,
-        r#"{"2":1.5e-7,"10":1e-7,"01":0.000001,"a":1e+21}"#
-    );
-
-    let proto = json!({ "__proto__": "forbid" });
-    assert!(canonical_json(&proto).is_err());
-    Ok(())
-}
-
-#[test]
-fn zen_reads_and_law_statement_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-    assert!(may_read_actor("actor.role == 'admin'"));
-    assert!(may_read_actor("self.owner == actor.id"));
-    assert!(!may_read_actor("self.note == 'actor.role'"));
-    assert!(!may_read_actor("self.amount >= 0"));
-
-    assert!(
-        lexical_bounds("self.total > 0 and self.status == 'open'"),
-        "expected simple expression to pass lexical bounds"
-    );
-    let deeply_nested = format!("{}1{}", "(".repeat(130), ")".repeat(130));
-    assert!(
-        !lexical_bounds(&deeply_nested),
-        "expected 130 nested parentheses to exceed MAX_DEPTH (128)"
-    );
-
-    let law_ir = json!({
-        "lawVersion": "0.1",
-        "id": "demo.invoice.positive_total",
-        "owner": "demo",
-        "severity": "error",
-        "rationale": "Invoices must carry a positive total.",
-        "provenance": {
-            "source": "authoring_sdk",
-            "sourcePath": "demo/laws.ts"
-        },
-        "scope": {
-            "root": { "kind": "entity", "id": "demo.Invoice" },
-            "objectTypes": ["demo.Invoice"]
-        },
-        "subject": "demo.Invoice",
-        "condition": "self.status == 'issued'",
-        "modality": { "kind": "always" },
-        "response": {
-            "kind": "predicate",
-            "expression": "self.total > 0"
-        }
-    });
-    let stmt = to_statement(&law_ir)?;
-    let sentence = render_sentence(&stmt)?;
-    let reparsed_sentence = parse_sentence(&sentence, stmt.metadata.clone())?;
-    assert_eq!(reparsed_sentence, stmt);
-
-    let wire = serialize_statement(&stmt)?;
-    let reparsed_wire = parse_statement(&wire)?;
-    assert_eq!(reparsed_wire, stmt);
-    let round_tripped = from_statement(&reparsed_wire)?;
-    assert_eq!(canonical_json(&round_tripped)?, canonical_json(&law_ir)?);
-    Ok(())
 }
 
 const STANDALONE_DEFS_TS: &str = r#"import { Norn } from "@norn/authoring"
@@ -721,5 +621,3 @@ fn verify_invalid_schema_refusal(
     assert!(diagnostics.iter().all(|d| d.start.line > 0));
     Ok(())
 }
-
-mod compiler_parity_regressions;

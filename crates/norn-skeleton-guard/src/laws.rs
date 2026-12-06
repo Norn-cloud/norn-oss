@@ -1,0 +1,222 @@
+//! Law registry and proof escape checks.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
+
+use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind};
+use serde::Deserialize;
+use syn::visit::{self, Visit};
+use walkdir::WalkDir;
+
+use crate::workspace_policy::{Findings, read};
+use crate::{Violation, violation};
+
+const MANIFEST: &str = "LAWS.toml";
+/// Existing Rust admission APIs share the spelling of the proof primitive.
+const ADMIT_BASELINE: &str = include_str!("../law-admit-baseline.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    law: Vec<Law>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Law {
+    id: String,
+    statement: String,
+    production_symbol: String,
+    enforced_by: Vec<Evidence>,
+    max_escapes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    path: String,
+    symbol: String,
+}
+
+struct EvidenceSearch<'a> {
+    symbol: &'a str,
+    enabled: bool,
+}
+
+fn disabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if attr.path().is_ident("ignore") {
+            return true;
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return false;
+        };
+        let text = list.tokens.to_string();
+        let parts = tokens(&text);
+        (attr.path().is_ident("cfg") && parts == ["any", "(", ")"])
+            || (attr.path().is_ident("cfg_attr") && parts.contains(&"ignore"))
+    })
+}
+
+impl<'ast> Visit<'ast> for EvidenceSearch<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if item.sig.ident == self.symbol
+            && item.attrs.iter().any(|attr| {
+                attr.path().segments.last().is_some_and(|segment| {
+                    let ident = &segment.ident;
+                    ident == "test" || ident == "proof"
+                })
+            })
+            && !disabled(&item.attrs)
+        {
+            self.enabled = true;
+        }
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !disabled(&item.attrs) {
+            visit::visit_item_mod(self, item);
+        }
+    }
+}
+
+fn check_evidence(root: &Path, evidence: &Evidence) -> Result<(), String> {
+    let path = Path::new(&evidence.path);
+    if evidence.symbol.trim().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        || path.extension().is_none_or(|ext| ext != "rs")
+    {
+        return Err("expected a repository-relative Rust path and a non-empty symbol".to_owned());
+    }
+    let file = root
+        .join(path)
+        .canonicalize()
+        .map_err(|err| err.to_string())?;
+    if !file.starts_with(root) {
+        return Err("path resolves outside the repository".to_owned());
+    }
+    let tree = syn::parse_file(&read(&file)?).map_err(|err| err.to_string())?;
+    let mut tests = EvidenceSearch {
+        symbol: &evidence.symbol,
+        enabled: false,
+    };
+    if !disabled(&tree.attrs) {
+        tests.visit_file(&tree);
+    }
+    if tests.enabled {
+        Ok(())
+    } else {
+        Err("enabled test or proof function not found".to_owned())
+    }
+}
+
+fn tokens(source: &str) -> Vec<&str> {
+    let mut cursor = Cursor::new(source, FrontmatterAllowed::No);
+    let mut tokens = Vec::new();
+    loop {
+        let before = cursor.as_str();
+        let kind = cursor.advance_token().kind;
+        if kind == TokenKind::Eof {
+            return tokens;
+        }
+        if matches!(
+            kind,
+            TokenKind::Whitespace | TokenKind::LineComment { .. } | TokenKind::BlockComment { .. }
+        ) {
+            continue;
+        }
+        let text = before
+            .get(..before.len().saturating_sub(cursor.as_str().len()))
+            .unwrap_or_default();
+        tokens.push(text.strip_prefix("r#").unwrap_or(text));
+    }
+}
+
+fn check_escapes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
+    let mut baseline: BTreeMap<String, usize> =
+        serde_json::from_str(ADMIT_BASELINE).map_err(|err| err.to_string())?;
+    for entry in WalkDir::new(root.join("crates"))
+        .into_iter()
+        .filter_entry(|entry| entry.file_name() != "target" && entry.file_name() != "node_modules")
+    {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "rs") || !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|err| err.to_string())?
+            .display()
+            .to_string();
+        let source = read(path)?;
+        let tokens = tokens(&source);
+        let assume = tokens
+            .windows(2)
+            .filter(|pair| *pair == ["assume", "("])
+            .count();
+        let admit = tokens
+            .windows(2)
+            .filter(|pair| *pair == ["admit", "("])
+            .count();
+        let external = tokens
+            .windows(4)
+            .filter(|part| *part == ["verifier", ":", ":", "external_body"])
+            .count();
+        let pinned = baseline.remove(&relative).unwrap_or_default();
+        if assume != 0 || external != 0 || admit != pinned {
+            findings.push(violation("law-proof-escape", format!(
+                "{relative}: found {assume} assume calls, {external} external bodies, and {admit} admit occurrences (baseline {pinned}). Remove additions and shrink the baseline when existing occurrences disappear."
+            )));
+        }
+    }
+    for (path, count) in baseline {
+        findings.push(violation(
+            "law-proof-escape",
+            format!("{path}: remove the stale baseline entry for {count} admit occurrences"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check(root: &Path) -> Findings {
+    let root = root.canonicalize().map_err(|err| err.to_string())?;
+    let manifest: Manifest =
+        toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
+    let mut findings = Vec::new();
+    let mut ids = BTreeSet::new();
+    for law in &manifest.law {
+        if law.id.trim().is_empty()
+            || law.statement.trim().is_empty()
+            || law.production_symbol.trim().is_empty()
+            || law.enforced_by.is_empty()
+            || law.max_escapes != 0
+            || !ids.insert(law.id.as_str())
+        {
+            findings.push(violation("law-manifest", format!(
+                "{MANIFEST}: {:?} needs a unique non-empty ID, statement, production symbol, evidence and zero escapes",
+                law.id
+            )));
+        }
+        for evidence in &law.enforced_by {
+            if let Err(err) = check_evidence(&root, evidence) {
+                findings.push(violation(
+                    "law-evidence",
+                    format!("{}: {}::{}: {err}", law.id, evidence.path, evidence.symbol),
+                ));
+            }
+        }
+    }
+    if ids.len() != 10 {
+        findings.push(violation(
+            "law-manifest",
+            format!("{MANIFEST}: expected ten distinct laws"),
+        ));
+    }
+    check_escapes(&root, &mut findings)?;
+    Ok(findings)
+}

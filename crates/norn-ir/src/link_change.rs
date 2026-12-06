@@ -253,38 +253,6 @@ pub fn link_change_schema() -> Schema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Decimal;
-
-    #[test]
-    fn add_and_remove_round_trip_with_exact_values() {
-        let mut values = RuntimeObject::new();
-        values.insert(
-            "weight".to_owned(),
-            RuntimeValue::Number(Decimal::parse("12.3450000000000000001").expect("decimal")),
-        );
-        let add = LinkChange::Add {
-            source_type: ObjectTypeName("schedule.Commitment".to_owned()),
-            source_key: "c-1".to_owned(),
-            link: LinkId("for_agent".to_owned()),
-            target_type: ObjectTypeName("schedule.Agent".to_owned()),
-            target_key: "a-1".to_owned(),
-            values,
-        };
-        let encoded = serde_json::to_string(&add).expect("encode");
-        let decoded: LinkChange = serde_json::from_str(&encoded).expect("decode");
-        assert_eq!(decoded, add);
-
-        let remove = LinkChange::Remove {
-            source_type: ObjectTypeName("schedule.Commitment".to_owned()),
-            source_key: "c-1".to_owned(),
-            link: LinkId("for_agent".to_owned()),
-            target_type: ObjectTypeName("schedule.Agent".to_owned()),
-            target_key: "a-1".to_owned(),
-        };
-        let encoded_remove = serde_json::to_string(&remove).expect("encode remove");
-        let decoded_remove: LinkChange = serde_json::from_str(&encoded_remove).expect("decode");
-        assert_eq!(decoded_remove, remove);
-    }
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {

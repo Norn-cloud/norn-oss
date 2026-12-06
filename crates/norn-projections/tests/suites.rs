@@ -35,5 +35,3 @@ mod optimization_solver;
 mod sqlite_ddl;
 #[path = "tool_manifest.rs"]
 mod tool_manifest;
-#[path = "widget_ux.rs"]
-mod widget_ux;

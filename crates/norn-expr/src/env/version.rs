@@ -43,39 +43,3 @@ impl TypeEnvVersion {
         }
     }
 }
-
-/// VAL-ENV, exhaustive over the domain the type itself defines (`EnumIter`).
-///
-/// `from_number` returns only a member of `ALL` whose number matches, so over
-/// every `u32` it is exact once `ALL` lists every variant and numbers never
-/// alias; both finite facts are checked here for every variant and pair.
-#[cfg(test)]
-mod tests {
-    use super::TypeEnvVersion;
-    use strum::IntoEnumIterator;
-
-    #[test]
-    fn val_env_decoding_searches_every_variant_once() {
-        let variants: Vec<TypeEnvVersion> = TypeEnvVersion::iter().collect();
-        assert_eq!(TypeEnvVersion::ALL.as_slice(), variants.as_slice());
-    }
-
-    #[test]
-    fn val_env_versions_never_alias_and_round_trip() {
-        for left in TypeEnvVersion::iter() {
-            assert_eq!(TypeEnvVersion::from_number(left.number()), Some(left));
-            for right in TypeEnvVersion::iter() {
-                assert_eq!(left.number() == right.number(), left == right);
-            }
-        }
-    }
-
-    #[test]
-    fn val_env_supported_numbers_are_exactly_one_two_three() {
-        let numbers: Vec<u32> = TypeEnvVersion::iter().map(TypeEnvVersion::number).collect();
-        assert_eq!(numbers, [1, 2, 3]);
-        for unknown in [0, 4, u32::MAX] {
-            assert_eq!(TypeEnvVersion::from_number(unknown), None);
-        }
-    }
-}

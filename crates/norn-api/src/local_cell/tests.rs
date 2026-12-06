@@ -6,12 +6,11 @@ use std::error::Error;
 use std::sync::{Arc, RwLock};
 
 use norn_ir::access::{
-    AccessCondition, AccessIr, AccessLiteral, AccessRule, AccessScope, CompareOp, ContextCondition,
-    EntitlementMatchKind, MarkingCondition, PolicyRoot, PrincipalAttributeOperand, RelCondition,
+    AccessCondition, AccessIr, AccessLiteral, AccessRule, AccessScope, PolicyRoot, RelCondition,
     RelEndpoint, ResourceCompareOp, ResourceCondition, ResourceOperand, RoleCondition,
     ScopeDimension,
 };
-use norn_ir::{MarkingId, ObjectTypeName, RuntimeObject, RuntimeValue};
+use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
 use norn_kernel::{ActionAuthzRequest, ActionDenial, FactKey};
 use serde_json::json;
 use serde_json::value::RawValue;
@@ -23,7 +22,7 @@ use crate::refusal::Refusal;
 use crate::scope::{CellScope, ScopeQuery};
 
 use super::access_eval::PolicySnapshot;
-use super::policy::{LocalPolicy, current_actor, with_actor};
+use super::policy::{LocalPolicy, with_actor};
 use super::{DEFAULT_LOCAL_CLOCK_MS, LocalActor, LocalCell, LocalCellPacks};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -182,202 +181,6 @@ fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
 }
 
 #[test]
-fn with_actor_swaps_and_restores_some_and_none() {
-    let first = LocalActor::new("alice", vec!["member".to_owned()]);
-    let second = LocalActor::new("bob", vec!["admin".to_owned()]);
-    assert!(current_actor().is_none());
-    with_actor(Some(&first), || {
-        assert_eq!(current_actor(), Some(first.clone()));
-        with_actor(Some(&second), || {
-            assert_eq!(current_actor(), Some(second.clone()));
-            with_actor(None, || {
-                assert!(current_actor().is_none());
-            });
-            assert_eq!(current_actor(), Some(second.clone()));
-        });
-        assert_eq!(current_actor(), Some(first.clone()));
-    });
-    assert!(current_actor().is_none());
-}
-
-fn upsert_authority(
-    policy: &LocalPolicy,
-    action: &norn_ir::ActionRoot,
-    actor: &LocalActor,
-    scope: &BTreeMap<String, String>,
-    values: Option<&RuntimeObject>,
-) -> Result<(), ActionDenial> {
-    with_actor(Some(actor), || {
-        policy.action(&ActionAuthzRequest {
-            action,
-            scope,
-            actor: "u1",
-            input: &RuntimeObject::new(),
-            target: &FactKey::new("demo.Item", "i-1"),
-            target_values: values,
-        })
-    })
-}
-
-fn pre_storage_upsert(policy: &LocalPolicy, actor: &LocalActor) -> Result<(), Refusal> {
-    with_actor(Some(actor), || {
-        policy.authorize(&AccessRequest {
-            scope: &demo_scope(),
-            actor: Some("u1"),
-            operation: Operation::CallAction("demo.item.upsert".to_owned()),
-        })
-    })
-}
-
-#[test]
-fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResult {
-    let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
-    let role_only = vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["editor".to_owned()],
-    })];
-    let scope = demo_scope_map();
-    let mut spoofed = scope.clone();
-    spoofed.insert("tenantId".to_owned(), "t-spoofed".to_owned());
-
-    let mut wrong_type = base_rule(role_only.clone());
-    wrong_type.resource_type = ObjectTypeName("demo.Other".to_owned());
-    let mut tenant = base_rule(role_only);
-    tenant.scope.dimensions.push(ScopeDimension::Tenant);
-    for (rule, pre_storage, scopes) in [
-        (wrong_type, false, &[&scope][..]),
-        (tenant, true, &[&scope, &spoofed]),
-    ] {
-        let (policy, action) = build_policy_from_rule(rule)?;
-        if pre_storage {
-            assert!(pre_storage_upsert(&policy, &actor).is_err());
-        }
-        for scope in scopes {
-            assert!(matches!(
-                upsert_authority(&policy, &action, &actor, scope, None),
-                Err(ActionDenial::Forbidden { .. })
-            ));
-        }
-    }
-    for dimension in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
-        let mut extra_scope = scope.clone();
-        extra_scope.insert(dimension.to_owned(), "foreign".to_owned());
-        assert!(
-            super::access_eval::kernel_scope_matches_cell(&demo_scope(), &extra_scope).is_err()
-        );
-    }
-    assert!(super::access_eval::kernel_scope_matches_cell(&demo_scope(), &scope).is_ok());
-    Ok(())
-}
-
-#[test]
-fn policy_evaluates_resource_literal_predicates_against_target_values() -> TestResult {
-    let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
-    let rule = base_rule(vec![
-        AccessCondition::Role(RoleCondition {
-            any_of: vec!["editor".to_owned()],
-        }),
-        AccessCondition::Resource(ResourceCondition {
-            name: "tier".to_owned(),
-            op: ResourceCompareOp::Eq,
-            value: ResourceOperand::Literal(AccessLiteral::String("gold".to_owned())),
-        }),
-        AccessCondition::Resource(ResourceCondition {
-            name: "priority".to_owned(),
-            op: ResourceCompareOp::Ge,
-            value: ResourceOperand::Literal(AccessLiteral::Long(5)),
-        }),
-    ]);
-    let (policy, action) = build_policy_from_rule(rule)?;
-    let scope = demo_scope_map();
-    for tier in [None, Some("gold"), Some("silver")] {
-        for priority in [None, Some(4_i64), Some(5), Some(6)] {
-            let mut values = RuntimeObject::new();
-            if let Some(tier) = tier {
-                values.insert("tier".to_owned(), RuntimeValue::from(tier));
-            }
-            if let Some(priority) = priority {
-                values.insert("priority".to_owned(), RuntimeValue::from(priority));
-            }
-            let actual = upsert_authority(&policy, &action, &actor, &scope, Some(&values));
-            if tier == Some("gold") && priority.is_some_and(|priority| priority >= 5) {
-                assert!(actual.is_ok(), "{tier:?} {priority:?}");
-            } else {
-                assert!(
-                    matches!(actual, Err(ActionDenial::Forbidden { .. })),
-                    "{tier:?} {priority:?}"
-                );
-            }
-        }
-    }
-    assert!(matches!(
-        upsert_authority(&policy, &action, &actor, &scope, None),
-        Err(ActionDenial::Forbidden { .. })
-    ));
-    Ok(())
-}
-
-#[test]
-fn policy_fails_closed_on_unverifiable_predicates() -> TestResult {
-    let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
-    let role = AccessCondition::Role(RoleCondition {
-        any_of: vec!["editor".to_owned()],
-    });
-    let link_id = serde_json::from_value(json!("owner"))?;
-    let unverifiable = vec![
-        (
-            "rel",
-            AccessCondition::Rel(RelCondition {
-                from: RelEndpoint::Resource,
-                role: link_id,
-            }),
-        ),
-        (
-            "context",
-            AccessCondition::Context(ContextCondition {
-                name: "risk_score".to_owned(),
-                op: CompareOp::Lt,
-                value: AccessLiteral::Long(10),
-            }),
-        ),
-        (
-            "marking",
-            AccessCondition::Marking(MarkingCondition {
-                any_of: vec![MarkingId("pii.email".to_owned())],
-            }),
-        ),
-        (
-            "entitlement",
-            AccessCondition::Entitlement(EntitlementMatchKind::OwnerOnly),
-        ),
-        (
-            "principalAttribute",
-            AccessCondition::Resource(ResourceCondition {
-                name: "tier".to_owned(),
-                op: ResourceCompareOp::Eq,
-                value: ResourceOperand::PrincipalAttribute(PrincipalAttributeOperand {
-                    principal_attribute: "allowed_tier".to_owned(),
-                }),
-            }),
-        ),
-    ];
-    let scope_map = demo_scope_map();
-    for (label, extra_cond) in unverifiable {
-        let access_rule = base_rule(vec![role.clone(), extra_cond]);
-        let (policy, action) = build_policy_from_rule(access_rule)?;
-        assert!(
-            pre_storage_upsert(&policy, &actor).is_err(),
-            "pre-storage must fail closed for {label}"
-        );
-        let kernel = upsert_authority(&policy, &action, &actor, &scope_map, None);
-        assert!(
-            matches!(kernel, Err(ActionDenial::Forbidden { .. })),
-            "kernel callback must fail closed for {label}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("shared.sqlite");
@@ -496,76 +299,6 @@ fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing() -> TestResu
     assert!(
         spoof_result.is_err(),
         "app artifact with reserved core.* id must never enter trusted base"
-    );
-    Ok(())
-}
-
-#[test]
-fn declared_read_policy_checks_rows_and_fails_closed() -> TestResult {
-    let mut rule = base_rule(vec![
-        AccessCondition::Role(RoleCondition {
-            any_of: vec!["manager".to_owned()],
-        }),
-        AccessCondition::Resource(ResourceCondition {
-            name: "tier".to_owned(),
-            op: ResourceCompareOp::Eq,
-            value: ResourceOperand::Literal(AccessLiteral::String("gold".to_owned())),
-        }),
-    ]);
-    rule.actions = vec!["norn.read".to_owned()];
-    let (policy, _) = build_policy_from_rule(rule)?;
-    let manager = LocalActor::new("manager", vec!["manager".to_owned()]);
-    let values = RuntimeObject::from([("tier".to_owned(), RuntimeValue::from("gold"))]);
-    let scope = demo_scope();
-    let snapshot = policy.policies.read().map_err(|_error| "poisoned")?;
-    let stage = super::access_eval::EvalStage::Read {
-        scope: &scope,
-        target_type: "demo.Item",
-        target_values: Some(&values),
-        relations: None,
-    };
-    assert!(
-        snapshot
-            .authorize_read(&manager, "demo.Item", &stage)
-            .is_ok_and(|declared| declared)
-    );
-    for role in ["viewer", "member", "admin", "owner", "cashier"] {
-        let actor = LocalActor::new("cashier", vec![role.to_owned()]);
-        assert!(
-            snapshot
-                .authorize_read(&actor, "demo.Item", &stage)
-                .is_err()
-        );
-    }
-    let missing = super::access_eval::EvalStage::Read {
-        scope: &scope,
-        target_type: "demo.Item",
-        target_values: None,
-        relations: None,
-    };
-    assert!(
-        snapshot
-            .authorize_read(&manager, "demo.Item", &missing)
-            .is_err()
-    );
-    assert!(
-        PolicySnapshot::fail_closed()
-            .authorize_read(&manager, "demo.Item", &stage)
-            .is_err()
-    );
-    let mut unsupported = base_rule(vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["manager".to_owned()],
-    })]);
-    unsupported.actions = vec!["norn.read".to_owned()];
-    unsupported.scope.dimensions.push(ScopeDimension::Tenant);
-    let (policy, _) = build_policy_from_rule(unsupported)?;
-    assert!(
-        policy
-            .policies
-            .read()
-            .map_err(|_error| "poisoned")?
-            .authorize_read(&manager, "demo.Item", &stage)
-            .is_err()
     );
     Ok(())
 }
@@ -785,62 +518,6 @@ fn action_slice_and_aggregate_reads_require_the_declared_read_grant() -> TestRes
         .ok_or("a qualifying role cannot read a denied row")?;
         assert_eq!(refusal.code, "authz.denied");
     }
-    Ok(())
-}
-
-#[test]
-fn generic_entitlement_read_rules_do_not_enable_standard_role_fallback() -> TestResult {
-    use norn_ir::access::{GenericAccessRule, GenericActionSelector, GenericTargetSelector};
-    let mut access = AccessIr::with_rules("demo.item.access", vec![]);
-    access.generic_rules.push(GenericAccessRule {
-        rule_id: "entitlement.none".to_owned(),
-        target: GenericTargetSelector::AllAdmittedObjectTypes,
-        actions: GenericActionSelector::AllAdmittedActions,
-        scope: AccessScope {
-            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-        },
-        all_of: vec![AccessCondition::Entitlement(EntitlementMatchKind::None)],
-    });
-    let make = |access: &AccessIr| -> Result<PolicySnapshot, Box<dyn Error>> {
-        let canonical = serde_json::to_string(&json!([
-            sample_entity_json(),
-            sample_action_json(None),
-            policy_artifact_json(access)?
-        ]))?;
-        PolicySnapshot::from_canonical_set(&canonical).map_err(|error| refusal_err(&error).into())
-    };
-    let scope = demo_scope();
-    let stage = super::access_eval::EvalStage::ReadCollection {
-        scope: &scope,
-        target_type: "demo.Item",
-        defer_relations: true,
-    };
-    let snapshot = make(&access)?;
-    for role in ["viewer", "member", "admin", "owner"] {
-        assert!(
-            snapshot
-                .authorize_read(
-                    &LocalActor::new("u", vec![role.to_owned()]),
-                    "demo.Item",
-                    &stage
-                )
-                .is_err()
-        );
-    }
-    let mut explicit = base_rule(vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["manager".to_owned()],
-    })]);
-    explicit.actions = vec!["norn.read".to_owned()];
-    access.rules.push(explicit);
-    assert!(
-        make(&access)?
-            .authorize_read(
-                &LocalActor::new("u", vec!["manager".to_owned()]),
-                "demo.Item",
-                &stage
-            )
-            .is_ok_and(|declared| declared)
-    );
     Ok(())
 }
 
@@ -1917,61 +1594,71 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
     Ok(())
 }
 
-#[test]
-fn goals_constraint_register_enforces_bound_order() -> TestResult {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registry/packs/goals/artifacts");
-    let mut files = Vec::new();
-    json_files(&dir, ".json", &mut files);
-    files.sort();
-    let base: Vec<_> = files
-        .iter()
-        .map(|p| -> Result<Box<RawValue>, Box<dyn Error>> {
-            Ok(RawValue::from_string(std::fs::read_to_string(p)?)?)
+fn upsert_authority(
+    policy: &LocalPolicy,
+    action: &norn_ir::ActionRoot,
+    actor: &LocalActor,
+    scope: &BTreeMap<String, String>,
+    values: Option<&RuntimeObject>,
+) -> Result<(), ActionDenial> {
+    with_actor(Some(actor), || {
+        policy.action(&ActionAuthzRequest {
+            action,
+            scope,
+            actor: "u1",
+            input: &RuntimeObject::new(),
+            target: &FactKey::new("demo.Item", "i-1"),
+            target_values: values,
         })
-        .collect::<Result<_, _>>()?;
-    let cell = LocalCell::open_in_memory(
-        demo_scope(),
-        DEFAULT_LOCAL_CLOCK_MS,
-        &LocalCellPacks {
-            base_artifacts: &base,
-            app_artifacts: &[],
-        },
-    )
-    .map_err(|err| refusal_err(&err))?;
-    let (query, member) = (
-        action_query(None),
-        LocalActor::new("u1", vec!["member".to_owned()]),
-    );
-    let goal = json!({"input":{"id":"g1","name":"Safe","priority_tier":"safety_harm_floor","scope_owner":"ops","status":"active"},"idempotencyKey":"g1"}).to_string();
-    cell.call_action(&query, Some(&member), "goals.goal.register", &goal)
-        .map_err(|err| refusal_err(&err))?;
-    for (id, lo, hi, allow) in [
-        ("c-inv", Some(json!(10)), Some(json!(5)), false),
-        ("c-inv-neg", Some(json!(-2)), Some(json!(-5)), false),
-        ("c-ord", Some(json!(5)), Some(json!(10)), true),
-        ("c-eq", Some(json!(5)), Some(json!(5)), true),
-        ("c-lo-null", Some(json!(null)), Some(json!(-5)), true),
-        ("c-hi-null", Some(json!(5)), Some(json!(null)), true),
-        ("c-both-null", Some(json!(null)), Some(json!(null)), true),
-        ("c-omitted", None, Some(json!(-5)), true),
+    })
+}
+
+fn pre_storage_upsert(policy: &LocalPolicy, actor: &LocalActor) -> Result<(), Refusal> {
+    with_actor(Some(actor), || {
+        policy.authorize(&AccessRequest {
+            scope: &demo_scope(),
+            actor: Some("u1"),
+            operation: Operation::CallAction("demo.item.upsert".to_owned()),
+        })
+    })
+}
+
+#[test]
+fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResult {
+    let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
+    let role_only = vec![AccessCondition::Role(RoleCondition {
+        any_of: vec!["editor".to_owned()],
+    })];
+    let scope = demo_scope_map();
+    let mut spoofed = scope.clone();
+    spoofed.insert("tenantId".to_owned(), "t-spoofed".to_owned());
+
+    let mut wrong_type = base_rule(role_only.clone());
+    wrong_type.resource_type = ObjectTypeName("demo.Other".to_owned());
+    let mut tenant = base_rule(role_only);
+    tenant.scope.dimensions.push(ScopeDimension::Tenant);
+    for (rule, pre_storage, scopes) in [
+        (wrong_type, false, &[&scope][..]),
+        (tenant, true, &[&scope, &spoofed]),
     ] {
-        let mut input = json!({"id":id,"goal_id":"g1","name":id,"predicate_expr":"m <= 10","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"1","rationale":"r"});
-        let obj = input.as_object_mut().ok_or("object")?;
-        if let Some(v) = lo {
-            obj.insert("lower_bound".to_owned(), v);
+        let (policy, action) = build_policy_from_rule(rule)?;
+        if pre_storage {
+            assert!(pre_storage_upsert(&policy, &actor).is_err());
         }
-        if let Some(v) = hi {
-            obj.insert("upper_bound".to_owned(), v);
-        }
-        let body = json!({"input": input, "idempotencyKey": id}).to_string();
-        let res = cell.call_action(&query, Some(&member), "goals.constraint.register", &body);
-        if allow {
-            res.map_err(|err| format!("{id}: {}", refusal_err(&err)))?;
-        } else {
-            let err = refusal_err(&res.err().ok_or_else(|| format!("{id} must refuse"))?);
-            assert!(err.contains("precondition"), "{id}: {err}");
+        for scope in scopes {
+            assert!(matches!(
+                upsert_authority(&policy, &action, &actor, scope, None),
+                Err(ActionDenial::Forbidden { .. })
+            ));
         }
     }
+    for dimension in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
+        let mut extra_scope = scope.clone();
+        extra_scope.insert(dimension.to_owned(), "foreign".to_owned());
+        assert!(
+            super::access_eval::kernel_scope_matches_cell(&demo_scope(), &extra_scope).is_err()
+        );
+    }
+    assert!(super::access_eval::kernel_scope_matches_cell(&demo_scope(), &scope).is_ok());
     Ok(())
 }

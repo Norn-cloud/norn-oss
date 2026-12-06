@@ -252,3 +252,15 @@ else
   fi
   echo "${test_loc_file}: no ceiling raised and no entry added for an existing package relative to ${base}."
 fi
+
+admit_file="crates/norn-skeleton-guard/law-admit-baseline.json"
+if git cat-file -e "${base}:${admit_file}" 2>/dev/null; then
+  admit_old="$(git show "${base}:${admit_file}")"
+  if ! jq -e --argjson old "${admit_old}" '
+    type == "object" and all(to_entries[]; .value <= ($old[.key] // 0))
+  ' "${admit_file}" >/dev/null; then
+    printf '::error::%s gained entries or raised counts relative to %s.\n' "${admit_file}" "${base}"
+    exit 1
+  fi
+  echo "${admit_file}: no entries added and no count raised relative to ${base}."
+fi

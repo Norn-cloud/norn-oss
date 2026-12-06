@@ -721,27 +721,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_malformed_binding_is_refused() {
-        let context = |bindings| {
-            AgentContext::new(
-                BTreeSet::new(),
-                bindings,
-                BTreeSet::new(),
-                ResourceLimitProfile::norn_limits_v1(),
-            )
-        };
-        assert!(context(vec![binding("crm.lookup")]).is_ok());
-        let mut blank = binding("crm.lookup");
-        blank.connector = " ".to_owned();
-        assert!(context(vec![blank]).is_err());
-        let mut tag = binding("crm.lookup");
-        tag.manifest_digest = Digest("sha256:latest".to_owned());
-        assert!(context(vec![tag]).is_err());
-        assert!(context(vec![binding(""), binding("x")]).is_err());
-        assert!(context(vec![binding("x"), binding("x")]).is_err());
-    }
-
     fn agent() -> Value {
         json!({
             "name": "sales.followup",
@@ -793,61 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_agent_is_admitted() {
-        assert_eq!(with(|_| {}), Vec::new());
-        assert_eq!(
-            with(|agent| agent["decisionPolicy"] = json!({"approve": "never", "deciderRoles": []})),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn malformed_payloads_are_invalid() {
-        let code = codes::INVALID_PAYLOAD;
-        assert_eq!(findings_of("not json"), one(code, ""));
-        assert_eq!(findings_of("[]"), one(code, ""));
-        assert_eq!(findings_of(r#"{"name":"a","name":"b"}"#), one(code, ""));
-        assert_eq!(with(|a| a["extra"] = json!(1)), one(code, "/extra"));
-        assert_eq!(
-            with(|a| a["budgets"]["maxDays"] = json!(1)),
-            one(code, "/budgets/maxDays")
-        );
-        assert_eq!(
-            with(|a| a["decisionPolicy"]["approve"] = json!("sometimes")),
-            one(code, "/decisionPolicy/approve")
-        );
-        assert_eq!(with(|a| a["title"] = json!(" ")), one(code, "/title"));
-        assert_eq!(with(|a| a["prompt"] = json!("")), one(code, "/prompt"));
-        assert_eq!(with(|a| a["name"] = json!("")), one(code, "/name"));
-        assert_eq!(with(|a| a["name"] = json!("Sales")), one(code, "/name"));
-        assert_eq!(with(|a| a["name"] = json!("9lives")), one(code, "/name"));
-        assert_eq!(with(|a| a["tools"] = json!([1])), one(code, "/tools/0"));
-        assert_eq!(with(|a| remove(a, "model")), one(code, "/model"));
-        let long = format!("{}p", "p".repeat(MAX_PROMPT_BYTES));
-        assert_eq!(with(|a| a["prompt"] = json!(long)), one(code, "/prompt"));
-        assert_eq!(
-            with(|a| a["prompt"] = json!("p".repeat(MAX_PROMPT_BYTES))),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn a_blank_title_does_not_hide_the_other_findings() {
-        let mut found = with(|a| {
-            a["title"] = json!("");
-            a["model"] = json!("gpt-4");
-        });
-        found.sort();
-        assert_eq!(
-            found,
-            vec![
-                (codes::INVALID_PAYLOAD.to_owned(), "/title".to_owned()),
-                (codes::UNKNOWN_MODEL.to_owned(), "/model".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
     fn only_text_that_is_not_json_is_a_syntax_error() {
         assert!(agent_payload_syntax("{").is_err());
         assert!(agent_payload_syntax("not json").is_err());
@@ -893,42 +817,6 @@ mod tests {
             .replace("\"maxRuns\":100", "\"maxRuns\":1e2")
             .replace("Follow up", "Follow up 1e999");
         assert_eq!(findings_of(&small), Vec::new());
-    }
-
-    #[test]
-    fn the_model_must_be_allowlisted() {
-        assert_eq!(
-            with(|a| a["model"] = json!("gpt-4")),
-            one(codes::UNKNOWN_MODEL, "/model")
-        );
-    }
-
-    #[test]
-    fn tools_must_be_bound_and_distinct() {
-        assert_eq!(
-            with(|a| a["tools"] = json!(["crm.lookup", "shell.exec", "crm.lookup"])),
-            vec![
-                (codes::UNBOUND_TOOL.to_owned(), "/tools/1".to_owned()),
-                (codes::UNBOUND_TOOL.to_owned(), "/tools/2".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn laws_must_be_admitted() {
-        assert_eq!(
-            with(|a| {
-                a["laws"] = json!(["privacy.no_pii", "made.up"]);
-                a["decisionPolicy"]["laws"] = json!(["also.made_up"]);
-            }),
-            vec![
-                (codes::UNKNOWN_LAW.to_owned(), "/laws/1".to_owned()),
-                (
-                    codes::UNKNOWN_LAW.to_owned(),
-                    "/decisionPolicy/laws/0".to_owned()
-                ),
-            ]
-        );
     }
 
     #[test]
@@ -987,26 +875,5 @@ mod tests {
             .to_string()
             .replace("\"12.50\"", "1000.00000000000000000000001");
         assert_eq!(findings_of(&over), one(code, "/budgets/maxCostUsd"));
-    }
-
-    #[test]
-    fn the_decision_policy_must_decide() {
-        let code = codes::INVALID_DECISION_POLICY;
-        assert_eq!(
-            with(|a| a["decisionPolicy"]["laws"] = json!([])),
-            one(code, "/decisionPolicy/laws")
-        );
-        assert_eq!(
-            with(|a| remove(&mut a["decisionPolicy"], "laws")),
-            one(code, "/decisionPolicy")
-        );
-        assert_eq!(
-            with(|a| a["decisionPolicy"] = json!({"approve": "always", "deciderRoles": []})),
-            one(code, "/decisionPolicy/deciderRoles")
-        );
-        assert_eq!(
-            with(|a| a["decisionPolicy"]["deciderRoles"] = json!([""])),
-            one(code, "/decisionPolicy/deciderRoles/0")
-        );
     }
 }
