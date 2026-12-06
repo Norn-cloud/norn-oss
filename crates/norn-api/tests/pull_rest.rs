@@ -826,6 +826,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
 
     let fr = json!({
         "landing":"other", "attempt":"a0", "stored":"l-other",
+        "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[],
         "load":{"load":"l-other","rows":99,"rejected":0,"reasons":{},"bytes":1,"millis":1},
         "data":{"sha256":"00".repeat(32),"rows":99,"bytes":1}, "held":{"sha256":"11".repeat(32),"rows":0,"bytes":1}
     });
