@@ -657,13 +657,13 @@ impl<E: SqlEngine> Tenant<E> {
 
     /// Answer questions, loads and exports on the tenant analytics
     /// engine the host reaches; without it the cell has no analytics.
-    /// OLAP-CRED-1: `issuer` is the host's signing key; every call carries a
-    /// credential it mints for this cell's own tenant.
-    pub fn enable_analytics(&mut self, issuer: norn_api::olap_credential::Issuer, engine: Engine) {
+    /// OLAP-CRED-1: a sidecar uses the host's issuer; an in-process engine
+    /// uses the tenant assigned by its host and catches up in the background.
+    pub fn enable_analytics(&mut self, issuer: impl Into<Option<norn_api::olap_credential::Issuer>>, engine: Engine) {
         let tenant = norn_cell::analytics::TenantId::of_scope(&self.scope.key());
         let capabilities = norn_cell::analytics::EngineCapabilities::of(engine);
         self.engine
-            .get_or_insert_with(|| crate::olap::Exchange::new(issuer, tenant, capabilities));
+            .get_or_insert_with(|| crate::olap::Exchange::new(issuer.into(), tenant, capabilities));
     }
 
     /// Re-enter with the engine's answer to the call the last request ended with.

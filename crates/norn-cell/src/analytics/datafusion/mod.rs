@@ -12,6 +12,7 @@ mod laws;
 mod merge;
 mod mirror;
 mod page;
+mod page_source;
 mod pages;
 mod parquet_text;
 mod profile;

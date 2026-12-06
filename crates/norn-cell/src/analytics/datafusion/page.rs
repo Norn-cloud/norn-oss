@@ -1,326 +1,250 @@
-//! HOST-READ-3 on the adapter: one records page (every clause typed against
-//! the admitted schema, a missing value satisfying no comparison but
-//! `empty`, `ne` included; absent values last in either direction, then
-//! identity ascending; the count taken before the limit, the limit capped)
-//! and exports in identity order, numbers as exact strings in JSONL.
+//! Records pages and exports projected, filtered and ordered by DataFusion.
 
-use std::cmp::Ordering;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use datafusion::arrow::array::{ArrayRef, StringArray, UInt64Array};
-use datafusion::arrow::datatypes::{DataType, Field};
-use transparency_sha2::{Digest as _, Sha256};
+use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::common::ScalarValue;
+use datafusion::logical_expr::{Cast, Expr, Like, SortExpr, lit};
+use futures::StreamExt as _;
 
-use super::super::{
-    Column, ColumnKind, ExportFormat, ExportRequest, PageClause, PageOp, PageOperand, PageRequest,
-    PageResponse, PageRow, TableSchema, hex,
-};
-use super::columnar;
-use super::query::{Row, Scope};
+use super::super::{Column, ColumnKind, ExportFormat, ExportRequest, PageClause, PageOp, PageOperand, PageRequest, PageResponse, PageRow, TableSchema};
+use super::columnar::{self, Sink};
+use super::page_source::Input;
+use super::scan::{self, col};
 use super::values::{Cell, Dec};
-use super::{
-    EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, Tenant, UNSUPPORTED, engine_error, refusal,
-};
+use super::{EXHAUSTED, EXPORT_RESERVED, Engine, MAX_PAGE_ROWS, Outcome, Tenant, UNSUPPORTED, catalog, df, engine_error, refusal};
 
-static NEXT_EXPORT: AtomicU64 = AtomicU64::new(0);
-
-/// One typed operand.
-enum Operand {
-    Text(String),
-    Number(Dec),
-    Bool(bool),
-    Instant(i64, i64),
+fn column<'a>(table: &'a TableSchema, name: &str) -> Outcome<&'a Column> {
+    table.columns.iter().find(|column| column.id == name)
+        .ok_or_else(|| refusal(UNSUPPORTED, format!("no column {name}")))
 }
 
 fn invalid(column: &Column) -> super::super::EngineRefusal {
-    refusal(
-        "analytics.invalid",
-        format!("{} does not compare as asked", column.id),
-    )
+    refusal("analytics.invalid", format!("{} does not compare as asked", column.id))
 }
 
-fn operand(column: &Column, operand: &PageOperand) -> Outcome<Operand> {
-    match (column.kind, operand) {
-        (ColumnKind::Text | ColumnKind::Opaque, PageOperand::Text(text)) => {
-            Ok(Operand::Text(text.clone()))
-        }
-        (ColumnKind::Integer | ColumnKind::Decimal { .. }, PageOperand::Number(text)) => {
-            let canonical = norn_ir::Decimal::parse(text)
-                .map_err(|_unparsed| invalid(column))?
-                .canonical();
-            let scale = canonical.split_once('.').map_or(0, |(_, f)| f.len());
-            let value = Dec::parse_at(&canonical, u32::try_from(scale).unwrap_or(u32::MAX))
-                .map_err(|_range| invalid(column))?;
-            Ok(Operand::Number(value))
-        }
-        (ColumnKind::Boolean, PageOperand::Bool(flag)) => Ok(Operand::Bool(*flag)),
-        (ColumnKind::Timestamp | ColumnKind::Date, PageOperand::Instant { secs, nanos }) => {
-            Ok(Operand::Instant(*secs, i64::from(*nanos)))
-        }
-        _ => Err(invalid(column)),
-    }
-}
-
-/// The order of a present cell against an operand; `None` when they do not compare.
-fn against(cell: &Cell, operand: &Operand) -> Option<Ordering> {
-    match (cell, operand) {
-        (Cell::Text(text), Operand::Text(other)) => Some(text.as_bytes().cmp(other.as_bytes())),
-        (Cell::Dec(value), Operand::Number(other)) => Some(value.compare(*other)),
-        (Cell::Bool(flag), Operand::Bool(other)) => Some(flag.cmp(other)),
-        (Cell::Instant { t, n, .. }, Operand::Instant(secs, nanos)) => {
-            Some((*t, i64::from(*n)).cmp(&(*secs, *nanos)))
-        }
-        _ => None,
-    }
-}
-
-/// One clause, typed: a test over the cell of its column.
-struct Clause {
-    index: usize,
-    op: PageOp,
-    operands: Vec<Operand>,
-}
-
-fn type_clause(scope: &Scope, clause: &PageClause) -> Outcome<Clause> {
-    let (index, column) = scope.column(&clause.column)?;
-    let count = clause.operands.len();
-    let fits = match clause.op {
-        PageOp::Empty | PageOp::Present => true,
-        PageOp::Between => count == 2,
-        PageOp::In => count > 0,
-        PageOp::Eq
-        | PageOp::Ne
-        | PageOp::Lt
-        | PageOp::Lte
-        | PageOp::Gt
-        | PageOp::Gte
-        | PageOp::Contains
-        | PageOp::Prefix => count == 1,
-    };
-    if !fits {
-        return Err(invalid(column));
-    }
-    if matches!(clause.op, PageOp::Contains | PageOp::Prefix)
-        && !(column.kind == ColumnKind::Text
-            && matches!(clause.operands.first(), Some(PageOperand::Text(_))))
-    {
-        return Err(invalid(column));
-    }
-    let operands = if matches!(clause.op, PageOp::Empty | PageOp::Present) {
-        Vec::new()
+fn ordering_columns(column: &Column) -> Vec<Expr> {
+    if matches!(column.kind, ColumnKind::Timestamp | ColumnKind::Date) {
+        vec![col(&format!("{}:t", column.id)), col(&format!("{}:n", column.id))]
     } else {
-        clause
-            .operands
-            .iter()
-            .map(|o| operand(column, o))
-            .collect::<Outcome<_>>()?
-    };
-    Ok(Clause {
-        index,
-        op: clause.op,
-        operands,
+        vec![col(&column.id)]
+    }
+}
+
+/// Comparisons against a typed literal, using both components of an instant.
+struct Comparison {
+    eq: Expr,
+    lt: Expr,
+    gt: Expr,
+}
+
+fn scalar_comparison(column: Expr, value: Expr) -> Comparison {
+    Comparison {
+        eq: column.clone().eq(value.clone()),
+        lt: column.clone().lt(value.clone()),
+        gt: column.gt(value),
+    }
+}
+
+fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
+    let value = col(&column.id);
+    Ok(match (column.kind, operand) {
+        (ColumnKind::Text | ColumnKind::Opaque, PageOperand::Text(text)) => scalar_comparison(value, lit(text.as_str())),
+        (ColumnKind::Boolean, PageOperand::Bool(flag)) => scalar_comparison(value, lit(*flag)),
+        (ColumnKind::Integer | ColumnKind::Decimal { .. }, PageOperand::Number(text)) => {
+            let text = norn_ir::Decimal::parse(text).map_err(|_| invalid(column))?.canonical();
+            let scale = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+            let scale = u32::try_from(scale).map_err(|_| invalid(column))?;
+            let literal = Dec::parse_at(&text, scale).map_err(|_| invalid(column))?;
+            let storage_scale = match column.kind {
+                ColumnKind::Decimal { scale } => scale,
+                ColumnKind::Integer | ColumnKind::Boolean | ColumnKind::Text | ColumnKind::Opaque | ColumnKind::Date | ColumnKind::Timestamp => 0,
+            };
+            let literal_scale = i8::try_from(literal.s).map_err(|_| invalid(column))?;
+            let exact = DataType::Decimal256(76, i8::try_from(storage_scale.max(literal.s)).map_err(|_| invalid(column))?);
+            let cast = |expr| Expr::Cast(Cast::new(Box::new(expr), exact.clone()));
+            scalar_comparison(cast(value), cast(lit(ScalarValue::Decimal128(Some(literal.m), 38, literal_scale))))
+        }
+        (ColumnKind::Timestamp | ColumnKind::Date, PageOperand::Instant { secs, nanos }) => {
+            let time = scalar_comparison(col(&format!("{}:t", column.id)), lit(*secs));
+            let nanos = i32::try_from(*nanos).map_err(|_| invalid(column))?;
+            let nanos = scalar_comparison(col(&format!("{}:n", column.id)), lit(nanos));
+            Comparison {
+                eq: time.eq.clone().and(nanos.eq),
+                lt: time.lt.or(time.eq.clone().and(nanos.lt)),
+                gt: time.gt.or(time.eq.and(nanos.gt)),
+            }
+        }
+        _ => return Err(invalid(column)),
     })
 }
 
-fn holds(clause: &Clause, row: &Row) -> bool {
-    let cell = row.cells.get(clause.index).unwrap_or(&Cell::Null);
-    let present = cell.is_present();
-    let first = clause.operands.first();
-    let cmp = |o: Option<&Operand>| o.and_then(|o| against(cell, o));
-    present
-        && match clause.op {
-            PageOp::Empty => false,
-            PageOp::Present => true,
-            PageOp::Eq => cmp(first).is_some_and(Ordering::is_eq),
-            PageOp::Ne => cmp(first).is_some_and(Ordering::is_ne),
-            PageOp::Lt => cmp(first).is_some_and(Ordering::is_lt),
-            PageOp::Lte => cmp(first).is_some_and(Ordering::is_le),
-            PageOp::Gt => cmp(first).is_some_and(Ordering::is_gt),
-            PageOp::Gte => cmp(first).is_some_and(Ordering::is_ge),
-            PageOp::Between => {
-                cmp(first).is_some_and(Ordering::is_ge)
-                    && cmp(clause.operands.get(1)).is_some_and(Ordering::is_le)
-            }
-            PageOp::In => clause
-                .operands
-                .iter()
-                .any(|o| against(cell, o).is_some_and(Ordering::is_eq)),
-            PageOp::Contains | PageOp::Prefix => match (cell.as_str(), first) {
-                (Some(text), Some(Operand::Text(needle))) => {
-                    if clause.op == PageOp::Contains {
-                        text.contains(needle.as_str())
-                    } else {
-                        text.starts_with(needle.as_str())
-                    }
-                }
-                _ => false,
-            },
-        }
-}
-
-fn matches_empty(clause: &Clause, row: &Row, temporal: bool) -> bool {
-    let cell = row.cells.get(clause.index).unwrap_or(&Cell::Null);
-    if temporal {
-        cell.instant().is_none()
-    } else {
-        !cell.is_present()
+fn text_match(column: &Column, needle: &str, contains: bool) -> Expr {
+    let mut pattern = String::new();
+    if contains {
+        pattern.push('%');
     }
+    for ch in needle.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    Expr::Like(Like::new(false, Box::new(col(&column.id)), Box::new(lit(pattern)), None, false))
 }
 
-/// One records page of a source.
-pub(super) fn page(
-    engine: &Engine,
-    tenant: &mut Tenant,
-    request: &PageRequest,
-) -> Outcome<PageResponse> {
-    let scope = Scope::new(
-        engine,
-        tenant,
-        &request.source,
-        request.model_pin.as_deref(),
-        false,
-    )?;
-    scope.verify_rows(&request.source, false)?;
-    let clauses = request
-        .filters
-        .iter()
-        .map(|clause| type_clause(&scope, clause))
-        .collect::<Outcome<Vec<_>>>()?;
-    let mut keys = Vec::new();
+fn filter(table: &TableSchema, clause: &PageClause) -> Outcome<Expr> {
+    let column = column(table, &clause.column)?;
+    let op = clause.op;
+    let present = ordering_columns(column).into_iter().map(Expr::is_not_null)
+        .reduce(Expr::and).unwrap_or_else(|| lit(false));
+    let operands = clause.operands.as_slice();
+    let result = match (op, operands) {
+        (PageOp::Empty, _) => return Ok(!present),
+        (PageOp::Present, _) => return Ok(present),
+        (PageOp::Contains | PageOp::Prefix, [PageOperand::Text(text)]) if column.kind == ColumnKind::Text => {
+            text_match(column, text, op == PageOp::Contains)
+        }
+        (PageOp::Between, [low, high]) => {
+            let low = comparison(column, low)?;
+            let high = comparison(column, high)?;
+            low.eq.or(low.gt).and(high.eq.or(high.lt))
+        }
+        (PageOp::In, [_, ..]) => {
+            let options = operands.iter().map(|operand| comparison(column, operand).map(|test| test.eq))
+                .collect::<Outcome<Vec<_>>>()?;
+            options.into_iter().reduce(Expr::or).unwrap_or_else(|| lit(false))
+        }
+        (PageOp::Eq | PageOp::Ne | PageOp::Lt | PageOp::Lte | PageOp::Gt | PageOp::Gte, [operand]) => {
+            let test = comparison(column, operand)?;
+            match op {
+                PageOp::Eq => test.eq,
+                PageOp::Ne => !test.eq,
+                PageOp::Lt => test.lt,
+                PageOp::Lte => test.lt.or(test.eq),
+                PageOp::Gt => test.gt,
+                PageOp::Gte => test.gt.or(test.eq),
+                PageOp::Between | PageOp::In | PageOp::Contains | PageOp::Prefix | PageOp::Empty | PageOp::Present => return Err(invalid(column)),
+            }
+        }
+        _ => return Err(invalid(column)),
+    };
+    Ok(present.and(result))
+}
+
+fn order(table: &TableSchema, request: &PageRequest) -> Outcome<Vec<SortExpr>> {
+    let mut sort = Vec::new();
     for key in &request.sort {
-        let (index, column) = scope.column(&key.column)?;
+        let column = column(table, &key.column)?;
         if column.kind == ColumnKind::Opaque {
             return Err(refusal(UNSUPPORTED, format!("{} has no order", column.id)));
         }
-        keys.push((index, key.descending));
+        sort.extend(ordering_columns(column).into_iter().map(|expr| expr.sort(!key.descending, false)));
     }
-    let temporal: Vec<bool> = scope
-        .columns
-        .iter()
-        .map(|c| matches!(c.kind, ColumnKind::Timestamp | ColumnKind::Date))
-        .collect();
-    let ids: std::collections::BTreeSet<&str> = request.ids.iter().map(String::as_str).collect();
-    let mut rows: Vec<&Row> = scope
-        .population()
-        .filter(|row| ids.is_empty() || ids.contains(row.id.as_str()))
-        .filter(|row| {
-            clauses.iter().all(|clause| {
-                let is_temporal = temporal.get(clause.index).copied().unwrap_or(false);
-                if clause.op == PageOp::Empty {
-                    matches_empty(clause, row, is_temporal)
-                } else if is_temporal {
-                    row.cells
-                        .get(clause.index)
-                        .is_some_and(|cell| cell.instant().is_some())
-                        && holds(clause, row)
-                } else {
-                    holds(clause, row)
-                }
-            })
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        keys.iter()
-            .map(|(index, descending)| {
-                let (x, y) = (
-                    a.cells.get(*index).unwrap_or(&Cell::Null),
-                    b.cells.get(*index).unwrap_or(&Cell::Null),
-                );
-                let temporal = temporal.get(*index).copied().unwrap_or(false);
-                let present = |c: &Cell| {
-                    if temporal {
-                        c.instant().is_some()
-                    } else {
-                        c.is_present()
-                    }
-                };
-                match (present(x), present(y)) {
-                    (false, false) => Ordering::Equal,
-                    (false, true) => Ordering::Greater,
-                    (true, false) => Ordering::Less,
-                    (true, true) if *descending => y.order(x),
-                    (true, true) => x.order(y),
-                }
-            })
-            .find(|order| order.is_ne())
-            .unwrap_or_else(|| a.id.as_bytes().cmp(b.id.as_bytes()))
-    });
-    let total = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-    let offset = usize::try_from(request.offset).unwrap_or(usize::MAX);
-    let limit = usize::try_from(request.limit.min(MAX_PAGE_ROWS)).unwrap_or(0);
-    let rows = rows
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|row| PageRow {
-            id: row.id.clone(),
-            version: row.v,
-            values: scope
-                .columns
-                .iter()
-                .zip(&row.cells)
-                .filter_map(|(column, cell)| {
-                    cell.present(column.kind)
-                        .map(|value| (column.id.clone(), value))
-                })
-                .collect(),
-        })
-        .collect();
-    Ok(PageResponse { total, rows })
+    sort.push(col(":id").sort(true, false));
+    Ok(sort)
 }
 
-/// Export columns of every row of a source into a scratch file.
+fn projection(columns: &[Column]) -> Vec<Expr> {
+    let mut selected = vec![col(":id"), col(":v")];
+    selected.extend(columns.iter().flat_map(columnar::column_fields).map(|field| col(field.name())));
+    selected
+}
+
+fn decode(batch: &RecordBatch, columns: &[Column]) -> Outcome<Vec<(String, u64, Vec<Cell>)>> {
+    let ids = columnar::system(batch, ":id", columnar::text_at)?;
+    let versions = columnar::system(batch, ":v", columnar::u64_at)?;
+    let mut values = columns.iter().map(|column| columnar::column_cells(batch, column).map(Vec::into_iter))
+        .collect::<Outcome<Vec<_>>>()?;
+    let missing = || engine_error("a record is missing its identity or version");
+    ids.into_iter().zip(versions).map(|(id, version)| {
+        let cells = values.iter_mut().map(|column| column.next().ok_or_else(missing)).collect::<Outcome<Vec<_>>>()?;
+        Ok((id.ok_or_else(missing)?, version.ok_or_else(missing)?, cells))
+    }).collect()
+}
+
+/// Return one bounded page and the count before its offset and limit.
+pub(super) fn page(engine: &Engine, tenant: &mut Tenant, request: &PageRequest) -> Outcome<PageResponse> {
+    let input = Input::open(tenant, &request.source, request.model_pin.as_deref())?;
+    let ctx = scan::context(tenant, usize::try_from(engine.settings.threads).unwrap_or(1));
+    let columns = &input.table.columns;
+    let clauses = request.filters.iter().map(|clause| filter(&input.table, clause)).collect::<Outcome<Vec<_>>>()?;
+    let ordering = order(&input.table, request)?;
+    scan::run(async {
+        let mut frame = input.frame(&ctx).await?;
+        if !request.ids.is_empty() {
+            frame = df(frame.filter(col(":id").in_list(request.ids.iter().map(|id| lit(id.as_str())).collect(), false)))?;
+        }
+        if let Some(predicate) = clauses.into_iter().reduce(Expr::and) {
+            frame = df(frame.filter(predicate))?;
+        }
+        let total = u64::try_from(df(frame.clone().count().await)?).unwrap_or(u64::MAX);
+        let mut rows = Vec::new();
+        if total > request.offset && request.limit > 0 {
+            let offset = usize::try_from(request.offset).unwrap_or(usize::MAX);
+            let limit = usize::try_from(request.limit.min(MAX_PAGE_ROWS)).unwrap_or(0);
+            let frame = df(frame.sort(ordering))?;
+            let frame = df(frame.limit(offset, Some(limit)))?;
+            let frame = df(frame.select(projection(columns)))?;
+            let mut stream = df(frame.execute_stream().await)?;
+            let mut retained = 0_usize;
+            while let Some(batch) = stream.next().await {
+                let batch = df(batch)?;
+                retained = retained.saturating_add(batch.get_array_memory_size());
+                if retained > engine.memory {
+                    return Err(refusal(EXHAUSTED, "a page exceeds the memory bound"));
+                }
+                for (id, version, values) in decode(&batch, columns)? {
+                    let values = columns.iter().zip(values).filter_map(|(column, value)| {
+                        value.present(column.kind).map(|value| (column.id.clone(), value))
+                    }).collect();
+                    rows.push(PageRow { id, version, values });
+                }
+            }
+        }
+        Ok(PageResponse { total, rows })
+    })
+}
+
+/// Export columns in identity order, writing each resulting Arrow batch.
 pub(super) fn export(
     engine: &Engine,
     tenant: &mut Tenant,
     request: &ExportRequest,
     scratch: &Path,
 ) -> Outcome<PathBuf> {
-    let scope = Scope::new(
-        engine,
-        tenant,
-        &request.source,
-        request.model_pin.as_deref(),
-        false,
-    )?;
-    scope.verify_rows(&request.source, false)?;
-    let mut columns = Vec::new();
-    for id in &request.columns {
+    let input = Input::open(tenant, &request.source, request.model_pin.as_deref())?;
+    let columns = request.columns.iter().map(|id| {
         if EXPORT_RESERVED.contains(&id.as_str()) {
-            return Err(refusal(
-                "analytics.invalid",
-                format!("{id} names the row's own column"),
-            ));
+            return Err(refusal("analytics.invalid", format!("{id} names the row's own column")));
         }
-        let (index, column) = scope.column(id)?;
-        columns.push((index, column.clone()));
-    }
-    let mut rows: Vec<&Row> = scope.population().collect();
-    rows.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
-    let seq = NEXT_EXPORT.fetch_add(1, AtomicOrdering::Relaxed);
-    let name = format!(
-        "export-{}.{}",
-        hex(&Sha256::digest(
-            format!(
-                "{request:?}{:?}-{}-{seq}",
-                std::time::Instant::now(),
-                std::process::id()
-            )
-            .as_bytes()
-        )),
-        match request.format {
-            ExportFormat::Parquet => "parquet",
-            ExportFormat::Jsonl => "jsonl",
-        }
-    );
-    let path = scratch.join(name);
-    let written = match request.format {
-        ExportFormat::Jsonl => export_jsonl(&path, &rows, &columns),
-        ExportFormat::Parquet => export_parquet(&path, &rows, &columns),
+        column(&input.table, id).cloned()
+    }).collect::<Outcome<Vec<_>>>()?;
+    let extension = match request.format {
+        ExportFormat::Parquet => "parquet",
+        ExportFormat::Jsonl => "jsonl",
     };
+    let path = scratch.join(format!("export-{}.{extension}", catalog::unique_suffix()));
+    let ctx = scan::context(tenant, usize::try_from(engine.settings.threads).unwrap_or(1));
+    let written = scan::run(async {
+        let frame = df(input.frame(&ctx).await?.select(projection(&columns)))?;
+        let frame = df(frame.sort(vec![col(":id").sort(true, false)]))?;
+        let mut stream = df(frame.execute_stream().await)?;
+        let mut writer = ExportWriter::new(&path, request.format, &columns, engine.memory)?;
+        while let Some(batch) = stream.next().await {
+            let batch = df(batch)?;
+            if batch.get_array_memory_size() > engine.memory {
+                return Err(refusal(EXHAUSTED, "an export batch exceeds the memory bound"));
+            }
+            writer.write(&decode(&batch, &columns)?, &columns)?;
+        }
+        writer.finish()
+    });
     if let Err(error) = written {
         let _removed = std::fs::remove_file(&path);
         return Err(error);
@@ -328,59 +252,64 @@ pub(super) fn export(
     Ok(path)
 }
 
-fn export_jsonl(path: &Path, rows: &[&Row], columns: &[(usize, Column)]) -> Outcome<()> {
-    let file = super::catalog::create_new(path)?;
-    let mut out = std::io::BufWriter::new(file);
-    for row in rows {
-        let mut object = serde_json::Map::new();
-        object.insert("id".to_owned(), serde_json::Value::String(row.id.clone()));
-        object.insert("version".to_owned(), serde_json::Value::from(row.v));
-        for (index, column) in columns {
-            let cell = row.cells.get(*index).unwrap_or(&Cell::Null);
-            let value = match cell {
-                Cell::Null => serde_json::Value::Null,
-                Cell::Bool(flag) => serde_json::Value::Bool(*flag),
-                Cell::Dec(_) | Cell::Text(_) | Cell::Instant { .. } => {
-                    serde_json::Value::String(cell.text().unwrap_or_default())
-                }
-            };
-            object.insert(column.id.clone(), value);
-        }
-        let line = serde_json::to_string(&serde_json::Value::Object(object))
-            .map_err(|e| engine_error(e.to_string()))?;
-        writeln!(out, "{line}").map_err(|e| engine_error(e.to_string()))?;
-    }
-    let file = out.into_inner().map_err(|e| engine_error(e.to_string()))?;
-    file.sync_all().map_err(|e| engine_error(e.to_string()))
+type Row = (String, u64, Vec<Cell>);
+
+enum ExportWriter {
+    Jsonl(std::io::BufWriter<std::fs::File>),
+    Parquet { sink: Box<Sink>, schema: SchemaRef },
 }
 
-fn export_parquet(path: &Path, rows: &[&Row], columns: &[(usize, Column)]) -> Outcome<()> {
-    let table = TableSchema {
-        name: String::new(),
-        columns: columns.iter().map(|(_, column)| column.clone()).collect(),
-        pin: String::new(),
-    };
-    let mut fields = vec![
-        Field::new("id", DataType::Utf8, false),
-        Field::new("version", DataType::UInt64, false),
-    ];
-    for column in &table.columns {
-        fields.extend(columnar::column_fields(column).into_iter().take(1));
+impl ExportWriter {
+    fn new(path: &Path, format: ExportFormat, columns: &[Column], memory: usize) -> Outcome<Self> {
+        match format {
+            ExportFormat::Jsonl => Ok(Self::Jsonl(std::io::BufWriter::new(catalog::create_new(path)?))),
+            ExportFormat::Parquet => {
+                let mut fields = vec![Field::new("id", DataType::Utf8, false), Field::new("version", DataType::UInt64, false)];
+                fields.extend(columns.iter().filter_map(|column| columnar::column_fields(column).into_iter().next()));
+                let schema = Arc::new(Schema::new(fields));
+                Ok(Self::Parquet { sink: Box::new(Sink::bounded(path, &schema, memory.saturating_div(4))?), schema })
+            }
+        }
     }
-    let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields));
-    let mut arrays: Vec<ArrayRef> = vec![
-        Arc::new(StringArray::from_iter_values(
-            rows.iter().map(|r| r.id.as_str()),
-        )),
-        Arc::new(UInt64Array::from_iter_values(rows.iter().map(|r| r.v))),
-    ];
-    for (index, column) in columns {
-        let cells: Vec<&Cell> = rows
-            .iter()
-            .map(|row| row.cells.get(*index).unwrap_or(&Cell::Null))
-            .collect();
-        arrays.extend(columnar::column_arrays(column, &cells)?.into_iter().take(1));
+
+    fn write(&mut self, rows: &[Row], columns: &[Column]) -> Outcome<()> {
+        match self {
+            Self::Jsonl(out) => {
+                for (id, version, values) in rows {
+                    let mut object = serde_json::Map::new();
+                    object.insert("id".to_owned(), serde_json::Value::String(id.clone()));
+                    object.insert("version".to_owned(), serde_json::Value::from(*version));
+                    for (column, cell) in columns.iter().zip(values) {
+                        let value = match cell {
+                            Cell::Null => serde_json::Value::Null,
+                            Cell::Bool(flag) => serde_json::Value::Bool(*flag),
+                            Cell::Dec(_) | Cell::Text(_) | Cell::Instant { .. } => serde_json::Value::String(cell.text().unwrap_or_default()),
+                        };
+                        object.insert(column.id.clone(), value);
+                    }
+                    let line = serde_json::to_string(&object).map_err(|error| engine_error(error.to_string()))?;
+                    writeln!(out, "{line}").map_err(|error| engine_error(error.to_string()))?;
+                }
+                Ok(())
+            }
+            Self::Parquet { sink, schema } => {
+                let ids = StringArray::from_iter_values(rows.iter().map(|(id, _, _)| id.as_str()));
+                let versions = UInt64Array::from_iter_values(rows.iter().map(|(_, version, _)| *version));
+                let mut arrays: Vec<ArrayRef> = vec![Arc::new(ids), Arc::new(versions)];
+                for (index, column) in columns.iter().enumerate() {
+                    let cells = rows.iter().map(|(_, _, cells)| cells.get(index).unwrap_or(&Cell::Null)).collect::<Vec<_>>();
+                    arrays.extend(columnar::column_arrays(column, &cells)?.into_iter().take(1));
+                }
+                sink.write(&columnar::batch(schema, arrays)?)
+            }
+        }
     }
-    let batch = columnar::batch(&schema, arrays)?;
-    columnar::write_parquet(path, &schema, &[batch])
+
+    fn finish(self) -> Outcome<()> {
+        match self {
+            Self::Jsonl(out) => out.into_inner().map_err(|error| engine_error(error.to_string()))?
+                .sync_all().map_err(|error| engine_error(error.to_string())),
+            Self::Parquet { sink, .. } => sink.finish().map(|_| ()),
+        }
+    }
 }

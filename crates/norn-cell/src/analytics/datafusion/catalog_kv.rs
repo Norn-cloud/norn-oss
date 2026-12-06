@@ -3,20 +3,23 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use redb::{Database, ReadTransaction, ReadableDatabase as _, ReadableTable, TableDefinition, WriteTransaction};
+use redb::{
+    Database, ReadTransaction, ReadableDatabase as _, ReadableTable, TableDefinition,
+    WriteTransaction,
+};
 use serde::Deserialize;
 
-use super::{Edge, Segment, engine_error};
 use super::super::Outcome;
+use super::{Edge, Segment, engine_error};
 
 pub(in super::super) const FILE_NAME: &str = "catalog.redb";
-const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
+const META: TableDefinition<'static, &str, &str> = TableDefinition::new("meta");
 type SegmentKey<'a> = (&'a str, &'a str, u64);
 type SegmentValue<'a> = (&'a str, &'a str);
 type EdgeKey<'a> = (&'a str, &'a str, &'a str, &'a str);
 type EdgeValue = (bool, u64);
-const SEGMENTS: TableDefinition<SegmentKey<'_>, SegmentValue<'_>> = TableDefinition::new("segment");
-const EDGES: TableDefinition<EdgeKey<'_>, EdgeValue> = TableDefinition::new("edge");
+const SEGMENTS: TableDefinition<'static, SegmentKey<'_>, SegmentValue<'_>> = TableDefinition::new("segment");
+const EDGES: TableDefinition<'static, EdgeKey<'_>, EdgeValue> = TableDefinition::new("edge");
 const MIGRATED: &str = ":catalog.version";
 
 fn db<T, E: std::fmt::Display>(outcome: Result<T, E>) -> Outcome<T> {
@@ -105,7 +108,12 @@ impl Catalog {
                     break;
                 }
                 let (live, commit) = value.value();
-                out.push(Edge { source: source.to_owned(), target: target.to_owned(), live, commit });
+                out.push(Edge {
+                    source: source.to_owned(),
+                    target: target.to_owned(),
+                    live,
+                    commit,
+                });
             }
             Ok(out)
         })
@@ -113,29 +121,43 @@ impl Catalog {
 }
 
 pub(in super::super) fn get(tx: &CatalogTx<'_>, key: &str) -> Outcome<Option<String>> {
-    fn lookup(table: &impl ReadableTable<&'static str, &'static str>, key: &str) -> Outcome<Option<String>> {
+    fn lookup(
+        table: &impl ReadableTable<&'static str, &'static str>,
+        key: &str,
+    ) -> Outcome<Option<String>> {
         Ok(db(table.get(key))?.map(|entry| entry.value().to_owned()))
     }
     read_table!(tx, META, lookup, key)
 }
 
 pub(in super::super) fn set(tx: &CatalogTx<'_>, key: &str, value: &str) -> Outcome<()> {
-    let _previous = db(db(tx.writer()?.open_table(META))?.insert(key, value))?;
+    let mut table = db(tx.writer()?.open_table(META))?;
+    let _previous = db(table.insert(key, value))?;
     Ok(())
 }
 
-pub(in super::super) fn segments(tx: &CatalogTx<'_>, table: &str, world: &str) -> Outcome<Vec<Segment>> {
+pub(in super::super) fn segments(
+    tx: &CatalogTx<'_>,
+    table: &str,
+    world: &str,
+) -> Outcome<Vec<Segment>> {
     fn list(
         data: &impl ReadableTable<SegmentKey<'static>, SegmentValue<'static>>,
         table: &str,
         world: &str,
     ) -> Outcome<Vec<Segment>> {
-        db(data.range((table, world, 0)..=(table, world, u64::MAX)))?.map(|entry| {
-            let (key, value) = db(entry)?;
-            let (_, _, seq) = key.value();
-            let (path, sha256) = value.value();
-            Ok(Segment { seq, path: PathBuf::from(path), sha256: sha256.to_owned() })
-        }).collect()
+        db(data.range((table, world, 0)..=(table, world, u64::MAX)))?
+            .map(|entry| {
+                let (key, value) = db(entry)?;
+                let (_, _, seq) = key.value();
+                let (path, sha256) = value.value();
+                Ok(Segment {
+                    seq,
+                    path: PathBuf::from(path),
+                    sha256: sha256.to_owned(),
+                })
+            })
+            .collect()
     }
     read_table!(tx, SEGMENTS, list, table, world)
 }
@@ -147,14 +169,19 @@ pub(in super::super) fn next_segment(tx: &CatalogTx<'_>, table: &str, world: &st
         world: &str,
     ) -> Outcome<u64> {
         let last = db(data.range((table, world, 0)..=(table, world, u64::MAX)))?
-            .next_back().transpose().map_err(|error| engine_error(error.to_string()))?;
+            .next_back()
+            .transpose()
+            .map_err(|error| engine_error(error.to_string()))?;
         Ok(last.map_or(1, |(key, _)| key.value().2.saturating_add(1)))
     }
     read_table!(tx, SEGMENTS, next, table, world)
 }
 
 pub(in super::super) fn add_segment(
-    tx: &CatalogTx<'_>, table: &str, world: &str, segment: &Segment,
+    tx: &CatalogTx<'_>,
+    table: &str,
+    world: &str,
+    segment: &Segment,
 ) -> Outcome<()> {
     let mut segments = db(tx.writer()?.open_table(SEGMENTS))?;
     let key = (table, world, segment.seq);
@@ -165,10 +192,13 @@ pub(in super::super) fn add_segment(
     Ok(())
 }
 
-pub(in super::super) fn clear_segments(tx: &CatalogTx<'_>, table: &str, world: &str) -> Outcome<()> {
-    db(db(tx.writer()?.open_table(SEGMENTS))?.retain_in(
-        (table, world, 0)..=(table, world, u64::MAX), |_, _| false,
-    ))
+pub(in super::super) fn clear_segments(
+    tx: &CatalogTx<'_>,
+    table: &str,
+    world: &str,
+) -> Outcome<()> {
+    db(db(tx.writer()?.open_table(SEGMENTS))?
+        .retain_in((table, world, 0)..=(table, world, u64::MAX), |_, _| false))
 }
 
 pub(in super::super) fn clear_mirror(tx: &CatalogTx<'_>) -> Outcome<()> {
@@ -178,14 +208,24 @@ pub(in super::super) fn clear_mirror(tx: &CatalogTx<'_>) -> Outcome<()> {
     drop(db(writer.open_table(SEGMENTS))?);
     drop(db(writer.open_table(EDGES))?);
     db(db(writer.open_table(META))?.retain(|key, _| {
-        !(key.starts_with("frontier:") || key.starts_with("pin:") || key.starts_with("schema:")
-            || key == "model_pin" || key == "links")
+        !(key.starts_with("frontier:")
+            || key.starts_with("pin:")
+            || key.starts_with("schema:")
+            || key == "model_pin"
+            || key == "links")
     }))
 }
 
-pub(in super::super) fn put_edge(tx: &CatalogTx<'_>, link: &str, world: &str, edge: &Edge) -> Outcome<()> {
-    let _previous = db(db(tx.writer()?.open_table(EDGES))?.insert(
-        (link, world, edge.source.as_str(), edge.target.as_str()), (edge.live, edge.commit),
+pub(in super::super) fn put_edge(
+    tx: &CatalogTx<'_>,
+    link: &str,
+    world: &str,
+    edge: &Edge,
+) -> Outcome<()> {
+    let mut table = db(tx.writer()?.open_table(EDGES))?;
+    let _previous = db(table.insert(
+        (link, world, edge.source.as_str(), edge.target.as_str()),
+        (edge.live, edge.commit),
     ))?;
     Ok(())
 }
@@ -202,7 +242,10 @@ pub(in super::super) fn named(tx: &CatalogTx<'_>, path: &Path) -> Outcome<bool> 
         }
         Ok(false)
     }
-    fn meta_exists(data: &impl ReadableTable<&'static str, &'static str>, path: &str) -> Outcome<bool> {
+    fn meta_exists(
+        data: &impl ReadableTable<&'static str, &'static str>,
+        path: &str,
+    ) -> Outcome<bool> {
         for entry in db(data.iter())? {
             if db(entry)?.1.value().contains(path) {
                 return Ok(true);
@@ -230,7 +273,8 @@ struct LegacyEdge {
 }
 
 type LegacySegments = BTreeMap<String, BTreeMap<String, BTreeMap<u64, LegacySegment>>>;
-type LegacyEdges = BTreeMap<String, BTreeMap<String, BTreeMap<String, BTreeMap<String, LegacyEdge>>>>;
+type LegacyEdges =
+    BTreeMap<String, BTreeMap<String, BTreeMap<String, BTreeMap<String, LegacyEdge>>>>;
 
 #[derive(Deserialize)]
 struct LegacyCatalog {
@@ -252,7 +296,16 @@ fn migrate(tx: &CatalogTx<'_>, path: &Path) -> Outcome<()> {
     for (table, worlds) in legacy.segments {
         for (world, rows) in worlds {
             for (seq, segment) in rows {
-                add_segment(tx, &table, &world, &Segment { seq, path: segment.path, sha256: segment.sha256 })?;
+                add_segment(
+                    tx,
+                    &table,
+                    &world,
+                    &Segment {
+                        seq,
+                        path: segment.path,
+                        sha256: segment.sha256,
+                    },
+                )?;
             }
         }
     }
@@ -260,7 +313,17 @@ fn migrate(tx: &CatalogTx<'_>, path: &Path) -> Outcome<()> {
         for (world, sources) in worlds {
             for (source, targets) in sources {
                 for (target, edge) in targets {
-                    put_edge(tx, &link, &world, &Edge { source: source.clone(), target, live: edge.live, commit: edge.commit })?;
+                    put_edge(
+                        tx,
+                        &link,
+                        &world,
+                        &Edge {
+                            source: source.clone(),
+                            target,
+                            live: edge.live,
+                            commit: edge.commit,
+                        },
+                    )?;
                 }
             }
         }

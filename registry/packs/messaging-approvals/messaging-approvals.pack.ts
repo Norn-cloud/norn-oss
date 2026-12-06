@@ -157,6 +157,20 @@ export const MessagingConnector = Norn.connector({
   poll: {
     feeds: [{ resourceId: "channel_history", recordKeyPath: "/ts" }],
   },
+  pull: {
+    source: "slack",
+    pipeline: "norn-messaging-pull/1",
+    feeds: [{
+      dataset: "ChannelMessage",
+      request: { method: "GET", path: "/api/conversations.history", query: { channel: "{{param:channel}}", cursor: "{{cursor}}", oldest: "{{version}}", inclusive: "true", limit: "{{size}}" } },
+      itemsPath: "/messages",
+      paging: { kind: "token", size: 15, nextCursorPath: "/response_metadata/next_cursor" },
+      idPath: "/ts",
+      versionPath: "/ts",
+      initial: { version: "0", id: null },
+      fields: { id: "/ts", issuer: "literal:slack", ts: "/ts", digest: "digest:", accepted_at: "epoch-ms:/ts", channel: "param:channel", user: "/user", text: "/text" },
+    }],
+  },
 })
 
 export const MessagingSource = Norn.sourceSchema({

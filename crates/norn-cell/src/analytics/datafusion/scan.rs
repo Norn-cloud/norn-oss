@@ -78,7 +78,7 @@ pub(super) enum Plan {
     },
 }
 
-fn context(tenant: &Tenant, threads: usize) -> SessionContext {
+pub(super) fn context(tenant: &Tenant, threads: usize) -> SessionContext {
     let mut config = SessionConfig::new()
         .with_target_partitions(threads.max(1))
         .with_batch_size(BATCH_ROWS)
@@ -129,7 +129,7 @@ fn names(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-async fn read_files(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFrame> {
+pub(super) async fn read_files(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFrame> {
     let all_vortex = files
         .iter()
         .all(|path| path.extension().is_some_and(|ext| ext == "vortex"));
@@ -145,6 +145,14 @@ async fn read_files(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFram
         ctx.read_parquet(names(files), ParquetReadOptions::default())
             .await,
     )
+}
+
+pub(super) fn run<F, T>(work: F) -> Outcome<T>
+where
+    F: std::future::Future<Output = Outcome<T>> + Send,
+    T: Send,
+{
+    block_on(super::cancellation::interruptible(work))?
 }
 
 async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {

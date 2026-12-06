@@ -66,10 +66,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use norn_cell::engine::{SqlEngine, SqlValue};
-use oauth2::basic::{BasicClient, BasicErrorResponseType};
+use oauth2::basic::BasicClient;
 use oauth2::{
     AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope, TokenResponse as _,
+    PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenResponse as _,
     TokenUrl,
 };
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,7 @@ pub const REFRESH_SKEW_MS: u64 = 60 * 1000;
 #[path = "refresh_state.rs"]
 mod refresh_state;
 pub use refresh_state::State;
+use refresh_state::oauth_error;
 
 /// What `GET /v1/connections/{id}/credentials` answers: status, never a
 /// credential.
@@ -431,33 +432,6 @@ type Client = BasicClient<
     oauth2::EndpointSet,
 >;
 
-/// RFC 6749 section 5.2's error codes; anything else is `provider_error`
-/// (CONN-ERROR-1).
-const fn oauth_code(kind: &BasicErrorResponseType) -> &'static str {
-    match kind {
-        BasicErrorResponseType::InvalidClient => "invalid_client",
-        BasicErrorResponseType::InvalidGrant => "invalid_grant",
-        BasicErrorResponseType::InvalidRequest => "invalid_request",
-        BasicErrorResponseType::InvalidScope => "invalid_scope",
-        BasicErrorResponseType::UnauthorizedClient => "unauthorized_client",
-        BasicErrorResponseType::UnsupportedGrantType => "unsupported_grant_type",
-        BasicErrorResponseType::Extension(_) => "provider_error",
-    }
-}
-
-fn oauth_error(
-    error: RequestTokenError<EgressError, oauth2::basic::BasicErrorResponse>,
-) -> ConnError {
-    match error {
-        RequestTokenError::ServerResponse(response) => {
-            ConnError::Provider(oauth_code(response.error()))
-        }
-        RequestTokenError::Request(egress) => ConnError::Egress(egress),
-        RequestTokenError::Parse(_, _) => ConnError::Provider("unreadable_token_response"),
-        RequestTokenError::Other(_) => ConnError::Provider("token_request_failed"),
-    }
-}
-
 /// An egress failure's fixed code (CONN-ERROR-1).
 const fn egress_code(error: &EgressError) -> &'static str {
     match error {
@@ -643,7 +617,9 @@ impl<E: SqlEngine> Connections<E> {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let state = get_text(row, 1).as_deref().and_then(State::from_storage)
+        let state = get_text(row, 1)
+            .as_deref()
+            .and_then(State::from_storage)
             .ok_or(ConnError::Vault(VaultError::Integrity))?;
         Ok(Some(Record {
             provider: get_text(row, 0).unwrap_or_default(),
@@ -1373,7 +1349,14 @@ impl<E: SqlEngine> Connections<E> {
         }
         let Some(refresh) = tokens.refresh_token.clone() else {
             return self
-                .mark_refresh_failure(actor, id, &record, State::ReconnectNeeded, "no_refresh_token", now_ms)
+                .mark_refresh_failure(
+                    actor,
+                    id,
+                    &record,
+                    State::ReconnectNeeded,
+                    "no_refresh_token",
+                    now_ms,
+                )
                 .and(Err(ConnError::ReconnectNeeded));
         };
         let provider = self.provider(&tokens.provider)?;
@@ -1390,14 +1373,29 @@ impl<E: SqlEngine> Connections<E> {
         let response = match refreshed {
             Ok(response) => response,
             Err(ConnError::Provider("invalid_grant"))
-                if status.get() == Some(http::StatusCode::BAD_REQUEST) => {
+                if status.get() == Some(http::StatusCode::BAD_REQUEST) =>
+            {
                 return self
-                    .mark_refresh_failure(actor, id, &record, State::ReconnectNeeded, "invalid_grant", now_ms)
+                    .mark_refresh_failure(
+                        actor,
+                        id,
+                        &record,
+                        State::ReconnectNeeded,
+                        "invalid_grant",
+                        now_ms,
+                    )
                     .and(Err(ConnError::ReconnectNeeded));
             }
             Err(error) => {
                 let code = failure_code(&error);
-                self.mark_refresh_failure(actor, id, &record, record.state.after_failure(now_ms), code, now_ms)?;
+                self.mark_refresh_failure(
+                    actor,
+                    id,
+                    &record,
+                    record.state.after_failure(now_ms),
+                    code,
+                    now_ms,
+                )?;
                 return Err(error);
             }
         };
@@ -1406,7 +1404,15 @@ impl<E: SqlEngine> Connections<E> {
         if !valid_token_len(&access) || next_refresh.as_deref().is_some_and(|r| !valid_token_len(r))
         {
             let code = "unreadable_token_response";
-            return self.mark_refresh_failure(actor, id, &record, record.state.after_failure(now_ms), code, now_ms)
+            return self
+                .mark_refresh_failure(
+                    actor,
+                    id,
+                    &record,
+                    record.state.after_failure(now_ms),
+                    code,
+                    now_ms,
+                )
                 .and(Err(ConnError::Provider(code)));
         }
         let next = Record {

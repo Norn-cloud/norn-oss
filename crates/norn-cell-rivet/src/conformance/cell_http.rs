@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use crate::actor::{CellActor, json_response};
 use crate::core::Call;
 
-use super::{HOLD_HEADER, ISOLATE, MARKER_HEADER, NOW_HEADER, header, marker_ok, parse_hold, refuse, wake_seam};
+use super::{
+    HOLD_HEADER, ISOLATE, MARKER_HEADER, NOW_HEADER, header, marker_ok, parse_hold, refuse,
+    wake_seam,
+};
 
 fn with_headers(response: &Response, extra: &[(&str, String)]) -> Response {
     let (status, mut headers, body) = response.to_parts();
@@ -31,7 +34,8 @@ pub async fn serve_cell(
         return refuse(
             "conformance.scope",
             "this conformance entry serves only its synthetic scope",
-        ).into();
+        )
+        .into();
     }
     let identity = json!({"instance": actor.instance, "isolate": *ISOLATE, "pid": std::process::id(), "constructedAt": actor.constructed_at});
     if call.path == "/__conformance/head" {
@@ -61,7 +65,8 @@ pub async fn serve_cell(
             }
             Ok(Err(error)) => json_response(500, json!({"error": error}).to_string()),
             Err(error) => json_response(500, json!({"error": error.to_string()}).to_string()),
-        }.into();
+        }
+        .into();
     }
     if call.path == "/__conformance/stats" {
         let last = actor
@@ -102,7 +107,8 @@ pub async fn serve_cell(
         return json_response(
             500,
             json!({"error": "the conformance seams are not installed"}).to_string(),
-        ).into();
+        )
+        .into();
     }
     let response = actor.fetch(ctx, scope, call).await;
     let counts = actor
@@ -120,10 +126,13 @@ pub async fn serve_cell(
         ActorHttpResponse::Buffered(response) => with_headers(&response, &extra).into(),
         ActorHttpResponse::Stream(response) => {
             let (status, mut headers, chunks) = response.into_parts();
-            headers.extend(extra.into_iter().map(|(name, value)| (name.to_owned(), value)));
+            headers.extend(
+                extra
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value)),
+            );
             StreamingResponse::from_parts(status, headers, chunks)
                 .map_or_else(|_| json_response(500, "{}").into(), Into::into)
         }
     }
 }
-

@@ -25,9 +25,9 @@ pub(crate) struct CursorContinuation {
 
 impl SourceCursor {
     pub(crate) fn from_cursor_json(raw: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str::<CursorContinuation>(raw).map(Self::Continuing).or_else(|_| {
-            serde_json::from_str::<Watermark>(raw).map(Self::Committed)
-        })
+        serde_json::from_str::<CursorContinuation>(raw)
+            .map(Self::Continuing)
+            .or_else(|_| serde_json::from_str::<Watermark>(raw).map(Self::Committed))
     }
 
     pub(crate) const fn watermark(&self) -> &Watermark {
@@ -44,4 +44,3 @@ impl SourceCursor {
         }
     }
 }
-

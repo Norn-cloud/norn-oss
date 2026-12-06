@@ -144,6 +144,22 @@ export const SheetsConnector = Norn.connector({
   poll: {
     feeds: [{ resourceId: "range_values", recordKeyPath: "/0" }],
   },
+  pull: {
+    source: "google_sheets",
+    pipeline: "norn-sheets-pull/1",
+    token: { header: "Authorization", prefix: "Bearer " },
+    feeds: [{
+      dataset: "SheetRow",
+      request: { method: "GET", path: "/v4/spreadsheets/{{param:spreadsheetId}}/values/{{param:range}}", query: { majorDimension: "ROWS" } },
+      itemsPath: "/values",
+      paging: { kind: "snapshot", size: 1000 },
+      idPath: "/0",
+      versionPath: "",
+      versionKind: "uint64",
+      initial: { version: "0", id: null },
+      fields: { id: "text:/0", spreadsheet_id: "param:spreadsheetId", sheet_range: "param:range", row_index: "index:", row_key: "text:/0", cells_json: "json:" },
+    }],
+  },
 })
 
 export const SheetsSource = Norn.sourceSchema({

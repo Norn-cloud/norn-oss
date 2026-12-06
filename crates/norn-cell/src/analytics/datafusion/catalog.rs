@@ -416,6 +416,9 @@ pub(super) fn sha256_file(path: &Path) -> std::io::Result<(String, u64)> {
     let mut buffer = vec![0_u8; 1 << 20];
     let mut bytes = 0_u64;
     loop {
+        if super::cancellation::check().is_err() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;

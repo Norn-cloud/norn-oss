@@ -606,12 +606,18 @@ impl DefinitionCompiler<'_> {
         let paging = self.closed_record(
             checker,
             paging_node,
-            &["kind", "size", "nextCursorPath", "hasNextPath"],
+            &["kind", "size", "nextCursorPath", "hasNextPath", "cursorPath"],
             &["kind", "size"],
         )?;
-        if self.string(checker, Self::member(&paging, "kind", paging_node)?)? == "keyset" {
-            self.closed_record(checker, paging_node, &["kind", "size"], &["kind", "size"])?;
-        }
+        let kind = self.string(checker, Self::member(&paging, "kind", paging_node)?)?;
+        let fields: &[&str] = match kind.as_str() {
+            "keyset" | "snapshot" => &["kind", "size"],
+            "cursor" => &["kind", "size", "nextCursorPath", "hasNextPath"],
+            "last_item" => &["kind", "size", "cursorPath", "hasNextPath"],
+            "token" => &["kind", "size", "nextCursorPath"],
+            _ => return Err(CompileError::new("NORN-FLOW-LITERAL", format!("unknown paging kind {kind}"), paging_node)),
+        };
+        self.closed_record(checker, paging_node, fields, fields)?;
         let init_node = Self::member(&f, "initial", feed)?;
         let init = self.closed_record(
             checker,

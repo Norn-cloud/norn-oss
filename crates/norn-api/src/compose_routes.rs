@@ -230,13 +230,21 @@ fn execute_compose_request(request: &ComposeHttpRequest) -> Result<NornComposeRe
     let limits = resolve_limits(request.limits)?;
     for view in &request.inputs {
         let digest = &view.read_receipt_sha256;
-        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(Refusal::new(
                 StatusCode::BAD_REQUEST,
                 norn_cell::compose::COMPOSE_INVALID_INPUT,
                 "readReceiptSha256 must contain 64 lowercase hexadecimal characters",
-                format!("input view `{}` has an invalid read receipt digest", view.view_name),
-            ).with_category(RefusalCategory::Invalid));
+                format!(
+                    "input view `{}` has an invalid read receipt digest",
+                    view.view_name
+                ),
+            )
+            .with_category(RefusalCategory::Invalid));
         }
     }
     let views: Vec<ComposeInputView> = request.inputs.iter().map(lower_input_view).collect();

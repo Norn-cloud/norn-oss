@@ -1,6 +1,10 @@
 //! Stored OAuth refresh states and retry scheduling.
 
+use oauth2::RequestTokenError;
+use oauth2::basic::BasicErrorResponseType;
 use serde::{Deserialize, Serialize};
+
+use super::{ConnError, EgressError};
 
 /// A connection's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +37,10 @@ impl State {
             "reconnect_needed" => Some(Self::ReconnectNeeded),
             retry => {
                 let (at_ms, attempts) = retry.strip_prefix("retry_at:")?.split_once(':')?;
-                Some(Self::RetryAt { at_ms: at_ms.parse().ok()?, attempts: attempts.parse().ok()? })
+                Some(Self::RetryAt {
+                    at_ms: at_ms.parse().ok()?,
+                    attempts: attempts.parse().ok()?,
+                })
             }
         }
     }
@@ -51,7 +58,37 @@ impl State {
             Self::RetryAt { attempts, .. } => attempts.saturating_add(1).min(7),
         };
         let delay = (1_000_u64 << attempts.saturating_sub(1)).min(60_000);
-        Self::RetryAt { at_ms: now_ms.saturating_add(delay), attempts }
+        Self::RetryAt {
+            at_ms: now_ms.saturating_add(delay),
+            attempts,
+        }
+    }
+}
+
+/// RFC 6749 section 5.2's error codes; anything else is `provider_error`
+/// (CONN-ERROR-1).
+const fn oauth_code(kind: &BasicErrorResponseType) -> &'static str {
+    match kind {
+        BasicErrorResponseType::InvalidClient => "invalid_client",
+        BasicErrorResponseType::InvalidGrant => "invalid_grant",
+        BasicErrorResponseType::InvalidRequest => "invalid_request",
+        BasicErrorResponseType::InvalidScope => "invalid_scope",
+        BasicErrorResponseType::UnauthorizedClient => "unauthorized_client",
+        BasicErrorResponseType::UnsupportedGrantType => "unsupported_grant_type",
+        BasicErrorResponseType::Extension(_) => "provider_error",
+    }
+}
+
+pub(super) fn oauth_error(
+    error: RequestTokenError<EgressError, oauth2::basic::BasicErrorResponse>,
+) -> ConnError {
+    match error {
+        RequestTokenError::ServerResponse(response) => {
+            ConnError::Provider(oauth_code(response.error()))
+        }
+        RequestTokenError::Request(egress) => ConnError::Egress(egress),
+        RequestTokenError::Parse(_, _) => ConnError::Provider("unreadable_token_response"),
+        RequestTokenError::Other(_) => ConnError::Provider("token_request_failed"),
     }
 }
 

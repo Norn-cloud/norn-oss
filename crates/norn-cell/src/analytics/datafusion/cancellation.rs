@@ -43,7 +43,8 @@ impl Cancellation {
             } else {
                 Poll::Pending
             }
-        }).await;
+        })
+        .await;
     }
 
     /// Run a synchronous analytical call with this cancellation signal.
@@ -70,7 +71,9 @@ pub(super) fn check() -> Outcome<()> {
     Ok(())
 }
 
-pub(super) fn interruptible<T>(work: impl Future<Output = Outcome<T>>) -> impl Future<Output = Outcome<T>> {
+pub(super) fn interruptible<T>(
+    work: impl Future<Output = Outcome<T>>,
+) -> impl Future<Output = Outcome<T>> {
     let active = ACTIVE.with_borrow(Clone::clone);
     async move {
         if let Some(active) = active {

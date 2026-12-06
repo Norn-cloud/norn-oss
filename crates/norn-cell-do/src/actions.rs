@@ -231,7 +231,11 @@ fn compiled(
         extensions: None,
     };
     let plain = norn_projections::cedar::project_action_policy_schema(
-        types, interfaces, roots, &BTreeMap::new(), &policy.rules,
+        types,
+        interfaces,
+        roots,
+        &BTreeMap::new(),
+        &policy.rules,
     );
     let principal = authz::infer_principal_attributes(std::slice::from_ref(&policy), &plain)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
@@ -243,7 +247,11 @@ fn compiled(
         )));
     }
     let projection = norn_projections::cedar::project_action_policy_schema(
-        types, interfaces, roots, &principal, &policy.rules,
+        types,
+        interfaces,
+        roots,
+        &principal,
+        &policy.rules,
     );
     let host = norn_projections::project_host_access_schema(types);
     let schema = AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])

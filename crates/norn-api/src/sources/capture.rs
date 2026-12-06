@@ -11,12 +11,13 @@ use norn_cell::source_cursor::{
 };
 use norn_ir::RuntimeValue;
 
+use super::auth::{auth_headers, client_credentials};
 use super::{
     CELL_INSTANCE, CONNECTION_TYPE, ConnectionConfig, Failure, REPORT_MAPPING, RUN_LEASE_MS,
-    connect_profile, fail, rfc3339,
+    Next, Run, connect_profile, drain, fail, http, report, rfc3339, watermark_text,
 };
 use crate::host::{DevHost, DisputeFallbackState, SourceCapturePlan};
-use crate::pull::{AcceptedPage, CursorAdvance, PullProfile, SourceCursor, Watermark, observation};
+use crate::pull::{AcceptedPage, CursorAdvance, Limits, Pull, PullProfile, SourceCursor, Watermark, observation};
 use norn_cell::mapping_bundle::MappingInput;
 
 /// Generate a distinct worker lease identity per claim so concurrent `Sources`
@@ -95,7 +96,7 @@ pub(super) fn load_connector_profile<E: SqlEngine>(
         .ok_or_else(|| {
             fail(
                 "source.profile_missing",
-                format!("{} declares no norn.pull/1 profile", config.connector),
+                format!("{} declares no executable connector feed profile", config.connector),
             )
         })?;
     let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(&active.canonical_set)
@@ -114,16 +115,48 @@ pub(super) fn load_connector_profile<E: SqlEngine>(
     };
     if let Some(rows) = config.page_size {
         for feed in &mut profile.feeds {
-            match &mut feed.paging {
-                crate::pull::Paging::Keyset { size } | crate::pull::Paging::Cursor { size, .. } => {
-                    *size = rows;
-                }
-            }
+            feed.paging.set_size(rows);
         }
     }
+    bind_parameters(&mut profile, &config.parameters)?;
     let payload: serde_json::Value = serde_json::from_str(raw_payload)
         .map_err(|e| fail("source.profile_invalid", e.to_string()))?;
     Ok((profile, payload, expected_binding))
+}
+
+fn bind_parameters(profile: &mut PullProfile, parameters: &BTreeMap<String, String>) -> Result<(), Failure> {
+    let parameter = |name: &str| parameters.get(name)
+        .filter(|value| !value.is_empty() && !value.contains("{{") && !value.contains("}}"))
+        .ok_or_else(|| fail("source.parameter_missing", format!("the connection needs parameter {name:?}")));
+    for feed in &mut profile.feeds {
+        let mut path = String::new();
+        let mut rest = feed.request.path.as_str();
+        while let Some((before, tail)) = rest.split_once("{{param:") {
+            path.push_str(before);
+            let (name, after) = tail.split_once("}}").ok_or_else(|| {
+                fail("source.profile_invalid", "connector path parameter is incomplete")
+            })?;
+            let value = parameter(name)?;
+            if matches!(value.as_str(), "." | "..") {
+                return Err(fail("source.parameter_invalid", format!("invalid path parameter {name:?}")));
+            }
+            path.push_str(&crate::uploads::encode(value, false));
+            rest = after;
+        }
+        path.push_str(rest);
+        feed.request.path = path;
+        for value in feed.request.query.values_mut() {
+            if let Some(name) = value.strip_prefix("{{param:").and_then(|value| value.strip_suffix("}}")) {
+                *value = parameter(name)?.clone();
+            }
+        }
+        for value in feed.fields.values_mut() {
+            if let Some(name) = value.strip_prefix("param:") {
+                *value = format!("literal:{}", parameter(name)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn running_summary(run_id: &str) -> super::RunSummary {
@@ -165,7 +198,11 @@ pub(super) fn drain_fence(
 /// Parsed watermarks paired with their exact stored `_norn_source_cursor` JSON
 /// strings, plus whether the run must drain prior-mapping pending captures
 /// before resetting cursors for a rebound mapping.
-pub(super) type LoadedWatermarks = (BTreeMap<String, SourceCursor>, BTreeMap<String, String>, bool);
+pub(super) type LoadedWatermarks = (
+    BTreeMap<String, SourceCursor>,
+    BTreeMap<String, String>,
+    bool,
+);
 
 fn decode_cursors(
     cursors: BTreeMap<String, SourceCursorRecord>,
@@ -173,8 +210,12 @@ fn decode_cursors(
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
-        let cursor = SourceCursor::from_cursor_json(&record.cursor_json)
-            .map_err(|error| fail("source.ingest", format!("invalid stored cursor for {dataset}: {error}")))?;
+        let cursor = SourceCursor::from_cursor_json(&record.cursor_json).map_err(|error| {
+            fail(
+                "source.ingest",
+                format!("invalid stored cursor for {dataset}: {error}"),
+            )
+        })?;
         parsed.insert(dataset.clone(), cursor);
         raw_cursors.insert(dataset, record.cursor_json);
     }
@@ -304,7 +345,10 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         encoded.insert(dataset.clone(), cursor_json);
     }
     bind_mapping(host, connection_id, mapping, lease, now_ms, &encoded)?;
-    let cursors = legacy.into_iter().map(|(dataset, watermark)| (dataset, SourceCursor::Committed(watermark))).collect();
+    let cursors = legacy
+        .into_iter()
+        .map(|(dataset, watermark)| (dataset, SourceCursor::Committed(watermark)))
+        .collect();
     Ok((cursors, encoded, false))
 }
 
@@ -415,7 +459,9 @@ pub(super) fn cursor_advance_spec(
     now_ms: u64,
 ) -> Result<CursorAdvanceSpec, Failure> {
     let expected_previous_cursor = committed_cursor_json.get(&pending.dataset).cloned();
-    let next_cursor = pending.state.cursor_json()
+    let next_cursor = pending
+        .state
+        .cursor_json()
         .map_err(|e| fail("source.ingest", e.to_string()))?;
     Ok(CursorAdvanceSpec {
         connection_id: config.id.clone(),
@@ -790,4 +836,108 @@ pub fn kept_upload<E: SqlEngine>(
         owner: text("owner")?,
         completed_at: text("completed_at").unwrap_or_default(),
     }))
+}
+
+pub(super) fn begin<E: SqlEngine>(
+    host: &DevHost<E>,
+    config: &ConnectionConfig,
+    secrets: &BTreeMap<String, String>,
+    run: &mut Run,
+    known: Option<BTreeMap<String, Watermark>>,
+    now_ms: u64,
+) -> Result<Next, Failure> {
+    let lease = if let Some(lease) = run.lease.clone() {
+        let current = host
+            .source_lease(&config.id)
+            .map_err(|r| fail("source.ingest", r.message))?;
+        if !current.is_some_and(|cur| {
+            cur.lease_id == lease.lease_id
+                && cur.generation == lease.generation
+                && now_ms < cur.expires_at_ms
+        }) {
+            return Err(fail(
+                "source.lease_fenced",
+                "sync lease expired or was superseded before sync began",
+            ));
+        }
+        lease
+    } else {
+        let lease_id = next_lease_id(&run.id);
+        let lease = host
+            .acquire_source_lease(&config.id, &lease_id, now_ms, RUN_LEASE_MS)
+            .map_err(|error| {
+                let (code, message) = error.code_and_message();
+                fail(code, message)
+            })?;
+        run.id = format!("{}/g{}", run.id, lease.generation);
+        run.lease = Some(lease.clone());
+        lease
+    };
+    let (profile, payload, expected_binding) = load_connector_profile(host, config)?;
+    run.mapping_binding = Some(expected_binding.clone());
+    let token = client_credentials(&payload, secrets, config)?;
+    if token.is_none() {
+        run.auth = auth_headers(&payload, secrets, config)?;
+    }
+    let pending = load_pending_captures(host, &config.id)?;
+    let (cursors, raw_cursors, drain_only) = load_and_seed_watermarks(
+        host,
+        config,
+        &lease,
+        &expected_binding,
+        known,
+        !pending.is_empty(),
+        now_ms,
+    )?;
+    run.drain_only = drain_only;
+    if drain_only {
+        run.mapping_binding = None;
+    }
+    let watermarks = cursors
+        .iter()
+        .map(|(dataset, cursor)| (dataset.clone(), cursor.watermark().clone()))
+        .collect();
+    run.watermark_from = watermark_text(&watermarks);
+    run.committed_watermarks = watermarks;
+    run.committed_cursor_json = raw_cursors;
+    run.pending_captures.extend(pending);
+    let first = if drain_only {
+        None
+    } else {
+        let identity =
+            norn_ir::canonical::canonical_json_of(&(&config.base_url, &config.instance, &profile))
+                .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
+        let mut pull = Pull::resume(
+            profile,
+            cursors,
+            crate::uploads::sha256_hex(&identity),
+            Limits::default(),
+        );
+        let request = pull.next_request();
+        run.pull = Some(pull);
+        request
+    };
+    if let Some(fenced) = report(
+        host,
+        config,
+        run,
+        &running_summary(&run.id),
+        &run.watermark_from,
+        None,
+    ) {
+        return Err(fenced);
+    }
+    let next_req = if drain_only {
+        None
+    } else if let Some(token) = token {
+        run.held = first;
+        Some(token)
+    } else {
+        first.map(|request| http(config, &run.auth, request))
+    };
+    if !run.pending_captures.is_empty() {
+        run.after = next_req;
+        return drain(host, run, now_ms);
+    }
+    Ok(next_req.map_or(Next::Done, Next::Request))
 }

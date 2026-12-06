@@ -7,12 +7,13 @@
 //! blocking worker threads so heavy analytical scans stay isolated from OLTP
 //! commit latency.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::{Stream, StreamExt as _};
+use norn_api::analytics_routes::EngineCall;
+use norn_cell::analytics::TenantId;
 use rivetkit::{ResponseChunk, StreamingResponse};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::config::HostConfig;
 use crate::egress::read_bounded;
@@ -39,17 +40,15 @@ fn unavailable() -> EngineAnswer {
 }
 
 fn stream_answer<E: std::fmt::Display>(
-    call: &Value,
+    call: &EngineCall,
     content_type: String,
     chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
 ) -> EngineAnswer {
-    let Some(stream) = call.get("stream").and_then(Value::as_object) else {
+    let Some(stream) = &call.stream else {
         return unavailable();
     };
-    let mut headers: HashMap<String, String> = stream
-        .iter()
-        .filter_map(|(name, value)| value.as_str().map(|value| (name.clone(), value.to_owned())))
-        .collect();
+    let mut headers: std::collections::HashMap<String, String> =
+        stream.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
     headers.insert("content-type".to_owned(), content_type);
     headers.insert("cache-control".to_owned(), "no-store".to_owned());
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
@@ -86,36 +85,25 @@ pub(crate) async fn execute(
     config: &HostConfig,
     embedded: Option<&EmbeddedOlap>,
     http: &reqwest::Client,
-    call: &Value,
-    now_ms: u64,
+    tenant: TenantId,
+    call: &EngineCall,
 ) -> EngineAnswer {
     if let Some(url) = config.olap_url.as_deref() {
         return execute_http(url, http, call).await;
     }
     if let Some(embedded) = embedded {
-        return embedded.execute(http, call, now_ms).await;
+        return embedded.execute(http, tenant, call).await;
     }
     unavailable()
 }
 
-async fn execute_http(url: &str, http: &reqwest::Client, call: &Value) -> EngineAnswer {
-    let Some(op) = call.get("op").and_then(Value::as_str) else {
-        return unavailable();
-    };
-    let body = call
-        .get("body")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+async fn execute_http(url: &str, http: &reqwest::Client, call: &EngineCall) -> EngineAnswer {
+    let op = call.op.as_str();
     let sent = http
         .post(format!("{url}/v1/{op}"))
-        .bearer_auth(
-            call.get("credential")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        )
+        .bearer_auth(call.credential.as_deref().unwrap_or_default())
         .header("content-type", "application/json")
-        .body(body)
+        .body(call.body.clone())
         .timeout(ENGINE_TIMEOUT)
         .send()
         .await;
@@ -133,7 +121,7 @@ async fn execute_http(url: &str, http: &reqwest::Client, call: &Value) -> Engine
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    if status == 200 && call.get("stream").is_some_and(Value::is_object) {
+    if status == 200 && call.stream.is_some() {
         return stream_answer(call, content_type, response.bytes_stream());
     }
     let Some(bytes) = read_bounded(response, MAX_ENGINE_BODY).await else {
@@ -155,24 +143,16 @@ mod embedded {
     use std::time::Duration;
 
     use anyhow::{Context as _, Result, anyhow};
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use norn_api::olap_credential::{Issuer, Keyring};
+    use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::datafusion::{Cancellation, Engine, Settings};
-    use norn_cell::analytics::{
-        AnalyticalEngine, EngineOutcome, EngineRefusal, EvaluateRequest, ExportFormat,
-        ExportRequest, FrontierRequest, LandRequest, LandedFile, LineageRequest, MembersRequest,
-        PageRequest, ProfileRequest, SettleRequest, StoreBody, SyncRequest, TenantId,
-        dispatch_evaluate, dispatch_members,
-    };
-    use serde::Serialize;
-    use serde::de::DeserializeOwned;
-    use serde_json::{Value, json};
+    use norn_cell::analytics::{EngineOutcome, EngineRefusal, FrontierRequest, SyncRequest, TenantId};
+    use norn_cell_do::olap::dispatch::{Reply, Transfers, dispatch};
     use sha2::{Digest as _, Sha256};
     use tokio::sync::Semaphore;
     use tokio::io::AsyncReadExt as _;
 
     use super::{ENGINE_TIMEOUT, EngineAnswer, stream_answer};
-    use crate::config::{HostConfig, Olap};
+    use crate::config::HostConfig;
 
     /// Maximum concurrent analytical calls running on blocking worker threads.
     const MAX_EMBEDDED_WORKERS: usize = 8;
@@ -197,8 +177,6 @@ mod embedded {
     /// credential verification and bounded analytical concurrency.
     pub struct EmbeddedOlap {
         engine: Arc<Engine>,
-        signing_key: String,
-        keyring: Keyring,
         permits: Arc<Semaphore>,
         tenants: Mutex<BTreeMap<TenantId, Weak<Semaphore>>>,
     }
@@ -210,18 +188,14 @@ mod embedded {
     }
 
     impl EmbeddedOlap {
-        /// Construct a new in-process `DataFusion` engine with `settings` and an
-        /// ephemeral per-process Ed25519 credential keypair.
+        /// Construct a new in-process `DataFusion` engine with `settings`.
         ///
         /// # Errors
         /// The data directory cannot be created or the memory limit is invalid.
         pub fn new(settings: Settings) -> Result<Self> {
             let engine = Engine::new(settings).context("initialize embedded DataFusion engine")?;
-            let (signing_key, keyring) = ephemeral_credentials()?;
             Ok(Self {
                 engine: Arc::new(engine),
-                signing_key,
-                keyring,
                 permits: Arc::new(Semaphore::new(MAX_EMBEDDED_WORKERS)),
                 tenants: Mutex::new(BTreeMap::new()),
             })
@@ -238,84 +212,37 @@ mod embedded {
             queue
         }
 
-        /// The analytics settings handed to [`crate::core::CellCore::enable_analytics`].
-        #[must_use]
-        pub fn olap(&self) -> Olap {
-            Olap {
-                signing_key: Some(self.signing_key.clone()),
-                engine: Some("datafusion".to_owned()),
-            }
-        }
-
-        /// Execute one cell-signed analytics engine call in-process on a bounded
-        /// blocking worker thread.
+        /// Execute one analytics operation on behalf of the cell's bound tenant.
         pub(crate) async fn execute(
             &self,
             http: &reqwest::Client,
-            call: &Value,
-            now_ms: u64,
+            tenant: TenantId,
+            call: &EngineCall,
         ) -> EngineAnswer {
-            let Some(op) = call.get("op").and_then(Value::as_str) else {
-                return refusal_answer(400, "analytics.invalid", "missing operation");
-            };
-            let body = call.get("body").and_then(Value::as_str).unwrap_or_default();
-            let credential = call
-                .get("credential")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let verified = match self
-                .keyring
-                .verify_head(credential, op, now_ms)
-                .and_then(|head| head.body(body.as_bytes()))
-            {
-                Ok(tenant) => tenant,
-                Err(denied) => {
-                    tracing::warn!(
-                        op,
-                        reason = denied.label(),
-                        "embedded analytics refused credential"
-                    );
-                    return unauthorized();
-                }
-            };
-            let timeout = if op == "land" || op == "store" {
-                TRANSFER_TIMEOUT
-            } else {
-                ENGINE_TIMEOUT
-            };
-            let deadline = tokio::time::Instant::now() + timeout;
-            let Ok(Ok(tenant_permit)) =
-                tokio::time::timeout_at(deadline, self.tenant_queue(&verified).acquire_owned()).await
-            else {
-                return busy();
-            };
-            let Ok(Ok(global_permit)) =
-                tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await
-            else {
-                return busy();
-            };
-            let engine = Arc::clone(&self.engine);
+            let op = call.op.as_str();
+            let timeout = if op == "land" || op == "store" { TRANSFER_TIMEOUT } else { ENGINE_TIMEOUT };
             let http = http.clone();
             let handle = tokio::runtime::Handle::current();
             let op_owned = op.to_owned();
-            let body_owned = body.to_owned();
-            let cancellation = Cancellation::default();
-            let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-            let mut worker = tokio::task::spawn_blocking(move || {
-                let _permits = (tenant_permit, global_permit);
-                cancellation.run(|| {
-                    dispatch(&engine, &http, &handle, &verified, &op_owned, &body_owned, &cancellation)
-                })
-            });
-            let joined = tokio::time::timeout_at(deadline, &mut worker).await;
+            let body_owned = call.body.clone();
+            let scoped_tenant = tenant.clone();
+            let joined = self.run(tenant, timeout, move |engine, cancellation| {
+                let transfers = PresignedTransfers { http: &http, handle: &handle, cancellation };
+                dispatch(engine, &transfers, &scoped_tenant, &op_owned, body_owned.as_bytes())
+            }).await;
             match joined {
-                Ok(Ok(DispatchOutcome::Json(status, text))) => {
+                Ok(Reply::Json(status, text)) => {
                     if status != 200 {
                         tracing::error!(op, status, "embedded analytics answered");
                     }
                     EngineAnswer::Answer(status, text)
                 }
-                Ok(Ok(DispatchOutcome::Export(content_type, file))) => {
+                Ok(Reply::Export(export)) => {
+                    let content_type = export.content_type;
+                    let file = match export.open() {
+                        Ok(file) => file,
+                        Err(error) => return refusal_answer(503, "analytics.unavailable", &error.to_string()),
+                    };
                     let chunks = futures::stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
                         let mut bytes = vec![0_u8; UPLOAD_CHUNK_BYTES];
                         let read = file.read(&mut bytes).await?;
@@ -324,14 +251,48 @@ mod embedded {
                     });
                     stream_answer(call, content_type.to_owned(), chunks)
                 }
-                Ok(Err(error)) => {
-                    tracing::error!(op, error = %error, "embedded analytics worker panicked");
-                    refusal_answer(500, "analytics.engine", "embedded analytics worker failed")
+                Err(error) => {
+                    tracing::warn!(op, %error, "embedded analytics call failed");
+                    refusal_answer(503, "analytics.busy", "the analytics engine did not finish in time")
                 }
-                Err(_elapsed) => {
+            }
+        }
+
+        pub(crate) async fn frontier(&self, request: FrontierRequest) -> Result<u64> {
+            self.run(request.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| engine.frontier(&request))
+                .await?
+                .map(|answer| answer.frontier)
+                .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
+        }
+
+        pub(crate) async fn append(&self, batch: SyncRequest) -> Result<u64> {
+            self.run(batch.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| engine.sync(&batch))
+                .await?
+                .map(|answer| answer.frontier)
+                .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
+        }
+
+        async fn run<T: Send + 'static>(
+            &self,
+            tenant: TenantId,
+            timeout: Duration,
+            work: impl FnOnce(&Engine, &Cancellation) -> T + Send + 'static,
+        ) -> Result<T> {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let tenant_permit = tokio::time::timeout_at(deadline, self.tenant_queue(&tenant).acquire_owned()).await??;
+            let global_permit = tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await??;
+            let engine = Arc::clone(&self.engine);
+            let cancellation = Cancellation::default();
+            let _cancel_on_drop = CancelOnDrop(cancellation.clone());
+            let mut worker = tokio::task::spawn_blocking(move || {
+                let _permits = (tenant_permit, global_permit);
+                cancellation.run(|| work(&engine, &cancellation))
+            });
+            match tokio::time::timeout_at(deadline, &mut worker).await {
+                Ok(result) => Ok(result?),
+                Err(elapsed) => {
                     worker.abort();
-                    tracing::error!(op, "embedded analytics call timed out");
-                    busy()
+                    Err(elapsed.into())
                 }
             }
         }
@@ -359,67 +320,6 @@ mod embedded {
         Ok(Some(created))
     }
 
-    fn ephemeral_credentials() -> Result<(String, Keyring)> {
-        let mut seed = [0_u8; 32];
-        let (left, right) = seed.split_at_mut(16);
-        left.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        right.copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        let signing_key = format!("embedded:{}", URL_SAFE_NO_PAD.encode(seed));
-        let issuer = Issuer::parse(&signing_key)
-            .map_err(|error| anyhow!("build embedded OLAP issuer: {error}"))?;
-        let keyring = Keyring::parse(&issuer.public_spec())
-            .map_err(|error| anyhow!("build embedded OLAP keyring: {error}"))?;
-        Ok((signing_key, keyring))
-    }
-
-    enum DispatchOutcome {
-        Json(u16, String),
-        Export(&'static str, std::fs::File),
-    }
-
-    trait Scoped {
-        fn tenant(&self) -> &TenantId;
-    }
-
-    macro_rules! scoped {
-        ($($request:ty),*) => {$(
-            impl Scoped for $request {
-                fn tenant(&self) -> &TenantId {
-                    &self.tenant
-                }
-            }
-        )*};
-    }
-
-    scoped!(
-        FrontierRequest,
-        SyncRequest,
-        EvaluateRequest,
-        MembersRequest,
-        ProfileRequest,
-        PageRequest,
-        LineageRequest,
-        ExportRequest
-    );
-
-    impl Scoped for LandRequest {
-        fn tenant(&self) -> &TenantId {
-            &self.load.tenant
-        }
-    }
-
-    impl Scoped for SettleRequest {
-        fn tenant(&self) -> &TenantId {
-            &self.land.load.tenant
-        }
-    }
-
-    impl Scoped for StoreBody {
-        fn tenant(&self) -> &TenantId {
-            &self.request().land.load.tenant
-        }
-    }
-
     fn refusal(code: &str, detail: &str) -> EngineRefusal {
         EngineRefusal {
             code: code.to_owned(),
@@ -435,103 +335,19 @@ mod embedded {
         EngineAnswer::Answer(status, refusal_json(code, detail))
     }
 
-    fn unauthorized() -> EngineAnswer {
-        refusal_answer(401, "analytics.unauthorized", "the caller is not the cell")
+    struct PresignedTransfers<'a> {
+        http: &'a reqwest::Client,
+        handle: &'a tokio::runtime::Handle,
+        cancellation: &'a Cancellation,
     }
 
-    fn busy() -> EngineAnswer {
-        EngineAnswer::Answer(503, json!({"code": "analytics.busy"}).to_string())
-    }
-
-    fn parse_scoped<T: DeserializeOwned + Scoped>(
-        body: &str,
-        tenant: &TenantId,
-    ) -> Result<T, DispatchOutcome> {
-        let parsed: T = serde_json::from_str(body).map_err(|error| {
-            DispatchOutcome::Json(400, refusal_json("analytics.invalid", &error.to_string()))
-        })?;
-        if parsed.tenant() != tenant {
-            return Err(DispatchOutcome::Json(
-                401,
-                refusal_json("analytics.unauthorized", "the caller is not the cell"),
-            ));
+    impl Transfers for PresignedTransfers<'_> {
+        fn download(&self, url: &str, file: std::fs::File) -> EngineOutcome<()> {
+            self.handle.block_on(transfer(self.cancellation, download_to_file(self.http, url, file)))
         }
-        Ok(parsed)
-    }
 
-    fn answer_json<T: DeserializeOwned + Scoped, R: Serialize>(
-        body: &str,
-        tenant: &TenantId,
-        operation: impl FnOnce(T) -> EngineOutcome<R>,
-    ) -> DispatchOutcome {
-        let parsed = match parse_scoped::<T>(body, tenant) {
-            Ok(parsed) => parsed,
-            Err(outcome) => return outcome,
-        };
-        match operation(parsed) {
-            Ok(result) => match serde_json::to_string(&result) {
-                Ok(text) => DispatchOutcome::Json(200, text),
-                Err(error) => {
-                    DispatchOutcome::Json(500, refusal_json("analytics.engine", &error.to_string()))
-                }
-            },
-            Err(refused) => DispatchOutcome::Json(
-                norn_cell_do::olap::refusal_status(&refused.code),
-                serde_json::to_string(&refused).unwrap_or_else(|_e| String::from("{}")),
-            ),
-        }
-    }
-
-    fn dispatch(
-        engine: &Engine,
-        http: &reqwest::Client,
-        handle: &tokio::runtime::Handle,
-        tenant: &TenantId,
-        op: &str,
-        body: &str,
-        cancellation: &Cancellation,
-    ) -> DispatchOutcome {
-        let backend: &dyn AnalyticalEngine = engine;
-        match op {
-            "frontier" => answer_json(body, tenant, |r: FrontierRequest| {
-                backend.mirror_frontier(&r)
-            }),
-            "sync" => answer_json(body, tenant, |r: SyncRequest| backend.mirror_sync(&r)),
-            "evaluate" => answer_json(body, tenant, |r: EvaluateRequest| {
-                dispatch_evaluate(backend, &r)
-            }),
-            "members" => answer_json(body, tenant, |r: MembersRequest| {
-                dispatch_members(backend, &r)
-            }),
-            "profile" => answer_json(body, tenant, |r: ProfileRequest| {
-                backend.profile_objects(&r)
-            }),
-            "page" => answer_json(body, tenant, |r: PageRequest| backend.query_page(&r)),
-            "lineage" => answer_json(body, tenant, |r: LineageRequest| backend.query_lineage(&r)),
-            "land" => answer_json(body, tenant, |r: LandRequest| {
-                backend.land_dataset(&r, &mut |file| {
-                    handle.block_on(transfer(cancellation, download_to_file(http, &r.load.file.url, file)))
-                })
-            }),
-            "settle" => answer_json(body, tenant, |r: SettleRequest| backend.settle_dataset(&r)),
-            "store" => answer_json(body, tenant, |r: StoreBody| {
-                let request = r.request();
-                let sha256 =
-                    |file: Option<&LandedFile>| file.map_or_default(|file| file.sha256.clone());
-                let (data_sha256, held_sha256) = (
-                    sha256(request.landed.data.as_ref()),
-                    sha256(request.landed.held.as_ref()),
-                );
-                let (data_url, held_url) = (request.data.url.clone(), request.held.url.clone());
-                backend.store_dataset(&r, &mut |data, held| {
-                    handle.block_on(transfer(cancellation, async {
-                        upload_from_file(http, &data_url, data, &data_sha256).await?;
-                        upload_from_file(http, &held_url, held, &held_sha256).await
-                    }))
-                })
-            }),
-            "export" => export_file(backend, tenant, body),
-            _ => DispatchOutcome::Json(404, refusal_json("analytics.unknown", "no such operation")),
+        fn upload(&self, url: &str, path: &Path, digest: &str) -> EngineOutcome<()> {
+            self.handle.block_on(transfer(self.cancellation, upload_from_file(self.http, url, path, digest)))
         }
     }
 
@@ -542,36 +358,6 @@ mod embedded {
         tokio::select! {
             () = cancellation.cancelled() => Err(refusal("analytics.busy", "the transfer was cancelled")),
             result = work => result,
-        }
-    }
-
-    fn export_file(
-        backend: &dyn AnalyticalEngine,
-        tenant: &TenantId,
-        body: &str,
-    ) -> DispatchOutcome {
-        let parsed = match parse_scoped::<ExportRequest>(body, tenant) {
-            Ok(parsed) => parsed,
-            Err(outcome) => return outcome,
-        };
-        let content_type = match parsed.format {
-            ExportFormat::Parquet => "application/vnd.apache.parquet",
-            ExportFormat::Jsonl => "application/x-ndjson",
-        };
-        let path = match backend.export_dataset(&parsed) {
-            Ok(path) => path,
-            Err(refused) => {
-                return DispatchOutcome::Json(
-                    norn_cell_do::olap::refusal_status(&refused.code),
-                    serde_json::to_string(&refused).unwrap_or_else(|_e| String::from("{}")),
-                );
-            }
-        };
-        let opened = std::fs::File::open(&path);
-        let _removed = std::fs::remove_file(&path);
-        match opened {
-            Ok(file) => DispatchOutcome::Export(content_type, file),
-            Err(error) => DispatchOutcome::Json(503, refusal_json("analytics.unavailable", &error.to_string())),
         }
     }
 
@@ -686,10 +472,11 @@ mod embedded {
     use std::sync::Arc;
 
     use anyhow::Result;
-    use serde_json::Value;
+    use norn_api::analytics_routes::EngineCall;
+    use norn_cell::analytics::TenantId;
 
     use super::{EngineAnswer, unavailable};
-    use crate::config::{HostConfig, Olap};
+    use crate::config::HostConfig;
 
     /// Placeholder when built without the `datafusion` feature.
     #[derive(Debug)]
@@ -698,19 +485,6 @@ mod embedded {
     }
 
     impl EmbeddedOlap {
-        /// The analytics settings (never constructed without `datafusion`).
-        #[must_use]
-        #[allow(
-            clippy::unused_self,
-            reason = "matches the datafusion-enabled EmbeddedOlap::olap signature"
-        )]
-        pub fn olap(&self) -> Olap {
-            Olap {
-                signing_key: None,
-                engine: None,
-            }
-        }
-
         #[allow(
             clippy::unused_self,
             reason = "matches the datafusion-enabled EmbeddedOlap::execute signature"
@@ -718,8 +492,8 @@ mod embedded {
         pub(crate) fn execute(
             &self,
             _http: &reqwest::Client,
-            _call: &Value,
-            _now_ms: u64,
+            _tenant: TenantId,
+            _call: &EngineCall,
         ) -> std::future::Ready<EngineAnswer> {
             std::future::ready(unavailable())
         }
@@ -739,7 +513,7 @@ pub use embedded::{EmbeddedOlap, shared};
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
     use norn_api::compose_routes::COMPOSE_ENGINE_AVAILABLE;
-    use norn_api::olap_credential::Issuer;
+    use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::TenantId;
     use norn_cell::analytics::datafusion::Settings;
     use norn_cell::compose::{ComposeInputView, ComposeLimits, compose_views};
@@ -748,7 +522,6 @@ mod tests {
     use super::{EmbeddedOlap, EngineAnswer, execute};
     use crate::config::HostConfig;
 
-    const NOW: u64 = 1_770_000_000_000;
     const FR: &str = r#"{"tenant":"{T}","world":"main","links":[],"modelPin":"m1","tables":[{"name":"t.Sale","pin":"p1","columns":[{"id":"region","kind":"text","nullable":false},{"id":"amount","kind":"decimal","scale":2,"nullable":false},{"id":"at","kind":"timestamp","nullable":false}]}]}"#;
     const SY: &str = r#"{"tenant":"{T}","world":"main","after":0,"through":1,"modelPin":"m1","schemaPins":{"t.Sale":"p1"},"links":[],"rows":[{"table":"t.Sale","objectType":"t.Sale","id":"s1","version":1,"commitSeq":1,"scope":"org_a/prod","model":"m1","bad":false,"values":[{"t":"text","v":"eu"},{"t":"number","v":"12.50"},{"t":"instant","v":{"text":"2025-01-02T00:00:00Z","secs":1735776000,"nanos":0}}]}]}"#;
     const EV: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"inlineMembers":10,"modelPin":"m1","query":{"filters":[],"window":{"column":"at","start":[1735689600,0],"end":[1738368000,0]},"dimensions":[{"kind":"column","column":"region"}],"operands":[{"column":"amount","filters":[]}]}}"#;
@@ -766,15 +539,14 @@ mod tests {
             threads: 1,
         };
         let e = EmbeddedOlap::new(cfg).expect("embedded");
-        let i = Issuer::parse(e.olap().signing_key.as_deref().expect("k")).expect("iss");
         let (hc, http) = (HostConfig::default(), reqwest::Client::new());
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
             let b = tpl.replace("{T}", bt.as_str());
-            let cred = i.mint(t, op, b.as_bytes(), NOW);
-            let st = (op == "export").then(|| json!({"x-norn": "1"}));
-            let c = json!({"op": op, "body": b, "credential": cred, "stream": st});
+            let stream = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
+            let c = EngineCall { op: op.to_owned(), digest: String::new(), body: b, stream, credential: None };
+            let tenant = t.clone();
             let (hc, e, http) = (&hc, &e, &http);
-            async move { execute(hc, Some(e), http, &c, NOW).await }
+            async move { execute(hc, Some(e), http, tenant, &c).await }
         };
         let run = |t: &TenantId, op: &'static str, tpl: &'static str| {
             let fut = call(t, t, op, tpl);
@@ -795,7 +567,7 @@ mod tests {
         let fr = run(&t1, "frontier", FR).await;
         assert_eq!(fr, (200, json!({"frontier": 0})));
         assert_eq!(run(&t1, "sync", SY).await.0, 200);
-        let cat = format!("t/{}/catalog.json", t1.as_str());
+        let cat = format!("t/{}/catalog.redb", t1.as_str());
         assert!(root.join(cat).is_file());
         let ev = run(&t1, "evaluate", EV).await;
         let tot = ev.1.pointer("/buckets/0/totals/0").and_then(Value::as_str);
@@ -807,8 +579,10 @@ mod tests {
         let n = pg.1.get("rows").and_then(Value::as_array).map(Vec::len);
         assert_eq!((pg.0, n), (200, Some(1)));
         let out = call(&t1, &t1, "export", EX).await;
-        let ok = matches!(out, EngineAnswer::Stream(r) if r.status() == 200
-            && String::from_utf8_lossy(r.body()).contains("\"eu\""));
+        let EngineAnswer::Stream(response) = out else { panic!("expected an export") };
+        let (status, _, mut chunks) = response.into_parts();
+        let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. })
+            if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
         let bad = call(&t2, &t1, "frontier", FR).await;
         assert!(ok && matches!(bad, EngineAnswer::Answer(401, _)));
         let vs: Vec<ComposeInputView> = serde_json::from_str(CV).expect("cv");

@@ -144,7 +144,8 @@ fn build_bounded_solver_config(
     if let Some(tol) = w.integrality_tolerance {
         if tol > cfg.integrality_tolerance {
             return Err(invalid_problem(format!(
-                "integralityTolerance must be at most {}", cfg.integrality_tolerance
+                "integralityTolerance must be at most {}",
+                cfg.integrality_tolerance
             )));
         }
         cfg.integrality_tolerance = validate_tolerance("integralityTolerance", tol)?;
@@ -351,16 +352,16 @@ fn lower_cvars(cvars: &[OptimizeCvarConstraint]) -> Vec<CvarConstraint> {
         .collect()
 }
 
-fn derive_economics(
-    wire: &OptimizeDecisionEconomics,
-) -> Result<DecisionEconomicsPolicy, Refusal> {
+fn derive_economics(wire: &OptimizeDecisionEconomics) -> Result<DecisionEconomicsPolicy, Refusal> {
     let flat_fields = [
         wire.tier.is_some(),
         wire.enforced_value.is_some(),
         wire.rationale.is_some(),
     ];
     if flat_fields.contains(&true) && flat_fields.contains(&false) {
-        return Err(invalid_problem("tier, enforcedValue, and rationale must be supplied together"));
+        return Err(invalid_problem(
+            "tier, enforcedValue, and rationale must be supplied together",
+        ));
     }
     let safety_floor = if let Some(floor) = &wire.safety_floor {
         let tier = parse_priority_tier(&floor.tier).map_err(invalid_problem)?;
@@ -389,7 +390,8 @@ fn derive_economics(
         underage_cost: wire.underage_cost,
         overage_cost: wire.overage_cost,
         safety_floor,
-    }).map_err(|refusal| economics_refusal(&refusal))
+    })
+    .map_err(|refusal| economics_refusal(&refusal))
 }
 
 fn economics_refusal(refusal: &EconomicsRefusal) -> Refusal {
@@ -478,7 +480,10 @@ fn solve_lexicographic_request(
             let tier = parse_priority_tier(&stage.tier)?;
             let epsilon_tolerance = stage.epsilon_tolerance.unwrap_or(0.0);
             if tier.is_hard_non_compensatory() && epsilon_tolerance != 0.0 {
-                return Err(format!("epsilonTolerance must be zero on the {} tier", tier.as_str()));
+                return Err(format!(
+                    "epsilonTolerance must be zero on the {} tier",
+                    tier.as_str()
+                ));
             }
             Ok(LexicographicStage {
                 tier,
@@ -514,10 +519,14 @@ fn certify_cvars(
     cvars
         .iter()
         .map(|cvar| {
-            let certificate = evaluate_cvar_certificate(cvar, solution, config.feasibility_tolerance)
-                .map_err(|err| err.to_string())?;
+            let certificate =
+                evaluate_cvar_certificate(cvar, solution, config.feasibility_tolerance)
+                    .map_err(|err| err.to_string())?;
             if !certificate.satisfied {
-                return Err(format!("solution does not satisfy CVaR constraint `{}`", cvar.name));
+                return Err(format!(
+                    "solution does not satisfy CVaR constraint `{}`",
+                    cvar.name
+                ));
             }
             Ok(certificate)
         })

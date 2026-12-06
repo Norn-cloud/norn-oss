@@ -47,6 +47,9 @@ use crate::egress::perform;
 use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
 
+#[cfg(feature = "datafusion")]
+mod mirror;
+
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
 /// The header the router names the cell's scope in, `[orgId, environmentId]`.
@@ -61,6 +64,21 @@ pub const LARGE_BODY_PATHS: &[&str] = &[
     "/v1/cell/definitions:plan",
     "/v1/cell/definitions:apply",
 ];
+
+pub(crate) fn request_body_limit(path: &str, method: &http::Method) -> usize {
+    if *method == http::Method::PUT
+        && matches!(
+            norn_api::definition_staging::parse_stage_route(path),
+            Some(norn_api::definition_staging::StageRoute::Part(_, _))
+        )
+    {
+        norn_api::definition_staging::MAX_STAGE_PART_BYTES.saturating_mul(2)
+    } else if LARGE_BODY_PATHS.contains(&path) {
+        MAX_PROVISION_BODY
+    } else {
+        MAX_BODY
+    }
+}
 /// How long a guard or recovery wake waits (`wake.mjs` `RECOVERY_MS`).
 pub const RECOVERY_MS: u64 = 60_000;
 /// A failed cold open is not retried sooner (`OPEN_RETRY_MS`).
@@ -236,6 +254,8 @@ pub struct CellActor {
     live: crate::live::Sockets,
     http: crate::egress::Outbound,
     olap: Option<Arc<EmbeddedOlap>>,
+    #[cfg(feature = "datafusion")]
+    mirror: mirror::Work,
     /// The wake's conformance seams.
     #[cfg(feature = "conformance")]
     pub(crate) seam: crate::conformance::WakeSeam,
@@ -292,6 +312,8 @@ impl Actor for CellActor {
             live: crate::live::Sockets::default(),
             http,
             olap,
+            #[cfg(feature = "datafusion")]
+            mirror: mirror::Work::default(),
             #[cfg(feature = "conformance")]
             seam: crate::conformance::WakeSeam::default(),
             instance: uuid::Uuid::new_v4().to_string(),
@@ -447,11 +469,7 @@ impl CellActor {
             ).into();
         }
         let path = req.uri().path().to_owned();
-        let limit = if LARGE_BODY_PATHS.contains(&path.as_str()) {
-            MAX_PROVISION_BODY
-        } else {
-            MAX_BODY
-        };
+        let limit = request_body_limit(&path, req.method());
         if req.body().len() > limit {
             return refusal(
                 413,
@@ -674,11 +692,8 @@ impl CellActor {
         };
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
-        let olap = if self.config.olap_url.is_some() {
-            Some(self.config.olap())
-        } else {
-            self.olap.as_deref().map(EmbeddedOlap::olap)
-        };
+        let olap = self.config.olap_url.as_ref().map(|_| self.config.olap());
+        let embedded = olap.is_none() && self.olap.is_some();
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
@@ -688,7 +703,9 @@ impl CellActor {
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
                 }
-                if let Some(olap) = olap
+                if embedded {
+                    core.enable_embedded_analytics();
+                } else if let Some(olap) = olap
                     && let Err(error) = core.enable_analytics(&olap)
                 {
                     tracing::error!(error = %error, "analytics not enabled");
@@ -776,13 +793,16 @@ impl CellActor {
         self.alarm.set_earliest(ctx, signed(at.max(now))).await
     }
 
-    async fn opened(&self, ctx: &Ctx<Self>, now: u64) -> Result<()> {
+    async fn opened(self: &Arc<Self>, ctx: &Ctx<Self>, now: u64) -> Result<()> {
         if !self.serving().await? {
             return Ok(());
         }
         let _decision = self.deadline_lock().await;
         let next = self.next_due(now).await?;
-        self.earliest(ctx, next, now).await
+        self.earliest(ctx, next, now).await?;
+        #[cfg(feature = "datafusion")]
+        self.schedule_mirror(ctx);
+        Ok(())
     }
 
     /// Before a request that may write: the guard wake is durable first.
@@ -975,7 +995,7 @@ impl CellActor {
     /// Run the cell's engine calls until it answers (`Cell.settle`).
     async fn settle(&self, call: &Call, mut reply: Reply) -> Result<Settled> {
         let mut steps = 0;
-        while let Some(engine) = reply.engine.take() {
+        while let Some((tenant, engine)) = reply.engine.take() {
             if steps >= ENGINE_STEPS {
                 return Ok(Settled::Reply(Reply {
                     status: 503,
@@ -984,18 +1004,12 @@ impl CellActor {
                 }));
             }
             steps = steps.saturating_add(1);
-            let parsed: Value = serde_json::from_str(&engine).context("a malformed engine call")?;
-            let credential_now = if self.config.conformance {
-                call.now_ms
-            } else {
-                now_ms()
-            };
             let (status, body) = match crate::olap::execute(
                 &self.config,
                 self.olap.as_deref(),
                 &self.http.any,
-                &parsed,
-                credential_now,
+                tenant,
+                &engine,
             )
             .await
             {
@@ -1011,7 +1025,7 @@ impl CellActor {
                         resumed.now_ms = now_ms();
                     }
                     match slot.core.as_mut() {
-                        Some(core) => core.resume_engine(&resumed, &engine, status, body),
+                        Some(core) => core.resume_engine(&resumed, engine, status, body),
                         None => Reply {
                             status: 503,
                             body: "{}".to_owned(),
@@ -1026,6 +1040,8 @@ impl CellActor {
 
     /// After a commit, every live subscription on this actor is answered again.
     pub fn publish(self: &Arc<Self>, ctx: &Ctx<Self>) {
+        #[cfg(feature = "datafusion")]
+        self.schedule_mirror(ctx);
         if self.live.is_empty() {
             return;
         }

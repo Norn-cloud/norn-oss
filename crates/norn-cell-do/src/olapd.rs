@@ -71,15 +71,10 @@ use norn_api::clock::Clock;
 use norn_api::olap_credential::{Denied, Verified};
 #[cfg(feature = "duckdb")]
 use norn_cell::analytics::engine::{Engine as DuckDbEngine, Settings as DuckDbSettings};
-use norn_cell::analytics::{
-    AnalyticalEngine, AnalyticalEngineId, EngineOutcome, EngineRefusal, EvaluateRequest,
-    ExportRequest, FrontierRequest, LandRequest, LandResponse, LineageRequest, MembersRequest,
-    PageRequest, ProfileRequest, SettleRequest, StoreBody, SyncRequest, TenantId,
-    dispatch_evaluate, dispatch_members,
-};
+use norn_cell::analytics::{AnalyticalEngine, AnalyticalEngineId, EngineOutcome, EngineRefusal, TenantId};
 use norn_kernel::LogicalTime;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+
+use crate::olap::dispatch::{Export, Reply, Transfers, dispatch};
 
 mod admission;
 mod transport;
@@ -513,50 +508,6 @@ impl Gate {
     }
 }
 
-/// A request that reads or writes one tenant's database.
-trait Scoped {
-    fn tenant(&self) -> &TenantId;
-}
-
-macro_rules! scoped {
-    ($($request:ty),*) => {$(
-        impl Scoped for $request {
-            fn tenant(&self) -> &TenantId {
-                &self.tenant
-            }
-        }
-    )*};
-}
-
-scoped!(
-    FrontierRequest,
-    SyncRequest,
-    EvaluateRequest,
-    MembersRequest,
-    ProfileRequest,
-    PageRequest,
-    LineageRequest,
-    ExportRequest
-);
-
-impl Scoped for LandRequest {
-    fn tenant(&self) -> &TenantId {
-        &self.load.tenant
-    }
-}
-
-impl Scoped for StoreBody {
-    fn tenant(&self) -> &TenantId {
-        &self.request().land.load.tenant
-    }
-}
-
-impl Scoped for SettleRequest {
-    fn tenant(&self) -> &TenantId {
-        &self.land.load.tenant
-    }
-}
-
 /// DEV-ONE-WRITE-1: head and body go out in one write with
 /// `TCP_NODELAY`, so an answer never waits for the client's delayed ACK.
 fn respond(stream: &TcpStream, status: u16, kind: &str, body: &[u8]) -> std::io::Result<()> {
@@ -677,27 +628,30 @@ fn preadmit(
 
 /// An admitted call, routed by its path.
 fn route(call: &Call<'_>, engine: &dyn AnalyticalEngine, gate: &Gate) -> std::io::Result<()> {
-    match call.request.path.as_str() {
-        "/v1/frontier" => call.answer(|r: FrontierRequest| engine.mirror_frontier(&r)),
-        "/v1/sync" => call.answer(|r: SyncRequest| engine.mirror_sync(&r)),
-        "/v1/evaluate" => call.answer(|r: EvaluateRequest| dispatch_evaluate(engine, &r)),
-        "/v1/members" => call.answer(|r: MembersRequest| dispatch_members(engine, &r)),
-        "/v1/profile" => call.answer(|r: ProfileRequest| engine.profile_objects(&r)),
-        "/v1/page" => call.answer(|r: PageRequest| engine.query_page(&r)),
-        "/v1/lineage" => call.answer(|r: LineageRequest| engine.query_lineage(&r)),
-        "/v1/land" => call.answer(|r: LandRequest| land(engine, &gate.http, &r)),
-        "/v1/settle" => call.answer(|r: SettleRequest| settle(engine, &r)),
-        "/v1/store" => call.answer(|r: StoreBody| {
-            let stored = store(engine, &gate.http, &r);
-            gate.seam.stored(call.tenant, stored.is_ok());
-            stored
-        }),
-        "/v1/export" => export(call, engine),
-        _ => refuse(
-            call.stream,
-            404,
-            &refusal("analytics.unknown", "no such operation"),
-        ),
+    let op = call.request.path.strip_prefix("/v1/").unwrap_or_default();
+    match dispatch(engine, gate, call.tenant, op, &call.request.body) {
+        Reply::Json(401, _) => unauthorized(call.stream, Denied::OtherTenant),
+        Reply::Json(status, text) => {
+            if status != 200 {
+                let _logged = writeln!(std::io::stderr(), "norn-olapd: refused {status}: {text}");
+            }
+            respond(call.stream, status, "application/json", text.as_bytes())
+        }
+        Reply::Export(file) => export(call.stream, &file),
+    }
+}
+
+impl Transfers for Gate {
+    fn download(&self, url: &str, file: std::fs::File) -> EngineOutcome<()> {
+        download(&self.http, url, file)
+    }
+
+    fn upload(&self, url: &str, path: &std::path::Path, digest: &str) -> EngineOutcome<()> {
+        upload(&self.http, url, path, digest)
+    }
+
+    fn stored(&self, tenant: &TenantId, stored: bool) {
+        self.seam.stored(tenant, stored);
     }
 }
 
@@ -724,54 +678,11 @@ struct Call<'a> {
     tenant: &'a TenantId,
 }
 
-impl Call<'_> {
-    /// The typed request, when it parses and names the credential's tenant.
-    /// `Err` holds the refusal already sent.
-    fn parse<T: DeserializeOwned + Scoped>(&self) -> Result<T, std::io::Result<()>> {
-        let parsed: T = serde_json::from_slice(&self.request.body).map_err(|error| {
-            refuse(
-                self.stream,
-                400,
-                &refusal("analytics.invalid", &error.to_string()),
-            )
-        })?;
-        if parsed.tenant() != self.tenant {
-            return Err(unauthorized(self.stream, Denied::OtherTenant));
-        }
-        Ok(parsed)
-    }
-
-    fn answer<T: DeserializeOwned + Scoped, R: Serialize>(
-        &self,
-        operation: impl FnOnce(T) -> EngineOutcome<R>,
-    ) -> std::io::Result<()> {
-        let parsed = match self.parse::<T>() {
-            Ok(parsed) => parsed,
-            Err(sent) => return sent,
-        };
-        match operation(parsed) {
-            Ok(result) => match serde_json::to_string(&result) {
-                Ok(body) => respond(self.stream, 200, "application/json", body.as_bytes()),
-                Err(error) => refuse(
-                    self.stream,
-                    500,
-                    &refusal("analytics.engine", &error.to_string()),
-                ),
-            },
-            Err(refused) => refuse(self.stream, status_of(&refused), &refused),
-        }
-    }
-}
-
 fn refusal(code: &str, detail: &str) -> EngineRefusal {
     EngineRefusal {
         code: code.to_owned(),
         detail: detail.to_owned(),
     }
-}
-
-fn status_of(refused: &EngineRefusal) -> u16 {
-    crate::olap::refusal_status(&refused.code)
 }
 
 /// Every refusal is answered to the cell, which maps it to its own, and
@@ -897,85 +808,17 @@ fn upload(
     }
 }
 
-/// MANIFEST-LAND-1: land the presigned source in a fresh attempt the engine
-/// mints, downloading it into the attempt's own source file. The engine
-/// holds the attempt throughout; a failed landing removes it.
-fn land(
-    engine: &dyn AnalyticalEngine,
-    http: &ureq::Agent,
-    request: &LandRequest,
-) -> EngineOutcome<LandResponse> {
-    engine.land_dataset(request, &mut |file| {
-        download(http, &request.load.file.url, file)
-    })
-}
-
-/// MANIFEST-LAWS-1: settle an attempt's residue rows. The engine's settle
-/// takes the attempt by its token and owns its cleanup: a refused settle
-/// removes the attempt it took, and nothing else.
-fn settle(engine: &dyn AnalyticalEngine, request: &SettleRequest) -> EngineOutcome<LandResponse> {
-    engine.settle_dataset(request)
-}
-
-/// MANIFEST-LAND-1: send an attempt's landed files to their content-addressed
-/// objects, each only if the bytes sent are its answered digest, then keep
-/// them for the dataset's cache identity. The engine's store owns the
-/// attempt's cleanup; nothing here removes anything.
-fn store(
-    engine: &dyn AnalyticalEngine,
-    http: &ureq::Agent,
-    body: &StoreBody,
-) -> EngineOutcome<Box<serde_json::value::RawValue>> {
-    let request = body.request();
-    let sha256 = |file: Option<&norn_cell::analytics::LandedFile>| {
-        file.map_or_default(|file| file.sha256.clone())
-    };
-    let (data_sha256, held_sha256) = (
-        sha256(request.landed.data.as_ref()),
-        sha256(request.landed.held.as_ref()),
+/// Stream the scratch export, whose owner removes it on drop.
+fn export(stream: &TcpStream, export: &Export) -> std::io::Result<()> {
+    let mut file = export.open()?;
+    let length = file.metadata()?.len();
+    let kind = export.content_type;
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncache-control: no-store\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
     );
-    engine.store_dataset(body, &mut |data, held| {
-        upload(http, &request.data.url, data, &data_sha256)?;
-        upload(http, &request.held.url, held, &held_sha256)
-    })
-}
-
-/// Export into a scratch file, stream it as the body, then delete it.
-fn export(call: &Call<'_>, engine: &dyn AnalyticalEngine) -> std::io::Result<()> {
-    let stream = call.stream;
-    let parsed: ExportRequest = match serde_json::from_slice(&call.request.body) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return refuse(
-                stream,
-                400,
-                &refusal("analytics.invalid", &error.to_string()),
-            );
-        }
-    };
-    if parsed.tenant() != call.tenant {
-        return unauthorized(stream, Denied::OtherTenant);
-    }
-    let kind = match parsed.format {
-        norn_cell::analytics::ExportFormat::Parquet => "application/vnd.apache.parquet",
-        norn_cell::analytics::ExportFormat::Jsonl => "application/x-ndjson",
-    };
-    let path = match engine.export_dataset(&parsed) {
-        Ok(path) => path,
-        Err(refused) => return refuse(stream, status_of(&refused), &refused),
-    };
-    let sent = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::open(&path)?;
-        let length = file.metadata()?.len();
-        let head = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncache-control: no-store\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
-        );
-        stream.set_nodelay(true)?;
-        let mut out = Deadlined::new(stream, write_budget(length))?;
-        out.write_all(head.as_bytes())?;
-        std::io::copy(&mut file, &mut out)?;
-        out.flush()
-    })();
-    let _removed = std::fs::remove_file(&path);
-    sent
+    stream.set_nodelay(true)?;
+    let mut out = Deadlined::new(stream, write_budget(length))?;
+    out.write_all(head.as_bytes())?;
+    std::io::copy(&mut file, &mut out)?;
+    out.flush()
 }

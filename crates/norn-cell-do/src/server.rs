@@ -2283,14 +2283,25 @@ fn access_document<E: SqlEngine>(
     let mut collections = BTreeMap::new();
     for object_type in object_types {
         let decisions = CAPABILITIES.map(|(capability, _)| {
-            let access = collection_access(host.scope(), &caller.subject_id, capability, object_type);
-            host.read_access(&scope, &ReadRequest { capability, access: &access }).is_ok()
+            let access =
+                collection_access(host.scope(), &caller.subject_id, capability, object_type);
+            host.read_access(
+                &scope,
+                &ReadRequest {
+                    capability,
+                    access: &access,
+                },
+            )
+            .is_ok()
         });
         for (entire_cell, collection) in aggregate.iter_mut().zip(decisions) {
             *entire_cell &= collection;
         }
         if decisions[0] {
-            collections.insert(object_type.clone(), caller_decisions(table, &caller.roles, decisions));
+            collections.insert(
+                object_type.clone(),
+                caller_decisions(table, &caller.roles, decisions),
+            );
         }
     }
     if collections.is_empty() && !object_types.is_empty() {
@@ -2316,7 +2327,11 @@ fn access_document<E: SqlEngine>(
         policy: READ_POLICY_ID,
         grant_table: table.version,
         capabilities,
-        collections: if asked.is_none() { collections } else { BTreeMap::new() },
+        collections: if asked.is_none() {
+            collections
+        } else {
+            BTreeMap::new()
+        },
         object_type: asked,
         roles,
     })

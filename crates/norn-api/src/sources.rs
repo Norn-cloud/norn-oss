@@ -46,7 +46,6 @@ use crate::host::DevHost;
 use crate::pull::{Limits, Pull, PullError, PullProfile, Request, Watermark, observation};
 use crate::scope::CellScope;
 pub use auth::secret_env;
-use auth::{auth_headers, client_credentials};
 pub use capture::{
     KeptUpload, UPLOAD_TYPE, ensure_upload_records, keep_upload, kept_upload, kept_upload_key,
 };
@@ -85,7 +84,7 @@ pub struct ConnectionConfig {
     pub system: String,
     /// The display name.
     pub label: String,
-    /// The installed connector artifact carrying the `norn.pull/1` profile.
+    /// The installed connector artifact carrying an executable feed profile.
     pub connector: String,
     /// The installed mapping its rows go through.
     pub mapping: String,
@@ -93,6 +92,13 @@ pub struct ConnectionConfig {
     pub instance: String,
     /// The endpoint the profile's paths are relative to.
     pub base_url: String,
+    /// Values for the connector's declared request and projection parameters.
+    #[serde(default)]
+    pub parameters: BTreeMap<String, String>,
+    /// Bound server secret carrying a current OAuth bearer token for feeds
+    /// whose OAuth provider requires an authorization-code grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_access_token_ref: Option<String>,
     /// Fixed, non-secret headers this endpoint needs.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -620,7 +626,7 @@ impl Sources {
         run.mapped = 0;
         let outcome = match response {
             None if run.pull.is_some() || run.drain_only => drain(host, run, now_ms),
-            None => begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
+            None => capture::begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
             Some((status, body)) => {
                 advance(host, &config, run, status, body, now_ms).and_then(|after| {
                     run.after = after;
@@ -761,101 +767,6 @@ fn new_run(
     }
 }
 
-fn begin<E: SqlEngine>(
-    host: &DevHost<E>,
-    config: &ConnectionConfig,
-    secrets: &BTreeMap<String, String>,
-    run: &mut Run,
-    known: Option<BTreeMap<String, Watermark>>,
-    now_ms: u64,
-) -> Result<Next, Failure> {
-    let lease = if let Some(lease) = run.lease.clone() {
-        let current = host
-            .source_lease(&config.id)
-            .map_err(|r| fail("source.ingest", r.message))?;
-        if !current.is_some_and(|cur| {
-            cur.lease_id == lease.lease_id
-                && cur.generation == lease.generation
-                && now_ms < cur.expires_at_ms
-        }) {
-            return Err(fail(
-                "source.lease_fenced",
-                "sync lease expired or was superseded before sync began",
-            ));
-        }
-        lease
-    } else {
-        let lease_id = capture::next_lease_id(&run.id);
-        let lease = host
-            .acquire_source_lease(&config.id, &lease_id, now_ms, RUN_LEASE_MS)
-            .map_err(|error| {
-                let (code, message) = error.code_and_message();
-                fail(code, message)
-            })?;
-        run.id = format!("{}/g{}", run.id, lease.generation);
-        run.lease = Some(lease.clone());
-        lease
-    };
-    let (profile, payload, expected_binding) = capture::load_connector_profile(host, config)?;
-    run.mapping_binding = Some(expected_binding.clone());
-    let token = client_credentials(&payload, secrets, config)?;
-    if token.is_none() {
-        run.auth = auth_headers(&payload, secrets, config)?;
-    }
-    let pending = capture::load_pending_captures(host, &config.id)?;
-    let (cursors, raw_cursors, drain_only) = capture::load_and_seed_watermarks(
-        host,
-        config,
-        &lease,
-        &expected_binding,
-        known,
-        !pending.is_empty(),
-        now_ms,
-    )?;
-    run.drain_only = drain_only;
-    if drain_only {
-        run.mapping_binding = None;
-    }
-    let watermarks = cursors.iter().map(|(dataset, cursor)| (dataset.clone(), cursor.watermark().clone())).collect();
-    run.watermark_from = watermark_text(&watermarks);
-    run.committed_watermarks = watermarks;
-    run.committed_cursor_json = raw_cursors;
-    run.pending_captures.extend(pending);
-    let first = if drain_only {
-        None
-    } else {
-        let identity = norn_ir::canonical::canonical_json_of(&(&config.base_url, &config.instance, &profile))
-            .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
-        let mut pull = Pull::resume(profile, cursors, crate::uploads::sha256_hex(&identity), Limits::default());
-        let request = pull.next_request();
-        run.pull = Some(pull);
-        request
-    };
-    if let Some(fenced) = report(
-        host,
-        config,
-        run,
-        &capture::running_summary(&run.id),
-        &run.watermark_from,
-        None,
-    ) {
-        return Err(fenced);
-    }
-    let next_req = if drain_only {
-        None
-    } else if let Some(token) = token {
-        run.held = first;
-        Some(token)
-    } else {
-        first.map(|request| http(config, &run.auth, request))
-    };
-    if !run.pending_captures.is_empty() {
-        run.after = next_req;
-        return drain(host, run, now_ms);
-    }
-    Ok(next_req.map_or(Next::Done, Next::Request))
-}
-
 fn advance<E: SqlEngine>(
     host: &DevHost<E>,
     config: &ConnectionConfig,
@@ -902,7 +813,7 @@ fn advance<E: SqlEngine>(
             .take()
             .map(|request| http(config, &run.auth, request)));
     }
-    let accepted = pull.accept(status, body).map_err(|error| match &error {
+    let accepted = pull.accept_at(status, body, now_ms).map_err(|error| match &error {
         PullError::Status { .. } => fail("source.http_status", error.to_string()),
         PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
         PullError::Bound { .. } => fail("source.bound", error.to_string()),
@@ -1003,8 +914,12 @@ fn drain<E: SqlEngine>(host: &DevHost<E>, run: &mut Run, now_ms: u64) -> Result<
             capture::ActiveCapture::DisputeFallback { advance, .. } => Some(advance),
         };
         if let (Some(pull), Some(advance)) = (run.pull.as_mut(), advance) {
-            let raw = advance.state.cursor_json().map_err(|error| fail("source.ingest", error.to_string()))?;
-            run.committed_cursor_json.insert(advance.dataset.clone(), raw);
+            let raw = advance
+                .state
+                .cursor_json()
+                .map_err(|error| fail("source.ingest", error.to_string()))?;
+            run.committed_cursor_json
+                .insert(advance.dataset.clone(), raw);
             pull.confirm(&advance);
             run.committed_watermarks = pull.watermarks().clone();
         }
@@ -1156,6 +1071,8 @@ pub fn report_upload<E: SqlEngine>(host: &DevHost<E>, upload: &UploadRun<'_>) {
         org_id: host.scope().org_id.clone(),
         environment_id: host.scope().environment_id.clone(),
         secret_refs: Vec::new(),
+        parameters: BTreeMap::new(),
+        oauth_access_token_ref: None,
         system: "upload".to_owned(),
         label: upload.label.to_owned(),
         connector: String::new(),

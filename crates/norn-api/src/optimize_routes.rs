@@ -546,7 +546,9 @@ impl NornOptimizationResponse {
         if let Some(cached) = &self.canonical_json {
             return Ok(cached.clone());
         }
-        Err(Refusal::host("the canonical optimization receipt is unavailable"))
+        Err(Refusal::host(
+            "the canonical optimization receipt is unavailable",
+        ))
     }
 }
 

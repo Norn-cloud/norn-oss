@@ -115,7 +115,7 @@ pub(super) fn client_credentials(
 ) -> Result<Option<HttpRequest>, Failure> {
     let auth = payload.get("auth").cloned().unwrap_or_default();
     let field = |name: &str| auth.get(name).and_then(serde_json::Value::as_str);
-    if field("kind") != Some("oauth2") {
+    if field("kind") != Some("oauth2") || config.oauth_access_token_ref.is_some() {
         return Ok(None);
     }
     let path = field("tokenUrl")
@@ -163,6 +163,14 @@ pub(super) fn auth_headers(
     let field = |name: &str| auth.get(name).and_then(serde_json::Value::as_str);
     match field("kind") {
         Some("none") => Ok(Vec::new()),
+        Some("oauth2") if config.oauth_access_token_ref.is_some() => {
+            let reference = config.oauth_access_token_ref.as_deref().unwrap_or_default();
+            let (name, value) = bound_secret(config, secrets, reference)?;
+            let token = value.filter(|token| !token.is_empty()).ok_or_else(|| {
+                fail("source.secret_missing", format!("the server has no {name}"))
+            })?;
+            Ok(vec![("Authorization".to_owned(), format!("Bearer {token}"))])
+        }
         Some("api_key") if field("placement") == Some("header") => {
             let reference = field("secretRef").unwrap_or_default();
             let (name, value) = bound_secret(config, secrets, reference)?;

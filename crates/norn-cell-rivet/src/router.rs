@@ -22,9 +22,7 @@ use rivetkit::client::{Client, GetOrCreateOptions};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
-use crate::actor::{
-    CELL_ACTOR, CELL_HEADER, LARGE_BODY_PATHS, MAX_BODY, MAX_PROVISION_BODY, cell_key,
-};
+use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::config::{HostConfig, HostProfile};
 use crate::gate::{Admission, Gate};
 use norn_api::scope::CellScope;
@@ -179,7 +177,7 @@ impl Router {
                         "access-control-allow-headers",
                         "authorization, content-type".to_owned(),
                     ),
-                    ("access-control-allow-methods", "GET, POST".to_owned()),
+                    ("access-control-allow-methods", "GET, POST, PUT, PATCH".to_owned()),
                     ("vary", "origin".to_owned()),
                 ]
             }
@@ -307,11 +305,7 @@ impl Router {
         if let Err(refused) = self.admitted(request.headers(), &target).await {
             return *refused;
         }
-        let limit = if LARGE_BODY_PATHS.contains(&path.as_str()) {
-            MAX_PROVISION_BODY
-        } else {
-            MAX_BODY
-        };
+        let limit = crate::actor::request_body_limit(&path, request.method());
         let (parts, body) = request.into_parts();
         let body = if matches!(parts.method, Method::POST | Method::PUT | Method::PATCH) {
             match axum::body::to_bytes(body, limit).await {
@@ -370,6 +364,8 @@ impl Router {
             if text == "content-type"
                 || text == "cache-control"
                 || text == "content-disposition"
+                || text == "norn-snapshot"
+                || text == "norn-withheld-rows"
                 || text.starts_with("x-norn-")
             {
                 out.insert(name.clone(), value.clone());
