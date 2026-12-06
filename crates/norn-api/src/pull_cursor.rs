@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use super::Watermark;
 
+/// Capture position tied to the bound source configuration.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct BoundCursor<'a> {
+    pub(crate) binding: String,
+    #[serde(borrow)]
+    pub(crate) cursor: &'a serde_json::value::RawValue,
+}
+
 /// Durable position of a feed. The committed variant retains the original
 /// watermark encoding, so an existing cell can resume without a migration.
 #[derive(Debug, Clone, PartialEq, Eq)]

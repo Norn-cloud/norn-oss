@@ -99,7 +99,7 @@
         "endpoint": "/api/conversations.history",
         "itemsPath": "/messages",
         "kind": "cursor",
-        "missingItemsIsEmpty": true,
+        "missingItemsIsEmpty": false,
         "nextCursorPath": "/response_metadata/next_cursor",
         "resourceId": "channel_history"
       }

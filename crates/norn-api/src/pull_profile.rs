@@ -28,12 +28,19 @@ pub(super) fn project_page(
     for (index, item) in items.iter().enumerate() {
         let address;
         let id = if feed.id_path == "address:" && matches!(feed.paging, Paging::Snapshot { .. }) {
-            address = RuntimeValue::String(format!("{}#{}", feed.request.path, index.saturating_add(1)));
+            address =
+                RuntimeValue::String(format!("{}#{}", feed.request.path, index.saturating_add(1)));
             &address
         } else {
-            item.pointer(&feed.id_path).ok_or_else(|| shape(format!("an item has no id at {}", feed.id_path)))?
+            item.pointer(&feed.id_path)
+                .ok_or_else(|| shape(format!("an item has no id at {}", feed.id_path)))?
         };
-        let source_id = scalar_text(id).ok_or_else(|| shape(format!("the id at {} is not text or a number", feed.id_path)))?;
+        let source_id = scalar_text(id).ok_or_else(|| {
+            shape(format!(
+                "the id at {} is not text or a number",
+                feed.id_path
+            ))
+        })?;
         let version = if matches!(feed.paging, Paging::Snapshot { .. }) {
             snapshot_version.to_string()
         } else {
@@ -199,13 +206,17 @@ impl PullProfile {
 
 pub(super) fn validate_pointers(feed: &Feed) -> Result<(), PullError> {
     let mut pointers = vec![feed.items_path.as_str()];
-    if !(matches!(feed.paging, Paging::Snapshot { .. }) && feed.id_path == "address:") { pointers.push(feed.id_path.as_str()); }
+    if !(matches!(feed.paging, Paging::Snapshot { .. }) && feed.id_path == "address:") {
+        pointers.push(feed.id_path.as_str());
+    }
     if !matches!(feed.paging, Paging::Snapshot { .. }) {
         pointers.push(&feed.version_path);
     }
     pointers.extend(feed.paging.pointers());
     for value in feed.fields.values() {
-        if value == "source-id:" { continue; }
+        if value == "source-id:" {
+            continue;
+        }
         let pointer = match value.split_once(':') {
             Some(("literal" | "param" | "index", _)) => continue,
             Some(("text" | "json" | "digest" | "epoch-ms", pointer)) => pointer,

@@ -693,10 +693,7 @@ fn law_link_reads_admit_one_to_one_hop_only() {
         "sum(map(self.requests as r, 1)) > 0",
     ] {
         let errors = evaluate(None, expression, false);
-        assert!(
-            errors.is_empty(),
-            "{expression}: {errors:?}"
-        );
+        assert!(errors.is_empty(), "{expression}: {errors:?}");
     }
 }
 

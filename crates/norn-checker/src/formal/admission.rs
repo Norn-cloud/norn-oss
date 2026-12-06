@@ -90,8 +90,13 @@ impl Checks<'_> {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let decimal = (!guard.contains('/'))
-            .then(|| super::law_lock::declared_guard_satisfiable(guard, &self.integer_fields, &self.decimal_fields));
+        let decimal = (!guard.contains('/')).then(|| {
+            super::law_lock::declared_guard_satisfiable(
+                guard,
+                &self.integer_fields,
+                &self.decimal_fields,
+            )
+        });
         let contradiction = if let Some(Ok(sat)) = decimal {
             !sat
         } else {
@@ -263,7 +268,9 @@ impl Checks<'_> {
                     Some("integer") => {
                         self.integer_fields.insert(field);
                     }
-                    Some("number") => { self.decimal_fields.insert(field); }
+                    Some("number") => {
+                        self.decimal_fields.insert(field);
+                    }
                     Some("boolean") => {
                         self.boolean_fields.insert(field);
                     }
@@ -305,7 +312,9 @@ impl Checks<'_> {
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
                     for &(id, ref other, conditions) in &earlier {
-                        if disjoint_equalities(&row.when, conditions) { continue; }
+                        if disjoint_equalities(&row.when, conditions) {
+                            continue;
+                        }
                         if self.overlap(&guard, other, &at) {
                             self.emit(
                                 OVERLAP,

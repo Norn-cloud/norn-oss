@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use norn_cell::MappingOutcome;
 use norn_cell::engine::SqlEngine;
+use crate::pull::BoundCursor;
 use norn_cell::source_cursor::{
     CursorAdvanceSpec, PendingSourceCapture, SourceCursorRecord, SourceLease,
 };
@@ -228,16 +229,16 @@ pub(super) type LoadedWatermarks = (CursorCheckpoints, EncodedCursors, bool);
 type CursorCheckpoints = BTreeMap<String, SourceCursor>;
 type EncodedCursors = BTreeMap<String, String>;
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct BoundCursor<'a> {
-    binding: String,
-    #[serde(borrow)]
-    cursor: &'a serde_json::value::RawValue,
-}
-
 fn source_binding(config: &ConnectionConfig) -> Result<String, Failure> {
-    let identity = norn_ir::canonical::canonical_json_of(&(&config.system, &config.connector, &config.base_url, &config.instance, &config.parameters, &config.headers))
-        .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
+    let identity = norn_ir::canonical::canonical_json_of(&(
+        &config.system,
+        &config.connector,
+        &config.base_url,
+        &config.instance,
+        &config.parameters,
+        &config.headers,
+    ))
+    .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
     Ok(crate::uploads::sha256_hex(&identity))
 }
 
@@ -247,8 +248,10 @@ fn decode_cursors(
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
-        let bound = serde_json::from_str::<BoundCursor>(&record.cursor_json).ok();
-        let raw = bound.as_ref().map_or(record.cursor_json.as_str(), |stored| stored.cursor.get());
+        let bound = serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json).ok();
+        let raw = bound
+            .as_ref()
+            .map_or(record.cursor_json.as_str(), |stored| stored.cursor.get());
         let cursor = SourceCursor::from_cursor_json(raw).map_err(|error| {
             fail(
                 "source.ingest",
@@ -334,12 +337,14 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
             .unwrap_or(false);
     let source_binding = source_binding(config)?;
     let source_matches = cursors.values().all(|record| {
-        serde_json::from_str::<BoundCursor>(&record.cursor_json).is_ok_and(|stored| stored.binding == source_binding)
+        serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
+            .is_ok_and(|stored| stored.binding == source_binding)
     });
-    let proven_match = source_matches && match bound_mapping.as_deref() {
-        Some(bound) => bound == expected_binding,
-        None => legacy_revision_matches,
-    };
+    let proven_match = source_matches
+        && match bound_mapping.as_deref() {
+            Some(bound) => bound == expected_binding,
+            None => legacy_revision_matches,
+        };
     let has_prior_state =
         !cursors.is_empty() || bound_mapping.is_some() || stored_mapping.is_some() || has_pending;
     if has_prior_state && !proven_match {
@@ -513,10 +518,14 @@ pub(super) fn cursor_advance_spec(
         generation: lease.generation,
         now_ms,
         expected_previous_cursor,
-        next_cursor: Some(serde_json::to_string(&BoundCursor {
-            binding: source_binding(config)?,
-            cursor: serde_json::from_str(&next_cursor).map_err(|e| fail("source.ingest", e.to_string()))?,
-        }).map_err(|e| fail("source.ingest", e.to_string()))?),
+        next_cursor: Some(
+            serde_json::to_string(&BoundCursor {
+                binding: source_binding(config)?,
+                cursor: serde_json::from_str(&next_cursor)
+                    .map_err(|e| fail("source.ingest", e.to_string()))?,
+            })
+            .map_err(|e| fail("source.ingest", e.to_string()))?,
+        ),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })
 }

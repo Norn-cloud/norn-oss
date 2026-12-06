@@ -400,7 +400,14 @@ impl CheckCtx<'_> {
             .object_lineage_names(target)
             .into_iter()
             .collect();
-        !super::linear::navigated_peer_triggers(self.owner, self.ux, self.ontology, None, &target_lineage).is_empty()
+        !super::linear::navigated_peer_triggers(
+            self.owner,
+            self.ux,
+            self.ontology,
+            None,
+            &target_lineage,
+        )
+        .is_empty()
     }
 }
 
@@ -681,7 +688,11 @@ fn aggregates_collection(src: &str, func: &str) -> bool {
                     _ => {}
                 }
                 if depth == 0 {
-                    if args.get(..end).is_some_and(|args| COLLECTION_TOKENS.iter().any(|token| contains_ident(args, token))) {
+                    if args.get(..end).is_some_and(|args| {
+                        COLLECTION_TOKENS
+                            .iter()
+                            .any(|token| contains_ident(args, token))
+                    }) {
                         return true;
                     }
                     break;

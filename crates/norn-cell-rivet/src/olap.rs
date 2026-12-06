@@ -344,12 +344,14 @@ mod embedded {
             let engine = Arc::clone(&self.engine);
             let cancellation = Cancellation::default();
             let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-            let mut worker = tokio::task::spawn_blocking(move || {
+            let mut worker = tokio::task::spawn_blocking(move || -> Result<T> {
                 let _permits = (tenant_permit, global_permit);
-                cancellation.run(|| work(&engine, &cancellation))
+                let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+                let _entered = runtime.enter();
+                Ok(cancellation.run(|| work(&engine, &cancellation)))
             });
             match tokio::time::timeout_at(deadline, &mut worker).await {
-                Ok(result) => Ok(result?),
+                Ok(result) => result?,
                 Err(elapsed) => {
                     worker.abort();
                     Err(elapsed.into())

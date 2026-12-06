@@ -48,7 +48,7 @@ use serde_json::Value;
 
 #[path = "pull_cursor.rs"]
 mod cursor;
-pub(crate) use cursor::SourceCursor;
+pub(crate) use cursor::{BoundCursor, SourceCursor};
 use cursor::{CursorContinuation, Start};
 #[path = "pull_paging.rs"]
 mod paging;
@@ -443,6 +443,7 @@ pub struct Pull {
     feed: usize,
     page: u32,
     prior_pages: u64,
+    restarted: bool,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
@@ -489,6 +490,7 @@ impl Pull {
             feed: 0,
             page: 0,
             prior_pages: 0,
+            restarted: false,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
@@ -512,6 +514,7 @@ impl Pull {
                 .cloned()
                 .unwrap_or_else(|| feed.initial.clone());
             self.page = 0;
+            self.restarted = false;
             self.prior_pages = 0;
             self.cursor = Value::Null;
             self.greatest =
@@ -604,9 +607,15 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
+        let feed = self.feed;
         let page = self.accept_at(status, body, 0)?;
-        if matches!(page.advance.state, SourceCursor::Continuing(_)) && !self.waiting && self.page == 0 {
-            return Err(PullError::Bound { dataset: page.dataset, reason: "page limit reached during provider cursor traversal".into() });
+        if matches!(page.advance.state, SourceCursor::Continuing(_))
+            && self.feed != feed
+        {
+            return Err(PullError::Bound {
+                dataset: page.dataset,
+                reason: "page limit reached during provider cursor traversal".into(),
+            });
         }
         Ok(page)
     }
@@ -641,16 +650,23 @@ impl Pull {
             && response.pointer("/ok") == Some(&RuntimeValue::Bool(false))
             && response.pointer(&feed.items_path).is_none()
         {
+            if self.restarted {
+                return Err(shape("provider rejected the cursor again after restart".into()));
+            }
+            self.restarted = true;
             let state = SourceCursor::Committed(self.position.clone());
             self.cursor = Value::Null;
             self.greatest = Some(self.position.version.clone());
             self.prior_pages = 0;
-            self.feed = self.feed.saturating_add(1);
-            self.enter_feed();
+            self.page = self.page.saturating_add(1);
+            if self.page >= self.limits.max_pages { self.feed = self.feed.saturating_add(1); self.enter_feed(); }
             return Ok(AcceptedPage {
                 dataset: dataset_name.clone(),
                 rows: Vec::new(),
-                advance: CursorAdvance { dataset: dataset_name, state },
+                advance: CursorAdvance {
+                    dataset: dataset_name,
+                    state,
+                },
             });
         }
         let items = match response.pointer(&feed.items_path) {
@@ -774,7 +790,6 @@ impl Pull {
             (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
         };
         if done || self.page >= self.limits.max_pages {
-            self.page = 0;
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
         }

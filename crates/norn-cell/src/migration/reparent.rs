@@ -105,7 +105,11 @@ fn check_reparent_scan_budget<E: SqlEngine>(
     check_snapshot_size(object_type, rows, bytes)
 }
 
-fn snapshot_size<E: SqlEngine>(engine: &E, table: &str, quoted_cols: &[String]) -> Result<(i64,i64), CellError> {
+fn snapshot_size<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    quoted_cols: &[String],
+) -> Result<(i64, i64), CellError> {
     let limit = i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
     let inner_cols = quoted_cols.join(", ");
     let byte_terms: Vec<String> = quoted_cols
@@ -546,10 +550,17 @@ fn snapshot_dependents<E: SqlEngine>(
             && candidate.schema().object_table(ty).is_some()
         {
             subtree_types.insert(ty.to_owned());
-            descendants.push((previous.tables(ty)?.len(), snapshot_table(engine, &table.table, &mut budget)?));
+            descendants.push((
+                previous.tables(ty)?.len(),
+                snapshot_table(engine, &table.table, &mut budget)?,
+            ));
             let next = candidate.table(ty)?;
             for key in &table.subtype_keys {
-                if next.subtype_keys.iter().any(|retained| retained.table == key.table) {
+                if next
+                    .subtype_keys
+                    .iter()
+                    .any(|retained| retained.table == key.table)
+                {
                     keys.push(snapshot_table(engine, &key.table, &mut budget)?);
                 }
             }
@@ -571,11 +582,19 @@ fn snapshot_dependents<E: SqlEngine>(
         }
     }
     descendants.sort_by_key(|(depth, _)| *depth);
-    let descendants = descendants.into_iter().map(|(_, table)| table).chain(keys).collect();
+    let descendants = descendants
+        .into_iter()
+        .map(|(_, table)| table)
+        .chain(keys)
+        .collect();
     Ok((descendants, links))
 }
 
-fn snapshot_table<E: SqlEngine>(engine: &E, table: &str, budget: &mut (i64,i64)) -> Result<TableSnapshot, CellError> {
+fn snapshot_table<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    budget: &mut (i64, i64),
+) -> Result<TableSnapshot, CellError> {
     let columns: Vec<String> = engine
         .query("SELECT \"name\" FROM pragma_table_info(?1)", params![table])?
         .into_iter()

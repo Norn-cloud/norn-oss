@@ -17,6 +17,7 @@ use crate::system::{FACT_VALUES, GENESIS_HASH, RECEIPT, RUN, STORE_FORMAT};
 use crate::{CellStore, CommitOutcome, Model, Receipt};
 
 mod indexed_receipt;
+mod roots;
 pub(crate) use indexed_receipt::IndexedReceipt;
 use indexed_receipt::ProofReceipt;
 
@@ -296,40 +297,6 @@ impl<'c, E: SqlEngine> StoreReader<'c, E> {
         }
         model.check_governing_laws(&installed.canonical_set)?;
         Ok(model)
-    }
-
-    pub(crate) fn root_type_or_self<'a>(
-        &'a self,
-        object_type: &'a str,
-    ) -> Result<&'a str, CellError> {
-        self.check_live()?;
-        match self.root_type(object_type) {
-            Ok(root) => Ok(root),
-            Err(CellError::UnknownObjectType(_)) => Ok(object_type),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn historical_roots(&self, object_type: &str) -> Result<String, CellError> {
-        self.check_live()?;
-        let names = match self.model().tables(object_type) {
-            Ok(tables) => tables.iter().map(|t| t.object_type.as_str()).collect(),
-            Err(CellError::UnknownObjectType(_)) => vec![object_type],
-            Err(error) => return Err(error),
-        };
-        Ok(serde_json::to_string(&names)?)
-    }
-
-    fn exact_root(&self, world: &str, object_type: &str, key: &str, version: u64) -> Result<String, CellError> {
-        let roots = self.historical_roots(object_type)?;
-        let rows = self.conn.query(
-            &format!("SELECT root_type FROM \"{FACT_VALUES}\" WHERE world=?1 AND (root_type IN (SELECT value FROM json_each(?2)) OR object_type=?5) AND id=?3 AND version=?4 LIMIT 2"),
-            params![world, roots, key, to_i64(version, "fact version")?, object_type],
-        )?;
-        let mut rows = rows.into_iter();
-        let row = rows.next().ok_or_else(unproven_snapshot)?;
-        if rows.next().is_some() { return Err(unproven_snapshot()); }
-        Ok(SqlRow(row).get(0)?)
     }
 
     pub(crate) fn proven_snapshot(

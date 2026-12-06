@@ -23,18 +23,37 @@ pub fn retained_metric_markings(
     metrics: &[norn_ir::MetricDefinition],
     catalog: &EffectiveCatalog,
 ) -> Vec<Diagnostic> {
-    let bound: Vec<_> = metrics.iter().enumerate().filter_map(|(i, def)| super::bind_metric(def).ok().map(|metric| (i, metric))).collect();
+    let bound: Vec<_> = metrics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, def)| super::bind_metric(def).ok().map(|metric| (i, metric)))
+        .collect();
     let mut checker = checker(catalog);
-    checker.metrics.extend(bound.iter().map(|(i, metric)| (metric.name.as_str(), (*i, metric))));
+    checker.metrics.extend(
+        bound
+            .iter()
+            .map(|(i, metric)| (metric.name.as_str(), (*i, metric))),
+    );
     for (i, metric) in &bound {
         let at = format!("/metrics/{i}");
         let root = match &metric.measure {
-            super::BoundMeasure::Property { object_type, property, .. } => {
-                checker.check_measure_markings(object_type.as_str(), property.as_ref(), &metric.time_dimension, &at);
+            super::BoundMeasure::Property {
+                object_type,
+                property,
+                ..
+            } => {
+                checker.check_measure_markings(
+                    object_type.as_str(),
+                    property.as_ref(),
+                    &metric.time_dimension,
+                    &at,
+                );
                 object_type.0.clone()
             }
             super::BoundMeasure::Ratio { .. } if !metric.default_filters.is_empty() => {
-                let Some(signature) = checker.metric(&metric.name) else { continue; };
+                let Some(signature) = checker.metric(&metric.name) else {
+                    continue;
+                };
                 signature.object_type
             }
             super::BoundMeasure::Ratio { .. } => continue,

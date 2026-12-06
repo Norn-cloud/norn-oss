@@ -489,7 +489,17 @@ impl CellActor {
                     }
                     Ok(Some(_)) => return too_large(),
                     Ok(None) => break,
-                    Err(_) => return refusal(400, "request.invalid", "invalid", "the request body was interrupted", "resend the complete body", false).into(),
+                    Err(_) => {
+                        return refusal(
+                            400,
+                            "request.invalid",
+                            "invalid",
+                            "the request body was interrupted",
+                            "resend the complete body",
+                            false,
+                        )
+                        .into();
+                    }
                 }
             }
         }

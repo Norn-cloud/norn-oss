@@ -142,13 +142,20 @@ fn inputs(f: &Facts) -> datalog::Facts {
         for node in f.dialog.iter().chain(&f.action_node).chain(&f.interactive) {
             let mut child = node;
             while let Some(parent) = f.parent.get(child) {
-                if parents.insert(child.clone(), parent.clone()).is_some() { break; }
+                if parents.insert(child.clone(), parent.clone()).is_some() {
+                    break;
+                }
                 child = parent;
             }
         }
     }
-    let in_page = f.dialog.iter().chain(&f.interactive).chain(f.nav_node.iter().map(|(node, _)| node))
-        .filter_map(|node| Some((node.clone(), f.in_page.get(node)?.clone()))).collect();
+    let in_page = f
+        .dialog
+        .iter()
+        .chain(&f.interactive)
+        .chain(f.nav_node.iter().map(|(node, _)| node))
+        .filter_map(|node| Some((node.clone(), f.in_page.get(node)?.clone())))
+        .collect();
     for (name, pairs) in [
         ("parent", &parents),
         ("destination", &f.item_page),

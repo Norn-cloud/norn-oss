@@ -28,7 +28,7 @@ default = ["native"]
 native = ["dep:rusqlite", "dep:object_store", "dep:tokio", "dep:tempfile"]
 duckdb = ["dep:duckdb"]
 duckdb-bundled = ["duckdb", "duckdb/bundled", "duckdb/json", "duckdb/parquet"]
-datafusion = ["dep:tokio", "tokio/time", "dep:datafusion", "dep:parquet", "dep:futures", "dep:unicode-normalization", "dep:redb"]
+datafusion = ["dep:datafusion", "dep:parquet", "dep:futures", "dep:unicode-normalization", "dep:redb"]
 # Test-only: `engine::FaultEngine` for deterministic fault injection. Enabled
 # only through dev-dependencies, never by a production build.
 fault-injection = []

@@ -233,14 +233,7 @@ pub(super) fn navigated_peer_triggers<'a>(
     let mut visited: BTreeSet<(&str, &str)> = BTreeSet::new();
     visited.insert((owner.artifact_id.as_str(), owner.version.as_str()));
     let mut queue: VecDeque<&'a IndexedWidget> = VecDeque::new();
-    enqueue_nav_targets(
-        ux,
-        ontology,
-        lineage,
-        binding_id,
-        &mut visited,
-        &mut queue,
-    );
+    enqueue_nav_targets(ux, ontology, lineage, binding_id, &mut visited, &mut queue);
     let mut triggers = Vec::new();
     while let Some(peer) = queue.pop_front() {
         for anchor in &peer.ux.semantic_anchors {
