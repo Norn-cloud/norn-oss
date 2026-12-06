@@ -305,9 +305,11 @@ fn add_bands(
                 model.objective.terms.insert(name, 1.0);
                 terms.insert(format!("__norn:{side}:{id}"), -1.0);
             }
-            model
-                .constraints
-                .push(LinearConstraint::le(format!("band:{side}:{id}"), terms, max));
+            model.constraints.push(LinearConstraint::le(
+                format!("band:{side}:{id}"),
+                terms,
+                max,
+            ));
         }
     }
     Ok(())
