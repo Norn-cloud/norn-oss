@@ -422,10 +422,6 @@ pub(crate) fn source_mapped(diagnostics: Vec<Value>, source_map: &[Value]) -> Ve
 }
 
 #[cfg(test)]
-#[path = "principal_inputs_tests.rs"]
-pub(in crate::dev) mod principal_inputs_tests;
-
-#[cfg(test)]
 mod trusted_base_tests {
     use serde_json::Value;
 

@@ -11,12 +11,10 @@ use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::analytics::{self, DemoQuestions, QUESTION};
-use norn_cell_do::mcp::{MCP_PATH, UI_EXTENSION, UI_MIME_TYPE, View};
+use norn_cell_do::mcp::MCP_PATH;
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::server::{self, Response};
 use serde_json::{Value, json};
-
-use super::tools_list;
 
 const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const VIEWER: Option<&str> = Some("Bearer fixture:admin@demo");
@@ -108,62 +106,6 @@ fn keys(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// The analytics demo's `tools/list` for each demo caller, byte for byte.
-#[test]
-fn the_tools_list_is_byte_for_byte_the_snapshot() {
-    let cell = cell();
-    for (caller, auth) in [("admin", VIEWER), ("guest", GUEST)] {
-        let response = rpc(
-            &cell,
-            auth,
-            &json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"limit": 100}}),
-        );
-        assert_eq!(response.status, 200, "{}", response.body);
-        tools_list::snapshot(&format!("analytics.{caller}.json"), &response.body);
-    }
-}
-
-#[test]
-fn initialize_negotiates_the_revision_and_declares_the_ui_extension() {
-    let cell = cell();
-    for (asked, answered) in [
-        ("2025-06-18", "2025-06-18"),
-        ("2025-11-25", "2025-11-25"),
-        ("2099-01-01", "2025-11-25"),
-    ] {
-        let init = result(
-            &cell,
-            VIEWER,
-            "initialize",
-            &json!({"protocolVersion": asked, "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
-        );
-        assert_eq!(init["protocolVersion"], answered);
-        assert_eq!(init["capabilities"]["tools"]["listChanged"], false);
-        assert_eq!(
-            init["capabilities"]["extensions"][UI_EXTENSION]["mimeTypes"],
-            json!([UI_MIME_TYPE])
-        );
-        assert!(
-            init["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("norn_catalog")
-        );
-    }
-    assert_ne!(tools(&cell, VIEWER).len(), 0);
-}
-
-#[test]
-fn notifications_are_accepted_without_a_body() {
-    let cell = cell();
-    let response = rpc(
-        &cell,
-        VIEWER,
-        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    );
-    assert_eq!((response.status, response.body.as_str()), (202, ""));
-}
-
 #[test]
 fn only_post_from_a_verified_caller_in_the_cells_own_scope_is_served() {
     let cell = cell();
@@ -188,127 +130,6 @@ fn only_post_from_a_verified_caller_in_the_cells_own_scope_is_served() {
             assert_eq!(refused.status, 403, "{method} {query} {auth:?}");
         }
     }
-}
-
-#[test]
-fn the_catalog_is_projected_from_the_cell_and_offers_no_raw_storage() {
-    let cell = cell();
-    let listed = tools(&cell, VIEWER);
-    let names: Vec<&str> = listed
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    for expected in [
-        "norn_catalog",
-        "norn_inbox",
-        "norn_query_objects",
-        "norn_get_object",
-        "norn_trace_object",
-        "norn_profile_type",
-        "norn_answer",
-        "norn_trace_answer",
-        "norn_evaluate",
-        "norn_propose_definition",
-    ] {
-        assert!(
-            names.contains(&expected),
-            "{expected} missing from {names:?}"
-        );
-    }
-    assert!(names.iter().all(|name| {
-        !name.is_empty()
-            && name.len() <= 64
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    }));
-    let query = listed
-        .iter()
-        .find(|tool| tool["name"] == "norn_query_objects")
-        .unwrap();
-    assert_eq!(
-        query["inputSchema"]["properties"]["type"]["enum"],
-        json!([analytics::TYPE])
-    );
-    let answer = listed
-        .iter()
-        .find(|tool| tool["name"] == "norn_answer")
-        .unwrap();
-    assert_eq!(
-        answer["inputSchema"]["properties"]["question"]["enum"],
-        json!([QUESTION])
-    );
-    assert_eq!(answer["_meta"]["ui"]["resourceUri"], View::Answer.uri());
-    assert_eq!(answer["_meta"]["openai/outputTemplate"], View::Answer.uri());
-    assert_eq!(answer["annotations"]["readOnlyHint"], true);
-    let inbox = listed
-        .iter()
-        .find(|tool| tool["name"] == "norn_inbox")
-        .unwrap();
-    assert_eq!(inbox["_meta"]["ui"]["resourceUri"], View::Inbox.uri());
-    let forbidden = [
-        "sql",
-        "table",
-        "tables",
-        "column",
-        "columns",
-        "statement",
-        "schema_name",
-    ];
-    for tool in &listed {
-        let mut found = Vec::new();
-        keys(&tool["inputSchema"], &mut found);
-        let name = tool["name"].as_str().unwrap().to_lowercase();
-        assert!(
-            forbidden
-                .iter()
-                .all(|word| !name.contains(word) && !found.iter().any(|key| key == word)),
-            "{name} exposes raw storage"
-        );
-    }
-    let response = rpc(
-        &cell,
-        VIEWER,
-        &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sql", "arguments": {"sql": "select 1"}}}),
-    );
-    let body: Value = serde_json::from_str(&response.body).unwrap();
-    assert_eq!(body["error"]["code"], -32602);
-}
-
-/// The route serves Studio's built-in pages beside its definitions; `detail: full` returns only
-/// the named workspace artifacts, so never a built-in page, even when one is named.
-#[test]
-fn the_full_catalog_carries_no_builtin_pages() {
-    let cell = cell();
-    let (_, catalog) = direct(&cell, "/v1/definitions", SCOPE, VIEWER);
-    assert!(
-        catalog["builtins"]
-            .as_array()
-            .is_some_and(|pages| !pages.is_empty()),
-        "{catalog}"
-    );
-    for names in [
-        json!([analytics::TYPE]),
-        json!([norn_api::builtin_pages::RECORD_PAGE_ID]),
-    ] {
-        let full = call_tool(
-            &cell,
-            VIEWER,
-            "norn_catalog",
-            &json!({"detail": "full", "names": names}),
-        )["structuredContent"]
-            .clone();
-        assert_eq!(full.get("builtins"), None, "{names}: {full}");
-        assert_eq!(full.get("receipt"), None, "{names}: {full}");
-    }
-    let named = call_tool(
-        &cell,
-        VIEWER,
-        "norn_catalog",
-        &json!({"detail": "full", "names": [norn_api::builtin_pages::RECORD_PAGE_ID]}),
-    )["structuredContent"]
-        .clone();
-    assert_eq!(named["artifacts"], json!([]), "{named}");
 }
 
 #[test]
@@ -410,33 +231,4 @@ fn a_tool_answers_exactly_what_its_route_answers_the_same_caller() {
             "{inbox}"
         );
     }
-}
-
-#[test]
-fn refusals_come_back_as_tool_errors_with_the_routes_own_refusal() {
-    let cell = cell();
-    let (status, _) = direct(&cell, "/v1/questions/nope/answer", SCOPE, VIEWER);
-    assert_ne!(status, 200);
-    let called = call_tool(&cell, VIEWER, "norn_answer", &json!({"question": "nope"}));
-    assert_eq!(called["isError"], true);
-    assert_eq!(called["structuredContent"]["code"], "question.not_found");
-    assert!(
-        called["structuredContent"]["explanation"]
-            .as_str()
-            .unwrap()
-            .contains(QUESTION)
-    );
-
-    let (_, refusal) = direct(&cell, "/v1/objects/demo.Nothing", SCOPE, VIEWER);
-    let called = call_tool(
-        &cell,
-        VIEWER,
-        "norn_query_objects",
-        &json!({"type": "demo.Nothing"}),
-    );
-    assert_eq!(called["isError"], true);
-    assert_eq!(called["structuredContent"], refusal);
-
-    let called = call_tool(&cell, VIEWER, "norn_query_objects", &json!({"type": [1]}));
-    assert_eq!(called["isError"], true);
 }

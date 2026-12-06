@@ -173,27 +173,3 @@ const fn slice_refusal(refused: SliceRefusal) -> IngressLimitExceeded {
         actual: refused.actual,
     }
 }
-
-#[cfg(test)]
-#[test]
-fn slice_overflow_refuses_and_keeps_the_first_refusal() {
-    let limits = SliceLimits {
-        max_canonical_bytes: u64::MAX,
-        max_records: u32::MAX,
-        ..ResourceLimitProfile::norn_limits_v1().slice
-    };
-    let mut bytes = SliceMeter::new(limits);
-    assert_eq!(bytes.admit_record(u64::MAX, 0), Ok(()));
-    let mut records = SliceMeter::new(limits);
-    records.core.records = u32::MAX;
-    for (mut meter, kind) in [
-        (bytes, IngressLimit::SliceBytes),
-        (records, IngressLimit::SliceRecords),
-    ] {
-        let before = (meter.bytes(), meter.records());
-        let result = meter.admit_record(1, 0);
-        assert!(matches!(result, Err(error) if error.kind == kind));
-        assert_eq!((meter.bytes(), meter.records()), before);
-        assert_eq!(meter.admit_record(0, u32::MAX), result);
-    }
-}

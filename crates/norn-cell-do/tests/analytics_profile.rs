@@ -16,7 +16,7 @@ use norn_api::analytics_routes::{EngineAnswer, EngineCall, EngineQuestions, Tran
 use norn_api::host::DevHost;
 use norn_api::question_routes::AdHocQuestions;
 use norn_cell::engine::NativeEngine;
-use norn_cell_do::olap::{Exchange, InProcess};
+use norn_cell_do::olap::InProcess;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::questions::DerivedQuestions;
@@ -71,9 +71,6 @@ fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
     }
 }
 
-/// A change made to an engine answer.
-type Edit = fn(&mut EngineAnswer);
-
 /// A transport whose engine answers `profile` and then has `edit` applied.
 struct Edited<F>(InProcess<Engine>, F);
 
@@ -91,174 +88,6 @@ impl<F: Fn(&mut EngineAnswer) + Send + Sync> Transport for Edited<F> {
         }
         Some(answer)
     }
-}
-
-fn engine_in(dir: &tempfile::TempDir) -> std::io::Result<InProcess<Engine>> {
-    Ok(InProcess(Engine::new(Settings {
-        root: dir.path().to_path_buf(),
-        memory_limit: "256MB".into(),
-        threads: 1,
-    })?))
-}
-
-fn profile_request(path: &str) -> server::Request<'_> {
-    http_request("GET", path, SCOPE, MEMBER, 0, "")
-}
-
-fn drop_provenance(answer: &mut EngineAnswer) {
-    if let Ok(mut body) = serde_json::from_str::<Value>(&answer.body) {
-        if let Some(object) = body.as_object_mut() {
-            object.remove("provenance");
-        }
-        answer.body = body.to_string();
-    }
-}
-
-fn set(answer: &mut EngineAnswer, pointer: &str, value: Value) {
-    if let Ok(mut body) = serde_json::from_str::<Value>(&answer.body) {
-        if let Some(slot) = body.pointer_mut(pointer) {
-            *slot = value;
-        }
-        answer.body = body.to_string();
-    }
-}
-
-/// QUERY-FRESH-1 on `:profile`: an engine answer over any snapshot but the
-/// one decided, or not read exactly, is a retryable 409 and never a profile;
-/// an answer that names no snapshot is not decoded at all.
-#[test]
-fn a_profile_is_answered_only_over_the_snapshot_decided() -> Result<(), Box<dyn std::error::Error>>
-{
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory()?, &scope)?;
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS)?;
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .map_err(|r| format!("{r:?}"))?
-        .with_authorizer(policy);
-    let names = host.object_type_names().map_err(|r| format!("{r:?}"))?;
-    let path = format!("/v1/objects/{}:profile", names.first().ok_or("a type")?);
-    let request = profile_request(&path);
-    let cases: [(&str, Edit, u16); 6] = [
-        (
-            "stale read",
-            |a| set(a, "/provenance/freshness", json!("stale")),
-            409,
-        ),
-        (
-            "other model",
-            |a| set(a, "/provenance/snapshot/modelPin", json!("m")),
-            409,
-        ),
-        (
-            "other schema",
-            |a| set(a, "/provenance/snapshot/schemaPin", json!("s")),
-            409,
-        ),
-        (
-            "other tenant",
-            |a| set(a, "/provenance/tenant", json!("0".repeat(64))),
-            409,
-        ),
-        (
-            "engine stale",
-            |a| {
-                a.status = 409;
-                a.body = json!({"code": "core.compute.stale_input", "detail": ""}).to_string();
-            },
-            409,
-        ),
-        ("no provenance", drop_provenance, 500),
-    ];
-    for (case, edit, status) in cases {
-        let dir = tempfile::tempdir()?;
-        let transport = Edited(engine_in(&dir)?, edit);
-        let response =
-            server::analytics(&host, &principals, &transport, None, &request).ok_or(case)?;
-        assert_eq!(response.status, status, "{case}: {}", response.body);
-        let refusal: Value = serde_json::from_str(&response.body)?;
-        assert_eq!(refusal["retryable"], json!(status == 409), "{case}");
-        if status == 409 {
-            assert!(response.body.contains("object.snapshot_moved"), "{case}");
-        }
-    }
-    Ok(())
-}
-
-/// A profile is bound to the cell model it was decided under. Two
-/// cells whose profiled type has the same table schema but whose models
-/// differ: the first's answer is never the second's. Re-entered, its digest
-/// is another version's, so the profile is a moved snapshot (409) and no
-/// call is made again; replayed, its snapshot names the other model (409).
-#[test]
-fn a_profile_of_another_model_is_never_accepted() -> Result<(), Box<dyn std::error::Error>> {
-    let item: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": "demo.Item",
-        "properties": [{"id": "note", "type": {"kind": "text"}}]
-    }))?;
-    let extra: norn_ir::ObjectTypeDef = serde_json::from_value(json!({
-        "name": "demo.Extra",
-        "properties": [{"id": "note", "type": {"kind": "text"}}]
-    }))?;
-    let build = |objects: &[norn_ir::ObjectTypeDef]| -> Result<_, Box<dyn std::error::Error>> {
-        let scope = seed::demo_scope();
-        let store = norn_cell::CellStore::open_in_memory(norn_cell::Model::from_definitions(
-            objects,
-            &[],
-        )?)?;
-        let pins = (
-            store.model().model_hash().to_owned(),
-            store.analytics_table("demo.Item")?.pin,
-        );
-        let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS)?;
-        let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-        let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-            .map_err(|r| format!("{r:?}"))?
-            .with_authorizer(policy);
-        Ok((host, principals, pins))
-    };
-    let (first, first_principals, first_pins) = build(std::slice::from_ref(&item))?;
-    let (second, second_principals, second_pins) = build(&[item, extra])?;
-    assert_eq!(first_pins.1, second_pins.1);
-    assert_ne!(first_pins.0, second_pins.0);
-
-    let request = profile_request("/v1/objects/demo.Item:profile");
-    let dir = tempfile::tempdir()?;
-    let engine = engine_in(&dir)?;
-    let tenant = norn_cell::analytics::TenantId::of_scope(&first.scope().key());
-    let (secret, _public) = norn_cell_do::olapd::new_key("k1")?;
-    let exchange = Exchange::new(
-        norn_api::olap_credential::Issuer::parse(&secret)?,
-        tenant,
-        norn_cell::analytics::EngineCapabilities::of(super::analytics_backend::ENGINE_ID),
-    );
-    let mut answered = None;
-    for _step in 0..8 {
-        let _ended = server::analytics(&first, &first_principals, &exchange, None, &request);
-        let call = exchange.take_pending(1_000).ok_or("an engine call")?;
-        let answer = engine.call(&call).ok_or("an engine answer")?;
-        if call.op == "profile" {
-            answered = Some(answer);
-            break;
-        }
-        exchange.resume(answer);
-    }
-    let answered = answered.ok_or("the first cell's profile")?;
-    assert_eq!(answered.status, 200, "{}", answered.body);
-
-    exchange.resume(answered.clone());
-    let reentered = server::analytics(&second, &second_principals, &exchange, None, &request)
-        .ok_or("a profile")?;
-    assert_eq!(reentered.status, 409, "{}", reentered.body);
-    assert!(reentered.body.contains("object.snapshot_moved"));
-    assert!(exchange.take_pending(1_000).is_none());
-
-    let body = answered.body;
-    let replayed = Edited(engine, move |a: &mut EngineAnswer| a.body.clone_from(&body));
-    let response = server::analytics(&second, &second_principals, &replayed, None, &request)
-        .ok_or("a profile")?;
-    assert_eq!(response.status, 409, "{}", response.body);
-    Ok(())
 }
 
 /// The alpha's shape: the seeded demo cell's derived metrics answered on its

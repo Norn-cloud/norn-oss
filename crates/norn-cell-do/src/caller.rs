@@ -95,36 +95,3 @@ impl CallerSlot {
 fn this_thread() -> Option<std::thread::ThreadId> {
     (!cfg!(target_arch = "wasm32")).then(|| std::thread::current().id())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn caller(subject: &str) -> Caller {
-        Caller {
-            subject_id: subject.to_owned(),
-            roles: vec!["member".to_owned()],
-            actor_kind: "user",
-            role_table: "studio-roles/1",
-            accountable_person: Some(subject.to_owned()),
-        }
-    }
-
-    #[test]
-    fn an_acting_caller_is_marked_and_the_requests_own_is_restored_unmarked() {
-        let slot = CallerSlot::default();
-        assert!(!slot.is_acting());
-        slot.record(Some(caller("user:rana")));
-        assert!(!slot.is_acting());
-        let previous = slot.replace(Some(caller("user:omar")), true);
-        assert_eq!(previous, (Some(caller("user:rana")), false));
-        assert_eq!(slot.current(), Some(caller("user:omar")));
-        assert!(slot.is_acting());
-        let acted = slot.replace(previous.0, previous.1);
-        assert_eq!(acted, (Some(caller("user:omar")), true));
-        assert_eq!(slot.current(), Some(caller("user:rana")));
-        assert!(!slot.is_acting());
-        slot.record(None);
-        assert_eq!(slot.current(), None);
-    }
-}

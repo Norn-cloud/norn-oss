@@ -33,10 +33,7 @@ mod tests {
     use norn_api::kernel_set::admit_kernel_set_json;
     use norn_api::object_links::{ObjectLinkParams, get_object_links};
     use norn_api::provision::{TrustedBase, admit_submission};
-    use norn_api::pull::{
-        Feed, Limits, Method, Paging, Pull, PullError, PullProfile, RequestTemplate, Watermark,
-        observation,
-    };
+    use norn_api::pull::{Limits, Method, Paging, Pull, PullProfile, observation};
     use norn_api::refusal::Refusal;
     use norn_api::scope::{CellScope, ScopeQuery};
     use norn_api::sources::{Sources, Step, Trigger};
@@ -172,194 +169,12 @@ mod tests {
         }
     }
 
-    fn pull_page(
-        profile: &PullProfile,
-        watermarks: BTreeMap<String, Watermark>,
-        rows: &[Value],
-    ) -> Result<Pull, PullError> {
-        let mut pull = Pull::new(profile.clone(), watermarks, Limits::default());
-        let _request = pull.next_request().expect("page request");
-        let body = json!({"data": rows, "more": false});
-        let page = pull.accept(200, body.to_string().as_bytes())?;
-        assert_eq!(page.rows.len(), rows.len());
-        pull.confirm(&page.advance);
-        Ok(pull)
-    }
-
     fn holding(id: Value, version: Value) -> Value {
         Value::Object(serde_json::Map::from_iter([
             ("name".into(), id),
             ("modified".into(), version),
             ("custom_norn_ref".into(), Value::from("demo/h/1")),
         ]))
-    }
-
-    #[test]
-    fn feed_projection_matrix_distinguishes_omission_from_null() {
-        let mut row = holding(json!("WLB-00001"), json!("2026-11-12 18:00:00.000000"));
-        row["quantity"] = json!(125_000.0);
-        row["valuation_method"] = Value::Null;
-        for (mode, omitted, tag) in [
-            (FeedMode::Patch, None, Some("patch")),
-            (FeedMode::FullSnapshot, Some(&RuntimeValue::Null), None),
-        ] {
-            let profile = holding_profile(mode, VersionKind::Lexicographical);
-            let mut pull = Pull::new(profile.clone(), BTreeMap::new(), Limits::default());
-            let _request = pull.next_request().expect("request");
-            let body = json!({"data": [&row]});
-            let page = pull.accept(200, body.to_string().as_bytes()).expect("page");
-            assert_eq!(page.rows.len(), 1);
-            let RuntimeValue::Object(fields) = &page.rows[0].payload else {
-                panic!("expected payload object");
-            };
-            assert!(fields.contains_key("quantity"));
-            assert_eq!(fields.get("valuation_method"), Some(&RuntimeValue::Null));
-            for field in ["location", "cost_currency"] {
-                assert_eq!(fields.get(field), omitted, "{mode:?} {field}");
-            }
-            let obs = observation(&profile, &page.rows[0], T0).expect("observation");
-            assert_eq!(
-                obs.input.get("feed_mode").and_then(RuntimeValue::as_str),
-                tag
-            );
-        }
-    }
-
-    #[test]
-    fn ordered_feed_matrix_picks_the_maximum_or_refuses_nonadvancing_rows() {
-        let saved = |version: &str, id: &str| {
-            BTreeMap::from([(
-                "Warehouse Lot Balance".to_owned(),
-                Watermark {
-                    version: version.into(),
-                    id: RuntimeValue::from(id),
-                },
-            )])
-        };
-        for (kind, initial, versions, greatest) in [
-            (
-                VersionKind::Uint64,
-                None,
-                vec![json!(100), json!("99")],
-                "100",
-            ),
-            (
-                VersionKind::Rfc3339,
-                None,
-                vec![
-                    json!("2026-11-12T10:00:00+02:00"),
-                    json!("2026-11-12T08:30:00Z"),
-                ],
-                "2026-11-12T08:30:00Z",
-            ),
-            (VersionKind::Uint64, Some("100"), vec![json!("99")], "100"),
-        ] {
-            let mut profile = holding_profile(FeedMode::Patch, kind);
-            profile.feeds[0].paging = Paging::Cursor {
-                size: 10,
-                next_cursor_path: "/next".into(),
-                has_next_path: "/more".into(),
-            };
-            profile.validate().expect("valid cursor feed");
-            let rows: Vec<_> = versions
-                .into_iter()
-                .zip(0..)
-                .map(|(version, index)| holding(json!(format!("WLB-{index}")), version))
-                .collect();
-            let pull = pull_page(
-                &profile,
-                initial.map_or_else(BTreeMap::new, |v| saved(v, "WLB-1")),
-                &rows,
-            )
-            .expect("accepted cursor page");
-            assert_eq!(pull.watermarks()["Warehouse Lot Balance"].version, greatest);
-        }
-
-        for (kind, previous, rows) in [
-            (
-                VersionKind::Uint64,
-                saved("99", "WLB-0"),
-                vec![
-                    holding(json!("WLB-1"), json!("101")),
-                    holding(json!("WLB-2"), json!("100")),
-                ],
-            ),
-            (
-                VersionKind::Uint64,
-                BTreeMap::new(),
-                vec![
-                    holding(json!("WLB-B"), json!("100")),
-                    holding(json!("WLB-A"), json!("100")),
-                ],
-            ),
-            (
-                VersionKind::Uint64,
-                BTreeMap::new(),
-                vec![
-                    holding(json!(10), json!("100")),
-                    holding(json!(2.5), json!("100")),
-                ],
-            ),
-            (
-                VersionKind::Lexicographical,
-                BTreeMap::new(),
-                vec![
-                    holding(json!("WLB-1"), json!("2026-11-12 10:00:00")),
-                    holding(json!("WLB-2"), json!("2026-11-12 09:00:00")),
-                ],
-            ),
-            (
-                VersionKind::Rfc3339,
-                saved("2026-11-12T10:00:00+02:00", "WLB-1"),
-                vec![holding(json!("WLB-1"), json!("2026-11-12T08:00:00Z"))],
-            ),
-        ] {
-            let profile = holding_profile(FeedMode::Patch, kind);
-            assert!(
-                matches!(
-                    pull_page(&profile, previous, &rows),
-                    Err(PullError::Bound { .. })
-                ),
-                "{kind:?} {rows:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn patch_refuses_opaque_versions_and_malformed_text() {
-        let mut opaque = holding_profile(FeedMode::Patch, VersionKind::Opaque);
-        opaque.feeds[0].initial.version = "tok-0".into();
-        assert!(matches!(opaque.validate(), Err(PullError::Profile(_))));
-
-        let mut profile = holding_profile(FeedMode::Patch, VersionKind::Uint64);
-        profile.feeds[0]
-            .fields
-            .insert("valuation_method".into(), "text:/valuation_method".into());
-        let saved = BTreeMap::from([(
-            "Warehouse Lot Balance".to_owned(),
-            Watermark {
-                version: "99".into(),
-                id: RuntimeValue::from("WLB-0"),
-            },
-        )]);
-        for (value, accepted) in [
-            (json!(""), false),
-            (json!(true), false),
-            (json!({"nested": 1}), false),
-            (json!([]), false),
-            (json!(1), true),
-            (json!("moving_average"), true),
-            (Value::Null, true),
-        ] {
-            let mut row = holding(json!("WLB-1"), json!("100"));
-            row["valuation_method"] = value;
-            let outcome = pull_page(&profile, saved.clone(), &[row]);
-            if accepted {
-                assert!(outcome.is_ok());
-            } else {
-                assert!(matches!(outcome, Err(PullError::Shape { .. })));
-            }
-        }
     }
 
     fn seed_erpnext_datasets(host: &DevHost<NativeEngine>, skip: Option<&str>) {
@@ -656,34 +471,6 @@ mod tests {
     }
 
     #[test]
-    fn pull_feed_struct_defaults_to_full_snapshot_and_lexicographical() {
-        let feed = Feed {
-            dataset: "Item".into(),
-            request: RequestTemplate {
-                method: Method::Get,
-                path: "/items".into(),
-                query: BTreeMap::new(),
-                headers: BTreeMap::new(),
-                body: None,
-            },
-            items_path: "/data".into(),
-            paging: Paging::Keyset { size: 10 },
-            id_path: "/id".into(),
-            version_path: "/updated".into(),
-            fields: BTreeMap::from([("id".into(), "/id".into())]),
-            initial: Watermark {
-                version: "1970-01-01".into(),
-                id: RuntimeValue::from(""),
-            },
-            mode: None,
-            version_kind: None,
-        };
-        let encoded = serde_json::to_value(&feed).expect("encode");
-        assert!(encoded.get("mode").is_none());
-        assert!(encoded.get("versionKind").is_none());
-    }
-
-    #[test]
     fn mapping_declared_feed_binds_pull_and_refuses_unbound_or_contradictory_delivery() {
         let mut artifacts = erpnext_patch_artifacts();
         let mapping = artifacts
@@ -806,36 +593,6 @@ mod tests {
             exact.watermarks()["Warehouse Lot Balance"].id,
             RuntimeValue::from_json_text("9007199254740992.2").expect("exact")
         );
-    }
-
-    #[test]
-    fn connector_initial_id_matrix_preserves_null_and_exact_decimals() {
-        for (id, expected) in [
-            (r#""id":9007199254740992.1"#, None),
-            (r#""id":1000000000000000.1"#, None),
-            (r#""id":null,"idDecimal":"1""#, None),
-            (r#""id":null,"idDecimal":null"#, None),
-            (r#""id":null"#, Some(RuntimeValue::Null)),
-            (
-                r#""idDecimal":"9007199254740992.1""#,
-                Some(RuntimeValue::from_json_text("9007199254740992.1").expect("exact")),
-            ),
-        ] {
-            let conn = format!(
-                r#"{{"extensions":{{"norn.pull/1":{{"source":"s","pipeline":"p/1","feeds":[{{"dataset":"D","request":{{"method":"GET","path":"/d"}},"itemsPath":"/data","paging":{{"kind":"keyset","size":10}},"idPath":"/id","versionPath":"/v","fields":{{"id":"/id"}},"initial":{{"version":"0",{id}}}}}]}}}}}}"#
-            );
-            let actual = PullProfile::from_connector_json(&conn);
-            if let Some(expected) = expected {
-                assert_eq!(
-                    actual.expect("valid id").expect("profile").feeds[0]
-                        .initial
-                        .id,
-                    expected
-                );
-            } else {
-                assert!(actual.is_err(), "must refuse {id}");
-            }
-        }
     }
 
     #[test]

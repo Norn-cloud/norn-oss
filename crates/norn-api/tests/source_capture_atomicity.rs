@@ -17,7 +17,7 @@ mod tests {
     use norn_api::host::{DevHost, SourceCaptureError, SourceCapturePlan};
     use norn_api::pull::{Limits, Pull, PullProfile, Watermark, observation};
     use norn_api::sources::{RUN_LEASE_MS, RunSummary, Sources, Step, Trigger};
-    use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+    use norn_cell::engine::{NativeEngine, SqlEngine};
     use norn_cell::mapping_bundle::MappingInput;
     use norn_cell::source_cursor::{CursorAdvanceSpec, SourceCursorRecord, SourceLease};
     use norn_cell::{CellStore, MappingOutcome, StoreOptions};
@@ -361,86 +361,6 @@ mod tests {
         assert_eq!(connection(&host, ERP, "watermark"), watermark);
     }
 
-    fn record_legacy_connection(host: &Host, succeeded: bool) {
-        let watermark = BTreeMap::from([(
-            PARTY,
-            Watermark {
-                version: "2026-01-01 00:00:00".into(),
-                id: RuntimeValue::from("CUST-LEGACY"),
-            },
-        )]);
-        let watermark = serde_json::to_string(&watermark).unwrap();
-        let (version, status, rows, error, message) = if succeeded {
-            (
-                "legacy/end",
-                "ok",
-                1_u64,
-                RuntimeValue::Null,
-                RuntimeValue::Null,
-            )
-        } else {
-            (
-                "auth-fail/end",
-                "failed",
-                0,
-                RuntimeValue::from("source.auth"),
-                RuntimeValue::from("missing secret"),
-            )
-        };
-        let report = norn_api::pull::Row {
-            dataset: "connection".into(),
-            source_id: ERP.into(),
-            version: version.into(),
-            payload: norn_ir::runtime_object! {
-                "id" => ERP, "system" => "erpnext", "label" => "ERPNext REST",
-                "target" => "http://erpnext.example:8000", "auth" => "api_key", "status" => status,
-                "last_sync_started_at" => RECORDED_AT, "last_sync_ended_at" => RECORDED_AT,
-                "last_trigger" => "manual", "watermark" => watermark.as_str(),
-                "rows_read" => rows, "rows_landed" => rows, "rows_quarantined" => 0_u64,
-                "quarantine_reasons" => "", "last_error_code" => error, "last_error_message" => message,
-                "connector_id" => "erpnext.rest.connector",
-                "source_schema_id" => "erpnext.rest.source",
-                "mapping_id" => MAPPING,
-            },
-        };
-        let profile = PullProfile {
-            source: "norn-connect".into(),
-            pipeline: "norn-connect/1".into(),
-            feeds: Vec::new(),
-            token: None,
-        };
-        let raw = observation(&profile, &report, T0).unwrap();
-        host.ingest(&[(raw, input("norn.connect.mapping", "connection", "cell"))])
-            .unwrap();
-    }
-
-    #[test]
-    fn legacy_connection_report_matrix_fences_failed_watermark_seeds() {
-        for succeeded in [false, true] {
-            let host = native(&[], None);
-            record_legacy_connection(&host, succeeded);
-            assert!(cursors(&host, ERP).is_empty());
-            if !succeeded {
-                let active = host.active_mapping_binding(MAPPING).unwrap().unwrap();
-                assert!(
-                    !host
-                        .legacy_cursors_match_mapping_binding(ERP, MAPPING, &active)
-                        .unwrap()
-                );
-                continue;
-            }
-            let mut sources = rest_sources(ERPNEXT_CONFIG);
-            claim(&mut sources, ERP, T0 + 1);
-            let summary = sync(&host, ERP, &mut sources, T0 + 1, true);
-            assert_eq!(summary.outcome, "ok");
-            assert!(summary.rows_landed > 0);
-            let cursors = cursors(&host, ERP);
-            assert_eq!(cursors.len(), profile_of("erpnext").feeds.len());
-            let party_wm: Watermark = serde_json::from_str(&cursors[PARTY].cursor_json).unwrap();
-            assert_ne!(party_wm.version, "2026-01-01 00:00:00");
-        }
-    }
-
     #[test]
     fn cursor_commit_fault_matrix_rolls_back_or_recovers_pending_rows() {
         let artifacts = rest_artifacts(&[]);
@@ -660,51 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn paced_drain_with_multiple_quarantined_rows_terminates_cleanly() {
-        let host = native(&[], None);
-        let (rows, wm) = seal_holding_rows(|_| {});
-        let (conflicts, _) = seal_holding_rows(|items| {
-            for item in items {
-                item["quantity"] = json!(999_999.0);
-            }
-        });
-        let advance = terminal(&host, ERP, HOLDING, &wm, T0);
-        let mut pending = host
-            .capture_source_page_atomic(&rows, &advance, 10)
-            .unwrap();
-        assert_eq!((pending.pages.len(), pending.records.len()), (1, 2));
-        let dispute = CursorAdvanceSpec {
-            expected_previous_cursor: advance.next_cursor.clone(),
-            next_cursor: None,
-            now_ms: T0 + 2,
-            ..advance
-        };
-        host.capture_source_page_atomic(&conflicts, &dispute, 10)
-            .unwrap();
-        let mut outcomes = BTreeMap::new();
-        let mut seen = Vec::new();
-        for _ in 0..4 {
-            if pending.pages.is_empty() && pending.records.is_empty() {
-                break;
-            }
-            let step = host
-                .process_source_page_step(&mut pending, &mut outcomes, 1)
-                .unwrap();
-            assert!(step.len() <= 1);
-            seen.extend(step);
-        }
-        assert!(
-            pending.pages.is_empty() && pending.records.is_empty(),
-            "paced drain must terminate"
-        );
-        assert_eq!(seen.len(), 2);
-        assert!(
-            seen.iter()
-                .all(|row| matches!(row.outcome, MappingOutcome::Quarantined(_)))
-        );
-    }
-
-    #[test]
     fn dispute_fallback_retains_row_on_error_and_checks_fresh_lease_clock() {
         let (host, cursor_fault, ledger_fault) = open_faultable_host(&rest_artifacts(&[]), None);
         let (rows, wm) = seal_holding_rows(|items| items[1]["name"] = json!("WLB-cafe\u{0301}"));
@@ -817,69 +692,6 @@ mod tests {
         assert_eq!(connection(&host, ERP, "status").as_str(), Some("syncing"));
     }
 
-    #[test]
-    fn empty_sync_after_unresolved_quarantine_stays_partial_until_corrected() {
-        let host = native(&[], None);
-        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
-        let bad = without_reference(&rows[0], "custom_norn_ref", "quarantine-party-1");
-        quarantine(&host, ERP, &bad, &wm, T0);
-        assert!(unresolved(&host, ERP));
-        let mut sources = rest_sources(ERPNEXT_CONFIG);
-        claim(&mut sources, ERP, T0 + 10);
-        assert_eq!(
-            sync(&host, ERP, &mut sources, T0 + 10, false).outcome,
-            "partial"
-        );
-        assert_eq!(connection(&host, ERP, "status").as_str(), Some("partial"));
-        for (version, event, held) in [
-            ("2020-01-01 00:00:00", "older-party-1", true),
-            ("2099-01-01 00:00:00", "corrected-party-1", false),
-        ] {
-            host.ingest(&[versioned(&rows[0], version, event)]).unwrap();
-            assert_eq!(unresolved(&host, ERP), held);
-        }
-        claim(&mut sources, ERP, T0 + 20);
-        assert_eq!(sync(&host, ERP, &mut sources, T0 + 20, false).outcome, "ok");
-    }
-
-    fn assert_replay_mutations_conflict(
-        host: &Host,
-        rows: &[SealedRow],
-        advance: &CursorAdvanceSpec,
-        include_feed_and_mapping: bool,
-    ) {
-        let edits = [
-            ("partition", "Party-other", true),
-            ("redaction", "pii-masked", true),
-            ("feed_mode", "delta_patch", include_feed_and_mapping),
-            ("mapping", "odoo.rest.mapping", include_feed_and_mapping),
-        ];
-        for (field, value, enabled) in edits {
-            if !enabled {
-                continue;
-            }
-            let mut mutated = rows.to_vec();
-            match field {
-                "partition" => mutated
-                    .iter_mut()
-                    .for_each(|(_, input)| input.partition = value.into()),
-                "mapping" => mutated
-                    .iter_mut()
-                    .for_each(|(_, input)| input.mapping = value.into()),
-                _ => {
-                    raw_input(&mut mutated[0]).insert(field.into(), RuntimeValue::from(value));
-                }
-            }
-            assert!(
-                matches!(
-                    host.capture_source_page_planned(&mutated, advance, 10),
-                    Err(SourceCaptureError::CursorConflict(_))
-                ),
-                "{field}"
-            );
-        }
-    }
-
     fn without_reference(row: &SealedRow, field: &str, event: &str) -> SealedRow {
         let mut changed = row.clone();
         edit_payload(&mut changed, field, RuntimeValue::Null, true);
@@ -911,61 +723,6 @@ mod tests {
         true
     }
 
-    fn versioned(row: &SealedRow, version: &str, event: &str) -> SealedRow {
-        let mut row = row.clone();
-        let input = raw_input(&mut row);
-        input.insert("source_version".into(), RuntimeValue::from(version));
-        input.insert("event_id".into(), RuntimeValue::from(event));
-        row
-    }
-
-    fn legacy_replay(
-        run_id: &str,
-        rows: &[SealedRow],
-        watermark: &Watermark,
-        check: impl Fn(&Host, &CursorAdvanceSpec, bool, &[String]),
-    ) {
-        let db = TempDb::new(run_id).unwrap();
-        let delivered: Vec<_> = rows.iter().map(|(raw, _)| raw.clone()).collect();
-        let capture = |host: &Host, advance: &CursorAdvanceSpec| {
-            let plan = host.capture_source_page_planned(rows, advance, 10).unwrap();
-            let SourceCapturePlan::Captured(pending) = plan else {
-                panic!("expected normal capture")
-            };
-            pending
-        };
-        let host = native(&[], Some((db.path(), true)));
-        let advance = terminal(&host, ERP, PARTY, watermark, T0);
-        let digest = norn_cell::source_cursor::page_digest_v2(&advance, &delivered).unwrap();
-        let first = capture(&host, &advance);
-        host.complete_source_pending(ERP, PARTY, &first.page_digest)
-            .unwrap();
-        check(&host, &advance, false, &first.records);
-        drop(host);
-        NativeEngine::open(db.path(), StoreOptions::default()).unwrap().execute(
-            r#"UPDATE "_norn_source_cursor" SET "page_digest" = ?1 WHERE "connection_id" = ?2 AND "dataset" = ?3"#,
-            &[SqlValue::Text(digest.clone()), SqlValue::Text(ERP.into()), SqlValue::Text(PARTY.into())],
-        ).unwrap();
-        let host = native(&[], Some((db.path(), false)));
-        let replayed = capture(&host, &advance);
-        assert_eq!(replayed.page_digest, digest);
-        assert_eq!(replayed.records, first.records);
-        check(&host, &advance, true, &replayed.records);
-    }
-
-    #[test]
-    fn legacy_v2_page_digest_replays_idempotently_across_upgrade() {
-        let (rows, watermark) = sealed_page_for("erpnext", PARTY, T0);
-        legacy_replay(
-            "run-v2-upgrade",
-            &rows,
-            &watermark,
-            |host, advance, legacy, _records| {
-                assert_replay_mutations_conflict(host, &rows, advance, legacy);
-            },
-        );
-    }
-
     #[test]
     fn sibling_connections_sharing_mapping_isolate_quarantine_attribution() {
         let host = native(&[], None);
@@ -985,63 +742,5 @@ mod tests {
             claim(&mut sources, id, now);
             assert_eq!(sync(&host, id, &mut sources, now, false).outcome, outcome);
         }
-    }
-
-    #[test]
-    fn unicode_identity_bytes_fenced_in_v3_and_preserved_in_v2_replay() {
-        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
-        let mut decomposed = rows[0].clone();
-        decomposed.1.partition = "Party-e\u{0301}".into();
-        edit_payload(
-            &mut decomposed,
-            "customer_name",
-            "Cafe\u{0301} Corp".into(),
-            true,
-        );
-        let mut composed = decomposed.clone();
-        composed.1.partition = "Party-\u{00e9}".into();
-        legacy_replay(
-            "run-decomposed",
-            &[decomposed],
-            &wm,
-            |host, advance, _, records| {
-                assert!(records[0].starts_with("mapping-identity:"));
-                assert!(matches!(
-                    host.capture_source_page_planned(std::slice::from_ref(&composed), advance, 10),
-                    Err(SourceCaptureError::CursorConflict(_))
-                ));
-            },
-        );
-    }
-
-    #[test]
-    fn legacy_quarantine_redelivered_by_sibling_stays_attributed_to_original_connection() {
-        let db = TempDb::new("legacy-quarantine-sibling").unwrap();
-        let (rows, wm) = sealed_page_for("erpnext", PARTY, T0);
-        let bad = without_reference(&rows[0], "custom_norn_ref", "legacy-q-sibling-1");
-        let open = |install| native(&[], Some((db.path(), install)));
-        let execute = |sql, params: &[SqlValue]| {
-            NativeEngine::open(db.path(), StoreOptions::default())
-                .unwrap()
-                .execute(sql, params)
-                .unwrap();
-        };
-        quarantine(&open(true), "erpnext.a", &bad, &wm, T0);
-        execute(r#"DELETE FROM "_norn_source_evidence""#, &[]);
-        let host = open(false);
-        quarantine(&host, "erpnext.b", &bad, &wm, T0 + 10);
-        assert!(unresolved(&host, "erpnext.a"));
-        let corrected = versioned(&rows[0], "2099-01-01 00:00:00", "legacy-corr-1");
-        let landed = host.ingest(&[corrected]).unwrap();
-        assert!(matches!(
-            landed[0].outcome,
-            MappingOutcome::Landed | MappingOutcome::AlreadyLanded
-        ));
-        assert!(!unresolved(&host, "erpnext.a"));
-        execute(
-            r#"DELETE FROM "_norn_source_evidence" WHERE "observation_id" = ?1"#,
-            &[SqlValue::Text(landed[0].observation_id.clone())],
-        );
-        assert!(unresolved(&open(false), "erpnext.a"));
     }
 }

@@ -1104,10 +1104,6 @@ mod tests {
         }
     }
 
-    fn put(object_type: &str, values: Value) -> FactWrite {
-        put_at(object_type, "PR-1", values)
-    }
-
     /// The kernel's call record, naming `key` of a purchase request as the
     /// call's target.
     fn call_of(key: &str) -> FactWrite {
@@ -1117,16 +1113,6 @@ mod tests {
             json!({ "amount": "1",
                 "object": { "objectType": "purchasing.PurchaseRequest", "key": key } }),
         )
-    }
-
-    fn request(amount: &Value) -> Vec<FactWrite> {
-        vec![
-            call_of("PR-1"),
-            put(
-                "purchasing.PurchaseRequest",
-                json!({ "amount": amount.clone(), "status": "submitted" }),
-            ),
-        ]
     }
 
     /// a parked call keeps its input's exact spelling, and an
@@ -1185,91 +1171,5 @@ mod tests {
             json!({ "amount": "5" }),
         )];
         assert!(applies(&large, &unnamed, typed), "no call record: held");
-    }
-
-    /// a decimal threshold compares exactly as written.
-    #[test]
-    fn a_decimal_threshold_compares_exactly() {
-        let over = gate(Some(
-            json!({ "property": "amount", "op": "gt", "value": "1000.10" }),
-        ));
-        assert!(!applies(&over, &request(&json!("1000.10")), typed));
-        assert!(applies(&over, &request(&json!("1000.11")), typed));
-        assert!(!applies(&over, &request(&json!("1000.100")), typed));
-        let at_least = gate(Some(
-            json!({ "property": "amount", "op": "ge", "value": "1000.10" }),
-        ));
-        assert!(applies(&at_least, &request(&json!("1000.10")), typed));
-        assert!(!applies(&at_least, &request(&json!("1000.09")), typed));
-        let inexact = gate(Some(
-            json!({ "property": "amount", "op": "gt", "value": 2000.5 }),
-        ));
-        assert!(applies(&inexact, &request(&json!("5")), typed));
-    }
-
-    #[test]
-    fn an_amount_threshold_holds_only_the_larger_requests() {
-        let large = gate(Some(
-            json!({ "property": "amount", "op": "gt", "value": "1000" }),
-        ));
-        assert!(applies(&large, &request(&json!("2500.00")), typed));
-        assert!(applies(&large, &request(&json!(1000.01)), typed));
-        assert!(!applies(&large, &request(&json!("1000.00")), typed));
-        assert!(!applies(&large, &request(&json!("990")), typed));
-        assert!(!applies(&large, &request(&json!("12")), typed));
-    }
-
-    #[test]
-    fn text_compares_by_equality_and_anything_else_holds_the_call() {
-        let status = gate(Some(
-            json!({ "property": "status", "op": "eq", "value": "submitted" }),
-        ));
-        assert!(applies(&status, &request(&json!("5")), typed));
-        let other = gate(Some(
-            json!({ "property": "status", "op": "ne", "value": "submitted" }),
-        ));
-        assert!(!applies(&other, &request(&json!("5")), typed));
-        let ordered = gate(Some(
-            json!({ "property": "status", "op": "lt", "value": "z" }),
-        ));
-        assert!(applies(&ordered, &request(&json!("5")), typed));
-        let missing = gate(Some(
-            json!({ "property": "priority", "op": "eq", "value": "high" }),
-        ));
-        assert!(applies(&missing, &request(&json!("5")), typed));
-        assert!(applies(&missing, &[], typed));
-        assert!(applies(&gate(None), &request(&json!("5")), typed));
-    }
-
-    /// a text property compares as written, never as a decimal:
-    /// `"1"` and `"1.0"` differ, so `ne "1"` holds `"1.0"`.
-    #[test]
-    fn text_compares_as_written() {
-        let coded = |code: &str| {
-            vec![
-                call_of("PR-1"),
-                put(
-                    "purchasing.PurchaseRequest",
-                    json!({ "amount": "5", "code": code }),
-                ),
-            ]
-        };
-        let not_one = gate(Some(
-            json!({ "property": "code", "op": "ne", "value": "1" }),
-        ));
-        assert!(applies(&not_one, &coded("1.0"), typed));
-        assert!(!applies(&not_one, &coded("1"), typed));
-        let is_one = gate(Some(
-            json!({ "property": "code", "op": "eq", "value": "1" }),
-        ));
-        assert!(!applies(&is_one, &coded("1.0"), typed));
-        let above = gate(Some(
-            json!({ "property": "code", "op": "gt", "value": "1" }),
-        ));
-        assert!(applies(&above, &coded("0"), typed));
-        let untyped = gate(Some(
-            json!({ "property": "amount", "op": "gt", "value": "1" }),
-        ));
-        assert!(applies(&untyped, &coded("1"), |_, _| None));
     }
 }

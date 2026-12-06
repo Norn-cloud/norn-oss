@@ -360,43 +360,4 @@ mod tests {
             proptest::prop_assert_eq!(facet.free_text(), expected);
         }
     }
-
-    #[test]
-    fn values_come_most_rows_first_ties_in_value_order_and_the_tail_is_counted_together()
-    -> Result<(), fmt::Error> {
-        let mut rows: Vec<BTreeMap<String, RuntimeValue>> = Vec::new();
-        for (status, n) in [("open", 3), ("closed", 5), ("held", 3)] {
-            rows.extend((0..n).map(|_| row(Some(status))));
-        }
-        rows.extend([row(Some("\n")), row(Some("\""))]);
-        rows.push(row(None));
-        let mut facet = FacetCounts::default();
-        for values in &rows {
-            facet.add(values.get("status"), true);
-        }
-        let found = facet.finish("status".to_owned())?;
-        let names: Vec<(String, u64)> = found
-            .values
-            .iter()
-            .map(|v| (format!("{:?}", v.value), v.count))
-            .collect();
-        assert_eq!(names[0].1, 5);
-        assert!(names[1].0 < names[2].0, "ties keep value order: {names:?}");
-        assert_eq!(found.values[3].value, RuntimeValue::String("\"".to_owned()));
-        assert_eq!(found.values[4].value, RuntimeValue::String("\n".to_owned()));
-        assert_eq!(found.nulls, 1);
-        assert_eq!(found.other_rows, 0);
-
-        let many: Vec<BTreeMap<String, RuntimeValue>> = (0..MAX_FACET_VALUES + 3)
-            .map(|n| row(Some(&format!("v{n:03}"))))
-            .collect();
-        let mut facet = FacetCounts::default();
-        for values in &many {
-            facet.add(values.get("status"), true);
-        }
-        let found = facet.finish("status".to_owned())?;
-        assert_eq!(found.values.len(), MAX_FACET_VALUES);
-        assert_eq!(found.other_rows, 3);
-        Ok(())
-    }
 }

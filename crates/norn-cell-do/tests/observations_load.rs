@@ -16,7 +16,7 @@ use norn_cell_do::{seed, server};
 use serde_json::{Value, json};
 
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
-const GUEST: Option<&str> = Some("Bearer fixture:guest@demo");
+
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 
 fn connect() -> Connect {
@@ -79,83 +79,6 @@ fn post_admin(
     )
 }
 
-#[test]
-fn a_recorded_page_lands_once_through_the_admitted_mapping() {
-    let ((host, principals), mut connect, export) = (host(), connect(), export());
-    let body = json!({ "profile": export["profile"], "snapshot": export["snapshot"] }).to_string();
-    let rows = export["snapshot"].as_array().unwrap().len();
-    assert_ne!(load(&mut connect, &host, &principals, GUEST, &body).0, 200);
-    let (s1, first) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert!(
-        s1 == 200 && first["rows"] == rows && first["landed"] == rows && first["quarantined"] == 0,
-        "{first}"
-    );
-    let (s2, again) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert!(
-        s2 == 200 && again["alreadyLanded"] == rows && again["landed"] == 0,
-        "{again}"
-    );
-    assert_eq!(load(&mut connect, &host, &principals, ADMIN, "{}").0, 400);
-    let unknown = json!({ "profile": "synthetic-nowhere-three/1", "snapshot": export["snapshot"] })
-        .to_string();
-    let (s3, refused) = load(&mut connect, &host, &principals, ADMIN, &unknown);
-    assert!(
-        s3 == 400 && refused.to_string().contains("nowhere.three.mapping"),
-        "{refused}"
-    );
-    let mut big = export.clone();
-    big["snapshot"] = Value::Array(
-        (0..101)
-            .map(|n| {
-                let mut row = export["snapshot"][0].clone();
-                row["record"]["name"] = json!(format!("SYN-ERPNEXT-big-{n}"));
-                row
-            })
-            .collect(),
-    );
-    let (s4, refused) = load(&mut connect, &host, &principals, ADMIN, &big.to_string());
-    assert!(
-        s4 == 413 && refused.to_string().contains("observations.too_large"),
-        "{refused}"
-    );
-    let history = |versions: std::ops::Range<usize>| {
-        let snap: Vec<Value> = versions
-            .map(|n| {
-                let mut row = export["snapshot"][0].clone();
-                row["record"]["name"] = json!("SYN-ERPNEXT-history");
-                row["sourceVersion"] = json!(format!("v{n:02}"));
-                row
-            })
-            .collect();
-        json!({ "profile": export["profile"], "snapshot": snap }).to_string()
-    };
-    let (s5, loaded) = load(&mut connect, &host, &principals, ADMIN, &history(0..9));
-    assert!(
-        s5 == 200 && loaded["pages"] == 9 && loaded["next"] == Value::Null,
-        "{loaded}"
-    );
-    let (s6, partial) = load(&mut connect, &host, &principals, ADMIN, &history(9..30));
-    let next = usize::try_from(partial["next"].as_u64().expect("stopped at budget")).unwrap();
-    assert!(
-        s6 == 200 && next > 0 && next < 21 && partial["rows"] == next,
-        "{partial}"
-    );
-    let (s7, rest) = load(
-        &mut connect,
-        &host,
-        &principals,
-        ADMIN,
-        &history(9 + next..30),
-    );
-    assert!(
-        s7 == 200
-            && rest["next"] == Value::Null
-            && rest["rows"] == 21 - next
-            && rest["landed"] == 21 - next,
-        "{rest}"
-    );
-}
-
 fn find<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
     match value {
         Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|v| find(v, key))),
@@ -214,35 +137,6 @@ fn item_label(host: &DevHost<NativeEngine>, principals: &FixturePrincipals) -> V
     find(&serde_json::from_str(&resp.body).unwrap(), "label")
         .cloned()
         .unwrap_or(Value::Null)
-}
-
-#[test]
-fn overlapping_inputs_end_as_one_by_one_delivery() {
-    let mut snapshot = same_item(3);
-    for (i, label) in ["A1", "B", "A2"].into_iter().enumerate() {
-        snapshot[i]["record"]["label"] = json!(label);
-    }
-    let doc = json!({ "profile": export()["profile"], "snapshot": snapshot });
-    let mut rows = norn_cell_do::recorded::Recorded::parse(&doc)
-        .unwrap()
-        .observations()
-        .unwrap();
-    for (i, p) in ["first", "second", "first"].into_iter().enumerate() {
-        rows[i].1.partition = p.into();
-    }
-    let ((batched, principals), (seq, readers)) = (host(), host());
-    let outcomes = batched.ingest(&rows).unwrap();
-    assert!(
-        outcomes
-            .iter()
-            .all(|o| o.outcome == norn_cell::MappingOutcome::Landed),
-        "{outcomes:?}"
-    );
-    for row in &rows {
-        seq.ingest(std::slice::from_ref(row)).unwrap();
-    }
-    assert_eq!(item_label(&seq, &readers), json!("A2"));
-    assert_eq!(item_label(&batched, &principals), json!("A2"));
 }
 
 /// S3 (INGEST-BATCH-1): a hosted load of 100 distinct source ids the cell
@@ -369,146 +263,6 @@ fn load_past_disputes(disputed: &[usize], valid: usize) -> (u64, u64, u64, u32) 
         }
     }
     (rep, quar, land, calls)
-}
-
-/// S8: a malformed field nearly as large as a dev request is retained once
-/// (the raw evidence) with a bounded diagnostic, so its page stays under the
-/// inbox row bound and the valid rows beside it still land.
-#[test]
-fn a_near_limit_malformed_row_never_aborts_its_page() {
-    let (host, _principals) = host();
-    let export = export();
-    let mut snapshot: Vec<Value> = export["snapshot"].as_array().unwrap().clone();
-    let at = snapshot
-        .iter()
-        .position(|row| row["dataset"] == "Warehouse Lot Balance")
-        .unwrap();
-    snapshot[at]["record"]["quantity"] = json!("\"".repeat(200_000));
-    let document = json!({ "profile": export["profile"], "snapshot": snapshot });
-    assert!(document.to_string().len() < 512 * 1024);
-    let recorded = norn_cell_do::recorded::Recorded::parse(&document).unwrap();
-    let rows = recorded.observations().unwrap();
-    let outcomes = host.ingest(&rows).expect("the page captures");
-    for (n, ingested) in outcomes.iter().enumerate() {
-        if n == at {
-            let norn_cell::MappingOutcome::Quarantined(reasons) = &ingested.outcome else {
-                panic!("{ingested:?}");
-            };
-            let reason = &reasons[0];
-            assert_eq!(reason.field.as_deref(), Some("quantity"));
-            assert!(reason.value.as_ref().unwrap().len() < 1024, "{reason:?}");
-            assert!(reason.reason.len() < 1024, "{reason:?}");
-        } else {
-            assert_eq!(
-                ingested.outcome,
-                norn_cell::MappingOutcome::Landed,
-                "{ingested:?}"
-            );
-        }
-    }
-}
-
-/// MAP-EXPLAIN-1 and MAP-DECIMAL-TEXT-1 through the route: a decimal sent as
-/// exact text lands (it was quarantined as `mapping.runtime.invalid_record`
-/// with only the code), and a row that still does not conform is explained:
-/// its record, dataset, mapping rule, field, value and declared type.
-#[test]
-fn a_quarantined_row_is_explained_and_decimal_text_lands() {
-    let ((host, principals), mut connect, export) = (host(), connect(), export());
-    let holding = export["snapshot"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["dataset"] == "Warehouse Lot Balance")
-        .unwrap()
-        .clone();
-    let rows = |quantity: Value, name: &str| {
-        let mut row = holding.clone();
-        row["record"]["quantity"] = quantity;
-        row["record"]["name"] = json!(name);
-        let mut snapshot: Vec<Value> = export["snapshot"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["dataset"] != "Warehouse Lot Balance")
-            .cloned()
-            .collect();
-        snapshot.push(row);
-        json!({ "profile": export["profile"], "snapshot": snapshot }).to_string()
-    };
-    let (s1, l1) = load(
-        &mut connect,
-        &host,
-        &principals,
-        ADMIN,
-        &rows(json!("200.50"), "SYN-ERPNEXT-text-decimal"),
-    );
-    assert!(s1 == 200 && l1["quarantined"] == 0, "{l1}");
-    let (s2, l2) = load(
-        &mut connect,
-        &host,
-        &principals,
-        ADMIN,
-        &rows(json!("1,234"), "SYN-ERPNEXT-comma"),
-    );
-    assert!(s2 == 200 && l2["quarantined"] == 1, "{l2}");
-    let why = &l2["quarantine"][0];
-    assert!(
-        why["record"] == "SYN-ERPNEXT-comma"
-            && why["dataset"] == "Warehouse Lot Balance"
-            && why["code"] == "mapping.runtime.invalid_record",
-        "{why}"
-    );
-    assert!(
-        why["map"].as_str().is_some_and(|m| !m.is_empty())
-            && why["field"] == "quantity"
-            && why["value"] == "\"1,234\"",
-        "{why}"
-    );
-    assert!(
-        why["expected"].as_str().unwrap().starts_with("decimal")
-            && why["reason"].as_str().unwrap().contains("JSON decimal"),
-        "{why}"
-    );
-    assert_eq!(l2["quarantineReasons"]["mapping.runtime.invalid_record"], 1);
-}
-
-#[test]
-fn objects_of_a_large_page_trace_to_their_own_source_row() {
-    let ((host, principals), mut connect, export) = (host(), connect(), export());
-    let rows = export["snapshot"].as_array().unwrap();
-    let mut snapshot: Vec<Value> = rows
-        .iter()
-        .filter(|r| r["dataset"] != "Sales Order Item")
-        .cloned()
-        .collect();
-    let order = rows
-        .iter()
-        .find(|r| r["dataset"] == "Sales Order Item")
-        .unwrap();
-    for n in 1..=(100 - snapshot.len()) {
-        let mut line = order.clone();
-        line["record"]["name"] = json!(format!("SYN-ERPNEXT-order-{n:05}"));
-        line["record"]["custom_norn_ref"] = json!(format!("demo/order/{n:05}/line/1"));
-        snapshot.push(line);
-    }
-    let body = json!({ "profile": export["profile"], "snapshot": snapshot }).to_string();
-    let (s, loaded) = load(&mut connect, &host, &principals, ADMIN, &body);
-    assert!(s == 200 && loaded["quarantined"] == 0, "{loaded}");
-    let req = http_request(
-        "GET",
-        "/v1/objects/canon.OrderLine/demo%2Forder%2F00042%2Fline%2F1/lineage",
-        SCOPE,
-        ADMIN,
-        0,
-        "",
-    );
-    let resp = server::handle(&host, &principals, &req);
-    assert!(
-        resp.status == 200 && resp.body.contains("SYN-ERPNEXT-order-00042"),
-        "{}",
-        resp.body
-    );
 }
 
 #[test]

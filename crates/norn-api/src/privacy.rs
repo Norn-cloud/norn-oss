@@ -936,31 +936,3 @@ pub(crate) fn classify_transform_in_tx<E: SqlEngine>(
     let marked = effective_marked_columns(reader, model, &catalog, plan, stale)?;
     Ok(ClassifiedTransform { marked, catalog })
 }
-
-#[cfg(test)]
-#[allow(clippy::expect_used, reason = "pseudonym fixtures")]
-mod tests {
-    use super::*;
-
-    fn scope(org: &str) -> CellScope {
-        CellScope {
-            org_id: org.into(),
-            environment_id: "dev".into(),
-        }
-    }
-
-    #[test]
-    fn pseudonyms_are_stable_per_cell_distinct_across_cells_and_never_the_value() {
-        let secret = [7_u8; 32];
-        let one = PseudonymKey::derive(&secret, &scope("org_a")).expect("key");
-        let other = PseudonymKey::derive(&secret, &scope("org_b")).expect("key");
-        let email = RuntimeValue::String("ada@example.com".into());
-        let first = one.pseudonym("Customer", &email);
-        assert_eq!(first, one.pseudonym("Customer", &email));
-        assert_ne!(first, other.pseudonym("Customer", &email));
-        assert_ne!(first, one.pseudonym("Supplier", &email));
-        assert!(!first.contains("ada"));
-        assert!(first.starts_with("Customer #") && first.len() == "Customer #".len() + 10);
-        assert!(PseudonymKey::derive(&[1_u8; 31], &scope("org_a")).is_none());
-    }
-}

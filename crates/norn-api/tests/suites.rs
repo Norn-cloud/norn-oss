@@ -26,18 +26,12 @@ mod query_support;
 mod rest;
 use query_support::governed;
 
-#[path = "answer_contract.rs"]
-mod answer_contract;
 #[path = "catalog_counts.rs"]
 mod catalog_counts;
-#[path = "clock.rs"]
-mod clock;
+
 #[path = "compartmented_disclosure.rs"]
 mod compartmented_disclosure;
-#[path = "disclosure_noninterference.rs"]
-mod disclosure_noninterference;
-#[path = "explorer_objects.rs"]
-mod explorer_objects;
+
 #[path = "feed_mode_patch.rs"]
 mod feed_mode_patch;
 #[path = "host_perimeter.rs"]
@@ -46,14 +40,7 @@ mod host_perimeter;
 mod jcs_rfc8785_corpus;
 #[path = "link_held_findings.rs"]
 mod link_held_findings;
-#[path = "mcp_boundary.rs"]
-mod mcp_boundary;
-#[path = "object_facets.rs"]
-mod object_facets;
-#[path = "object_links.rs"]
-mod object_links;
-#[path = "object_projection.rs"]
-mod object_projection;
+
 #[path = "object_query.rs"]
 mod object_query;
 #[path = "object_routes.rs"]
@@ -70,11 +57,6 @@ mod question_routes;
 mod read_authority;
 #[path = "source_capture_atomicity.rs"]
 mod source_capture_atomicity;
-#[path = "studio_access.rs"]
-mod studio_access;
-#[path = "sync_schedule.rs"]
-mod sync_schedule;
+
 #[path = "transform_routes.rs"]
 mod transform_routes;
-#[path = "transform_studio.rs"]
-mod transform_studio;

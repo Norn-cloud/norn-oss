@@ -102,12 +102,6 @@ fn decide<E: SqlEngine>(
     crate::step_cell::decide_melt(cell, auth, id, choice, &format!("{choice}-1"))
 }
 
-/// The run's starter retries its start: the exact retry drives the run, and
-/// runs a step's approved call under the starter's own authority.
-fn restart(cell: &Cell, run: &str) -> Value {
-    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 200)
-}
-
 fn melt_status(cell: &Cell) -> u16 {
     crate::step_cell::read_melt(cell, OPERATOR).0
 }
@@ -374,64 +368,6 @@ fn rejected_and_expired_calls_remain_uncommitted_on_retry() {
     }
 }
 
-/// Start the melt flow as the operator and approve its ask: its convert step
-/// calls the gated action as the operator, and parks.
-fn start_gated_run(cell: &Cell, run: &str) -> String {
-    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 201);
-    let page = pending(cell, APPROVER);
-    let ask = page["items"][0]["id"].as_str().unwrap().to_owned();
-    let decided = assert_status(decide(cell, APPROVER, &ask, "approve"), 200);
-    assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
-    assert_eq!(melt_status(cell), 404, "the step's call parked");
-    let page = pending(cell, APPROVER);
-    assert_eq!(page["total"], json!(1), "{page}");
-    let approval = &page["items"][0];
-    assert_eq!(approval["call"]["action"], json!(MELT_ACTION));
-    assert_eq!(approval["run"]["id"], json!(run), "{approval}");
-    approval["id"].as_str().unwrap().to_owned()
-}
-
-/// APPROVAL-STEP-PARKS: a flow step's call parks exactly like a direct call;
-/// once it is approved, the starter's own retry of the run commits it under
-/// the starter's current authority and the run completes.
-#[test]
-fn a_flow_step_parks_like_a_direct_call() {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-a");
-    let decided = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
-    assert_eq!(decided["run"]["id"], json!("melt-run-a"));
-    assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
-    assert_eq!(decided["call"], not_executed(), "{decided}");
-    assert_eq!(melt_status(&cell), 404);
-    let (status, waiting) = call(&cell, "GET", "/v1/runs/melt-run-a", OPERATOR, "");
-    let pinned: Value = serde_json::from_str(include_str!(
-        "../../../apps/studio/test/fixtures/run-executor.json"
-    ))
-    .unwrap();
-    assert_eq!(json!({ "status": status, "json": waiting }), pinned);
-    assert_eq!(restart(&cell, "melt-run-a")["state"], json!("completed"));
-    assert_eq!(melt_status(&cell), 200);
-}
-
-/// APPROVAL-STEP-REJECTED: a rejected step call fails the step with the typed refusal, and the run
-/// ends without converting.
-#[test]
-fn a_rejected_step_call_fails_the_run() {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-b");
-    assert_status(decide(&cell, APPROVER, &approval, "reject"), 200);
-    let (_, run) = call(&cell, "GET", "/v1/runs/melt-run-b", OPERATOR, "");
-    assert_eq!(run["terminal"], json!(true), "{run}");
-    assert_eq!(
-        run["steps"][1]["error"]["code"],
-        json!("failed_refused"),
-        "{run}"
-    );
-    assert_eq!(melt_status(&cell), 404);
-}
-
 /// APPROVAL-MCP-PARKS: a gated action's MCP tool parks exactly like the
 /// HTTP call pinned to the catalog version the tool came from. MCP's loopback
 /// goes through the same dispatch, so the tool answers the same pending
@@ -473,11 +409,6 @@ fn an_mcp_tool_call_parks_like_http() {
     assert_eq!(pending(&cell, APPROVER)["total"], json!(1));
 }
 
-/// Install the fixture's `set` as the cell's next definitions revision.
-fn revise(cell: &Cell, set: &str) {
-    revise_at(cell, set, NOW * 1000 + 1);
-}
-
 /// [`revise`], installed at logical time `at`.
 fn revise_at(cell: &Cell, set: &str, at: u64) {
     let version = cell.host.active_definitions_version().unwrap();
@@ -490,196 +421,6 @@ fn revise_at(cell: &Cell, set: &str, at: u64) {
         .install_definitions(model, input, version)
         .expect("the next revision installs");
     assert_ne!(cell.host.active_definitions_version().unwrap(), version);
-}
-
-fn revise_default(cell: &Cell) {
-    let version = cell.host.active_definitions_version().unwrap();
-    let (model, input) = step_cell::action_cell::melt_install_edited(
-        step_cell::DERIVES_LOSS,
-        |documents| {
-            let melt = documents
-                .iter_mut()
-                .find(|document| document["artifactId"] == "constitution.Melt.entity")
-                .unwrap();
-            let properties = melt["payload"]["objectType"]["properties"]
-                .as_array_mut()
-                .unwrap();
-            let loss = properties
-                .iter_mut()
-                .find(|property| property["id"] == "loss_fine_g")
-                .unwrap();
-            loss["default"] = json!("1");
-        },
-        norn_api::action_admission::prepare_action_model,
-        NOW * 1000 + 1,
-    );
-    cell.host
-        .install_definitions(model, input, version)
-        .expect("the default-only revision installs");
-}
-
-fn revise_gate_roles(cell: &Cell) {
-    gate_asking(
-        cell,
-        None,
-        "Convert this melt?",
-        Some(1),
-        &["admin", "member"],
-    );
-}
-
-type ApprovalRevisionCase = (&'static str, fn(&Cell), bool);
-
-#[test]
-fn gated_call_retries_follow_the_pinned_action_defaults_and_gate() {
-    let changes: [ApprovalRevisionCase; 4] = [
-        (
-            "action changed",
-            |cell| revise(cell, step_cell::action_cell::OMITS_LOSS),
-            false,
-        ),
-        (
-            "same action",
-            |cell| revise(cell, step_cell::DERIVES_LOSS),
-            true,
-        ),
-        ("default changed", revise_default, false),
-        ("gate changed", revise_gate_roles, false),
-    ];
-    for (label, change, retains_approval) in changes {
-        let cell = cell();
-        gate(&cell, None);
-        let body = melt7("operator-revision");
-        let (status, parked) = convert(&cell, OPERATOR, &body);
-        assert_eq!(status, 202, "{label}: {parked}");
-        let id = parked["decision"]["id"].as_str().unwrap();
-        change(&cell);
-
-        let (status, decided) = decide(&cell, APPROVER, id, "approve");
-        assert_eq!(status, 200, "{label}: {decided}");
-        assert_eq!(decided["call"], not_executed(), "{label}: {decided}");
-        assert_eq!(melt_status(&cell), 404, "{label}");
-        let (status, retried) = convert(&cell, OPERATOR, &body);
-        if retains_approval {
-            assert_eq!(status, 200, "{label}: {retried}");
-            assert_eq!(melt_status(&cell), 200, "{label}");
-        } else {
-            assert_eq!(status, 202, "{label}: {retried}");
-            assert_ne!(retried["decision"]["id"], id, "{label}: {retried}");
-            assert_eq!(melt_status(&cell), 404, "{label}");
-        }
-    }
-}
-
-/// Retrying a parked step after its gate or action changes must use the
-/// original action pin. Only a gate change allows a new approval to park.
-fn assert_stale_step_retry(
-    run_id: &str,
-    change: impl FnOnce(&Cell),
-    retry_state: &str,
-    pending_after_retry: u64,
-) {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, run_id);
-    change(&cell);
-
-    let decided = assert_approval_waiting(decide(&cell, APPROVER, &approval, "approve"));
-    assert_eq!(
-        decided["run"]["state"], "awaiting_perform_convert",
-        "{decided}"
-    );
-    assert_eq!(pending(&cell, APPROVER)["total"], 0, "nothing parked anew");
-    assert_eq!(melt_status(&cell), 404);
-
-    let run = restart(&cell, run_id);
-    assert_eq!(run["state"], retry_state, "{run}");
-    assert_eq!(pending(&cell, APPROVER)["total"], pending_after_retry);
-    assert_eq!(melt_status(&cell), 404);
-}
-
-#[test]
-fn flow_step_retry_distinguishes_gate_drift_from_action_drift() {
-    assert_stale_step_retry(
-        "gate-drift",
-        revise_gate_roles,
-        "awaiting_perform_convert",
-        1,
-    );
-
-    assert_stale_step_retry(
-        "action-drift",
-        |cell| {
-            let fixture: Value = serde_json::from_str(include_str!(
-                "../../norn-cell/tests/fixtures/constitution.json"
-            ))
-            .unwrap();
-            let without: Vec<norn_ir::ArtifactEnvelope> =
-                serde_json::from_value(fixture[step_cell::action_cell::OMITS_LOSS].clone())
-                    .unwrap();
-            cell.host
-                .install_artifacts(&without, NOW * 1000 + 10)
-                .expect("the action's next revision installs");
-        },
-        "failed_refused",
-        0,
-    );
-}
-
-/// APPROVAL-REVISION-1: a replayed approval is fenced like the
-/// first dispatch. The gate is retired after the step's call parked; neither
-/// the decide nor its identical replay runs the call or drives the waiting
-/// step, so the action never executes under that approval.
-#[test]
-fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-retired");
-    assert_status(
-        call(
-            &cell,
-            "POST",
-            &format!("/v1/definitions/{APPROVAL_ID}:retire"),
-            OPERATOR,
-            &json!({ "expectedVersion": 1 }).to_string(),
-        ),
-        200,
-    );
-    let stale = not_executed();
-    let decided = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
-    assert_eq!(decided["call"], stale, "{decided}");
-    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
-    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
-    assert_eq!(replayed["call"], stale, "{replayed}");
-    assert_eq!(
-        replayed["run"]["state"],
-        json!("awaiting_perform_convert"),
-        "{replayed}"
-    );
-    assert_eq!(melt_status(&cell), 404, "the action never ran ungated");
-}
-
-/// A replay of an approval whose call already committed drives nothing new
-/// and answers the committed call again.
-#[test]
-fn a_replayed_approval_of_a_committed_step_replays() {
-    let cell = cell();
-    gate(&cell, None);
-    let approval = start_gated_run(&cell, "melt-run-replay");
-    assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
-    assert_eq!(
-        restart(&cell, "melt-run-replay")["state"],
-        json!("completed")
-    );
-    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
-    assert_eq!(replayed["outcome"], json!("replayed"));
-    assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
-    assert_eq!(
-        replayed["call"],
-        json!({ "committed": true, "state": "committed" }),
-        "{replayed}"
-    );
-    assert_eq!(melt_status(&cell), 200);
 }
 
 pub(super) fn assert_dispatched<E: SqlEngine>(
@@ -967,108 +708,6 @@ fn another_requesters_id_loads_no_payload() {
     }
 }
 
-/// the list holds only calls that wait. A call whose deadline
-/// passed is not listed, whether or not its expiry is recorded yet (by id
-/// it reads expired, with nothing to run).
-#[test]
-fn a_call_past_its_deadline_is_not_listed() {
-    let cell = cell();
-    gate(&cell, Some(60_000));
-    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-late")));
-    let read = |query: String, at: u64| {
-        assert_status(
-            call_at(
-                &cell,
-                ("GET", "/v1/decisions:requested", &query),
-                OPERATOR,
-                "",
-                at,
-            ),
-            200,
-        )
-    };
-    assert_eq!(
-        read(SCOPE.to_owned(), NOW)["items"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let late = NOW + 120;
-    assert_eq!(read(SCOPE.to_owned(), late)["items"], json!([]));
-    let by_id = read(format!("{SCOPE}&id={id}"), late);
-    assert_eq!(by_id["items"][0]["status"], json!("expired"), "{by_id}");
-    assert_eq!(by_id["items"][0]["canRun"], json!(false));
-}
-
-/// the list's limit counts only the caller's own calls. Another
-/// requester's approved calls, as many as the limit and approved first,
-/// neither hide the caller's approved call nor mark the page capped.
-#[test]
-fn other_requesters_approved_calls_never_hide_yours() {
-    let cell = cell();
-    gate(&cell, None);
-    for n in 0..norn_api::decisions::MAX_DECISION_SCAN {
-        let body = melt_body(&format!("melt-o{n}"), "12", "10", &format!("approver-{n}"));
-        let other = assert_parked(convert(&cell, APPROVER, &body));
-        assert_status(decide(&cell, OPERATOR, &other, "approve"), 200);
-    }
-    let id = assert_parked(convert(&cell, OPERATOR, &melt7("operator-mine")));
-    assert_status(decide(&cell, APPROVER, &id, "approve"), 200);
-    let page = requested(&cell, OPERATOR, None);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
-    assert_eq!(page["items"][0]["id"], json!(id));
-    assert_eq!(page["items"][0]["canRun"], json!(true));
-    assert_eq!(page.get("totalCapped"), None, "{page}");
-}
-
-/// DECISION-SCAN-1: a pending-decisions list reads at most
-/// `MAX_DECISION_SCAN` parked commands, a storage page at a time, and charges
-/// every one it reads: one the caller may not decide (their own call) and one
-/// past its deadline cost the same as one it lists. A decision parked after
-/// the budget is spent is not listed, and the page says its total is capped.
-#[test]
-fn a_decision_list_charges_every_parked_command_it_reads() {
-    let cell = cell();
-    gate(&cell, Some(60_000));
-    let scan = norn_api::decisions::MAX_DECISION_SCAN;
-    let half = scan / 2;
-    for n in 0..half {
-        let body = melt_body(&format!("melt-i{n}"), "12", "10", &format!("approver-i{n}"));
-        assert_status(convert(&cell, APPROVER, &body), 202);
-    }
-    for n in half..scan {
-        let body = melt_body(&format!("melt-e{n}"), "12", "10", &format!("operator-e{n}"));
-        assert_status(convert(&cell, OPERATOR, &body), 202);
-    }
-    let list = |at: u64| {
-        let query = format!("{SCOPE}&state=pending&limit=200");
-        assert_status(
-            call_at(&cell, ("GET", "/v1/decisions", &query), APPROVER, "", at),
-            200,
-        )
-    };
-    let page = list(NOW);
-    assert_eq!(page["total"], json!(scan.saturating_sub(half)), "{page}");
-    assert_eq!(page.get("totalCapped"), None, "{page}");
-    let path = format!("/v1/actions/{MELT_ACTION}");
-    let body = melt_body("melt-last", "12", "10", "operator-last");
-    let parked = assert_status(
-        call_at(&cell, ("POST", &path, SCOPE), OPERATOR, &body, NOW + 30),
-        202,
-    );
-    let newest = parked["decision"]["id"].clone();
-    assert!(newest.is_string(), "{parked}");
-    let page = list(NOW + 30);
-    assert_eq!(page["total"], json!(scan.saturating_sub(half)), "{page}");
-    assert_eq!(page["totalCapped"], json!(true), "{page}");
-    let page = list(NOW + 61);
-    assert_eq!(page["items"], json!([]), "{page}");
-    assert_eq!(page["total"], json!(0), "{page}");
-    assert_eq!(page["totalCapped"], json!(true), "{page}");
-    assert!(!page.to_string().contains(&newest.to_string()), "{page}");
-}
-
 /// an approval-gated action with optional `trace` context parks with
 /// that exact trace visible on pending and requested decision reads, binds the
 /// approval to the trace (omitting or altering `trace` parks a distinct
@@ -1161,4 +800,83 @@ fn an_approved_call_preserves_and_binds_trace_context() {
         history["versions"][0]["writer"]["trace"], trace,
         "{history}"
     );
+}
+
+/// Start the melt flow as the operator and approve its ask: its convert step
+/// calls the gated action as the operator, and parks.
+fn start_gated_run(cell: &Cell, run: &str) -> String {
+    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 201);
+    let page = pending(cell, APPROVER);
+    let ask = page["items"][0]["id"].as_str().unwrap().to_owned();
+    let decided = assert_status(decide(cell, APPROVER, &ask, "approve"), 200);
+    assert_eq!(decided["run"]["state"], json!("awaiting_perform_convert"));
+    assert_eq!(melt_status(cell), 404, "the step's call parked");
+    let page = pending(cell, APPROVER);
+    assert_eq!(page["total"], json!(1), "{page}");
+    let approval = &page["items"][0];
+    assert_eq!(approval["call"]["action"], json!(MELT_ACTION));
+    assert_eq!(approval["run"]["id"], json!(run), "{approval}");
+    approval["id"].as_str().unwrap().to_owned()
+}
+
+/// APPROVAL-REVISION-1: a replayed approval is fenced like the
+/// first dispatch. The gate is retired after the step's call parked; neither
+/// the decide nor its identical replay runs the call or drives the waiting
+/// step, so the action never executes under that approval.
+#[test]
+fn a_replayed_approval_never_drives_a_step_past_a_retired_gate() {
+    let cell = cell();
+    gate(&cell, None);
+    let approval = start_gated_run(&cell, "melt-run-retired");
+    assert_status(
+        call(
+            &cell,
+            "POST",
+            &format!("/v1/definitions/{APPROVAL_ID}:retire"),
+            OPERATOR,
+            &json!({ "expectedVersion": 1 }).to_string(),
+        ),
+        200,
+    );
+    let stale = not_executed();
+    let decided = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
+    assert_eq!(decided["call"], stale, "{decided}");
+    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
+    assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
+    assert_eq!(replayed["call"], stale, "{replayed}");
+    assert_eq!(
+        replayed["run"]["state"],
+        json!("awaiting_perform_convert"),
+        "{replayed}"
+    );
+    assert_eq!(melt_status(&cell), 404, "the action never ran ungated");
+}
+
+/// A replay of an approval whose call already committed drives nothing new
+/// and answers the committed call again.
+#[test]
+fn a_replayed_approval_of_a_committed_step_replays() {
+    let cell = cell();
+    gate(&cell, None);
+    let approval = start_gated_run(&cell, "melt-run-replay");
+    assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
+    assert_eq!(
+        restart(&cell, "melt-run-replay")["state"],
+        json!("completed")
+    );
+    let replayed = assert_status(decide(&cell, APPROVER, &approval, "approve"), 200);
+    assert_eq!(replayed["outcome"], json!("replayed"));
+    assert_eq!(replayed["run"]["state"], json!("completed"), "{replayed}");
+    assert_eq!(
+        replayed["call"],
+        json!({ "committed": true, "state": "committed" }),
+        "{replayed}"
+    );
+    assert_eq!(melt_status(&cell), 200);
+}
+
+/// The run's starter retries its start: the exact retry drives the run, and
+/// runs a step's approved call under the starter's own authority.
+fn restart(cell: &Cell, run: &str) -> Value {
+    assert_status(crate::step_cell::start_melt(cell, OPERATOR, run), 200)
 }

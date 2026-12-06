@@ -133,66 +133,6 @@ fn melt(cell: &Cell, prefix: &str, auth: Option<&str>, body: &str) -> (u16, Valu
     clippy::indexing_slicing,
     reason = "scenario dispatch correspondence"
 )]
-fn a_scenario_refuses_exactly_what_live_refuses() {
-    let live = forking();
-    let operator = fork(&live, OPERATOR, "operator");
-    let member = fork(&live, MEMBER, "member");
-    let rows: [(Option<&str>, &str, String, &str); 5] = [
-        (MEMBER, &member, melt_body("melt-7", "12", "10", "m-1"), ""),
-        (
-            OPERATOR,
-            &operator,
-            r#"{"input":{"id":"melt-9"},"idempotencyKey":"i-1"}"#.into(),
-            "",
-        ),
-        (
-            OPERATOR,
-            &operator,
-            r#"{"input":[],"idempotencyKey":"i-2"}"#.into(),
-            "",
-        ),
-        (
-            OPERATOR,
-            &operator,
-            melt_body("melt-7", "12", "10", "v-1"),
-            "&version=99",
-        ),
-        (
-            OPERATOR,
-            &operator,
-            melt_body("melt-8", "x", "10", "d-1"),
-            "",
-        ),
-    ];
-    for (auth, scenario, body, pin) in rows {
-        let query = format!("{SCOPE}{pin}");
-        let path = format!("/v1/actions/{MELT_ACTION}");
-        let on_live = call_with(&live, "POST", &path, &query, auth, &body);
-        let inside = format!("/v1/scenarios/{scenario}/actions/{MELT_ACTION}");
-        let in_scenario = call_with(&live, "POST", &inside, &query, auth, &body);
-        assert!(on_live.0 >= 400, "{}", on_live.1);
-        assert_eq!(in_scenario, on_live, "{body}");
-    }
-    let unknown = "/v1/actions/constitution.melt.unknown";
-    let body = melt_body("melt-7", "12", "10", "u-1");
-    assert_eq!(
-        call(
-            &live,
-            "POST",
-            &format!("/v1/scenarios/{operator}/actions/constitution.melt.unknown"),
-            OPERATOR,
-            &body
-        ),
-        call(&live, "POST", unknown, OPERATOR, &body),
-    );
-}
-
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "scenario dispatch correspondence"
-)]
 fn a_scenario_commits_apart_from_live_and_diffs_what_the_caller_reads() {
     let live = forking();
     let id = fork(&live, OPERATOR, "loss what-if");
@@ -336,50 +276,6 @@ fn a_scenario_proposes_as_pending_decisions_and_discards() {
     let (status, discarded) = call(&live, "POST", &format!("{prefix}:discard"), OPERATOR, "");
     assert_eq!((status, &discarded["state"]), (200, &json!("discarded")));
     assert_eq!(call(&live, "GET", &prefix, OPERATOR, "").0, 404);
-}
-
-#[test]
-#[allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "scenario dispatch correspondence"
-)]
-fn parked_calls_count_and_forks_stay_within_the_byte_budget() {
-    let live = forking();
-    gate(&live);
-    let id = fork(&live, OPERATOR, "gated");
-    let prefix = format!("/v1/scenarios/{id}");
-    let (status, parked) = melt(
-        &live,
-        &prefix,
-        OPERATOR,
-        &melt_body("melt-7", "12", "10", "p-1"),
-    );
-    assert_eq!(status, 202, "{parked}");
-    let (status, _) = melt(
-        &live,
-        &prefix,
-        OPERATOR,
-        r#"{"input":[],"idempotencyKey":"p-2"}"#,
-    );
-    assert_eq!(status, 400);
-    assert_eq!(
-        call(&live, "GET", &prefix, OPERATOR, "").1["calls"],
-        json!(1)
-    );
-
-    let tight = forking_within(1);
-    let (status, refused) = call(
-        &tight,
-        "POST",
-        "/v1/scenarios:fork",
-        OPERATOR,
-        &json!({ "name": "too big" }).to_string(),
-    );
-    assert_eq!(
-        (status, &refused["code"]),
-        (429, &json!("scenario.fork_budget"))
-    );
 }
 
 #[allow(

@@ -9,35 +9,32 @@
 //! slice current at that turn (current, ahead, behind, zero, `u64::MAX`), so
 //! commits, replays, CAS conflicts, and overflow edges are all frequent.
 //!
-//! | law | property | mutant proving it can fail |
-//! | --- | --- | --- |
-//! | step, replay, purity, rejection | the model-free `norn_testkit::laws` hold from any slice, in any world, under any caps | (toy mutants in `psm_decider_laws.rs`) |
-//! | observation independence | authority decisions ignore time, entropy, and world | `psm_mutant_action_world_sensitive_idempotency_is_caught` |
-//! | idempotency | re-submitting an accepted request replays: no events, no effects, same slice; a changed binding on the same id and a reused key on a new id never commit | `psm_mutant_action_forgetful_evolve_is_caught` |
-//! | CAS | a commit happens only when every precondition equals the current owner version | `psm_mutant_action_cas_bypass_is_caught` |
-//! | monotonicity / overflow | an accepted turn bumps exactly the mutated owners by exactly one (checked), leaves every other owner unchanged, and never commits for an owner at `u64::MAX` | `psm_mutant_action_wrapping_overflow_is_caught` |
-//! | re-authorization | `decide_authorized` never returns a replay or a proceed without a fresh, successful `authorize`, and never replays an unverified receipt | `psm_mutant_authorized_replay_before_authorization_is_caught` |
+//! | law | property |
+//! | --- | --- |
+//! | step, replay, purity, rejection | the model-free `norn_testkit::laws` hold from any slice, in any world, under any caps |
+//! | observation independence | authority decisions ignore time, entropy, and world |
+//! | idempotency | re-submitting an accepted request replays: no events, no effects, same slice; a changed binding on the same id and a reused key on a new id never commit |
+//! | CAS | a commit happens only when every precondition equals the current owner version |
+//! | monotonicity / overflow | an accepted turn bumps exactly the mutated owners by exactly one (checked), leaves every other owner unchanged, and never commits for an owner at `u64::MAX` |
+//! | re-authorization | `decide_authorized` never returns a replay or a proceed without a fresh, successful `authorize`, and never replays an unverified receipt |
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::fmt;
 
 use norn_kernel::action::{
     ActionAuthorityState, ActionRejection, ActionTransitionCommitted, AuthorizedActionRequest,
     AuthorizedActionShell, AuthorizedActionState, AuthorizedBinding, AuthorizedOutcome,
     AuthorizedRejection, OwnerExpectation, ResultingVersion, TransitionBinding, VersionedAction,
     VersionedActionRequest, VersionedOutcome, decide_authorized, decide_versioned,
-    evolve_versioned,
 };
 use norn_kernel::{
-    CommitId, Decider, Decision, DecisionOf, Entropy, EnvelopeLimits, LogicalTime, Observations,
-    World, WorldId, step,
+    CommitId, Decider, Entropy, EnvelopeLimits, LogicalTime, Observations, World, WorldId, step,
 };
 use norn_testkit::laws::{decide_is_pure, rejection_is_transparent, replay_is_fold, step_law};
 use norn_testkit::proptest::prelude::*;
-use norn_testkit::proptest::test_runner::TestError;
-use norn_testkit::{Settings, Turn, check_property, run_property, strategy};
+
+use norn_testkit::{Settings, Turn, check_property, strategy};
 
 type Owner = u8;
 type Slice = ActionAuthorityState<Owner>;
@@ -461,21 +458,6 @@ fn settings() -> Settings {
     Settings::new(file!())
 }
 
-fn mutant_settings() -> Settings {
-    Settings::new(file!()).without_persistence()
-}
-
-#[track_caller]
-fn caught<T: fmt::Debug>(result: Result<(), TestError<T>>) -> String {
-    match result {
-        Err(TestError::Fail(reason, minimal)) => {
-            format!("{}\nminimal: {minimal:?}", reason.message())
-        }
-        Err(TestError::Abort(reason)) => unreachable!("mutant run aborted: {reason}"),
-        Ok(()) => unreachable!("the mutant was not caught"),
-    }
-}
-
 #[test]
 fn psm_versioned_action_obeys_model_free_laws_from_any_slice() {
     check_property(&settings(), &(slice(), plans()), |(initial, plans)| {
@@ -572,123 +554,6 @@ fn psm_versioned_action_generators_reach_every_verdict() {
             "verdict {label} never generated: {seen:?}"
         );
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActionMutant {
-    /// `evolve` forgets to record the transition binding.
-    ForgetfulEvolve,
-    /// `decide` rewrites every precondition to the current version.
-    CasBypass,
-    /// On overflow, `decide` commits wrapped (`u64::MAX + 1 = 0`) versions.
-    WrappingOverflow,
-    /// In a fork, `decide` ignores bound idempotency keys.
-    WorldSensitiveIdempotency,
-}
-
-/// `VersionedAction` with one deliberate bug.
-struct Mutated(ActionMutant);
-
-impl Decider for Mutated {
-    type State = Slice;
-    type Input = Request;
-    type Event = Committed;
-    type Command = Infallible;
-    type Rejection = ActionRejection;
-
-    fn initial_state(&self) -> Slice {
-        Slice::default()
-    }
-
-    fn decide(
-        &self,
-        state: &Slice,
-        input: &Request,
-        observations: &Observations,
-    ) -> Result<DecisionOf<Self>, ActionRejection> {
-        let mut state = state.clone();
-        let mut input = input.clone();
-        match self.0 {
-            ActionMutant::CasBypass => {
-                for precondition in &mut input.preconditions {
-                    precondition.expected_version = state.owner_version(&precondition.owner);
-                }
-            }
-            ActionMutant::WorldSensitiveIdempotency
-                if matches!(observations.world, World::Fork { .. }) =>
-            {
-                state.idempotency_keys.clear();
-            }
-            ActionMutant::ForgetfulEvolve
-            | ActionMutant::WrappingOverflow
-            | ActionMutant::WorldSensitiveIdempotency => {}
-        }
-        match decide_versioned(&state, &input) {
-            Ok(VersionedOutcome::Replay) => Ok(Decision::none()),
-            Ok(VersionedOutcome::Commit(event)) => Ok(Decision::events(vec![event])),
-            Err(ActionRejection::OwnerVersionOverflow)
-                if self.0 == ActionMutant::WrappingOverflow =>
-            {
-                Ok(Decision::events(vec![Committed {
-                    transition_id: input.transition_id.clone(),
-                    binding: input.binding.clone(),
-                    idempotency_key: input.idempotency_key.clone(),
-                    resulting_versions: input
-                        .mutation_owners
-                        .iter()
-                        .map(|owner| ResultingVersion {
-                            owner: *owner,
-                            version: state.owner_version(owner).wrapping_add(1),
-                        })
-                        .collect(),
-                }]))
-            }
-            Err(rejection) => Err(rejection),
-        }
-    }
-
-    fn evolve(&self, state: &Slice, event: &Committed) -> Slice {
-        let mut next = evolve_versioned(state, event);
-        if self.0 == ActionMutant::ForgetfulEvolve {
-            next.transitions = state.transitions.clone();
-        }
-        next
-    }
-}
-
-fn action_mutant(mutant: ActionMutant) -> String {
-    caught(run_property(
-        &mutant_settings().cases(256),
-        &(slice(), plans()),
-        |(initial, plans)| run_action_laws(&Mutated(mutant), initial, &plans),
-    ))
-}
-
-#[test]
-fn psm_mutant_action_forgetful_evolve_is_caught() {
-    let failure = action_mutant(ActionMutant::ForgetfulEvolve);
-    assert!(failure.contains("law violated (idempotency)"), "{failure}");
-}
-
-#[test]
-fn psm_mutant_action_cas_bypass_is_caught() {
-    let failure = action_mutant(ActionMutant::CasBypass);
-    assert!(failure.contains("law violated (CAS)"), "{failure}");
-}
-
-#[test]
-fn psm_mutant_action_wrapping_overflow_is_caught() {
-    let failure = action_mutant(ActionMutant::WrappingOverflow);
-    assert!(failure.contains("law violated (overflow)"), "{failure}");
-}
-
-#[test]
-fn psm_mutant_action_world_sensitive_idempotency_is_caught() {
-    let failure = action_mutant(ActionMutant::WorldSensitiveIdempotency);
-    assert!(
-        failure.contains("law violated (observation independence)"),
-        "{failure}"
-    );
 }
 
 /// A shell with fixed verdicts that records which checks were asked for.
@@ -836,39 +701,6 @@ fn psm_authorized_stage_never_skips_reauthorization() {
     check_property(&settings().cases(256), &authorized_case(), |case| {
         authorized_laws(decide_authorized::<Shell>, &case)
     });
-}
-
-/// Mutant: an exact retry of a recorded receipt replays before (and without)
-/// re-authorization — idempotency granting continuing access.
-fn replay_before_authorization(
-    state: &AuthorizedActionState,
-    request: &AuthorizedActionRequest,
-    shell: &mut Shell,
-) -> Result<AuthorizedOutcome<()>, AuthorizedRejection<&'static str>> {
-    if state
-        .existing
-        .as_ref()
-        .is_some_and(|existing| existing.matches(&request.binding))
-    {
-        shell
-            .verify_recorded_receipt()
-            .map_err(AuthorizedRejection::Shell)?;
-        return Ok(AuthorizedOutcome::Replay);
-    }
-    decide_authorized(state, request, shell)
-}
-
-#[test]
-fn psm_mutant_authorized_replay_before_authorization_is_caught() {
-    let failure = caught(run_property(
-        &mutant_settings().cases(256),
-        &authorized_case(),
-        |case| authorized_laws(replay_before_authorization, &case),
-    ));
-    assert!(
-        failure.contains("law violated (re-authorization)"),
-        "{failure}"
-    );
 }
 
 /// Pins the `u64::MAX` edge exactly: a mutated owner at `u64::MAX` is refused

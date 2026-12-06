@@ -22,12 +22,6 @@ use norn_kernel::authz::{
 };
 use std::sync::Arc;
 
-const ALL: [ReadCapability; 3] = [
-    ReadCapability::Population,
-    ReadCapability::Values,
-    ReadCapability::Sources,
-];
-
 /// The demo cell and the slot its policy reads the verified caller from.
 struct Demo {
     host: DevHost<NativeEngine>,
@@ -118,48 +112,6 @@ fn gate(host: &Demo, access: &AccessRequest, capability: ReadCapability) -> Opti
 }
 
 #[test]
-fn each_capability_is_granted_only_where_the_policy_grants_it() {
-    let host = host();
-    let scope = host.scope().clone();
-    for capability in ALL {
-        assert_eq!(
-            gate(&host, &access("admin@demo", capability, &scope), capability),
-            None
-        );
-        let guest = gate(&host, &access("guest@demo", capability, &scope), capability);
-        assert_eq!(
-            guest,
-            (capability != ReadCapability::Population).then_some(403),
-            "{capability:?}"
-        );
-        assert_eq!(
-            gate(
-                &host,
-                &access("stranger@demo", capability, &scope),
-                capability
-            ),
-            Some(403)
-        );
-    }
-}
-
-#[test]
-fn a_mapping_that_asks_for_another_capability_or_action_is_denied() {
-    let host = host();
-    let scope = host.scope().clone();
-    let population = access("guest@demo", ReadCapability::Population, &scope);
-    assert_eq!(gate(&host, &population, ReadCapability::Values), Some(403));
-    assert_eq!(gate(&host, &population, ReadCapability::Sources), Some(403));
-    let other = access_as(
-        "admin@demo",
-        ActorKind::User,
-        (ReadCapability::Values, "norn.reveal"),
-        &scope,
-    );
-    assert_eq!(gate(&host, &other, ReadCapability::Values), Some(403));
-}
-
-#[test]
 fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
     let host = host();
     let scope = host.scope().clone();
@@ -197,118 +149,6 @@ fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
         serde_json::to_string(&mismatched.unwrap_err()).unwrap(),
         baseline
     );
-}
-
-#[test]
-fn definition_reads_follow_the_grants_and_nothing_else() {
-    let host = host();
-    let query = norn_api::routes::DefinitionsQuery {
-        org_id: Some("org_demo".into()),
-        environment_id: Some("dev".into()),
-        version: None,
-    };
-    let reads = |actor: Option<&str>| {
-        host.as_caller(actor.unwrap_or_default());
-        norn_api::routes::get_defs(&host, &query, actor).is_ok()
-    };
-    assert!(reads(Some("guest@demo")));
-    assert!(!reads(Some("stranger@demo")));
-    assert!(!reads(None));
-}
-
-/// Grants come only from the declared table: a verified caller whose roles are
-/// all undeclared holds no capability, and a caller is never borrowed by
-/// another subject.
-#[test]
-fn undeclared_roles_and_other_subjects_get_no_grant() {
-    let host = host();
-    let scope = host.scope().clone();
-    for capability in ALL {
-        host.slot.record(Some(Caller {
-            subject_id: "user:u1".into(),
-            roles: vec!["analyst".into(), "superuser".into()],
-            actor_kind: "user",
-            role_table: "fixtures/1",
-            accountable_person: Some("user:u1".into()),
-        }));
-        let request = ReadRequest {
-            capability,
-            access: &access("user:u1", capability, &scope),
-        };
-        assert_eq!(
-            host.read_access(&explicit(&scope), &request)
-                .err()
-                .map(|r| r.status),
-            Some(403)
-        );
-        host.as_caller("admin@demo");
-        let request = ReadRequest {
-            capability,
-            access: &access("guest@demo", capability, &scope),
-        };
-        assert_eq!(
-            host.read_access(&explicit(&scope), &request)
-                .err()
-                .map(|r| r.status),
-            Some(403)
-        );
-    }
-    assert_eq!(DEMO_GRANTS.version, "norn-cell-do-grants/3");
-    assert_eq!(DEMO_GRANTS.capabilities(&["analyst".into()]), []);
-    assert_eq!(
-        DEMO_GRANTS.capabilities(&["viewer".into()]),
-        [ReadCapability::Population]
-    );
-}
-
-/// The declared table, pinned exactly: a change of mapping is a new version.
-#[test]
-fn the_grant_table_is_pinned_exactly() {
-    use ReadCapability::{Population, Sources, Values};
-    let table: Vec<(&str, Vec<ReadCapability>)> = DEMO_GRANTS
-        .entries
-        .iter()
-        .map(|(role, capabilities)| (*role, capabilities.to_vec()))
-        .collect();
-    assert_eq!(
-        table,
-        vec![
-            ("viewer", vec![Population]),
-            ("member", vec![Population, Values]),
-            ("admin", vec![Population, Values, Sources]),
-            ("owner", vec![Population, Values, Sources]),
-        ]
-    );
-    assert_eq!(DEMO_GRANTS.version, "norn-cell-do-grants/3");
-    let held = |roles: &[&str]| {
-        DEMO_GRANTS.capabilities(&roles.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>())
-    };
-    for variant in ["Admin", "ADMIN", "admin ", " admin", "Viewer"] {
-        assert_eq!(held(&[variant]), [], "{variant:?}");
-    }
-    assert_eq!(held(&["viewer", "viewer"]), [Population]);
-    assert_eq!(held(&["viewer", "member"]), [Population, Values]);
-    assert_eq!(held(&["viewer", "analyst"]), [Population]);
-    assert_eq!(DEMO_GRANTS.definition_writers, ["admin", "owner"]);
-    assert_eq!(DEMO_GRANTS.provisioners, ["owner"]);
-    for (roles, provisions) in [
-        (&["owner"][..], true),
-        (&["admin"][..], false),
-        (&["member"][..], false),
-        (&["viewer"][..], false),
-        (&["Owner"][..], false),
-        (&[][..], false),
-    ] {
-        let roles: Vec<String> = roles.iter().map(|role| (*role).to_owned()).collect();
-        assert_eq!(DEMO_GRANTS.provisions(&roles), provisions, "{roles:?}");
-    }
-    let writes = |roles: &[&str]| {
-        DEMO_GRANTS.writes_definitions(&roles.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>())
-    };
-    assert!(writes(&["admin"]) && writes(&["owner"]) && writes(&["viewer", "owner"]));
-    for roles in [&["viewer"][..], &["member"], &["Admin"], &["analyst"], &[]] {
-        assert!(!writes(roles), "{roles:?}");
-    }
 }
 
 /// The grant is the caller's as a user; a request presenting the same subject

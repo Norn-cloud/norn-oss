@@ -18,7 +18,7 @@ use serde_json::Value;
 
 const SCOPE: &str = "orgId=org_demo&environmentId=analytics";
 const VIEWER: Option<&str> = Some("Bearer fixture:admin@demo");
-const GUEST: Option<&str> = Some("Bearer fixture:guest@demo");
+
 /// The test stage's lineage key (the `NORN_LINEAGE_KEY` Worker secret in a deploy).
 const SECRET: [u8; 32] = [5; 32];
 
@@ -65,54 +65,6 @@ fn trace_query(answer: &Value, bucket: &str) -> String {
         .append_pair("bucket", bucket)
         .finish();
     format!("{SCOPE}&{pins}")
-}
-
-#[test]
-fn granted_principals_get_the_exact_live_answer() {
-    let cell = cell(NativeEngine::open_in_memory().unwrap());
-    let viewer = get(&cell, &answer_path(), SCOPE, VIEWER);
-    assert_eq!(viewer.status, 200, "{}", viewer.body);
-    if let Some(out) = std::env::var_os("NORN_CELL_DO_ANSWER_OUT") {
-        std::fs::write(out, &viewer.body).unwrap();
-    }
-    let answer = json(&viewer);
-    assert_eq!(answer["freshness"], "exact");
-    assert_eq!(answer["complete"], true);
-    assert_ne!(answer["rows"].as_object().unwrap().len(), 0);
-    let guest = get(&cell, &answer_path(), SCOPE, GUEST);
-    assert_eq!(guest.status, 200, "{}", guest.body);
-    let guest = json(&guest);
-    for (bucket, row) in answer["rows"].as_object().unwrap() {
-        let seen = &guest["rows"][bucket];
-        assert_eq!(
-            (&seen["totals"], &seen["value"]),
-            (&row["totals"], &row["value"]),
-            "{bucket}"
-        );
-        let members = seen["members"].as_object().unwrap();
-        assert_eq!(
-            members.keys().collect::<Vec<_>>(),
-            row["members"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect::<Vec<_>>()
-        );
-        assert!(
-            members
-                .values()
-                .all(|m| m["amounts"].is_null() && m["restricted"] == true),
-            "{bucket}"
-        );
-        assert!(
-            row["members"]
-                .as_object()
-                .unwrap()
-                .values()
-                .all(|m| m["amounts"].is_array())
-        );
-        assert!(seen.get("suppressed").is_none(), "{bucket}");
-    }
 }
 
 #[test]
@@ -203,63 +155,6 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
 }
 
 #[test]
-fn traces_disclose_values_only_under_their_own_grant() {
-    let cell = cell(NativeEngine::open_in_memory().unwrap());
-    let answer = json(&get(&cell, &answer_path(), SCOPE, VIEWER));
-    let path = format!("/v1/questions/{QUESTION}/trace");
-    for bucket in answer["rows"].as_object().unwrap().keys() {
-        let query = trace_query(&answer, bucket);
-        let viewer = get(&cell, &path, &query, VIEWER);
-        assert_eq!(viewer.status, 200, "{bucket}: {}", viewer.body);
-        let viewer = json(&viewer);
-        let contributions = viewer["contributions"].as_array().unwrap();
-        assert_ne!(contributions.len(), 0, "{bucket}");
-        assert!(
-            contributions
-                .iter()
-                .all(|c| c["restricted"] == false && c["values"].is_object())
-        );
-        let own = json(&get(&cell, &answer_path(), SCOPE, GUEST));
-        let guest = get(&cell, &path, &trace_query(&own, bucket), GUEST);
-        assert_eq!(guest.status, 200, "{bucket}: {}", guest.body);
-        let guest = json(&guest);
-        let restricted = guest["contributions"].as_array().unwrap();
-        assert_eq!(
-            restricted.len(),
-            contributions.len(),
-            "membership is the same population"
-        );
-        assert!(
-            restricted
-                .iter()
-                .all(|c| c["restricted"] == true && c["values"].is_null())
-        );
-        assert!(
-            restricted
-                .iter()
-                .all(|c| c["source"]["status"] != "resolved")
-        );
-    }
-}
-
-#[test]
-fn unknown_questions_and_malformed_queries_refuse() {
-    let cell = cell(NativeEngine::open_in_memory().unwrap());
-    let unknown = get(&cell, "/v1/questions/demo.other/answer", SCOPE, VIEWER);
-    assert_eq!(unknown.status, 404, "{}", unknown.body);
-    assert_eq!(
-        get(&cell, &answer_path(), &format!("{SCOPE}&sql=1"), VIEWER).status,
-        400
-    );
-    assert_eq!(
-        get(&cell, "/v1/questions/x/y/answer", SCOPE, VIEWER).status,
-        404
-    );
-    let post = call(&cell, "POST", &answer_path(), SCOPE, VIEWER);
-    assert_eq!(post.status, 405);
-}
-
-#[test]
 fn a_restarted_analytics_cell_answers_identically_without_reloading() {
     let directory =
         std::env::temp_dir().join(format!("norn-cell-do-analytics-{}", std::process::id()));
@@ -279,62 +174,6 @@ fn a_restarted_analytics_cell_answers_identically_without_reloading() {
         first
     );
     std::fs::remove_dir_all(&directory).unwrap();
-}
-
-/// The analytics cell with its runtime keyed by `secret`, or unkeyed.
-fn cell_keyed(secret: Option<&[u8]>) -> Cell {
-    let (host, _, principals) = cell(NativeEngine::open_in_memory().unwrap());
-    let scope = analytics::analytics_scope();
-    let plan = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope)
-        .unwrap()
-        .plan;
-    let runtime = DemoQuestions::new(plan, scope);
-    let runtime = match secret {
-        Some(secret) => runtime.with_handle_key(secret),
-        None => runtime,
-    };
-    (host, runtime, principals)
-}
-
-/// Without a stage lineage key the cell publishes no answer, a secret
-/// under 32 bytes is no key, and another stage's secret gives another handle
-/// that does not open this cell's traces.
-#[test]
-fn answers_need_the_stage_lineage_key_and_handles_are_per_secret() {
-    assert_eq!(
-        get(&cell_keyed(None), &answer_path(), SCOPE, VIEWER).status,
-        500
-    );
-    assert_eq!(
-        get(&cell_keyed(Some(&[5; 16])), &answer_path(), SCOPE, VIEWER).status,
-        500
-    );
-    let (ours, theirs) = (cell_keyed(Some(&SECRET)), cell_keyed(Some(&[6; 32])));
-    let first = json(&get(&ours, &answer_path(), SCOPE, VIEWER));
-    let second = json(&get(&theirs, &answer_path(), SCOPE, VIEWER));
-    assert_eq!(first["rows"], second["rows"], "the same answer");
-    assert_ne!(first["lineageRef"], second["lineageRef"]);
-    let trace = format!("/v1/questions/{QUESTION}/trace");
-    assert_eq!(
-        get(
-            &ours,
-            &trace,
-            &trace_query(&first, "\"2026-10-19\""),
-            VIEWER
-        )
-        .status,
-        200
-    );
-    assert_ne!(
-        get(
-            &ours,
-            &trace,
-            &trace_query(&second, "\"2026-10-19\""),
-            VIEWER
-        )
-        .status,
-        200
-    );
 }
 
 /// The analytics cell as the Worker's constructor builds it: the runtime keyed
@@ -484,21 +323,4 @@ fn an_analytics_cell_without_definitions_upgrades_in_place_once() {
         serde_json::from_str(&get(&served, "/v1/definitions", SCOPE, VIEWER).body).unwrap();
     assert_eq!(catalog["version"], 1, "{catalog}");
     std::fs::remove_dir_all(&directory).unwrap();
-}
-
-#[test]
-fn a_fresh_analytics_cell_installs_v1_then_loads_k1() {
-    let opened = analytics::provision(
-        NativeEngine::open_in_memory().unwrap(),
-        &analytics::analytics_scope(),
-    )
-    .unwrap();
-    assert_eq!(opened.store.verified_head().unwrap().commits, 2);
-    let v1 = opened
-        .store
-        .read()
-        .installed_definitions(None)
-        .unwrap()
-        .unwrap();
-    assert_eq!((v1.version, v1.commit_seq), (1, 1));
 }

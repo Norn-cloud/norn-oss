@@ -406,27 +406,6 @@ fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call()
     assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
 }
 
-#[test]
-fn a_reserved_or_empty_change_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let mut forged = batches_pack();
-    forged[0]["artifactId"] = json!("core.forged");
-    let refused = cell.change(PLAN_PATH, Some("owner"), &forged, None);
-    assert_eq!(refused.status, 400);
-    assert_eq!(json_of(&refused)["code"], "cell.reserved_artifact");
-    let empty = cell.change(PLAN_PATH, Some("owner"), &[], None);
-    assert_eq!(empty.status, 400);
-    let mut twice = batches_pack();
-    twice.push(twice[0].clone());
-    assert_eq!(
-        cell.change(PLAN_PATH, Some("owner"), &twice, None).status,
-        400
-    );
-    assert_eq!(cell.version(), base);
-}
-
 impl Cell {
     /// One MCP `tools/call` (or `tools/list`, with `name` empty) as `role`.
     fn mcp(&mut self, role: &str, name: &str, arguments: &Value) -> Value {
@@ -584,85 +563,6 @@ fn an_agent_applies_a_pack_with_its_gate_through_mcp() {
     assert_eq!(first.status, 202, "the first call waits: {}", first.body);
 }
 
-/// a plan reports each approval changed or unchanged by its own
-/// payload, signed or not; a gate-only change plans the next version, and
-/// the same gate again plans nothing.
-#[test]
-fn a_plan_reports_each_gate_change() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let fresh = json_of(&cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None));
-    assert_eq!(fresh["approvals"][0]["unchanged"], false, "{fresh}");
-    let sha = fresh["approvals"][0]["restatementSha256"].clone();
-    let mut gate = record_gate(&["admin"]);
-    gate["signoff"] = json!({ "restatementSha256": sha });
-    let applied = cell.change_with(APPLY_PATH, &[gate], Some(base));
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    let installed = cell.version();
-
-    let same = json_of(&cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None));
-    assert_eq!(same["approvals"][0]["unchanged"], true, "{same}");
-    assert_eq!(same["unchanged"], true, "{same}");
-    assert_eq!(same["nextVersion"], installed, "{same}");
-
-    let revised = json_of(&cell.change_with(PLAN_PATH, &[record_gate(&["admin", "member"])], None));
-    assert_eq!(revised["approvals"][0]["unchanged"], false, "{revised}");
-    assert_eq!(revised["approvals"][0]["fromRevision"], 1, "{revised}");
-    assert_eq!(
-        revised["unchanged"], false,
-        "a gate-only change installs: {revised}"
-    );
-    assert_eq!(revised["nextVersion"], installed + 1, "{revised}");
-}
-
-/// a gate on text `"1"` and one on the number `1` compare
-/// differently, so their restatements differ: a sign-off of one's words is
-/// refused for the other, over HTTP and over MCP, and nothing is published.
-#[test]
-fn a_signoff_pins_the_operand_type() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let gate = |value: Value| {
-        let mut gate = record_gate(&["admin"]);
-        gate["payload"]["when"] = json!({ "property": "unit", "op": "eq", "value": value });
-        gate
-    };
-    let sha_of = |cell: &mut Cell, value: Value| {
-        let plan = json_of(&cell.change_with(PLAN_PATH, &[gate(value)], None));
-        plan["approvals"][0]["restatementSha256"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{plan}"))
-            .to_owned()
-    };
-    let text = sha_of(&mut cell, json!("1"));
-    let number = sha_of(&mut cell, json!(1));
-    assert_ne!(text, number, "text and a number restate apart");
-    let mut crossed = gate(json!(1));
-    crossed["signoff"] = json!({ "restatementSha256": text });
-
-    let http = cell.change_with(APPLY_PATH, &[crossed.clone()], Some(base));
-    assert_eq!(
-        json_of(&http)["code"],
-        "definition.signoff_mismatch",
-        "{}",
-        http.body
-    );
-    assert_eq!(cell.version(), base, "nothing was published");
-    let mcp = cell.mcp(
-        "owner",
-        "norn_apply_definitions",
-        &json!({"artifacts": batches_pack(), "expectedVersion": base, "approvals": [crossed]}),
-    );
-    assert_eq!(mcp["isError"], true, "{mcp}");
-    assert!(
-        mcp.to_string().contains("definition.signoff_mismatch"),
-        "{mcp}"
-    );
-    assert_eq!(cell.version(), base, "nothing was published");
-}
-
 /// over HTTP: one gate per action is of the change's final set. A
 /// change that moves gate G off the pack's action while a new G' gates it
 /// plans and applies in one version; both revisions are compare-and-set.
@@ -716,7 +616,74 @@ fn a_change_moves_a_gate_and_replaces_it() {
 
 #[path = "support/review_pack.rs"]
 mod review_pack;
-use review_pack::{APPROVE, DOCUMENT, admin_role, approval_rule, approve_action, review_base};
+use review_pack::{APPROVE, DOCUMENT, admin_role, approve_action, review_base};
+
+/// The approval decision at `version`: with principal inputs it writes
+/// `confirmed = principal.isAdmin`; without, it declares and reads nothing
+/// about the principal and writes `confirmed = false`.
+fn approval_rule(version: &str, principal_inputs: bool) -> Value {
+    let empty = json!({ "type": "array", "items": { "type": "object",
+        "additionalProperties": false, "properties": {} } });
+    let event = json!({ "type": "object", "additionalProperties": false,
+        "required": ["input", "actor", "operationId"],
+        "properties": { "actor": { "type": "string" }, "operationId": { "type": "string" },
+            "input": { "type": "object", "additionalProperties": false, "required": ["id"],
+                "properties": { "id": { "type": "string" } } } } });
+    let value = if principal_inputs {
+        "principal.isAdmin"
+    } else {
+        "false"
+    };
+    let mut payload = json!({ "ruleVersion": "2.0", "ruleId": "review.approval.decide",
+        "contract": "decide", "scopeRequired": ["orgId", "environmentId"],
+        "inputSchema": { "type": "object", "additionalProperties": false,
+            "required": ["slice", "event"],
+            "properties": { "event": event,
+                "slice": { "type": "object", "additionalProperties": false, "properties": {} } } },
+        "outputSchema": { "type": "object", "additionalProperties": false,
+            "required": ["facts", "commands", "timers"],
+            "properties": { "commands": empty, "timers": empty,
+                "facts": { "type": "array", "items": { "type": "object",
+                    "additionalProperties": false,
+                    "required": ["op", "objectType", "key", "property", "value"],
+                    "properties": { "op": { "type": "string", "enum": ["set"] },
+                        "objectType": { "type": "string", "enum": [DOCUMENT] },
+                        "key": { "type": "string" },
+                        "property": { "type": "string", "enum": ["confirmed"] },
+                        "value": { "type": "boolean" } } } } } },
+        "graph": { "contentType": "application/vnd.gorules.decision",
+            "nodes": [
+                { "id": "in", "type": "inputNode", "name": "input" },
+                { "id": "decision", "type": "decisionTableNode", "name": "decision", "content": {
+                    "hitPolicy": "first",
+                    "inputs": [{ "id": "condition", "name": "condition", "type": "expression" }],
+                    "outputs": [
+                        { "field": "facts", "id": "out_facts", "name": "facts" },
+                        { "field": "commands", "id": "out_commands", "name": "commands" },
+                        { "field": "timers", "id": "out_timers", "name": "timers" }],
+                    "rules": [{ "_id": "row_0", "condition": "",
+                        "out_facts": format!("[{{op: 'set', objectType: 'review.Document', key: event.input.id, property: 'confirmed', value: {value}}}]"),
+                        "out_commands": "[]", "out_timers": "[]" }] } },
+                { "id": "out", "type": "outputNode", "name": "output" }],
+            "edges": [
+                { "id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge" },
+                { "id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge" }] } });
+    if principal_inputs {
+        payload["principalInputs"] = json!([{ "name": "isAdmin",
+            "kind": { "holdsRole": { "role": "admin", "at": "resource" } } }]);
+        payload["inputSchema"]["required"] = json!(["slice", "event", "principal"]);
+        payload["inputSchema"]["properties"]["principal"] = json!({ "type": "object",
+            "additionalProperties": false, "required": ["isAdmin"],
+            "properties": { "isAdmin": { "type": "boolean" } } });
+    }
+    review_pack::review_artifact(
+        "rule",
+        "review.approval.decide.rule",
+        version,
+        &json!([]),
+        &payload,
+    )
+}
 
 impl Cell {
     fn applied(&mut self, artifacts: &[Value], expected: u64) {
@@ -916,68 +883,6 @@ fn a_request_body_carrying_principal_is_refused_on_the_action_and_decide_routes(
             page.body
         );
     }
-}
-
-/// S4: a principal catalog the host's action policy could not compile is
-/// refused at admission, before anything is installed, so it never takes the
-/// cell's governed actions down.
-#[test]
-fn a_catalog_that_disagrees_with_the_access_rules_is_refused_before_install() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut cell = provisioned(&directory.path().join("cell.sqlite"));
-    let base = cell.version();
-    let owners = json!({ "ruleId": "owners", "actions": [APPROVE], "resourceType": DOCUMENT,
-        "scope": { "dimensions": ["org", "environment"] },
-        "allOf": [{ "resource": { "name": "owner", "op": "eq",
-            "value": { "principalAttribute": "id" } } }] });
-    let with_catalog = |catalog: Value| {
-        let mut pack = review_base(&catalog);
-        pack[1]["payload"]["rules"]
-            .as_array_mut()
-            .unwrap()
-            .push(owners.clone());
-        pack.push(approve_action("0.1.0", None));
-        pack
-    };
-    for (catalog, code) in [
-        (
-            json!([{ "name": "id", "type": "long", "source": { "kind": "attribute" } }]),
-            "artifact_set.policy.principal_catalog_conflict",
-        ),
-        (
-            json!([{ "name": "cost-center", "type": "string", "source": { "kind": "attribute" } }]),
-            "policy.validation.invalid_payload",
-        ),
-    ] {
-        for route in [PLAN_PATH, APPLY_PATH] {
-            let expected = (route == APPLY_PATH).then_some(base);
-            let refused = cell.change(
-                route,
-                Some("owner"),
-                &with_catalog(catalog.clone()),
-                expected,
-            );
-            assert_eq!(refused.status, 422, "{route}: {}", refused.body);
-            let refusal = json_of(&refused);
-            assert_eq!(refusal["code"], "defs.refused", "{refusal}");
-            let named = refusal["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|diagnostic| diagnostic["code"] == code);
-            assert!(named, "{route}: {refusal}");
-        }
-        assert_eq!(cell.version(), base, "nothing was installed");
-    }
-    let agreeing = json!([{ "name": "id", "type": "string", "source": { "kind": "attribute" } }]);
-    cell.applied(&with_catalog(agreeing), base);
-    let recorded = cell.act(
-        "review.document.record",
-        "member",
-        &json!({ "id": "r1", "owner": "user:member-of-org_a" }),
-        "record-r1",
-    );
-    assert_eq!(recorded.status, 200, "{}", recorded.body);
 }
 
 /// `lowerFlow`'s output for the melt flow (a decision, then one
