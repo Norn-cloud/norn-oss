@@ -202,7 +202,7 @@ pub struct DefinitionsApplied {
     pub plan: DefinitionsPlan,
 }
 
-fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
+pub(crate) fn refused(diagnostics: Vec<RefusalDiagnostic>) -> Refusal {
     let mut refusal = Refusal::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         codes::REFUSED,
@@ -359,67 +359,10 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
-fn check_retained_disclosure<E: SqlEngine>(
-    store: &norn_cell::store::CellStore<E>,
-    catalog: Option<&norn_checker::EffectiveCatalog>,
-) -> Result<(), Refusal> {
-    let Some(catalog) = catalog else {
-        return Ok(());
-    };
-    let reader = store.read();
-    let mut bytes = 16_usize * 1024 * 1024;
-    for kind in ["question", "dashboard"] {
-        let mut after = None;
-        loop {
-            let page = reader
-                .retained_definitions(kind, false, after.as_deref(), 32)
-                .map_err(Refusal::host)?;
-            let done = page.len() < 32;
-            for record in page {
-                let def = record.definition;
-                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
-                    refused(vec![RefusalDiagnostic::error(
-                        "verification.analysis.refused",
-                        "saved-question verification exceeds 16 MiB",
-                        "/artifacts",
-                    )])
-                })?;
-                let value: serde_json::Value =
-                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
-                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
-                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
-                    let findings =
-                        norn_checker::metric::retained_question_markings(&question, catalog);
-                    if findings.is_empty() {
-                        return Ok(());
-                    }
-                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
-                    for d in &mut placed {
-                        d.span = None;
-                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
-                    }
-                    Err(refused(placed))
-                };
-                if kind == "question" {
-                    check(&value)?;
-                } else if let Some(tiles) = value["tiles"].as_array() {
-                    for q in tiles.iter().filter_map(|t| t.get("question")) {
-                        check(q)?;
-                    }
-                }
-                after = Some(def.id);
-            }
-            if done {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
+    metrics: &[norn_ir::MetricDefinition],
 ) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
     let (mut request, tenant) = submission(host, body)?;
     let approvals = std::mem::take(&mut request.approvals);
@@ -491,7 +434,7 @@ fn candidate<E: SqlEngine>(
     let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();
-        check_retained_disclosure(store, disclosure_catalog.as_ref())?;
+        kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics)?;
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
@@ -760,8 +703,23 @@ pub fn plan_definitions<E: SqlEngine>(
     kinds: &DefinitionKinds,
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
+    plan_definitions_with_metrics(host, scope, actor, kinds, &[], body)
+}
+
+/// Run [`plan_definitions`] with the metric catalogue serving this cell.
+///
+/// # Errors
+/// Returns the same admission and authority refusals as [`plan_definitions`].
+pub fn plan_definitions_with_metrics<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    kinds: &DefinitionKinds,
+    metrics: &[norn_ir::MetricDefinition],
+    body: &str,
+) -> Result<DefinitionsPlan, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, _expected, approvals) = candidate(host, body)?;
+    let (candidate, _expected, approvals) = candidate(host, body, metrics)?;
     let approvals = riding(host, actor, kinds, &candidate, &approvals, None)?;
     let mut plan = candidate.plan;
     with_approvals(&mut plan, &approvals);
@@ -911,8 +869,24 @@ pub fn apply_definitions<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
+    apply_definitions_with_metrics(host, scope, actor, kinds, &[], body, now_ms)
+}
+
+/// Run [`apply_definitions`] with the metric catalogue serving this cell.
+///
+/// # Errors
+/// Returns the same admission and authority refusals as [`apply_definitions`].
+pub fn apply_definitions_with_metrics<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    kinds: &DefinitionKinds,
+    metrics: &[norn_ir::MetricDefinition],
+    body: &str,
+    now_ms: u64,
+) -> Result<DefinitionsApplied, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, expected, approvals) = candidate(host, body)?;
+    let (candidate, expected, approvals) = candidate(host, body, metrics)?;
     let input = install_input(&candidate.admitted, &candidate.active, now_ms);
     let approvals = riding(
         host,
@@ -957,7 +931,7 @@ pub fn apply_definitions<E: SqlEngine>(
         Some(model),
         input,
         Some(expected),
-        |store| check_retained_disclosure(store, disclosure_catalog.as_ref()),
+        |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
         &changes,
     )?;
     plan.checked_objects = host.cell()?.store().live_law_checked();

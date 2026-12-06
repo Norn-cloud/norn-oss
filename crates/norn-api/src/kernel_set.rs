@@ -571,3 +571,69 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
     }
     diagnostics
 }
+
+pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
+    store: &norn_cell::store::CellStore<E>,
+    catalog: Option<&norn_checker::EffectiveCatalog>,
+    metrics: &[norn_ir::MetricDefinition],
+) -> Result<(), crate::refusal::Refusal> {
+    use crate::cell_definitions::refused;
+    use crate::refusal::Refusal;
+    let Some(catalog) = catalog else {
+        return Ok(());
+    };
+    let marked=norn_checker::metric::retained_metric_markings(metrics,catalog);
+    if !marked.is_empty() {
+        return Err(refused(RefusalDiagnostic::from_checker(&marked,"")));
+    }
+    let reader = store.read();
+    let mut bytes = 16_usize * 1024 * 1024;
+    for kind in ["question", "dashboard"] {
+        let mut after = None;
+        loop {
+            let page = reader
+                .retained_definitions(kind, false, after.as_deref(), 32)
+                .map_err(Refusal::host)?;
+            let done = page.len() < 32;
+            for record in page {
+                let def = record.definition;
+                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
+                    refused(vec![RefusalDiagnostic::error(
+                        "verification.analysis.refused",
+                        "saved-question verification exceeds 16 MiB",
+                        "/artifacts",
+                    )])
+                })?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
+                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
+                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
+                    let findings =
+                        norn_checker::metric::retained_question_markings(metrics, &question, catalog);
+                    if findings.is_empty() {
+                        return Ok(());
+                    }
+                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
+                    for d in &mut placed {
+                        d.span = None;
+                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
+                    }
+                    Err(refused(placed))
+                };
+                if kind == "question" {
+                    check(&value)?;
+                } else if let Some(tiles) = value["tiles"].as_array() {
+                    for q in tiles.iter().filter_map(|t| t.get("question")) {
+                        check(q)?;
+                    }
+                }
+                after = Some(def.id);
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+

@@ -6,7 +6,7 @@
 pub mod compute;
 pub mod derive;
 mod markings;
-pub use markings::retained_question_markings;
+pub use markings::{retained_metric_markings, retained_question_markings};
 pub mod question_display;
 pub mod restate;
 
