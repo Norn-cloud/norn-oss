@@ -223,15 +223,14 @@ pub(super) fn drain_fence(
 /// Parsed watermarks paired with their exact stored `_norn_source_cursor` JSON
 /// strings, plus whether the run must drain prior-mapping pending captures
 /// before resetting cursors for a rebound mapping.
-pub(super) type LoadedWatermarks = (
-    BTreeMap<String, SourceCursor>,
-    BTreeMap<String, String>,
-    bool,
-);
+pub(super) type LoadedWatermarks = (CursorCheckpoints, EncodedCursors, bool);
+
+type CursorCheckpoints = BTreeMap<String, SourceCursor>;
+type EncodedCursors = BTreeMap<String, String>;
 
 fn decode_cursors(
     cursors: BTreeMap<String, SourceCursorRecord>,
-) -> Result<(BTreeMap<String, SourceCursor>, BTreeMap<String, String>), Failure> {
+) -> Result<(CursorCheckpoints, EncodedCursors), Failure> {
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
