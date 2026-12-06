@@ -443,7 +443,7 @@ pub struct ExportQuery {
     /// Comma-separated stored property ids, each once; each row also carries
     /// its own `id` and `version`, so no property of those names is exported.
     pub columns: String,
-    /// `parquet` (the default) or `jsonl`.
+    /// `parquet` (the default), `vortex`, or `jsonl`.
     pub format: Option<String>,
 }
 
@@ -476,8 +476,9 @@ pub fn export_objects<E: SqlEngine>(
     }
     let format = match query.format.as_deref() {
         None | Some("parquet") => ExportFormat::Parquet,
+        Some("vortex") => ExportFormat::Vortex,
         Some("jsonl") => ExportFormat::Jsonl,
-        Some(_) => return Err(Refusal::invalid("format is parquet or jsonl")),
+        Some(_) => return Err(Refusal::invalid("format is parquet, vortex, or jsonl")),
     };
     let columns: Vec<String> = query
         .columns

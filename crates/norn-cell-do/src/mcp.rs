@@ -18,6 +18,7 @@
 //! whose static templates the edge serves.
 
 mod discovery;
+mod lake_audit_tools;
 mod scenario_tools;
 
 pub use scenario_tools::needs_scenario_exchange;
@@ -44,6 +45,7 @@ use serde_json::json;
 use crate::principal::{PrincipalResolver, RequestScope};
 use crate::server::{Request, Response, handle_all};
 use discovery::{CatalogArgs, DiscoveryFilter, titled_metrics};
+use lake_audit_tools::{AuditProofOperation, DatasetOperation, audit_proof_tool, dataset_tool};
 use scenario_tools::{ScenarioOperation, scenario_tool};
 
 /// The MCP endpoint's path.
@@ -323,6 +325,8 @@ impl Catalog {
         })?;
         tools.push(explain_tool()?);
         tools.push(scenario_tool()?);
+        tools.push(dataset_tool()?);
+        tools.push(audit_proof_tool()?);
         if questions.is_some() {
             tools.push(call_action_tool()?);
         }
@@ -838,7 +842,7 @@ fn shaped(
     kind: &str,
 ) -> Result<Option<RuntimeValue>, Refusal> {
     match given {
-        None if !argument.required => Ok(None),
+        None | Some(RuntimeValue::Null) if !argument.required => Ok(None),
         Some(value) if fits(value) => Ok(Some(value.clone())),
         None | Some(_) => Err(malformed(argument, kind)),
     }
@@ -1258,6 +1262,22 @@ impl<E: SqlEngine> Backend for Loopback<'_, E> {
         }
         if name == "norn_scenario" {
             let routed = typed::<ScenarioOperation>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        if name == "norn_dataset" {
+            let routed = typed::<DatasetOperation>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
+        }
+        if name == "norn_audit_proof" {
+            let routed = typed::<AuditProofOperation>(arguments)?.route(self.scope.pairs());
             let (ok, value) = self.send(&routed)?;
             return Ok(CallOutput {
                 value,

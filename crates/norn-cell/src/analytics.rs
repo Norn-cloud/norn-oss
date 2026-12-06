@@ -1080,6 +1080,8 @@ pub struct ProfileResponse {
 pub enum ExportFormat {
     /// Apache Parquet; decimals keep their declared scale.
     Parquet,
+    /// Deterministic Norn Vortex (`VTXF`) columnar container.
+    Vortex,
     /// One JSON object per line.
     Jsonl,
 }

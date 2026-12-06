@@ -179,7 +179,7 @@ impl Router {
                     ),
                     (
                         "access-control-allow-methods",
-                        "GET, POST, PUT, PATCH".to_owned(),
+                        "GET, POST, PUT, PATCH, DELETE".to_owned(),
                     ),
                     ("vary", "origin".to_owned()),
                 ]
@@ -294,7 +294,7 @@ impl Router {
             return StatusCode::NO_CONTENT.into_response();
         }
         let path = request.uri().path().to_owned();
-        if path == HEALTH_PATH && request.method() == Method::GET {
+        if norn_api::route_table::is_public_health(request.method().as_str(), &path) {
             return (StatusCode::OK, "ok").into_response();
         }
         let query = request.uri().query().unwrap_or_default().to_owned();

@@ -1,0 +1,7 @@
+{
+  "code": "artifact_set.action.missing_slice_read_policy",
+  "message": "action `{actionId}` reads governed slice type `{objectType}` without slice or direct read coverage for role(s): {roles}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

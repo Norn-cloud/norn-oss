@@ -479,6 +479,11 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
 fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
     let (kind, object, question) = (ids.kind, &ids.object, ids.question);
     let target = json!({"type": kind, "id": object});
+    let apply = json!({"artifacts": [], "expectedVersion": 1});
+    let propose = json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}});
+    let compose = json!({"sql": "SELECT 1", "inputs": []});
+    let act = json!({"action": ACTION, "input": {"id": object}});
+    let exp = json!({"op": "iceberg_export", "objectType": kind});
     let trace = |q: Value| json!({"question": q, "lineageRef": object, "bucket": 0});
     let mut tools = vec![
         ("norn_catalog", json!({})),
@@ -496,31 +501,21 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ("norn_get_findings", target),
         ("norn_explain", json!({"code": "authz.denied"})),
         ("norn_plan_definitions", json!({"artifacts": []})),
-        (
-            "norn_apply_definitions",
-            json!({"artifacts": [], "expectedVersion": 1}),
-        ),
+        ("norn_apply_definitions", apply),
         ("norn_question_catalog", json!({})),
         ("norn_list_metrics", json!({})),
         ("norn_answer", json!({"question": question})),
         ("norn_trace_answer", trace(json!(question))),
         ("norn_evaluate", json!({"question": {}})),
         ("norn_trace_evaluated", trace(json!({}))),
-        (
-            "norn_propose_definition",
-            json!({"kind": "dashboard", "id": "studio.dashboard.d1", "payload": {}}),
-        ),
+        ("norn_propose_definition", propose),
         ("norn_optimize", json!({"kind": "lp"})),
-        (
-            "norn_compose_questions",
-            json!({"sql": "SELECT 1", "inputs": []}),
-        ),
-        (
-            "norn_call_action",
-            json!({"action": ACTION, "input": {"id": object}}),
-        ),
+        ("norn_compose_questions", compose),
+        ("norn_call_action", act),
         ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
         ("norn_scenario", json!({"op": "list"})),
+        ("norn_dataset", exp),
+        ("norn_audit_proof", json!({"op": "checkpoint"})),
     ];
     tools.extend(
         ["get", "diff", "propose", "discard"]

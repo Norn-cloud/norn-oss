@@ -26,7 +26,10 @@ fn every_advertised_argument_is_a_matching_clap_argument() {
     let mut root = Cli::command();
     root.build();
     for spec in TOOL_SPECS {
-        let subcmd = root.find_subcommand(spec.op).unwrap();
+        let mut subcmd = root.find_subcommand(spec.op).unwrap();
+        if let Some(sub) = spec.subcommand {
+            subcmd = subcmd.find_subcommand(sub).unwrap();
+        }
         for param in spec.params {
             let arg = subcmd
                 .get_arguments()

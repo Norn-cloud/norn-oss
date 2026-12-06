@@ -1282,16 +1282,17 @@ impl Engine {
     pub fn export(&self, request: &ExportRequest) -> Outcome<PathBuf> {
         let scratch = self
             .scratch(&request.tenant)
-            .map_err(|error| refusal("analytics.engine", error.to_string()))?;
-        let suffix = match request.format {
-            ExportFormat::Parquet => ".parquet",
-            ExportFormat::Jsonl => ".jsonl",
+            .map_err(|e| refusal("analytics.engine", e.to_string()))?;
+        let (suffix, format) = match request.format {
+            ExportFormat::Parquet => (".parquet", "FORMAT parquet"),
+            ExportFormat::Jsonl => (".jsonl", "FORMAT json"),
+            ExportFormat::Vortex => return Err(refusal("analytics.unsupported", "use DataFusion")),
         };
         let staged = tempfile::Builder::new()
             .prefix("export-")
             .suffix(suffix)
             .tempfile_in(&scratch)
-            .map_err(|error| refusal("analytics.engine", error.to_string()))?
+            .map_err(|e| refusal("analytics.engine", e.to_string()))?
             .into_temp_path();
         self.with(&request.tenant, |conn| {
             let pin = pinned(&request.source, request.model_pin.as_deref())?;
@@ -1317,10 +1318,6 @@ impl Engine {
                 };
                 select.push(format!("{value} AS {}", ident(id)));
             }
-            let format = match request.format {
-                ExportFormat::Parquet => "FORMAT parquet",
-                ExportFormat::Jsonl => "FORMAT json",
-            };
             let target = staged.to_string_lossy().replace('\'', "''");
             let rows = Frag::fmt(
                 &format!(

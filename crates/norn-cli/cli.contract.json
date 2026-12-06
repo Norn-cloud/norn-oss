@@ -174,6 +174,47 @@
           },
           "subcommands": {}
         },
+        "backup": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "out_dir": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "source": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
         "plan": {
           "args": {
             "email": {
@@ -316,6 +357,225 @@
             }
           },
           "subcommands": {}
+        },
+        "restore": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            },
+            "mode": {
+              "long": "mode",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [
+                "restore"
+              ],
+              "values": [
+                "restore",
+                "diagnose"
+              ]
+            },
+            "source": {
+              "long": null,
+              "short": null,
+              "aliases": [],
+              "positional": true,
+              "takes_value": true,
+              "multiple": false,
+              "required": true,
+              "default": [],
+              "values": []
+            },
+            "staging": {
+              "long": "staging",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "target": {
+              "long": "target",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "through": {
+              "long": "through",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            }
+          },
+          "subcommands": {}
+        },
+        "verify-proof": {
+          "args": {
+            "json": {
+              "long": "json",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": false,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          "subcommands": {
+            "consistency": {
+              "args": {
+                "new_root": {
+                  "long": "new-root",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "new_size": {
+                  "long": "new-size",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "old_root": {
+                  "long": "old-root",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "old_size": {
+                  "long": "old-size",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "proof": {
+                  "long": "proof",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            },
+            "inclusion": {
+              "args": {
+                "index": {
+                  "long": "index",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "proof": {
+                  "long": "proof",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "receipt_hash": {
+                  "long": "receipt-hash",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "root": {
+                  "long": "root",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                },
+                "tree_size": {
+                  "long": "tree-size",
+                  "short": null,
+                  "aliases": [],
+                  "positional": false,
+                  "takes_value": true,
+                  "multiple": false,
+                  "required": true,
+                  "default": [],
+                  "values": []
+                }
+              },
+              "subcommands": {}
+            }
+          }
         }
       }
     },
