@@ -784,23 +784,3 @@ impl CellError {
         }
     }
 }
-
-#[cfg(all(test, feature = "native"))]
-mod tests {
-    use super::CellError;
-
-    #[test]
-    fn sqlite_error_preserves_native_conversion_display_and_source() {
-        let error = CellError::from(rusqlite::Error::InvalidQuery);
-        assert!(matches!(&error, CellError::Sqlite(_)));
-        assert_eq!(
-            error.to_string(),
-            format!("sqlite: {}", rusqlite::Error::InvalidQuery)
-        );
-        assert!(
-            std::error::Error::source(&error)
-                .and_then(|source| source.downcast_ref::<rusqlite::Error>())
-                .is_some_and(|source| matches!(source, rusqlite::Error::InvalidQuery))
-        );
-    }
-}

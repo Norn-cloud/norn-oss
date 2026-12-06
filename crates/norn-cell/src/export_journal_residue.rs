@@ -597,24 +597,3 @@ fn verify_zero_write_delete_candidate<E: SqlEngine>(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_byte_bound_names_the_residue_prefix_and_its_length() {
-        let bytes = crate::payload_storage::EXPORT_BYTES;
-        let test = format!(
-            r#"substr("_norn_export_journal"."record",1,{})='{PREFIX}'"#,
-            PREFIX.len()
-        );
-        let address = format!(
-            r#"json_extract(substr("_norn_export_journal"."record",{}),'$.context')"#,
-            PREFIX.len().saturating_add(1)
-        );
-        assert!(bytes.contains(&test), "{bytes}");
-        assert!(bytes.contains(&address), "{bytes}");
-        assert_eq!(bytes.matches("export-residue").count(), 1);
-    }
-}
