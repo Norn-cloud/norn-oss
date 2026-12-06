@@ -1,6 +1,8 @@
 tasks:
   check:
     command: "bash scripts/ci/rivet.sh"
+    env:
+      CARGO_TARGET_DIR: "target/ci-rivet"
     inputs:
       - "group://wasm-shared"
       - "group://crates-rivet"
@@ -13,5 +15,4 @@ tasks:
       - "rust:refresh"
     options:
       cache: false
-      mutex: native-cargo
       runFromWorkspaceRoot: true
