@@ -29,7 +29,10 @@ impl super::CursorAdvance {
 }
 
 impl super::Pull {
-    pub(crate) fn confirmed_cursor_json(&self, advance: &super::CursorAdvance) -> Result<String, serde_json::Error> {
+    pub(crate) fn confirmed_cursor_json(
+        &self,
+        advance: &super::CursorAdvance,
+    ) -> Result<String, serde_json::Error> {
         advance.bound_json(&self.profile_id)
     }
 }
