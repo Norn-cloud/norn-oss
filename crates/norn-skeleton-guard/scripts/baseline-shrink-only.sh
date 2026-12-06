@@ -88,26 +88,42 @@ if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
   exit 1
 fi
 
-shelfware_file="crates/norn-skeleton-guard/shelfware-baseline.json"
-shelfware_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${shelfware_file}")"
-if [[ -n "${shelfware_entry}" || -e "${shelfware_file}" ]]; then
-  if ! jq -ne --slurpfile new "${shelfware_file}" '
-    ($new | length == 1) and ($new[0] | type == "array" and all(.[]; type == "string")
-      and . == unique)
+check_source_baseline() {
+  local file="$1" kind="$2" entry old grew
+  entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${file}")"
+  if [[ -z "${entry}" && ! -e "${file}" ]]; then
+    return 0
+  fi
+  if ! jq -ne --arg kind "${kind}" --slurpfile new "${file}" '
+    ($new | length == 1) and ($new[0] |
+      if $kind == "set" then type == "array" and all(.[]; type == "string") and . == unique
+      else type == "object" and all(.[]; type == "number" and . == floor and . > 0) end)
   ' >/dev/null 2>&1; then
-    printf '::error::%s is missing or is not a sorted array of unique entries.\n' "${shelfware_file}"
+    printf '::error::%s is missing or malformed.\n' "${file}"
     exit 1
   fi
-  if [[ -n "${shelfware_entry}" ]]; then
-    shelfware_old="$(git show "${base}:${shelfware_file}")"
-    shelfware_added="$(jq -r --argjson old "${shelfware_old}" '(. - $old)[]' "${shelfware_file}")"
-    if [[ -n "${shelfware_added}" ]]; then
-      printf '::error::%s gained entries relative to %s (baseline is shrink-only):\n%s\n' "${shelfware_file}" "${base}" "${shelfware_added}"
-      exit 1
-    fi
-    echo "${shelfware_file}: no entries added relative to ${base}."
+  if [[ -z "${entry}" ]]; then
+    return 0
   fi
-fi
+  old="$(git show "${base}:${file}")"
+  grew="$(jq -r --arg kind "${kind}" --argjson old "${old}" '
+    if $kind == "set" then (. - $old)[]
+    else to_entries[] | ($old[.key] // 0) as $was
+      | select(.value > $was) | "\(.key): count rose from \($was) to \(.value)"
+    end
+  ' "${file}")"
+  if [[ -n "${grew}" ]]; then
+    printf '::error::%s grew relative to %s (baseline is shrink-only):\n%s\n' "${file}" "${base}" "${grew}"
+    exit 1
+  fi
+  echo "${file}: no entries added and no count raised relative to ${base}."
+}
+
+guard_dir="crates/norn-skeleton-guard"
+check_source_baseline "${guard_dir}/shelfware-baseline.json" set
+check_source_baseline "${guard_dir}/dead-variant-baseline.json" set
+check_source_baseline "${guard_dir}/perf-antipattern-baseline.json" counts
+check_source_baseline "${guard_dir}/no-float-money-baseline.json" counts
 
 quality_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${quality_file}")"
 if [[ -n "${quality_entry}" || -e "${quality_file}" ]]; then

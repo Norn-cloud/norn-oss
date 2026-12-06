@@ -249,7 +249,7 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
     let dir = init_shrink_repo(&[(SHELFWARE, r#"["norn-cell::direct","norn-cell::removed"]"#)]);
     let root = dir.path();
     let cell = "pub mod direct {} pub mod named { pub struct Named; } pub mod glob { pub struct ViaGlob; } pub mod unused {} pub mod test_only { pub fn run() {} } #[cfg(test)] pub mod ignored {} pub use self::named::{Named as Alias}; pub use glob::*; pub use norn_projections::cross as handoff;";
-    let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(test)] mod test_only; #[test] fn helper() { norn_cell::test_only::run(); }";
+    let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(kani)] mod test_only; fn check() { #[cfg(kani)] { norn_cell::test_only::run(); } } #[test] fn helper() { norn_cell::test_only::run(); }";
     let test_only = "use norn_cell::test_only;";
     let cross = "pub mod cross { pub fn run() {} }";
     write_file(root, "crates/norn-cell/src/lib.rs", cell);

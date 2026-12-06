@@ -28,7 +28,7 @@ use crate::test_loc::count_rust_test_loc;
 use crate::{RAW_JSON_BYTES_OWNER, ScanError, Violation};
 
 /// Current on-disk schema version for [`FileScanSummary`].
-pub const CACHE_SCHEMA_VERSION: u32 = 1;
+pub const CACHE_SCHEMA_VERSION: u32 = 2;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -391,6 +391,7 @@ fn resolve_nodes(
                 }
             }
             out.push(ModDecl {
+                modules: Vec::new(),
                 candidates,
                 test_only,
             });

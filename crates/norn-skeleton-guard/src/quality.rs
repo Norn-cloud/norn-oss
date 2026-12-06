@@ -1,15 +1,14 @@
 //! Local source audit for state shape and ambient dependencies.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Ident, Span};
 use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
-use walkdir::WalkDir;
 
-use crate::ratchet::{has_cfg_test, is_test_attr};
+use crate::production_ast::{production, production_attr_node, production_node};
 use crate::{GUARD_CRATE, ScanError, Violation, violation};
 
 const BASELINE: &str = "crates/norn-skeleton-guard/quality-baseline.json";
@@ -107,11 +106,7 @@ impl QualityReport {
                     scope.spawn(move || {
                         chunk
                             .iter()
-                            .map(|(name, src)| {
-                                scan_crate(root, src, name)
-                                    .map(|hits| (name, hits))
-                                    .map_err(|err| err.to_string())
-                            })
+                            .map(|(name, src)| scan_crate(root, src, name).map(|hits| (name, hits)))
                             .collect::<Result<Vec<_>, _>>()
                     })
                 })
@@ -287,57 +282,32 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
     Ok(findings)
 }
 
-fn scan_crate(root: &Path, src: &Path, name: &str) -> Result<Vec<Hotspot>, ScanError> {
+fn scan_crate(root: &Path, src: &Path, name: &str) -> Result<Vec<Hotspot>, String> {
     let mut hits = Vec::new();
-    let mut test_modules = BTreeSet::new();
-    let walker = WalkDir::new(src)
-        .into_iter()
-        .filter_entry(|entry| !entry.file_type().is_dir() || entry.file_name() != "tests");
-    for entry in walker {
-        let entry = entry.map_err(ScanError::Walk)?;
-        let file = entry.path();
-        if !entry.file_type().is_file() || file.extension().is_none_or(|ext| ext != "rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(file).map_err(|err| ScanError::Io(file.into(), err))?;
-        let syntax = syn::parse_file(&text).map_err(|err| ScanError::Parse(file.into(), err))?;
-        let file = file.strip_prefix(root).unwrap_or(file);
-        let parent = file.parent().unwrap_or(file);
-        let stem = file.file_stem().unwrap_or_default();
-        let module_dir = if matches!(stem.to_str(), Some("lib" | "main" | "mod")) {
-            parent.to_path_buf()
-        } else {
-            parent.join(stem)
-        };
-        if !has_cfg_test(&syntax.attrs) {
+    crate::production_ast::scan_crate(
+        root,
+        src,
+        |_| false,
+        |file, _, syntax, _| {
             Audit {
                 file,
-                module_dir,
-                path_dir: parent.to_path_buf(),
                 symbol: None,
                 ambient: name == "norn-kernel",
                 wildcard: matches!(name, "norn-kernel" | "norn-cell"),
                 hits: &mut hits,
-                test_modules: &mut test_modules,
             }
-            .visit_file(&syntax);
-        } else if module_dir != parent {
-            test_modules.insert(module_dir);
-        }
-    }
-    hits.retain(|hit| !hit.file.ancestors().any(|path| test_modules.contains(path)));
+            .visit_file(syntax);
+        },
+    )?;
     Ok(hits)
 }
 
 struct Audit<'a> {
     file: &'a Path,
-    module_dir: PathBuf,
-    path_dir: PathBuf,
     symbol: Option<String>,
     ambient: bool,
     wildcard: bool,
     hits: &'a mut Vec<Hotspot>,
-    test_modules: &'a mut BTreeSet<PathBuf>,
 }
 
 #[expect(
@@ -440,77 +410,21 @@ impl Audit<'_> {
 impl<'ast> Visit<'ast> for Audit<'_> {
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
 
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "unstructured or future syn items have no inspectable attributes"
-    )]
-    fn visit_item(&mut self, item: &'ast syn::Item) {
-        let attrs = match item {
-            syn::Item::Const(node) => &node.attrs,
-            syn::Item::Enum(node) => &node.attrs,
-            syn::Item::ExternCrate(node) => &node.attrs,
-            syn::Item::Fn(node) => &node.attrs,
-            syn::Item::ForeignMod(node) => &node.attrs,
-            syn::Item::Impl(node) => &node.attrs,
-            syn::Item::Macro(node) => &node.attrs,
-            syn::Item::Mod(node) => {
-                self.visit_item_mod(node);
-                return;
-            }
-            syn::Item::Static(node) => &node.attrs,
-            syn::Item::Struct(node) => &node.attrs,
-            syn::Item::Trait(node) => &node.attrs,
-            syn::Item::TraitAlias(node) => &node.attrs,
-            syn::Item::Type(node) => &node.attrs,
-            syn::Item::Union(node) => &node.attrs,
-            syn::Item::Use(node) => &node.attrs,
-            _ => return,
-        };
-        if !has_cfg_test(attrs) && !attrs.iter().any(is_test_attr) {
-            visit::visit_item(self, item);
-        }
-    }
-
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        let module_dir = self.module_dir.join(node.ident.to_string());
-        if has_cfg_test(&node.attrs) {
-            if node.content.is_none() {
-                let path = node.attrs.iter().find_map(|attr| {
-                    let syn::Meta::NameValue(meta) = &attr.meta else {
-                        return None;
-                    };
-                    let syn::Expr::Lit(value) = &meta.value else {
-                        return None;
-                    };
-                    let syn::Lit::Str(value) = &value.lit else {
-                        return None;
-                    };
-                    meta.path
-                        .is_ident("path")
-                        .then(|| self.path_dir.join(value.value()))
-                });
-                if let Some(path) = path {
-                    self.test_modules.insert(path);
-                } else {
-                    self.test_modules.insert(module_dir.with_extension("rs"));
-                    self.test_modules.insert(module_dir);
-                }
-            }
-            return;
-        }
-        let previous_path = std::mem::replace(&mut self.path_dir, module_dir.clone());
-        let previous = std::mem::replace(&mut self.module_dir, module_dir);
-        visit::visit_item_mod(self, node);
-        self.module_dir = previous;
-        self.path_dir = previous_path;
-    }
+    production_node!(visit_item, Item);
+    production_node!(visit_expr, Expr);
+    production_node!(visit_impl_item, ImplItem);
+    production_node!(visit_trait_item, TraitItem);
+    production_node!(visit_foreign_item, ForeignItem);
+    production_node!(visit_pat, Pat);
+    production_attr_node!(visit_local, Local);
+    production_attr_node!(visit_variant, Variant);
+    production_attr_node!(visit_pat_type, PatType);
+    production_attr_node!(visit_field_value, FieldValue);
+    production_attr_node!(visit_field_pat, FieldPat);
 
     fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
         self.in_symbol(&node.ident, |this| {
-            let fields = node
-                .fields
-                .iter()
-                .filter(|field| !has_cfg_test(&field.attrs));
+            let fields = node.fields.iter().filter(|field| production(&field.attrs));
             let bools = fields.clone().filter(|field| is_bool(&field.ty)).count();
             let options = fields
                 .filter(|field| {
@@ -543,7 +457,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_field(&mut self, node: &'ast syn::Field) {
-        if !has_cfg_test(&node.attrs) {
+        if production(&node.attrs) {
             visit::visit_field(self, node);
         }
     }
@@ -553,7 +467,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        if !has_cfg_test(&node.attrs) {
+        if production(&node.attrs) {
             self.in_symbol(&node.sig.ident, |this| {
                 visit::visit_impl_item_fn(this, node);
             });
@@ -561,7 +475,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        if !has_cfg_test(&node.attrs) {
+        if production(&node.attrs) {
             self.in_symbol(&node.sig.ident, |this| {
                 visit::visit_trait_item_fn(this, node);
             });
@@ -569,7 +483,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
-        if !has_cfg_test(&node.attrs) {
+        if production(&node.attrs) {
             self.in_symbol(&node.sig.ident, |this| {
                 visit::visit_foreign_item_fn(this, node);
             });
@@ -578,7 +492,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
 
     fn visit_signature(&mut self, node: &'ast syn::Signature) {
         let bools = node.inputs.iter().filter(|arg| {
-            matches!(arg, syn::FnArg::Typed(arg) if !has_cfg_test(&arg.attrs) && is_bool(&arg.ty))
+            matches!(arg, syn::FnArg::Typed(arg) if production(&arg.attrs) && is_bool(&arg.ty))
         }).count();
         if bools > 1 {
             self.record(
@@ -607,7 +521,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_arm(&mut self, node: &'ast syn::Arm) {
-        if has_cfg_test(&node.attrs) {
+        if !production(&node.attrs) {
             return;
         }
         if self.wildcard
@@ -635,7 +549,7 @@ mod tests {
         struct State(bool, bool, Option<u8>, Option<u8>, Option<u8>, Option<u8>);
         struct Small(bool, Option<u8>, Option<u8>, Option<u8>, #[cfg(test)] bool);
         fn dispatch(first: bool, second: core::primitive::bool) {
-            let _ = SystemTime::now();
+            let _ = SystemTime::now(); #[cfg(kani)] { let _ = SystemTime::now(); }
             let _: HashSet<u8> = HashSet::new();
             let _ = std::time::Instant::now;
             let _ = std::env::var(STRING);
@@ -653,7 +567,7 @@ mod tests {
         }
         #[cfg(test)] mod inline { struct State(bool, bool); }
         #[cfg(test)] mod test_only;
-        #[cfg(test)] #[path = "custom.rs"] mod custom_test;
+        #[cfg(kani)] #[path = "custom.rs"] mod custom_test;
     "#;
 
     #[test]

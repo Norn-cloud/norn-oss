@@ -16,6 +16,7 @@ const HELP: &str = "norn-guard [check [PATHS...] | report | quality] [OPTIONS]
   report  Audit clones, complexity, shape and tests
   --root PATH --base REF --config PATH --json --no-cache --top N (0=all)
   check: --only NAME,... --verbose --no-cargo --cache-dir PATH
+  Cargo-free AST guards: perf-antipatterns, no-float-money, dead-enum-variants
   quality: [--crate NAME] [--top N] [--json]
   report: --clones --complexity --shape --tests --lcov PATH --strict
   0=ok 1=violations 2=error";
