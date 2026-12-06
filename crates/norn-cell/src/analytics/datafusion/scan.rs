@@ -224,6 +224,7 @@ pub(super) fn stream(
     plan: Plan,
     each: &mut (dyn FnMut(&RecordBatch) -> Outcome<()> + Send),
 ) -> Outcome<()> {
+    let started = std::time::Instant::now();
     let ctx = context(tenant, threads);
     let plan = resolve(tenant, plan)?;
     run(async move {
@@ -241,6 +242,9 @@ pub(super) fn stream(
                     EXHAUSTED,
                     "a scan decodes more than the memory bound",
                 ));
+            }
+            if started.elapsed() >= SCAN_DEADLINE {
+                return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
             }
             each(&batch)?;
         }

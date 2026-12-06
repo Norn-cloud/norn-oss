@@ -147,8 +147,12 @@ fn inputs(f: &Facts) -> datalog::Facts {
             .chain(&f.named_scope)
             .chain(&f.named_container)
         {
+            let mut visited = BTreeSet::from([node]);
             let mut ancestor = f.parent.get(node);
             while let Some(parent) = ancestor {
+                if !visited.insert(parent) {
+                    break;
+                }
                 if f.dialog.contains(parent)
                     || f.named_scope.contains(parent)
                     || f.named_container.contains(parent)
