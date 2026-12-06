@@ -99,14 +99,13 @@ pub struct Analysis {
 }
 
 /// Solve both models and propose minimum total band expansion when necessary.
-pub fn project(
-    snapshot: &Snapshot,
-    plan: &Plan,
-) -> Result<Receipt<Analysis>, IntelligenceError> {
+pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Analysis>, IntelligenceError> {
     identifier(&plan.escalation.fork_world)?;
     identifier(&plan.escalation.approval_route)?;
     if plan.escalation.fork_world == "main" || plan.commitments.is_empty() {
-        return Err(invalid("hierarchical optimization requires commitments and an escalation fork"));
+        return Err(invalid(
+            "hierarchical optimization requires commitments and an escalation fork",
+        ));
     }
     let global = solve(&lower(&plan.global, "global")?)?;
     require_optimal(&global)?;
@@ -125,7 +124,11 @@ pub fn project(
         b"norn.intelligence.hierarchical.v1\0",
         snapshot,
         plan,
-        Analysis { commitments, shared_shadow_prices: prices, local },
+        Analysis {
+            commitments,
+            shared_shadow_prices: prices,
+            local,
+        },
     )
 }
 
@@ -152,11 +155,18 @@ fn lower(model: &Model, label: &str) -> Result<MilpProblem, IntelligenceError> {
     let constraints = model.limits.iter().map(|(name, limit)| {
         LinearConstraint::le(
             format!("{label}:{name}"),
-            limit.terms.iter().map(|(id, &coefficient)| (id.as_str(), coefficient)),
+            limit
+                .terms
+                .iter()
+                .map(|(id, &coefficient)| (id.as_str(), coefficient)),
             limit.max,
         )
     });
-    Ok(MilpProblem { variables, constraints: constraints.collect(), objective: LinearObjective::minimize(objective) })
+    Ok(MilpProblem {
+        variables,
+        constraints: constraints.collect(),
+        objective: LinearObjective::minimize(objective),
+    })
 }
 
 fn solve(model: &MilpProblem) -> Result<SolveOutcome, IntelligenceError> {
@@ -178,7 +188,11 @@ fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError
         constraints: Vec::new(),
         objective: LinearObjective::maximize(BTreeMap::<String, f64>::new()),
     };
-    let mut columns: BTreeMap<_, Vec<_>> = model.variables.keys().map(|id| (id.as_str(), Vec::new())).collect();
+    let mut columns: BTreeMap<_, Vec<_>> = model
+        .variables
+        .keys()
+        .map(|id| (id.as_str(), Vec::new()))
+        .collect();
     for (index, limit) in model.limits.values().enumerate() {
         let row = format!("row:{index}");
         add_dual_variable(&mut dual, &row, limit.max);
@@ -186,7 +200,7 @@ fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError
             columns
                 .get_mut(variable.as_str())
                 .ok_or_else(|| invalid("unknown global variable"))?
-                .push((row.to_owned(), coefficient));
+                .push((index, coefficient));
         }
     }
     for (index, (id, variable)) in model.variables.iter().enumerate() {
@@ -194,25 +208,42 @@ fn dual_prices(model: &Model) -> Result<BTreeMap<String, f64>, IntelligenceError
         let lower = format!("lower:{index}");
         add_dual_variable(&mut dual, &upper, variable.max);
         add_dual_variable(&mut dual, &lower, -variable.min);
-        let mut terms = columns.remove(id.as_str()).ok_or(IntelligenceError::Arithmetic)?;
+        let mut terms: Vec<_> = columns
+            .remove(id.as_str())
+            .ok_or(IntelligenceError::Arithmetic)?
+            .into_iter()
+            .map(|(row, coefficient)| (format!("row:{row}"), coefficient))
+            .collect();
         terms.extend([(upper, 1.0), (lower, -1.0)]);
-        dual.constraints.push(LinearConstraint::equal(id, terms, variable.coefficient));
+        dual.constraints
+            .push(LinearConstraint::equal(id, terms, variable.coefficient));
     }
     let outcome = solve(&dual)?;
     require_optimal(&outcome)?;
-    model.limits.keys().enumerate().map(|(index, id)| {
-        let price = read(&outcome, &format!("row:{index}"))?;
-        Ok((id.to_owned(), price))
-    }).collect()
+    model
+        .limits
+        .keys()
+        .enumerate()
+        .map(|(index, id)| {
+            let price = read(&outcome, &format!("row:{index}"))?;
+            Ok((id.to_owned(), price))
+        })
+        .collect()
 }
 
 fn add_dual_variable(model: &mut MilpProblem, name: &str, rhs: f64) {
-    model.variables.push(DecisionVariable::continuous(name, f64::NEG_INFINITY, 0.0));
+    model
+        .variables
+        .push(DecisionVariable::continuous(name, f64::NEG_INFINITY, 0.0));
     model.objective.terms.insert(name.to_owned(), rhs);
 }
 
 fn read(outcome: &SolveOutcome, variable: &str) -> Result<f64, IntelligenceError> {
-    outcome.solution.get(variable).copied().ok_or(IntelligenceError::Arithmetic)
+    outcome
+        .solution
+        .get(variable)
+        .copied()
+        .ok_or(IntelligenceError::Arithmetic)
 }
 
 fn assemble_commitments(
@@ -220,24 +251,36 @@ fn assemble_commitments(
     global: &SolveOutcome,
     prices: &BTreeMap<String, f64>,
 ) -> Result<BTreeMap<String, GlobalCommitment>, IntelligenceError> {
-    unique(plan.commitments.values().map(|spec| spec.local_variable.as_str()))?;
-    plan.commitments.iter().map(|(id, spec)| {
-        identifier(id)?;
-        let target = read(global, &spec.global_variable)?;
-        if spec.downward_variance < 0.0 || spec.upward_variance < 0.0
-            || !plan.local.variables.contains_key(&spec.local_variable)
-        {
-            return Err(invalid("invalid local commitment or variance band"));
-        }
-        let shadow_price = *prices.get(&spec.price_constraint)
-            .ok_or_else(|| invalid("unknown global price constraint"))?;
-        Ok((id.to_owned(), GlobalCommitment {
-            target,
-            min: finite(target - spec.downward_variance)?,
-            max: finite(target + spec.upward_variance)?,
-            shadow_price,
-        }))
-    }).collect()
+    unique(
+        plan.commitments
+            .values()
+            .map(|spec| spec.local_variable.as_str()),
+    )?;
+    plan.commitments
+        .iter()
+        .map(|(id, spec)| {
+            identifier(id)?;
+            let target = read(global, &spec.global_variable)?;
+            if spec.downward_variance < 0.0
+                || spec.upward_variance < 0.0
+                || !plan.local.variables.contains_key(&spec.local_variable)
+            {
+                return Err(invalid("invalid local commitment or variance band"));
+            }
+            let shadow_price = *prices
+                .get(&spec.price_constraint)
+                .ok_or_else(|| invalid("unknown global price constraint"))?;
+            Ok((
+                id.to_owned(),
+                GlobalCommitment {
+                    target,
+                    min: finite(target - spec.downward_variance)?,
+                    max: finite(target + spec.upward_variance)?,
+                    shadow_price,
+                },
+            ))
+        })
+        .collect()
 }
 
 fn add_bands(
@@ -247,16 +290,24 @@ fn add_bands(
     relax: bool,
 ) -> Result<(), IntelligenceError> {
     for (id, band) in commitments {
-        let variable = &plan.commitments.get(id).ok_or(IntelligenceError::Arithmetic)?.local_variable;
+        let variable = &plan
+            .commitments
+            .get(id)
+            .ok_or(IntelligenceError::Arithmetic)?
+            .local_variable;
         for (side, sign, max) in [("lower", -1.0, -band.min), ("upper", 1.0, band.max)] {
             let name = format!("__norn:{side}:{id}");
             let mut terms = BTreeMap::from([(variable.to_owned(), sign)]);
             if relax {
-                model.variables.push(DecisionVariable::continuous(&name, 0.0, f64::INFINITY));
-                model.objective.terms.insert(name.to_owned(), 1.0);
-                terms.insert(name.to_owned(), -1.0);
+                model
+                    .variables
+                    .push(DecisionVariable::continuous(&name, 0.0, f64::INFINITY));
+                model.objective.terms.insert(name, 1.0);
+                terms.insert(format!("__norn:{side}:{id}"), -1.0);
             }
-            model.constraints.push(LinearConstraint::le(name, terms, max));
+            model
+                .constraints
+                .push(LinearConstraint::le(format!("band:{side}:{id}"), terms, max));
         }
     }
     Ok(())
@@ -279,12 +330,20 @@ fn escalate(
         let lower_decrease = read(&optimum, &format!("__norn:lower:{id}"))?;
         let upper_increase = read(&optimum, &format!("__norn:upper:{id}"))?;
         if lower_decrease > 0.0 || upper_increase > 0.0 {
-            changes.insert(id.to_owned(), Relaxation {
-                lower_decrease,
-                upper_increase,
-                estimated_impact: finite((lower_decrease + upper_increase) * band.shadow_price.abs())?,
-            });
+            changes.insert(
+                id.to_owned(),
+                Relaxation {
+                    lower_decrease,
+                    upper_increase,
+                    estimated_impact: finite(
+                        (lower_decrease + upper_increase) * band.shadow_price.abs(),
+                    )?,
+                },
+            );
         }
     }
-    Ok(LocalResult::Escalation { scope: plan.escalation.clone(), changes })
+    Ok(LocalResult::Escalation {
+        scope: plan.escalation.clone(),
+        changes,
+    })
 }

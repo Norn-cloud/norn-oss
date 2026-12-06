@@ -58,10 +58,7 @@ pub struct Solution {
 type Decisions<'a> = BTreeMap<&'a str, (String, Decision)>;
 
 /// Solve using the shared deterministic LP/MILP backend.
-pub fn project(
-    snapshot: &Snapshot,
-    plan: &Plan,
-) -> Result<Receipt<Solution>, IntelligenceError> {
+pub fn project(snapshot: &Snapshot, plan: &Plan) -> Result<Receipt<Solution>, IntelligenceError> {
     let Lowered {
         model,
         first_stage,
@@ -84,7 +81,12 @@ pub fn project(
             .map(|(id, decisions)| (id.to_owned(), read(decisions)))
             .collect(),
     };
-    receipt(b"norn.intelligence.stochastic.v1\0", snapshot, plan, solution)
+    receipt(
+        b"norn.intelligence.stochastic.v1\0",
+        snapshot,
+        plan,
+        solution,
+    )
 }
 
 struct Lowered<'a> {
@@ -97,8 +99,11 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
     let total = plan.scenarios.values().try_fold(0_u32, |sum, scenario| {
         sum.checked_add(u32::from(scenario.probability_bps))
     });
-    if total != Some(PROBABILITY_SCALE) || u32::from(plan.violation_budget_bps) > PROBABILITY_SCALE {
-        return Err(invalid("invalid scenario probabilities or violation budget"));
+    if total != Some(PROBABILITY_SCALE) || u32::from(plan.violation_budget_bps) > PROBABILITY_SCALE
+    {
+        return Err(invalid(
+            "invalid scenario probabilities or violation budget",
+        ));
     }
     let mut model = MilpProblem {
         variables: Vec::new(),
@@ -122,10 +127,6 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
         let indicator = format!("violation:{index}");
         let relaxed = plan.violation_budget_bps >= scenario.probability_bps
             && scenario.limits.values().any(|limit| limit.chance_bounded);
-        if relaxed {
-            model.variables.push(DecisionVariable::binary(&indicator));
-            indicators.insert(indicator.to_owned(), f64::from(scenario.probability_bps));
-        }
         let constraints = scenario.limits.iter().map(|(id, limit)| {
             lower_limit(
                 format!("{prefix}:{id}"),
@@ -135,7 +136,13 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
                 relaxed.then_some(indicator.as_str()),
             )
         });
-        model.constraints.extend(constraints.collect::<Result<Vec<_>, _>>()?);
+        model
+            .constraints
+            .extend(constraints.collect::<Result<Vec<_>, _>>()?);
+        if relaxed {
+            model.variables.push(DecisionVariable::binary(&indicator));
+            indicators.insert(indicator, f64::from(scenario.probability_bps));
+        }
         second_stage.insert(id.as_str(), recourse);
     }
     if !indicators.is_empty() {
@@ -145,7 +152,11 @@ fn lower(plan: &Plan) -> Result<Lowered<'_>, IntelligenceError> {
             f64::from(plan.violation_budget_bps),
         ));
     }
-    Ok(Lowered { model, first_stage, second_stage })
+    Ok(Lowered {
+        model,
+        first_stage,
+        second_stage,
+    })
 }
 
 fn add_decisions<'a>(
@@ -164,11 +175,11 @@ fn add_decisions<'a>(
             } else {
                 DecisionVariable::continuous(&name, finite(decision.min)?, finite(decision.max)?)
             };
-            model.variables.push(variable);
             model.objective.terms.insert(
-                name.to_owned(),
+                format!("{prefix}:{id}"),
                 finite(finite(decision.coefficient)? * weight)?,
             );
+            model.variables.push(variable);
             Ok((id.as_str(), (name, decision)))
         })
         .collect()

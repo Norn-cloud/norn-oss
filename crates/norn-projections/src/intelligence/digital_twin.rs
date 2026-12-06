@@ -62,6 +62,14 @@ pub fn project(
     if workload.fork_world == "main" || workload.horizon_ms == 0 {
         return Err(invalid("simulation requires a fork and a positive horizon"));
     }
+    let server_count = workload.pools.values().fold(0_u32, |count, capacity| {
+        count.saturating_add(u32::from(*capacity))
+    });
+    if server_count > 4_096 || workload.arrivals.len() > 100_000 {
+        return Err(invalid(
+            "simulation workload exceeds resource or event limits",
+        ));
+    }
     let mut pools: BTreeMap<_, _> = workload
         .pools
         .iter()
@@ -80,7 +88,9 @@ pub fn project(
         let pool = pools
             .get_mut(arrival.pool.as_str())
             .ok_or_else(|| invalid("arrival requires an undeclared resource pool"))?;
-        let jitter = next_random(&mut random) % (u64::from(arrival.additional_service_ms).saturating_add(1));
+        let jitter = next_random(&mut random)
+            .checked_rem(u64::from(arrival.additional_service_ms).saturating_add(1))
+            .ok_or(IntelligenceError::Arithmetic)?;
         pool.record(arrival, workload.horizon_ms, jitter)?;
     }
     receipt(
@@ -127,7 +137,10 @@ impl Pool {
         if arrival.service_ms == 0 {
             return Err(invalid("simulated job must have positive service duration"));
         }
-        let mut available = self.available.peek_mut().ok_or(IntelligenceError::Arithmetic)?;
+        let mut available = self
+            .available
+            .peek_mut()
+            .ok_or(IntelligenceError::Arithmetic)?;
         let start = available.0.max(arrival.at_ms);
         let finish = start
             .checked_add(u64::from(arrival.service_ms).saturating_add(jitter))
@@ -140,7 +153,9 @@ impl Pool {
             .total_wait_ms
             .checked_add(start.min(horizon).saturating_sub(arrival.at_ms))
             .ok_or(IntelligenceError::Arithmetic)?;
-        metrics.busy_ms = metrics.busy_ms.saturating_add(finish.min(horizon).saturating_sub(start.min(horizon)));
+        metrics.busy_ms = metrics
+            .busy_ms
+            .saturating_add(finish.min(horizon).saturating_sub(start.min(horizon)));
         if finish <= horizon {
             metrics.completed = metrics.completed.saturating_add(1);
         } else if start >= horizon {

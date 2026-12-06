@@ -58,7 +58,9 @@ pub fn project(
     runs: &[LifecycleRun],
 ) -> Result<Receipt<SurvivalAnalysis>, IntelligenceError> {
     if window.horizon_ms == 0 || window.horizon_ms > (1_u64 << 53) {
-        return Err(invalid("survival horizon must be positive and exactly representable"));
+        return Err(invalid(
+            "survival horizon must be positive and exactly representable",
+        ));
     }
     let mut visible: Vec<_> = runs.iter().filter(|run| window.admits(run.birth)).collect();
     visible.sort_unstable_by(|left, right| left.id.cmp(&right.id));
@@ -85,10 +87,13 @@ fn observation(
     run: &LifecycleRun,
 ) -> Result<CensoredObservation, IntelligenceError> {
     let birth = run.birth.observed_at_ms;
-    let censoring = window.observed_through_ms.abs_diff(birth).min(window.horizon_ms);
-    let ending = run.ending.filter(|ending| {
-        ending.outcome.is_final() && window.admits(ending.timestamp)
-    });
+    let censoring = window
+        .observed_through_ms
+        .abs_diff(birth)
+        .min(window.horizon_ms);
+    let ending = run
+        .ending
+        .filter(|ending| ending.outcome.is_final() && window.admits(ending.timestamp));
     let event_duration = ending
         .map(|ending| {
             let time = ending.timestamp.observed_at_ms;
