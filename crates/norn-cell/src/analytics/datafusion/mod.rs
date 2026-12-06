@@ -129,10 +129,13 @@ pub struct Engine {
     settings: Settings,
     memory: usize,
     pool: Arc<dyn MemoryPool>,
-    tenants: Mutex<BTreeMap<TenantId, Arc<Mutex<Tenant>>>>,
+    tenants: Mutex<BTreeMap<TenantId, Arc<TenantSlot>>>,
     attempts: Mutex<attempts::Attempts>,
     attempt_ttl: std::time::Duration,
 }
+
+#[derive(Default)]
+struct TenantSlot(Mutex<Option<Arc<Mutex<Tenant>>>>);
 
 impl Engine {
     /// An engine over `settings.root`, creating it and its `tmp/` directory.
@@ -175,8 +178,12 @@ impl Engine {
     }
 
     fn tenant(&self, tenant: &TenantId) -> Outcome<Arc<Mutex<Tenant>>> {
-        let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(open) = tenants.get(tenant) {
+        let slot = {
+            let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(tenants.entry(tenant.clone()).or_default())
+        };
+        let mut tenant_slot = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = tenant_slot.as_ref() {
             return Ok(Arc::clone(open));
         }
         let dir = self.private(tenant)?;
@@ -194,7 +201,7 @@ impl Engine {
             runtime,
             verified: Mutex::new(std::collections::BTreeSet::new()),
         }));
-        tenants.insert(tenant.clone(), Arc::clone(&open));
+        *tenant_slot = Some(Arc::clone(&open));
         Ok(open)
     }
 

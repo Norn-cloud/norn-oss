@@ -48,7 +48,7 @@ use serde_json::Value;
 
 #[path = "pull_cursor.rs"]
 mod cursor;
-use cursor::CursorContinuation;
+use cursor::{CursorContinuation, Start};
 pub(crate) use cursor::SourceCursor;
 #[path = "pull_paging.rs"]
 mod paging;
@@ -481,7 +481,7 @@ impl Pull {
     ) -> Self {
         let watermarks = checkpoints
             .iter()
-            .map(|(name, cursor)| (name.clone(), cursor.watermark().clone()))
+            .filter_map(|(name, cursor)| Some((name.clone(), cursor.watermark()?.clone())))
             .collect();
         let mut pull = Self {
             profile,
@@ -745,7 +745,7 @@ impl Pull {
                     profile_id: self.profile_id.clone(),
                     committed_page: self.prior_pages.saturating_add(u64::from(self.page)),
                     provider_cursor: provider_cursor.to_owned(),
-                    starting: self.position.clone(),
+                    starting: self.watermarks.get(&feed.dataset).cloned().map_or(Start::Initial, Start::Watermark),
                     greatest_version: self.greatest.clone().unwrap_or_default(),
                 })
             }

@@ -920,7 +920,7 @@ pub(super) fn begin<E: SqlEngine>(
     }
     let watermarks = cursors
         .iter()
-        .map(|(dataset, cursor)| (dataset.clone(), cursor.watermark().clone()))
+        .filter_map(|(dataset, cursor)| Some((dataset.clone(), cursor.watermark()?.clone())))
         .collect();
     run.watermark_from = watermark_text(&watermarks);
     run.committed_watermarks = watermarks;

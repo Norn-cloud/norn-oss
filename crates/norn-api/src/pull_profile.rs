@@ -95,11 +95,9 @@ fn project(
                 .map_err(|error| shape(error.to_string()))?;
             RuntimeValue::String(crate::uploads::sha256_hex(&canonical))
         }
-        Some(("index", "")) => {
-            RuntimeValue::Number(norn_ir::Decimal::from(
-                u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1),
-            ))
-        }
+        Some(("index", "")) => RuntimeValue::Number(norn_ir::Decimal::from(
+            u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1),
+        )),
         Some(("epoch-ms", at)) => {
             let seconds = item
                 .pointer(at)

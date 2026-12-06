@@ -19,8 +19,15 @@ pub(crate) struct CursorContinuation {
     pub(super) profile_id: String,
     pub(super) committed_page: u64,
     pub(super) provider_cursor: String,
-    pub(super) starting: Watermark,
+    pub(super) starting: Start,
     pub(super) greatest_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Start {
+    Initial,
+    Watermark(Watermark),
 }
 
 impl SourceCursor {
@@ -30,10 +37,13 @@ impl SourceCursor {
             .or_else(|_| serde_json::from_str::<Watermark>(raw).map(Self::Committed))
     }
 
-    pub(crate) const fn watermark(&self) -> &Watermark {
+    pub(crate) const fn watermark(&self) -> Option<&Watermark> {
         match self {
-            Self::Committed(watermark) => watermark,
-            Self::Continuing(continuation) => &continuation.starting,
+            Self::Committed(watermark) => Some(watermark),
+            Self::Continuing(continuation) => match &continuation.starting {
+                Start::Initial => None,
+                Start::Watermark(watermark) => Some(watermark),
+            },
         }
     }
 

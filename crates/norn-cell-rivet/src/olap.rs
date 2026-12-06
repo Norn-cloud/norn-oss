@@ -39,7 +39,7 @@ fn unavailable() -> EngineAnswer {
     )
 }
 
-fn stream_answer<E: std::fmt::Display>(
+fn stream_answer<E: std::fmt::Display + Send + 'static>(
     call: &EngineCall,
     content_type: String,
     chunks: impl Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
@@ -277,7 +277,11 @@ mod embedded {
                     let file = match export.open() {
                         Ok(file) => file,
                         Err(error) => {
-                            return refusal_answer(503, "analytics.unavailable", &error.to_string());
+                            return refusal_answer(
+                                503,
+                                "analytics.unavailable",
+                                &error.to_string(),
+                            );
                         }
                     };
                     let chunks = futures::stream::try_unfold(

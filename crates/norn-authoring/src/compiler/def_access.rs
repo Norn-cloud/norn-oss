@@ -602,7 +602,32 @@ impl DefinitionCompiler<'_> {
             &["method", "path", "query", "headers", "body"],
             &["method", "path"],
         )?;
-        let paging_node = Self::member(&f, "paging", feed)?;
+        self.validate_connector_pull_paging(checker, Self::member(&f, "paging", feed)?)?;
+        let init_node = Self::member(&f, "initial", feed)?;
+        let init = self.closed_record(
+            checker,
+            init_node,
+            &["version", "id", "idDecimal"],
+            &["version"],
+        )?;
+        if init.has("id") == init.has("idDecimal") {
+            return Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "pull feed initial must declare exactly one of id or idDecimal",
+                init_node,
+            ));
+        }
+        if let Some(id_dec) = init.get("idDecimal") {
+            self.string(checker, id_dec)?;
+        }
+        Ok(())
+    }
+
+    fn validate_connector_pull_paging(
+        &self,
+        checker: &mut Checker,
+        paging_node: P<Node>,
+    ) -> Result<(), CompileError> {
         let paging = self.closed_record(
             checker,
             paging_node,
@@ -630,23 +655,6 @@ impl DefinitionCompiler<'_> {
             }
         };
         self.closed_record(checker, paging_node, fields, fields)?;
-        let init_node = Self::member(&f, "initial", feed)?;
-        let init = self.closed_record(
-            checker,
-            init_node,
-            &["version", "id", "idDecimal"],
-            &["version"],
-        )?;
-        if init.has("id") == init.has("idDecimal") {
-            return Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "pull feed initial must declare exactly one of id or idDecimal",
-                init_node,
-            ));
-        }
-        if let Some(id_dec) = init.get("idDecimal") {
-            self.string(checker, id_dec)?;
-        }
         Ok(())
     }
 }

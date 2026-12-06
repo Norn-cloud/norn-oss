@@ -39,7 +39,9 @@ pub(super) fn render_actions(
             "ActionIR context values are not typed by the projection; only scope is declared",
         );
         report_action_losses(action, losses);
-        let resource_kinds = action_resource_kinds(types, action, rules, losses);
+        let Some(resource_kinds) = action_resource_kinds(types, action, rules, losses) else {
+            continue;
+        };
         let resources: Vec<&str> = types
             .projected_subtypes(|ancestor| resource_kinds.contains(ancestor))
             .map(|(_, cedar_name)| cedar_name)
@@ -70,21 +72,24 @@ fn action_resource_kinds<'a>(
     action: &'a ActionRoot,
     rules: &'a [norn_ir::access::AccessRule],
     losses: &mut BTreeSet<CedarLoss>,
-) -> BTreeSet<&'a str> {
+) -> Option<BTreeSet<&'a str>> {
     let Some(program) = &action.effect_program else {
         if action.writes.is_empty() && !action.commands.is_empty() {
-            return rules
+            let kinds: BTreeSet<_> = rules
                 .iter()
                 .filter(|rule| rule.actions.contains(&action.action_id))
                 .map(|rule| rule.resource_type.as_str())
                 .collect();
+            if !kinds.is_empty() {
+                return Some(kinds);
+            }
         }
         add_loss(
             losses,
             action.action_id.clone(),
             "action has no effect program, so no resource type can be projected",
         );
-        return BTreeSet::new();
+        return None;
     };
     let kind = program.target().object_kind;
     let mut resource_kinds = BTreeSet::from([kind]);
@@ -110,7 +115,7 @@ fn action_resource_kinds<'a>(
             }
         }
     }
-    resource_kinds
+    Some(resource_kinds)
 }
 
 fn report_action_losses(action: &ActionRoot, losses: &mut BTreeSet<CedarLoss>) {

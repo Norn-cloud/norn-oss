@@ -80,7 +80,8 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
                 .split_once('.')
                 .map_or(0, |(_, fraction)| fraction.len());
             let scale = u32::try_from(scale).map_err(|_unrepresentable| invalid(column))?;
-            let literal = Dec::parse_at(&text, scale).map_err(|_unrepresentable| invalid(column))?;
+            let literal =
+                Dec::parse_at(&text, scale).map_err(|_unrepresentable| invalid(column))?;
             let storage_scale = match column.kind {
                 ColumnKind::Decimal { scale } => scale,
                 ColumnKind::Integer
@@ -90,10 +91,12 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
                 | ColumnKind::Date
                 | ColumnKind::Timestamp => 0,
             };
-            let literal_scale = i8::try_from(literal.s).map_err(|_unrepresentable| invalid(column))?;
+            let literal_scale =
+                i8::try_from(literal.s).map_err(|_unrepresentable| invalid(column))?;
             let exact = DataType::Decimal256(
                 76,
-                i8::try_from(storage_scale.max(literal.s)).map_err(|_unrepresentable| invalid(column))?,
+                i8::try_from(storage_scale.max(literal.s))
+                    .map_err(|_unrepresentable| invalid(column))?,
             );
             let cast = |expr| Expr::Cast(Cast::new(Box::new(expr), exact.clone()));
             scalar_comparison(
