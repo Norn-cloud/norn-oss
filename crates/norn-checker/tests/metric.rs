@@ -862,9 +862,7 @@ fn a_question_cannot_group_or_filter_by_a_marked_field() {
         "customer_name",
         "pii.contact",
         "Contact",
-        &json!({
-            "kind":"pseudonym","subject":"Customer"
-        }),
+        &json!({"kind":"pseudonym","subject":"Customer"}),
     );
     let check = |question: &Value| run(&[&metric], &[question], &ontology);
     assert_eq!(check(&question), []);
@@ -872,24 +870,14 @@ fn a_question_cannot_group_or_filter_by_a_marked_field() {
     let path = dimension(&links, "customer_name");
     let grouped = edited(&question, &[("/groupBy/0", json!({"path":path}))]);
     let findings = check(&grouped);
-    assert_code(&findings, codes::MARKED_FIELD);
-    assert!(
-        at(&findings, codes::MARKED_FIELD, "/questions/0/groupBy/0"),
-        "{findings:?}"
-    );
+    assert!(at(&findings, codes::MARKED_FIELD, "/questions/0/groupBy/0"));
     let filtered = edited(
         &question,
         &[("/filter", filter(&path, "eq", &json!("Ada")))],
     );
     let findings = check(&filtered);
-    assert_code(&findings, codes::MARKED_FIELD);
-    assert_eq!(
-        findings
-            .iter()
-            .filter(|d| d.code == codes::MARKED_FIELD)
-            .count(),
-        1
-    );
+    let marked = findings.iter().filter(|d| d.code == codes::MARKED_FIELD);
+    assert_eq!(marked.count(), 1);
     let unmarked = edited(
         &question,
         &[("/groupBy/0", json!({"path":dimension(&links,"name")}))],
@@ -919,8 +907,11 @@ fn a_question_cannot_aggregate_or_window_a_marked_field() {
             "Financial",
             &json!({"kind":"redacted"}),
         );
-        let findings = run(&[&metric], &[&question], &ontology);
-        assert_code(&findings, codes::MARKED_FIELD);
+        let (metrics, candidate) = ([decode(&metric)], catalog(&ontology));
+        let findings = norn_checker::metric::retained_question_markings(&metrics,&decode(&question),&candidate);
         assert!(at(&findings, codes::MARKED_FIELD, pointer), "{findings:?}");
+        let declarations=norn_checker::metric::retained_metric_markings(&metrics,&candidate);
+        assert_code(&declarations,codes::MARKED_FIELD);
+        assert_code(&run(&[&metric], &[&question], &ontology), codes::MARKED_FIELD);
     }
 }
