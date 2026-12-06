@@ -1,4 +1,15 @@
-export type Json = null | boolean | number | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
+export type Json = null | boolean | number | RawJSON | string | ReadonlyArray<Json> | { readonly [key: string]: Json }
+
+/** Preserve the original spelling whenever a JS number would change the wire bytes. */
+export function parseArtifactJson(text: string, onNonSafeIntegerToken?: (source: string) => void): unknown {
+  return JSON.parse(text, (_key: string, value: unknown, context: { source?: string }) => {
+    if (typeof value !== "number") return value
+    const source = context.source
+    if (source === undefined) throw new Error("artifact import requires JSON number source tokens")
+    if (!Number.isSafeInteger(value) || /[.e]/i.test(source)) onNonSafeIntegerToken?.(source)
+    return Number.isFinite(value) && String(value) === source ? value : JSON.rawJSON(source)
+  })
+}
 
 export class NonJsonValue extends Error {
   constructor(
@@ -24,7 +35,7 @@ export function toJson(value: unknown, path = "$", seen: Set<object> = new Set()
       if (!Number.isFinite(value)) throw new NonJsonValue(path, `non-finite number ${value}`)
       return Object.is(value, -0) ? 0 : value
     case "object": {
-      if (value === null) return null
+      if (value === null || JSON.isRawJSON(value)) return value
       if (seen.has(value)) throw new NonJsonValue(path, "cycle")
       seen.add(value)
       try {

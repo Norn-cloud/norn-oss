@@ -1,3 +1,6 @@
+import { canonicalJson } from "./norn1.ts"
+export { canonicalJson } from "./norn1.ts"
+
 /** Domain separator of `norn_ir::function::output_manifest_digest`. */
 export const OUTPUT_MANIFEST_DOMAIN = "norn.function/output-manifest/v1\0"
 
@@ -8,7 +11,7 @@ export const MAX_RECEIPT_SUMMARY_BYTES = 32 * 1024
 export type Digest = `sha256:${string}`
 
 /** Scalar runtime values allowed in `FunctionInvocation.inputs` and `summary`. */
-export type RuntimeValue = null | boolean | number | string | readonly RuntimeValue[] | { readonly [key: string]: RuntimeValue }
+export type RuntimeValue = null | boolean | number | RawJSON | string | readonly RuntimeValue[] | { readonly [key: string]: RuntimeValue }
 
 /** Closed record of runtime values (`RuntimeObject` in `norn-ir`). */
 export type RuntimeObject = { readonly [key: string]: RuntimeValue }
@@ -199,36 +202,6 @@ const textEncoder = new TextEncoder()
 /** Returns whether `value` is a well-formed `sha256:<64 hex>` digest. */
 export function isWellFormedDigest(value: string): value is Digest {
   return DIGEST_RE.test(value)
-}
-
-/** Deterministic sorted-key canonical JSON serializer matching Norn canonical bytes. */
-export function canonicalJson(value: unknown): string {
-  if (value === null) return "null"
-  switch (typeof value) {
-    case "boolean":
-      return value ? "true" : "false"
-    case "number":
-      if (!Number.isFinite(value)) throw new TypeError("non-finite number is not valid canonical JSON")
-      return Object.is(value, -0) ? "0" : JSON.stringify(value)
-    case "string":
-      return JSON.stringify(value)
-    case "object": {
-      if (Array.isArray(value)) {
-        return `[${value.map((item) => canonicalJson(item)).join(",")}]`
-      }
-      const record = value as Record<string, unknown>
-      const keys = Object.keys(record).sort()
-      const entries: string[] = []
-      for (const key of keys) {
-        const entry = record[key]
-        if (entry === undefined) continue
-        entries.push(`${JSON.stringify(key)}:${canonicalJson(entry)}`)
-      }
-      return `{${entries.join(",")}}`
-    }
-    default:
-      throw new TypeError(`unsupported value in canonical JSON: ${typeof value}`)
-  }
 }
 
 /** Computes `norn_ir::function::output_manifest_digest` using WebCrypto SHA-256. */
@@ -458,19 +431,30 @@ export function createPerformerRegistry(
       }
 
       const controller = new AbortController()
+      const interrupted = Promise.withResolvers<never>()
       let timedOut = false
-      let cancelled = false
-      const timer = setTimeout(() => {
-        timedOut = true
-        controller.abort(new Error("deadline exceeded"))
-      }, remainingMs)
+      let timer: ReturnType<typeof setTimeout>
+      function armDeadline(delay: number): void {
+        // Timers above the signed 32-bit delay limit can fire immediately.
+        const maxDelay = 2_147_483_647
+        timer = setTimeout(() => {
+          if (delay > maxDelay && now() < envelope.deadlineMillis) {
+            armDeadline(envelope.deadlineMillis - now())
+            return
+          }
+          timedOut = true
+          controller.abort(new Error("deadline exceeded"))
+          interrupted.reject(controller.signal.reason)
+        }, Math.min(delay, maxDelay))
+      }
+      armDeadline(remainingMs)
       const onExternalAbort = () => {
-        cancelled = true
         controller.abort(dispatchOptions?.signal?.reason)
+        interrupted.reject(controller.signal.reason)
       }
       dispatchOptions?.signal?.addEventListener("abort", onExternalAbort, { once: true })
 
-      try {
+      const run = async (): Promise<{ outcome: FunctionOutcome; outputBytes: number }> => {
         const raw = await performer.run(envelope.inputs, {
           operationId: envelope.commandId,
           tenant: envelope.tenant,
@@ -482,44 +466,35 @@ export function createPerformerRegistry(
           blobs: envelope.blobs ?? {},
           signal: controller.signal,
         })
-        const elapsed = now() - started
-        if (timedOut) {
-          return { kind: "receipt", receipt: makeReceipt(envelope, { deadline_exceeded: {} }, elapsed, 0) }
-        }
-        if (cancelled) {
-          return { kind: "receipt", receipt: makeReceipt(envelope, { cancelled: {} }, elapsed, 0) }
-        }
+        controller.signal.throwIfAborted()
         const { summary, outputs } = splitPerformerReturn(raw)
         const summaryBytes = textEncoder.encode(canonicalJson(summary)).byteLength
         if (summaryBytes > MAX_RECEIPT_SUMMARY_BYTES) {
-          return {
-            kind: "receipt",
-            receipt: makeReceipt(
-              envelope,
-              { resource_exhausted: { resource: "output" } },
-              elapsed,
-              summaryBytes,
-            ),
-          }
+          return { outcome: { resource_exhausted: { resource: "output" } }, outputBytes: summaryBytes }
         }
         const outputManifest = await computeOutputManifestDigest(outputs, summary)
-        return {
-          kind: "receipt",
-          receipt: makeReceipt(
-            envelope,
-            { success: { outputManifest, outputs, summary } },
-            elapsed,
-            summaryBytes,
-          ),
+        return { outcome: { success: { outputManifest, outputs, summary } }, outputBytes: summaryBytes }
+      }
+
+      function stopped(elapsed: number): FunctionOutcome | undefined {
+        if (timedOut || elapsed >= remainingMs) {
+          if (!controller.signal.aborted) controller.abort(new Error("deadline exceeded"))
+          return { deadline_exceeded: {} }
         }
+        if (controller.signal.aborted) return { cancelled: {} }
+        return undefined
+      }
+
+      try {
+        const result = await Promise.race([run(), interrupted.promise])
+        const elapsed = now() - started
+        const stop = stopped(elapsed)
+        if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
+        return { kind: "receipt", receipt: makeReceipt(envelope, result.outcome, elapsed, result.outputBytes) }
       } catch (err) {
         const elapsed = now() - started
-        if (timedOut) {
-          return { kind: "receipt", receipt: makeReceipt(envelope, { deadline_exceeded: {} }, elapsed, 0) }
-        }
-        if (cancelled || err instanceof CancelledSignal) {
-          return { kind: "receipt", receipt: makeReceipt(envelope, { cancelled: {} }, elapsed, 0) }
-        }
+        const stop = stopped(elapsed) ?? (err instanceof CancelledSignal ? { cancelled: {} } : undefined)
+        if (stop) return { kind: "receipt", receipt: makeReceipt(envelope, stop, elapsed, 0) }
         if (err instanceof PerformerError) {
           const detailBytes = textEncoder.encode(canonicalJson(err.detail)).byteLength
           return {
@@ -539,7 +514,7 @@ export function createPerformerRegistry(
           error: err,
         }
       } finally {
-        clearTimeout(timer)
+        clearTimeout(timer!)
         dispatchOptions?.signal?.removeEventListener("abort", onExternalAbort)
       }
     },

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
-import type { Json } from "./canonical.ts"
+import { parseArtifactJson, type Json } from "./canonical.ts"
 import type { CheckResult, CheckerAbi } from "./checker-abi.ts"
 import { FLOW_SOURCE_MAP_DRAFT_FORMAT, FLOW_SOURCE_MAP_FORMAT, type FlowSourceMap, type FlowSourceMapDraft, type FlowSourceMapFlow } from "./flow-source-map.ts"
 import type { CompiledExample } from "./examples.ts"
@@ -83,7 +83,7 @@ export function readArtifacts(path: string): Array<{ readonly file: string; read
     : [path]
   const out: Array<{ file: string; artifact: Json }> = []
   for (const file of files) {
-    const value = JSON.parse(readFileSync(file, "utf8")) as unknown
+    const value = parseArtifactJson(readFileSync(file, "utf8"))
     if (isArtifact(value)) out.push({ file, artifact: value as Json })
   }
   return out
