@@ -7,7 +7,9 @@ use norn_ir::{ActionEffectProgram, Diagnostic, JsonValue};
 
 use crate::expression_diagnostics::ExpressionDiagnostics;
 
-use super::closed_schema::{ClosedSchemaProfile, ClosedSchemaUnions, validate_closed_schema};
+use super::closed_schema::{
+    ClosedSchemaProfile, ClosedSchemaUnions, ClosedStringEnums, validate_closed_schema,
+};
 use super::helpers::{
     expect_object, identifier_too_long, invalid_diagnostic, is_exact_semantic_identity,
     kind_invalid, reject_unknown_object_fields, require_boolean_field, require_literal_field,
@@ -340,8 +342,7 @@ pub(super) fn validate_closed_action_schema(
         ClosedSchemaProfile {
             code: "action.validation.invalid_schema",
             subject: "ActionIR",
-            string_enums: false,
-            allow_fixed_currency: true,
+            string_enums: ClosedStringEnums::FixedCurrencyOnly,
             unions: if action_input {
                 ClosedSchemaUnions::ActionInput
             } else {

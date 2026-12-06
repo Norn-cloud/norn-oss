@@ -19,7 +19,7 @@ use norn_ir::{
 };
 
 use super::{Model, codes, decode_action, finding, synchronous_writer_payload};
-use crate::entity_instance::{EffectiveKind, EffectiveProperty};
+use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
 use crate::entity_scopes::ScopedViews;
 use crate::{Diagnostic, Span};
 
@@ -134,13 +134,42 @@ pub(super) fn actor_binding_findings(
             &mut findings,
         );
     }
-    let transition = matches!(program, Some(ActionEffectProgram::FireTransition { .. }));
+    independent_actor_findings(artifact, root, program, view, &mut findings);
+    findings
+}
+
+fn independent_actor_findings(
+    artifact: &ArtifactEnvelope,
+    root: &ActionRoot,
+    program: Option<&ActionEffectProgram>,
+    view: Option<&EffectiveObjectType>,
+    findings: &mut Vec<Diagnostic>,
+) {
+    let effect = if matches!(program, Some(ActionEffectProgram::FireTransition { .. })) {
+        IndependentActorEffect::FireTransition
+    } else {
+        IndependentActorEffect::Other
+    };
     let mut seen = BTreeSet::new();
     for (index, property) in root.independent_of.iter().enumerate() {
         let resolved = view.and_then(|view| view.property(property.as_str()));
-        let lifecycle = view.is_some_and(|view| view.lifecycle(property.as_str()).is_some());
-        let first = seen.insert(property.as_str());
-        if let Some(reason) = independent_actor_reason(transition, first, resolved, lifecycle) {
+        let slot = if view.is_some_and(|view| view.lifecycle(property.as_str()).is_some()) {
+            IndependentActorSlot::Lifecycle
+        } else {
+            IndependentActorSlot::Ordinary
+        };
+        let occurrence = if seen.insert(property.as_str()) {
+            PropertyOccurrence::First
+        } else {
+            PropertyOccurrence::Duplicate
+        };
+        let candidate = IndependentActorCandidate {
+            effect,
+            occurrence,
+            resolved,
+            slot,
+        };
+        if let Some(reason) = independent_actor_reason(candidate) {
             findings.push(finding(
                 codes::INDEPENDENT_ACTOR,
                 format!("independentOf {:?} {reason}", property.as_str()),
@@ -149,7 +178,6 @@ pub(super) fn actor_binding_findings(
             ));
         }
     }
-    findings
 }
 
 fn parent_rows_origin_findings(
@@ -469,25 +497,46 @@ fn accept_receipt_origin_findings(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndependentActorEffect {
+    Other,
+    FireTransition,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PropertyOccurrence {
+    First,
+    Duplicate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndependentActorSlot {
+    Ordinary,
+    Lifecycle,
+}
+
+#[derive(Clone, Copy)]
+struct IndependentActorCandidate<'a> {
+    effect: IndependentActorEffect,
+    occurrence: PropertyOccurrence,
+    resolved: Option<&'a EffectiveProperty>,
+    slot: IndependentActorSlot,
+}
+
 /// ACTOR-INDEPENDENT-1: why one `independentOf` property cannot prove that
 /// the verified principal differs from the recorded actor, if it cannot. Only
 /// the kernel's create stamp may put a value there: a default, a lifecycle
 /// initialization or a computed value would be indistinguishable from it.
-fn independent_actor_reason(
-    transition: bool,
-    first: bool,
-    resolved: Option<&EffectiveProperty>,
-    lifecycle: bool,
-) -> Option<&'static str> {
-    if !transition {
+fn independent_actor_reason(candidate: IndependentActorCandidate<'_>) -> Option<&'static str> {
+    if candidate.effect != IndependentActorEffect::FireTransition {
         return Some(
             "requires a fire_transition effect: only an existing target records a prior actor",
         );
     }
-    if !first {
+    if candidate.occurrence != PropertyOccurrence::First {
         return Some("names the property twice");
     }
-    let Some(property) = resolved else {
+    let Some(property) = candidate.resolved else {
         return Some("names no stored property of the effect target");
     };
     if property.is_computed() {
@@ -500,7 +549,7 @@ fn independent_actor_reason(
             "names a property with a declared or inherited default, a value no principal stamped",
         );
     }
-    if lifecycle {
+    if candidate.slot == IndependentActorSlot::Lifecycle {
         return Some("names a lifecycle property, whose initial state no principal stamped");
     }
     if !property.protected() {

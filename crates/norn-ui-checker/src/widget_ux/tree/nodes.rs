@@ -7,7 +7,9 @@ use norn_ir::{
 };
 
 use super::super::types::property_type;
-use super::super::{ActionSurface, FormInputInitialization, SemanticNode, UxChecker};
+use super::super::{
+    ActionSurface, FormInputInitialization, SemanticNode, SemanticTargetKind, UxChecker,
+};
 
 impl UxChecker<'_, '_, '_, '_> {
     pub(super) fn check_node(&mut self, node: &WidgetNode, path: &str, surface: ActionSurface) {
@@ -232,8 +234,7 @@ impl UxChecker<'_, '_, '_, '_> {
                 self.register_semantic_node(
                     &field.field_id,
                     type_.clone(),
-                    true,
-                    false,
+                    SemanticTargetKind::Control,
                     option_type.clone(),
                     &format!("{path}/component/fieldId"),
                 );
@@ -241,8 +242,7 @@ impl UxChecker<'_, '_, '_, '_> {
                     self.register_semantic_node(
                         semantic_id,
                         type_,
-                        true,
-                        false,
+                        SemanticTargetKind::Control,
                         option_type,
                         &format!("{path}/semanticId"),
                     );
@@ -305,8 +305,7 @@ impl UxChecker<'_, '_, '_, '_> {
         self.register_semantic_node(
             &field.field_id,
             value_type.clone(),
-            true,
-            false,
+            SemanticTargetKind::Control,
             option_type.clone(),
             &format!("{path}/component/fieldId"),
         );
@@ -314,8 +313,7 @@ impl UxChecker<'_, '_, '_, '_> {
             self.register_semantic_node(
                 semantic_id,
                 value_type,
-                true,
-                false,
+                SemanticTargetKind::Control,
                 option_type,
                 &format!("{path}/semanticId"),
             );
@@ -362,34 +360,31 @@ impl UxChecker<'_, '_, '_, '_> {
             self.register_semantic_node(
                 &field.field_id,
                 Some(type_.clone()),
-                true,
-                false,
+                SemanticTargetKind::Control,
                 option_type.clone(),
                 &format!("{path}/component/fieldId"),
             );
             let initialization = self
                 .form_input_initialization
                 .get(&field.field_id)
-                .cloned()
+                .copied()
                 .unwrap_or_default();
-            self.set_form_input_initialization(&field.field_id, &initialization);
+            self.set_form_input_initialization(&field.field_id, initialization);
             if let Some(semantic_id) = &node.semantic_id {
                 self.register_semantic_node(
                     semantic_id,
                     Some(type_),
-                    true,
-                    false,
+                    SemanticTargetKind::Control,
                     option_type,
                     &format!("{path}/semanticId"),
                 );
-                self.set_form_input_initialization(semantic_id, &initialization);
+                self.set_form_input_initialization(semantic_id, initialization);
             }
         } else {
             self.register_semantic_node(
                 &field.field_id,
                 None,
-                true,
-                false,
+                SemanticTargetKind::Control,
                 option_type,
                 &format!("{path}/component/fieldId"),
             );
@@ -560,7 +555,13 @@ impl UxChecker<'_, '_, '_, '_> {
                 let option_type = option_binding_id
                     .as_deref()
                     .and_then(|id| self.option_binding_key_type(id, path));
-                self.register_semantic_node(field_id, value_type, true, false, option_type, path);
+                self.register_semantic_node(
+                    field_id,
+                    value_type,
+                    SemanticTargetKind::Control,
+                    option_type,
+                    path,
+                );
             }
         }
     }
@@ -569,17 +570,15 @@ impl UxChecker<'_, '_, '_, '_> {
         &mut self,
         id: &str,
         value_type: Option<Type>,
-        control_target: bool,
-        action_target: bool,
+        target_kind: SemanticTargetKind,
         option_key_type: Option<Type>,
         path: &str,
     ) {
         if let Some(mut existing) = self.semantic_nodes.remove(id) {
             let is_local = self.local_semantic_ids.contains(id);
-            if !is_local && (existing.control_target || existing.action_target) {
+            if !is_local && existing.target_kind != SemanticTargetKind::None {
                 let same = existing.value_type == value_type
-                    && existing.control_target == control_target
-                    && existing.action_target == action_target
+                    && existing.target_kind == target_kind
                     && existing.option_key_type == option_key_type;
                 self.semantic_nodes.insert(id.to_owned(), existing);
                 if same {
@@ -591,10 +590,9 @@ impl UxChecker<'_, '_, '_, '_> {
                 );
                 return;
             }
-            if is_local && (existing.control_target || existing.action_target) {
+            if is_local && existing.target_kind != SemanticTargetKind::None {
                 let same = (existing.value_type.is_none() || existing.value_type == value_type)
-                    && existing.control_target == control_target
-                    && existing.action_target == action_target;
+                    && existing.target_kind == target_kind;
                 if same {
                     existing.value_type = value_type;
                     existing.option_key_type = option_key_type;
@@ -624,20 +622,15 @@ impl UxChecker<'_, '_, '_, '_> {
             SemanticNode {
                 value_type,
                 option_key_type,
-                control_target,
-                action_target,
+                target_kind,
                 form_input_initialization: FormInputInitialization::default(),
             },
         );
     }
 
-    fn set_form_input_initialization(
-        &mut self,
-        id: &str,
-        initialization: &FormInputInitialization,
-    ) {
+    fn set_form_input_initialization(&mut self, id: &str, initialization: FormInputInitialization) {
         if let Some(node) = self.semantic_nodes.get_mut(id) {
-            node.form_input_initialization = initialization.clone();
+            node.form_input_initialization = initialization;
         }
     }
 }

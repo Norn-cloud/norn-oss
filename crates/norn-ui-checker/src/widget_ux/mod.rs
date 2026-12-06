@@ -314,19 +314,27 @@ struct ParsedAction {
     root: ActionRoot,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SemanticTargetKind {
+    None,
+    Control,
+    Action,
+}
+
 #[derive(Clone)]
 struct SemanticNode {
     value_type: Option<Type>,
     option_key_type: Option<Type>,
-    control_target: bool,
-    action_target: bool,
+    target_kind: SemanticTargetKind,
     form_input_initialization: FormInputInitialization,
 }
 
-#[derive(Clone, Default)]
-struct FormInputInitialization {
-    required: bool,
-    source_available: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FormInputInitialization {
+    #[default]
+    NotRequired,
+    RequiredMissingSource,
+    RequiredWithSource,
 }
 
 #[derive(Clone)]
@@ -663,7 +671,7 @@ fn finding(owner: &ArtifactEnvelope, path: &str, message: impl Into<String>) -> 
         message: message.into(),
         span: Some(Span::pointer(path)),
         artifact_id: Some(owner.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 

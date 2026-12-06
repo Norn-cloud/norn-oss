@@ -346,8 +346,7 @@ struct StepCall {
     call_key: String,
     input: RuntimeValue,
     starter: Option<RunStarter>,
-    run_definitions_version: Option<u64>,
-    run_connection_bindings: Option<crate::flow_question::ConnectionBindings>,
+    run_pin: crate::flow_question::RunDefinitionPin<crate::flow_question::ConnectionBindings>,
     run_named_question_pins: Option<std::collections::BTreeMap<String, String>>,
 }
 
@@ -407,8 +406,10 @@ fn cell_steps<E: SqlEngine>(
                 attempt: parsed.attempt.clone(),
                 input,
                 starter,
-                run_definitions_version,
-                run_connection_bindings,
+                run_pin: crate::flow_question::RunDefinitionPin {
+                    version: run_definitions_version,
+                    connections: run_connection_bindings,
+                },
                 run_named_question_pins,
             },
             pending.result,
@@ -556,7 +557,7 @@ fn step_approval<E: SqlEngine>(
             && held.call.action == action.action
             && held.call.input == action.input
             && held.call.trace == action.trace
-            && held.call.definitions_version == expected_defs_version
+            && held.call.binding.definitions_version == expected_defs_version
             && held.call.requester == *starter;
         if exact {
             bound = Some((row, held, state));
@@ -708,8 +709,10 @@ pub fn drive_run<E: SqlEngine>(
                 &crate::flow_question::QuestionStepContext {
                     input: &step.input,
                     starter: step.starter.as_ref(),
-                    run_definitions_version: step.run_definitions_version,
-                    run_connection_bindings: step.run_connection_bindings.as_ref(),
+                    run_pin: crate::flow_question::RunDefinitionPin {
+                        version: step.run_pin.version,
+                        connections: step.run_pin.connections.as_ref(),
+                    },
                     run_named_question_pins: step.run_named_question_pins.as_ref(),
                 },
                 as_starter,
@@ -766,7 +769,7 @@ fn dispatch_step<E: SqlEngine>(
         (None, Ok(_)) => Ok(Some((failure("Denied", None), true))),
         (Some(starter), Ok(action)) => {
             let step_pin = crate::step_pin::StepActionPin {
-                run_definitions_version: step.run_definitions_version,
+                run_definitions_version: step.run_pin.version,
                 explicit: action.pin.clone(),
             };
             let scope = crate::actions::ActionQuery {
@@ -790,8 +793,10 @@ fn dispatch_step<E: SqlEngine>(
                         query: &scope,
                         actor: Some(&starter.subject),
                         principal: principal.as_ref(),
-                        attempt: Some(&attempt),
-                        step_pin: Some(&step_pin),
+                        step: crate::actions::StepDispatch::Pinned {
+                            attempt: &attempt,
+                            pin: &step_pin,
+                        },
                         action_id: &action.action,
                         request: &request,
                         now,

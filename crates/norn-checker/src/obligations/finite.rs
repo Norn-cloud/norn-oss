@@ -235,8 +235,8 @@ fn lower(
         .ok_or("effective object missing")?;
     demand(
         object.properties.len() <= 16
-            && !object.has_links
-            && !object.has_invariants
+            && !object.links.is_declared()
+            && !object.invariants.is_declared()
             && object.keys.iter().all(|key| key.match_policy.is_none())
             && object.lifecycles.is_empty()
             && object.owned_collections.is_empty(),

@@ -446,15 +446,21 @@ pub struct Pull {
     page: u32,
     prior_pages: u64,
     restarted: bool,
-    truncated: bool,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
     greatest: Option<String>,
-    waiting: bool,
+    request: RequestProgress,
     watermarks: BTreeMap<String, Watermark>,
     checkpoints: BTreeMap<String, SourceCursor>,
     profile_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestProgress {
+    Ready,
+    AwaitingResponse,
+    Truncated,
 }
 
 impl Pull {
@@ -494,14 +500,13 @@ impl Pull {
             page: 0,
             prior_pages: 0,
             restarted: false,
-            truncated: false,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
             },
             cursor: Value::Null,
             greatest: None,
-            waiting: false,
+            request: RequestProgress::Ready,
             watermarks,
             checkpoints,
             profile_id,
@@ -587,7 +592,7 @@ impl Pull {
             .body
             .as_ref()
             .map(|body| tokens.fill_json(body));
-        self.waiting = true;
+        self.request = RequestProgress::AwaitingResponse;
         Some(Request {
             dataset: feed.dataset.clone(),
             method: feed.request.method.as_str(),
@@ -612,7 +617,7 @@ impl Pull {
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
         let page = self.accept_at(status, body, 0)?;
-        if self.truncated {
+        if self.request == RequestProgress::Truncated {
             return Err(PullError::Bound {
                 dataset: page.dataset,
                 reason: "page limit reached before the traversal completed".into(),
@@ -627,11 +632,10 @@ impl Pull {
         body: &[u8],
         captured_at: u64,
     ) -> Result<AcceptedPage, PullError> {
-        if !self.waiting {
+        if self.request != RequestProgress::AwaitingResponse {
             return Err(PullError::NotWaiting);
         }
-        self.waiting = false;
-        self.truncated = false;
+        self.request = RequestProgress::Ready;
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
         };
@@ -664,7 +668,7 @@ impl Pull {
             self.prior_pages = 0;
             self.page = self.page.saturating_add(1);
             if self.page >= self.limits.max_pages {
-                self.truncated = true;
+                self.request = RequestProgress::Truncated;
                 self.feed = self.feed.saturating_add(1);
                 self.enter_feed();
             }
@@ -797,8 +801,11 @@ impl Pull {
             }
             (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
         };
-        self.truncated = !done && self.page >= self.limits.max_pages;
-        if done || self.truncated {
+        let page_bound = self.page >= self.limits.max_pages;
+        if !done && page_bound {
+            self.request = RequestProgress::Truncated;
+        }
+        if done || page_bound {
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
         }

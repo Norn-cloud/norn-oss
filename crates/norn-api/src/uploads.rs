@@ -475,16 +475,30 @@ pub struct ColumnChoice {
     #[serde(rename = "type")]
     pub kind: ColumnKind,
     /// `false` leaves the column out.
-    #[serde(default = "yes")]
-    pub include: bool,
+    #[serde(default, rename = "include")]
+    inclusion: ColumnInclusion,
     /// `true` declares an integer or decimal column additive, so the cell may
     /// sum it (UPLOAD-MEASURE-1); a measure is never part of the key.
     #[serde(default)]
     pub measure: bool,
 }
 
-const fn yes() -> bool {
-    true
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "bool")]
+enum ColumnInclusion {
+    #[default]
+    Included,
+    Excluded,
+}
+
+impl From<bool> for ColumnInclusion {
+    fn from(include: bool) -> Self {
+        if include {
+            Self::Included
+        } else {
+            Self::Excluded
+        }
+    }
 }
 
 /// The definitions an accepted upload installs.
@@ -537,7 +551,7 @@ pub fn generate(
         .columns
         .iter()
         .filter_map(|column| match choices.get(column.id.as_str()) {
-            Some(choice) if !choice.include => None,
+            Some(choice) if choice.inclusion == ColumnInclusion::Excluded => None,
             Some(choice) => Some((column.clone(), choice.kind)),
             None => Some((column.clone(), column.inferred)),
         })
@@ -620,7 +634,7 @@ fn measures_of<'a>(
     let measures: BTreeSet<&str> = request
         .columns
         .iter()
-        .filter(|c| c.include && c.measure)
+        .filter(|c| c.inclusion == ColumnInclusion::Included && c.measure)
         .map(|c| c.id.as_str())
         .collect();
     match columns.iter().find(|(column, kind)| {

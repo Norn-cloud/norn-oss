@@ -25,8 +25,9 @@ use crate::{Violation, violation};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
 const IR_SRC: &str = "crates/norn-ir/src";
-const GUARDS: [&str; 24] = [
+const GUARDS: [&str; 28] = [
     "skeleton-dependencies",
+    "ascent-no-clock",
     "boundary-files",
     "markdown-budget",
     "non-doc-comments",
@@ -50,6 +51,9 @@ const GUARDS: [&str; 24] = [
     "lint-pin",
     "laws",
     "quality",
+    "baseline-shrink-only",
+    "script-hygiene",
+    "runtime-reachability",
 ];
 
 /// Input and scope for a workspace check.
@@ -134,6 +138,7 @@ impl Workspace<'_> {
     fn metadata(&self) -> Result<(Option<Metadata>, Option<String>), String> {
         if !self.has(&[
             "skeleton-dependencies",
+            "ascent-no-clock",
             "boundary-files",
             "default-members",
             "zen-pin",
@@ -204,7 +209,11 @@ impl Workspace<'_> {
             let before = |separator| message.split_once(separator).map(|(path, _)| path);
             let quoted = || message.split('`').nth(1);
             let path = match entry.rule {
-                "non-doc-comment"
+                "script-not-allowed"
+                | "script-allowlist-stale"
+                | "script-strict-mode"
+                | "script-dangerous-bash"
+                | "non-doc-comment"
                 | "raw-json-bytes"
                 | "inner-level-lowered"
                 | "markdown-file-type"
@@ -323,6 +332,25 @@ impl Workspace<'_> {
         Ok(Some(out))
     }
 
+    fn check_scripts(&self, name: &str) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+        let allowlist = &self.config.script_hygiene.allowlist;
+        if name == "script-hygiene" {
+            return Ok((crate::script_hygiene::check(self.root, allowlist)?, None));
+        }
+        let Some(base) = self.options.base else {
+            return Ok((Vec::new(), Some("Git comparison base")));
+        };
+        Ok((
+            crate::baseline_shrink::check(
+                self.root,
+                base,
+                allowlist,
+                &self.config.runtime_reachability.baseline,
+            )?,
+            None,
+        ))
+    }
+
     fn check(&self, name: &'static str, inputs: &Inputs<'_>) -> Result<CheckResult, String> {
         let root = self.root;
         let guard = root.join(GUARD_DIR);
@@ -337,13 +365,15 @@ impl Workspace<'_> {
             out
         } else {
             match name {
-                "skeleton-dependencies" => {
-                    if let Some(meta) = metadata {
-                        crate::check_dependencies(meta)
-                    } else {
-                        skipped = Some("dependency resolution");
-                        Vec::new()
-                    }
+                "script-hygiene" | "baseline-shrink-only" => {
+                    let (out, skip) = self.check_scripts(name)?;
+                    skipped = skip;
+                    out
+                }
+                "skeleton-dependencies" | "ascent-no-clock" | "ring0-io" => {
+                    let (out, skip) = check_dependencies(name, metadata)?;
+                    skipped = skip;
+                    out
                 }
                 "boundary-files" => policy::check_member_layout(root, inputs.members, selected),
                 "markdown-budget" => check_markdown_docs(
@@ -391,14 +421,10 @@ impl Workspace<'_> {
                 "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
                 "laws" => crate::laws::check(root)?,
                 "quality" => crate::quality::check(root)?,
-                "ring0-io" => {
-                    if let Some(meta) = metadata {
-                        policy::ring0_io(meta)?
-                    } else {
-                        skipped = Some("resolved dependency graph");
-                        Vec::new()
-                    }
-                }
+                "runtime-reachability" => crate::runtime_reachability::check(
+                    root,
+                    &self.config.runtime_reachability.baseline,
+                )?,
                 "machine-boundaries" => policy::machine_boundaries(root, selected)?,
                 "ring0-boundary" => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;
@@ -420,6 +446,22 @@ impl Workspace<'_> {
             violations,
         })
     }
+}
+
+fn check_dependencies(
+    name: &str,
+    metadata: Option<&Metadata>,
+) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+    let Some(metadata) = metadata else {
+        return Ok((Vec::new(), Some("resolved dependency graph")));
+    };
+    let findings = match name {
+        "skeleton-dependencies" => crate::check_dependencies(metadata),
+        "ascent-no-clock" => crate::ascent::check(metadata),
+        "ring0-io" => policy::ring0_io(metadata)?,
+        _ => return Err(format!("unknown dependency guard {name}")),
+    };
+    Ok((findings, None))
 }
 
 fn cargo_disabled(stderr: &str) -> bool {

@@ -27,7 +27,9 @@ use norn_ir::{
 use crate::entity_artifacts::{Decoded, EntityArtifactSetContext, Layer, decode_v2};
 use crate::{Diagnostic, DiagnosticCode, diagnostics_to_json};
 
+mod stored;
 mod verified;
+use stored::{StoredProfileRef, StoredReceipt, StoredReceiptExtensions};
 pub use verified::{SetCheck, check_artifact_set_with_verified_receipt_by};
 
 /// Diagnostic codes emitted by [`check_artifact_set_with_receipt`].
@@ -537,7 +539,7 @@ fn check_artifact_set_with_profile(
             {
                 diagnostics.push(Diagnostic { witness: None, code: DiagnosticCode::new("setting.validation.invalid_payload"), severity: DiagnosticSeverity::Error,
                     message: format!("new setting admissions require settingVersion {CURRENT_SETTING_VERSION}; retained value profiles require their verified receipt"),
-                    span: None, artifact_id: Some(artifact.artifact_id.clone()), remediation: Some(DiagnosticRemediation::FixDefinition) });
+                    span: None, artifact_id: Some(artifact.artifact_id.clone()), remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition) });
             }
         }
     }
@@ -567,7 +569,7 @@ fn check_artifact_set_with_profile(
                 ),
                 span: None,
                 artifact_id: None,
-                remediation: Some(DiagnosticRemediation::FixDefinition),
+                remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             })),
             Err(Err(error)) => return Err(error.into()),
         }
@@ -708,7 +710,7 @@ fn verify_receipt(
         ));
     }
     verify_law_enrollment(&parsed, base)?;
-    if let Some(flow_source_map) = &parsed.flow_source_map {
+    if let Some(flow_source_map) = &parsed.extensions.flow_source_map {
         let findings = crate::validate_flow_source_map(flow_source_map, artifacts, base);
         if let Some(finding) = findings.first() {
             return Err(invalid_receipt(format!(
@@ -759,7 +761,7 @@ fn verify_receipt(
         identifier_profile,
         artifact_set: receipt_artifact_set,
         semantic_artifact_set,
-        flow_source_map: parsed.flow_source_map,
+        flow_source_map: parsed.extensions.flow_source_map,
     })
 }
 
@@ -772,7 +774,7 @@ fn verify_law_enrollment(
             .iter()
             .map(crate::law_enrollment::LawEnrollment::to_json_value)
             .collect();
-        if norn_canonical::canonical_json_of(&parsed.law_enrollment)?
+        if norn_canonical::canonical_json_of(&parsed.extensions.law_enrollment)?
             != norn_canonical::canonical_json_of(&expected)?
         {
             return Err(invalid_receipt(
@@ -810,6 +812,7 @@ fn retained_identifier_profile(parsed: &StoredReceipt) -> Result<String, Receipt
         HISTORICAL_IDENTIFIER_PROFILE.to_owned()
     } else {
         parsed
+            .extensions
             .identifier_profile
             .clone()
             .ok_or_else(|| invalid_receipt("receipt identifierProfile is missing"))?
@@ -1348,29 +1351,6 @@ impl CheckReceipt {
     }
 }
 
-#[derive(Debug)]
-struct StoredReceipt {
-    format: String,
-    checker_version: String,
-    expr_profile: String,
-    identifier_profile: Option<String>,
-    artifact_set: ArtifactSetRef,
-    flow_source_map: Option<FlowSourceMap>,
-    limit_profile: StoredProfileRef,
-    type_env: Option<StoredProfileRef>,
-    diagnostics_errors: u64,
-    diagnostics_sha256: String,
-    admitted: bool,
-    law_enrollment: Option<serde_json::Value>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct StoredProfileRef {
-    id: String,
-    version: u32,
-    sha256: String,
-}
-
 fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, ReceiptError> {
     let object = exact_object(
         value,
@@ -1462,15 +1442,17 @@ fn parse_stored_receipt(value: &serde_json::Value) -> Result<StoredReceipt, Rece
         format,
         checker_version: required_string(checker, "version", "receipt.checker")?,
         expr_profile: required_string(object, "exprProfile", "receipt")?,
-        identifier_profile,
         artifact_set,
-        flow_source_map,
         limit_profile,
         type_env,
         diagnostics_errors,
         diagnostics_sha256,
         admitted: required_bool(object, "admitted", "receipt")?,
-        law_enrollment,
+        extensions: StoredReceiptExtensions {
+            identifier_profile,
+            flow_source_map,
+            law_enrollment,
+        },
     })
 }
 

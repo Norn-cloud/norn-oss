@@ -22,7 +22,11 @@
 //!
 //! Sites that build `commands` or `timers` are not scanned.
 
+mod extract;
+
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) use self::extract::{LiteralFactWrite, extract_literal_fact_writes};
 
 use norn_ir::jdm::{JdmDecisionTableContent, JdmExecutionMode, JdmExpressionContent, JdmHitPolicy};
 use norn_ir::{
@@ -209,11 +213,12 @@ pub(super) fn literal_findings(
                         Some(lifecycle) => vec![lifecycle],
                         None => schema.values("lifecycle").unwrap_or_default(),
                     };
-                    let literal_type = record.literal("objectType").is_some();
-                    let all_resolved =
-                        resolved.len() == schema.values("objectType").unwrap_or_default().len();
-                    if let Some(reason) =
-                        undeclared_transition(&types, &lifecycles, id, literal_type, all_resolved)
+                    let resolution = TargetTypeResolution::classify(
+                        record.literal("objectType").is_some(),
+                        resolved.len(),
+                        schema.values("objectType").unwrap_or_default().len(),
+                    );
+                    if let Some(reason) = undeclared_transition(&types, &lifecycles, id, resolution)
                     {
                         findings.push(finding(
                             codes::UNDECLARED_TRANSITION_LITERAL,
@@ -316,9 +321,12 @@ fn record_findings(
             Some(lifecycle) => vec![lifecycle],
             None => schema.values("lifecycle").unwrap_or_default(),
         };
-        let literal_type = record.literal("objectType").is_some();
-        let all_resolved = resolved.len() == schema.values("objectType").unwrap_or_default().len();
-        let reason = undeclared_transition(&types, &lifecycles, id, literal_type, all_resolved);
+        let resolution = TargetTypeResolution::classify(
+            record.literal("objectType").is_some(),
+            resolved.len(),
+            schema.values("objectType").unwrap_or_default().len(),
+        );
+        let reason = undeclared_transition(&types, &lifecycles, id, resolution);
         if let Some(reason) = reason {
             out.push(finding(
                 codes::UNDECLARED_TRANSITION_LITERAL,
@@ -364,7 +372,9 @@ fn record_findings(
                         .into_iter()
                         .map(|mut diagnostic| {
                             diagnostic.artifact_id = Some(artifact.artifact_id.clone());
-                            diagnostic.remediation = Some(DiagnosticRemediation::FixDefinition);
+                            diagnostic.remediation = crate::RemediationHint::Suggested(
+                                DiagnosticRemediation::FixDefinition,
+                            );
                             diagnostic
                         }),
                 );
@@ -669,6 +679,25 @@ fn check_schema_values(
     findings
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetTypeResolution {
+    Literal,
+    ComputedComplete,
+    ComputedPartial,
+}
+
+impl TargetTypeResolution {
+    const fn classify(literal_type: bool, resolved_count: usize, schema_count: usize) -> Self {
+        if literal_type {
+            Self::Literal
+        } else if resolved_count == schema_count {
+            Self::ComputedComplete
+        } else {
+            Self::ComputedPartial
+        }
+    }
+}
+
 /// Why literal transition `id` of `lifecycles` is not declared on `types`, if
 /// it is not. A literal object type must declare the lifecycle. A computed
 /// one ranges over the written types, and only those that declare the
@@ -677,11 +706,9 @@ fn undeclared_transition(
     types: &[&Resolved<'_>],
     lifecycles: &[&str],
     id: &str,
-    literal_type: bool,
-    all_resolved: bool,
+    resolution: TargetTypeResolution,
 ) -> Option<String> {
-    if !literal_type
-        && all_resolved
+    if resolution == TargetTypeResolution::ComputedComplete
         && let Some(property) = lifecycles.iter().find(|property| {
             !types
                 .iter()
@@ -696,9 +723,8 @@ fn undeclared_transition(
         lifecycles
             .iter()
             .find_map(|property| match machine_of(target.lifecycles, property) {
-                None => {
-                    literal_type.then(|| format!("{:?} has no {property:?} lifecycle", target.kind))
-                }
+                None => (resolution == TargetTypeResolution::Literal)
+                    .then(|| format!("{:?} has no {property:?} lifecycle", target.kind)),
                 Some(lifecycle) => (!lifecycle
                     .transitions
                     .iter()
@@ -711,67 +737,6 @@ fn undeclared_transition(
                 }),
             })
     })
-}
-
-/// One literal fact-change record extracted from a decide graph's expression or
-/// table sites for downstream core-law preservation checking.
-#[derive(Debug, Clone)]
-pub(crate) struct LiteralFactWrite {
-    pub(crate) op: Option<FactChangeOp>,
-    pub(crate) object_type: Option<String>,
-    pub(crate) property: Option<String>,
-    pub(crate) value: Option<RuntimeValue>,
-    pub(crate) values: BTreeMap<String, RuntimeValue>,
-    pub(crate) patch: BTreeMap<String, RuntimeValue>,
-    pub(crate) pointer: String,
-}
-
-/// Extract literal fact-change writes (`create`, `set`, `patch`) from a decide
-/// graph's fact-feeding expression and table sites.
-pub(crate) fn extract_literal_fact_writes(artifact: &ArtifactEnvelope) -> Vec<LiteralFactWrite> {
-    let mut out = Vec::new();
-    for (pointer, site) in sites(artifact) {
-        let records: Vec<Record> = match site {
-            Site::StoredRecord(record) => vec![record],
-            Site::Records(records) => records
-                .into_iter()
-                .filter(|record| record.get("op").is_some() || record.get("objectType").is_some())
-                .collect(),
-            Site::Cell { .. } => Vec::new(),
-        };
-        for record in records {
-            let op = record.literal("op").and_then(FactChangeOp::parse);
-            let object_type = record.literal("objectType").map(str::to_owned);
-            let property = record.literal("property").map(str::to_owned);
-            let value = record.get("value").and_then(Value::runtime_value);
-            let values = record_literal_map(&record, "values");
-            let patch = record_literal_map(&record, "patch");
-            if value.is_some() || !values.is_empty() || !patch.is_empty() {
-                out.push(LiteralFactWrite {
-                    op,
-                    object_type,
-                    property,
-                    value,
-                    values,
-                    patch,
-                    pointer: pointer.clone(),
-                });
-            }
-        }
-    }
-    out
-}
-
-fn record_literal_map(record: &Record, field: &str) -> BTreeMap<String, RuntimeValue> {
-    let mut out = BTreeMap::new();
-    if let Some(Value::Object(nested)) = record.get(field) {
-        for (key, value) in nested.entries() {
-            if let Some(runtime) = value.runtime_value() {
-                out.insert(key.to_owned(), runtime);
-            }
-        }
-    }
-    out
 }
 
 /// Static scoping evidence for a decide graph's `transition` fact changes.

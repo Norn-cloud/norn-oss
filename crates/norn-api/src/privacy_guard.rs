@@ -29,6 +29,9 @@
 
 mod detect;
 
+mod event;
+use event::{Entry, Guarded, GuardedField};
+
 use std::collections::BTreeMap;
 
 use norn_cell::{MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine};
@@ -173,42 +176,6 @@ pub struct NornRestored {
     pub reveals: Vec<u64>,
     /// Every token of the text was restored for this reader.
     pub complete: bool,
-}
-
-/// One token's entry in the cell-held map (inside the receipt event).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entry {
-    token: String,
-    kind: String,
-    label: String,
-    source: NornGuardSource,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    object_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    property: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    version: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    markings: Vec<String>,
-    /// A detected literal, kept in the cell for its author's restore.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    literal: Option<String>,
-}
-
-/// The `privacy.guarded` receipt event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Guarded {
-    #[serde(rename = "type")]
-    kind: String,
-    actor: String,
-    purpose: String,
-    safe_prompt: String,
-    tokens: Vec<Entry>,
-    withheld: Vec<String>,
 }
 
 const GUARDED: &str = "privacy.guarded";
@@ -512,9 +479,11 @@ fn field_entry(candidate: &Candidate, token: String) -> Entry {
         kind: candidate.kind.clone(),
         label: candidate.label.clone(),
         source: NornGuardSource::Field,
-        object_type: Some(candidate.row.object_type.clone()),
-        id: Some(candidate.row.id.clone()),
-        property: Some(candidate.property.clone()),
+        field: GuardedField {
+            object_type: Some(candidate.row.object_type.clone()),
+            id: Some(candidate.row.id.clone()),
+            property: Some(candidate.property.clone()),
+        },
         version: Some(candidate.row.version),
         markings: candidate.markings.clone(),
         literal: None,
@@ -626,9 +595,7 @@ fn tokenize(
             kind: kind.to_owned(),
             label: title_case(kind),
             source: NornGuardSource::Detected,
-            object_type: None,
-            id: None,
-            property: None,
+            field: GuardedField::default(),
             version: None,
             markings: Vec::new(),
             literal: Some(literal.clone()),
@@ -780,11 +747,11 @@ pub fn guard<E: SqlEngine>(
                 kind: entry.kind.clone(),
                 label: entry.label.clone(),
                 source: entry.source,
-                field: entry.property.as_ref().map(|property| {
+                field: entry.field.property.as_ref().map(|property| {
                     format!(
                         "{}/{}.{property}",
-                        entry.object_type.as_deref().unwrap_or(""),
-                        entry.id.as_deref().unwrap_or("")
+                        entry.field.object_type.as_deref().unwrap_or(""),
+                        entry.field.id.as_deref().unwrap_or("")
                     )
                 }),
                 markings: entry.markings.clone(),
@@ -997,9 +964,11 @@ fn restore_one<E: SqlEngine>(
             _ => kept(),
         },
         NornGuardSource::Field => {
-            let (Some(object_type), Some(id), Some(property)) =
-                (&entry.object_type, &entry.id, &entry.property)
-            else {
+            let (Some(object_type), Some(id), Some(property)) = (
+                &entry.field.object_type,
+                &entry.field.id,
+                &entry.field.property,
+            ) else {
                 return kept();
             };
             let read = {

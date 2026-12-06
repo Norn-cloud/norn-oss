@@ -163,6 +163,13 @@ pub enum OctagonError {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosureState {
+    Bottom,
+    Open,
+    Closed,
+}
+
 /// Canonical `2n × 2n` Difference-Bound Matrix octagon over integer variables.
 ///
 /// Row/column convention: entry `matrix[r * 2n + c] = d` encodes
@@ -173,8 +180,7 @@ pub struct OctagonDomain {
     name_to_id: BTreeMap<String, VarId>,
     /// Flat row-major `2n × 2n` matrix of upper bounds.
     matrix: Vec<Bound>,
-    is_bottom: bool,
-    is_closed: bool,
+    state: ClosureState,
 }
 
 impl Default for OctagonDomain {
@@ -191,8 +197,7 @@ impl OctagonDomain {
             var_names: Vec::new(),
             name_to_id: BTreeMap::new(),
             matrix: Vec::new(),
-            is_bottom: false,
-            is_closed: true,
+            state: ClosureState::Closed,
         }
     }
 
@@ -262,7 +267,7 @@ impl OctagonDomain {
     /// Adds a single octagonal constraint and restores integer tight closure.
     pub fn add_constraint(&mut self, constraint: OctagonConstraint) -> Result<(), OctagonError> {
         self.validate_constraint(constraint)?;
-        if self.is_bottom {
+        if self.state == ClosureState::Bottom {
             return Ok(());
         }
         match constraint {
@@ -301,7 +306,7 @@ impl OctagonDomain {
                 self.tighten_cell(neg_idx(rhs), neg_idx(lhs), rev);
             }
         }
-        self.is_closed = false;
+        self.state = ClosureState::Open;
         self.close();
         Ok(())
     }
@@ -309,21 +314,21 @@ impl OctagonDomain {
     /// Returns whether the octagon has at least one integer solution.
     #[must_use]
     pub fn is_satisfiable(&self) -> bool {
-        if self.is_bottom {
-            return false;
+        match self.state {
+            ClosureState::Bottom => false,
+            ClosureState::Closed => true,
+            ClosureState::Open => {
+                let mut copy = self.clone();
+                copy.close();
+                copy.state != ClosureState::Bottom
+            }
         }
-        if self.is_closed {
-            return true;
-        }
-        let mut copy = self.clone();
-        copy.close();
-        !copy.is_bottom
     }
 
     /// Returns a tightly closed copy of this domain.
     #[must_use]
     pub fn closed(&self) -> Self {
-        if self.is_closed || self.is_bottom {
+        if self.state != ClosureState::Open {
             return self.clone();
         }
         let mut copy = self.clone();
@@ -339,7 +344,7 @@ impl OctagonDomain {
             return false;
         }
         let closed = self.closed();
-        if closed.is_bottom {
+        if closed.state == ClosureState::Bottom {
             return true;
         }
         let dim = closed.dim();
@@ -393,7 +398,7 @@ impl OctagonDomain {
             return None;
         }
         let closed = self.closed();
-        if closed.is_bottom {
+        if closed.state == ClosureState::Bottom {
             return None;
         }
         let cell = closed.raw_get(closed.dim(), pos_idx(var), neg_idx(var))?;
@@ -407,7 +412,7 @@ impl OctagonDomain {
             return None;
         }
         let closed = self.closed();
-        if closed.is_bottom {
+        if closed.state == ClosureState::Bottom {
             return None;
         }
         let cell = closed.raw_get(closed.dim(), neg_idx(var), pos_idx(var))?;
@@ -417,10 +422,10 @@ impl OctagonDomain {
     /// Convex-hull join (`self ⊔ other`) over matching variable layouts.
     pub fn join(&self, other: &Self) -> Result<Self, OctagonError> {
         self.check_compatible(other)?;
-        if self.is_bottom {
+        if self.state == ClosureState::Bottom {
             return Ok(other.closed());
         }
-        if other.is_bottom {
+        if other.state == ClosureState::Bottom {
             return Ok(self.closed());
         }
         let lhs = self.closed();
@@ -435,8 +440,7 @@ impl OctagonDomain {
             var_names: lhs.var_names,
             name_to_id: lhs.name_to_id,
             matrix,
-            is_bottom: false,
-            is_closed: false,
+            state: ClosureState::Open,
         };
         joined.close();
         Ok(joined)
@@ -445,7 +449,7 @@ impl OctagonDomain {
     /// Intersection meet (`self ⊓ other`) over matching variable layouts.
     pub fn meet(&self, other: &Self) -> Result<Self, OctagonError> {
         self.check_compatible(other)?;
-        if self.is_bottom || other.is_bottom {
+        if self.state == ClosureState::Bottom || other.state == ClosureState::Bottom {
             let mut bot = self.clone();
             bot.mark_bottom();
             return Ok(bot);
@@ -460,8 +464,7 @@ impl OctagonDomain {
             var_names: self.var_names.clone(),
             name_to_id: self.name_to_id.clone(),
             matrix,
-            is_bottom: false,
-            is_closed: false,
+            state: ClosureState::Open,
         };
         met.close();
         Ok(met)
@@ -477,10 +480,10 @@ impl OctagonDomain {
     /// transparently close on a copy without perturbing the widening chain.
     pub fn widen(&self, next: &Self) -> Result<Self, OctagonError> {
         self.check_compatible(next)?;
-        if self.is_bottom {
+        if self.state == ClosureState::Bottom {
             return Ok(next.clone());
         }
-        if next.is_bottom {
+        if next.state == ClosureState::Bottom {
             return Ok(self.clone());
         }
         let next_closed = next.closed();
@@ -494,8 +497,7 @@ impl OctagonDomain {
             var_names: self.var_names.clone(),
             name_to_id: self.name_to_id.clone(),
             matrix,
-            is_bottom: false,
-            is_closed: false,
+            state: ClosureState::Open,
         })
     }
 
@@ -531,7 +533,10 @@ impl OctagonDomain {
         }
         let lhs = self.closed();
         let rhs = other.closed();
-        match (lhs.is_bottom, rhs.is_bottom) {
+        match (
+            lhs.state == ClosureState::Bottom,
+            rhs.state == ClosureState::Bottom,
+        ) {
             (true, true) => true,
             (false, false) => lhs.matrix == rhs.matrix,
             (true, false) | (false, true) => false,
@@ -540,12 +545,12 @@ impl OctagonDomain {
 
     /// Runs `O(n^3)` Floyd-Warshall shortest paths + integer tight closure.
     pub fn close(&mut self) {
-        if self.is_bottom || self.is_closed {
+        if self.state != ClosureState::Open {
             return;
         }
         let dim = self.dim();
         if dim == 0 {
-            self.is_closed = true;
+            self.state = ClosureState::Closed;
             return;
         }
         self.floyd_warshall(dim);
@@ -559,7 +564,7 @@ impl OctagonDomain {
         }
         self.strengthen_pairwise_bounds(dim);
         self.enforce_coherence(dim);
-        self.is_closed = true;
+        self.state = ClosureState::Closed;
     }
 
     fn floyd_warshall(&mut self, dim: usize) {
@@ -689,8 +694,7 @@ impl OctagonDomain {
     }
 
     pub(super) fn mark_bottom(&mut self) {
-        self.is_bottom = true;
-        self.is_closed = true;
+        self.state = ClosureState::Bottom;
         self.matrix.fill(Bound::PosInf);
     }
 

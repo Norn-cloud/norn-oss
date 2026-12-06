@@ -109,7 +109,7 @@ pub fn serves_actions(model: &Model) -> Serving {
 /// `host.error` when the set cannot be read or projected.
 pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refusal> {
     let artifacts = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
-    if serving.actions {
+    if serving.serves_actions() {
         crate::kernel_set::serving_model_keeping(&artifacts, serving).map_err(Refusal::host)
     } else {
         crate::kernel_set::kernel_model(&artifacts)

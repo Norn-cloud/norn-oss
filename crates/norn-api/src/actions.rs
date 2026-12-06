@@ -10,6 +10,9 @@
 //! idempotency. The receipt it returns follows this rule: the raw receipt hash only
 //! for a reader with whole-world Values, otherwise its keyed handle.
 mod commit_call;
+mod dispatch;
+pub(crate) use dispatch::{ActionCall, StepDispatch};
+
 use commit_call::commit_call;
 
 use crate::{
@@ -295,8 +298,7 @@ pub fn call_action<E: SqlEngine>(
             query,
             actor,
             principal: principal.as_ref(),
-            attempt: None,
-            step_pin: None,
+            step: StepDispatch::Direct,
             action_id,
             request,
             now,
@@ -373,29 +375,6 @@ fn fence_step_key<E: SqlEngine>(
     Err(crate::approvals::refused_under(cell, approval, refused))
 }
 
-/// One action call, as [`call_action`] takes it.
-pub(crate) struct ActionCall<'a> {
-    pub(crate) query: &'a ActionQuery,
-    /// The subject the call runs as.
-    pub(crate) actor: Option<&'a str>,
-    /// S2: the authenticated principal of the request making the call, kept
-    /// apart from `actor`: an approval of the call is consumed only when it
-    /// is the parked requester. `None` for a call run under recorded
-    /// authority (a run's starter), which never consumes an approval.
-    pub(crate) principal: Option<&'a norn_cell::flow_run::RunStarter>,
-    /// S5a: the flow step attempt making the call, carried only by the
-    /// trusted invocations that run a step's call (the flow's dispatch, and
-    /// an approval's dispatch of the call it holds), never derived from the
-    /// idempotency key. `None` for a direct call.
-    pub(crate) attempt: Option<&'a crate::approvals::StepAttempt>,
-    /// STEP-PIN-1 (D2): target-definition pin for parked `norn.action@1` flow steps.
-    pub(crate) step_pin: Option<&'a crate::step_pin::StepActionPin>,
-    pub(crate) action_id: &'a str,
-    pub(crate) request: &'a ActionRequest,
-    pub(crate) now: LogicalTime,
-    pub(crate) propose: bool,
-}
-
 /// [`call_action`], for an approved call when `approved` (the approved
 /// parked command's id) is given: inside the same definitions epoch and cell
 /// hold as the dispatch, before anything writes, the call must park as
@@ -416,13 +395,13 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         query,
         actor,
         principal,
-        attempt,
-        step_pin,
+        step,
         action_id,
         request,
         now,
         propose,
     } = *invocation;
+    let (attempt, step_pin) = (step.attempt(), step.pin());
     let actor = actor
         .filter(|actor| !actor.trim().is_empty())
         .ok_or_else(action_denied)?;
@@ -498,8 +477,7 @@ pub(crate) fn call_action_bound<E: SqlEngine>(
         &Admitted {
             action_digest,
             approved,
-            principal,
-            attempt,
+            authority: InvocationAuthority { principal, step },
             definitions_version: query.version,
             propose,
         },
@@ -535,7 +513,7 @@ fn fenced_gate_and_commit<E: SqlEngine>(
                 catalog,
                 kernel_call,
                 approval.as_deref(),
-                admitted.attempt,
+                admitted.authority.step.attempt(),
             )
             .map(Ok),
         }
@@ -640,10 +618,14 @@ fn kernel_refusal<E: SqlEngine>(
 struct Admitted<'a> {
     action_digest: String,
     approved: Option<&'a str>,
-    principal: Option<&'a norn_cell::flow_run::RunStarter>,
-    attempt: Option<&'a crate::approvals::StepAttempt>,
+    authority: InvocationAuthority<'a>,
     definitions_version: Option<u64>,
     propose: bool,
+}
+
+struct InvocationAuthority<'a> {
+    principal: Option<&'a norn_cell::flow_run::RunStarter>,
+    step: StepDispatch<'a>,
 }
 
 /// What an approval gate (APPROVAL-1) does with a call.
@@ -676,11 +658,11 @@ fn through_gate<E: SqlEngine>(
     let Admitted {
         ref action_digest,
         approved,
-        principal,
-        attempt,
+        ref authority,
         definitions_version,
         propose,
     } = *admitted;
+    let (principal, attempt) = (authority.principal, authority.step.attempt());
     let action_id = kernel_call.action.action_id.as_str();
     let gate = crate::approvals::gate(cell, action_id)?;
     let command = gate
@@ -834,17 +816,23 @@ fn parked_call<E: SqlEngine>(
         .verified_principal(&kernel_call.actor)
         .filter(|requester| requester.verified_accountable_person().is_some())
         .ok_or_else(action_denied)?;
-    require_making(cell.store(), admitted.attempt, &kernel_call.idempotency_key)?;
+    require_making(
+        cell.store(),
+        admitted.authority.step.attempt(),
+        &kernel_call.idempotency_key,
+    )?;
     Ok(crate::approvals::ParkedCall {
         action: kernel_call.action.action_id.clone(),
         input: kernel_call.input.clone(),
         idempotency_key: kernel_call.idempotency_key.clone(),
         requester,
-        action_digest: admitted.action_digest.clone(),
-        definitions_version: admitted.definitions_version,
-        attempt: admitted.attempt.cloned(),
+        binding: crate::approvals::ParkedBinding {
+            action_digest: admitted.action_digest.clone(),
+            definitions_version: admitted.definitions_version,
+            intent_digest: Some(intent_digest),
+        },
+        attempt: admitted.authority.step.attempt().cloned(),
         trace: kernel_call.trace.clone(),
-        intent_digest: Some(intent_digest),
     })
 }
 

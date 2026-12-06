@@ -976,13 +976,13 @@ pub(super) fn begin<E: SqlEngine>(
     let next_req = if drain_only {
         None
     } else if let Some(token) = token {
-        run.held = first;
+        run.requests.held = first;
         Some(token)
     } else {
         first.map(|request| http(config, &run.auth, request))
     };
     if !run.pending_captures.is_empty() {
-        run.after = next_req;
+        run.requests.after = next_req;
         return drain(host, run, now_ms);
     }
     Ok(next_req.map_or(Next::Done, Next::Request))

@@ -46,7 +46,7 @@ export type EventSource =
   | { readonly kind: "subscription"; readonly bindingId: string }
   | { readonly kind: "timer"; readonly afterMs: number }
 
-export interface MachineEvent { readonly eventId: string; readonly source: EventSource; readonly payload?: ReadonlyArray<MachineField> }
+export interface MachineEvent<Id extends string = string> { readonly eventId: Id; readonly source: EventSource; readonly payload?: ReadonlyArray<MachineField> }
 
 export type MachineCall =
   | { readonly kind: "action"; readonly bindingId: string }
@@ -83,7 +83,24 @@ export interface Machine {
   readonly transitions: ReadonlyArray<MachineTransition>
 }
 
-export type Component =
+/** Quote literal text for ZEN expression slots. */
+export function literal(text: string): Zen {
+  return JSON.stringify(text)
+}
+
+type TypedMachine<State extends string, Event extends string> = Omit<Machine, "states" | "events" | "initialStateId" | "transitions"> & {
+  readonly states: ReadonlyArray<MachineState & { readonly stateId: State }>
+  readonly events: ReadonlyArray<MachineEvent<Event>>
+  readonly initialStateId: NoInfer<State>
+  readonly transitions: ReadonlyArray<MachineTransition & { readonly from: NoInfer<State>; readonly target: NoInfer<State>; readonly on: NoInfer<Event> }>
+}
+
+/** Check transition state and event references against the declared machine. */
+export function machine<const State extends string, const Event extends string>(spec: TypedMachine<State, Event>): TypedMachine<State, Event> {
+  return spec
+}
+
+export type Component<State extends string = string> =
   | { readonly kind: "section"; readonly section: { readonly sectionId: string; readonly kind: "section" | "tab"; readonly label: Text; readonly fields: ReadonlyArray<PropertyRef>; readonly order: number } }
   | { readonly kind: "list"; readonly dataBindingId: string; readonly fields: ReadonlyArray<PropertyRef>; readonly selection: "none" | "single" | "multiple" }
   | { readonly kind: "detail"; readonly dataBindingId: string }
@@ -92,23 +109,23 @@ export type Component =
   | { readonly kind: "action"; readonly placementId: string }
   | { readonly kind: "navigation"; readonly itemId: string }
   | { readonly kind: "control"; readonly label: Text; readonly input: "trigger" | "choice" | "text" }
-  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, Zen>>; readonly heldIn?: ReadonlyArray<string> }
+  | { readonly kind: "catalog"; readonly entry: { readonly entryId: string; readonly widget?: ArtifactRef }; readonly props?: Readonly<Record<string, Zen>>; readonly heldIn?: ReadonlyArray<State> }
 
-export interface WidgetNode {
+export interface WidgetNode<State extends string = string> {
   readonly nodeId: string
   readonly semanticId?: string
-  readonly component: Component
+  readonly component: Component<State>
   /** UI SDK foundation behaviours (`<area>/<module>`), checked against the pinned catalog. */
   readonly behaviors?: ReadonlyArray<string>
-  readonly children?: ReadonlyArray<WidgetNode>
+  readonly children?: ReadonlyArray<WidgetNode<State>>
 }
 
 /** A UI SDK primitive placed on a page: its bindable options as ZEN, and the states it is held open in. */
-export function uiSdk<C extends UiSdkComponent>(
+export function uiSdk<C extends UiSdkComponent, const State extends string = never>(
   nodeId: string,
   component: C,
-  options: { readonly props?: Partial<Record<UiSdkProp<C>, Zen>>; readonly heldIn?: ReadonlyArray<string>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode> } = {},
-): WidgetNode {
+  options: { readonly props?: Partial<Record<UiSdkProp<C>, Zen>>; readonly heldIn?: ReadonlyArray<State>; readonly behaviors?: ReadonlyArray<string>; readonly children?: ReadonlyArray<WidgetNode<State>> } = {},
+): WidgetNode<State> {
   return {
     nodeId,
     component: {
@@ -123,12 +140,12 @@ export function uiSdk<C extends UiSdkComponent>(
 }
 
 /** A person's event from a UI SDK node's callback, typed by the primitive's own callbacks. */
-export function fromUiSdk<C extends UiSdkComponent>(eventId: string, nodeId: string, _component: C, callback: UiSdkCallback<C>): MachineEvent {
+export function fromUiSdk<C extends UiSdkComponent, const Id extends string>(eventId: Id, nodeId: string, _component: C, callback: UiSdkCallback<C>): MachineEvent<Id> {
   return { eventId, source: { kind: "user", nodeId, emits: callback } }
 }
 
 /** An outcome event; `code` refines a refusal with a code the bound action declares. */
-export function outcome(eventId: string, value: CallOutcome, refine: { readonly category?: RefusalCategory; readonly code?: string } = {}): MachineEvent {
+export function outcome<const Id extends string>(eventId: Id, value: CallOutcome, refine: { readonly category?: RefusalCategory; readonly code?: string } = {}): MachineEvent<Id> {
   return { eventId, source: { kind: "outcome", outcome: value, ...refine } }
 }
 
@@ -163,6 +180,13 @@ export interface Page {
   readonly root: WidgetNode
   readonly machine?: Machine
   readonly view?: Json
+}
+
+/** Relate every catalog node's heldIn states to the page machine. */
+export function page<const State extends string, const Event extends string>(
+  spec: Omit<Page, "machine" | "root"> & { readonly machine: TypedMachine<State, Event>; readonly root: WidgetNode<NoInfer<State>> },
+): Page {
+  return spec
 }
 
 export interface ActionBinding {

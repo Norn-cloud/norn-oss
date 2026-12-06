@@ -183,7 +183,7 @@ impl AnchoringFinding {
             message: self.message.clone(),
             span: Some(Span::pointer(self.pointer.clone())),
             artifact_id: Some(self.artifact_id.clone()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             witness: None,
         }
     }

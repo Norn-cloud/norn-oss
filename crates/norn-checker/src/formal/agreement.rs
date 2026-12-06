@@ -68,6 +68,29 @@ pub enum AgreementVerdict {
     },
 }
 
+/// Direction of a checker-vs-runtime boolean disagreement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MisreadDirection {
+    /// Symbolic checker predicted `true` while the runtime returned `false`.
+    FalsePositive,
+    /// Symbolic checker predicted `false` while the runtime returned `true`.
+    FalseNegative,
+}
+
+impl MisreadDirection {
+    /// Boolean outcome predicted by the symbolic checker.
+    #[must_use]
+    pub const fn symbolic_outcome(self) -> bool {
+        matches!(self, Self::FalsePositive)
+    }
+
+    /// Boolean outcome returned by the runtime evaluator.
+    #[must_use]
+    pub const fn runtime_outcome(self) -> bool {
+        matches!(self, Self::FalseNegative)
+    }
+}
+
 /// Detailed record of one checker-vs-runtime semantic divergence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MisreadDetail {
@@ -75,10 +98,22 @@ pub struct MisreadDetail {
     pub witness_id: String,
     /// Concrete integer assignments where checker and runtime disagreed.
     pub assignments: BTreeMap<String, i128>,
+    /// Direction of the divergence (makes agreeing outcomes unrepresentable).
+    pub direction: MisreadDirection,
+}
+
+impl MisreadDetail {
     /// Boolean outcome predicted by the symbolic checker.
-    pub symbolic_outcome: bool,
-    /// Boolean outcome returned by the real runtime evaluator.
-    pub runtime_outcome: bool,
+    #[must_use]
+    pub const fn symbolic_outcome(&self) -> bool {
+        self.direction.symbolic_outcome()
+    }
+
+    /// Boolean outcome returned by the runtime evaluator.
+    #[must_use]
+    pub const fn runtime_outcome(&self) -> bool {
+        self.direction.runtime_outcome()
+    }
 }
 
 /// Coverage and verdict summary returned by [`verify_symbolic_agreement`].
@@ -161,8 +196,11 @@ pub fn verify_symbolic_agreement(
                     misreads.push(MisreadDetail {
                         witness_id: witness.witness_id.clone(),
                         assignments: witness.assignments.clone(),
-                        symbolic_outcome: witness.symbolic_outcome,
-                        runtime_outcome,
+                        direction: if witness.symbolic_outcome {
+                            MisreadDirection::FalsePositive
+                        } else {
+                            MisreadDirection::FalseNegative
+                        },
                     });
                     verdicts.push(AgreementVerdict::Misread {
                         witness_id: witness.witness_id.clone(),

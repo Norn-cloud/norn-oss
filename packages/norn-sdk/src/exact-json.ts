@@ -8,6 +8,7 @@
  */
 
 export type ExactJson = null | boolean | string | readonly ExactJson[] | { readonly [key: string]: ExactJson }
+type Json<N> = null | boolean | string | N | readonly Json<N>[] | { readonly [key: string]: Json<N> }
 
 const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?/iy
 const HEX = /^[0-9a-f]{4}$/i
@@ -15,7 +16,13 @@ const ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"])
 const SPACE = /[ \t\n\r]*/y
 
 export function parseExactJson(text: string): ExactJson | undefined {
+  return readJson(text, (token) => token)
+}
+
+/** Decode numbers using their position in the wire document. */
+export function readJson<N>(text: string, number: (token: string, path: readonly string[]) => N): Json<N> | undefined {
   let at = 0
+  const path: string[] = []
   const fail = (): never => { throw new SyntaxError(`not JSON at ${at}`) }
   const space = () => { SPACE.lastIndex = at; SPACE.exec(text); at = SPACE.lastIndex }
   const token = (pattern: RegExp): string | null => {
@@ -44,15 +51,18 @@ export function parseExactJson(text: string): ExactJson | undefined {
     }
   }
   const keyword = (word: string) => { if (text.startsWith(word, at)) { at += word.length; return true } return false }
-  const member = (object: Record<string, ExactJson>, key: string, value: ExactJson) => {
-    Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true })
+  const child = (key: string): Json<N> => {
+    path.push(key)
+    const result = value()
+    path.pop()
+    return result
   }
-  function value(): ExactJson {
+  function value(): Json<N> {
     space()
     const c = text[at]
     if (c === "{") {
       at++
-      const object: Record<string, ExactJson> = {}
+      const object: Record<string, Json<N>> = {}
       space()
       if (text[at] === "}") { at++; return object }
       for (;;) {
@@ -61,7 +71,8 @@ export function parseExactJson(text: string): ExactJson | undefined {
         space()
         if (text[at] !== ":") fail()
         at++
-        member(object, JSON.parse(key) as string, value())
+        const name = JSON.parse(key) as string
+        Object.defineProperty(object, name, { value: child(name), enumerable: true, writable: true, configurable: true })
         space()
         if (text[at] === ",") { at++; continue }
         if (text[at] === "}") { at++; return object }
@@ -70,11 +81,11 @@ export function parseExactJson(text: string): ExactJson | undefined {
     }
     if (c === "[") {
       at++
-      const list: ExactJson[] = []
+      const list: Json<N>[] = []
       space()
       if (text[at] === "]") { at++; return list }
       for (;;) {
-        list.push(value())
+        list.push(child(String(list.length)))
         space()
         if (text[at] === ",") { at++; continue }
         if (text[at] === "]") { at++; return list }
@@ -85,7 +96,8 @@ export function parseExactJson(text: string): ExactJson | undefined {
     if (keyword("true")) return true
     if (keyword("false")) return false
     if (keyword("null")) return null
-    return token(NUMBER) ?? fail()
+    const digits = token(NUMBER) ?? fail()
+    return number(digits, path)
   }
   try {
     const result = value()

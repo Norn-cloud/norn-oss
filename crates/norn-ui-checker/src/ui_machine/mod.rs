@@ -200,9 +200,23 @@ fn to_diagnostics(owner: &ArtifactEnvelope, findings: Vec<Finding>) -> Vec<Diagn
             message: finding.message,
             span: Some(Span::pointer(finding.pointer)),
             artifact_id: Some(owner.artifact_id.clone()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: norn_checker::RemediationHint::Suggested(
+                DiagnosticRemediation::FixDefinition,
+            ),
         })
         .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CancelPolicy {
+    Unavailable,
+    Offered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FeedSubscription {
+    Polling,
+    Live,
 }
 
 /// Every outcome value the server can produce for `call`. Approval gates only calls; only reads
@@ -211,8 +225,8 @@ fn to_diagnostics(owner: &ArtifactEnvelope, findings: Vec<Finding>) -> Vec<Diagn
 /// page offers a cancel.
 pub(super) fn possible_outcomes(
     call: &WidgetMachineCall,
-    cancellable: bool,
-    subscribed: bool,
+    cancel: CancelPolicy,
+    feed: FeedSubscription,
 ) -> BTreeSet<OutcomeValue> {
     let mut values: BTreeSet<OutcomeValue> = [
         (WidgetCallOutcome::Accepted, None),
@@ -233,26 +247,30 @@ pub(super) fn possible_outcomes(
         }
         WidgetMachineCall::Read { .. } => {
             values.insert((WidgetCallOutcome::AnswerMoved, None));
-            if subscribed {
+            if feed == FeedSubscription::Live {
                 values.insert((WidgetCallOutcome::Stale, None));
                 values.insert((WidgetCallOutcome::SubscriptionRefused, None));
             }
         }
     }
-    if cancellable {
+    if cancel == CancelPolicy::Offered {
         values.insert((WidgetCallOutcome::Cancelled, None));
     }
     values
 }
 
 /// Whether `call` reads a binding `machine` subscribes to (it has a `subscription` event for it).
-pub(super) fn subscribed(machine: &WidgetMachine, call: &WidgetMachineCall) -> bool {
+pub(super) fn subscribed(machine: &WidgetMachine, call: &WidgetMachineCall) -> FeedSubscription {
     let WidgetMachineCall::Read { binding_id } = call else {
-        return false;
+        return FeedSubscription::Polling;
     };
-    machine.events.iter().any(|event| {
+    if machine.events.iter().any(|event| {
         matches!(&event.source, WidgetMachineEventSource::Subscription { binding_id: read } if read == binding_id)
-    })
+    }) {
+        FeedSubscription::Live
+    } else {
+        FeedSubscription::Polling
+    }
 }
 
 /// Outcomes that end a call without its answer: a person needs Retry or Close after one.

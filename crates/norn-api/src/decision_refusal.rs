@@ -255,11 +255,13 @@ mod tests {
                         role_table: "default".into(),
                         accountable_person: Some("requester".into()),
                     },
-                    action_digest: "digest".into(),
-                    definitions_version: None,
+                    binding: crate::approvals::ParkedBinding {
+                        action_digest: "digest".into(),
+                        definitions_version: None,
+                        intent_digest: None,
+                    },
                     attempt: None,
                     trace: None,
-                    intent_digest: None,
                 },
             }),
         }

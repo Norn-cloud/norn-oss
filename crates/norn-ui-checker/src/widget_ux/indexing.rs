@@ -9,8 +9,8 @@ use norn_ir::{
 
 use super::bindings::binding_record_dependencies;
 use super::{
-    ActionSurface, FormInputInitialization, SemanticNode, SurfaceContext, Usage, UxChecker,
-    path_index,
+    ActionSurface, FormInputInitialization, SemanticNode, SemanticTargetKind, SurfaceContext,
+    Usage, UxChecker, path_index,
 };
 
 impl UxChecker<'_, '_, '_, '_> {
@@ -724,8 +724,13 @@ impl UxChecker<'_, '_, '_, '_> {
                     SemanticNode {
                         value_type: None,
                         option_key_type: None,
-                        control_target: matches!(&node.component, WidgetComponent::Field { .. }),
-                        action_target: matches!(&node.component, WidgetComponent::Action { .. }),
+                        target_kind: if matches!(&node.component, WidgetComponent::Field { .. }) {
+                            SemanticTargetKind::Control
+                        } else if matches!(&node.component, WidgetComponent::Action { .. }) {
+                            SemanticTargetKind::Action
+                        } else {
+                            SemanticTargetKind::None
+                        },
                         form_input_initialization: FormInputInitialization::default(),
                     },
                 );

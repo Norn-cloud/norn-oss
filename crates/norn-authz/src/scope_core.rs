@@ -17,10 +17,16 @@ pub(crate) enum ScopeDimension {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) struct ScopeDimensions<T> {
-    pub(crate) org: T,
+pub(crate) struct ScopeNamespace<T> {
     pub(crate) tenant: Option<T>,
     pub(crate) workspace: Option<T>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct ScopeDimensions<T> {
+    pub(crate) org: T,
+    pub(crate) namespace: ScopeNamespace<T>,
     pub(crate) environment: Option<T>,
     pub(crate) business_unit: Option<T>,
 }
@@ -55,8 +61,8 @@ verus! {
 
     spec fn dimensions_spec<T>(scope: ScopeDimensions<T>) -> Seq<(ScopeDimension, T)> {
         let dimensions = seq![(ScopeDimension::Org, scope.org)];
-        let dimensions = append_dimension(dimensions, ScopeDimension::Tenant, scope.tenant);
-        let dimensions = append_dimension(dimensions, ScopeDimension::Workspace, scope.workspace);
+        let dimensions = append_dimension(dimensions, ScopeDimension::Tenant, scope.namespace.tenant);
+        let dimensions = append_dimension(dimensions, ScopeDimension::Workspace, scope.namespace.workspace);
         let dimensions = append_dimension(dimensions, ScopeDimension::Environment, scope.environment);
         append_dimension(dimensions, ScopeDimension::BusinessUnit, scope.business_unit)
     }
@@ -64,8 +70,8 @@ verus! {
     spec fn dimension_value<T>(scope: ScopeDimensions<T>, dimension: ScopeDimension) -> Option<T> {
         match dimension {
             ScopeDimension::Org => Some(scope.org),
-            ScopeDimension::Tenant => scope.tenant,
-            ScopeDimension::Workspace => scope.workspace,
+            ScopeDimension::Tenant => scope.namespace.tenant,
+            ScopeDimension::Workspace => scope.namespace.workspace,
             ScopeDimension::Environment => scope.environment,
             ScopeDimension::BusinessUnit => scope.business_unit,
         }
@@ -144,10 +150,10 @@ impl ScopeDimension {
 pub(crate) fn collect_dimensions<T: Copy>(scope: ScopeDimensions<T>) -> Vec<(ScopeDimension, T)> {
     let mut dimensions = Vec::with_capacity(5);
     dimensions.push((ScopeDimension::Org, scope.org));
-    if let Some(tenant) = scope.tenant {
+    if let Some(tenant) = scope.namespace.tenant {
         dimensions.push((ScopeDimension::Tenant, tenant));
     }
-    if let Some(workspace) = scope.workspace {
+    if let Some(workspace) = scope.namespace.workspace {
         dimensions.push((ScopeDimension::Workspace, workspace));
     }
     if let Some(environment) = scope.environment {

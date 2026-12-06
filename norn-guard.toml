@@ -1,0 +1,5 @@
+[script_hygiene]
+allowlist = "crates/norn-skeleton-guard/script-allowlist.json"
+
+[runtime_reachability]
+baseline = "crates/norn-skeleton-guard/shelfware-baseline.json"

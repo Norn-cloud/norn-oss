@@ -780,40 +780,11 @@ pub fn action_derivation_environment(
     action_environment_with(action, None, completed, true)
 }
 
-/// ACTION-SLICE-DERIVE-1: index of the first derivation step that reads
-/// `slice` or `aggregates` (when declared on the action) and therefore runs
-/// after `load_action_slice`. Malformed expressions fail closed as post-slice
-/// when a slice or aggregate is declared so checker and kernel agree on the
-/// exact split point.
-#[must_use]
-pub fn first_slice_derivation_index_for(
-    derive: &[norn_ir::ActionInputDerivation],
-    has_slice: bool,
-    has_aggregates: bool,
-) -> Option<usize> {
-    if !has_slice && !has_aggregates {
-        return None;
-    }
-    derive.iter().position(|step| {
-        (has_slice
-            && crate::expression_reads(step.expression.as_str(), "slice")
-                .map_or(true, |reads| reads.whole_root || !reads.fields.is_empty()))
-            || (has_aggregates
-                && crate::expression_reads(step.expression.as_str(), "aggregates")
-                    .map_or(true, |reads| reads.whole_root || !reads.fields.is_empty()))
-    })
-}
+mod post_slice;
 
-/// ACTION-SLICE-DERIVE-1: single source of truth for the first post-slice
-/// derivation index on an [`norn_ir::ActionRoot`].
-#[must_use]
-pub fn first_slice_derivation_index(action: &norn_ir::ActionRoot) -> Option<usize> {
-    first_slice_derivation_index_for(
-        &action.derive,
-        !action.slice.is_empty(),
-        !action.aggregates.is_empty(),
-    )
-}
+pub use post_slice::{
+    PostSliceRoots, first_slice_derivation_index, first_slice_derivation_index_for,
+};
 
 /// ORIGIN-DATAFLOW-1: input fields derived solely from server roots (`actor`,
 /// `clock`, `slice`, `aggregates`, literals) with `inputRequired: false`.

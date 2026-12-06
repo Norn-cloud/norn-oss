@@ -13,8 +13,12 @@
  *   POST /v1/scenarios/{scenarioId}:propose                  the scenario's calls as pending decisions on live
  *   POST /v1/scenarios/{scenarioId}:discard                  discard it
  */
-import type { CallOptions, Immutable, NornClient, Operation, RouteResult, Success } from "./client.ts"
+import type {
+  ActionId, ActionInput, ActionMapShape, CallOptions, Immutable, NornClient, ObjectFields, ObjectMapShape,
+  Operation, RouteResult, Success, UntypedActions, UntypedObjects,
+} from "./client.ts"
 import type { components, paths } from "./generated/norn-api.ts"
+import { objectRecord, type ObjectRecord } from "./resources.ts"
 
 type Wire = components["schemas"]
 
@@ -23,7 +27,6 @@ export type ScenarioList = Immutable<Wire["NornScenarioList"]>
 export type ScenarioDiff = Immutable<Wire["NornScenarioDiff"]>
 export type ScenarioProposal = Immutable<Wire["NornScenarioProposal"]>
 export type ScenarioVisibility = Wire["ScenarioVisibility"]
-type ActionInput = Wire["ActionRequest"]["input"]
 
 type Answer<P extends keyof paths, M extends "get" | "post"> = Promise<RouteResult<Success<Operation<P, M>>>>
 
@@ -42,13 +45,13 @@ export interface DiffOptions {
   readonly signal?: AbortSignal
 }
 
-export interface Scenarios {
+export interface Scenarios<M = UntypedActions, O = UntypedObjects> {
   fork(name: string, options?: ForkOptions): Answer<"/v1/scenarios:fork", "post">
   list(signal?: AbortSignal): Answer<"/v1/scenarios", "get">
   get(scenarioId: string, signal?: AbortSignal): Answer<"/v1/scenarios/{scenarioId}", "get">
   /** Call `actionId` inside the scenario under the intent's key, through the live action path. */
-  call(scenarioId: string, actionId: string, input: ActionInput, options: CallOptions): Answer<"/v1/scenarios/{scenarioId}/actions/{actionId}", "post">
-  object(scenarioId: string, type: string, id: string, signal?: AbortSignal): Answer<"/v1/scenarios/{scenarioId}/objects/{type}/{id}", "get">
+  call<A extends ActionId<M>>(scenarioId: string, actionId: A, input: ActionInput<M, A>, options: CallOptions): Answer<"/v1/scenarios/{scenarioId}/actions/{actionId}", "post">
+  object<T extends keyof O & string>(scenarioId: string, type: T, id: string, signal?: AbortSignal): Promise<RouteResult<ObjectRecord<ObjectFields<O, T>>>>
   answer(scenarioId: string, question: string, signal?: AbortSignal): Answer<"/v1/scenarios/{scenarioId}/questions/{question}/answer", "get">
   diff(scenarioId: string, options?: DiffOptions): Answer<"/v1/scenarios/{scenarioId}:diff", "get">
   propose(scenarioId: string, signal?: AbortSignal): Answer<"/v1/scenarios/{scenarioId}:propose", "post">
@@ -58,7 +61,7 @@ export interface Scenarios {
 const abort = (signal: AbortSignal | undefined) => signal === undefined ? {} : { signal }
 
 /** The scenario routes of `client`'s cell, typed by the generated contract. */
-export function scenarios(client: NornClient): Scenarios {
+export function scenarios<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(client: NornClient<M, O>): Scenarios<M, O> {
   return {
     fork: (name, options = {}) => client.post("/v1/scenarios:fork", {
       body: {
@@ -70,13 +73,17 @@ export function scenarios(client: NornClient): Scenarios {
     }),
     list: (signal) => client.get("/v1/scenarios", { ...abort(signal) }),
     get: (scenarioId, signal) => client.get("/v1/scenarios/{scenarioId}", { path: { scenarioId }, ...abort(signal) }),
-    call: (scenarioId, actionId, input, options) => client.post("/v1/scenarios/{scenarioId}/actions/{actionId}", {
-      path: { scenarioId, actionId },
-      ...options.definitionsVersion === undefined ? {} : { query: { version: options.definitionsVersion } },
-      body: { input, idempotencyKey: options.idempotencyKey, ...options.trace === undefined ? {} : { trace: options.trace } },
-      ...abort(options.signal),
-    }),
-    object: (scenarioId, type, id, signal) => client.get("/v1/scenarios/{scenarioId}/objects/{type}/{id}", { path: { scenarioId, type, id }, ...abort(signal) }),
+    call(scenarioId, actionId, input, options) {
+      const version = options.definitionsVersion ?? client.definitionsVersion
+      return client.post("/v1/scenarios/{scenarioId}/actions/{actionId}", {
+        path: { scenarioId, actionId },
+        ...version === undefined ? {} : { query: { version } },
+        body: { input: input as Wire["NornActionInput"], idempotencyKey: options.idempotencyKey, ...options.trace === undefined ? {} : { trace: options.trace } },
+        ...abort(options.signal),
+      })
+    },
+    object: async <T extends keyof O & string>(scenarioId: string, type: T, id: string, signal?: AbortSignal) =>
+      objectRecord<O, T>(await client.get("/v1/scenarios/{scenarioId}/objects/{type}/{id}", { path: { scenarioId, type, id }, ...abort(signal) })),
     answer: (scenarioId, question, signal) => client.get("/v1/scenarios/{scenarioId}/questions/{question}/answer", { path: { scenarioId, question }, ...abort(signal) }),
     diff: (scenarioId, options = {}) => client.get("/v1/scenarios/{scenarioId}:diff", {
       path: { scenarioId },

@@ -21,7 +21,11 @@
 //! constant or position as a group or window key (`GROUP BY 1`), and a column
 //! or alias that is not a plain identifier (it becomes a ZEN path).
 
+mod call;
+
 use std::collections::BTreeMap;
+
+use self::call::{Call, CallQualifier, Over};
 
 use serde_json::{Map, Value, json};
 
@@ -90,7 +94,7 @@ impl Refusal {
             message: self.message,
             span: Some(Span::pointer(format!("/sql/{}", self.at))),
             artifact_id: None,
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             witness: None,
         }
     }
@@ -206,34 +210,6 @@ enum Ex {
     Case(Box<Ex>, Box<Ex>, Box<Ex>),
     Coalesce(Vec<Ex>),
     Call(Call),
-}
-
-#[derive(Debug, Clone)]
-struct Call {
-    name: String,
-    args: Vec<Ex>,
-    star: bool,
-    distinct: bool,
-    over: Option<Over>,
-    at: usize,
-}
-
-/// One call is the same expression wherever it is written: `DATE_TRUNC(…)`
-/// in the select list matches the same call in GROUP BY.
-impl PartialEq for Call {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
-            && self.args == other.args
-            && self.star == other.star
-            && self.distinct == other.distinct
-            && self.over == other.over
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Over {
-    partition: Vec<Ex>,
-    order: Vec<(Ex, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -738,16 +714,17 @@ impl Parser {
         let mut call = Call {
             name: lower.clone(),
             args: Vec::new(),
-            star: false,
-            distinct: false,
+            qualifier: CallQualifier::Plain,
             over: None,
             at,
         };
         let mut tallest = 0;
         if self.eat_symbol("*") {
-            call.star = true;
+            call.qualifier = CallQualifier::Star;
         } else if !self.symbol(")") {
-            call.distinct = self.eat_keyword("distinct");
+            if self.eat_keyword("distinct") {
+                call.qualifier = CallQualifier::Distinct;
+            }
             loop {
                 let (arg, height) = self.tall_expression()?;
                 tallest = tallest.max(height);
@@ -759,7 +736,7 @@ impl Parser {
         }
         self.expect_symbol(")")?;
         if lower == "coalesce" {
-            if call.distinct || call.star || self.keyword("over") {
+            if call.qualifier != CallQualifier::Plain || self.keyword("over") {
                 return Err(refusal("COALESCE takes plain values", at));
             }
             let height = taller([tallest], call.args.len().max(1), at)?;
@@ -1273,8 +1250,8 @@ impl Lowering<'_> {
                 let (value, grain_unit) = if let Ex::Call(call) = ex
                     && call.name == "date_trunc"
                 {
-                    let ([Ex::Text(unit), value], None, false, false) =
-                        (call.args.as_slice(), &call.over, call.distinct, call.star)
+                    let ([Ex::Text(unit), value], None, CallQualifier::Plain) =
+                        (call.args.as_slice(), &call.over, call.qualifier)
                     else {
                         return Err(refusal("DATE_TRUNC('week', column)", call.at));
                     };
@@ -1336,12 +1313,12 @@ impl Lowering<'_> {
                         item.at,
                     ));
                 };
-                let function = match (call.name.as_str(), call.distinct) {
-                    ("count", true) => "count_distinct",
-                    ("count", false) => "count",
-                    ("sum", false) => "sum",
-                    ("min", false) => "min",
-                    ("max", false) => "max",
+                let function = match (call.name.as_str(), call.qualifier) {
+                    ("count", CallQualifier::Distinct) => "count_distinct",
+                    ("count", CallQualifier::Plain | CallQualifier::Star) => "count",
+                    ("sum", CallQualifier::Plain | CallQualifier::Star) => "sum",
+                    ("min", CallQualifier::Plain | CallQualifier::Star) => "min",
+                    ("max", CallQualifier::Plain | CallQualifier::Star) => "max",
                     _ => {
                         return Err(refusal(
                             format!(
@@ -1352,7 +1329,7 @@ impl Lowering<'_> {
                         ));
                     }
                 };
-                if call.star {
+                if call.qualifier == CallQualifier::Star {
                     measures.push(json!({"name": name, "fn": function}));
                 } else {
                     let [arg] = call.args.as_slice() else {
@@ -1545,8 +1522,8 @@ mod properties {
     use norn_expr::{RowArithmetic, RowComparison, RowExpr, row_expression};
 
     use super::{
-        Call, Ex, Item, JoinClause, Over, RESERVED, Scope, Select, Source, SqlMeta, constant,
-        lower_sql, parse, sql_artifact,
+        Call, CallQualifier, Ex, Item, JoinClause, Over, RESERVED, Scope, Select, Source, SqlMeta,
+        constant, lower_sql, parse, sql_artifact,
     };
     use crate::Diagnostic;
     use crate::codes;
@@ -1716,12 +1693,10 @@ mod properties {
     }
 
     fn print_call(call: &Call) -> String {
-        let args = if call.star {
-            "*".to_owned()
-        } else if call.distinct {
-            format!("DISTINCT {}", print_list(&call.args))
-        } else {
-            print_list(&call.args)
+        let args = match call.qualifier {
+            CallQualifier::Star => "*".to_owned(),
+            CallQualifier::Distinct => format!("DISTINCT {}", print_list(&call.args)),
+            CallQualifier::Plain => print_list(&call.args),
         };
         let head = format!("{}({args})", call.name.to_ascii_uppercase());
         let Some(over) = &call.over else {
@@ -1773,11 +1748,11 @@ mod properties {
     }
 
     fn call(name: &str, args: Vec<Ex>, distinct: bool, over: Option<Over>) -> Ex {
+        let qualifier = [CallQualifier::Plain, CallQualifier::Distinct][usize::from(distinct)];
         Ex::Call(Call {
             name: name.to_owned(),
             args,
-            star: false,
-            distinct,
+            qualifier,
             over,
             at: 0,
         })
@@ -1829,18 +1804,19 @@ mod properties {
                 (
                     select(&FUNCTIONS[..]),
                     vec(inner.clone(), 0..3),
-                    any::<bool>(),
-                    any::<bool>(),
-                    option::of(over(inner))
+                    0u8..3,
+                    option::of(over(inner)),
                 )
-                    .prop_map(|(name, args, star, distinct, over)| {
-                        let star = star && args.is_empty();
-                        let distinct = distinct && !args.is_empty();
+                    .prop_map(|(name, args, raw, over)| {
+                        let qualifier = match (raw, args.is_empty()) {
+                            (1, true) => CallQualifier::Star,
+                            (2, false) => CallQualifier::Distinct,
+                            _ => CallQualifier::Plain,
+                        };
                         Ex::Call(Call {
                             name: name.to_owned(),
                             args,
-                            star,
-                            distinct,
+                            qualifier,
                             over,
                             at: 0,
                         })

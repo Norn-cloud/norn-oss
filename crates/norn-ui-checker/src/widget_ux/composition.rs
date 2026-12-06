@@ -79,10 +79,11 @@ impl UxChecker<'_, '_, '_, '_> {
                 WidgetOverrideValue::Control { control } => {
                     self.check_display_initialization(
                         *control,
-                        &target.form_input_initialization,
+                        target.form_input_initialization,
                         &format!("{path}/value/control"),
                     );
-                    let (Some(value_type), true) = (target.value_type, target.control_target)
+                    let (Some(value_type), super::SemanticTargetKind::Control) =
+                        (target.value_type, target.target_kind)
                     else {
                         self.error(
                             &format!("{path}/value/control"),
@@ -99,7 +100,7 @@ impl UxChecker<'_, '_, '_, '_> {
                     );
                 }
                 WidgetOverrideValue::ActionPlacement { placement_id } => {
-                    if !target.action_target {
+                    if target.target_kind != super::SemanticTargetKind::Action {
                         self.error(
                             &format!("{path}/value/placementId"),
                             "action placement override target must be an action semantic id",

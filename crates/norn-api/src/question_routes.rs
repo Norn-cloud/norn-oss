@@ -1,7 +1,9 @@
 //! HOST-READ-1 / QUERY-ENGINE-1: admitted questions through the shared read authority.
 mod fork;
-use fork::{CheckedSnapshot, refuse_labeled_paths_on, verify_checked_snapshot};
+use fork::{CheckedSnapshot, FrontierCheck, refuse_labeled_paths_on, verify_checked_snapshot};
+mod trace_query;
 pub use fork::{get_fork_answer, get_world_answer, get_world_fork_answer};
+pub use trace_query::{TraceBucket, TraceQuery, TraceReplay, TraceScope};
 
 use crate::{
     authz::{
@@ -31,7 +33,6 @@ use norn_ir::{MetricDefinition, QuestionIR};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::RwLockReadGuard;
-use utoipa::IntoParams;
 
 /// S2: a question that reads history (a knowledge cutoff, a
 /// property's versions, or a trace as answered) groups or filters by a
@@ -231,31 +232,6 @@ impl QuestionAnswer {
     }
 }
 
-/// Explicit scope and result coordinates; these select evidence and grant no access.
-#[derive(Debug, Default, Deserialize, IntoParams)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[into_params(parameter_in = Query, rename_all = "camelCase")]
-pub struct TraceQuery {
-    /// Organization, matched against physical scope.
-    #[param(required = true, nullable = false)]
-    pub org_id: Option<String>,
-    /// Environment, matched against physical scope.
-    #[param(required = true, nullable = false)]
-    pub environment_id: Option<String>,
-    /// The `lineageRef` handle a complete exact answer returned (keyed).
-    #[param(required = true, nullable = false)]
-    pub lineage_ref: Option<String>,
-    /// Canonical bucket key from that result.
-    #[param(required = true, nullable = false)]
-    pub bucket: Option<String>,
-    /// The answer's `knownAsOf`, with `nowMs`: trace the answer as it was
-    /// given, even after the cell has committed since. Without them the
-    /// trace is of the cell's current answer.
-    pub known_as_of: Option<u64>,
-    /// The answer's `nowMs`, with `knownAsOf`.
-    pub now_ms: Option<u64>,
-}
-
 /// The answer's coordinates a trace may name: both, or neither.
 fn answered_at(
     known_as_of: Option<u64>,
@@ -445,13 +421,17 @@ pub(crate) fn answer_plan_inner<E: SqlEngine>(
         checked_version,
         evaluated_frontier,
         historical,
-        live_read: snapshot.cutoff.is_none(),
+        frontier: if snapshot.cutoff.is_none() {
+            FrontierCheck::AtCheckedVersion
+        } else {
+            FrontierCheck::AtOrBeforeCheckedVersion
+        },
     };
     verify_checked_snapshot(host, cell.store(), plan, &checked)?;
     let disclosed = disclosed.map_err(Refusal::from_compute)??;
     Ok(crate::flow_question::QuestionStepEval {
         all_values_authorized: !disclosure.has_withheld_for(disclosed.as_answer().result())
-            && !disclosure.linked_denied
+            && !disclosure.linked_denied()
             && evidence.disclosure != crate::flow_question::StepDisclosure::RestrictedBucket,
         disclosed,
         evidence,
@@ -535,19 +515,21 @@ pub fn get_numeric_trace<E: SqlEngine>(
     runtime: &dyn QuestionRuntime<E>,
 ) -> Result<DisclosedTrace, Refusal> {
     let scope = ScopeQuery {
-        org_id: query.org_id.clone(),
-        environment_id: query.environment_id.clone(),
+        org_id: query.scope.org_id.clone(),
+        environment_id: query.scope.environment_id.clone(),
     };
     let (_epoch, actor, key, plan) = admit_named_question(host, &scope, actor, question, runtime)?;
     let lineage = query
+        .target
         .lineage_ref
         .as_deref()
         .ok_or_else(|| Refusal::invalid("lineageRef is required"))?;
     let bucket = query
+        .target
         .bucket
         .as_deref()
         .ok_or_else(|| Refusal::invalid("bucket is required"))?;
-    let answered = answered_at(query.known_as_of, query.now_ms)?;
+    let answered = answered_at(query.replay.known_as_of, query.replay.now_ms)?;
     trace_plan(
         host, runtime, actor, question, &plan, key, lineage, bucket, answered,
     )
@@ -626,7 +608,11 @@ fn trace_plan<E: SqlEngine>(
         checked_version,
         evaluated_frontier,
         historical,
-        live_read: answered.is_none(),
+        frontier: if answered.is_none() {
+            FrontierCheck::AtCheckedVersion
+        } else {
+            FrontierCheck::AtOrBeforeCheckedVersion
+        },
     };
     verify_checked_snapshot(host, cell.store(), plan, &checked)?;
     disclosed.map_err(Refusal::from_compute)?

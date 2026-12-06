@@ -52,13 +52,21 @@ fn check_explicit_pin(
     let Some(pin) = pin else {
         return Ok(());
     };
-    let id_mismatch = pin.artifact_id.as_deref().is_some_and(|expected| {
+    let id_mismatch = pin.artifact.artifact_id.as_deref().is_some_and(|expected| {
         expected != artifact_ids.0 && artifact_ids.1.is_none_or(|alt| expected != alt)
     });
     if pin.definitions_version.is_some_and(|e| e != active_ver)
         || id_mismatch
-        || pin.version.as_deref().is_some_and(|e| e != version_str)
-        || pin.digest.as_deref().is_some_and(|e| e != active_digest)
+        || pin
+            .artifact
+            .version
+            .as_deref()
+            .is_some_and(|e| e != version_str)
+        || pin
+            .artifact
+            .digest
+            .as_deref()
+            .is_some_and(|e| e != active_digest)
     {
         return Err(pin_mismatch());
     }
@@ -96,8 +104,7 @@ pub(crate) struct RetainedPinTarget<'a> {
     pub(crate) initial_version: Option<u64>,
     pub(crate) plan: &'a QuestionPlan,
     pub(crate) configured: &'a ConnectionBindings,
-    pub(crate) run_definitions_version: Option<u64>,
-    pub(crate) run_connection_bindings: Option<&'a ConnectionBindings>,
+    pub(crate) run_pin: super::RunDefinitionPin<&'a ConnectionBindings>,
     pub(crate) explicit: Option<&'a QuestionStepPin>,
     pub(crate) as_of_override: Option<&'a str>,
     pub(crate) max_rows: u32,
@@ -158,7 +165,7 @@ pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
         return check_inactive_retained_on(
             reader,
             &record.definition.id,
-            target.run_definitions_version,
+            target.run_pin.version,
             target.explicit,
         );
     }
@@ -184,8 +191,8 @@ pub(crate) fn verify_retained_pin_on<E: SqlEngine>(
         &record.definition.revision.to_string(),
         &active_digest,
     )?;
-    let started_version = target.run_definitions_version.ok_or_else(pin_unavailable)?;
-    let start_conn_map = target.run_connection_bindings.ok_or_else(pin_unavailable)?;
+    let started_version = target.run_pin.version.ok_or_else(pin_unavailable)?;
+    let start_conn_map = target.run_pin.connections.ok_or_else(pin_unavailable)?;
     if started_version == active_ver {
         return check_same_version_bindings(
             reader,
@@ -258,8 +265,7 @@ pub(crate) struct NamedPinTarget<'a> {
     pub(crate) question_id: &'a str,
     pub(crate) plan: &'a QuestionPlan,
     pub(crate) configured: &'a ConnectionBindings,
-    pub(crate) run_definitions_version: Option<u64>,
-    pub(crate) run_connection_bindings: Option<&'a ConnectionBindings>,
+    pub(crate) run_pin: super::RunDefinitionPin<&'a ConnectionBindings>,
     pub(crate) run_named_question_pin: Option<&'a str>,
     pub(crate) explicit: Option<&'a QuestionStepPin>,
     pub(crate) max_rows: u32,
@@ -366,8 +372,8 @@ pub(crate) fn verify_named_pin_on<E: SqlEngine>(
         &active_ver.to_string(),
         &active_digest,
     )?;
-    let started_version = target.run_definitions_version.ok_or_else(pin_unavailable)?;
-    let start_conn_map = target.run_connection_bindings.ok_or_else(pin_unavailable)?;
+    let started_version = target.run_pin.version.ok_or_else(pin_unavailable)?;
+    let start_conn_map = target.run_pin.connections.ok_or_else(pin_unavailable)?;
     if started_version == active_ver {
         return check_same_version_bindings(
             reader,

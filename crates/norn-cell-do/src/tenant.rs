@@ -393,19 +393,22 @@ pub struct Tenant<E: SqlEngine> {
     kinds: DefinitionKinds,
     open: OpenEngine<E>,
     state: State<E>,
-    /// The receipt-disclosure authority of a cell with no questions.
-    handles: Option<ReceiptHandles>,
-    /// Ad-hoc questions over the metrics the cell's active definitions
-    /// derive, keyed by the stage's lineage key; none without one.
-    derived: Option<DerivedQuestions>,
-    /// PRIVACY-1: the stage's lineage key, which the cell's pseudonym key
-    /// is derived from with its scope; none without one.
-    pseudonym_secret: Option<Vec<u8>>,
+    disclosure: TenantDisclosure,
     /// The link to the tenant analytics engine, once the host has one.
     engine: Option<crate::olap::Exchange>,
     /// Studio's connector checks, decided by the PDP.
     connectors: crate::policy::ConnectorPolicy,
     remote: Option<Arc<dyn norn_api::scenarios::RemoteWorlds>>,
+}
+
+#[derive(Default)]
+struct TenantDisclosure {
+    /// The receipt-disclosure authority of a cell with no questions.
+    handles: Option<ReceiptHandles>,
+    /// Ad-hoc questions over the active metrics, keyed by the stage's lineage key.
+    derived: Option<DerivedQuestions>,
+    /// PRIVACY-1: the stage's lineage key, from which the cell derives its pseudonym key.
+    pseudonym_secret: Option<Vec<u8>>,
 }
 
 impl<E: SqlEngine> Tenant<E> {
@@ -437,9 +440,11 @@ impl<E: SqlEngine> Tenant<E> {
             caller,
             open,
             state,
-            handles: handles(handle_key)?,
-            derived,
-            pseudonym_secret: handle_key.map(<[u8]>::to_vec),
+            disclosure: TenantDisclosure {
+                handles: handles(handle_key)?,
+                derived,
+                pseudonym_secret: handle_key.map(<[u8]>::to_vec),
+            },
             engine: None,
             connectors,
             remote: None,
@@ -486,9 +491,7 @@ impl<E: SqlEngine> Tenant<E> {
             caller,
             open: Box::new(|| Err("a seeded cell is never provisioned again".to_owned())),
             state: State::Serving(Box::new(serving)),
-            handles: None,
-            derived: None,
-            pseudonym_secret: None,
+            disclosure: TenantDisclosure::default(),
             engine: None,
             connectors,
             remote: None,
@@ -504,8 +507,8 @@ impl<E: SqlEngine> Tenant<E> {
     /// A key shorter than [`MIN_HANDLE_KEY_BYTES`]: the cell refuses to serve
     /// weakly keyed handles.
     pub fn with_receipt_handles(mut self, handle_key: Option<&[u8]>) -> Result<Self, SeedError> {
-        self.handles = handles(handle_key)?;
-        self.pseudonym_secret = handle_key.map(<[u8]>::to_vec);
+        self.disclosure.handles = handles(handle_key)?;
+        self.disclosure.pseudonym_secret = handle_key.map(<[u8]>::to_vec);
         Ok(self)
     }
 
@@ -577,6 +580,7 @@ impl<E: SqlEngine> Tenant<E> {
         body: impl FnOnce(Option<&dyn AdHocQuestions<E>>) -> R,
     ) -> R {
         let handles = self
+            .disclosure
             .handles
             .as_ref()
             .map(|h| -> &dyn AdHocQuestions<E> { h });
@@ -584,7 +588,7 @@ impl<E: SqlEngine> Tenant<E> {
             &serving.host,
             &self.scope,
             serving.questions.as_ref(),
-            self.derived.as_ref(),
+            self.disclosure.derived.as_ref(),
             handles,
             self.engine.as_ref(),
             clock_ms,
@@ -694,7 +698,7 @@ impl<E: SqlEngine> Tenant<E> {
             table: self.table,
             caller: &self.caller,
             kinds: &self.kinds,
-            handles: self.handles.as_ref(),
+            handles: self.disclosure.handles.as_ref(),
             connect,
         }
     }
@@ -776,7 +780,7 @@ impl<E: SqlEngine> Tenant<E> {
             if !serving.host.has_pseudonym_key() {
                 serving
                     .host
-                    .set_pseudonym_secret(self.pseudonym_secret.as_deref());
+                    .set_pseudonym_secret(self.disclosure.pseudonym_secret.as_deref());
             }
             if let Some(remote) = &self.remote
                 && !serving.host.has_remote_worlds()

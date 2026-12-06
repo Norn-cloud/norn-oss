@@ -1,8 +1,6 @@
 {
   "norn-api": {
-    "excessive-bools": 7,
-    "fn-bool-params": 3,
-    "option-soup": 33
+    "option-soup": 19
   },
   "norn-authoring": {
     "excessive-bools": 1,
@@ -10,48 +8,15 @@
     "option-soup": 3
   },
   "norn-authz": {
-    "option-soup": 2
-  },
-  "norn-builtins": {
-    "option-soup": 3
-  },
-  "norn-canonical": {
-    "excessive-bools": 1,
-    "fn-bool-params": 1
-  },
-  "norn-cell-do": {
-    "excessive-bools": 2,
-    "fn-bool-params": 1,
-    "option-soup": 3
+    "option-soup": 1
   },
   "norn-cell-rivet": {
     "excessive-bools": 2,
     "option-soup": 2
   },
-  "norn-checker": {
-    "excessive-bools": 13,
-    "fn-bool-params": 3,
-    "option-soup": 8
-  },
-  "norn-checker-wasm": {
-    "option-soup": 1
-  },
   "norn-cli": {
     "excessive-bools": 6,
     "option-soup": 18
-  },
-  "norn-decisions": {
-    "fn-bool-params": 1
-  },
-  "norn-expr": {
-    "excessive-bools": 4,
-    "fn-bool-params": 1,
-    "option-soup": 1
-  },
-  "norn-formats": {
-    "excessive-bools": 2,
-    "fn-bool-params": 1,
-    "option-soup": 1
   },
   "norn-ir": {
     "excessive-bools": 5,
@@ -68,9 +33,5 @@
   "norn-testkit": {
     "excessive-bools": 2,
     "option-soup": 1
-  },
-  "norn-ui-checker": {
-    "excessive-bools": 3,
-    "fn-bool-params": 3
   }
 }

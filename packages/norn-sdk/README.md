@@ -1,60 +1,75 @@
-# TypeScript core SDK
+# TypeScript SDK
 
-`Schemas` exposes generated IR and checker contracts. Author definitions with
-`tools/norn-ts`; run the checker through its WASM ABI. The native cell is an
-embedded Rust library. Regenerate with `norn openapi` and `bun run generate`.
+The SDK ships erasable TypeScript source for Bun, Node with type stripping, and
+bundlers such as Vite and esbuild. Regenerate its wire contract with
+`norn openapi` and `bun run generate`.
 
-The package ships TypeScript source (`exports` points at `src/index.ts`) and has
-no dependencies. Consume it with Bun or a bundler that compiles TypeScript
-(Vite, esbuild); it uses only erasable syntax, so Node's type stripping runs it
-too.
+- `@norn/sdk` provides the scoped HTTP client, resource methods, and governed results.
+- `@norn/sdk/live` provides `LiveClient` and `liveSubscriptionIterable`.
+- `@norn/sdk/performer` provides the worker registry and performer helpers.
+- `@norn/sdk/effect` provides `createEffectNornClient(client)` for `Effect.gen` and
+  `pipe`. This entry point needs the optional Effect v4 peer.
+- `@norn/sdk/schema` provides generated `components`, `paths`, and `Schemas` types.
 
 ## Client
 
-`createNornClient<ActionMap>({ baseUrl, scope, definitionsVersion })` lists the
-actions a cell offers and calls one. Its wire shapes are the generated
-`Schemas[...]` documents. A call answers one of three arms,
-`receipt | pending | refused`, each validated against the contract
-(`src/shapes.ts`, diffed against the OpenAPI document by its tests): a refusal
-is only a whole Refusal@2 envelope. Anything else throws `NornUnavailable` (a
-success status with a malformed document: `NornUnexpectedResponse`). Its
-`outcome` is `not-applied` only for a route the cell does not serve (404, for
-that request alone); otherwise it is `unknown`, because the request may have
-been applied before its answer was lost, including when a write is aborted
-after it was sent: retry a write with its original idempotency key, never a new
-one. A signal aborted before sending throws its abort; nothing was sent.
+`norn codegen --ts <artifacts> [--base <artifacts>] --out FILE` emits a types-only
+declaration for an admitted definition set. Use its `NornDefinitions` interface
+with `createNornClient<NornDefinitions>({ baseUrl, scope, definitionsVersion })`
+for typed action inputs and object fields, including in `client.scenarios`.
+`createNornClient<ActionMap>(options)` and `createNornClient(options)` also work.
+Use `--check` to detect drift in the committed declaration.
 
-Mint one idempotency key per user intent with `createIntentKey()` (or
-`client.intent(...)`) and resend that key on every retry of that intent; it is
-never derived from the payload, so two deliberate identical submissions stay
-two calls. A `definitionsVersion` (on the client, from `client.pinned(n)`, or
-per call) pins calls, so a cell that has installed other definitions refuses
-`defs.stale`; a catalog from another version reads as `stale`. `LiveClient`
-holds the `norn.live.v1` subscription socket. There is no mock mode: `norn dev`
-serves the real routes.
+- Read records and pages with `client.objects.get(type, id)` and
+  `client.objects.query(type, options)`. Records describe policy projections through
+  `withheld` and `masked`.
+- Read an admitted question with `client.questions.answer(name)` or evaluate
+  a QuestionIR document once with `client.questions.evaluate(question)`.
+- List pending decisions with `client.decisions.list()` and submit a choice with
+  `client.decisions.decide(id, { choice, idempotencyKey })`.
 
-Any other route of the contract is read with `client.get(route, { path, query })`
-and called with `client.post(route, { path, query, body })`, typed by the
-generated `paths`: an unserved route, a missing path parameter or a call-level
-`orgId` is a compile error. Documents are read exactly (`ExactDocument<T>`, every
-number as its source text, as `parseExactJson` reads it). The answer is
-`document | refused`; a 404 Refusal@2 is the route's refusal (a record it does
-not hold), except `route.not_found`, which like any non-refusal 404, and the 503
-a deployment with no host bound answers (`NO_HOST_ERROR`), throws
-`NornUnavailable` with `notServed`. Any other non-refusal answer, a gateway's
-503 included, is `NornUnavailable` without it: the cell did not answer, and a
-read may be repeated. A success that is no JSON document (an empty body, unless
-the route declares that success without content in `EMPTY_SUCCESS`, or a body
-that is no object or array) is `NornUnexpectedResponse`. A route that answers with a file (an export)
-is read with `client.download`, as bytes in a media type the route declares
-(`FILE_MEDIA`), never through the JSON reader. `client.path(route, ...)` is the
-scoped path a live subscription names. `LiveClient` frames are the contract's
-`LiveClientMessage` / `LiveServerMessage`; each snapshot carries its body read
-exactly (`exact`) and, for a failing status, the route's checked `refusal`.
-Once the client stops reconnecting, every subscriber (and any later one) is
-told `LIVE_UNAVAILABLE` through `onRefused`: its answers are no longer followed.
+Use `client.intent(actionId, input, { idempotencyKey, trace, definitionsVersion })`
+to fix the body and key across retries. Omit the key to mint a new one. Client,
+per-call, and `client.pinned(version)` pins refuse writes with `defs.stale` when
+the cell has moved to other definitions. A catalog served from a different
+version reads as `stale`. Run `norn dev` for the real routes locally.
 
-`norn codegen --ts <artifacts> [--base <artifacts>] --out FILE` (in
-`tools/norn-ts`) emits one types-only `.d.ts` with the `ActionMap`, `ObjectMap`
-and `DefinitionsDigest` of an admitted definition set; `--check` fails when the
-committed file drifts.
+`client.call` validates `receipt | pending | refused` against the wire contract.
+A missing or unreadable answer throws `NornUnavailable`, and a malformed success
+throws `NornUnexpectedResponse`. Only a route that is absent (404) yields
+`outcome: "not-applied"`. Other outcomes are unknown. Retry a write that may
+have arrived with its original key. An abort before sending throws its cause.
+
+## Routes and live reads
+
+`client.get`, `client.post`, `client.put`, and `client.delete` take a route template
+and typed path, query, and body members from generated `paths`. The client supplies
+scope. `ExactDocument<T>` keeps protocol numbers such as versions and counts
+numeric. Runtime numeric tokens and exact decimals retain their digits as text.
+
+An HTTP route answers `document | refused`. A governed 404 participates in the
+refused arm, while `route.not_found`, an unstructured 404, and a deployment with
+no host bound throw `NornUnavailable` with `notServed`. Empty successes are allowed
+only for the statuses in `EMPTY_SUCCESS`. `client.download` reads file routes as
+bytes in their declared `FILE_MEDIA` types.
+
+Upload a staging part and abort the stage with the typed route templates.
+
+```ts
+await client.put("/v1/definitions:stage/{stageId}/parts/{index}", {
+  path: { stageId, index: 0 },
+  body: { data: "part text" },
+})
+await client.delete("/v1/definitions:stage/{stageId}:abort", {
+  path: { stageId },
+})
+```
+
+A replay of the same part sets `duplicate` in the upload response.
+
+Bytes use `dataBase64`.
+
+Use `client.path(route, args)` to build the scoped path for a `norn.live.v1`
+subscription. Live snapshots carry an exact JSON view and a checked refusal
+for failing statuses. When reconnection stops, the client reports
+`LIVE_UNAVAILABLE` to subscribers via `onRefused`.
