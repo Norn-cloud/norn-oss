@@ -49,15 +49,16 @@ pub fn action_tool_with_server_filled(
     let has_money_effect = effects
         .iter()
         .any(|effect| matches!(effect, ActionUiEffect::Money { .. }));
-    let read_only = !action.ledgered
+    let read_only = !action.ledgered.appends_event()
         && action.effect_program.is_none()
         && action.writes.is_empty()
         && !external
         && !irreversible
         && !explicitly_destructive
         && !has_money_effect;
-    let legacy_read_only =
-        !action.ledgered && action.effect_program.is_none() && action.writes.is_empty();
+    let legacy_read_only = !action.ledgered.appends_event()
+        && action.effect_program.is_none()
+        && action.writes.is_empty();
     let writes_additive = action
         .writes
         .iter()
@@ -78,15 +79,19 @@ pub fn action_tool_with_server_filled(
 
     Ok(McpTool {
         name: action.action_id.clone(),
-        title: action.title.clone(),
-        description: action.description.clone(),
+        display: norn_ir::action::ToolDisplay {
+            title: action.title.clone(),
+            description: action.description.clone(),
+        },
         input_schema: caller_input_schema(action, extra_server_filled),
         output_schema: Some(action.output_schema.clone()),
         annotations: Some(McpToolAnnotations {
             title: action.title.clone(),
-            read_only_hint: Some(read_only),
-            destructive_hint: Some(destructive),
-            idempotent_hint: Some(effects.contains(&ActionUiEffect::Idempotent)),
+            effects: norn_ir::action::ToolEffectHints {
+                read_only_hint: Some(read_only),
+                destructive_hint: Some(destructive),
+                idempotent_hint: Some(effects.contains(&ActionUiEffect::Idempotent)),
+            },
             open_world_hint: Some(external),
         }),
         meta: action_meta(action),

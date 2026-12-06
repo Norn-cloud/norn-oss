@@ -190,11 +190,11 @@ fn entries_findings(
     };
     let placed = |entry: &WidgetCatalogEntry| entry_ids.contains(&entry.entry_id);
     let renders = |entry: &WidgetCatalogEntry| {
-        entry.renders.is_some()
+        entry.rendering.renders.is_some()
             && ux
                 .catalog
                 .iter()
-                .any(|other| placed(other) && other.renders == entry.renders)
+                .any(|other| placed(other) && other.rendering.renders == entry.rendering.renders)
     };
     let mut declared = Vec::new();
     check_entries(ux, &mut declared);
@@ -278,7 +278,7 @@ fn check_entries(ux: &WidgetUx, findings: &mut Vec<Finding>) {
                 ),
             });
         }
-        if let Some(value_type) = entry.renders
+        if let Some(value_type) = entry.rendering.renders
             && let Some(first) =
                 renderers.insert(format!("{value_type:?}"), entry.entry_id.as_str())
         {

@@ -2,36 +2,13 @@
   "norn-api": {
     "option-soup": 19
   },
-  "norn-authoring": {
-    "excessive-bools": 1,
-    "fn-bool-params": 4,
-    "option-soup": 3
-  },
   "norn-authz": {
     "option-soup": 1
   },
-  "norn-cell-rivet": {
-    "excessive-bools": 2,
-    "option-soup": 2
-  },
-  "norn-cli": {
-    "excessive-bools": 6,
-    "option-soup": 18
-  },
   "norn-ir": {
-    "excessive-bools": 5,
-    "fn-bool-params": 2,
-    "option-soup": 35
+    "option-soup": 19
   },
   "norn-kernel": {
     "option-soup": 2
-  },
-  "norn-projections": {
-    "excessive-bools": 1,
-    "option-soup": 3
-  },
-  "norn-testkit": {
-    "excessive-bools": 2,
-    "option-soup": 1
   }
 }

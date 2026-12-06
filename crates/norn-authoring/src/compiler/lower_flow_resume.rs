@@ -130,14 +130,14 @@ impl FlowLowering<'_> {
                 commands: Vec::new(),
                 timers: vec![timer],
                 what: &format!("retry {} after attempt {}", task.node.step, task.attempt),
-                at: task.node.at.as_ref(),
+                at: task.node.at(),
                 explicit_slots: None,
                 extra_owners: &[],
             })?;
         }
         self.enqueue_state(
             &retrying,
-            task.node.at.as_ref(),
+            task.node.at(),
             ResumeTask::Retrying(Box::new(RetryTask {
                 node: task.node.clone(),
                 next: task.next.clone(),
@@ -173,13 +173,7 @@ impl FlowLowering<'_> {
                 zen: "event.failure".to_owned(),
                 schema: ValueSchema::object(Self::failure_record(decl)),
             };
-            self.raise(
-                fail_path,
-                &task.next,
-                &decl.tag,
-                failure,
-                task.node.at.as_ref(),
-            )?;
+            self.raise(fail_path, &task.next, &decl.tag, failure, task.node.at())?;
         }
         Ok(())
     }
@@ -203,14 +197,14 @@ impl FlowLowering<'_> {
         let stored = match render(&task.node.input, &path.scope) {
             Ok(s) => s,
             Err(err) => {
-                self.report(&err.code, err.message, task.node.at.as_ref());
+                self.report(&err.code, err.message, task.node.at());
                 "null".to_owned()
             }
         };
         let cmd = match Self::perform_command(&path.key, &task.node, task.next_attempt, &stored) {
             Ok(c) => c,
             Err(err) => {
-                self.report(&err.code, err.message, task.node.at.as_ref());
+                self.report(&err.code, err.message, task.node.at());
                 return Ok(());
             }
         };
@@ -221,13 +215,13 @@ impl FlowLowering<'_> {
             commands: vec![cmd],
             timers: Vec::new(),
             what: &format!("perform {} again", task.node.func.id),
-            at: task.node.at.as_ref(),
+            at: task.node.at(),
             explicit_slots: None,
             extra_owners: &task.owners,
         })?;
         self.enqueue_state(
             &next_state,
-            task.node.at.as_ref(),
+            task.node.at(),
             ResumeTask::Awaiting(Box::new(AwaitTask {
                 node: task.node.clone(),
                 next: task.next.clone(),

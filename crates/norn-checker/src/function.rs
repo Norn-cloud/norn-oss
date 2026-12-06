@@ -593,26 +593,26 @@ fn check_wasm_evidence(evidence: &WasmQualification, out: &mut Vec<Diagnostic>) 
             }
         }
     }
-    match evidence.fresh_instance {
+    match evidence.execution.fresh_instance {
         None => missing_evidence(P, "freshInstance", out),
         Some(false) => inadmissible(P, "freshInstance", "instances must be fresh or reset", out),
         Some(true) => {}
     }
-    match evidence.threads {
+    match evidence.execution.threads {
         None => missing_evidence(P, "threads", out),
         Some(true) => inadmissible(P, "threads", "threads and shared state are refused", out),
         Some(false) => {}
     }
-    if evidence.simd.is_none() {
+    if evidence.execution.simd.is_none() {
         missing_evidence(P, "simd", out);
     }
     if evidence.float_policy.is_none() {
         missing_evidence(P, "floatPolicy", out);
     }
     for (value, member) in [
-        (evidence.fuel, "fuel"),
-        (evidence.max_stack_bytes, "maxStackBytes"),
-        (evidence.max_module_bytes, "maxModuleBytes"),
+        (evidence.limits.fuel, "fuel"),
+        (evidence.limits.max_stack_bytes, "maxStackBytes"),
+        (evidence.limits.max_module_bytes, "maxModuleBytes"),
     ] {
         match value {
             None => missing_evidence(P, member, out),
@@ -625,9 +625,9 @@ fn check_wasm_evidence(evidence: &WasmQualification, out: &mut Vec<Diagnostic>) 
 fn check_hermetic_evidence(evidence: &HermeticEvidence, out: &mut Vec<Diagnostic>) {
     const P: &str = "hermetic_container";
     for (value, member, refused) in [
-        (evidence.network, "network", true),
-        (evidence.credentials, "credentials", true),
-        (evidence.isolated_scratch, "isolatedScratch", false),
+        (evidence.isolation.network, "network", true),
+        (evidence.isolation.credentials, "credentials", true),
+        (evidence.isolation.scratch, "isolatedScratch", false),
     ] {
         match value {
             None => missing_evidence(P, member, out),
@@ -1329,7 +1329,7 @@ fn check_completed_use(
         }
     }
     if let DeterminismProfile::QualifiedWasm(evidence) = &manifest.determinism {
-        let budget = evidence.fuel.unwrap_or(0);
+        let budget = evidence.limits.fuel.unwrap_or(0);
         match used.fuel {
             Some(fuel) if fuel <= budget => {}
             Some(fuel) => out.push(error(

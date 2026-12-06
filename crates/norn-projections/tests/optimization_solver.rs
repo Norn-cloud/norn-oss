@@ -69,9 +69,11 @@ fn goal_obj(id: &str, goal: &str, m: &str, tier: T, hi: Option<i128>, w: u64) ->
         direction: OptimizationDirection::Maximize,
         priority_tier: tier,
         target_value: None,
-        lower_bound: Some(0),
-        upper_bound: hi,
-        unit_code: None,
+        bounds: norn_projections::optimization::MetricBounds {
+            lower_bound: Some(0),
+            upper_bound: hi,
+            unit_code: None,
+        },
         weight: w,
         epsilon_tolerance: Some(0),
     }
@@ -235,10 +237,8 @@ fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() -> T
 
     let missing = DecisionEconomicsInput {
         decision_id: "unpriced".into(),
-        false_positive_cost: None,
-        false_negative_cost: None,
-        underage_cost: None,
-        overage_cost: None,
+        binary_costs: norn_projections::optimization::BinaryDecisionCosts::default(),
+        inventory_costs: norn_projections::optimization::InventoryDecisionCosts::default(),
         safety_floor: None,
     };
     let expected = Err(EconomicsRefusal::UndeclaredAsymmetricRisk {

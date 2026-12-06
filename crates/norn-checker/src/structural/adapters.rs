@@ -255,7 +255,9 @@ fn object_type_to_graph(def: &ObjectTypeDef) -> StructuralGraph {
         let c_tag = serde_json::to_string(&prop.constraints).unwrap_or_default();
         let p_node = g.add_node(format!(
             "prop:type={ptype}:prot={}:imm={}:orig={:?}:c={c_tag}",
-            prop.protected, prop.immutable_after_create, prop.origin
+            prop.protected,
+            prop.immutable_after_create.is_create_only(),
+            prop.origin
         ));
         g.add_edge(root, p_node, "has_property");
     }

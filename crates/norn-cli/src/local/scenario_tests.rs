@@ -12,13 +12,12 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
     TestArgs {
-        scenarios,
-        schema: false,
-        source: None,
-        artifacts: None,
-        base: Vec::new(),
-        org: None,
-        env: None,
+        selection: super::scenario::ScenarioSelection {
+            scenarios,
+            schema: false,
+        },
+        pack: super::scenario::TestPack::default(),
+        scope: super::scenario::ScenarioScope::default(),
         json: true,
     }
 }

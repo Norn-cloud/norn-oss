@@ -298,12 +298,12 @@ fn check_glossary(root: &LabelCatalogRoot, push: &mut impl FnMut(&str, String, S
 
 fn plural_forms(forms: &PluralForms) -> impl Iterator<Item = (&'static str, &str)> {
     [
-        ("zero", &forms.zero),
-        ("one", &forms.one),
-        ("two", &forms.two),
-        ("few", &forms.few),
-        ("many", &forms.many),
-        ("other", &forms.other),
+        ("zero", &forms.numbered.zero),
+        ("one", &forms.numbered.one),
+        ("two", &forms.numbered.two),
+        ("few", &forms.remaining.few),
+        ("many", &forms.remaining.many),
+        ("other", &forms.remaining.other),
     ]
     .into_iter()
     .filter_map(|(name, value)| value.as_deref().map(|value| (name, value)))

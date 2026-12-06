@@ -428,7 +428,7 @@ impl EffectiveProperty {
                 WriteAuthority::CallersAndRules
             },
             origin: property.origin,
-            post_create: if property.immutable_after_create {
+            post_create: if property.immutable_after_create.is_create_only() {
                 PostCreateMutability::Immutable
             } else {
                 PostCreateMutability::Mutable
@@ -483,7 +483,7 @@ impl EffectiveProperty {
             let property = norn_ir::Property {
                 protected: false,
                 origin: None,
-                immutable_after_create: false,
+                immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
                 id: member.id.clone(),
                 description: None,
                 property_type: member.property_type.clone(),

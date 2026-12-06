@@ -49,14 +49,14 @@ pub fn lower_spec_to_lexicographic(
             continue;
         }
         var_names.insert(norm.clone());
-        if let Some(lo) = hard.lower_bound {
+        if let Some(lo) = hard.bounds.lower_bound {
             let val = i128_to_f64(lo)?;
             lower_bounds
                 .entry(norm.clone())
                 .and_modify(|cur| *cur = cur.max(val))
                 .or_insert(val);
         }
-        if let Some(hi) = hard.upper_bound {
+        if let Some(hi) = hard.bounds.upper_bound {
             let val = i128_to_f64(hi)?;
             upper_bounds
                 .entry(norm)
@@ -178,8 +178,8 @@ fn lower_objective_decl(
                 constraints,
                 &obj.id,
                 metric,
-                obj.lower_bound,
-                obj.upper_bound,
+                obj.bounds.lower_bound,
+                obj.bounds.upper_bound,
             )?;
         }
         OptimizationDirection::Maximize => {
@@ -188,8 +188,8 @@ fn lower_objective_decl(
                 constraints,
                 &obj.id,
                 metric,
-                obj.lower_bound,
-                obj.upper_bound,
+                obj.bounds.lower_bound,
+                obj.bounds.upper_bound,
             )?;
         }
         OptimizationDirection::AchieveThreshold => {
@@ -208,7 +208,7 @@ fn lower_objective_decl(
             *terms.entry(slack).or_insert(0.0) += weight;
         }
         OptimizationDirection::SatisfyBand => {
-            if let Some(lo) = obj.lower_bound {
+            if let Some(lo) = obj.bounds.lower_bound {
                 let lo_f = i128_to_f64(lo)?;
                 let dev_lo = format!("__band_lo_{}", obj.id);
                 variables.push(DecisionVariable::continuous(
@@ -223,7 +223,7 @@ fn lower_objective_decl(
                 ));
                 *terms.entry(dev_lo).or_insert(0.0) += weight;
             }
-            if let Some(hi) = obj.upper_bound {
+            if let Some(hi) = obj.bounds.upper_bound {
                 let hi_f = i128_to_f64(hi)?;
                 let dev_hi = format!("__band_hi_{}", obj.id);
                 variables.push(DecisionVariable::continuous(

@@ -61,9 +61,9 @@ pub(super) fn approval_clock_conflict_findings(
         let (policy_id, applies_to) = match policy_root {
             norn_ir::PolicyRoot::Approval(approval) => (approval.policy_id, approval.applies_to),
             norn_ir::PolicyRoot::Obligations(obligations)
-                if obligations.approval_roles.is_some() =>
+                if obligations.approval.approval_roles.is_some() =>
             {
-                let Some(target) = obligations.applies_to else {
+                let Some(target) = obligations.approval.applies_to else {
                     continue;
                 };
                 (obligations.policy_id, target)

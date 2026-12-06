@@ -397,19 +397,22 @@ mod tests {
         tool_root: PathBuf,
     ) -> crate::CheckArgs {
         crate::CheckArgs {
-            artifacts: None,
-            context: None,
-            base: Vec::new(),
-            source: Some(source),
-            org: org.map(str::to_owned),
-            env: env.map(str::to_owned),
-            forbid_unsafe_zen: false,
-            forbid_unscoped_reads: false,
-            forbid_structural_duplicates: false,
+            artifact_input: crate::CheckArtifactArgs::default(),
+            source_input: crate::CheckSourceArgs {
+                source: Some(source),
+                forbid_unsafe_zen: false,
+                tool_root: Some(tool_root),
+            },
+            scope: crate::CheckScopeArgs {
+                org: org.map(str::to_owned),
+                env: env.map(str::to_owned),
+                forbid_unscoped_reads: false,
+            },
             strict_anchoring,
-            tool_root: Some(tool_root),
-            format: crate::check_render::CheckFormat::Json,
-            json: false,
+            output: crate::CheckOutputArgs {
+                format: crate::check_render::CheckFormat::Json,
+                json: false,
+            },
         }
     }
 

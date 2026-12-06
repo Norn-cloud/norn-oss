@@ -26,7 +26,7 @@ pub use cedar::{
 };
 #[cfg(feature = "data-science")]
 pub use data_science::{
-    AciStepOutcome, AdaptiveConformalState, AnalysisReceipt, AnalysisVerdict,
+    AciStepOutcome, AdaptiveConformalState, AnalysisReceipt, AnalysisVerdict, BaselineComparison,
     BitemporalSeriesPoint, CensoredObservation, CensoringError, CheckerError, ConformalError,
     ConformalInterval, DATA_SCIENCE_CHECKER_VERSION, DriftAlert, DriftDirection, EvidenceLevel,
     ExperimentAuditSpec, FindingSeverity, ForecastError, ForecastModelKind, HierarchySpec,

@@ -49,6 +49,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::runtime::{RuntimeObject, RuntimeValue};
 
+mod resources;
+pub use resources::{ResourceBounds, WasmExecutionEvidence, WasmResourceEvidence};
+
 /// The Function ABI/contract version every v1 manifest declares.
 pub const FUNCTION_ABI_V1: &str = "norn.function-abi/1";
 
@@ -296,20 +299,14 @@ pub struct WasmQualification {
     /// The module's whole import/link closure (not merely "no WASI"); every
     /// entry must be in [`ADMITTED_WASM_IMPORTS`].
     pub import_closure: Option<Vec<String>>,
-    /// A fresh or reset instance per invocation.
-    pub fresh_instance: Option<bool>,
-    /// Threads or shared mutable state enabled (must be `false`).
-    pub threads: Option<bool>,
-    /// SIMD enabled (permitted only with a defined float policy).
-    pub simd: Option<bool>,
+    /// Instance and instruction-set evidence.
+    #[serde(flatten)]
+    pub execution: WasmExecutionEvidence,
     /// The float/NaN policy.
     pub float_policy: Option<FloatPolicy>,
-    /// The deterministic fuel budget.
-    pub fuel: Option<u64>,
-    /// The maximum guest stack, in bytes.
-    pub max_stack_bytes: Option<u64>,
-    /// The maximum module size, in bytes.
-    pub max_module_bytes: Option<u64>,
+    /// Deterministic instruction, stack, and module ceilings.
+    #[serde(flatten)]
+    pub limits: WasmResourceEvidence,
 }
 
 /// One golden run of a hermetic container transform.
@@ -328,12 +325,9 @@ pub struct GoldenRun {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HermeticEvidence {
-    /// Guest network enabled (must be `false`).
-    pub network: Option<bool>,
-    /// Guest credentials present (must be `false`).
-    pub credentials: Option<bool>,
-    /// Isolated scratch storage.
-    pub isolated_scratch: Option<bool>,
+    /// Network, credentials, and scratch isolation evidence.
+    #[serde(flatten)]
+    pub isolation: HermeticIsolation,
     /// The pinned locale.
     pub locale: Option<String>,
     /// The pinned timezone.
@@ -343,6 +337,19 @@ pub struct HermeticEvidence {
     /// Whether the profile is qualified (cacheable). A container starts
     /// unqualified and non-cacheable.
     pub qualified: bool,
+}
+
+/// Network, credentials, and scratch isolation evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HermeticIsolation {
+    /// Guest network enabled (must be `false`).
+    pub network: Option<bool>,
+    /// Guest credentials present (must be `false`).
+    pub credentials: Option<bool>,
+    /// Isolated scratch storage.
+    #[serde(rename = "isolatedScratch")]
+    pub scratch: Option<bool>,
 }
 
 /// The policy of an effectful or unqualified producer (§2 profile 3).
@@ -378,25 +385,6 @@ impl DeterminismProfile {
             Self::Effectful(_) => "effectful",
         }
     }
-}
-
-/// Resource bounds. Every bound is required and positive; a `null` is an
-/// unbounded resource and is refused at admission.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResourceBounds {
-    /// CPU time, in milliseconds.
-    pub max_cpu_millis: Option<u64>,
-    /// Wall time, in milliseconds.
-    pub max_wall_millis: Option<u64>,
-    /// Memory, in bytes.
-    pub max_memory_bytes: Option<u64>,
-    /// Staged input bytes (canonical scalar inputs plus blobs).
-    pub max_input_bytes: Option<u64>,
-    /// Decoded working size (for example a decoded image), in bytes.
-    pub max_decoded_bytes: Option<u64>,
-    /// Output bytes (every output object together).
-    pub max_output_bytes: Option<u64>,
 }
 
 /// Whether successful results may be reused by content.

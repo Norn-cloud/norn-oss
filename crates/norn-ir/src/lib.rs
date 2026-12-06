@@ -176,7 +176,7 @@ pub use entity_v2::object::{
     ComponentNormalization, ConsumptionMode, DefaultValue, DistinctFromWaiver, IdentityRule,
     KeyName, KeySpec, MEMBER_ID_PATTERN, Normalization, OBJECT_TYPE_NAME_PATTERN, ObjectTypeDef,
     ObjectTypeName, OwnedChildCollection, Property, PropertyId, PropertyOrigin,
-    ResolutionPolicyName,
+    PropertyUpdatePolicy, ResolutionPolicyName,
 };
 pub use entity_v2::property::{
     DECIMAL_LITERAL_PATTERN, DecimalLiteral, EnumValue, PROPERTY_TYPE_NAME_PATTERN,
@@ -307,42 +307,53 @@ pub const SUPPORTED_IR_VERSION: &str = "0.1";
 mod artifact_governance;
 pub use artifact_governance::{ArtifactKind, ArtifactLifecycle, direct_artifact_write_allowed};
 
-/// Decide the final hard-invariant mutation authority truth table.
-///
-/// The engine derives these three facts from closed `EntityIR` and a typed
-/// mutation source. Keeping the final decision pure and representation-free
-/// lets CI extract the exact production predicate into a proof assistant:
-///
-/// - generic authority admits only a generic action;
-/// - domain authority admits only a domain command with the exact same domain.
-///
-/// This predicate does not parse an authority descriptor and does not establish
-/// that a caller derived the facts correctly. Those are separate runtime
-/// obligations checked by the engine.
-#[must_use]
-pub const fn entity_mutation_authority_admits(
-    authority_is_generic: bool,
-    source_is_generic: bool,
-    domains_match: bool,
-) -> bool {
-    (authority_is_generic && source_is_generic)
-        || (!authority_is_generic && !source_is_generic && domains_match)
+/// A typed mutation request presented to the entity authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityMutationSource {
+    GenericAction,
+    DomainCommand(EntityAuthorityDomain),
 }
 
-/// Exact representation-free admission predicate for a decision-table match set.
-///
-/// The closed RuleIR evaluator derives these facts while evaluating rows in declaration order.
-/// `FIRST` admits the first available match; `UNIQUE` admits a match only when no second row also
-/// matched. Default-output handling is deliberately outside this predicate because it applies
-/// only when `has_match` is false. Keeping this final decision Boolean and pure lets CI extract
-/// the exact production predicate into F* without trusting the surrounding JSON decoder.
+/// Generic authorities admit generic actions. Domain authorities admit
+/// commands from the same domain.
+#[must_use]
+pub fn entity_mutation_authority_admits(
+    authority: EntityMutationAuthority,
+    source: EntityMutationSource,
+) -> bool {
+    match (authority, source) {
+        (EntityMutationAuthority::GenericAction {}, EntityMutationSource::GenericAction) => true,
+        (
+            EntityMutationAuthority::DomainEngine { domain },
+            EntityMutationSource::DomainCommand(source_domain),
+        ) => domain == source_domain,
+        (EntityMutationAuthority::GenericAction {}, EntityMutationSource::DomainCommand(_))
+        | (EntityMutationAuthority::DomainEngine { .. }, EntityMutationSource::GenericAction) => {
+            false
+        }
+    }
+}
+
+/// How many rows matched a decision table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionTableMatches {
+    None,
+    One,
+    Multiple,
+}
+
+/// FIRST admits any nonempty match set. UNIQUE requires exactly one match.
 #[must_use]
 pub const fn rule_hit_policy_admits_match(
-    first_hit_policy: bool,
-    has_match: bool,
-    has_multiple_matches: bool,
+    policy: rule::RuleHitPolicyV1,
+    matches: DecisionTableMatches,
 ) -> bool {
-    has_match && (first_hit_policy || !has_multiple_matches)
+    match (policy, matches) {
+        (_, DecisionTableMatches::None)
+        | (rule::RuleHitPolicyV1::Unique, DecisionTableMatches::Multiple) => false,
+        (_, DecisionTableMatches::One)
+        | (rule::RuleHitPolicyV1::First, DecisionTableMatches::Multiple) => true,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -1732,36 +1743,26 @@ impl Serialize for ScopeRefWire<'_> {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            ScopeRefJson::from(self.0).serialize(serializer)
+            use serde::ser::SerializeMap as _;
+            let scope = self.0;
+            let fields = [
+                ("orgId", &scope.org_id),
+                ("tenantId", &scope.tenant_id),
+                ("workspaceId", &scope.workspace_id),
+                ("environmentId", &scope.environment_id),
+                ("businessUnitId", &scope.business_unit_id),
+            ];
+            let mut map = serializer.serialize_map(Some(
+                fields.iter().filter(|(_, value)| value.is_some()).count(),
+            ))?;
+            for (key, value) in fields {
+                if let Some(value) = value {
+                    map.serialize_entry(key, value)?;
+                }
+            }
+            map.end()
         } else {
             self.0.serialize(serializer)
-        }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ScopeRefJson<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    org_id: Option<&'a String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tenant_id: Option<&'a String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    workspace_id: Option<&'a String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    environment_id: Option<&'a String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    business_unit_id: Option<&'a String>,
-}
-
-impl<'a> From<&'a ScopeRef> for ScopeRefJson<'a> {
-    fn from(scope: &'a ScopeRef) -> Self {
-        Self {
-            org_id: scope.org_id.as_ref(),
-            tenant_id: scope.tenant_id.as_ref(),
-            workspace_id: scope.workspace_id.as_ref(),
-            environment_id: scope.environment_id.as_ref(),
-            business_unit_id: scope.business_unit_id.as_ref(),
         }
     }
 }

@@ -23,6 +23,24 @@ struct SwitchGroup {
     terminator: Terminator,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReturnContext {
+    FlowGenerator,
+    FlowHandler,
+    NestedGenerator,
+    NestedHandler,
+}
+
+impl ReturnContext {
+    const fn finishes_flow(self) -> bool {
+        matches!(self, Self::FlowGenerator | Self::FlowHandler)
+    }
+
+    const fn returns_effect(self) -> bool {
+        matches!(self, Self::FlowHandler | Self::NestedHandler)
+    }
+}
+
 impl SyntaxCompiler<'_> {
     pub(super) fn root(
         &mut self,
@@ -49,8 +67,7 @@ impl SyntaxCompiler<'_> {
                 return self.statements(
                     body.as_block().statements.nodes(),
                     env,
-                    true,
-                    false,
+                    ReturnContext::FlowGenerator,
                     checker,
                     expansion,
                 );
@@ -115,8 +132,7 @@ impl SyntaxCompiler<'_> {
                 self.statements(
                     fn_body.as_block().statements.nodes(),
                     &next_env,
-                    true,
-                    true,
+                    ReturnContext::FlowHandler,
                     checker,
                     expansion,
                 )?
@@ -147,8 +163,7 @@ impl SyntaxCompiler<'_> {
         &mut self,
         stmts: &[P<Node>],
         initial: &Env,
-        root: bool,
-        effect_return: bool,
+        return_context: ReturnContext,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<Vec<Step>, CompileError> {
@@ -162,27 +177,19 @@ impl SyntaxCompiler<'_> {
             } else if kind == Kind::ExpressionStatement {
                 self.stmt_yield_expr(stmt, &env, &mut steps, checker, expansion)?;
             } else if kind == Kind::ReturnStatement {
-                self.stmt_return(
-                    stmt,
-                    &env,
-                    &mut steps,
-                    (root, effect_return),
-                    checker,
-                    expansion,
-                )?;
+                self.stmt_return(stmt, &env, &mut steps, return_context, checker, expansion)?;
             } else if kind == Kind::IfStatement {
-                let step = self.stmt_if(stmt, &env, root, effect_return, checker, expansion)?;
+                let step = self.stmt_if(stmt, &env, return_context, checker, expansion)?;
                 steps.push(step);
             } else if kind == Kind::SwitchStatement {
                 let switch_step =
-                    self.compile_switch(stmt, &env, root, effect_return, checker, expansion)?;
+                    self.compile_switch(stmt, &env, return_context, checker, expansion)?;
                 steps.push(switch_step);
             } else if kind == Kind::Block {
                 steps.extend(self.statements(
                     stmt.as_block().statements.nodes(),
                     &env,
-                    root,
-                    effect_return,
+                    return_context,
                     checker,
                     expansion,
                 )?);
@@ -290,11 +297,11 @@ impl SyntaxCompiler<'_> {
         stmt: P<Node>,
         env: &Env,
         steps: &mut Vec<Step>,
-        flags: (bool, bool),
+        return_context: ReturnContext,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<(), CompileError> {
-        let (root, effect_return) = flags;
+        let root = return_context.finishes_flow();
         let Some(ret_expr) = stmt.as_return_statement().expression() else {
             return Err(CompileError::new(
                 "NORN-FLOW-RESULT",
@@ -302,7 +309,7 @@ impl SyntaxCompiler<'_> {
                 stmt,
             ));
         };
-        if effect_return {
+        if return_context.returns_effect() {
             if root {
                 steps.extend(self.root(ret_expr, env, checker, expansion)?);
             } else {
@@ -332,8 +339,7 @@ impl SyntaxCompiler<'_> {
         &mut self,
         stmt: P<Node>,
         env: &Env,
-        root: bool,
-        effect_return: bool,
+        return_context: ReturnContext,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<Step, CompileError> {
@@ -341,14 +347,13 @@ impl SyntaxCompiler<'_> {
         let then_steps = self.statement_body(
             if_stmt.then_statement,
             env,
-            root,
-            effect_return,
+            return_context,
             checker,
             expansion,
         )?;
         let otherwise = match if_stmt.else_statement {
             Some(else_stmt) => {
-                self.statement_body(else_stmt, env, root, effect_return, checker, expansion)?
+                self.statement_body(else_stmt, env, return_context, checker, expansion)?
             }
             None => Vec::new(),
         };
@@ -375,8 +380,7 @@ impl SyntaxCompiler<'_> {
         &mut self,
         stmt: P<Node>,
         env: &Env,
-        root: bool,
-        effect_return: bool,
+        return_context: ReturnContext,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<Step, CompileError> {
@@ -390,8 +394,7 @@ impl SyntaxCompiler<'_> {
         let mut default_present = false;
         let last_idx = clauses.len().saturating_sub(1);
         for (idx, clause) in clauses.iter().enumerate() {
-            let body =
-                self.statements(&clause.body, env, root, effect_return, checker, expansion)?;
+            let body = self.statements(&clause.body, env, return_context, checker, expansion)?;
             if clause.fallback || (last_is_fallback && idx == last_idx) {
                 otherwise = body;
                 default_present = clause.fallback;
@@ -437,8 +440,7 @@ impl SyntaxCompiler<'_> {
         &mut self,
         stmt: P<Node>,
         env: &Env,
-        root: bool,
-        effect_return: bool,
+        return_context: ReturnContext,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
     ) -> Result<Vec<Step>, CompileError> {
@@ -446,13 +448,12 @@ impl SyntaxCompiler<'_> {
             self.statements(
                 stmt.as_block().statements.nodes(),
                 env,
-                root,
-                effect_return,
+                return_context,
                 checker,
                 expansion,
             )
         } else {
-            self.statements(&[stmt], env, root, effect_return, checker, expansion)
+            self.statements(&[stmt], env, return_context, checker, expansion)
         }
     }
 }

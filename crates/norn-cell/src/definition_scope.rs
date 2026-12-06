@@ -376,7 +376,7 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
     Property {
         protected: false,
         origin: None,
-        immutable_after_create: false,
+        immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
         id: PropertyId(id.into()),
         property_type,
         description: None,

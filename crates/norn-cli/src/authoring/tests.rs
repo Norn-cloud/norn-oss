@@ -18,15 +18,14 @@ type TestResult = Result<(), Box<dyn Error>>;
 fn compile_args(path: &Path) -> CompileArgs {
     CompileArgs {
         path: path.to_path_buf(),
-        org: Some("org_demo".to_owned()),
-        env: Some("dev".to_owned()),
-        forbid_unsafe_zen: false,
+        scope: crate::authoring::CompileScope {
+            org: Some("org_demo".to_owned()),
+            env: Some("dev".to_owned()),
+            forbid_unsafe_zen: false,
+            tool_root: Some(tools_norn_ts_root()),
+        },
         out: None,
-        tool_root: Some(tools_norn_ts_root()),
-        pack_json: false,
-        registry: None,
-        root: None,
-        source_path: None,
+        metadata: crate::authoring::PackMetadataArgs::default(),
         modules: None,
         allow_empty: false,
         max_expansion_work: None,
@@ -44,8 +43,7 @@ fn check_source(
         source,
         context: None,
         base: &[],
-        org,
-        env,
+        scope: crate::authoring::ExplicitScope { org, env },
         forbid_unsafe_zen,
         tool_root,
         boundary_root: None,
@@ -92,10 +90,9 @@ fn ts_compile_check_profile_on_crm_fixture() -> TestResult {
     let checked = check_source(&crm, Some("org_demo"), Some("dev"), false, Some(&ts_root));
     assert_admitted(&checked, "crm check --source")?;
 
-    let strict = execute_compile(&CompileArgs {
-        forbid_unsafe_zen: true,
-        ..compile_args(&crm)
-    });
+    let mut args = compile_args(&crm);
+    args.scope.forbid_unsafe_zen = true;
+    let strict = execute_compile(&args);
     assert_eq!(strict.exit_code, 1);
     assert!(
         strict.stdout.contains("NORN-AUTHORING-UNSAFE-ZEN"),
@@ -351,10 +348,9 @@ fn compile_and_fmt_refuse_symlink_inputs() -> TestResult {
     let symlink_ts = scratch.path().join("link.ts");
     symlink(&target_ts, &symlink_ts)?;
 
-    let compile_out = execute_compile(&CompileArgs {
-        tool_root: None,
-        ..compile_args(&symlink_ts)
-    });
+    let mut args = compile_args(&symlink_ts);
+    args.scope.tool_root = None;
+    let compile_out = execute_compile(&args);
     assert_eq!(compile_out.exit_code, 2);
     assert!(compile_out.stderr.contains("symlink"));
 

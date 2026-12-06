@@ -54,7 +54,7 @@ impl CheckCtx<'_> {
 
         let mut stats = TierStats::default();
         let mut findings = Vec::new();
-        let widget_tier = self.ux.tier.unwrap_or(WidgetTier::CatalogT1);
+        let widget_tier = self.ux.composition.tier.unwrap_or(WidgetTier::CatalogT1);
 
         if self.ux.pages.is_empty() {
             stats.total_screens = 1;
@@ -62,7 +62,7 @@ impl CheckCtx<'_> {
                 let valid = evaluate_tier2(
                     "widget",
                     "/payload/ux/tier2Waiver",
-                    self.ux.tier2_waiver.as_ref(),
+                    self.ux.composition.tier2_waiver.as_ref(),
                     duplicate_template_on_widget(self.ux, binds_approval),
                     &mut findings,
                 );
@@ -83,10 +83,14 @@ impl CheckCtx<'_> {
         } else {
             for (idx, page) in self.ux.pages.iter().enumerate() {
                 stats.total_screens = stats.total_screens.saturating_add(1);
-                let page_tier = page.tier.unwrap_or(widget_tier);
+                let page_tier = page.composition.tier.unwrap_or(widget_tier);
                 let has_island = node_has_opaque_island(&page.root, &catalog_by_id);
                 if page_tier == WidgetTier::EscapeHatchT2 {
-                    let waiver = page.tier2_waiver.as_ref().or(self.ux.tier2_waiver.as_ref());
+                    let waiver = page.composition.tier2_waiver.as_ref().or(self
+                        .ux
+                        .composition
+                        .tier2_waiver
+                        .as_ref());
                     let composition = if has_island {
                         PageComposition::OpaqueIsland
                     } else {
@@ -136,11 +140,11 @@ pub(crate) fn compute_tier_stats(ux: &WidgetUx, ontology: &OntologyPool) -> Tier
             .any(|anchor| matches!(anchor, UiSemanticAnchor::ApprovalGate { .. }));
 
     let mut stats = TierStats::default();
-    let widget_tier = ux.tier.unwrap_or(WidgetTier::CatalogT1);
+    let widget_tier = ux.composition.tier.unwrap_or(WidgetTier::CatalogT1);
     if ux.pages.is_empty() {
         stats.total_screens = 1;
         if widget_tier == WidgetTier::EscapeHatchT2 {
-            if is_valid_waiver(ux.tier2_waiver.as_ref())
+            if is_valid_waiver(ux.composition.tier2_waiver.as_ref())
                 && duplicate_template_on_widget(ux, binds_approval).is_none()
             {
                 stats.waived_escape_hatches = 1;
@@ -160,10 +164,14 @@ pub(crate) fn compute_tier_stats(ux: &WidgetUx, ontology: &OntologyPool) -> Tier
 
     for page in &ux.pages {
         stats.total_screens = stats.total_screens.saturating_add(1);
-        let page_tier = page.tier.unwrap_or(widget_tier);
+        let page_tier = page.composition.tier.unwrap_or(widget_tier);
         let has_island = node_has_opaque_island(&page.root, &catalog_by_id);
         if page_tier == WidgetTier::EscapeHatchT2 {
-            let waiver = page.tier2_waiver.as_ref().or(ux.tier2_waiver.as_ref());
+            let waiver = page
+                .composition
+                .tier2_waiver
+                .as_ref()
+                .or(ux.composition.tier2_waiver.as_ref());
             let composition = if has_island {
                 PageComposition::OpaqueIsland
             } else {

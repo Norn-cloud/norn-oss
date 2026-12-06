@@ -198,6 +198,7 @@ impl FlowLowering<'_> {
         next: Vec<Frame>,
     ) -> Result<(), LowerBreak> {
         let owners = perform
+            .source
             .source_map
             .as_ref()
             .map(|s| s.id.clone())
@@ -218,7 +219,7 @@ impl FlowLowering<'_> {
         if let Some(sm) = source_map {
             owners.push(sm.id.clone());
         }
-        if let Some(sm) = perform.source_map.as_ref() {
+        if let Some(sm) = perform.source.source_map.as_ref() {
             owners.push(sm.id.clone());
         }
         self.wait(path, perform, next, Some(policy), owners)
@@ -638,26 +639,26 @@ impl FlowLowering<'_> {
                 self.report(
                     "NORN-FLOW-VALUE",
                     format!("input of {}: {problem}", node.func.id),
-                    node.at.as_ref(),
+                    node.at(),
                 );
                 return Ok(());
             }
             Err(err) => {
-                self.report(&err.code, err.message, node.at.as_ref());
+                self.report(&err.code, err.message, node.at());
                 return Ok(());
             }
         }
         let input = match render(&node.input, &path.scope) {
             Ok(r) => r,
             Err(err) => {
-                self.report(&err.code, err.message, node.at.as_ref());
+                self.report(&err.code, err.message, node.at());
                 return Ok(());
             }
         };
         let cmd = match Self::perform_command(&path.key, &node, 1, &input) {
             Ok(c) => c,
             Err(err) => {
-                self.report(&err.code, err.message, node.at.as_ref());
+                self.report(&err.code, err.message, node.at());
                 return Ok(());
             }
         };
@@ -668,12 +669,12 @@ impl FlowLowering<'_> {
             commands: vec![cmd],
             timers: Vec::new(),
             what: &format!("perform {}", node.func.id),
-            at: node.at.as_ref(),
+            at: node.at(),
             explicit_slots: None,
             extra_owners: &owners,
         })?;
         let names: BTreeSet<String> = path.scope.keys().cloned().collect();
-        let node_at = node.at.clone();
+        let node_at = node.at().cloned();
         self.enqueue_state(
             &state,
             node_at.as_ref(),

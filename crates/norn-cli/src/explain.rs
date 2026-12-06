@@ -21,15 +21,21 @@ pub(crate) struct ExplainArgs {
     pub(crate) context: Option<PathBuf>,
     #[arg(long, value_parser = ["text", "json"], default_value = "text")]
     pub(crate) format: String,
+    #[command(flatten)]
+    pub(crate) translation: ExplainTranslation,
+    /// Show the full `SHA-256` closure inventory, raw writer/read JSON, and uncapped details.
+    #[arg(long)]
+    pub(crate) verbose: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ExplainTranslation {
     /// BCP 47 tag resolved by the supplied reviewed wording map.
     #[arg(long, requires = "wording")]
     pub(crate) locale: Option<String>,
     /// JSON array of typed, reviewed `StructuredRequirement` values.
     #[arg(long, requires = "locale")]
     pub(crate) wording: Option<PathBuf>,
-    /// Show the full `SHA-256` closure inventory, raw writer/read JSON, and uncapped details.
-    #[arg(long)]
-    pub(crate) verbose: bool,
 }
 
 const EXPLAIN_LIMIT: u64 = 8_388_608;
@@ -77,8 +83,9 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
         definitions,
     )?;
     let options = ExplainOptions {
-        locale: args.locale.clone(),
+        locale: args.translation.locale.clone(),
         requirements: args
+            .translation
             .wording
             .as_deref()
             .map(read)

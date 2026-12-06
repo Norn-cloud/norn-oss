@@ -125,6 +125,23 @@ pub struct ObligationPolicyRoot {
     /// Scope dimensions the caller must supply (fail closed).
     pub scope_required: Vec<String>,
     pub obligations: Vec<PolicyObligation>,
+    /// What review covers, when it applies, and who may approve.
+    #[serde(flatten)]
+    pub approval: PolicyApproval,
+    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "JsonObject")]
+    pub extensions: Option<JsonObject>,
+}
+
+/// What review covers, when it applies, and who may approve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyApproval {
     /// What the policy applies to. An approval-form member; in the obligations
     /// form it is optional and, when present, a non-empty string (checker rule).
     #[serde(
@@ -153,14 +170,6 @@ pub struct ObligationPolicyRoot {
     )]
     #[schemars(with = "Vec<String>")]
     pub approval_roles: Option<Vec<String>>,
-    /// Reserved extension slots keyed by `<name>/<semver>`; `null` is rejected.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "JsonObject")]
-    pub extensions: Option<JsonObject>,
 }
 
 /// One obligation of an [`ObligationPolicyRoot`].

@@ -474,8 +474,8 @@ impl UxChecker<'_, '_, '_, '_> {
             && !lifecycle_managed
             && !action_derived
             && field.control != WidgetFieldControl::Display
-            && field.visible_when.is_none()
-            && field.read_only_when.is_none()
+            && field.conditions.visible_when.is_none()
+            && field.conditions.read_only_when.is_none()
         {
             editable_child_properties.insert(property_id.as_str().to_owned());
         }

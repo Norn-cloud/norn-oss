@@ -96,6 +96,7 @@ use crate::coverage::{self, Coverage};
 use crate::runner::{Failure, Settings};
 
 mod apply;
+use apply::{ReissueAuthorizations, TransitionExpectations};
 
 /// One committed ledger entry of a [`MemoryCell`].
 #[derive(Debug, Clone, PartialEq)]
@@ -1440,10 +1441,7 @@ pub struct CellModel {
     concrete: BTreeMap<FactKey, ObjectTypeName>,
     links: BTreeMap<LinkKey, LinkState>,
     outbox: Vec<Command<LawCommand>>,
-    head_performed: bool,
-    /// The head was claimed but its result never recorded (a fault hit the
-    /// result record): it is never executed again at this generation.
-    head_unknown: bool,
+    head: HeadOutcome,
     generations: BTreeMap<CommandId, Generation>,
     /// Canonical payload first enqueued for each `(command_id, generation)` so
     /// generated random commits stay compliant with D1 `PayloadDiverged`.
@@ -1473,6 +1471,13 @@ pub struct CellModel {
     steps: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadOutcome {
+    Fresh,
+    Claimed,
+    Recorded,
+}
+
 impl Default for CellModel {
     fn default() -> Self {
         Self {
@@ -1485,8 +1490,7 @@ impl Default for CellModel {
             concrete: BTreeMap::new(),
             links: BTreeMap::new(),
             outbox: Vec::new(),
-            head_performed: false,
-            head_unknown: false,
+            head: HeadOutcome::Fresh,
             generations: BTreeMap::new(),
             enqueued_payloads: BTreeMap::new(),
             dispatched_in_epoch: BTreeMap::new(),
@@ -1549,7 +1553,7 @@ impl CellModel {
                 command,
                 generation,
             } => {
-                self.head_performed
+                self.head == HeadOutcome::Recorded
                     && self
                         .outbox
                         .first()
@@ -1900,7 +1904,7 @@ impl CellModel {
                 self.timers.remove(id);
             }
             Some(Consumed::Result { command, .. }) => {
-                self.head_performed = false;
+                self.head = HeadOutcome::Fresh;
                 self.consumed_in_epoch.insert(command.clone());
                 if !self.outbox.is_empty() {
                     self.outbox.remove(0);
@@ -1985,8 +1989,7 @@ impl CellModel {
                         .insert((command.id.clone(), command.generation), command.payload);
                     let position = self.outbox.iter().position(|slot| slot.id == command.id);
                     if position == Some(0) {
-                        self.head_performed = false;
-                        self.head_unknown = false;
+                        self.head = HeadOutcome::Fresh;
                     }
                     match position.and_then(|ix| self.outbox.get_mut(ix)) {
                         Some(slot) => *slot = command.clone(),
@@ -2016,7 +2019,7 @@ impl CellModel {
                 executed: false,
             };
         };
-        if self.head_unknown {
+        if self.head == HeadOutcome::Claimed {
             return Expect::Failed;
         }
         let delivered = Performed {
@@ -2024,7 +2027,7 @@ impl CellModel {
             generation: head.generation,
             input: law_responder(head),
         };
-        let executed = !self.head_performed;
+        let executed = self.head != HeadOutcome::Recorded;
         if executed {
             if self.commits_perform_claims {
                 self.claim();
@@ -2034,7 +2037,7 @@ impl CellModel {
                 .or_default()
                 .insert(delivered.generation.0);
             self.executions = self.executions.saturating_add(1);
-            self.head_performed = true;
+            self.head = HeadOutcome::Recorded;
         }
         Expect::Perform {
             delivered: Some(delivered),
@@ -2057,14 +2060,17 @@ impl CellModel {
 
     /// Whether the outbox head is a command never claimed.
     fn fresh_head(&self) -> bool {
-        !self.outbox.is_empty() && !self.head_performed && !self.head_unknown
+        !self.outbox.is_empty() && self.head == HeadOutcome::Fresh
     }
 
     /// A commit re-issuing a claimed head whose result is not recorded at its
     /// next generation, so its outstanding result turns stale; `None`
     /// otherwise.
     fn reissue_head(&self) -> Option<LawCommit> {
-        let head = self.outbox.first().filter(|_| self.head_unknown)?;
+        let head = self
+            .outbox
+            .first()
+            .filter(|_| self.head == HeadOutcome::Claimed)?;
         let generation = self
             .generations
             .get(&head.id)
@@ -2097,7 +2103,7 @@ impl CellModel {
             .entry(head.id.clone())
             .or_default()
             .insert(head.generation.0);
-        self.head_unknown = true;
+        self.head = HeadOutcome::Claimed;
         let input = law_responder(&head);
         self.in_flight
             .push((head.clone(), input.clone(), self.steps));
@@ -2106,10 +2112,13 @@ impl CellModel {
     }
 
     /// Target `(command, from_gen, next_gen)` if `commit` reissues an
-    /// ambiguous (`head_unknown`) outbox head and therefore requires durable
+    /// claimed outbox head and therefore requires durable
     /// `AuthorizeReissue` reconciliation before committing (`D1`).
     fn reissue_target(&self, commit: &LawCommit) -> Option<ReissueAuth> {
-        let head = self.outbox.first().filter(|_| self.head_unknown)?;
+        let head = self
+            .outbox
+            .first()
+            .filter(|_| self.head == HeadOutcome::Claimed)?;
         commit.effects.iter().find_map(|effect| match effect {
             Effect::Perform(command)
                 if command.id == head.id && command.generation > head.generation =>
@@ -2242,9 +2251,8 @@ impl CellModel {
         let current = self.outbox.first().is_some_and(|head| {
             head.id == delivery.command.id && head.generation == delivery.command.generation
         });
-        if current && !self.head_performed {
-            self.head_performed = true;
-            self.head_unknown = false;
+        if current && self.head != HeadOutcome::Recorded {
+            self.head = HeadOutcome::Recorded;
             self.settled_generations
                 .entry(delivery.command.id.clone())
                 .or_default()
@@ -2417,7 +2425,7 @@ impl CellModel {
                             .or_default()
                             .insert(head.generation.0);
                     }
-                    self.head_unknown = true;
+                    self.head = HeadOutcome::Claimed;
                     (Expect::Failed, Firing::Fires)
                 }
                 _ => (self.perform(), Firing::Never),
@@ -2748,7 +2756,7 @@ impl CellModel {
         let blocked_head = self
             .outbox
             .first()
-            .filter(|_| self.head_unknown || self.head_performed)
+            .filter(|_| self.head != HeadOutcome::Fresh)
             .map(|head| (head.id.clone(), head.generation));
         (
             proptest::sample::select(consumes),
@@ -2870,7 +2878,7 @@ impl CellModel {
         let blocked_head = self
             .outbox
             .first()
-            .filter(|_| self.head_unknown || self.head_performed)
+            .filter(|_| self.head != HeadOutcome::Fresh)
             .map(|head| (head.id.clone(), head.generation));
         (
             proptest::sample::select(self.consume_candidates()),
@@ -3146,7 +3154,7 @@ fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
         .prop_map(move |(transaction, at_statement, prepare)| {
             faulted(transaction, at_statement, prepare, FaultTarget::Perform)
         });
-    if model.head_unknown {
+    if model.head == HeadOutcome::Claimed {
         prop_oneof![
             commit,
             perform,
@@ -3164,21 +3172,8 @@ fn fault_strategy(model: &CellModel, kind: FaultKind) -> BoxedStrategy<CellOp> {
 #[derive(Debug, Clone, Default)]
 pub struct CellReference {
     model: CellModel,
-    expected: Option<Expect>,
-    /// The expectation for the preparing commit of the most recently
-    /// applied [`Faulted`] transition.
-    prepared: Option<Expect>,
-    /// The fault the most recently applied operation ran under.
-    fault: Option<ArmedFault>,
-    /// The expectations of the most recently applied [`Dispatching`], in
-    /// order.
-    chain: Vec<Expect>,
-    /// D1 reissue authorization needed before the preparing commit, if any.
-    auth_before_prepared: Option<ReissueAuth>,
-    /// D1 reissue authorization needed before a standalone commit, if any.
-    auth_before_commit: Option<ReissueAuth>,
-    /// D1 reissue authorization needed before a `Dispatching`/`Exchange` reissue.
-    auth_before_reissue: Option<ReissueAuth>,
+    transition: TransitionExpectations,
+    authorizations: ReissueAuthorizations,
     /// The case's transition mix; `None` keeps the fixed mix.
     swarm: Option<Swarm>,
 }
@@ -3229,18 +3224,14 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
     }
 
     fn apply(mut state: CellReference, op: &CellOp) -> CellReference {
-        state.fault = None;
-        state.prepared = None;
-        state.chain = Vec::new();
-        state.auth_before_prepared = None;
-        state.auth_before_commit = None;
-        state.auth_before_reissue = None;
+        state.transition = TransitionExpectations::default();
+        state.authorizations = ReissueAuthorizations::default();
         let model = &mut state.model;
         model.steps = model.steps.saturating_add(1);
         let expected = match op {
             CellOp::Commit(commit) => {
                 if model.clone().commit(commit).is_ok() {
-                    state.auth_before_commit = model.authorize_if_needed(commit);
+                    state.authorizations.commit = model.authorize_if_needed(commit);
                 }
                 Expect::Commit(model.commit(commit))
             }
@@ -3254,20 +3245,20 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
             CellOp::Inject { id, payload } => model.inject(*id, *payload),
             CellOp::Dispatch(dispatching) => {
                 let plan = model.dispatching(dispatching);
-                state.chain = plan.chain;
-                state.auth_before_prepared = plan.auth_prepare;
-                state.auth_before_reissue = plan.auth_reissue;
+                state.transition.chain = plan.chain;
+                state.authorizations.prepare = plan.auth_prepare;
+                state.authorizations.reissue = plan.auth_reissue;
                 Expect::Nothing
             }
             CellOp::Reinject(reinjecting) => {
-                state.chain = model.reinjected(reinjecting);
+                state.transition.chain = model.reinjected(reinjecting);
                 Expect::Nothing
             }
             CellOp::Exchange(exchange) => {
                 let plan = model.exchanging(exchange);
-                state.chain = plan.chain;
-                state.auth_before_prepared = plan.auth_prepare;
-                state.auth_before_reissue = plan.auth_reissue;
+                state.transition.chain = plan.chain;
+                state.authorizations.prepare = plan.auth_prepare;
+                state.authorizations.reissue = plan.auth_reissue;
                 Expect::Nothing
             }
             CellOp::Deliver(delivery) => model.deliver(delivery),
@@ -3278,19 +3269,19 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
                 Expect::Nothing
             }
             CellOp::Faulted(faulted) => {
-                state.prepared = faulted.prepare.as_ref().map(|commit| {
-                    state.auth_before_prepared = model.authorize_if_needed(commit);
+                state.transition.prepared = faulted.prepare.as_ref().map(|commit| {
+                    state.authorizations.prepare = model.authorize_if_needed(commit);
                     Expect::Commit(model.commit(commit))
                 });
                 let (expected, firing) = model.faulted(&faulted.target, faulted.plan);
-                state.fault = Some(ArmedFault {
+                state.transition.fault = Some(ArmedFault {
                     plan: faulted.plan,
                     firing,
                 });
                 expected
             }
         };
-        state.expected = Some(expected);
+        state.transition.expected = Some(expected);
         state
     }
 }

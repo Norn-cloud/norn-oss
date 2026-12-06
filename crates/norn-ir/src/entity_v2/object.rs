@@ -344,8 +344,9 @@ pub struct Property {
     #[schemars(with = "PropertyOrigin")]
     pub origin: Option<PropertyOrigin>,
     /// ORIGIN-DATAFLOW-1: once created, no update, patch, or transition may overwrite this property.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub immutable_after_create: bool,
+    #[serde(default, skip_serializing_if = "PropertyUpdatePolicy::is_disabled")]
+    #[schemars(with = "bool")]
+    pub immutable_after_create: PropertyUpdatePolicy,
     /// Unique id within the object type.
     pub id: PropertyId,
     #[serde(
@@ -406,6 +407,43 @@ pub struct Property {
     )]
     #[schemars(with = "String")]
     pub semantic_unit: Option<String>,
+}
+
+/// Whether a property can be updated after creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum PropertyUpdatePolicy {
+    #[default]
+    Updatable,
+    CreateOnly,
+}
+
+impl PropertyUpdatePolicy {
+    /// Whether this declaration enables the effect.
+    #[must_use]
+    pub const fn is_create_only(self) -> bool {
+        matches!(self, Self::CreateOnly)
+    }
+
+    const fn is_disabled(&self) -> bool {
+        !self.is_create_only()
+    }
+}
+
+impl From<bool> for PropertyUpdatePolicy {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::CreateOnly
+        } else {
+            Self::Updatable
+        }
+    }
+}
+
+impl From<PropertyUpdatePolicy> for bool {
+    fn from(value: PropertyUpdatePolicy) -> Self {
+        value.is_create_only()
+    }
 }
 
 impl Property {

@@ -93,25 +93,30 @@ impl AuthoringFailure {
 }
 
 /// Arguments for `norn compile`.
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub(crate) struct CompileArgs {
     /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory.
     pub(crate) path: PathBuf,
-    /// Organization scope (`scope.orgId`; pair with `--env`, or omit both to use the enclosing `norn.json` scope).
-    #[arg(long, requires = "env", conflicts_with = "registry")]
-    pub(crate) org: Option<String>,
-    /// Environment scope (`scope.environmentId`; pair with `--org`, or omit both to use the enclosing `norn.json` scope).
-    #[arg(long, requires = "org", conflicts_with = "registry")]
-    pub(crate) env: Option<String>,
-    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors.
-    #[arg(long)]
-    pub(crate) forbid_unsafe_zen: bool,
+    #[command(flatten)]
+    pub(crate) scope: CompileScope,
     /// Write compiled canonical JSON artifacts to this file instead of stdout.
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
-    #[arg(long)]
-    pub(crate) tool_root: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) metadata: PackMetadataArgs,
+    /// Path to a JSON manifest listing explicit `TypeScript` modules to compile together.
+    #[arg(long, requires = "pack_json")]
+    pub(crate) modules: Option<PathBuf>,
+    /// Allow modules that declare no definitions or flows.
+    #[arg(long, requires = "pack_json")]
+    pub(crate) allow_empty: bool,
+    /// Optional per-module expansion work limit override (clamped to compiler ceilings).
+    #[arg(long, requires = "pack_json")]
+    pub(crate) max_expansion_work: Option<usize>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct PackMetadataArgs {
     /// Emit full pack compilation metadata (`artifacts`, `sources`, `sourceMap`, `warnings`, `examples`, `retained`, `flows`, `flowSourceMap`, `modules`) as JSON.
     #[arg(long)]
     pub(crate) pack_json: bool,
@@ -124,15 +129,22 @@ pub(crate) struct CompileArgs {
     /// Explicit provenance `sourcePath` override for single-file compilation.
     #[arg(long, requires = "pack_json")]
     pub(crate) source_path: Option<String>,
-    /// Path to a JSON manifest listing explicit `TypeScript` modules to compile together.
-    #[arg(long, requires = "pack_json")]
-    pub(crate) modules: Option<PathBuf>,
-    /// Allow modules that declare no definitions or flows.
-    #[arg(long, requires = "pack_json")]
-    pub(crate) allow_empty: bool,
-    /// Optional per-module expansion work limit override (clamped to compiler ceilings).
-    #[arg(long, requires = "pack_json")]
-    pub(crate) max_expansion_work: Option<usize>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CompileScope {
+    /// Organization scope (`scope.orgId`; pair with `--env`, or omit both to use the enclosing `norn.json` scope).
+    #[arg(long, requires = "env", conflicts_with = "registry")]
+    pub(crate) org: Option<String>,
+    /// Environment scope (`scope.environmentId`; pair with `--org`, or omit both to use the enclosing `norn.json` scope).
+    #[arg(long, requires = "org", conflicts_with = "registry")]
+    pub(crate) env: Option<String>,
+    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors.
+    #[arg(long)]
+    pub(crate) forbid_unsafe_zen: bool,
+    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    #[arg(long)]
+    pub(crate) tool_root: Option<PathBuf>,
 }
 
 /// Arguments for `norn fmt`.
@@ -189,11 +201,16 @@ pub(crate) struct CheckSourceRequest<'a> {
     pub(crate) source: &'a Path,
     pub(crate) context: Option<&'a Path>,
     pub(crate) base: &'a [PathBuf],
-    pub(crate) org: Option<&'a str>,
-    pub(crate) env: Option<&'a str>,
+    pub(crate) scope: ExplicitScope<'a>,
     pub(crate) forbid_unsafe_zen: bool,
     pub(crate) tool_root: Option<&'a Path>,
     pub(crate) boundary_root: Option<&'a Path>,
+}
+
+#[derive(Default)]
+pub(crate) struct ExplicitScope<'a> {
+    pub(crate) org: Option<&'a str>,
+    pub(crate) env: Option<&'a str>,
 }
 
 pub(super) struct NornAppManifest {
@@ -213,6 +230,10 @@ pub(super) struct CompileDirOptions<'a> {
     pub(super) forbid_unsafe_zen: bool,
     pub(super) tool_root: Option<&'a Path>,
     pub(super) boundary_root: Option<&'a Path>,
+    pub(super) sources: CompileSourceOptions<'a>,
+}
+
+pub(super) struct CompileSourceOptions<'a> {
     pub(super) allow_empty: bool,
     /// Absolute root that absolute source paths are made relative to in `provenance.sourcePath`.
     pub(super) provenance_root: Option<&'a Path>,
@@ -387,7 +408,7 @@ fn compile_source_dir_entries(
             forbid_unsafe_zen: opts.forbid_unsafe_zen,
             tool_root: opts.tool_root,
             boundary_root: opts.boundary_root,
-            provenance_root: opts.provenance_root,
+            provenance_root: opts.sources.provenance_root,
         };
         ts::compile_ts_targets_into(
             TsCompileTarget::Directory {
@@ -413,7 +434,7 @@ fn compile_source_dir_entries(
             }
         }
     }
-    if state.out.len() == before_count && retained_count == 0 && !opts.allow_empty {
+    if state.out.len() == before_count && retained_count == 0 && !opts.sources.allow_empty {
         return Err(AuthoringFailure::Io(format!(
             "{}: no .ts or .json authoring artifacts found",
             source_dir.display_path().display()
@@ -440,8 +461,10 @@ fn compile_manifest_project(
         forbid_unsafe_zen: opts.forbid_unsafe_zen,
         tool_root: opts.tool_root,
         boundary_root: opts.boundary_root,
-        allow_empty: true,
-        provenance_root: opts.provenance_root,
+        sources: CompileSourceOptions {
+            allow_empty: true,
+            provenance_root: opts.sources.provenance_root,
+        },
     };
     let mut out = BoundedJsonArray::new();
     let mut seen_ids = BTreeSet::new();
@@ -493,7 +516,7 @@ pub(super) fn compile_single_file_pinned(
         forbid_unsafe_zen: opts.forbid_unsafe_zen,
         tool_root: opts.tool_root,
         boundary_root: opts.boundary_root,
-        provenance_root: opts.provenance_root,
+        provenance_root: opts.sources.provenance_root,
     };
     ts::compile_ts_targets(
         TsCompileTarget::SingleFile {
@@ -547,8 +570,10 @@ fn compile_path_to_json(
         forbid_unsafe_zen,
         tool_root,
         boundary_root,
-        allow_empty: false,
-        provenance_root: None,
+        sources: CompileSourceOptions {
+            allow_empty: false,
+            provenance_root: None,
+        },
     };
     match open_source_target_pinned(path).map_err(AuthoringFailure::Io)? {
         PinnedSourceTarget::File {
@@ -615,7 +640,7 @@ fn execute_compile_with_boundary(
     args: &CompileArgs,
     boundary_root: Option<&Path>,
 ) -> CommandOutput {
-    if args.pack_json {
+    if args.metadata.pack_json {
         return pack_json::execute_compile_pack_json(args, boundary_root);
     }
     match compile_scope::compile_with_project_scope(args, boundary_root) {
@@ -697,7 +722,7 @@ fn resolve_check_scope(
     req: &CheckSourceRequest<'_>,
     default_scope: Option<(&str, &str)>,
 ) -> Result<(String, String), String> {
-    match (req.org, req.env) {
+    match (req.scope.org, req.scope.env) {
         (Some(org), Some(env)) => Ok((org.to_owned(), env.to_owned())),
         (Some(_), None) | (None, Some(_)) => Err(
             "--org and --env must be supplied together with --source (or omit both when checking a norn.json project)"
@@ -744,7 +769,7 @@ fn compile_check_dir_target(
     } else {
         None
     };
-    let ancestor_scope = if req.org.is_none() && req.env.is_none() {
+    let ancestor_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
         match app_root.as_ref() {
             Some(AppRootMatch::Ancestor(dir)) => {
                 read_norn_scope_from_dir(dir, budget).map_err(AuthoringFailure::Io)?
@@ -772,8 +797,10 @@ fn compile_check_dir_target(
         forbid_unsafe_zen: req.forbid_unsafe_zen,
         tool_root: req.tool_root,
         boundary_root: req.boundary_root,
-        allow_empty: false,
-        provenance_root: None,
+        sources: CompileSourceOptions {
+            allow_empty: false,
+            provenance_root: None,
+        },
     };
     let artifacts_json = compile_directory_pinned(&root_dir, manifest.as_ref(), &opts, budget)?;
     Ok(CompiledCheckSource {
@@ -800,7 +827,7 @@ fn compile_check_source_pinned(
             display_path,
             opened,
         } => {
-            let inherited_scope = if req.org.is_none() && req.env.is_none() {
+            let inherited_scope = if req.scope.org.is_none() && req.scope.env.is_none() {
                 match app_root.as_ref() {
                     Some(matched) => read_norn_scope_from_dir(matched.as_dir(&parent_dir), budget)
                         .map_err(AuthoringFailure::Io)?,
@@ -824,8 +851,10 @@ fn compile_check_source_pinned(
                 forbid_unsafe_zen: req.forbid_unsafe_zen,
                 tool_root: req.tool_root,
                 boundary_root: req.boundary_root,
-                allow_empty: false,
-                provenance_root: None,
+                sources: CompileSourceOptions {
+                    allow_empty: false,
+                    provenance_root: None,
+                },
             };
             let artifacts_json = compile_single_file_pinned(
                 &parent_dir,
@@ -904,8 +933,10 @@ pub(crate) fn execute_check_source_run(
     };
 
     let base_scope = base_packs::BasePackScope {
-        org: Some(&compiled.org),
-        env: Some(&compiled.env),
+        scope: crate::authoring::ExplicitScope {
+            org: Some(&compiled.org),
+            env: Some(&compiled.env),
+        },
         forbid_unsafe_zen: req.forbid_unsafe_zen,
         tool_root: req.tool_root,
         boundary_root: req.boundary_root,

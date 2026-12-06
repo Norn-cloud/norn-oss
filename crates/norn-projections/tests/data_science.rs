@@ -162,9 +162,8 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
     ));
 
     let res = run_bitemporal_tournament(&seasonal, &cfg)?;
-    assert!(
-        res.winner == M::DampedHoltWinters && res.beats_seasonal_naive && !res.intermittent_series
-    );
+    assert_eq!(res.winner, M::DampedHoltWinters);
+    assert!(res.beats_seasonal_naive() && !res.intermittent_series);
     let score = |m: M| res.scores.iter().find(|s| s.model == m);
     let (dhw, naive) = (
         score(M::DampedHoltWinters).ok_or("dhw")?,
@@ -182,7 +181,8 @@ fn bitemporal_tournament_guards_leakage_beats_naive_and_reconciles_mint() -> Tes
         .map(|(i, &v)| pt(i64::try_from(i).unwrap_or(0), v))
         .collect();
     let ires = run_bitemporal_tournament(&iseries, &tcfg(7, 14))?;
-    assert!(ires.intermittent_series && ires.winner == M::CrostonSba && ires.beats_seasonal_naive);
+    assert_eq!(ires.winner, M::CrostonSba);
+    assert!(ires.intermittent_series && ires.beats_seasonal_naive());
     assert!(ires.point_forecasts.iter().all(|&f| f > 1.0 && f < 8.0));
 
     let spec = HierarchySpec {

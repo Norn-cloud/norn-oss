@@ -76,10 +76,45 @@ pub struct SealAnnotation {
     pub node_id: String,
     pub node_kind: SealableNodeKind,
     pub sealed: bool,
-    pub allows_mutation: bool,
+    #[schemars(with = "bool")]
+    pub allows_mutation: SealMutationPolicy,
     pub extension_point_ids: Vec<String>,
     pub scope_capabilities: Vec<String>,
 }
+
+/// Whether a seal permits mutation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum SealMutationPolicy {
+    #[default]
+    Forbidden,
+    Allowed,
+}
+
+impl SealMutationPolicy {
+    /// Whether this declaration enables the effect.
+    #[must_use]
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
+impl From<bool> for SealMutationPolicy {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Allowed
+        } else {
+            Self::Forbidden
+        }
+    }
+}
+
+impl From<SealMutationPolicy> for bool {
+    fn from(value: SealMutationPolicy) -> Self {
+        value.is_allowed()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionPointDefinition {

@@ -38,12 +38,63 @@ pub(crate) struct Cli {
     pub(crate) command: Command,
 }
 
-#[derive(Debug, Args)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "clap CLI argument struct with independent boolean flags"
-)]
+#[derive(Debug, Args, Default)]
 pub(crate) struct CheckArgs {
+    #[command(flatten)]
+    pub(crate) artifact_input: CheckArtifactArgs,
+    #[command(flatten)]
+    pub(crate) source_input: CheckSourceArgs,
+    #[command(flatten)]
+    pub(crate) scope: CheckScopeArgs,
+    /// Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring.
+    #[arg(long)]
+    pub(crate) strict_anchoring: bool,
+    #[command(flatten)]
+    pub(crate) output: CheckOutputArgs,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckOutputArgs {
+    /// Output format: concise `text`, minimal `compact` JSON, or the lossless checker `json` report.
+    #[arg(long, value_enum, default_value_t = check_render::CheckFormat::Text)]
+    pub(crate) format: check_render::CheckFormat,
+    /// Print the lossless checker JSON report (same as `--format json`).
+    #[arg(long, conflicts_with = "format")]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckScopeArgs {
+    /// Explicit organization scope (`scope.orgId`; pair with `--env`, or omit both to use `norn.json` scope).
+    #[arg(long, requires = "env")]
+    pub(crate) org: Option<String>,
+    /// Explicit environment scope (`scope.environmentId`; pair with `--org`, or omit both to use `norn.json` scope).
+    #[arg(long, requires = "org")]
+    pub(crate) env: Option<String>,
+    /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
+    #[arg(long)]
+    pub(crate) forbid_unscoped_reads: bool,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckSourceArgs {
+    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process.
+    #[arg(
+        long,
+        conflicts_with = "artifacts",
+        required_unless_present = "artifacts"
+    )]
+    pub(crate) source: Option<PathBuf>,
+    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
+    #[arg(long, requires = "source")]
+    pub(crate) forbid_unsafe_zen: bool,
+    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
+    #[arg(long, requires = "source")]
+    pub(crate) tool_root: Option<PathBuf>,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckArtifactArgs {
     /// JSON artifact array file, or a directory of `*.json` artifact envelopes (recursive, bounded, symlink-free).
     #[arg(long, conflicts_with = "source", required_unless_present = "source")]
     pub(crate) artifacts: Option<PathBuf>,
@@ -53,49 +104,18 @@ pub(crate) struct CheckArgs {
     /// Repeatable base pack path (artifact JSON file, JSON artifact directory, or `.ts` authoring source) merged into `context.base`.
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
-    /// `TypeScript` (`.ts`, `.tsx`) authoring file or directory to compile and check in-process.
-    #[arg(
-        long,
-        conflicts_with = "artifacts",
-        required_unless_present = "artifacts"
-    )]
-    pub(crate) source: Option<PathBuf>,
-    /// Explicit organization scope (`scope.orgId`; pair with `--env`, or omit both to use `norn.json` scope).
-    #[arg(long, requires = "env")]
-    pub(crate) org: Option<String>,
-    /// Explicit environment scope (`scope.environmentId`; pair with `--org`, or omit both to use `norn.json` scope).
-    #[arg(long, requires = "org")]
-    pub(crate) env: Option<String>,
-    /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors when compiling `--source`.
-    #[arg(long, requires = "source")]
-    pub(crate) forbid_unsafe_zen: bool,
-    /// Refuse governed or protected entity types that omit an explicit `norn.read` policy rule.
-    #[arg(long)]
-    pub(crate) forbid_unscoped_reads: bool,
     /// Refuse artifact sets with unwaived non-trivial `STRUCT-FP-1` duplicate Objects.
     #[arg(long)]
     pub(crate) forbid_structural_duplicates: bool,
-    /// Refuse artifact sets that violate capability-gated L1/L2 admission or strict domain anchoring.
-    #[arg(long)]
-    pub(crate) strict_anchoring: bool,
-    /// Optional path to `tools/norn-ts` containing pinned `node_modules/effect`.
-    #[arg(long, requires = "source")]
-    pub(crate) tool_root: Option<PathBuf>,
-    /// Output format: concise `text`, minimal `compact` JSON, or the lossless checker `json` report.
-    #[arg(long, value_enum, default_value_t = check_render::CheckFormat::Text)]
-    pub(crate) format: check_render::CheckFormat,
-    /// Print the lossless checker JSON report (same as `--format json`).
-    #[arg(long, conflicts_with = "format")]
-    pub(crate) json: bool,
 }
 
 impl CheckArgs {
     /// The effective output format (`--json` selects `json`).
     pub(crate) const fn output_format(&self) -> check_render::CheckFormat {
-        if self.json {
+        if self.output.json {
             check_render::CheckFormat::Json
         } else {
-            self.format
+            self.output.format
         }
     }
 }
@@ -303,14 +323,14 @@ fn run_check_args_with_boundary(
     args: &CheckArgs,
     boundary_root: Option<&Path>,
 ) -> check_render::CheckRun {
-    if args.org.is_some() != args.env.is_some() {
+    if args.scope.org.is_some() != args.scope.env.is_some() {
         return authoring::CommandOutput::usage_or_io_error(
             "--org and --env must be supplied together (or omit both to use norn.json scope)",
         )
         .into();
     }
-    let mut run = if let Some(source_path) = &args.source {
-        if args.artifacts.is_some() {
+    let mut run = if let Some(source_path) = &args.source_input.source {
+        if args.artifact_input.artifacts.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--artifacts and --source cannot be combined",
             )
@@ -318,22 +338,24 @@ fn run_check_args_with_boundary(
         }
         authoring::execute_check_source_run(&authoring::CheckSourceRequest {
             source: source_path,
-            context: args.context.as_deref(),
-            base: &args.base,
-            org: args.org.as_deref(),
-            env: args.env.as_deref(),
-            forbid_unsafe_zen: args.forbid_unsafe_zen,
-            tool_root: args.tool_root.as_deref(),
+            context: args.artifact_input.context.as_deref(),
+            base: &args.artifact_input.base,
+            scope: crate::authoring::ExplicitScope {
+                org: args.scope.org.as_deref(),
+                env: args.scope.env.as_deref(),
+            },
+            forbid_unsafe_zen: args.source_input.forbid_unsafe_zen,
+            tool_root: args.source_input.tool_root.as_deref(),
             boundary_root,
         })
     } else {
-        let Some(artifacts_path) = &args.artifacts else {
+        let Some(artifacts_path) = &args.artifact_input.artifacts else {
             return authoring::CommandOutput::usage_or_io_error(
                 "specify either --artifacts <FILE|DIR> [--org <ID> --env <ID>] [--context <FILE>] or --source <PATH> [--org <ID> --env <ID>]",
             )
             .into();
         };
-        if args.forbid_unsafe_zen || args.tool_root.is_some() {
+        if args.source_input.forbid_unsafe_zen || args.source_input.tool_root.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--forbid-unsafe-zen and --tool-root require --source",
             )
@@ -341,16 +363,19 @@ fn run_check_args_with_boundary(
         }
         authoring::execute_check_artifacts(&authoring::CheckArtifactsRequest {
             artifacts: artifacts_path,
-            context: args.context.as_deref(),
-            base: &args.base,
-            org: args.org.as_deref(),
-            env: args.env.as_deref(),
+            context: args.artifact_input.context.as_deref(),
+            base: &args.artifact_input.base,
+            scope: crate::authoring::ExplicitScope {
+                org: args.scope.org.as_deref(),
+                env: args.scope.env.as_deref(),
+            },
             boundary_root,
         })
     };
     let strict_anchoring = args.strict_anchoring || run.strict_anchoring;
-    let forbid_structural_duplicates = args.forbid_structural_duplicates || strict_anchoring;
-    if args.forbid_unscoped_reads {
+    let forbid_structural_duplicates =
+        args.artifact_input.forbid_structural_duplicates || strict_anchoring;
+    if args.scope.forbid_unscoped_reads {
         run = red_team::enforce_scoped_reads(run);
     }
     if strict_anchoring {

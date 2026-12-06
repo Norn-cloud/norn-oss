@@ -527,8 +527,10 @@ pub fn route_tool(tool: &RouteTool, domains: &Domains<'_>) -> McpTool {
     };
     McpTool {
         name: tool.name.clone(),
-        title: Some(tool.title.clone()),
-        description: Some(tool.description.clone()),
+        display: norn_ir::action::ToolDisplay {
+            title: Some(tool.title.clone()),
+            description: Some(tool.description.clone()),
+        },
         input_schema,
         output_schema: None,
         annotations: Some(tool.annotations.clone()),

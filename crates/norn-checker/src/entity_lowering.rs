@@ -114,7 +114,7 @@ pub fn lower_field_v1(name: &str, field: &EntityFieldV1) -> Property {
     Property {
         protected: false,
         origin: None,
-        immutable_after_create: false,
+        immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
         id: PropertyId(name.to_owned()),
         description: None,
         property_type: lower_field_type_v1(field),

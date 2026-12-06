@@ -120,6 +120,13 @@ pub struct ModelScore {
     pub folds_evaluated: usize,
 }
 
+/// How the selected model scored against the seasonal naive baseline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineComparison {
+    MatchedOrImproved,
+    Worse,
+}
+
 /// Deterministic output of [`run_bitemporal_tournament`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TournamentResult {
@@ -136,8 +143,19 @@ pub struct TournamentResult {
     /// Out-of-sample residuals (`actual - forecast`) from `winner` across folds,
     /// ready for split conformal calibration.
     pub calibration_residuals: Vec<f64>,
-    /// `true` when `winner` strictly outperformed or matched `SeasonalNaive`.
-    pub beats_seasonal_naive: bool,
+    /// The winning score relative to `SeasonalNaive`.
+    pub baseline_comparison: BaselineComparison,
+}
+
+impl TournamentResult {
+    /// Whether the winning model matched or improved on the seasonal naive baseline.
+    #[must_use]
+    pub const fn beats_seasonal_naive(&self) -> bool {
+        matches!(
+            self.baseline_comparison,
+            BaselineComparison::MatchedOrImproved
+        )
+    }
 }
 
 /// Errors produced by bitemporal forecasting or hierarchical reconciliation.
@@ -333,7 +351,11 @@ pub fn run_bitemporal_tournament(
         scores,
         point_forecasts,
         calibration_residuals,
-        beats_seasonal_naive,
+        baseline_comparison: if beats_seasonal_naive {
+            BaselineComparison::MatchedOrImproved
+        } else {
+            BaselineComparison::Worse
+        },
     })
 }
 

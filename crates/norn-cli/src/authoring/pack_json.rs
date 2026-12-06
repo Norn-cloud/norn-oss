@@ -123,15 +123,15 @@ fn synthetic_failure(file: &str, code: &str, construct: &str, message: &str) -> 
 }
 
 fn default_scope(args: &CompileArgs) -> Result<BTreeMap<String, String>, AuthoringFailure> {
-    if args.registry.is_some() {
-        if args.org.is_some() || args.env.is_some() {
+    if args.metadata.registry.is_some() {
+        if args.scope.org.is_some() || args.scope.env.is_some() {
             return Err(AuthoringFailure::Io(
                 "--registry cannot be combined with --org or --env".to_owned(),
             ));
         }
         return Ok(BTreeMap::new());
     }
-    match (&args.org, &args.env) {
+    match (&args.scope.org, &args.scope.env) {
         (Some(org), Some(env)) => Ok(BTreeMap::from([
             ("environmentId".to_owned(), env.clone()),
             ("orgId".to_owned(), org.clone()),
@@ -212,8 +212,10 @@ fn mount_explicit_modules(
                 display_path.display()
             )));
         };
-        let file = display_relative(args.root.as_deref(), &display_path);
-        let registry_package_path = spec.registry_package_path.or_else(|| args.registry.clone());
+        let file = display_relative(args.metadata.root.as_deref(), &display_path);
+        let registry_package_path = spec
+            .registry_package_path
+            .or_else(|| args.metadata.registry.clone());
         let scope = if registry_package_path.is_some() {
             BTreeMap::new()
         } else {
@@ -245,7 +247,7 @@ fn mount_explicit_modules(
     let mounted = mount_ts_closure(
         &base_dir,
         inputs,
-        args.tool_root.as_deref(),
+        args.scope.tool_root.as_deref(),
         boundary_root,
         budget,
     )?;
@@ -289,14 +291,14 @@ fn mount_directory_target(
                 loaded.display_path.display()
             )));
         }
-        let file = display_relative(args.root.as_deref(), &loaded.display_path);
+        let file = display_relative(args.metadata.root.as_deref(), &loaded.display_path);
         envelopes_by_rel.insert(
             norm_rel,
             ModuleEnvelope {
                 file: file.clone(),
                 scope: base_scope.clone(),
                 source_path: file,
-                registry_package_path: args.registry.clone(),
+                registry_package_path: args.metadata.registry.clone(),
                 include_questions: false,
             },
         );
@@ -312,7 +314,7 @@ fn mount_directory_target(
     let mounted = mount_ts_closure(
         root_dir,
         inputs,
-        args.tool_root.as_deref(),
+        args.scope.tool_root.as_deref(),
         boundary_root,
         budget,
     )?;
@@ -347,14 +349,18 @@ fn mount_target_context(
                 .map_err(AuthoringFailure::Io)?;
             let content = read_opened_file_budgeted(opened, &display_path, budget)
                 .map_err(AuthoringFailure::Io)?;
-            let file = display_relative(args.root.as_deref(), &display_path);
-            let source_path = args.source_path.clone().unwrap_or_else(|| file.clone());
+            let file = display_relative(args.metadata.root.as_deref(), &display_path);
+            let source_path = args
+                .metadata
+                .source_path
+                .clone()
+                .unwrap_or_else(|| file.clone());
             let mounted = mount_single_file_closure(
                 &parent_dir,
                 &file_name,
                 &display_path,
                 content,
-                args.tool_root.as_deref(),
+                args.scope.tool_root.as_deref(),
                 boundary_root,
                 budget,
             )?;
@@ -365,7 +371,7 @@ fn mount_target_context(
                     file,
                     scope: base_scope.clone(),
                     source_path,
-                    registry_package_path: args.registry.clone(),
+                    registry_package_path: args.metadata.registry.clone(),
                     include_questions: false,
                 },
             )]);
@@ -438,7 +444,7 @@ fn compile_module_flow(
         include_flow_source_map: true,
         source_root: "/".to_owned(),
         tool_root: "/".to_owned(),
-        forbid_unsafe_zen: ctx.forbid_unsafe_zen || env.registry_package_path.is_some(),
+        unsafe_zen: (ctx.forbid_unsafe_zen || env.registry_package_path.is_some()).into(),
         limits: ctx.limits,
     };
     let outcomes = compile_flow_program(ctx.checker, ctx.program, &[vpath], &flow_opts)
@@ -703,7 +709,7 @@ fn compile_pack_json_inner(
         .source_paths
         .iter()
         .map(|(vpath, display)| {
-            let rel = display_relative(args.root.as_deref(), Path::new(display));
+            let rel = display_relative(args.metadata.root.as_deref(), Path::new(display));
             (vpath.trim_start_matches('/').to_owned(), rel)
         })
         .collect();
@@ -722,7 +728,7 @@ fn compile_pack_json_inner(
                 (
                     base_scope.clone(),
                     vpath.trim_start_matches('/').to_owned(),
-                    args.registry.clone(),
+                    args.metadata.registry.clone(),
                 )
             },
             |env| {
@@ -733,7 +739,7 @@ fn compile_pack_json_inner(
                 )
             },
         );
-        let forbid = args.forbid_unsafe_zen || registry_package_path.is_some();
+        let forbid = args.scope.forbid_unsafe_zen || registry_package_path.is_some();
         DefinitionsCompileOptions {
             envelope: EnvelopeOptions {
                 scope,
@@ -752,7 +758,7 @@ fn compile_pack_json_inner(
         checker: &checker,
         program: &program,
         vpath_to_rel: &vpath_to_rel,
-        forbid_unsafe_zen: args.forbid_unsafe_zen,
+        forbid_unsafe_zen: args.scope.forbid_unsafe_zen,
         limits,
     };
     let mut collector = PackCollector::new();

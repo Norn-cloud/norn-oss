@@ -76,14 +76,21 @@ pub struct Reply {
     pub body: String,
     /// The pinned JWKS should be refetched, then the request retried once.
     pub refresh_jwks: bool,
-    /// A sync to run in the background.
-    pub start_sync: Option<String>,
-    /// A continuation token and the request to fetch for it (JSON).
-    pub then: Option<(String, String)>,
+    /// Follow-up work planned by the source connection.
+    pub connection_work: ConnectionWork,
     /// An analytics engine operation and the tenant assigned by the cell.
     pub engine: Option<(TenantId, EngineCall)>,
     /// Why the cell does not open or serves no action, for the operator.
     pub policy_error: Option<String>,
+}
+
+/// Follow-up work planned by the source connection.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionWork {
+    /// A sync to run in the background.
+    pub start_sync: Option<String>,
+    /// A continuation token and the request to fetch for it (JSON).
+    pub then: Option<(String, String)>,
 }
 
 impl Reply {
@@ -414,12 +421,14 @@ impl CellCore {
             return Reply {
                 status: routed.response.status,
                 body: routed.response.body,
-                start_sync: routed.start_sync,
-                then: routed.then.and_then(|(token, planned)| {
-                    serde_json::to_string(&planned)
-                        .ok()
-                        .map(|json| (token, json))
-                }),
+                connection_work: ConnectionWork {
+                    start_sync: routed.start_sync,
+                    then: routed.then.and_then(|(token, planned)| {
+                        serde_json::to_string(&planned)
+                            .ok()
+                            .map(|json| (token, json))
+                    }),
+                },
                 ..Reply::default()
             };
         }

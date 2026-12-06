@@ -3746,7 +3746,7 @@ mod identity_history_tests {
                 properties: vec![norn_ir::entity_v2::object::Property {
                     protected: false,
                     origin: None,
-                    immutable_after_create: false,
+                    immutable_after_create: norn_ir::PropertyUpdatePolicy::Updatable,
                     id: PropertyId("code".into()),
                     description: None,
                     property_type: PropertyType::Text { format: None },

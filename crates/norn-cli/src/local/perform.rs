@@ -49,6 +49,14 @@ pub(crate) struct PerformArgs {
         help = "SQLite cell file to open or create; in memory when omitted."
     )]
     pub(crate) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) pack: PerformPack,
+    #[arg(long, help = "Logical clock in epoch milliseconds for the call.")]
+    pub(crate) clock_ms: Option<u64>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct PerformPack {
     #[arg(
         long,
         conflicts_with = "artifacts",
@@ -63,8 +71,6 @@ pub(crate) struct PerformArgs {
     pub(crate) artifacts: Option<PathBuf>,
     #[arg(long = "base", help = "Base pack(s) installed before the app pack.")]
     pub(crate) base: Vec<PathBuf>,
-    #[arg(long, help = "Logical clock in epoch milliseconds for the call.")]
-    pub(crate) clock_ms: Option<u64>,
 }
 
 pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
@@ -81,7 +87,7 @@ pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
         Ok(body) => body,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
-    let pack = match (&args.source, &args.artifacts) {
+    let pack = match (&args.pack.source, &args.pack.artifacts) {
         (Some(source), _) => Some(PackInput::Source(source.clone())),
         (None, Some(artifacts)) => Some(PackInput::Artifacts(artifacts.clone())),
         (None, None) => None,
@@ -91,7 +97,7 @@ pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
         &args.env,
         args.clock_ms,
         args.db.as_deref(),
-        &args.base,
+        &args.pack.base,
         pack.as_ref(),
     ) {
         Ok(cell) => cell,

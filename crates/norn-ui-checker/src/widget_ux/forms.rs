@@ -539,8 +539,8 @@ impl UxChecker<'_, '_, '_, '_> {
                         && property_id == property.id.as_str()
                 ) && self.used_field_ids.contains(&field.field_id)
                     && field.control != WidgetFieldControl::Display
-                    && field.visible_when.is_none()
-                    && field.read_only_when.is_none()
+                    && field.conditions.visible_when.is_none()
+                    && field.conditions.read_only_when.is_none()
             });
             if !presented {
                 self.error(

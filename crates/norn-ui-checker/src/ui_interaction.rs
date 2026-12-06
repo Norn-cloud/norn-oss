@@ -606,6 +606,7 @@ impl Facts {
             self.clear_capable.insert(id.to_owned());
         }
         if field
+            .conditions
             .required_when
             .as_ref()
             .is_some_and(|condition| condition.expression.as_str().trim() == "true")

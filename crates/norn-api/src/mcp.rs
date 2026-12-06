@@ -145,6 +145,7 @@ impl Session {
             if tool.name.is_empty()
                 || !names.insert(tool.name.clone())
                 || tool
+                    .display
                     .description
                     .as_ref()
                     .is_none_or(|d| d.trim().is_empty())

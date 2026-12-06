@@ -179,18 +179,25 @@ impl PropertyAdditivity {
 pub struct DecimalType {
     /// Decimal fractional digit scale (`0..=28`).
     pub scale: u32,
-    /// Optional physical unit reference.
-    pub unit: Option<UnitRef>,
-    /// Optional monetary currency source.
-    pub currency_source: Option<CurrencySource>,
-    /// Optional per-unit denominator for rate decimals (`VAL-RATE`).
-    pub per_unit: Option<UnitRef>,
+    /// Physical unit, monetary source, and optional rate denominator.
+    pub denomination: DecimalDenomination,
     /// Optional rounding contract.
     pub rounding: Option<Rounding>,
     /// Optional metric additivity declaration.
     pub additivity: Option<PropertyAdditivity>,
     /// Optional sibling unit-partitioning properties (`METRIC-UNIT-PARTITION-1`).
     pub unit_source: Vec<String>,
+}
+
+/// Unit and currency declarations for an exact decimal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecimalDenomination {
+    /// Optional physical unit reference.
+    pub unit: Option<UnitRef>,
+    /// Optional monetary currency source.
+    pub currency_source: Option<CurrencySource>,
+    /// Optional per-unit denominator for rate decimals (`VAL-RATE`).
+    pub per_unit: Option<UnitRef>,
 }
 
 impl DecimalType {
@@ -203,13 +210,13 @@ impl DecimalType {
         if let Some(additivity) = &self.additivity {
             map.insert("additivity".to_owned(), additivity.to_json());
         }
-        if let Some(unit) = &self.unit {
+        if let Some(unit) = &self.denomination.unit {
             let mut u = Map::new();
             u.insert("system".to_owned(), Value::String(unit.system.clone()));
             u.insert("code".to_owned(), Value::String(unit.code.clone()));
             map.insert("unit".to_owned(), Value::Object(u));
         }
-        if let Some(cs) = &self.currency_source {
+        if let Some(cs) = &self.denomination.currency_source {
             let mut c = Map::new();
             c.insert(
                 "links".to_owned(),
@@ -218,7 +225,7 @@ impl DecimalType {
             c.insert("property".to_owned(), Value::String(cs.property.clone()));
             map.insert("currencySource".to_owned(), Value::Object(c));
         }
-        if let Some(pu) = &self.per_unit {
+        if let Some(pu) = &self.denomination.per_unit {
             let mut p = Map::new();
             p.insert("system".to_owned(), Value::String(pu.system.clone()));
             p.insert("code".to_owned(), Value::String(pu.code.clone()));
@@ -313,9 +320,10 @@ impl PropertyType {
     pub fn decimal(scale: u32, unit: Option<UnitRef>) -> Self {
         Self::Decimal(Box::new(DecimalType {
             scale,
-            unit,
-            currency_source: None,
-            per_unit: None,
+            denomination: DecimalDenomination {
+                unit,
+                ..DecimalDenomination::default()
+            },
             rounding: None,
             additivity: None,
             unit_source: Vec::new(),
@@ -327,12 +335,14 @@ impl PropertyType {
     pub fn money(scale: u32, currency_property: String) -> Self {
         Self::Decimal(Box::new(DecimalType {
             scale,
-            unit: None,
-            currency_source: Some(CurrencySource {
-                links: Vec::new(),
-                property: currency_property,
-            }),
-            per_unit: None,
+            denomination: DecimalDenomination {
+                unit: None,
+                currency_source: Some(CurrencySource {
+                    links: Vec::new(),
+                    property: currency_property,
+                }),
+                per_unit: None,
+            },
             rounding: None,
             additivity: None,
             unit_source: Vec::new(),
@@ -349,12 +359,14 @@ impl PropertyType {
     ) -> Self {
         Self::Decimal(Box::new(DecimalType {
             scale,
-            unit: None,
-            currency_source: Some(CurrencySource {
-                links: Vec::new(),
-                property: currency_property,
-            }),
-            per_unit: Some(per_unit),
+            denomination: DecimalDenomination {
+                unit: None,
+                currency_source: Some(CurrencySource {
+                    links: Vec::new(),
+                    property: currency_property,
+                }),
+                per_unit: Some(per_unit),
+            },
             rounding,
             additivity: None,
             unit_source: Vec::new(),
@@ -579,13 +591,13 @@ fn additivity_bytes(additivity: Option<&PropertyAdditivity>) -> usize {
 
 fn decimal_bytes(dec: &DecimalType) -> usize {
     let mut bytes = 26_usize.saturating_add(additivity_bytes(dec.additivity.as_ref()));
-    if let Some(unit) = &dec.unit {
+    if let Some(unit) = &dec.denomination.unit {
         bytes = bytes
             .saturating_add(28)
             .saturating_add(escaped_json_string_len(&unit.system))
             .saturating_add(escaped_json_string_len(&unit.code));
     }
-    if let Some(cs) = &dec.currency_source {
+    if let Some(cs) = &dec.denomination.currency_source {
         bytes = bytes
             .saturating_add(40)
             .saturating_add(escaped_json_string_len(&cs.property));
@@ -595,7 +607,7 @@ fn decimal_bytes(dec: &DecimalType) -> usize {
                 .saturating_add(1);
         }
     }
-    if let Some(pu) = &dec.per_unit {
+    if let Some(pu) = &dec.denomination.per_unit {
         bytes = bytes
             .saturating_add(31)
             .saturating_add(escaped_json_string_len(&pu.system))

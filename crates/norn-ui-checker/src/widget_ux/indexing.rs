@@ -372,9 +372,9 @@ impl UxChecker<'_, '_, '_, '_> {
                 edges.push((usage.clone(), Usage::Binding(id.clone())));
             }
             for condition in [
-                &field.visible_when,
-                &field.required_when,
-                &field.read_only_when,
+                &field.conditions.visible_when,
+                &field.conditions.required_when,
+                &field.conditions.read_only_when,
             ]
             .into_iter()
             .flatten()

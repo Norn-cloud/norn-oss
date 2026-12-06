@@ -37,7 +37,8 @@ pub struct ActionRoot {
     /// Whether repeating the action with the same input has no further effect.
     pub idempotent: bool,
     /// Whether the action appends a ledger event.
-    pub ledgered: bool,
+    #[schemars(with = "bool")]
+    pub ledgered: ActionLedgerEffect,
     /// Ledger category of the event the action appends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger_category: Option<String>,
@@ -130,6 +131,39 @@ pub struct ActionRoot {
     )]
     #[schemars(with = "JsonObject")]
     pub extensions: Option<JsonObject>,
+}
+
+/// Whether an action appends a ledger event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum ActionLedgerEffect {
+    #[default]
+    NoEvent,
+    AppendEvent,
+}
+
+impl ActionLedgerEffect {
+    /// Whether this declaration enables the effect.
+    #[must_use]
+    pub const fn appends_event(self) -> bool {
+        matches!(self, Self::AppendEvent)
+    }
+}
+
+impl From<bool> for ActionLedgerEffect {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::AppendEvent
+        } else {
+            Self::NoEvent
+        }
+    }
+}
+
+impl From<ActionLedgerEffect> for bool {
+    fn from(value: ActionLedgerEffect) -> Self {
+        value.appends_event()
+    }
 }
 
 /// One deterministic ZEN derivation of an action input field.
@@ -274,7 +308,7 @@ impl ActionRoot {
             effects.insert(ActionUiEffect::Destructive);
         }
         if let Some(declared) = &self.ui_effects {
-            if declared.irreversible {
+            if declared.irreversible.is_irreversible() {
                 effects.insert(ActionUiEffect::Irreversible);
             }
             if declared.destructive {
@@ -314,8 +348,9 @@ pub struct ActionUiEffects {
     /// Version of the closed UI effect declaration vocabulary.
     pub effects_version: IrVersion01,
     /// Whether the action has an effect that cannot be reversed.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub irreversible: bool,
+    #[serde(default, skip_serializing_if = "EffectReversibility::is_disabled")]
+    #[schemars(with = "bool")]
+    pub irreversible: EffectReversibility,
     /// Whether the action may destroy existing business data.
     #[serde(default, skip_serializing_if = "is_false")]
     pub destructive: bool,
@@ -328,6 +363,43 @@ pub struct ActionUiEffects {
     /// Declared result codes that callers must handle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_codes: Vec<String>,
+}
+
+/// Whether a declared UI effect can be reversed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub enum EffectReversibility {
+    #[default]
+    Reversible,
+    Irreversible,
+}
+
+impl EffectReversibility {
+    /// Whether this declaration enables the effect.
+    #[must_use]
+    pub const fn is_irreversible(self) -> bool {
+        matches!(self, Self::Irreversible)
+    }
+
+    const fn is_disabled(&self) -> bool {
+        !self.is_irreversible()
+    }
+}
+
+impl From<bool> for EffectReversibility {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Irreversible
+        } else {
+            Self::Reversible
+        }
+    }
+}
+
+impl From<EffectReversibility> for bool {
+    fn from(value: EffectReversibility) -> Self {
+        value.is_irreversible()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -488,10 +560,9 @@ pub struct AccessRef {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpTool {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    /// Display metadata for the tool.
+    #[serde(flatten)]
+    pub display: ToolDisplay,
     /// JSON Schema object; MCP requires `type: "object"` at the root.
     pub input_schema: JsonObject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,20 +574,39 @@ pub struct McpTool {
     pub meta: Option<JsonObject>,
 }
 
+/// Display metadata for the tool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDisplay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// MCP `ToolAnnotations` (revision 2026-07-28). All members are hints.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpToolAnnotations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Operation effects advertised to the client.
+    #[serde(flatten)]
+    pub effects: ToolEffectHints,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_world_hint: Option<bool>,
+}
+
+/// Operation effects advertised to the client.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolEffectHints {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_hint: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destructive_hint: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotent_hint: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_world_hint: Option<bool>,
 }
 
 /// A closed quantity intent. Ledger/template identities come from the admitted

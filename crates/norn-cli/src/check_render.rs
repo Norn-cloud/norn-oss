@@ -138,6 +138,11 @@ struct Finding {
     location: Option<String>,
     message: String,
     witness: Option<String>,
+    advice: DiagnosticAdvice,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DiagnosticAdvice {
     fix: Option<String>,
     no_fix: Option<String>,
 }
@@ -189,8 +194,10 @@ fn finding(item: &Value, default_file: Option<&str>) -> Finding {
         location: location(item, default_file),
         message: str_field(item, "message").unwrap_or_default(),
         witness: item.get("witness").map(witness_summary),
-        fix: str_field(item, "fix").or(registry_fix),
-        no_fix: str_field(item, "no_fix").or(registry_no_fix),
+        advice: DiagnosticAdvice {
+            fix: str_field(item, "fix").or(registry_fix),
+            no_fix: str_field(item, "no_fix").or(registry_no_fix),
+        },
         code,
     }
 }
@@ -265,25 +272,37 @@ fn witness_summary(witness: &Value) -> String {
 
 /// One-line summaries of the additive analyses attached to an admitted report.
 struct Summaries {
-    obligations: Option<Value>,
+    admission: AdmissionSummaries,
+    review: ReviewSummaries,
+}
+
+struct ReviewSummaries {
     red_team: Option<Value>,
-    anchoring: Option<Value>,
-    structural_duplicates: Option<Value>,
     law_honesty: Option<Value>,
     grades: Option<Value>,
+}
+
+struct AdmissionSummaries {
+    obligations: Option<Value>,
+    anchoring: Option<Value>,
+    structural_duplicates: Option<Value>,
 }
 
 impl Summaries {
     fn of(report: &Value, law_honesty: Option<&[LawHonestyEntry]>, grades: Option<&Value>) -> Self {
         Self {
-            obligations: report.get("obligations").map(obligations_summary),
-            red_team: report.get("redTeam").map(red_team_summary),
-            anchoring: report.get("anchoring").map(anchoring_summary),
-            structural_duplicates: report
-                .get("structural")
-                .and_then(structural_duplicates_summary),
-            law_honesty: law_honesty.map(law_honesty_summary),
-            grades: grades.map(crate::check_grades::summary),
+            admission: AdmissionSummaries {
+                obligations: report.get("obligations").map(obligations_summary),
+                anchoring: report.get("anchoring").map(anchoring_summary),
+                structural_duplicates: report
+                    .get("structural")
+                    .and_then(structural_duplicates_summary),
+            },
+            review: ReviewSummaries {
+                red_team: report.get("redTeam").map(red_team_summary),
+                law_honesty: law_honesty.map(law_honesty_summary),
+                grades: grades.map(crate::check_grades::summary),
+            },
         }
     }
 }
@@ -421,8 +440,8 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
             object.insert("message".to_owned(), json!(item.message));
             for (key, value) in [
                 ("witness", &item.witness),
-                ("fix", &item.fix),
-                ("noFix", &item.no_fix),
+                ("fix", &item.advice.fix),
+                ("noFix", &item.advice.no_fix),
             ] {
                 if let Some(text) = value {
                     object.insert(key.to_owned(), json!(text));
@@ -435,15 +454,18 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
         "admitted": admitted,
         "receiptSha256": report.get("receiptSha256").cloned().unwrap_or(Value::Null),
         "diagnostics": diagnostics,
-        "obligationsSummary": summaries.obligations,
-        "redTeamSummary": summaries.red_team,
-        "lawHonestySummary": summaries.law_honesty,
-        "gradesSummary": summaries.grades,
+        "obligationsSummary": summaries.admission.obligations,
+        "redTeamSummary": summaries.review.red_team,
+        "lawHonestySummary": summaries.review.law_honesty,
+        "gradesSummary": summaries.review.grades,
     });
-    if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.anchoring) {
+    if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.admission.anchoring) {
         map.insert("anchoringSummary".to_owned(), anchoring.clone());
     }
-    if let (Some(map), Some(structural)) = (out.as_object_mut(), &summaries.structural_duplicates) {
+    if let (Some(map), Some(structural)) = (
+        out.as_object_mut(),
+        &summaries.admission.structural_duplicates,
+    ) {
         map.insert("structuralDuplicatesSummary".to_owned(), structural.clone());
     }
     out
@@ -510,7 +532,7 @@ fn unavailable_line(label: &str, summary: &Value) -> Option<String> {
 
 fn summary_lines(summaries: &Summaries) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(summary) = &summaries.obligations {
+    if let Some(summary) = &summaries.admission.obligations {
         lines.push(unavailable_line("obligations", summary).unwrap_or_else(|| {
             let total = summary
                 .get("totalGoals")
@@ -532,7 +554,7 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
             )
         }));
     }
-    if let Some(summary) = &summaries.red_team {
+    if let Some(summary) = &summaries.review.red_team {
         lines.push(unavailable_line("redTeam", summary).unwrap_or_else(|| {
             let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
             format!(
@@ -546,7 +568,7 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
             )
         }));
     }
-    if let Some(summary) = &summaries.anchoring {
+    if let Some(summary) = &summaries.admission.anchoring {
         lines.push(unavailable_line("anchoring", summary).unwrap_or_else(|| {
             let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
             format!(
@@ -560,7 +582,7 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
             )
         }));
     }
-    if let Some(summary) = &summaries.structural_duplicates {
+    if let Some(summary) = &summaries.admission.structural_duplicates {
         lines.push(
             unavailable_line("structuralDuplicates", summary).unwrap_or_else(|| {
                 let total = summary.get("unwaived").and_then(Value::as_u64).unwrap_or(0);
@@ -588,7 +610,7 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
             }),
         );
     }
-    if let Some(summary) = &summaries.law_honesty {
+    if let Some(summary) = &summaries.review.law_honesty {
         let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
         let laws = plural(usize::try_from(total).unwrap_or(usize::MAX), "law", "laws");
         lines.push(if total == 0 {
@@ -601,7 +623,7 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
             )
         });
     }
-    if let Some(summary) = &summaries.grades {
+    if let Some(summary) = &summaries.review.grades {
         lines.push(crate::check_grades::summary_line(summary));
     }
     lines
@@ -621,9 +643,9 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
         if let Some(witness) = &item.witness {
             lines.push(format!("  witness: {witness}"));
         }
-        if let Some(fix) = &item.fix {
+        if let Some(fix) = &item.advice.fix {
             lines.push(format!("  fix: {fix}"));
-        } else if let Some(no_fix) = &item.no_fix {
+        } else if let Some(no_fix) = &item.advice.no_fix {
             lines.push(format!("  no_fix: {no_fix}"));
         }
     }

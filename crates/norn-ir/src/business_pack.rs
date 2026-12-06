@@ -131,22 +131,9 @@ pub enum OntologyPackKind {
 pub struct CompositionPackRoot {
     pub pack_id: String,
     pub pack_version: String,
-    /// Omitted by IR `0.1` composition packs; newly authored packs emit it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "CompositionPackKind")]
-    pub pack_kind: Option<CompositionPackKind>,
-    /// Capabilities the pack provides.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "Vec<String>")]
-    pub provides: Option<Vec<String>>,
+    /// Pack kind and provided capabilities.
+    #[serde(flatten)]
+    pub classification: CompositionPackClassification,
     /// Non-empty list of the pack's artifacts.
     pub artifacts: Vec<PackArtifactRef>,
     /// Declarations in the retained scoped graph; omitted when there are none.
@@ -165,6 +152,28 @@ pub struct CompositionPackRoot {
     )]
     #[schemars(with = "JsonObject")]
     pub extensions: Option<JsonObject>,
+}
+
+/// Pack kind and provided capabilities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositionPackClassification {
+    /// Omitted by IR `0.1` composition packs; newly authored packs emit it.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "CompositionPackKind")]
+    pub pack_kind: Option<CompositionPackKind>,
+    /// Capabilities the pack provides.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<String>")]
+    pub provides: Option<Vec<String>>,
 }
 
 impl CompositionPackRoot {

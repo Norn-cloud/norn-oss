@@ -41,14 +41,20 @@ pub(crate) fn open(root: &Path, args: &Value) -> Result<ExploreSession, Refusal>
         fields.insert("pack".to_owned(), pack);
     }
     let test_args = TestArgs {
-        scenarios: Vec::new(),
-        org: None,
-        env: None,
-        base: Vec::new(),
-        source: None,
-        artifacts: None,
+        selection: super::scenario::ScenarioSelection {
+            scenarios: Vec::new(),
+            schema: false,
+        },
+        scope: super::scenario::ScenarioScope {
+            org: None,
+            env: None,
+        },
         json: false,
-        schema: false,
+        pack: crate::local::scenario::TestPack {
+            base: Vec::new(),
+            source: None,
+            artifacts: None,
+        },
     };
     let value = runtime(&fixture)?;
     let mut scenario = parse_scenario(&path, &value, &test_args).map_err(Refusal::invalid)?;
@@ -275,9 +281,9 @@ fn run_step(
         ScenarioStep::ListObjects(list) => {
             let scope = step_scope_query(scenario, &list.scope);
             let query = ObjectQueryParams {
-                limit: list.limit,
-                sort: list.sort,
-                filter: list.filter,
+                limit: list.query.limit,
+                sort: list.query.sort,
+                filter: list.query.filter,
                 after: None,
             };
             let page =

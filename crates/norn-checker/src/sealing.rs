@@ -92,7 +92,7 @@ fn validate_overlay_operations(
                             "sealing.overlay.sealed_mutation",
                             "sealed base nodes cannot be mutated without an exposed extension point",
                         )),
-                        Some(seal) if !seal.allows_mutation => Some((
+                        Some(seal) if !seal.allows_mutation.is_allowed() => Some((
                             "sealing.overlay.base_mutation_denied",
                             "base nodes are immutable unless an annotation explicitly allows direct mutation",
                         )),
@@ -325,7 +325,7 @@ fn authorized_extension_point<'a>(
 
 fn weakens_seal_policy(previous: &SealAnnotation, upgraded: &SealAnnotation) -> bool {
     !upgraded.sealed
-        || (!previous.allows_mutation && upgraded.allows_mutation)
+        || (!previous.allows_mutation.is_allowed() && upgraded.allows_mutation.is_allowed())
         || previous
             .scope_capabilities
             .iter()
@@ -562,7 +562,7 @@ mod tests {
             node_id: "retail.StockLedger.quantity".to_string(),
             node_kind: SealableNodeKind::Field,
             sealed: true,
-            allows_mutation: false,
+            allows_mutation: norn_ir::sealing::SealMutationPolicy::Forbidden,
             extension_point_ids: vec![],
             scope_capabilities: vec!["retail.stock_ledger.extension".to_string()],
         }
@@ -740,7 +740,7 @@ mod tests {
         );
         assert!(!denied_result.ok);
 
-        denied.allows_mutation = true;
+        denied.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
         let allowed = validate_customization_overlay(&[denied], &[], &[mutation]);
         assert!(allowed.ok, "{:?}", allowed.diagnostics);
     }
@@ -779,7 +779,7 @@ mod tests {
             .extension_point_ids
             .push("retail.StockLedger.unsafe".to_string());
         let mut mutation_enabled = previous.clone();
-        mutation_enabled.allows_mutation = true;
+        mutation_enabled.allows_mutation = norn_ir::sealing::SealMutationPolicy::Allowed;
 
         for candidate in [capabilities_removed, extension_added, mutation_enabled] {
             let result =

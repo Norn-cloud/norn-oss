@@ -243,8 +243,10 @@ pub fn entry(entry_id: &str) -> Option<WidgetCatalogEntry> {
             .cloned()
             .map(WidgetBehavior)
             .collect(),
-        density: None,
-        renders: None,
+        rendering: norn_ir::widget_ux::WidgetCatalogRendering {
+            density: None,
+            renders: None,
+        },
         handles: Vec::new(),
     })
 }

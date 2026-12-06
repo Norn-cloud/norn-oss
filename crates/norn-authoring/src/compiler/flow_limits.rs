@@ -55,6 +55,17 @@ pub struct StepLimits {
     pub step: String,
     /// Durable step kind.
     pub kind: StepLimitKind,
+    #[serde(flatten)]
+    pub operation: PerformLimits,
+    /// Timer duration in milliseconds for `sleep` steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_millis: Option<f64>,
+}
+
+/// Function invocation and retry budget for a durable step.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerformLimits {
     /// Target function `<id>@<version>` for `perform` steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
@@ -64,9 +75,6 @@ pub struct StepLimits {
     /// Ordered retry timer delays in milliseconds for `perform` steps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_delays_millis: Option<Vec<f64>>,
-    /// Timer duration in milliseconds for `sleep` steps.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timer_millis: Option<f64>,
 }
 
 /// Result of checking one flow metric against its configured ceiling.
@@ -112,9 +120,11 @@ fn walk_steps(steps: &[Step], out: &mut Vec<StepLimits>) {
             Step::Perform(p) => out.push(StepLimits {
                 step: p.step.clone(),
                 kind: StepLimitKind::Perform,
-                function: Some(format!("{}@{}", p.func.id, p.func.version)),
-                max_attempts: Some(1),
-                retry_delays_millis: Some(Vec::new()),
+                operation: PerformLimits {
+                    function: Some(format!("{}@{}", p.func.id, p.func.version)),
+                    max_attempts: Some(1),
+                    retry_delays_millis: Some(Vec::new()),
+                },
                 timer_millis: None,
             }),
             Step::Retry {
@@ -128,18 +138,22 @@ fn walk_steps(steps: &[Step], out: &mut Vec<StepLimits>) {
                 out.push(StepLimits {
                     step: perform.step.clone(),
                     kind: StepLimitKind::Perform,
-                    function: Some(format!("{}@{}", perform.func.id, perform.func.version)),
-                    max_attempts: Some(recurs.saturating_add(1)),
-                    retry_delays_millis: Some(delays),
+                    operation: PerformLimits {
+                        function: Some(format!("{}@{}", perform.func.id, perform.func.version)),
+                        max_attempts: Some(recurs.saturating_add(1)),
+                        retry_delays_millis: Some(delays),
+                    },
                     timer_millis: None,
                 });
             }
             Step::Sleep { step, millis, .. } => out.push(StepLimits {
                 step: step.clone(),
                 kind: StepLimitKind::Sleep,
-                function: None,
-                max_attempts: None,
-                retry_delays_millis: None,
+                operation: PerformLimits {
+                    function: None,
+                    max_attempts: None,
+                    retry_delays_millis: None,
+                },
                 timer_millis: Some(*millis),
             }),
             Step::Route {
@@ -226,7 +240,7 @@ pub fn flow_limits(def: &FlowDef, artifacts: &[Value], profile: &LimitsProfile) 
     let mut max_timer_millis = 0.0_f64;
     let mut max_recurs: u32 = 0;
     for s in &steps {
-        if let Some(delays) = &s.retry_delays_millis {
+        if let Some(delays) = &s.operation.retry_delays_millis {
             for &d in delays {
                 if d > max_timer_millis {
                     max_timer_millis = d;
@@ -238,7 +252,7 @@ pub fn flow_limits(def: &FlowDef, artifacts: &[Value], profile: &LimitsProfile) 
         {
             max_timer_millis = t;
         }
-        if let Some(attempts) = s.max_attempts {
+        if let Some(attempts) = s.operation.max_attempts {
             max_recurs = max_recurs.max(attempts.saturating_sub(1));
         }
     }
@@ -333,9 +347,9 @@ pub fn render_flow_limits(limits: &[FlowLimits]) -> String {
         for s in &f.steps {
             match s.kind {
                 StepLimitKind::Perform => {
-                    let func = s.function.as_deref().unwrap_or("");
-                    let attempts = s.max_attempts.unwrap_or(1);
-                    let retry_note = match &s.retry_delays_millis {
+                    let func = s.operation.function.as_deref().unwrap_or("");
+                    let attempts = s.operation.max_attempts.unwrap_or(1);
+                    let retry_note = match &s.operation.retry_delays_millis {
                         Some(delays) if !delays.is_empty() => {
                             let joined = delays
                                 .iter()

@@ -95,16 +95,22 @@ struct WireObjective {
 struct WireStage {
     tier: String,
     label: String,
-    #[serde(default)]
-    sense: Option<String>,
-    #[serde(default)]
-    constant: Option<f64>,
+    #[serde(flatten)]
+    inline: WireInlineObjective,
     #[serde(default)]
     terms: Option<BTreeMap<String, f64>>,
     #[serde(default)]
     objective: Option<WireObjective>,
     #[serde(default, alias = "epsilonTolerance")]
     epsilon_tolerance: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireInlineObjective {
+    #[serde(default)]
+    sense: Option<String>,
+    #[serde(default)]
+    constant: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,28 +151,52 @@ struct WireDecisionEconomics {
     decision_id: String,
     #[serde(default)]
     kind: Option<String>,
-    #[serde(default, alias = "falsePositiveCost")]
-    false_positive_cost: Option<f64>,
-    #[serde(default, alias = "falseNegativeCost")]
-    false_negative_cost: Option<f64>,
-    #[serde(default)]
-    threshold: Option<f64>,
-    #[serde(default, alias = "underageCost")]
-    underage_cost: Option<f64>,
-    #[serde(default, alias = "overageCost")]
-    overage_cost: Option<f64>,
-    #[serde(default, alias = "criticalFractile")]
-    critical_fractile: Option<f64>,
+    #[serde(flatten)]
+    binary: WireBinaryEconomics,
+    #[serde(flatten)]
+    inventory: WireInventoryEconomics,
+    #[serde(flatten)]
+    safety: WireSafetyFields,
+    #[serde(flatten)]
+    flat_safety: WireFlatSafetyFloor,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireSafetyFields {
     #[serde(default, alias = "safetyFloor")]
     safety_floor: Option<WireSafetyFloor>,
+    #[serde(default)]
+    rationale: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireFlatSafetyFloor {
     #[serde(default)]
     tier: Option<String>,
     #[serde(default, alias = "enforcedValue")]
     enforced_value: Option<f64>,
     #[serde(default, alias = "overridesExpectedCostValue")]
     overrides_expected_cost_value: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireInventoryEconomics {
+    #[serde(default, alias = "underageCost")]
+    underage_cost: Option<f64>,
+    #[serde(default, alias = "overageCost")]
+    overage_cost: Option<f64>,
+    #[serde(default, alias = "criticalFractile")]
+    critical_fractile: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireBinaryEconomics {
+    #[serde(default, alias = "falsePositiveCost")]
+    false_positive_cost: Option<f64>,
+    #[serde(default, alias = "falseNegativeCost")]
+    false_negative_cost: Option<f64>,
     #[serde(default)]
-    rationale: Option<String>,
+    threshold: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -176,12 +206,30 @@ struct WireSolverConfig {
     max_simplex_iterations: Option<usize>,
     #[serde(default, alias = "maxBnbNodes")]
     max_bnb_nodes: Option<usize>,
-    #[serde(default, alias = "feasibilityTolerance")]
-    feasibility_tolerance: Option<f64>,
-    #[serde(default, alias = "integralityTolerance")]
-    integrality_tolerance: Option<f64>,
-    #[serde(default, alias = "optimalityTolerance")]
-    optimality_tolerance: Option<f64>,
+    #[serde(flatten)]
+    tolerances: WireSolverTolerances,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireSolverTolerances {
+    #[serde(
+        default,
+        rename = "feasibility_tolerance",
+        alias = "feasibilityTolerance"
+    )]
+    feasibility: Option<f64>,
+    #[serde(
+        default,
+        rename = "integrality_tolerance",
+        alias = "integralityTolerance"
+    )]
+    integrality: Option<f64>,
+    #[serde(
+        default,
+        rename = "optimality_tolerance",
+        alias = "optimalityTolerance"
+    )]
+    optimality: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,10 +241,8 @@ struct WireProblem {
     variables: Vec<WireVariable>,
     #[serde(default)]
     constraints: Vec<WireConstraint>,
-    #[serde(default)]
-    objective: Option<WireObjective>,
-    #[serde(default)]
-    stages: Vec<WireStage>,
+    #[serde(flatten)]
+    objectives: WireObjectives,
     #[serde(default, alias = "cvarConstraints")]
     cvar_constraints: Vec<WireCvarConstraint>,
     #[serde(default, alias = "decisionEconomics")]
@@ -205,28 +251,22 @@ struct WireProblem {
     config: Option<WireSolverConfig>,
     #[serde(default, alias = "decisionId")]
     decision_id: String,
-    #[serde(default, alias = "falsePositiveCost")]
-    false_positive_cost: Option<f64>,
-    #[serde(default, alias = "falseNegativeCost")]
-    false_negative_cost: Option<f64>,
+    #[serde(flatten)]
+    binary: WireBinaryEconomics,
+    #[serde(flatten)]
+    inventory: WireInventoryEconomics,
+    #[serde(flatten)]
+    safety: WireSafetyFields,
+    #[serde(flatten)]
+    flat_safety: WireFlatSafetyFloor,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WireObjectives {
     #[serde(default)]
-    threshold: Option<f64>,
-    #[serde(default, alias = "underageCost")]
-    underage_cost: Option<f64>,
-    #[serde(default, alias = "overageCost")]
-    overage_cost: Option<f64>,
-    #[serde(default, alias = "criticalFractile")]
-    critical_fractile: Option<f64>,
-    #[serde(default, alias = "safetyFloor")]
-    safety_floor: Option<WireSafetyFloor>,
+    objective: Option<WireObjective>,
     #[serde(default)]
-    tier: Option<String>,
-    #[serde(default, alias = "enforcedValue")]
-    enforced_value: Option<f64>,
-    #[serde(default, alias = "overridesExpectedCostValue")]
-    overrides_expected_cost_value: Option<f64>,
-    #[serde(default)]
-    rationale: Option<String>,
+    stages: Vec<WireStage>,
 }
 
 impl WireProblem {
@@ -237,17 +277,10 @@ impl WireProblem {
         WireDecisionEconomics {
             decision_id: self.decision_id,
             kind: self.kind,
-            false_positive_cost: self.false_positive_cost,
-            false_negative_cost: self.false_negative_cost,
-            threshold: self.threshold,
-            underage_cost: self.underage_cost,
-            overage_cost: self.overage_cost,
-            critical_fractile: self.critical_fractile,
-            safety_floor: self.safety_floor,
-            tier: self.tier,
-            enforced_value: self.enforced_value,
-            overrides_expected_cost_value: self.overrides_expected_cost_value,
-            rationale: self.rationale,
+            binary: self.binary,
+            inventory: self.inventory,
+            safety: self.safety,
+            flat_safety: self.flat_safety,
         }
     }
 }
@@ -385,7 +418,7 @@ fn infer_problem_kind(wire: &WireProblem) -> &str {
     {
         return "economics";
     }
-    if wire.stages.len() > 1 {
+    if wire.objectives.stages.len() > 1 {
         return "lexicographic_milp";
     }
     let has_discrete = wire.variables.iter().any(|v| {
@@ -404,9 +437,15 @@ fn build_solver_config(wire: Option<&WireSolverConfig>) -> SolverConfig {
             .max_simplex_iterations
             .unwrap_or(cfg.max_simplex_iterations);
         cfg.max_bnb_nodes = w.max_bnb_nodes.unwrap_or(cfg.max_bnb_nodes);
-        cfg.feasibility_tolerance = w.feasibility_tolerance.unwrap_or(cfg.feasibility_tolerance);
-        cfg.integrality_tolerance = w.integrality_tolerance.unwrap_or(cfg.integrality_tolerance);
-        cfg.optimality_tolerance = w.optimality_tolerance.unwrap_or(cfg.optimality_tolerance);
+        cfg.feasibility_tolerance = w
+            .tolerances
+            .feasibility
+            .unwrap_or(cfg.feasibility_tolerance);
+        cfg.integrality_tolerance = w
+            .tolerances
+            .integrality
+            .unwrap_or(cfg.integrality_tolerance);
+        cfg.optimality_tolerance = w.tolerances.optimality.unwrap_or(cfg.optimality_tolerance);
     }
     cfg
 }
@@ -509,13 +548,13 @@ fn lower_stage_objective(stage: &WireStage) -> Result<LinearObjective, String> {
             constant: obj.constant.unwrap_or(0.0),
         });
     }
-    let Some(sense_raw) = &stage.sense else {
+    let Some(sense_raw) = &stage.inline.sense else {
         return Err(format!("stage `{}` is missing `sense`", stage.label));
     };
     Ok(LinearObjective {
         sense: parse_objective_sense(sense_raw)?,
         terms: stage.terms.clone().unwrap_or_default(),
-        constant: stage.constant.unwrap_or(0.0),
+        constant: stage.inline.constant.unwrap_or(0.0),
     })
 }
 
@@ -545,11 +584,11 @@ fn derive_economics(
 ) -> Result<DecisionEconomicsPolicy, EconomicsRefusal> {
     let _ = (
         &wire.kind,
-        wire.threshold,
-        wire.critical_fractile,
-        wire.overrides_expected_cost_value,
+        wire.binary.threshold,
+        wire.inventory.critical_fractile,
+        wire.flat_safety.overrides_expected_cost_value,
     );
-    let safety_floor = if let Some(floor) = &wire.safety_floor {
+    let safety_floor = if let Some(floor) = &wire.safety.safety_floor {
         let tier = parse_priority_tier(&floor.tier).map_err(|_err| {
             EconomicsRefusal::InvalidSafetyFloorTier {
                 tier: PriorityTier::OperationalTarget,
@@ -560,9 +599,11 @@ fn derive_economics(
             enforced_value: floor.enforced_value,
             rationale: floor.rationale.clone(),
         })
-    } else if let (Some(tier_raw), Some(val), Some(rationale)) =
-        (&wire.tier, wire.enforced_value, &wire.rationale)
-    {
+    } else if let (Some(tier_raw), Some(val), Some(rationale)) = (
+        &wire.flat_safety.tier,
+        wire.flat_safety.enforced_value,
+        &wire.safety.rationale,
+    ) {
         let tier = parse_priority_tier(tier_raw).map_err(|_err| {
             EconomicsRefusal::InvalidSafetyFloorTier {
                 tier: PriorityTier::OperationalTarget,
@@ -579,10 +620,14 @@ fn derive_economics(
 
     DecisionEconomicsPolicy::derive(&DecisionEconomicsInput {
         decision_id: wire.decision_id.clone(),
-        false_positive_cost: wire.false_positive_cost,
-        false_negative_cost: wire.false_negative_cost,
-        underage_cost: wire.underage_cost,
-        overage_cost: wire.overage_cost,
+        binary_costs: norn_checker_wasm::optimization::BinaryDecisionCosts {
+            false_positive_cost: wire.binary.false_positive_cost,
+            false_negative_cost: wire.binary.false_negative_cost,
+        },
+        inventory_costs: norn_checker_wasm::optimization::InventoryDecisionCosts {
+            underage_cost: wire.inventory.underage_cost,
+            overage_cost: wire.inventory.overage_cost,
+        },
         safety_floor,
     })
 }
@@ -644,7 +689,8 @@ fn solve_single_objective(
 ) -> Result<OptimizationReceipt, String> {
     let variables = lower_variables(&wire.variables)?;
     let constraints = lower_constraints(&wire.constraints)?;
-    let objective = lower_single_objective(wire.objective.as_ref(), &wire.stages)?;
+    let objective =
+        lower_single_objective(wire.objectives.objective.as_ref(), &wire.objectives.stages)?;
     if is_milp {
         let mut milp = MilpProblem {
             variables,
@@ -679,6 +725,7 @@ fn solve_wire_lexicographic(
     config: SolverConfig,
 ) -> Result<OptimizationReceipt, String> {
     let lowered_stages = wire
+        .objectives
         .stages
         .iter()
         .map(|s| {

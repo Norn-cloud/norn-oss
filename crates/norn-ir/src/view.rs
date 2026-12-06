@@ -503,22 +503,9 @@ pub struct ViewIrPayload {
     pub calc: CalcExpr,
     pub output_schema: JsonObject,
     pub maintenance: ViewMaintenance,
-    /// VIEW-MAT-1: how a `materialized` transform refreshes; `on_read` when
-    /// absent. Only a materialized transform may declare it.
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "ViewRefresh")]
-    pub refresh: Option<ViewRefresh>,
-    #[serde(
-        default,
-        deserialize_with = "present_non_null",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schemars(with = "TemporalScope")]
-    pub temporal_scope: Option<TemporalScope>,
+    /// Refresh cadence and temporal scope of the view.
+    #[serde(flatten)]
+    pub refresh_policy: ViewRefreshPolicy,
     /// Scope dimensions the caller must supply (fail closed). Optional; when
     /// present, a non-empty list of non-empty strings (checker rule).
     #[serde(
@@ -536,4 +523,26 @@ pub struct ViewIrPayload {
     )]
     #[schemars(with = "JsonObject")]
     pub extensions: Option<JsonObject>,
+}
+
+/// Refresh cadence and temporal scope of the view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewRefreshPolicy {
+    /// VIEW-MAT-1: how a `materialized` transform refreshes; `on_read` when
+    /// absent. Only a materialized transform may declare it.
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ViewRefresh")]
+    pub refresh: Option<ViewRefresh>,
+    #[serde(
+        default,
+        deserialize_with = "present_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "TemporalScope")]
+    pub temporal_scope: Option<TemporalScope>,
 }

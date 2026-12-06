@@ -105,7 +105,7 @@ pub(crate) async fn execute(
     tenant: TenantId,
     call: &EngineCall,
 ) -> EngineAnswer {
-    if let Some(url) = config.olap_url.as_deref() {
+    if let Some(url) = config.external_olap.url.as_deref() {
         return execute_http(url, http, call).await;
     }
     if let Some(embedded) = embedded {

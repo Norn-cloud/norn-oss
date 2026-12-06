@@ -27,8 +27,7 @@ use super::{
 
 /// Scope and tool options used when compiling `.ts` base packs.
 pub(crate) struct BasePackScope<'a> {
-    pub(crate) org: Option<&'a str>,
-    pub(crate) env: Option<&'a str>,
+    pub(crate) scope: super::ExplicitScope<'a>,
     pub(crate) forbid_unsafe_zen: bool,
     pub(crate) tool_root: Option<&'a Path>,
     pub(crate) boundary_root: Option<&'a Path>,
@@ -171,8 +170,10 @@ fn load_pinned_base_pack(
                     forbid_unsafe_zen: scope.forbid_unsafe_zen,
                     tool_root: scope.tool_root,
                     boundary_root: scope.boundary_root,
-                    allow_empty: false,
-                    provenance_root: None,
+                    sources: crate::authoring::CompileSourceOptions {
+                        allow_empty: false,
+                        provenance_root: None,
+                    },
                 };
                 let compiled = compile_single_file_pinned(
                     &parent_dir,
@@ -212,8 +213,10 @@ fn load_base_directory(
             forbid_unsafe_zen: scope.forbid_unsafe_zen,
             tool_root: scope.tool_root,
             boundary_root: scope.boundary_root,
-            allow_empty: false,
-            provenance_root: None,
+            sources: crate::authoring::CompileSourceOptions {
+                allow_empty: false,
+                provenance_root: None,
+            },
         };
         let compiled = compile_directory_pinned(root_dir, Some(&app_manifest), &opts, budget)?;
         return push_json_artifacts(root_dir.display_path(), &compiled, out)
@@ -243,8 +246,10 @@ fn load_base_directory(
             forbid_unsafe_zen: scope.forbid_unsafe_zen,
             tool_root: scope.tool_root,
             boundary_root: scope.boundary_root,
-            allow_empty: false,
-            provenance_root: None,
+            sources: crate::authoring::CompileSourceOptions {
+                allow_empty: false,
+                provenance_root: None,
+            },
         };
         let compiled = compile_directory_pinned(root_dir, None, &opts, budget)?;
         return push_json_artifacts(root_dir.display_path(), &compiled, out)
@@ -281,7 +286,7 @@ fn require_base_compile_scope<'a>(
     manifest: Option<&'a super::NornAppManifest>,
     scope: &'a BasePackScope<'a>,
 ) -> Result<(&'a str, &'a str), AuthoringFailure> {
-    if let (Some(org), Some(env)) = (scope.org, scope.env) {
+    if let (Some(org), Some(env)) = (scope.scope.org, scope.scope.env) {
         return Ok((org, env));
     }
     if let Some(app) = manifest
@@ -572,8 +577,7 @@ export const Item = Norn.type({
             source: scratch.path(),
             context: None,
             base: &[],
-            org: None,
-            env: None,
+            scope: crate::authoring::ExplicitScope::default(),
             forbid_unsafe_zen: false,
             tool_root: Some(&ts_root),
             boundary_root: None,
@@ -599,8 +603,7 @@ export const Item = Norn.type({
             source: scratch.path(),
             context: None,
             base: &[],
-            org: None,
-            env: None,
+            scope: crate::authoring::ExplicitScope::default(),
             forbid_unsafe_zen: false,
             tool_root: None,
             boundary_root: None,
@@ -622,19 +625,19 @@ export const Item = Norn.type({
         let context_path = scratch.write("context.json", "{}")?;
 
         let out = run_check_args(&CheckArgs {
-            artifacts: Some(crm_ir),
-            context: Some(context_path),
-            base: vec![core_units],
-            source: None,
-            org: None,
-            env: None,
-            forbid_unsafe_zen: false,
-            forbid_unscoped_reads: false,
-            forbid_structural_duplicates: false,
+            artifact_input: crate::CheckArtifactArgs {
+                artifacts: Some(crm_ir),
+                context: Some(context_path),
+                base: vec![core_units],
+                forbid_structural_duplicates: false,
+            },
+            source_input: crate::CheckSourceArgs::default(),
+            scope: crate::CheckScopeArgs::default(),
             strict_anchoring: false,
-            tool_root: None,
-            format: crate::check_render::CheckFormat::Json,
-            json: false,
+            output: crate::CheckOutputArgs {
+                format: crate::check_render::CheckFormat::Json,
+                json: false,
+            },
         });
         assert_eq!(
             out.exit_code, 0,

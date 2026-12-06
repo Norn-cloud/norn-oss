@@ -36,16 +36,30 @@ pub struct SafetyFloorOverride {
 pub struct DecisionEconomicsInput {
     /// Stable identifier of the decision rule or policy being derived.
     pub decision_id: String,
-    /// Cost of a false positive (`C_FP > 0`) for binary classification/action.
-    pub false_positive_cost: Option<f64>,
-    /// Cost of a false negative (`C_FN > 0`) for binary classification/action.
-    pub false_negative_cost: Option<f64>,
+    /// Costs of false positives and false negatives.
+    pub binary_costs: BinaryDecisionCosts,
+    /// Costs of underage and overage.
+    pub inventory_costs: InventoryDecisionCosts,
+    /// Optional non-compensatory safety floor overriding expected-cost optima.
+    pub safety_floor: Option<SafetyFloorOverride>,
+}
+
+/// Costs of underage and overage.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InventoryDecisionCosts {
     /// Underage / stockout cost per unit (`C_u > 0`) for Newsvendor sizing.
     pub underage_cost: Option<f64>,
     /// Overage / excess holding cost per unit (`C_o > 0`) for Newsvendor sizing.
     pub overage_cost: Option<f64>,
-    /// Optional non-compensatory safety floor overriding expected-cost optima.
-    pub safety_floor: Option<SafetyFloorOverride>,
+}
+
+/// Costs of false positives and false negatives.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BinaryDecisionCosts {
+    /// Cost of a false positive (`C_FP > 0`) for binary classification/action.
+    pub false_positive_cost: Option<f64>,
+    /// Cost of a false negative (`C_FN > 0`) for binary classification/action.
+    pub false_negative_cost: Option<f64>,
 }
 
 /// Fail-closed refusal when asymmetric decision economics are missing or malformed.
@@ -172,8 +186,10 @@ impl DecisionEconomicsPolicy {
             validate_safety_floor(floor)?;
         }
 
-        let has_bayes = input.false_positive_cost.is_some() || input.false_negative_cost.is_some();
-        let has_newsvendor = input.underage_cost.is_some() || input.overage_cost.is_some();
+        let has_bayes = input.binary_costs.false_positive_cost.is_some()
+            || input.binary_costs.false_negative_cost.is_some();
+        let has_newsvendor = input.inventory_costs.underage_cost.is_some()
+            || input.inventory_costs.overage_cost.is_some();
 
         if has_bayes && has_newsvendor {
             return Err(EconomicsRefusal::AmbiguousCostModel {
@@ -183,9 +199,10 @@ impl DecisionEconomicsPolicy {
         }
 
         if has_bayes {
-            let (Some(false_alarm_cost), Some(missed_event_cost)) =
-                (input.false_positive_cost, input.false_negative_cost)
-            else {
+            let (Some(false_alarm_cost), Some(missed_event_cost)) = (
+                input.binary_costs.false_positive_cost,
+                input.binary_costs.false_negative_cost,
+            ) else {
                 return Err(EconomicsRefusal::AmbiguousCostModel {
                     decision_id: input.decision_id.clone(),
                     reason: "binary Bayes threshold requires both false_positive_cost and false_negative_cost",
@@ -200,7 +217,10 @@ impl DecisionEconomicsPolicy {
         }
 
         if has_newsvendor {
-            let (Some(underage), Some(overage)) = (input.underage_cost, input.overage_cost) else {
+            let (Some(underage), Some(overage)) = (
+                input.inventory_costs.underage_cost,
+                input.inventory_costs.overage_cost,
+            ) else {
                 return Err(EconomicsRefusal::AmbiguousCostModel {
                     decision_id: input.decision_id.clone(),
                     reason: "Newsvendor quantile requires both underage_cost and overage_cost",

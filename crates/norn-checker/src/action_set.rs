@@ -2719,7 +2719,7 @@ fn quantity_effect_findings(
         )
     );
     if !supported
-        || !root.ledgered
+        || !root.ledgered.appends_event()
         || !root.scope_required.iter().any(|s| s == "orgId")
         || !root.scope_required.iter().any(|s| s == "environmentId")
         || !identity(&effect.ledger_id)

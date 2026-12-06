@@ -201,6 +201,22 @@ pub(crate) const fn admission_floor(channel: &[RivetkitRelease]) -> u32 {
     floor
 }
 
+/// Whether the configured profile could be resolved.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfileAdmission {
+    /// A valid profile was configured or the default applies.
+    #[default]
+    Valid,
+    /// The environment requested an invalid profile.
+    Invalid,
+}
+
+impl From<bool> for ProfileAdmission {
+    fn from(invalid: bool) -> Self {
+        if invalid { Self::Invalid } else { Self::Valid }
+    }
+}
+
 /// Everything the host reads from its environment.
 #[derive(Clone, Default)]
 pub struct HostConfig {
@@ -209,39 +225,20 @@ pub struct HostConfig {
     pub profile: HostProfile,
     /// Set when `NORN_HOST_PROFILE` carried an unrecognized value: the gate
     /// and cell open fail closed instead of falling back to `standard`.
-    pub profile_invalid: bool,
-    /// `NORN_HOST_ISSUER`: the token issuer; required without `fixtures`.
-    pub issuer: Option<String>,
-    /// `NORN_HOST_JWKS_URL`: the issuer's pinned key document.
-    pub jwks_url: Option<String>,
-    /// `NORN_LINEAGE_KEY`: the stage secret for lineage handles.
-    pub lineage_key: Option<String>,
-    /// `NORN_CHECKPOINT_KEY`: the stage secret (64 hex chars) authenticating open checkpoints.
-    pub checkpoint_key: Option<String>,
+    pub profile_admission: ProfileAdmission,
+    /// Token issuer and its pinned keys.
+    pub authentication: HostAuthentication,
+    /// Secrets used for lineage and checkpoint authentication.
+    pub storage_secrets: StorageSecrets,
     /// `NORN_SOURCES`: the cell's source connections (JSON array).
     pub sources: String,
     /// The variables the connections read (`NORN_SECRET_*`, `NORN_S3_*`,
     /// `NORN_SOURCE_ALLOWED_HOSTS`), as one JSON object.
     pub connect_vars: String,
-    /// `NORN_OLAP_URL`: optional external tenant analytics engine sidecar.
-    /// When unset and built with `datafusion`, the host runs `DataFusion` in-process.
-    pub olap_url: Option<String>,
-    /// `NORN_OLAP_SIGNING_KEY`: the key the cell mints its per-call engine
-    /// credentials with (OLAP-CRED-1) when `NORN_OLAP_URL` is set. Not a
-    /// connection variable, so no connector ever sees it.
-    pub olap_signing_key: Option<String>,
-    /// `NORN_OLAP_ENGINE`: the analytics engine the deployment runs
-    /// (`datafusion`, the default, or `duckdb`); only its answers count.
-    pub olap_engine: Option<String>,
-    /// `NORN_OLAP_DATA`: directory for embedded `DataFusion` tenant catalogs
-    /// and spill files; defaults to `<temp_dir>/norn-rivet-olap`.
-    pub olap_data: Option<PathBuf>,
-    /// `NORN_OLAP_MEMORY_LIMIT`: memory bound for embedded `DataFusion`
-    /// (default `512MB`).
-    pub olap_memory_limit: Option<String>,
-    /// `NORN_OLAP_THREADS`: worker thread budget for embedded `DataFusion`
-    /// (default `2`).
-    pub olap_threads: Option<u32>,
+    /// Deployment analytics endpoint, signing key, and engine selection.
+    pub external_olap: ExternalOlap,
+    /// Storage and resource settings for embedded analytics.
+    pub embedded_olap_settings: EmbeddedOlap,
     /// `NORN_STAGE`.
     pub stage: Option<String>,
     /// `NORN_TENANT_ENVIRONMENTS`.
@@ -253,6 +250,64 @@ pub struct HostConfig {
     /// The conformance seams are served: a `conformance` build with
     /// `NORN_STAGE=test` and `NORN_CONFORMANCE=synthetic`.
     pub conformance: bool,
+}
+
+/// Storage and resource settings for embedded analytics.
+#[derive(Clone, Default)]
+pub struct EmbeddedOlap {
+    /// `NORN_OLAP_DATA`: directory for embedded `DataFusion` tenant catalogs
+    /// and spill files; defaults to `<temp_dir>/norn-rivet-olap`.
+    pub data_dir: Option<PathBuf>,
+    /// `NORN_OLAP_MEMORY_LIMIT`: memory bound for embedded `DataFusion`
+    /// (default `512MB`).
+    pub memory_limit: Option<String>,
+    /// `NORN_OLAP_THREADS`: worker thread budget for embedded `DataFusion`
+    /// (default `2`).
+    pub threads: Option<u32>,
+}
+
+/// Deployment analytics endpoint, signing key, and engine selection.
+#[derive(Clone, Default)]
+pub struct ExternalOlap {
+    /// `NORN_OLAP_URL`: optional external tenant analytics engine sidecar.
+    /// When unset and built with `datafusion`, the host runs `DataFusion` in-process.
+    pub url: Option<String>,
+    /// `NORN_OLAP_SIGNING_KEY`: the key the cell mints its per-call engine
+    /// credentials with (OLAP-CRED-1) when `NORN_OLAP_URL` is set. Not a
+    /// connection variable, so no connector ever sees it.
+    pub signing_key: Option<String>,
+    /// `NORN_OLAP_ENGINE`: the analytics engine the deployment runs
+    /// (`datafusion`, the default, or `duckdb`); only its answers count.
+    pub engine: Option<String>,
+}
+
+/// Secrets used for lineage and checkpoint authentication.
+#[derive(Clone, Default)]
+pub struct StorageSecrets {
+    /// `NORN_LINEAGE_KEY`: the stage secret for lineage handles.
+    pub lineage_key: Option<String>,
+    /// `NORN_CHECKPOINT_KEY`: the stage secret (64 hex chars) authenticating open checkpoints.
+    pub checkpoint_key: Option<String>,
+}
+
+/// Token issuer and its pinned keys.
+#[derive(Clone, Default)]
+pub struct HostAuthentication {
+    /// `NORN_HOST_ISSUER`: the token issuer; required without `fixtures`.
+    pub issuer: Option<String>,
+    /// `NORN_HOST_JWKS_URL`: the issuer's pinned key document.
+    pub jwks_url: Option<String>,
+}
+
+impl HostAuthentication {
+    /// Build token authentication with an explicit issuer and pinned key URL.
+    #[must_use]
+    pub const fn pinned(issuer: String, jwks_url: String) -> Self {
+        Self {
+            issuer: Some(issuer),
+            jwks_url: Some(jwks_url),
+        }
+    }
 }
 
 /// What the cell needs to call the tenant analytics engine.
@@ -269,15 +324,16 @@ impl HostConfig {
     #[must_use]
     pub fn olap(&self) -> Olap {
         Olap {
-            signing_key: self.olap_signing_key.clone(),
-            engine: self.olap_engine.clone(),
+            signing_key: self.external_olap.signing_key.clone(),
+            engine: self.external_olap.engine.clone(),
         }
     }
 
     /// Directory holding embedded `DataFusion` tenant catalogs and spill files.
     #[must_use]
     pub fn olap_data_dir(&self) -> PathBuf {
-        self.olap_data
+        self.embedded_olap_settings
+            .data_dir
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("norn-rivet-olap"))
     }
@@ -285,7 +341,8 @@ impl HostConfig {
     /// Memory bound for embedded `DataFusion`.
     #[must_use]
     pub fn olap_memory_limit(&self) -> &str {
-        self.olap_memory_limit
+        self.embedded_olap_settings
+            .memory_limit
             .as_deref()
             .unwrap_or(DEFAULT_OLAP_MEMORY_LIMIT)
     }
@@ -293,7 +350,8 @@ impl HostConfig {
     /// Worker thread budget for embedded `DataFusion`.
     #[must_use]
     pub fn olap_threads(&self) -> u32 {
-        self.olap_threads
+        self.embedded_olap_settings
+            .threads
             .filter(|threads| *threads > 0)
             .unwrap_or(DEFAULT_OLAP_THREADS)
     }
@@ -302,9 +360,10 @@ impl HostConfig {
     #[must_use]
     pub fn embedded_olap(&self) -> bool {
         cfg!(feature = "datafusion")
-            && self.olap_url.is_none()
+            && self.external_olap.url.is_none()
             && self
-                .olap_engine
+                .external_olap
+                .engine
                 .as_deref()
                 .filter(|name| !name.is_empty())
                 .is_none_or(|name| name == "datafusion")
@@ -315,13 +374,19 @@ impl std::fmt::Debug for HostConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostConfig")
             .field("profile", &self.profile)
-            .field("profile_invalid", &self.profile_invalid)
-            .field("issuer", &self.issuer)
-            .field("jwks_url", &self.jwks_url)
-            .field("olap_url", &self.olap_url)
-            .field("olap_data", &self.olap_data)
-            .field("olap_memory_limit", &self.olap_memory_limit)
-            .field("olap_threads", &self.olap_threads)
+            .field(
+                "profile_invalid",
+                &(self.profile_admission == ProfileAdmission::Invalid),
+            )
+            .field("issuer", &self.authentication.issuer)
+            .field("jwks_url", &self.authentication.jwks_url)
+            .field("olap_url", &self.external_olap.url)
+            .field("olap_data", &self.embedded_olap_settings.data_dir)
+            .field(
+                "olap_memory_limit",
+                &self.embedded_olap_settings.memory_limit,
+            )
+            .field("olap_threads", &self.embedded_olap_settings.threads)
             .field("stage", &self.stage)
             .field("environments", &self.environments)
             .field("conformance", &self.conformance)
@@ -386,21 +451,29 @@ impl HostConfig {
             && var("NORN_CONFORMANCE").as_deref() == Some("synthetic");
         Self {
             profile,
-            profile_invalid,
-            issuer: var("NORN_HOST_ISSUER"),
-            jwks_url: var("NORN_HOST_JWKS_URL"),
-            lineage_key: var("NORN_LINEAGE_KEY"),
-            checkpoint_key: var("NORN_CHECKPOINT_KEY"),
+            profile_admission: ProfileAdmission::from(profile_invalid),
+            authentication: HostAuthentication {
+                issuer: var("NORN_HOST_ISSUER"),
+                jwks_url: var("NORN_HOST_JWKS_URL"),
+            },
+            storage_secrets: StorageSecrets {
+                lineage_key: var("NORN_LINEAGE_KEY"),
+                checkpoint_key: var("NORN_CHECKPOINT_KEY"),
+            },
             sources: var("NORN_SOURCES").unwrap_or_else(|| "[]".to_owned()),
             connect_vars: connect_vars.to_string(),
-            olap_url: var("NORN_OLAP_URL"),
-            olap_signing_key: var("NORN_OLAP_SIGNING_KEY"),
-            olap_engine: var("NORN_OLAP_ENGINE"),
-            olap_data: var("NORN_OLAP_DATA").map(PathBuf::from),
-            olap_memory_limit: var("NORN_OLAP_MEMORY_LIMIT"),
-            olap_threads: var("NORN_OLAP_THREADS")
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|threads| *threads > 0),
+            external_olap: ExternalOlap {
+                url: var("NORN_OLAP_URL"),
+                signing_key: var("NORN_OLAP_SIGNING_KEY"),
+                engine: var("NORN_OLAP_ENGINE"),
+            },
+            embedded_olap_settings: EmbeddedOlap {
+                data_dir: var("NORN_OLAP_DATA").map(PathBuf::from),
+                memory_limit: var("NORN_OLAP_MEMORY_LIMIT"),
+                threads: var("NORN_OLAP_THREADS")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|threads| *threads > 0),
+            },
             stage,
             environments,
             allowed_origins: var("ALLOWED_ORIGINS")

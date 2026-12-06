@@ -153,13 +153,16 @@ impl UxChecker<'_, '_, '_, '_> {
                 );
             }
         }
-        self.check_optional_condition(field.visible_when.as_ref(), &format!("{path}/visibleWhen"));
         self.check_optional_condition(
-            field.required_when.as_ref(),
+            field.conditions.visible_when.as_ref(),
+            &format!("{path}/visibleWhen"),
+        );
+        self.check_optional_condition(
+            field.conditions.required_when.as_ref(),
             &format!("{path}/requiredWhen"),
         );
         self.check_optional_condition(
-            field.read_only_when.as_ref(),
+            field.conditions.read_only_when.as_ref(),
             &format!("{path}/readOnlyWhen"),
         );
     }

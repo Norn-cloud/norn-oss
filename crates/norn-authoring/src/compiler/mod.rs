@@ -84,8 +84,8 @@ pub use self::def_helpers::{
     RetainedDefinitionDoc,
 };
 pub use self::flow_limits::{
-    FlowLimits, LimitCheck, LimitsEnvelope, LimitsProfile, StepLimitKind, StepLimits, flow_limits,
-    render_flow_limits,
+    FlowLimits, LimitCheck, LimitsEnvelope, LimitsProfile, PerformLimits, StepLimitKind,
+    StepLimits, flow_limits, render_flow_limits,
 };
 pub use self::flow_source_map::{
     FLOW_MAX_RECURS, FLOW_MAX_ROWS, FLOW_MAX_STEPS, FLOW_MAX_TIMER_MILLIS,
@@ -102,10 +102,26 @@ pub use self::lower_flow::{FlowDisplay, FlowStepLabel};
 pub use self::types::{CompilerLimits, DependencyPin, EnvelopeOptions};
 pub use self::value_schema::{InputGroup, ObjectSchema, SchemaLabels, ValueSchema};
 pub use self::value_types::{
-    CurrencySource, DecimalType, EnumValue, PropertyAdditivity, PropertyType, Rounding, TextFormat,
-    TimezonePolicy, UnitRef,
+    CurrencySource, DecimalDenomination, DecimalType, EnumValue, PropertyAdditivity, PropertyType,
+    Rounding, TextFormat, TimezonePolicy, UnitRef,
 };
 pub use self::zen_reads::{lexical_bounds, may_read_actor};
+
+/// How the flow compiler handles unsafe ZEN expressions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnsafeZenPolicy {
+    /// Report unsafe ZEN as a warning.
+    #[default]
+    Warn,
+    /// Refuse unsafe ZEN.
+    Reject,
+}
+
+impl From<bool> for UnsafeZenPolicy {
+    fn from(forbid: bool) -> Self {
+        if forbid { Self::Reject } else { Self::Warn }
+    }
+}
 
 /// Options controlling `Norn.flow` compilation.
 #[derive(Clone, Debug)]
@@ -119,7 +135,7 @@ pub struct FlowCompileOptions {
     /// Virtual tool root directory for builder `SourceLocation` paths (for example `"/"`).
     pub tool_root: String,
     /// Promote `NORN-AUTHORING-UNSAFE-ZEN` warnings to hard errors.
-    pub forbid_unsafe_zen: bool,
+    pub unsafe_zen: UnsafeZenPolicy,
     /// Compiler resource ceilings.
     pub limits: CompilerLimits,
 }
@@ -131,7 +147,7 @@ impl Default for FlowCompileOptions {
             include_flow_source_map: false,
             source_root: "/".to_owned(),
             tool_root: "/".to_owned(),
-            forbid_unsafe_zen: false,
+            unsafe_zen: UnsafeZenPolicy::Warn,
             limits: CompilerLimits::default(),
         }
     }
@@ -352,7 +368,7 @@ fn compile_one_flow_file(
         limits,
         source_root: &options.source_root,
         tool_root: &options.tool_root,
-        forbid_unsafe_zen: options.forbid_unsafe_zen,
+        forbid_unsafe_zen: options.unsafe_zen == UnsafeZenPolicy::Reject,
     });
     let definition = match lowering.compile(&mut checker, expansion) {
         Ok(def) => def,

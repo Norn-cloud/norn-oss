@@ -537,12 +537,18 @@ fn append_unique_artifact(
         .map_err(AuthoringFailure::Io)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModuleSelection {
+    Single,
+    Multiple,
+}
+
 struct FlowCollectConfig<'a> {
     checker: &'a ProfileChecker,
     program: &'a AuthoringProgram,
     scope: &'a BTreeMap<String, String>,
     forbid_unsafe_zen: bool,
-    single_module: bool,
+    module_selection: ModuleSelection,
 }
 
 fn collect_module_artifacts(
@@ -573,7 +579,7 @@ fn collect_module_artifacts(
                     include_flow_source_map: false,
                     source_root: "/".to_owned(),
                     tool_root: "/".to_owned(),
-                    forbid_unsafe_zen: cfg.forbid_unsafe_zen,
+                    unsafe_zen: (cfg.forbid_unsafe_zen).into(),
                     limits: CompilerLimits::default(),
                 };
                 let flow_outcomes =
@@ -593,7 +599,9 @@ fn collect_module_artifacts(
                         }
                     }
                 }
-            } else if sink.out.len() == before_count && out.retained.is_empty() && cfg.single_module
+            } else if sink.out.len() == before_count
+                && out.retained.is_empty()
+                && cfg.module_selection == ModuleSelection::Single
             {
                 failures.push(json!({
                     "file": source_path,
@@ -655,7 +663,11 @@ fn run_ts_program_compilation_into(
         program: &program,
         scope: &scope,
         forbid_unsafe_zen: opts.forbid_unsafe_zen,
-        single_module,
+        module_selection: if single_module {
+            ModuleSelection::Single
+        } else {
+            ModuleSelection::Multiple
+        },
     };
     let mut failures = Vec::new();
     for (vpath, outcome) in mounted.root_vpaths.iter().zip(outcomes) {
