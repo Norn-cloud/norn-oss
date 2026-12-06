@@ -24,6 +24,8 @@ pub struct Config {
     pub tests: Tests,
     /// Script allowlist location.
     pub script_hygiene: ScriptHygiene,
+    /// Shelfware baseline location.
+    pub runtime_reachability: RuntimeReachability,
 }
 
 /// Source and function limits.
@@ -182,6 +184,22 @@ impl Default for ScriptHygiene {
     fn default() -> Self {
         Self {
             allowlist: crate::script_hygiene::ALLOWLIST.into(),
+        }
+    }
+}
+
+/// Settings for the mandatory runtime reachability guard.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RuntimeReachability {
+    /// Repository-relative path to the shelfware baseline.
+    pub baseline: PathBuf,
+}
+
+impl Default for RuntimeReachability {
+    fn default() -> Self {
+        Self {
+            baseline: crate::runtime_reachability::BASELINE.into(),
         }
     }
 }
