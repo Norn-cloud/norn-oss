@@ -269,7 +269,7 @@ mod tests {
             let policy = serde_json::from_value(policy.clone())?;
             let revision =
                 RevealPolicy::compile(&model, &[policy], &scope)?.ok_or("missing policy")?;
-            *reveal.write().map_err(|_| "poisoned reveal slot")? = Some(Arc::new(revision));
+            *reveal.write().map_err(|error| error.to_string())? = Some(Arc::new(revision));
             for role in ["admin", "member", "admin"] {
                 caller.record(Some(Caller {
                     subject_id: "reader".into(),
