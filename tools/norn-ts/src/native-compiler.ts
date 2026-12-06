@@ -461,7 +461,18 @@ export class ProfileChecker {
       if (!run.ok) return { file: display, profile: this.profile.profile, diagnostics: run.diagnostics, uses: [] }
       const [report] = JSON.parse(run.stdout) as ReadonlyArray<FileReport>
       if (!report) throw new Error(`norn profile returned no report for ${file}`)
-      return { file: display, profile: report.profile, diagnostics: run.diagnostics(report.diagnostics), uses: report.uses }
+      return {
+        file: display,
+        profile: report.profile,
+        diagnostics: run.diagnostics(report.diagnostics).map(({ code, start, end, construct, message }) => ({
+          code,
+          start: { line: start.line, column: start.column },
+          end: { line: end.line, column: end.column },
+          construct,
+          message,
+        })),
+        uses: report.uses.map(({ at, symbol, row }) => ({ at, symbol, row })),
+      }
     })
   }
 }

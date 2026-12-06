@@ -220,7 +220,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     const opts = options ? record(declaration(options)) : new Map()
     const cardinality = linkCardinality[definition.method as keyof typeof linkCardinality]
     const namedTarget = ts.isStringLiteral(target!) ? target.text : target!.getText()
-    if (!opts.has("id") && !/^(?:[\w]+\.)*[A-Za-z][\w]*$/.test(namedTarget)) {
+    if (!opts.has("id") && !/^(?:\w+\.)*[a-z]\w*$/i.test(namedTarget)) {
       refuse(target!, "Give the link an explicit id for this target")
     }
     const fallback = namedTarget.split(".").at(-1)!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
