@@ -103,9 +103,11 @@ fn check_feed_request(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let field = |key| feed.get(key).and_then(serde_json::Value::as_str);
-    let pointer = |s: &str| {
-        let path = s.strip_prefix("text:").unwrap_or(s);
-        path.is_empty() || path.starts_with('/')
+    let pointer = |s: &str| s.is_empty() || s.starts_with('/');
+    let field_expr = |s: &str| match s.split_once(':') {
+        Some(("literal" | "param" | "index", _)) => true,
+        Some(("text" | "json" | "digest" | "epoch-ms", path)) => pointer(path),
+        Some(_) | None => pointer(s),
     };
     for key in ["idPath", "versionPath", "itemsPath"] {
         if !field(key).is_some_and(pointer) {
@@ -120,10 +122,14 @@ fn check_feed_request(
         .as_f64()
         .is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
         || !match paging["kind"].as_str() {
-            Some("keyset") => true,
+            Some("keyset" | "snapshot") => true,
             Some("cursor") => ["hasNextPath", "nextCursorPath"]
                 .iter()
                 .all(|key| paging[*key].as_str().is_some_and(pointer)),
+            Some("last_item") => ["hasNextPath", "cursorPath"]
+                .iter()
+                .all(|key| paging[*key].as_str().is_some_and(pointer)),
+            Some("token") => paging["nextCursorPath"].as_str().is_some_and(pointer),
             _ => false,
         }
     {
@@ -138,7 +144,7 @@ fn check_feed_request(
             .as_str()
             .is_some_and(|s| s.starts_with('/') && !s.contains("://"))
         || !feed["fields"].as_object().is_some_and(|fields| {
-            !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(pointer))
+            !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(field_expr))
         })
     {
         diagnostics.push(invalid(
