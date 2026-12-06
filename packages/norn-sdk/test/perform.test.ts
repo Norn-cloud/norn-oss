@@ -85,15 +85,9 @@ describe("durable perform worker boundary", () => {
     expect("success" in res.receipt.outcome).toBe(true)
     if (!("success" in res.receipt.outcome)) throw new Error("expected success")
 
-    const expectedManifest = await computeOutputManifestDigest([], {
-      erpRef: "ERP-R-17",
-      posted: true,
-    })
-    expect(res.receipt.outcome.success.outputManifest).toBe(expectedManifest)
-    expect(res.receipt.outcome.success.summary).toEqual({
-      erpRef: "ERP-R-17",
-      posted: true,
-    })
+    const expectedSummary = { erpRef: "ERP-R-17", posted: true }
+    expect(res.receipt.outcome.success.outputManifest).toBe(await computeOutputManifestDigest([], expectedSummary))
+    expect(res.receipt.outcome.success.summary).toEqual(expectedSummary)
 
     // Canonical JSON sorts keys deterministically and matches domain prefix contract.
     expect(canonicalJson({ b: 1, a: 2 })).toBe('{"a":2,"b":1}')
