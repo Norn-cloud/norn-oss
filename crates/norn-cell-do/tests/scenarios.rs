@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::step_cell::{
-    APPROVER, Cell, MELT, MELT_ACTION, MEMBER, NOW, OPERATOR, SCOPE, call, call_at, call_with,
-    cell, cell_on, melt_body,
+    APPROVER, Cell, DERIVES_LOSS, MELT, MELT_ACTION, MEMBER, NOW, OPERATOR, SCOPE, call, call_at,
+    call_with, cell, cell_on, melt_body,
 };
 use norn_api::refusal::Refusal;
 use norn_api::scenarios::{Forker, Forwarded, MAX_FORK_BYTES, RemoteWorlds};
@@ -131,24 +131,30 @@ fn melt(cell: &Cell, prefix: &str, auth: Option<&str>, body: &str) -> (u16, Valu
 fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn std::error::Error>>
 {
     let live = forking();
+    let refused = |error: Refusal| format!("{error:?}");
     let (model, install) = super::action_cell::melt_install_edited(
         DERIVES_LOSS,
         |artifacts| {
             let time = json!({"id":"occurred_at", "type":{"kind":"timestamp","timezone":"utc"},
                 "default":"2026-07-07T12:00:00Z"});
+            let measure = json!({"id":"measure_g", "default":"12", "type":{
+                "kind":"decimal","scale":0,"unit":{"system":"ucum","code":"g"},
+                "additivity":{"kind":"additive"}}});
             artifacts
                 .iter_mut()
                 .filter_map(|doc| doc.pointer_mut("/payload/objectType/properties"))
                 .filter_map(Value::as_array_mut)
-                .for_each(|properties| properties.push(time.clone()));
+                .for_each(|properties| properties.extend([time.clone(), measure.clone()]));
         },
         norn_api::action_admission::prepare_action_model,
         NOW.saturating_mul(1000),
     );
-    live.host.install_definitions(model, install, None)?;
+    live.host
+        .install_definitions(model, install, None)
+        .map_err(refused)?;
     let derived =
         norn_cell_do::questions::DerivedQuestions::new([9; 32], live.host.scope().clone());
-    let runtime = derived.questions(&live.host)?;
+    let runtime = derived.questions(&live.host).map_err(refused)?;
     let rpc = |auth, name, arguments: Value| {
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
         let request = http_request("POST", "/v1/mcp", SCOPE, auth, NOW, &body);
@@ -167,15 +173,13 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
         assert_eq!(result.get("isError"), Some(&json!(false)), "{result}");
         result.get("structuredContent").cloned().unwrap_or_default()
     };
-    let fork = invoke(
-        "norn_scenario",
-        json!({"op":"fork","name":"mcp simulation"}),
-    );
+    let fork_args = json!({"op":"fork","name":"mcp simulation"});
+    let fork = invoke("norn_scenario", fork_args);
     let id = fork
         .get("id")
         .and_then(Value::as_str)
         .ok_or("missing scenario ID")?;
-    let head = live.host.verified_head()?.hash;
+    let head = live.host.verified_head().map_err(refused)?.hash;
     let handle = norn_cell::compute::lineage::keyed_revision_handle(&[9; 32], &head);
     assert_eq!(fork.pointer("/base/hash"), Some(&json!(handle)));
     let scenario = |op| invoke("norn_scenario", json!({"op":op,"scenarioId":id}));
@@ -211,21 +215,26 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
     let listed = rpc(MEMBER, "norn_scenario", json!({"op":"list"}));
     assert_eq!(listed.pointer("/structuredContent/items"), Some(&json!([])));
 
-    let question = json!({"irVersion":"0.1", "name":"ops.melt_count", "objectSet":MELT,
-        "aggregate":[{"metric":"ops.melt_count","inline":{"name":"ops.melt_count","agg":"count",
-            "aggTimeDimension":{"property":"occurred_at"},
-            "x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"owner":"ops","certified":false}}}],
+    let listed = invoke("norn_list_metrics", json!({}));
+    let metric = listed
+        .get("metrics")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|metric| metric.get("expression") == Some(&json!("measure_g")))
+        .and_then(|metric| metric.get("name"))
+        .ok_or("missing melt metric")?;
+    let question = json!({"irVersion":"0.1", "name":"ops.melt_total", "objectSet":MELT,
+        "aggregate":[{"metric":metric}],
         "window":{"start":"2026-07-06T00:00:00Z","end":"2026-07-08T00:00:00Z"},
         "freshness":{"kind":"live","maxAgeMs":60000}});
-    let args = json!({"scenarioId":id,"question":question});
-    let answer = invoke("norn_evaluate", args);
+    let evaluate = json!({"scenarioId":id,"question":question});
+    let answer = invoke("norn_evaluate", evaluate);
     assert_eq!(answer.get("simulated"), Some(&json!(true)), "{answer}");
     let lp = json!({"scenarioId":id,"kind":"lp","variables":[{"name":"x","upper":1}],
         "objective":{"sense":"max","terms":{"x":1}}});
-    assert_eq!(
-        invoke("norn_optimize", lp).get("status"),
-        Some(&json!("optimal"))
-    );
+    let solved = invoke("norn_optimize", lp);
+    assert_eq!(solved.get("status"), Some(&json!("optimal")));
     let diff = scenario("diff");
     for (path, expected) in [
         ("/against", "live"),

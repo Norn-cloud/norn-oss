@@ -143,15 +143,10 @@ struct Host {
 #[derive(Debug, PartialEq, Eq)]
 struct Answer {
     response: Response,
-
     calls: u64,
-
     engine: bool,
-
     resolves: u64,
-
     continued: bool,
-
     scheduled: bool,
 }
 
