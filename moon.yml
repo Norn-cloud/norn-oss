@@ -101,6 +101,9 @@ tasks:
       scope_args=$(python3 scripts/ci/affected.py cargo-args)
       mapfile -t scope <<< "$scope_args"
       cargo test --locked "${scope[@]}" --doc
+    env:
+      CARGO_TARGET_DIR: "target/ci-doc"
+      CARGO_BUILD_JOBS: "8"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"
@@ -110,7 +113,7 @@ tasks:
     deps:
       - "scripts:fixtures"
     options:
-      mutex: native-cargo
+      mutex: doc-cargo
   features:
     command: "bash scripts/ci/features.sh"
     env:
@@ -144,14 +147,15 @@ tasks:
       demoted=(--force-warn clippy::too_many_lines --force-warn clippy::similar_names --force-warn clippy::items_after_statements
         --force-warn clippy::match_wildcard_for_single_variants --force-warn clippy::wildcard_enum_match_arm)
       cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings "${demoted[@]}"
+    env:
+      CARGO_TARGET_DIR: "target/ci-clippy"
+      CARGO_BUILD_JOBS: "8"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
-    options:
-      mutex: native-cargo
   doc:
     script: |
       set -euo pipefail
@@ -166,6 +170,9 @@ tasks:
       scope_args=$(python3 scripts/ci/affected.py cargo-args)
       mapfile -t scope <<< "$scope_args"
       RUSTDOCFLAGS="-D warnings" cargo doc --locked "${scope[@]}" --no-deps
+    env:
+      CARGO_TARGET_DIR: "target/ci-doc"
+      CARGO_BUILD_JOBS: "8"
     inputs:
       - "group://rust"
       - "/scripts/ci/affected.py"
@@ -175,4 +182,4 @@ tasks:
     deps:
       - "~:refresh"
     options:
-      mutex: native-cargo
+      mutex: doc-cargo

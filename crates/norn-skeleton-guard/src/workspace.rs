@@ -289,6 +289,11 @@ impl Workspace<'_> {
                 "ring0-ui-module" | "stale-ring0-ui-baseline" => quoted(),
                 _ => None,
             };
+            if entry.rule == "route-dispatch-uncovered"
+                && self.selected(Path::new(crate::route_authz::TABLE))
+            {
+                return true;
+            }
             if matches!(entry.rule, "norn-ir-validate" | "stale-allowlist") {
                 return quoted()
                     .and_then(|item| item.trim_start_matches("pub fn ").split_once("::"))
