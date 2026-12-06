@@ -692,7 +692,7 @@ impl Pull {
             .unwrap_or_default()
             .saturating_add(1)
             .max(captured_at);
-        let (rows, ids) = project_page(feed, items, snapshot_version)?;
+        let (rows, ids) = project_page(feed, items, &response, snapshot_version)?;
         let mut greatest = self.greatest.clone();
         update_greatest_version(&mut greatest, feed.effective_version_kind(), &rows, &shape)?;
         let done = self.advance_paging(&response, items, &rows, &ids)?;

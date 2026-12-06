@@ -15,6 +15,7 @@ type Page = (Vec<Row>, Vec<RuntimeValue>);
 pub(super) fn project_page(
     feed: &Feed,
     items: &[RuntimeValue],
+    response: &RuntimeValue,
     snapshot_version: u64,
 ) -> Result<Page, PullError> {
     let shape = |reason: String| PullError::Shape {
@@ -28,8 +29,7 @@ pub(super) fn project_page(
     for (index, item) in items.iter().enumerate() {
         let address;
         let id = if feed.id_path == "address:" && matches!(feed.paging, Paging::Snapshot { .. }) {
-            address =
-                RuntimeValue::String(format!("{}#{}", feed.request.path, index.saturating_add(1)));
+            address = RuntimeValue::String(snapshot_address(feed, response, index));
             &address
         } else {
             item.pointer(&feed.id_path)
@@ -77,6 +77,24 @@ pub(super) fn project_page(
         });
     }
     Ok((rows, ids))
+}
+
+/// A Sheets values response carries its resolved A1 range even for a named
+/// range. Use its absolute row so overlapping reads agree on the same row.
+fn snapshot_address(feed: &Feed, response: &RuntimeValue, index: usize) -> String {
+    if let Some((book, _)) = feed.request.path.rsplit_once("/values/")
+        && let Some(range) = response.get("range").and_then(RuntimeValue::as_str)
+        && let Some((sheet, cells)) = range.rsplit_once('!')
+    {
+        let start = cells.split(':').next().unwrap_or(cells);
+        let digits = start.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '$');
+        let first = if digits.is_empty() { Some(1) } else { digits.parse::<usize>().ok() };
+        if let Some(row) = first.and_then(|n| n.checked_add(index)) {
+            let sheet = sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(sheet);
+            return format!("{book}/{}!{row}", sheet.replace("''", "'"));
+        }
+    }
+    format!("{}#{}", feed.request.path, index.saturating_add(1))
 }
 
 /// One field of an item: the value at its pointer (`null` when absent), or,

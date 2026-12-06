@@ -172,7 +172,9 @@ fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
     let profile = |path: &str| {
         let bytes = std::fs::read(root().join(path)).unwrap();
         let artifact: Value = serde_json::from_slice(&bytes).unwrap();
-        PullProfile::from_connector(&artifact["payload"]).unwrap().unwrap()
+        PullProfile::from_connector(&artifact["payload"])
+            .unwrap()
+            .unwrap()
     };
     let accept = |profile, body: Value| {
         let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
@@ -181,7 +183,8 @@ fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
     };
     let stripe = profile("registry/packs/stripe/artifacts/stripe.connector.json");
     let event = |customer| {
-        let page = json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
+        let page =
+            json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
         let row = accept(stripe.clone(), page).remove(0);
         assert_eq!(row.source_id, "ch_1");
         observation(&stripe, &row, 99).unwrap().id
@@ -192,11 +195,18 @@ fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
     let feed = &mut sheets.feeds[0];
     feed.request.path = "/v4/spreadsheets/book/values/Sheet1!A10:B11".into();
     feed.fields.retain(|_, ptr| !ptr.starts_with("param:"));
-    let rows = accept(sheets, json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}));
-    assert_ne!(rows[0].source_id, rows[1].source_id);
+    let rows = accept(
+        sheets,
+        json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}),
+    );
+    assert!(rows[0].source_id.ends_with("book/Sheet1!10"));
+    assert!(rows[1].source_id.ends_with("book/Sheet1!11"));
     for row in rows {
         let read = |key| row.payload.get(key).and_then(RuntimeValue::as_str);
-        assert_eq!((read("id"), read("row_key")), (Some(row.source_id.as_str()), Some("dup")));
+        assert_eq!(
+            (read("id"), read("row_key")),
+            (Some(row.source_id.as_str()), Some("dup"))
+        );
     }
 }
 
@@ -331,16 +341,8 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
         c.push(serde_json::from_str(&entry).unwrap());
         Value::Array(c).to_string()
     };
-    for other in [
-        CellScope {
-            org_id: "org_other".into(),
-            environment_id: "dev".into(),
-        },
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "prod".into(),
-        },
-    ] {
+    for (org, stage) in [("org_other", "dev"), ("org_demo", "prod")] {
+        let other = CellScope { org_id: org.into(), environment_id: stage.into() };
         let (cfg, h) = (theirs(&other, &[]), host_in(&arts(), other.clone()));
         let mut prev = None;
         for (man, tr, act) in [
@@ -386,11 +388,8 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             assert_sync_failure(&done(fgn.step(&h, &fid, None, T0)), "source.scope_mismatch");
         }
         let shared = theirs(&other, &["erpnext-rest-token"]);
-        assert!(
-            Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS)
-                .unwrap_err()
-                .contains("NORN_SECRET_ERPNEXT_REST_TOKEN")
-        );
+        let config = Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS);
+        assert!(config.unwrap_err().contains("NORN_SECRET_ERPNEXT_REST_TOKEN"));
     }
 
     for (inst, base, allow, err) in [
