@@ -689,7 +689,14 @@ pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Valu
 pub(crate) fn sink_markings<'a>(
     origins: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<BTreeSet<String>, norn_datalog::Diagnostic> {
-    let seeds: BTreeSet<_> = origins.into_iter().collect();
+    let budget = norn_datalog::ExecBudget::default();
+    let mut seeds = BTreeSet::new();
+    for origin in origins {
+        seeds.insert(origin);
+        if seeds.len() > budget.max_input_facts {
+            return Err(norn_datalog::Diagnostic {code:norn_datalog::Code::BudgetExhausted,rule_id:None,symbol:None});
+        }
+    }
     if seeds.is_empty() {
         return Ok(BTreeSet::new());
     }
