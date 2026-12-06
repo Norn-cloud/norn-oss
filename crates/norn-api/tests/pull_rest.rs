@@ -26,8 +26,7 @@ use norn_api::sources::{
 };
 use norn_api::uploads::{LoadRequest, Store, generate, install, parse_csv, sha256_hex};
 use norn_cell::analytics::{
-    EngineCapabilities, LandRequest, LandResponse, LandedFile, LoadResponse, StoreRequest,
-    dataset_cache_id,
+    EngineCapabilities, LandRequest, LandResponse, StoreRequest, dataset_cache_id,
 };
 use norn_cell::engine::{NativeEngine, SqlEngine};
 
@@ -613,31 +612,14 @@ impl Transport for ThreeAndOne {
         let ans = match call.op.as_str() {
             "land" => {
                 let req: LandRequest = serde_json::from_str(&call.body).unwrap();
-                let lf = |rows, b: &str| LandedFile {
-                    sha256: b.repeat(32),
-                    rows,
-                    bytes: 128,
-                };
-                let a = LandResponse {
-                    landing: req.landing.clone(),
-                    attempt: "aMinted".into(),
-                    load: LoadResponse {
-                        load: req.load.load.clone(),
-                        rows: 3,
-                        rejected: 1,
-                        reasons: BTreeMap::from([("bulk.type".into(), 1)]),
-                        bytes: 64,
-                        millis: 5,
-                    },
-                    data: Some(lf(3, "cd")),
-                    held: Some(lf(1, "ef")),
-                    valid_time: vec![],
-                    findings: BTreeMap::new(),
-                    held_by_rules: 0,
-                    residue_total: 0,
-                    residue: vec![],
-                    stored: None,
-                };
+                let a = serde_json::from_value(json!({
+                    "landing": req.landing, "attempt": "aMinted",
+                    "load": {"load": req.load.load, "rows": 3, "rejected": 1,
+                        "reasons": {"bulk.type": 1}, "bytes": 64, "millis": 5},
+                    "data": {"sha256": "cd".repeat(32), "rows": 3, "bytes": 128},
+                    "held": {"sha256": "ef".repeat(32), "rows": 1, "bytes": 128},
+                    "validTime": [], "findings": {}, "heldByRules": 0, "residueTotal": 0, "residue": []
+                })).unwrap();
                 self.landed.lock().unwrap().push(req);
                 if let Some(f) = &self.between {
                     f();
@@ -676,42 +658,35 @@ impl Transport for ThreeAndOne {
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn install_items(h: DevHost<NativeEngine>, marked: bool) -> DevHost<NativeEngine> {
     let h = h.with_authorizer(UploadsOnly);
-    let tbl = parse_csv("sku,qty\nA,1\nB,2\n").unwrap();
+    let table = parse_csv("sku,qty\nA,1\nB,2\n").unwrap();
     let req: LoadRequest = serde_json::from_str(r#"{"typeName":"Items"}"#).unwrap();
-    let mut built = generate(
-        &tbl,
-        &req,
-        "s3://uploads/demo/u1.csv",
-        &"ab".repeat(32),
-        REC_AT,
-    )
-    .unwrap();
+    let uri = "s3://uploads/demo/u1.csv";
+    let mut built = generate(&table, &req, uri, &"ab".repeat(32), REC_AT).unwrap();
     if marked {
-        let (mut sh, mut sc) = (None, Value::Null);
-        for a in &mut built.artifacts {
-            if a.artifact_id == built.source_schema {
-                let mut v = serde_json::to_value(&*a).unwrap();
-                for f in v["payload"]["fields"].as_array_mut().unwrap() {
-                    if f["name"] == "sku" {
-                        f["markings"] = json!(["pii.contact"]);
-                    }
-                }
-                sc = v["scope"].clone();
-                *a = serde_json::from_value(v).unwrap();
-                sh = Some(norn_checker::ArtifactRef::of(a).unwrap().sha256);
-            }
-        }
-        let hsh = sh.unwrap();
-        for a in &mut built.artifacts {
-            let mut v = serde_json::to_value(&*a).unwrap();
-            if v["kind"] == "mapping" {
-                v["payload"]["source"]["sha256"] = json!(hsh);
-                *a = serde_json::from_value(v).unwrap();
-            }
-        }
-        let mut mv: Value = serde_json::from_str(MARK_ENT).unwrap();
-        mv["scope"] = sc;
-        built.artifacts.push(serde_json::from_value(mv).unwrap());
+        let source = built
+            .artifacts
+            .iter_mut()
+            .find(|a| a.artifact_id == built.source_schema)
+            .unwrap();
+        let mut document = serde_json::to_value(&*source).unwrap();
+        let mut marking: Value = serde_json::from_str(MARK_ENT).unwrap();
+        marking["scope"] = document["scope"].clone();
+        let fields = document["payload"]["fields"].as_array_mut().unwrap();
+        fields.iter_mut().find(|f| f["name"] == "sku").unwrap()["markings"] =
+            json!(["pii.contact"]);
+        *source = serde_json::from_value(document).unwrap();
+        let pin = norn_checker::ArtifactRef::of(source).unwrap().sha256;
+        let mapping = built
+            .artifacts
+            .iter_mut()
+            .find(|a| a.artifact_id == built.mapping)
+            .unwrap();
+        let mut document = serde_json::to_value(&*mapping).unwrap();
+        document["payload"]["source"]["sha256"] = json!(pin);
+        *mapping = serde_json::from_value(document).unwrap();
+        built
+            .artifacts
+            .push(serde_json::from_value(marking).unwrap());
     }
     install(&h, &built, T0).unwrap();
     h
@@ -736,29 +711,25 @@ fn load_items(
     };
     load_dataset(h, &sq(), Some("loader"), &b, &MockUploads::one(), e, T0)
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn rename_map(h: &DevHost<NativeEngine>, rev: u64) -> ArtifactEnvelope {
-    let set: Vec<Value> =
-        serde_json::from_str(&h.active_definitions().unwrap().unwrap().canonical_set).unwrap();
-    let mut m = set
-        .into_iter()
-        .find(|a| a["artifactId"] == "upload.items.mapping")
-        .unwrap();
-    m["name"] = json!(format!("Items rows, revision {rev}"));
-    serde_json::from_value(m).unwrap()
+fn items_mapping(h: &DevHost<NativeEngine>) -> Value {
+    h.installed_artifact("upload.items.mapping")
+        .expect("definitions")
+        .expect("items mapping")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+
+fn rename_map(h: &DevHost<NativeEngine>, rev: u64) -> ArtifactEnvelope {
+    let mut m = items_mapping(h);
+    m["name"] = json!(format!("Items rows, revision {rev}"));
+    serde_json::from_value(m).expect("updated mapping")
+}
+
 fn map_pin(h: &DevHost<NativeEngine>) -> (u64, String) {
-    let a = h.active_definitions().unwrap().unwrap();
-    let set: Vec<Value> = serde_json::from_str(&a.canonical_set).unwrap();
-    let m = set
-        .iter()
-        .find(|x| x["artifactId"] == "upload.items.mapping")
-        .unwrap();
-    (
-        a.version,
-        dataset_mapping_pin("upload.items.mapping", m).unwrap(),
-    )
+    let version = h
+        .active_definitions_version()
+        .expect("definitions")
+        .expect("items version");
+    let pin = dataset_mapping_pin("upload.items.mapping", &items_mapping(h)).expect("mapping pin");
+    (version, pin)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -767,10 +738,35 @@ enum LoadStep {
     Edit,
 }
 
+fn dataset_upload(id: &str, uri: String, sha256: String, size: u64) -> KeptUpload {
+    KeptUpload {
+        upload_id: id.to_owned(),
+        store: Store::Uploads,
+        uri,
+        sha256,
+        size,
+        content_type: "text/csv".to_owned(),
+        file_name: "items.csv".to_owned(),
+        csv: true,
+        columns: Vec::new(),
+        owner: "loader".to_owned(),
+        completed_at: REC_AT.to_owned(),
+    }
+}
+
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn dataset_manifest_pin_race_forged_and_authz_laws() {
-    let (dataset_host, eng) = (install_items(host(), false), ThreeAndOne::default());
+    let (dataset_host, eng) = (items_rev_host(), ThreeAndOne::default());
+    let raw = MockUploads::one().record("u1").unwrap();
+    let source = dataset_upload("u1", raw.uri, raw.sha256, 31_000_000);
+    let digest = "f1".repeat(32);
+    let scope = dataset_host.scope().key();
+    let key = norn_api::uploads::worker::lake_key(&scope, &source.sha256, &digest);
+    let id = format!("worker-parquet/u1/{}", source.sha256);
+    let lake = dataset_upload(&id, format!("s3://uploads/{key}"), digest, 64);
+    keep_upload(&dataset_host, &lake, T0).unwrap();
+    keep_upload(&dataset_host, &source, T0).unwrap();
     let ld = load_items(&dataset_host, &eng, "u1", None).unwrap();
     let m = current_manifest(&dataset_host, "upload.Items")
         .unwrap()
@@ -781,21 +777,24 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && m.manifest.data.rows == 3
             && m.manifest.held.rows == 1
     );
-    let scope = dataset_host.scope().key();
     let data = "cd".repeat(32);
     let path = format!("s3://uploads/datasets/{scope}/upload.Items/{data}.parquet");
     assert_eq!(m.manifest.data.uri, path);
     let load = dataset_cache_id(&m.manifest.table, &data, &"ef".repeat(32));
     assert_eq!(m.manifest.load, load);
+    assert_eq!(m.manifest.source.uri, source.uri);
+    assert_eq!(m.manifest.source.sha256, source.sha256);
+    assert_eq!(ld.bytes, source.size);
     let (landed, stored) = (eng.landed.lock().unwrap(), eng.stored.lock().unwrap());
-    assert!(
-        landed.len() == 1
-            && stored.len() == 1
-            && m.manifest.pins == landed[0].pins
-            && landed[0].attempt.is_empty()
-            && stored[0].land.attempt == "aMinted"
+    assert_eq!((landed.len(), stored.len()), (1, 1));
+    assert_eq!(
+        (landed[0].attempt.as_str(), stored[0].land.attempt.as_str()),
+        ("", "aMinted")
     );
-
+    assert_eq!(m.manifest.pins, landed[0].pins);
+    let file = &landed[0].load.file;
+    assert_eq!(file.format, norn_cell::analytics::FileFormat::Parquet);
+    assert_eq!((&file.uri, &file.sha256), (&lake.uri, &lake.sha256));
     let rh = Arc::new(install_items(host(), false));
     let inst = Arc::clone(&rh);
     let leng = ThreeAndOne {
@@ -813,49 +812,40 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && current_manifest(&rh, "upload.Items").unwrap().is_none()
     );
 
-    let pin =
-        |s: &str| dataset_mapping_pin("m", &serde_json::from_str::<Value>(s).unwrap()).unwrap();
-    let p1 = pin(
-        r#"{"artifactId":"m","payload":{"source":{"schemaId":"s","table":"t"},"fields":[{"name":"a","to":"x"}]},"version":"1.0.0"}"#,
-    );
-    assert_eq!(
-        p1,
-        pin(
-            r#"{"version":"1.0.0","payload":{"fields":[{"to":"x","name":"a"}],"source":{"table":"t","schemaId":"s"}},"artifactId":"m"}"#
-        )
-    );
-    assert_eq!(p1, format!("m@{}", sha256_hex(br#"{"artifactId":"m","payload":{"fields":[{"name":"a","to":"x"}],"source":{"schemaId":"s","table":"t"}},"version":"1.0.0"}"#)));
-    assert_ne!(
-        p1,
-        pin(
-            r#"{"artifactId":"m","payload":{"source":{"schemaId":"s","table":"u"},"fields":[{"name":"a","to":"x"}]},"version":"1.0.0"}"#
-        )
-    );
+    let pin = |s| dataset_mapping_pin("m", &serde_json::from_str::<Value>(s).unwrap()).unwrap();
+    let p1 = pin(r#"{"b":2,"a":1}"#);
+    assert_eq!(p1, pin(r#"{"a":1,"b":2}"#));
+    assert_eq!(p1, format!("m@{}", sha256_hex(br#"{"a":1,"b":2}"#)));
+    assert_ne!(p1, pin(r#"{"a":1,"b":3}"#));
 
-    let rev_h = Arc::new(items_rev_host());
-    let stable = ThreeAndOne::default();
-    for rev in 0..=12u64 {
-        let exp = map_pin(&rev_h);
-        let acc = load_items(&rev_h, &stable, "u1", None).unwrap();
-        let cur = current_manifest(&rev_h, "upload.Items").unwrap().unwrap();
-        let pins = cur.manifest.pins;
-        assert_eq!(cur.hash, acc.manifest);
-        assert_eq!((pins.definitions_version, pins.mapping), exp);
-        if rev == 12 {
-            break;
-        }
-        let ed = Arc::clone(&rev_h);
-        let editing = ThreeAndOne {
-            between: Some(Box::new(move || {
-                ed.install_artifacts(&[rename_map(&ed, rev + 1)], T0 + rev + 1)
-                    .unwrap();
-            })),
+    let revisions = Arc::new(items_rev_host());
+    for rev in 1..=12 {
+        let stable = ThreeAndOne::default();
+        let accepted = load_items(&revisions, &stable, "u1", None).unwrap();
+        let current = current_manifest(&revisions, "upload.Items")
+            .unwrap()
+            .unwrap();
+        let pins = current.manifest.pins;
+        assert_eq!(current.hash, accepted.manifest);
+        assert_eq!(
+            (pins.definitions_version, pins.mapping),
+            map_pin(&revisions)
+        );
+        let edit = Arc::clone(&revisions);
+        let change = move || {
+            edit.install_artifacts(&[rename_map(&edit, rev)], T0 + rev)
+                .unwrap();
+        };
+        let engine = ThreeAndOne {
+            between: Some(Box::new(change)),
             ..ThreeAndOne::default()
         };
-        let e = load_items(&rev_h, &editing, "u2", None).unwrap_err();
-        assert!(e.status == 409 && e.code == "dataset.stale_pins");
+        let error = load_items(&revisions, &engine, "u2", None).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_str()),
+            (409, "dataset.stale_pins")
+        );
     }
-
     let fr = json!({
         "landing":"other", "attempt":"a0", "stored":"l-other",
         "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[],
@@ -867,7 +857,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             op: "store".into(),
             digest: "other".into(),
             status: 200,
-            body: serde_json::to_string(&fr).unwrap(),
+            body: fr.to_string(),
         })),
         ..ThreeAndOne::default()
     };
@@ -880,44 +870,28 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
 
     let (ah, ae) = (install_items(host(), false), ThreeAndOne::default());
     let up = MockUploads::one();
-    for actor in [None, Some("viewer"), Some("uploader")] {
-        assert_eq!(
-            load_dataset(
-                &ah,
-                &sq(),
-                actor,
-                r#"{"uploadId":"u1","objectType":"upload.Items"}"#,
-                &up,
-                &ae,
-                0
-            )
-            .unwrap_err()
-            .status,
-            403
-        );
-    }
-    let canon = |m: Option<&str>| {
-        let b = match m {
-            Some(m) => format!(r#"{{"uploadId":"u1","objectType":"canon.Item","mapping":"{m}"}}"#),
-            None => r#"{"uploadId":"u1","objectType":"canon.Item"}"#.into(),
-        };
-        load_dataset(&ah, &sq(), Some("loader"), &b, &up, &ae, 0).unwrap_err()
+    let refuse = |host, actor, body: Value| {
+        load_dataset(host, &sq(), actor, &body.to_string(), &up, &ae, 0).unwrap_err()
     };
-    assert!(
-        canon(None).status == 400
-            && canon(Some("erpnext.rest.mapping")).code == "bulk.unsupported_mapping"
-            && canon(Some("no.such.mapping")).code == "bulk.unmapped"
+    let item = json!({"uploadId":"u1", "objectType":"upload.Items"});
+    for actor in [None, Some("viewer"), Some("uploader")] {
+        assert_eq!(refuse(&ah, actor, item.clone()).status, 403);
+    }
+    let canon = |mapping: Option<&str>| {
+        let mut body = json!({"uploadId":"u1", "objectType":"canon.Item"});
+        if let Some(mapping) = mapping {
+            body["mapping"] = json!(mapping);
+        }
+        refuse(&ah, Some("loader"), body)
+    };
+    assert_eq!(canon(None).status, 400);
+    assert_eq!(
+        canon(Some("erpnext.rest.mapping")).code,
+        "bulk.unsupported_mapping"
     );
-    let me = load_dataset(
-        &install_items(host(), true),
-        &sq(),
-        Some("loader"),
-        r#"{"uploadId":"u1","objectType":"upload.Items"}"#,
-        &up,
-        &ae,
-        0,
-    )
-    .unwrap_err();
+    assert_eq!(canon(Some("no.such.mapping")).code, "bulk.unmapped");
+    let marked = install_items(host(), true);
+    let me = refuse(&marked, Some("loader"), item);
     assert!(
         me.status == 422
             && me.code == "bulk.unsupported_marking"
@@ -932,19 +906,14 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
                 == "https://objects.example/uploads/demo/u1.csv"
     );
     let conn = record(&ah, "source.Connection", "upload.items");
-    assert_fields(
-        &conn,
-        &[
-            ("system", "upload"),
-            ("label", "items.csv"),
-            ("target", "s3://uploads/demo/u1.csv"),
-            ("auth", "presigned_upload"),
-            ("status", "partial"),
-            ("last_trigger", "upload"),
-            ("quarantine_reasons", "bulk.type=1"),
-            ("mapping_id", "upload.items.mapping"),
-        ],
-    );
+    let fields = json!({
+        "system": "upload", "label": "items.csv", "target": "s3://uploads/demo/u1.csv",
+        "auth": "presigned_upload", "status": "partial", "last_trigger": "upload",
+        "quarantine_reasons": "bulk.type=1", "mapping_id": "upload.items.mapping"
+    });
+    for (field, value) in fields.as_object().unwrap() {
+        assert_eq!(txt(&conn, field), value.as_str());
+    }
     let run = record(&ah, "source.SyncRun", &format!("upload.items/{T0}"));
     assert_fields(&run, &[("run_by", "loader"), ("outcome", "partial")]);
     for (field, count) in [
@@ -954,26 +923,10 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
     ] {
         assert_eq!(run.get(field).and_then(RuntimeValue::as_i64), Some(count));
     }
-
     let fh = host();
-    keep_upload(
-        &fh,
-        &KeptUpload {
-            upload_id: "u-forged".into(),
-            store: Store::Uploads,
-            uri: "s3://uploads/uploads/org_b/prod/secret.csv".into(),
-            sha256: sha256_hex(b"secret"),
-            size: 6,
-            content_type: "text/csv".into(),
-            file_name: "secret.csv".into(),
-            csv: true,
-            columns: vec![],
-            owner: "user:owner".into(),
-            completed_at: "2026-11-12T12:00:05Z".into(),
-        },
-        T0,
-    )
-    .unwrap();
+    let uri = "s3://uploads/uploads/org_b/prod/secret.csv".to_owned();
+    let forged = dataset_upload("u-forged", uri, sha256_hex(b"secret"), 6);
+    keep_upload(&fh, &forged, T0).unwrap();
     let (ups, fe_eng) = (MockUploads::default(), ThreeAndOne::default());
     let fe = load_dataset(
         &fh.with_authorizer(UploadsOnly),

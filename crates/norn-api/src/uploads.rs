@@ -1,15 +1,13 @@
-//! File uploads: a person brings a dataset. The bytes go from the
-//! browser straight to S3-compatible storage through a URL this cell signs;
-//! the cell then reads the object back, records its URI and SHA-256, profiles
-//! it (CSV), and, once the person accepts the column types, installs a source
-//! schema, an object type and a mapping for it as the next governed
-//! definitions version and loads every row through its own mapping path,
-//! with lineage to the object and the row.
+//! Uploads go from the browser straight to object storage through a Cell-
+//! signed URL (UPLOAD-SIGN-1). The configured worker reads the object,
+//! attests to its SHA-256, profiles it and writes normalized Parquet. The
+//! Cell verifies the receipt and records the source identity. Analytics
+//! lands the verified Parquet through the governed dataset pipeline, and
+//! operational ingest maps bounded pages of signed rows.
 //!
-//! UPLOAD-SIGN-1: storage credentials are server configuration; only this
-//! module reads them, and they leave the cell only inside a SigV4 signature.
-//! UPLOAD-DIGEST-1: the digest is computed by the cell from the bytes it
-//! read, and a load re-reads the object and refuses it if the digest changed.
+//! UPLOAD-DIGEST-1: the reader computes the digest from the bytes and checks
+//! any expected digest. Only small local uploads use the inline CSV path.
+//!
 //! UPLOAD-NULL-1 (agreed with the missingness work): an empty or whitespace
 //! cell, quoted or not, is absent (null), never `""` or `0`; a column with
 //! any absent cell is nullable; typing ignores absent cells; no sentinel
@@ -29,15 +27,24 @@ use crate::host::DevHost;
 use crate::pull::{PullProfile, Row, observation};
 
 mod completion;
+mod csv_profile;
+pub(crate) use completion::normalized_dataset;
+pub use csv_profile::parse_csv;
+use csv_profile::{Profile, csv_reader, visit_csv};
+#[cfg(all(feature = "upload-worker", not(target_arch = "wasm32")))]
+use csv_profile::{csv_row, normalize_cell};
 mod ingest;
+pub mod worker;
 pub use completion::{
-    UploadObject, check_upload_size, complete_upload, upload_id, upload_key_name,
+    Begun, CsvProfile, InlineLoad, UploadObject, begin_upload, check_upload_size, complete_upload,
+    complete_worker_upload, load_inline, normalized_upload, owns, readable, unseal, upload_id,
+    upload_key_name,
 };
 pub use ingest::{
     OutcomeSummary, PinnedIngestReceipt, PinnedIngestRequest, PinnedUploadContext,
-    ingest_pinned_upload, summarize_ingest_outcomes,
+    WorkerIngestContext, ingest_pinned_upload, ingest_worker_batch, summarize_ingest_outcomes,
 };
-/// The largest object a load reads, in bytes.
+/// The largest object the inline fallback reads, in bytes.
 pub const MAX_OBJECT_BYTES: u64 = 20 * 1024 * 1024;
 /// The most rows one upload loads.
 pub const MAX_ROWS: usize = 200_000;
@@ -355,140 +362,6 @@ pub struct Table {
     pub columns: Vec<Column>,
     /// The rows; each row has one cell per column.
     pub rows: Vec<Vec<Option<String>>>,
-}
-
-/// Parse RFC 4180 CSV (comma, double quotes, CRLF or LF) with a header row.
-///
-/// # Errors
-/// No header, an unterminated quote, a row with the wrong cell count, or a
-/// bound passed.
-pub fn parse_csv(text: &str) -> Result<Table, String> {
-    let records = records(text)?;
-    let mut records = records.into_iter();
-    let header = records.next().ok_or("the file has no header row")?;
-    if header.len() > MAX_COLUMNS {
-        return Err(format!("more than {MAX_COLUMNS} columns"));
-    }
-    let mut seen = BTreeSet::new();
-    let mut columns: Vec<Column> = header
-        .iter()
-        .map(|name| Column {
-            name: name.trim().to_owned(),
-            id: unique_id(name, &mut seen),
-            inferred: ColumnKind::Integer,
-            nullable: false,
-            null_count: 0,
-            samples: Vec::new(),
-            scale: 0,
-        })
-        .collect();
-    let mut rows = Vec::new();
-    let mut present: Vec<bool> = vec![false; columns.len()];
-    for (index, record) in records.enumerate() {
-        if record.len() == 1 && record.first().is_some_and(|c| c.trim().is_empty()) {
-            continue;
-        }
-        if record.len() != columns.len() {
-            return Err(format!(
-                "row {} has {} cells, the header {}",
-                index.saturating_add(2),
-                record.len(),
-                columns.len()
-            ));
-        }
-        let mut cells = Vec::with_capacity(columns.len());
-        for ((value, column), seen) in record
-            .into_iter()
-            .zip(columns.iter_mut())
-            .zip(present.iter_mut())
-        {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                column.nullable = true;
-                column.null_count = column.null_count.saturating_add(1);
-                cells.push(None);
-                continue;
-            }
-            column.inferred = if *seen {
-                widen(column.inferred, trimmed)
-            } else {
-                classify(trimmed)
-            };
-            *seen = true;
-            if column.samples.len() < 3 {
-                column.samples.push(trimmed.to_owned());
-            }
-            if let Some((_, fraction)) = trimmed
-                .split_once('.')
-                .filter(|_| number(trimmed).is_some())
-            {
-                column.scale = column
-                    .scale
-                    .max(u32::try_from(fraction.len()).unwrap_or(12).min(12));
-            }
-            cells.push(Some(trimmed.to_owned()));
-        }
-        rows.push(cells);
-    }
-    for (column, seen) in columns.iter_mut().zip(present) {
-        if !seen {
-            column.inferred = ColumnKind::Text;
-        }
-    }
-    Ok(Table { columns, rows })
-}
-
-/// The records of RFC 4180 text, header included, parsed via the `csv` crate.
-fn records(text: &str) -> Result<Vec<Vec<String>>, String> {
-    check_closed_quotes(text)?;
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .flexible(true)
-        .from_reader(text.as_bytes());
-    let mut records = Vec::new();
-    for result in reader.records() {
-        let record = result.map_err(|error| format!("invalid CSV record: {error}"))?;
-        if record.len() > MAX_COLUMNS {
-            return Err(format!("more than {MAX_COLUMNS} columns"));
-        }
-        records.push(record.iter().map(str::to_owned).collect());
-        if records.len() > MAX_ROWS {
-            return Err(format!("more than {MAX_ROWS} rows"));
-        }
-    }
-    Ok(records)
-}
-
-/// Fail closed when a quoted RFC 4180 field is left open at end of input.
-fn check_closed_quotes(text: &str) -> Result<(), String> {
-    let mut in_quotes = false;
-    let mut at_field_start = true;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                } else {
-                    in_quotes = false;
-                }
-            }
-            continue;
-        }
-        match ch {
-            '"' if at_field_start => {
-                in_quotes = true;
-                at_field_start = false;
-            }
-            ',' | '\n' => at_field_start = true,
-            '\r' => {}
-            _ => at_field_start = false,
-        }
-    }
-    if in_quotes {
-        return Err("a quoted cell is not closed".into());
-    }
-    Ok(())
 }
 
 /// A plain JSON number: optional sign, digits, at most one point, no exponent.
