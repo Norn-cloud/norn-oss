@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::Column;
@@ -152,7 +152,10 @@ where
     F: std::future::Future<Output = Outcome<T>> + Send,
     T: Send,
 {
-    block_on(super::cancellation::interruptible(work))?
+    block_on(super::cancellation::interruptible(async {
+        tokio::time::timeout(SCAN_DEADLINE, work).await
+            .map_err(|_| refusal(EXHAUSTED, "a scan ran past its deadline"))?
+    }))?
 }
 
 async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
@@ -198,8 +201,7 @@ pub(super) fn stream(
 ) -> Outcome<()> {
     let ctx = context(tenant, threads);
     let plan = resolve(tenant, plan)?;
-    let started = Instant::now();
-    block_on(super::cancellation::interruptible(async move {
+    run(async move {
         let Some(frame) = frame(&ctx, plan).await? else {
             return Ok(());
         };
@@ -215,19 +217,18 @@ pub(super) fn stream(
                     "a scan decodes more than the memory bound",
                 ));
             }
-            if started.elapsed() > SCAN_DEADLINE {
-                return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
-            }
             each(&batch)?;
         }
         Ok(())
-    }))?
+    })
 }
 
 /// Drive `future` on a current-thread runtime of its own, on a thread of its
 /// own (so a caller inside another runtime never nests one); a thread or a
 /// runtime that cannot start is a refusal, never a panic.
-#[cfg(feature = "native")]
+/// Dropping the query streams signals their partition tasks to stop. The
+/// owned runtime joins those tasks and blocking workers before the caller
+/// regains its permit.
 fn block_on<F>(future: F) -> Outcome<F::Output>
 where
     F: std::future::Future + Send,
@@ -238,6 +239,7 @@ where
             .name("norn-datafusion".to_owned())
             .spawn_scoped(scope, || {
                 tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
                     .build()
                     .map(|runtime| runtime.block_on(future))
                     .map_err(|error| engine_error(error.to_string()))
@@ -247,20 +249,4 @@ where
             .join()
             .map_err(|_panicked| engine_error("a scan failed"))?
     })
-}
-
-/// Drive `future` synchronously when built without `native` (and therefore
-/// without `tokio` in `norn-cell`); hosts running under Tokio invoke engine
-/// operations from a blocking worker thread whose runtime context is entered.
-#[cfg(not(feature = "native"))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "matches the native block_on fallible signature"
-)]
-fn block_on<F>(future: F) -> Outcome<F::Output>
-where
-    F: std::future::Future + Send,
-    F::Output: Send,
-{
-    Ok(futures::executor::block_on(future))
 }

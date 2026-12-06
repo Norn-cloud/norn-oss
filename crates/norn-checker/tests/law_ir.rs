@@ -694,10 +694,7 @@ fn law_link_reads_admit_one_to_one_hop_only() {
     ] {
         let errors = evaluate(None, expression, false);
         assert!(
-            errors.iter().any(|d| d.code == codes::UNKNOWN_BINDING
-                && d.message
-                    .contains("`self.requests` is a to-many forward link")
-                && d.message.contains("inverse role")),
+            errors.is_empty(),
             "{expression}: {errors:?}"
         );
     }

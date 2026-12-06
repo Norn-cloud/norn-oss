@@ -400,37 +400,7 @@ impl CheckCtx<'_> {
             .object_lineage_names(target)
             .into_iter()
             .collect();
-        self.ux.navigation_items.iter().any(|nav| {
-            let norn_ir::WidgetNavigationDestination::Object { object, .. } = &nav.destination
-            else {
-                return false;
-            };
-            let nav_target = self.ontology.resolve_object_name(&object.id);
-            if !target_lineage.contains(&nav_target) {
-                return false;
-            }
-            self.ontology.widgets.iter().any(|peer| {
-                peer.envelope.artifact_id != self.owner.artifact_id
-                    && peer.ux.semantic_anchors.iter().any(|anchor| {
-                        let UiSemanticAnchor::ActionTrigger {
-                            action_id,
-                            object_type,
-                            ..
-                        } = anchor
-                        else {
-                            return false;
-                        };
-                        object_type
-                            .as_deref()
-                            .is_some_and(|ot| self.matches_object(ot, target))
-                            || self
-                                .ontology
-                                .resolve_action(&peer.envelope, &peer.ux, action_id)
-                                .and_then(|root| self.ontology.action_root_target_object(root))
-                                .is_some_and(|ot| self.matches_object(&ot, target))
-                    })
-            })
-        })
+        !super::linear::navigated_peer_triggers(self.owner, self.ux, self.ontology, None, &target_lineage).is_empty()
     }
 }
 
@@ -609,16 +579,10 @@ fn has_raw_payload_access(stripped: &str) -> bool {
 }
 
 fn client_side_aggregation(stripped: &str) -> Option<&'static str> {
-    let has_collection = COLLECTION_TOKENS
-        .iter()
-        .any(|tok| contains_ident(stripped, tok));
-    if !has_collection {
-        return None;
-    }
     CLIENT_AGG_FNS
         .iter()
         .copied()
-        .find(|func| calls_function(stripped, func))
+        .find(|func| aggregates_collection(stripped, func))
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -695,7 +659,7 @@ fn accesses_member(src: &str, member: &str) -> bool {
     false
 }
 
-fn calls_function(src: &str, func: &str) -> bool {
+fn aggregates_collection(src: &str, func: &str) -> bool {
     let bytes = src.as_bytes();
     let len = func.len();
     for (idx, _) in src.match_indices(func) {
@@ -708,8 +672,21 @@ fn calls_function(src: &str, func: &str) -> bool {
             continue;
         }
         let rest = src.get(idx.saturating_add(len)..).unwrap_or("");
-        if rest.trim_start().starts_with('(') {
-            return true;
+        if let Some(args) = rest.trim_start().strip_prefix('(') {
+            let mut depth = 1_usize;
+            for (end, ch) in args.char_indices() {
+                match ch {
+                    '(' => depth = depth.saturating_add(1),
+                    ')' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                if depth == 0 {
+                    if args.get(..end).is_some_and(|args| COLLECTION_TOKENS.iter().any(|token| contains_ident(args, token))) {
+                        return true;
+                    }
+                    break;
+                }
+            }
         }
     }
     false

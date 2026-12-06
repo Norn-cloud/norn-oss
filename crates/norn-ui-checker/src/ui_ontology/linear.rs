@@ -99,7 +99,7 @@ impl<'a> CheckCtx<'a> {
                 self.owner,
                 self.ux,
                 self.ontology,
-                target,
+                target.binding_id.as_deref(),
                 lineage,
             ));
             for (prop_id, lifecycle) in &lifecycles {
@@ -220,11 +220,11 @@ impl<'a> CheckCtx<'a> {
     }
 }
 
-fn navigated_peer_triggers<'a>(
+pub(super) fn navigated_peer_triggers<'a>(
     owner: &'a ArtifactEnvelope,
     ux: &WidgetUx,
     ontology: &'a OntologyPool,
-    target: &LinearDisplayTarget,
+    binding_id: Option<&str>,
     lineage: &BTreeSet<String>,
 ) -> Vec<&'a ActionRoot> {
     if ontology.widgets.is_empty() {
@@ -237,7 +237,7 @@ fn navigated_peer_triggers<'a>(
         ux,
         ontology,
         lineage,
-        target.binding_id.as_deref(),
+        binding_id,
         &mut visited,
         &mut queue,
     );

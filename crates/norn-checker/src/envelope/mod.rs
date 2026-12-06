@@ -299,7 +299,7 @@ fn validate_kind_payload(
                 }),
         );
     }
-    if diagnostics.len() == before || matches!(artifact.payload, ArtifactPayload::Widget(_)) {
+    if diagnostics.iter().skip(before).all(|d| d.severity != norn_ir::DiagnosticSeverity::Error) || matches!(artifact.payload, ArtifactPayload::Widget(_)) {
         crate::typed_roots::check_typed_root(&artifact.payload, diagnostics, artifact_id);
     }
     if matches!(artifact.payload, ArtifactPayload::Widget(_)) {

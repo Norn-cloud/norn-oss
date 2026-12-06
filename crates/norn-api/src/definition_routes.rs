@@ -1505,7 +1505,7 @@ pub fn install_definition<E: SqlEngine>(
     authorize(host, scope, actor, Operation::WriteDefinitions)?;
     let actor = actor.ok_or_else(read_denied)?;
     check_new_id(host, &request.id)?;
-    let pinned = if matches!(request.kind.as_str(), "agent" | "automation") {
+    let pinned = if matches!(request.kind.as_str(), "question" | "dashboard" | "agent" | "automation") {
         Some(definitions_version(host)?)
     } else {
         None

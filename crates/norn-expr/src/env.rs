@@ -1203,22 +1203,12 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 .is_some_and(|names| names.contains(target))
         };
 
+        let mut roles = BTreeMap::<(&str, &str), Vec<&DeclaredLink>>::new();
         for declared in &declared_links {
             let Some(inverse) = &declared.link.inverse else {
                 continue;
             };
             let target = declared.link.target.as_str();
-            let ty = multiplicity_type(
-                declared.link.cardinality.from,
-                false,
-                Type::Record(declared.source.to_owned()),
-            );
-            let field = Field {
-                ty,
-                source: FieldSource::Inverse {
-                    link: format!("{}.{}", declared.source, declared.link.id.as_str()),
-                },
-            };
             let holders: Vec<&str> = std::iter::once(target)
                 .chain(chains.iter().filter_map(|(name, chain)| {
                     let reaches = chain.iter().any(|def| {
@@ -1238,15 +1228,35 @@ impl<'d, 'e> Derivation<'d, 'e> {
                 )
                 .collect();
             for holder in holders {
-                if let Some(record) = records.get_mut(holder) {
-                    insert_field(
-                        self.errors,
-                        holder,
-                        &mut record.fields,
-                        inverse.as_str(),
-                        field.clone(),
-                    );
+                roles.entry((holder, inverse.as_str())).or_default().push(declared);
+            }
+        }
+        for ((holder, role), declarations) in roles {
+            let Some(first) = declarations.first() else { continue };
+            let element = if declarations.len() == 1 {
+                Some(first.source)
+            } else {
+                let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
+                if sources.len() != declarations.len() || declarations.iter().any(|d| d.link.cardinality.from != Multiplicity::Many) {
+                    None
+                } else {
+                    let common_object = chains.get(first.source).into_iter().flatten().rev().map(|d| d.name.as_str())
+                        .find(|ty| sources.iter().all(|source| self.record_narrows(source, ty)));
+                    common_object.or_else(|| {
+                        let common: Vec<_> = ancestry.keys().copied().filter(|ty| sources.iter().all(|source| self.record_narrows(source, ty))).collect();
+                        common.iter().copied().find(|ty| common.iter().all(|other| inherits(ty, other)))
+                    })
                 }
+            };
+            let Some(element) = element else {
+                self.errors.push(EnvError::MemberCollision {record: holder.to_owned(), member: role.to_owned()});
+                continue;
+            };
+            if let Some(record) = records.get_mut(holder) {
+                insert_field(self.errors, holder, &mut record.fields, role, Field {
+                    ty: multiplicity_type(first.link.cardinality.from, false, Type::Record(element.to_owned())),
+                    source: FieldSource::Inverse { link: format!("{}.{}", first.source, first.link.id.as_str()) },
+                });
             }
         }
         self.enrich_intersections(&records);

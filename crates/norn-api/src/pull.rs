@@ -604,7 +604,11 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
-        self.accept_at(status, body, 0)
+        let page = self.accept_at(status, body, 0)?;
+        if matches!(page.advance.state, SourceCursor::Continuing(_)) && !self.waiting && self.page == 0 {
+            return Err(PullError::Bound { dataset: page.dataset, reason: "page limit reached during provider cursor traversal".into() });
+        }
+        Ok(page)
     }
 
     pub(crate) fn accept_at(
@@ -632,6 +636,23 @@ impl Pull {
             });
         }
         let response = RuntimeValue::from_json_text(body).map_err(|e| shape(e.to_string()))?;
+        if matches!(feed.paging, Paging::Token { .. })
+            && !self.cursor.is_null()
+            && response.pointer("/ok") == Some(&RuntimeValue::Bool(false))
+            && response.pointer(&feed.items_path).is_none()
+        {
+            let state = SourceCursor::Committed(self.position.clone());
+            self.cursor = Value::Null;
+            self.greatest = Some(self.position.version.clone());
+            self.prior_pages = 0;
+            self.feed = self.feed.saturating_add(1);
+            self.enter_feed();
+            return Ok(AcceptedPage {
+                dataset: dataset_name.clone(),
+                rows: Vec::new(),
+                advance: CursorAdvance { dataset: dataset_name, state },
+            });
+        }
         let items = match response.pointer(&feed.items_path) {
             Some(RuntimeValue::Array(items)) => items.as_slice(),
             None if matches!(feed.paging, Paging::Snapshot { .. }) => &[],
@@ -753,6 +774,7 @@ impl Pull {
             (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
         };
         if done || self.page >= self.limits.max_pages {
+            self.page = 0;
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
         }

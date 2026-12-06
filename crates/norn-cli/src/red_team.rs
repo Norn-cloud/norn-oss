@@ -67,10 +67,6 @@ pub(crate) fn check_with_red_team(
         } else {
             for (name, report) in [
                 (
-                    "redTeam",
-                    norn_checker_wasm::analyze_red_team_json(artifacts_json),
-                ),
-                (
                     "structural",
                     norn_checker_wasm::analyze_structural_with_context_json(
                         artifacts_json,
@@ -93,6 +89,9 @@ pub(crate) fn check_with_red_team(
                 );
             }
         }
+        let red_team = norn_checker_wasm::analyze_red_team_json(artifacts_json)
+            .map_err(|error| error.to_string())?;
+        object.insert("redTeam".into(), serde_json::from_str(&red_team).map_err(|error| error.to_string())?);
         object.insert("obligations".into(), obligations);
         object.insert("verification".into(), Value::Array(verification));
     }

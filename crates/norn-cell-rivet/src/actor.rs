@@ -369,7 +369,7 @@ impl Actor for CellActor {
         ctx: Ctx<Self>,
         req: Request,
     ) -> Result<ActorHttpResponse> {
-        Ok(self.serve_http(&ctx, &req).await)
+        Ok(self.serve_http(&ctx, req).await)
     }
 
     async fn on_websocket(
@@ -435,7 +435,7 @@ impl CellActor {
             .await
     }
 
-    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, req: &Request) -> ActorHttpResponse {
+    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, mut req: Request) -> ActorHttpResponse {
         let header = req
             .headers()
             .get(CELL_HEADER)
@@ -465,24 +465,10 @@ impl CellActor {
             )
             .into();
         }
-        if req.has_body_stream() {
-            tracing::error!(
-                "a streamed request body reached the cell; the router sends bodies whole"
-            );
-            return refusal(
-                413,
-                "request.too_large",
-                "limit",
-                "the request body is too large",
-                "submissions are sent whole",
-                false,
-            )
-            .into();
-        }
         let path = req.uri().path().to_owned();
         let limit = request_body_limit(&path, req.method());
-        if req.body().len() > limit {
-            return refusal(
+        let too_large = || {
+            refusal(
                 413,
                 "request.too_large",
                 "limit",
@@ -490,7 +476,22 @@ impl CellActor {
                 &format!("submissions are at most {limit} bytes"),
                 false,
             )
-            .into();
+            .into()
+        };
+        if req.body().len() > limit {
+            return too_large();
+        }
+        if let Some(mut stream) = req.take_body_stream() {
+            loop {
+                match stream.recv().await {
+                    Ok(Some(chunk)) if chunk.len() <= limit.saturating_sub(req.body().len()) => {
+                        req.body_mut().extend_from_slice(&chunk);
+                    }
+                    Ok(Some(_)) => return too_large(),
+                    Ok(None) => break,
+                    Err(_) => return refusal(400, "request.invalid", "invalid", "the request body was interrupted", "resend the complete body", false).into(),
+                }
+            }
         }
         let body = if matches!(
             *req.method(),
@@ -527,7 +528,7 @@ impl CellActor {
         };
         #[cfg(feature = "conformance")]
         if self.config.conformance {
-            return crate::conformance::serve_cell(self, ctx, req, scope, call).await;
+            return crate::conformance::serve_cell(self, ctx, &req, scope, call).await;
         }
         self.fetch(ctx, scope, call).await
     }

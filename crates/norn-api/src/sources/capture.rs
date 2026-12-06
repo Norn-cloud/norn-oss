@@ -228,13 +228,28 @@ pub(super) type LoadedWatermarks = (CursorCheckpoints, EncodedCursors, bool);
 type CursorCheckpoints = BTreeMap<String, SourceCursor>;
 type EncodedCursors = BTreeMap<String, String>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BoundCursor<'a> {
+    binding: String,
+    #[serde(borrow)]
+    cursor: &'a serde_json::value::RawValue,
+}
+
+fn source_binding(config: &ConnectionConfig) -> Result<String, Failure> {
+    let identity = norn_ir::canonical::canonical_json_of(&(&config.system, &config.connector, &config.base_url, &config.instance, &config.parameters, &config.headers))
+        .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
+    Ok(crate::uploads::sha256_hex(&identity))
+}
+
 fn decode_cursors(
     cursors: BTreeMap<String, SourceCursorRecord>,
 ) -> Result<(CursorCheckpoints, EncodedCursors), Failure> {
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
-        let cursor = SourceCursor::from_cursor_json(&record.cursor_json).map_err(|error| {
+        let bound = serde_json::from_str::<BoundCursor>(&record.cursor_json).ok();
+        let raw = bound.as_ref().map_or(record.cursor_json.as_str(), |stored| stored.cursor.get());
+        let cursor = SourceCursor::from_cursor_json(raw).map_err(|error| {
             fail(
                 "source.ingest",
                 format!("invalid stored cursor for {dataset}: {error}"),
@@ -317,7 +332,11 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         && host
             .legacy_cursors_match_mapping_binding(connection_id, &config.mapping, expected_binding)
             .unwrap_or(false);
-    let proven_match = match bound_mapping.as_deref() {
+    let source_binding = source_binding(config)?;
+    let source_matches = cursors.values().all(|record| {
+        serde_json::from_str::<BoundCursor>(&record.cursor_json).is_ok_and(|stored| stored.binding == source_binding)
+    });
+    let proven_match = source_matches && match bound_mapping.as_deref() {
         Some(bound) => bound == expected_binding,
         None => legacy_revision_matches,
     };
@@ -494,7 +513,10 @@ pub(super) fn cursor_advance_spec(
         generation: lease.generation,
         now_ms,
         expected_previous_cursor,
-        next_cursor: Some(next_cursor),
+        next_cursor: Some(serde_json::to_string(&BoundCursor {
+            binding: source_binding(config)?,
+            cursor: serde_json::from_str(&next_cursor).map_err(|e| fail("source.ingest", e.to_string()))?,
+        }).map_err(|e| fail("source.ingest", e.to_string()))?),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })
 }
