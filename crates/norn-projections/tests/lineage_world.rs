@@ -17,14 +17,9 @@
 
 //! Lineage queries cannot mix main and fork fact-version namespaces.
 
+use super::lineage::{ORDER_ON_HOLD, input};
 use norn_ir::{FactRef, LineageInput, ObjectTypeName};
 use norn_projections::{LineageError, explain, explain_latest};
-
-const FIXTURE: &str = include_str!("../../../fixtures/lineage/order-1001-on-hold.lineage.json");
-
-fn input() -> LineageInput {
-    serde_json::from_str(FIXTURE).expect("scoped lineage fixture decodes")
-}
 
 #[test]
 fn lineage_rejects_foreign_world_collisions_and_newer_versions() {
@@ -83,7 +78,7 @@ fn lineage_requires_an_explicit_world_even_without_commits() {
         Err(LineageError::MissingWorld)
     );
 
-    let mut wire: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture is JSON");
+    let mut wire: serde_json::Value = serde_json::from_str(ORDER_ON_HOLD).expect("fixture is JSON");
     let object = wire.as_object_mut().expect("fixture is an object");
     object.remove("world");
     assert!(serde_json::from_value::<LineageInput>(wire).is_err());

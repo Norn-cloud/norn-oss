@@ -26,20 +26,14 @@ use norn_checker::quantity_ledger::{
     verify_conservation_certificate,
 };
 use norn_ir::quantity_ledger::{
-    LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr, LedgerLegIr, LedgerOntologyArtifactPin,
-    LedgerPackIr, LedgerParameterIr, LedgerParameterValue, LedgerTemplateIr, LedgerUnitIr,
-    LinearAmountIr, LinearTermIr,
+    LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr, LedgerLegIr, LedgerPackIr,
+    LedgerParameterIr, LedgerParameterValue, LedgerTemplateIr, LedgerUnitIr, LinearAmountIr,
+    LinearTermIr,
 };
 
-fn ontology_pin() -> LedgerOntologyArtifactPin {
-    LedgerOntologyArtifactPin {
-        artifact_id: "norn.ontology-pack.quantity-units".to_string(),
-        artifact_version: "0.1.0".to_string(),
-        artifact_sha256: "45be55780443fa2ece436ba8ab89107dd4ffcef5388beb3d332142c033ecf7d1"
-            .to_string(),
-    }
-}
 use proptest::prelude::*;
+
+use super::quantity_ledger::ontology_pin;
 
 #[derive(Clone, Debug)]
 struct BalancedSeed {

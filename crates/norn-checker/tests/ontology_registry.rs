@@ -89,6 +89,38 @@ fn replace_pack(packs: &mut [JsonValue], pack_id: &str, replacement: JsonValue) 
     *pack = replacement;
 }
 
+fn measurement_unit_refusal(
+    target: &str,
+    added_term: Option<serde_json::Value>,
+) -> (String, Vec<norn_ir::Diagnostic>) {
+    let mut registry = packs();
+    let mut company: serde_json::Value =
+        serde_json::from_str(COMPANY_PACK).expect("company pack must decode");
+    let payload = &mut company["payload"];
+    if let Some(term) = added_term {
+        payload["terms"].as_array_mut().expect("terms").push(term);
+    }
+    find_entry_mut(
+        &mut find_entry_mut(&mut payload["shapes"], "shapeId", "shape.commerce.product")["fields"],
+        "fieldId",
+        "measurementUnit",
+    )["targetTermId"] = serde_json::json!(target);
+    let path = field_diagnostic_path(
+        "registry.packs[0]",
+        payload,
+        "shape.commerce.product",
+        "measurementUnit",
+    );
+    replace_pack(
+        &mut registry,
+        "norn.ontology-pack.company-commerce",
+        serde_json::from_value(payload.take()).expect("payload must decode"),
+    );
+    let diagnostics = validate_ontology_registry(&registry)
+        .expect_err("invalid measurement unit targets must fail closed");
+    (path, diagnostics)
+}
+
 #[test]
 fn registry_membership_and_instances_match_the_shared_fixture() {
     let packs = packs();
@@ -180,31 +212,7 @@ fn registry_rejects_duplicate_ids_and_unresolved_targets() {
             .any(|diagnostic| diagnostic.message.contains("globally unique"))
     );
 
-    let mut unresolved = packs();
-    let mut company: serde_json::Value =
-        serde_json::from_str(COMPANY_PACK).expect("company pack must decode");
-    find_entry_mut(
-        &mut find_entry_mut(
-            &mut company["payload"]["shapes"],
-            "shapeId",
-            "shape.commerce.product",
-        )["fields"],
-        "fieldId",
-        "measurementUnit",
-    )["targetTermId"] = serde_json::json!("norn.measure.unit.missing");
-    let expected_path = field_diagnostic_path(
-        "registry.packs[0]",
-        &company["payload"],
-        "shape.commerce.product",
-        "measurementUnit",
-    );
-    replace_pack(
-        &mut unresolved,
-        "norn.ontology-pack.company-commerce",
-        serde_json::from_value(company["payload"].clone()).expect("payload must decode"),
-    );
-    let diagnostics = validate_ontology_registry(&unresolved)
-        .expect_err("unresolved target terms must fail closed");
+    let (expected_path, diagnostics) = measurement_unit_refusal("norn.measure.unit.missing", None);
     assert!(
         diagnostics
             .iter()
@@ -215,9 +223,6 @@ fn registry_rejects_duplicate_ids_and_unresolved_targets() {
 #[test]
 fn term_refs_never_target_vocabulary_handles() {
     for kind in ["action", "predicate"] {
-        let mut registry = packs();
-        let mut company: serde_json::Value =
-            serde_json::from_str(COMPANY_PACK).expect("company pack must decode");
         let mut handle = serde_json::json!({
             "termId": "norn.commerce.product.handle",
             "label": "Handle",
@@ -229,32 +234,8 @@ fn term_refs_never_target_vocabulary_handles() {
         if kind == "action" {
             handle["domainTermId"] = serde_json::json!("norn.commerce.product");
         }
-        company["payload"]["terms"]
-            .as_array_mut()
-            .expect("terms must be an array")
-            .push(handle);
-        find_entry_mut(
-            &mut find_entry_mut(
-                &mut company["payload"]["shapes"],
-                "shapeId",
-                "shape.commerce.product",
-            )["fields"],
-            "fieldId",
-            "measurementUnit",
-        )["targetTermId"] = serde_json::json!("norn.commerce.product.handle");
-        let expected_path = field_diagnostic_path(
-            "registry.packs[0]",
-            &company["payload"],
-            "shape.commerce.product",
-            "measurementUnit",
-        );
-        replace_pack(
-            &mut registry,
-            "norn.ontology-pack.company-commerce",
-            serde_json::from_value(company["payload"].clone()).expect("payload must decode"),
-        );
-        let diagnostics = validate_ontology_registry(&registry)
-            .expect_err("a term_ref to a vocabulary handle must fail closed");
+        let (expected_path, diagnostics) =
+            measurement_unit_refusal("norn.commerce.product.handle", Some(handle));
         assert!(
             diagnostics
                 .iter()

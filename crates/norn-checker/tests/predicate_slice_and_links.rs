@@ -18,8 +18,8 @@ fn envelope(
         ir::Envelope::draft(artifact_id, kind, "schedule", artifact_id, "1.0.0")
             .scoped(ir::demo_scope())
             .authored(Some("test.ts"))
-            .depending_on(json!(dependencies))
-            .payload(json!(payload)),
+            .depending_on(dependencies.clone())
+            .payload(payload.clone()),
     )?)
 }
 
@@ -191,35 +191,46 @@ fn check(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     crate::checker_fixture::check_set(artifacts, &[])
 }
 
-fn valid_predicate_slice() -> Value {
+fn predicate_slice(predicate: &Value) -> Value {
     json!({
         "name": "existing",
         "objectType": "schedule.Commitment",
-        "key": {
-            "predicate": {
-                "filter": {"agent_id": "agent_id"},
-                "window": {
-                    "property": "starts_at",
-                    "start": "window_start",
-                    "end": "window_end",
-                    "startInclusive": true,
-                    "endInclusive": false
-                },
-                "maxItems": 25
-            }
-        }
+        "key": {"predicate": predicate}
     })
 }
 
+fn valid_predicate_slice() -> Value {
+    predicate_slice(&json!({
+        "filter": {"agent_id": "agent_id"},
+        "window": {
+            "property": "starts_at",
+            "start": "window_start",
+            "end": "window_end",
+            "startInclusive": true,
+            "endInclusive": false
+        },
+        "maxItems": 25
+    }))
+}
+
 fn valid_links_schema() -> Value {
+    decision_links(
+        &["add"],
+        &["schedule.Commitment"],
+        &["for_agent"],
+        &["schedule.Agent"],
+    )
+}
+
+fn decision_links(ops: &[&str], sources: &[&str], links: &[&str], targets: &[&str]) -> Value {
     json!({
         "type": "array",
         "items": ir::closed_schema(json!({
-                "op": {"type": "string", "enum": ["add"]},
-                "sourceType": {"type": "string", "enum": ["schedule.Commitment"]},
+                "op": {"type": "string", "enum": ops},
+                "sourceType": {"type": "string", "enum": sources},
                 "sourceKey": {"type": "string"},
-                "link": {"type": "string", "enum": ["for_agent"]},
-                "targetType": {"type": "string", "enum": ["schedule.Agent"]},
+                "link": {"type": "string", "enum": links},
+                "targetType": {"type": "string", "enum": targets},
                 "targetKey": {"type": "string"}
             }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
     })
@@ -236,47 +247,39 @@ fn admits_valid_predicate_slice_and_checked_decision_links() -> TestResult {
 #[test]
 fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_slices() -> TestResult
 {
-    let computed = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "key": {"predicate": {"filter": {"derived_label": "agent_id"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&computed, None)?).is_empty(),
-        "computed property must fail closed"
-    );
-
-    let mismatch = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "key": {"predicate": {"filter": {"agent_id": "count_limit"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&mismatch, None)?).is_empty(),
-        "type mismatch must fail closed"
-    );
-
-    let optional = json!({
-        "name": "existing",
-        "objectType": "schedule.Commitment",
-        "optional": true,
-        "key": {"predicate": {"filter": {"agent_id": "agent_id"}}}
-    });
-    assert!(
-        !check(&base_artifacts(&optional, None)?).is_empty(),
-        "optional predicate slice must fail closed"
-    );
-
-    for bad_cap in [0_u32, 1001_u32] {
-        let capped = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {"predicate": {"filter": {"agent_id": "agent_id"}, "maxItems": bad_cap}}
-        });
-        assert!(
-            !check(&base_artifacts(&capped, None)?).is_empty(),
-            "maxItems={bad_cap} must fail closed"
-        );
+    for (property, input, optional, cap, label) in [
+        (
+            "derived_label",
+            "agent_id",
+            false,
+            None,
+            "computed property",
+        ),
+        ("agent_id", "count_limit", false, None, "type mismatch"),
+        (
+            "agent_id",
+            "agent_id",
+            true,
+            None,
+            "optional predicate slice",
+        ),
+        ("agent_id", "agent_id", false, Some(0), "zero maxItems"),
+        (
+            "agent_id",
+            "agent_id",
+            false,
+            Some(1001),
+            "excessive maxItems",
+        ),
+    ] {
+        let mut slice = predicate_slice(&json!({"filter": {property: input}}));
+        if optional {
+            slice["optional"] = json!(true);
+        }
+        if let Some(cap) = cap {
+            slice["key"]["predicate"]["maxItems"] = json!(cap);
+        }
+        assert!(!check(&base_artifacts(&slice, None)?).is_empty(), "{label}");
     }
     Ok(())
 }
@@ -285,27 +288,31 @@ fn rejects_computed_property_type_mismatch_optional_and_out_of_range_predicate_s
 fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
     let valid_slice = valid_predicate_slice();
 
-    let mut bad_link = valid_links_schema();
-    bad_link["items"]["properties"]["link"]["enum"] = json!(["nonexistent_link"]);
-    assert!(
-        !check(&base_artifacts(&valid_slice, Some(bad_link))?).is_empty(),
-        "undeclared link must fail closed"
-    );
-
-    let mut no_enum = valid_links_schema();
-    no_enum["items"]["properties"]["link"] = json!({"type": "string"});
-    assert!(
-        !check(&base_artifacts(&valid_slice, Some(no_enum))?).is_empty(),
-        "unbounded link schema must fail closed"
-    );
-
     let mut remove_with_values = valid_links_schema();
     remove_with_values["items"]["properties"]["op"]["enum"] = json!(["remove"]);
     remove_with_values["items"]["properties"]["values"] = ir::empty_schema();
-    assert!(
-        !check(&base_artifacts(&valid_slice, Some(remove_with_values))?).is_empty(),
-        "values on remove-only links must fail closed"
-    );
+    for (label, schema) in [
+        (
+            "undeclared link",
+            decision_links(
+                &["add"],
+                &["schedule.Commitment"],
+                &["nonexistent_link"],
+                &["schedule.Agent"],
+            ),
+        ),
+        ("unbounded link", {
+            let mut schema = valid_links_schema();
+            schema["items"]["properties"]["link"] = json!({"type": "string"});
+            schema
+        }),
+        ("values on remove-only links", remove_with_values),
+    ] {
+        assert!(
+            !check(&base_artifacts(&valid_slice, Some(schema))?).is_empty(),
+            "{label}"
+        );
+    }
     Ok(())
 }
 
@@ -313,24 +320,16 @@ fn rejects_undeclared_or_uncaptured_decision_links() -> TestResult {
 fn rejects_slice_only_link_source_without_write_authority() -> TestResult {
     let mut artifacts = base_artifacts(
         &valid_predicate_slice(),
-        Some(json!({
-            "type": "array",
-            "items": ir::closed_schema(json!({
-                    "op": {"type": "string", "enum": ["add", "remove"]},
-                    "sourceType": {"type": "string", "enum": ["schedule.Agent"]},
-                    "sourceKey": {"type": "string"},
-                    "link": {"type": "string", "enum": ["preferred_plan"]},
-                    "targetType": {"type": "string", "enum": ["schedule.Plan"]},
-                    "targetKey": {"type": "string"}
-                }), &["op", "sourceType", "sourceKey", "link", "targetType", "targetKey"])
-        })),
+        Some(decision_links(
+            &["add", "remove"],
+            &["schedule.Agent"],
+            &["preferred_plan"],
+            &["schedule.Plan"],
+        )),
     )?;
-    let agent_payload = serde_json::to_value(artifacts[0].payload.to_json_value())?;
     let mut agent_json = serde_json::to_value(&artifacts[0])?;
-    let mut payload = agent_payload;
-    payload["objectType"]["links"] =
+    agent_json["payload"]["objectType"]["links"] =
         json!([ir::link("preferred_plan", "schedule.Plan", "one", "many")]);
-    agent_json["payload"] = payload;
     artifacts[0] = serde_json::from_value(agent_json)?;
 
     let findings = check(&artifacts);
@@ -374,40 +373,20 @@ fn validates_link_values_properties_against_declared_non_computed_link_propertie
         Ok(artifacts)
     };
 
-    let ok_artifacts = with_link_props(ir::closed_schema(
-        json!({"role": {"type": "string"}}),
-        &["role"],
-    ))?;
-    let ok_findings = check(&ok_artifacts);
-    assert_eq!(
-        ok_findings,
-        [],
-        "valid link values schema should pass: {ok_findings:?}"
-    );
+    let good = ir::closed_schema(json!({"role": {"type": "string"}}), &["role"]);
+    assert_eq!(check(&with_link_props(good)?), []);
 
-    let computed_artifacts = with_link_props(ir::closed_schema(
-        json!({"tag": {"type": "string"}}),
-        &["tag"],
-    ))?;
-    let computed_findings = check(&computed_artifacts);
-    assert!(
-        computed_findings
-            .iter()
-            .any(|d| d.message.contains("computed")),
-        "computed link property in values must fail closed; got {computed_findings:?}"
-    );
-
-    let mismatch_artifacts = with_link_props(ir::closed_schema(
-        json!({"role": {"type": "integer"}}),
-        &["role"],
-    ))?;
-    let mismatch_findings = check(&mismatch_artifacts);
-    assert!(
-        mismatch_findings
-            .iter()
-            .any(|d| d.message.contains("schema type does not match")),
-        "type mismatch in link values must fail closed; got {mismatch_findings:?}"
-    );
+    for (field, kind, message) in [
+        ("tag", "string", "computed"),
+        ("role", "integer", "schema type does not match"),
+    ] {
+        let schema = ir::closed_schema(json!({field: {"type": kind}}), &[field]);
+        let findings = check(&with_link_props(schema)?);
+        assert!(
+            findings.iter().any(|d| d.message.contains(message)),
+            "{field}: {findings:?}"
+        );
+    }
     Ok(())
 }
 
@@ -426,59 +405,35 @@ fn rejects_non_scalar_action_input_fields_in_predicate_slice_filter_and_window()
     ];
 
     for (field_name, field_schema) in non_scalar_inputs {
-        let filter_slice = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {"predicate": {"filter": {"agent_id": field_name}}}
-        });
-        let mut filter_artifacts = base_artifacts(&filter_slice, None)?;
-        let action_idx = filter_artifacts.len() - 1;
-        let mut action_json = serde_json::to_value(&filter_artifacts[action_idx])?;
-        action_json["payload"]["inputSchema"]["properties"][field_name] = field_schema.clone();
-        action_json["payload"]["inputSchema"]["required"]
-            .as_array_mut()
-            .ok_or("required array")?
-            .push(json!(field_name));
-        filter_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check(&filter_artifacts);
-        assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("cannot be compared with property")),
-            "non-scalar filter input {field_name} must fail closed; got {findings:?}"
-        );
-
-        let window_slice = json!({
-            "name": "existing",
-            "objectType": "schedule.Commitment",
-            "key": {
-                "predicate": {
-                    "window": {
-                        "property": "starts_at",
-                        "start": field_name,
-                        "end": "window_end",
-                        "startInclusive": true,
-                        "endInclusive": false
-                    }
-                }
+        let filter = json!({"filter": {"agent_id": field_name}});
+        let window = json!({
+            "window": {
+                "property": "starts_at",
+                "start": field_name,
+                "end": "window_end",
+                "startInclusive": true,
+                "endInclusive": false
             }
         });
-        let mut window_artifacts = base_artifacts(&window_slice, None)?;
-        let action_idx = window_artifacts.len() - 1;
-        let mut action_json = serde_json::to_value(&window_artifacts[action_idx])?;
-        action_json["payload"]["inputSchema"]["properties"][field_name] = field_schema;
-        action_json["payload"]["inputSchema"]["required"]
-            .as_array_mut()
-            .ok_or("required array")?
-            .push(json!(field_name));
-        window_artifacts[action_idx] = serde_json::from_value(action_json)?;
-        let findings = check(&window_artifacts);
-        assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("cannot be compared with property")),
-            "non-scalar window input {field_name} must fail closed; got {findings:?}"
-        );
+        for (binding, predicate) in [("filter", filter), ("window", window)] {
+            let mut artifacts = base_artifacts(&predicate_slice(&predicate), None)?;
+            let action = artifacts.last_mut().ok_or("action artifact")?;
+            let mut action_json = serde_json::to_value(&*action)?;
+            let input_schema = &mut action_json["payload"]["inputSchema"];
+            input_schema["properties"][field_name] = field_schema.clone();
+            input_schema["required"]
+                .as_array_mut()
+                .ok_or("required array")?
+                .push(json!(field_name));
+            *action = serde_json::from_value(action_json)?;
+            let findings = check(&artifacts);
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.message.contains("cannot be compared with property")),
+                "non-scalar {binding} input {field_name} must fail closed; got {findings:?}"
+            );
+        }
     }
     Ok(())
 }

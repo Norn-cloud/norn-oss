@@ -362,58 +362,15 @@ pub(crate) fn enforce_structural_duplicates(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{TempWorkspace, tools_norn_ts_root};
     use std::error::Error;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::path::PathBuf;
 
     use serde_json::{Value, json};
 
     use super::check_with_red_team;
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "norn-cli-red-team-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            if root.exists() {
-                std::fs::remove_dir_all(&root)?;
-            }
-            std::fs::create_dir_all(&root)?;
-            let canonical = std::fs::canonicalize(&root)?;
-            Ok(Self(canonical))
-        }
-
-        fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-            let path = self.0.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, text)?;
-            Ok(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-        }
-    }
-
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
-    fn tools_norn_ts_root() -> PathBuf {
-        repo_root().join("tools/norn-ts")
-    }
 
     #[test]
     fn check_refused_artifact_set_omits_red_team() -> TestResult {
@@ -458,7 +415,7 @@ mod tests {
 
     #[test]
     fn strict_anchoring_flag_and_manifest_refuse_unanchored_domain_objects() -> TestResult {
-        let scratch = Scratch::new("strict-anchoring")?;
+        let scratch = TempWorkspace::new("strict-anchoring")?;
         let ts_root = tools_norn_ts_root();
         let bare = scratch.write(
             "src/item.ts",
@@ -521,7 +478,7 @@ export const Item = Norn.type({
 
         scratch.write("norn.json", r#"{"sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"},"strictAnchoring":true}"#)?;
         let from_manifest = crate::run_check_args(&strict_check_args(
-            scratch.0.clone(),
+            scratch.path().to_path_buf(),
             None,
             None,
             false,

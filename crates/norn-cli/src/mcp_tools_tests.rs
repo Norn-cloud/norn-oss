@@ -1,8 +1,7 @@
 //! Lean MCP schema ↔ clap pinning, actionable argument refusals, `detail` summaries and the
 //! confined `norn.test` tool.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::test_support::{TICKET_TS, TempWorkspace};
 
 use clap::{ArgAction, CommandFactory as _};
 use norn_ir::{RuntimeObject, RuntimeValue};
@@ -11,56 +10,13 @@ use serde_json::{Value, json};
 use super::{ParamKind, TOOL_SPECS, call_tool};
 use crate::Cli;
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Workspace(PathBuf);
-
-impl Workspace {
-    fn new(label: &str) -> Self {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "norn-cli-mcp-tools-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if root.exists() {
-            std::fs::remove_dir_all(&root).unwrap();
-        }
-        std::fs::create_dir_all(&root).unwrap();
-        Self(std::fs::canonicalize(&root).unwrap())
-    }
-
-    fn write(&self, rel: &str, text: &str) {
-        let path = self.0.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-    }
-}
-
-const TICKET_TS: &str = r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
-"#;
-
 fn args(value: &Value) -> RuntimeObject {
     let parsed = RuntimeValue::from_json_text(value.to_string()).unwrap();
     parsed.as_object().cloned().unwrap()
 }
 
-fn call(ws: &Workspace, tool: &str, arguments: &Value) -> Value {
-    let output = call_tool(tool, args(arguments), &ws.0)
+fn call(ws: &TempWorkspace, tool: &str, arguments: &Value) -> Value {
+    let output = call_tool(tool, args(arguments), ws.path())
         .unwrap_or_else(|refusal| panic!("{tool} refused: {}", refusal.explanation));
     serde_json::from_slice(&output.value.canonical_json().unwrap()).unwrap()
 }
@@ -98,12 +54,14 @@ fn every_advertised_argument_is_a_matching_clap_argument() {
 
 #[test]
 fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_them() {
-    let ws = Workspace::new("confined-imports");
-    ws.write("src/shared/types.ts", "export type TicketNote = string\n");
+    let ws = TempWorkspace::new("confined-imports").unwrap();
+    ws.write("src/shared/types.ts", "export type TicketNote = string\n")
+        .unwrap();
     ws.write(
         "src/app/model.ts",
         &format!("import type {{ TicketNote }} from \"../shared/types\"\n{TICKET_TS}"),
-    );
+    )
+    .unwrap();
     let compiled = call(
         &ws,
         "norn.compile",
@@ -113,7 +71,7 @@ fn confined_imports_fold_parent_dirs_within_the_root_and_the_fd_walker_refuses_t
         compiled.get("count").and_then(Value::as_u64).unwrap() >= 1,
         "{compiled}"
     );
-    let root = crate::authoring::TrustedDir::open(&ws.0).unwrap();
+    let root = crate::authoring::TrustedDir::open(ws.path()).unwrap();
     let mut budget = crate::authoring::InvocationBudget::new();
     let refused = root
         .probe_confined_file_rel(

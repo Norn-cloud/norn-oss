@@ -4,7 +4,6 @@
 use crate::ir_fixture as ir;
 use std::collections::BTreeSet;
 
-use norn_checker::{EntityArtifactSetContext, check_artifact_set};
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
@@ -22,7 +21,7 @@ fn envelope(kind: &str, artifact_id: &str, payload: &Value) -> TestResult<Artifa
         ir::Envelope::draft(artifact_id, kind, "expense", artifact_id, "1.0.0")
             .scoped(ir::demo_scope())
             .authored(Some("test.ts"))
-            .payload(json!(payload)),
+            .payload(payload.clone()),
     )?)
 }
 
@@ -145,16 +144,10 @@ fn rule_with(changes: &[(&str, Value)]) -> TestResult<Value> {
 
 /// The error codes of checking the entity, `policies` and one rule together.
 fn codes(rule: &Value, policies: &[ArtifactEnvelope]) -> TestResult<BTreeSet<String>> {
-    let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        base: &[],
-        registry: &registry,
-        tenant: None,
-    };
     let mut artifacts = vec![entity()?];
     artifacts.extend_from_slice(policies);
     artifacts.push(envelope("rule", "expense.approval.decide.rule", rule)?);
-    Ok(check_artifact_set(&artifacts, &context)
+    Ok(crate::checker_fixture::check_set(&artifacts, &[])
         .into_iter()
         .filter(norn_checker::Diagnostic::is_error)
         .map(|finding| finding.code.as_str().to_owned())

@@ -813,3 +813,61 @@ mod tests {
         assert!(refused.contains("symlinks are refused"), "{refused}");
     }
 }
+
+#[cfg(test)]
+mod test_support {
+    use std::path::{Path, PathBuf};
+
+    pub(crate) const TICKET_TS: &str = r#"import { Schema } from "effect"
+import { Norn } from "@norn/authoring"
+
+export const Ticket = Norn.type({
+  name: "ops.Ticket",
+  title: "Ticket",
+  version: "0.1.0",
+  properties: Schema.Struct({ ticket_id: Schema.String }),
+  identity: [{ name: "primary", properties: ["ticket_id"] }],
+})
+"#;
+
+    pub(crate) struct TempWorkspace {
+        _directory: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    impl TempWorkspace {
+        pub(crate) fn new(label: &str) -> std::io::Result<Self> {
+            let directory = tempfile::Builder::new().prefix(label).tempdir()?;
+            let path = directory.path().canonicalize()?;
+            Ok(Self {
+                _directory: directory,
+                path,
+            })
+        }
+
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        pub(crate) fn write(
+            &self,
+            relative: &str,
+            content: &str,
+        ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let path = self.path.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, content)?;
+            Ok(path)
+        }
+    }
+
+    pub(crate) fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    pub(crate) fn tools_norn_ts_root() -> PathBuf {
+        repo_root().join("tools/norn-ts")
+    }
+}

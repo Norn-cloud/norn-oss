@@ -264,40 +264,12 @@ fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::{CheckArtifactsRequest, execute_check_artifacts};
+    use crate::test_support::TempWorkspace;
     use serde_json::Value;
     use std::error::Error;
     use std::path::{Path, PathBuf};
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-            let root = std::env::temp_dir().join(format!(
-                "norn-check-artifacts-{label}-{}",
-                std::process::id()
-            ));
-            let _stale = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root)?;
-            Ok(Self(root))
-        }
-
-        fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-            let path = self.0.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, text)?;
-            Ok(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _cleaned = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn crm_ir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -334,7 +306,7 @@ mod tests {
 
     #[test]
     fn artifact_directory_with_explicit_scope_checks_without_context() -> TestResult {
-        let scratch = Scratch::new("dir-scope")?;
+        let scratch = TempWorkspace::new("dir-scope")?;
         let (org, env) = crm_scope()?;
         let items: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(crm_ir())?)?;
         let (head, tail) = items.split_at(items.len() / 2);
@@ -342,7 +314,7 @@ mod tests {
         for (index, item) in tail.iter().enumerate() {
             scratch.write(&format!("dist/nested/{index:03}.json"), &item.to_string())?;
         }
-        let dist = scratch.0.join("dist");
+        let dist = scratch.path().join("dist");
         let run = execute_check_artifacts(&request(&dist, Some(&org), Some(&env)));
         assert_eq!(
             run.output.exit_code, 0,
@@ -359,7 +331,7 @@ mod tests {
 
     #[test]
     fn missing_scope_and_mismatched_scope_fail_closed() -> TestResult {
-        let scratch = Scratch::new("no-scope")?;
+        let scratch = TempWorkspace::new("no-scope")?;
         let (org, env) = crm_scope()?;
         let file = scratch.write("crm.json", &std::fs::read_to_string(crm_ir())?)?;
         let missing = execute_check_artifacts(&request(&file, None, None));

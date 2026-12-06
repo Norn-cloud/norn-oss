@@ -380,9 +380,8 @@ fn non_empty_string_field(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::TempWorkspace;
     use std::error::Error;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::json;
 
@@ -390,40 +389,6 @@ mod tests {
     use crate::cell::Target;
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "norn-cli-cell-source-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            if root.exists() {
-                std::fs::remove_dir_all(&root)?;
-            }
-            std::fs::create_dir_all(&root)?;
-            Ok(Self(std::fs::canonicalize(&root)?))
-        }
-
-        fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-            let path = self.0.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, text)?;
-            Ok(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-        }
-    }
 
     fn base_target() -> Target {
         Target {
@@ -444,7 +409,7 @@ mod tests {
 
     #[test]
     fn resolves_default_named_and_cli_overridden_targets_from_manifest() -> TestResult {
-        let scratch = Scratch::new("targets")?;
+        let scratch = TempWorkspace::new("targets")?;
         scratch.write(
             "norn.json",
             &json!({
@@ -469,11 +434,11 @@ mod tests {
             })
             .to_string(),
         )?;
-        let src_dir = scratch.0.join("src");
+        let src_dir = scratch.path().join("src");
         std::fs::create_dir_all(&src_dir)?;
 
         let mut req = base_target();
-        req.source = Some(scratch.0.clone());
+        req.source = Some(scratch.path().to_path_buf());
         let dev = resolve_target(&req)?;
         assert_eq!(dev.url, "http://127.0.0.1:8787");
         assert_eq!(dev.org, "org_dev");
@@ -498,7 +463,7 @@ mod tests {
 
     #[test]
     fn refuses_missing_fields_and_raw_secrets_in_manifest_targets() -> TestResult {
-        let scratch = Scratch::new("bad-targets")?;
+        let scratch = TempWorkspace::new("bad-targets")?;
         scratch.write(
             "norn.json",
             &json!({
@@ -516,15 +481,15 @@ mod tests {
             .to_string(),
         )?;
         let mut req = base_target();
-        req.source = Some(scratch.0.clone());
+        req.source = Some(scratch.path().to_path_buf());
         let err = resolve_target(&req)
             .err()
             .ok_or("raw secret in norn.json target must refuse")?;
         assert!(err.contains("tokenEnv"), "{err}");
 
-        let lonely = Scratch::new("no-manifest")?;
+        let lonely = TempWorkspace::new("no-manifest")?;
         let mut bare = base_target();
-        bare.source = Some(lonely.0.clone());
+        bare.source = Some(lonely.path().to_path_buf());
         let missing = resolve_target(&bare)
             .err()
             .ok_or("missing --url must fail closed")?;

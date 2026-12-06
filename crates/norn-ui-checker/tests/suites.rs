@@ -44,6 +44,32 @@ impl JsonAt for serde_json::Value {
     }
 }
 
+fn artifact(
+    kind: &str,
+    id: &str,
+    namespace: &str,
+    name: &str,
+    payload: &serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": namespace,
+        "name": name, "version": "0.1.0", "lifecycle": "draft",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"},
+        "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": payload
+    })
+}
+
+fn context<'a>(
+    base: &'a [norn_ir::ArtifactEnvelope],
+    registry: &'a std::collections::BTreeSet<norn_ir::PropertyTypeName>,
+) -> norn_checker::EntityArtifactSetContext<'a> {
+    norn_checker::EntityArtifactSetContext {
+        base,
+        registry,
+        tenant: None,
+    }
+}
+
 #[path = "extension_scope.rs"]
 mod extension_scope;
 

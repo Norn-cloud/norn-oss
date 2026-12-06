@@ -1,8 +1,8 @@
 //! Integration tests for native Rust authoring subcommands in `norn-cli`.
 
+use crate::test_support::{TempWorkspace, tools_norn_ts_root};
 use std::error::Error;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -14,53 +14,6 @@ use super::{
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempWorkspace(PathBuf);
-
-impl TempWorkspace {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "norn-cli-authoring-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        let canonical = std::fs::canonicalize(&root)?;
-        Ok(Self(canonical))
-    }
-
-    fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let dest = self.0.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&dest, text)?;
-        Ok(dest)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempWorkspace {
-    fn drop(&mut self) {
-        if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-    }
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn tools_norn_ts_root() -> PathBuf {
-    repo_root().join("tools/norn-ts")
-}
 
 fn compile_args(path: &Path) -> CompileArgs {
     CompileArgs {

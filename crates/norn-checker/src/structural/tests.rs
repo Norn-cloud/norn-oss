@@ -5,19 +5,29 @@ mod suite {
     use super::super::*;
 
     #[allow(clippy::expect_used, reason = "test fixture envelope must decode")]
+    fn envelope(namespace: &str, name: &str, kind: &str, payload: &Value) -> ArtifactEnvelope {
+        let id = if kind == "action" {
+            format!("{name}.action")
+        } else {
+            name.to_owned()
+        };
+        crate::decode_artifact_json(&json!({
+            "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": namespace,
+            "name": name, "version": "0.1.0", "lifecycle": "draft",
+            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
+            "provenance": {"source": "authoring_sdk", "sourcePath": format!("{namespace}.ts")},
+            "payload": payload
+        }))
+        .expect("structural fixture envelope")
+    }
+
     fn entity(id: &str, kind: &str, props: &Value, immutable: bool) -> ArtifactEnvelope {
         let mut def = json!({"name": id, "properties": props});
         if immutable {
             def["immutable"] = json!(true);
         }
-        crate::decode_artifact_json(&json!({
-            "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "demo",
-            "name": id, "version": "0.1.0", "lifecycle": "draft",
-            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
-            "provenance": {"source": "authoring_sdk", "sourcePath": "demo.ts"},
-            "payload": {"entityVersion": "2.0", (kind): def}
-        }))
-        .expect("entity envelope")
+        let payload = json!({"entityVersion": "2.0", (kind): def});
+        envelope("demo", id, "entity", &payload)
     }
 
     fn prop(id: &str, kind: &str) -> Value {
@@ -283,14 +293,8 @@ mod suite {
                     ]
                 }]
             });
-            crate::decode_artifact_json(&json!({
-                "irVersion": "0.1", "artifactId": name, "kind": "entity", "namespace": "cash",
-                "name": name, "version": "0.1.0", "lifecycle": "draft",
-                "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk", "sourcePath": "cash.ts"},
-                "payload": {"entityVersion": "2.0", "objectType": def}
-            }))
-            .expect("cash entity")
+            let payload = json!({"entityVersion": "2.0", "objectType": def});
+            envelope("cash", name, "entity", &payload)
         };
         let run = make("cash.CashRun", false, "running", "cash_runs", false);
         let replay = make("cash.CashReplay", true, "replaying", "cash_replays", true);
@@ -308,25 +312,12 @@ mod suite {
     }
 
     #[test]
-    #[allow(
-        clippy::expect_used,
-        reason = "test fixture action envelope must decode"
-    )]
     fn unrelated_lifecycle_and_upsert_actions_on_distinct_entities_do_not_score_10000_bps() {
-        let action_env = |id: &str, payload: Value| {
-            crate::decode_artifact_json(&json!({
-                "irVersion": "0.1", "artifactId": format!("{id}.action"), "kind": "action",
-                "namespace": "demo", "name": id, "version": "0.1.0", "lifecycle": "draft",
-                "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
-                "provenance": {"source": "authoring_sdk", "sourcePath": "demo.ts"},
-                "payload": payload
-            }))
-            .expect("action envelope")
-        };
+        let action_env = |id: &str, payload: &Value| envelope("demo", id, "action", payload);
         let transition = |id: &str, kind: &str, lc: &str, tr: &str| {
             action_env(
                 id,
-                json!({
+                &json!({
                     "actionId": id, "scopeRequired": ["orgId"], "idempotent": true, "ledgered": true,
                     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
                     "outputSchema": {"type": "object", "properties": {}},
@@ -340,7 +331,7 @@ mod suite {
         let create = |id: &str, kind: &str| {
             action_env(
                 id,
-                json!({
+                &json!({
                     "actionId": id, "scopeRequired": ["orgId"], "idempotent": true, "ledgered": true,
                     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "code": {"type": "string"}}, "required": ["id", "code"]},
                     "outputSchema": {"type": "object", "properties": {}},
@@ -396,20 +387,13 @@ mod suite {
         );
     }
 
-    #[allow(clippy::expect_used, reason = "test fixture envelope must decode")]
     fn mk(id: &str, props: &Value, waivers: Value) -> ArtifactEnvelope {
         let mut def = json!({"name": id, "properties": props});
         if waivers.as_array().is_some_and(|a| !a.is_empty()) {
             def["distinctFrom"] = waivers;
         }
-        crate::decode_artifact_json(&json!({
-            "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "demo",
-            "name": id, "version": "0.1.0", "lifecycle": "draft",
-            "scope": {"orgId": "demo", "environmentId": "dev"}, "dependencies": [],
-            "provenance": {"source": "authoring_sdk", "sourcePath": "demo.ts"},
-            "payload": {"entityVersion": "2.0", "objectType": def}
-        }))
-        .expect("entity envelope")
+        let payload = json!({"entityVersion": "2.0", "objectType": def});
+        envelope("demo", id, "entity", &payload)
     }
 
     #[test]

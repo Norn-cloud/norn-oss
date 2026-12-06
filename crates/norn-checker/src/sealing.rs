@@ -774,39 +774,22 @@ mod tests {
 
         let mut capabilities_removed = previous.clone();
         capabilities_removed.scope_capabilities.clear();
-        let result = validate_seal_upgrade(
-            std::slice::from_ref(&previous),
-            &[capabilities_removed],
-            &[],
-            &[],
-        );
-        assert!(has_diagnostic(
-            &result,
-            "sealing.upgrade.monotonic_violation"
-        ));
-
         let mut extension_added = previous.clone();
         extension_added
             .extension_point_ids
             .push("retail.StockLedger.unsafe".to_string());
-        let result = validate_seal_upgrade(
-            std::slice::from_ref(&previous),
-            &[extension_added],
-            &[],
-            &[],
-        );
-        assert!(has_diagnostic(
-            &result,
-            "sealing.upgrade.monotonic_violation"
-        ));
-
         let mut mutation_enabled = previous.clone();
         mutation_enabled.allows_mutation = true;
-        let result = validate_seal_upgrade(&[previous], &[mutation_enabled], &[], &[]);
-        assert!(has_diagnostic(
-            &result,
-            "sealing.upgrade.monotonic_violation"
-        ));
+
+        for candidate in [capabilities_removed, extension_added, mutation_enabled] {
+            let result =
+                validate_seal_upgrade(std::slice::from_ref(&previous), &[candidate], &[], &[]);
+            assert!(
+                has_diagnostic(&result, "sealing.upgrade.monotonic_violation"),
+                "{:?}",
+                result.diagnostics
+            );
+        }
     }
 
     #[test]

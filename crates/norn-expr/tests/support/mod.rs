@@ -3,7 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use norn_expr::{EntityDefinitions, EnvOptions, Type, Value, ZenTypeEnv};
+use norn_expr::check::{CHECKER_PROFILE, codes};
+use norn_expr::{
+    EntityDefinitions, EnvOptions, EvaluationBudget, ExprError, Expression, Type, Value,
+    ZenTypeEnv, check_expression_with,
+};
 use norn_ir::{
     InterfaceDef, ObjectTypeDef, ObjectTypeExtension, ObjectTypeName, PropertyTypeDef,
     ResourceLimitProfile,
@@ -109,4 +113,39 @@ pub(crate) fn within_slice_limits(value: &Value) -> bool {
     let limits = ResourceLimitProfile::norn_limits_v1();
     slice_bytes(value) <= limits.slice.max_canonical_bytes
         && lists_ok(value, limits.slice.max_records as usize)
+}
+
+/// The checker's verdict: `Ok` or the rejection codes (a source the engine
+/// cannot even compile is rejected as `expr.syntax.invalid`).
+pub(super) fn verdict(
+    env: &ZenTypeEnv,
+    source: &str,
+    expected: &Type,
+) -> Result<(), Vec<&'static str>> {
+    let Ok(expr) = Expression::compile(source) else {
+        return Err(vec![codes::SYNTAX]);
+    };
+    check_expression_with(&expr, env, expected, &roomy_limits())
+        .map(|_| ())
+        .map_err(|diagnostics| diagnostics.iter().map(|d| d.code).collect())
+}
+
+#[track_caller]
+pub(super) fn refused(env: &ZenTypeEnv, source: &str, expected: &Type, allowed: &[&str]) {
+    match verdict(env, source, expected) {
+        Ok(()) => panic!("`{source}` is outside {CHECKER_PROFILE} but was admitted"),
+        Err(found) => assert!(
+            found.iter().any(|code| allowed.contains(code)),
+            "`{source}`: expected one of {allowed:?}, got {found:?}"
+        ),
+    }
+}
+
+pub(super) fn eval(source: &str, input: Value) -> Result<Value, ExprError> {
+    Expression::compile(source)?
+        .evaluate(
+            &Value::object([("input", input)]),
+            EvaluationBudget::default(),
+        )
+        .map(|evaluation| evaluation.value().clone())
 }

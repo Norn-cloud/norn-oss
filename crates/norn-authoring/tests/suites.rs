@@ -14,3 +14,5 @@ mod compiler_parity;
 mod corpus_parity;
 #[path = "program_smoke.rs"]
 mod program_smoke;
+
+mod support;

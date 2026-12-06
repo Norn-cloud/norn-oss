@@ -1,10 +1,10 @@
 //! Security, resource-budget, zero-CI ABI, and manifest source regression tests
 //! for native Rust authoring commands in `norn-cli`.
 
+use crate::test_support::{TempWorkspace, tools_norn_ts_root};
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -18,51 +18,6 @@ use super::{
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-static SEC_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct SecWorkspace(PathBuf);
-
-impl SecWorkspace {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let seq = SEC_SEQ.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("norn-cli-sec-{label}-{}-{seq}", std::process::id()));
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        let canonical = std::fs::canonicalize(&root)?;
-        Ok(Self(canonical))
-    }
-
-    fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-        let dest = self.0.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&dest, text)?;
-        Ok(dest)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for SecWorkspace {
-    fn drop(&mut self) {
-        if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-    }
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn tools_norn_ts_root() -> PathBuf {
-    repo_root().join("tools/norn-ts")
-}
 
 fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
     let mut doc = json!({"format": "norn-project/1", "name": name, "sources": sources, "scope": {"orgId": "local", "environmentId": "dev"}});
@@ -78,8 +33,8 @@ fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
 fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    let scratch = SecWorkspace::new("atomic-symlink")?;
-    let outside = SecWorkspace::new("atomic-outside")?;
+    let scratch = TempWorkspace::new("atomic-symlink")?;
+    let outside = TempWorkspace::new("atomic-outside")?;
     let external_secret = outside.write("secret.txt", "original")?;
 
     let link_dir = scratch.path().join("linked-dir");
@@ -114,7 +69,7 @@ fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> Tes
 
 #[test]
 fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestResult {
-    let scratch = SecWorkspace::new("budget")?;
+    let scratch = TempWorkspace::new("budget")?;
     for idx in 0..6_usize {
         scratch.write(&format!("noise_{idx}.txt"), "ignored-by-filter")?;
     }
@@ -131,7 +86,7 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
     );
     assert_eq!(scan_budget.scanned_entries(), 4);
 
-    let multi = SecWorkspace::new("budget-bytes")?;
+    let multi = TempWorkspace::new("budget-bytes")?;
     multi.write("first_batch/a.ts", "export const a = '1234567890';\n")?;
     multi.write("second_batch/b.ts", "export const b = '1234567890';\n")?;
     let root_dir = TrustedDir::open(multi.path())?;
@@ -158,7 +113,7 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
 fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    let scratch = SecWorkspace::new("zero-ci-edge")?;
+    let scratch = TempWorkspace::new("zero-ci-edge")?;
     scratch.write("norn.json", &manifest_json("edge-app", &["src"], true))?;
     scratch.write("src/app.ts", "export const x = 1\n")?;
     let assert_fail_closed = |needle: &str| {
@@ -181,7 +136,7 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
         );
     };
 
-    let decoy = SecWorkspace::new("zero-ci-decoy")?;
+    let decoy = TempWorkspace::new("zero-ci-decoy")?;
     let github_path = scratch.path().join(".github");
     symlink(decoy.path(), &github_path)?;
     assert_fail_closed("symlink");
@@ -202,7 +157,7 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
 
 #[test]
 fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest() -> TestResult {
-    let scratch = SecWorkspace::new("zero-ci-depth")?;
+    let scratch = TempWorkspace::new("zero-ci-depth")?;
     let nested = scratch.path().join("a/b/c");
     std::fs::create_dir_all(&nested)?;
     let nested_dir = TrustedDir::open(&nested)?;
@@ -267,7 +222,7 @@ fn bounded_json_writer_aborts_mid_serialization_before_exceeding_limit() {
 fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult {
     let ts_root = tools_norn_ts_root();
 
-    let bad_file_source = SecWorkspace::new("bad-file-source")?;
+    let bad_file_source = TempWorkspace::new("bad-file-source")?;
     bad_file_source.write("src/product.ts", "export const x = 1\n")?;
     bad_file_source.write(
         "norn.json",
@@ -275,7 +230,7 @@ fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult 
     )?;
     assert_compile_refusal(bad_file_source.path(), Some(&ts_root), "not a directory");
 
-    let bad_json = SecWorkspace::new("bad-json-source")?;
+    let bad_json = TempWorkspace::new("bad-json-source")?;
     bad_json.write("definitions/core/junk.json", r#"{"hello":"world"}"#)?;
     bad_json.write(
         "norn.json",
@@ -322,8 +277,8 @@ fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
 fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    let scratch = SecWorkspace::new("manifest-symlink")?;
-    let outside = SecWorkspace::new("manifest-outside")?;
+    let scratch = TempWorkspace::new("manifest-symlink")?;
+    let outside = TempWorkspace::new("manifest-outside")?;
     outside.write("evil.ts", "export const x = 1\n")?;
     symlink(outside.path(), scratch.path().join("src"))?;
     scratch.write("norn.json", &manifest_json("escape-app", &["src"], false))?;
@@ -336,8 +291,8 @@ fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
 fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> TestResult {
     use std::os::unix::fs::symlink;
 
-    let sym_ws = SecWorkspace::new("hidden-symlink")?;
-    let outside = SecWorkspace::new("hidden-outside")?;
+    let sym_ws = TempWorkspace::new("hidden-symlink")?;
+    let outside = TempWorkspace::new("hidden-outside")?;
     let target = outside.write("evil.ts", "export const x = 1\n")?;
     sym_ws.write("src/ok.ts", "export const x = 1\n")?;
     symlink(&target, sym_ws.path().join("src/.hidden.ts"))?;
@@ -347,7 +302,7 @@ fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> T
     )?;
     assert_compile_refusal(sym_ws.path(), None, "symlink");
 
-    let junk_ws = SecWorkspace::new("hidden-junk")?;
+    let junk_ws = TempWorkspace::new("hidden-junk")?;
     junk_ws.write("src/.DS_Store", "junk\n")?;
     junk_ws.write(
         "norn.json",
@@ -360,7 +315,7 @@ fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> T
 #[test]
 fn ts_directory_compile_charges_single_read_budget_and_resolves_imports() -> TestResult {
     let ts_root = tools_norn_ts_root();
-    let scratch = SecWorkspace::new("ts-single-read")?;
+    let scratch = TempWorkspace::new("ts-single-read")?;
     let billing_src = "import { Norn } from \"@norn/authoring\"\nexport const loadInvoice = Norn.fn<{ readonly invoiceId: string }, { readonly id: string }>({ id: \"billing.load_invoice\", version: \"1.0.0\" })\n";
     let charge_src = "import { Norn } from \"@norn/authoring\"\nexport const chargeCard = Norn.fn<{ readonly invoiceId: string }, { readonly receiptId: string }>({ id: \"billing.charge_card\", version: \"1.0.0\" })\n";
     let sequence_src = r#"import { Effect } from "effect"

@@ -28,7 +28,7 @@ use norn_ir::quantity_ledger::{
     LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
 };
 
-fn ontology_pin() -> LedgerOntologyArtifactPin {
+pub(super) fn ontology_pin() -> LedgerOntologyArtifactPin {
     LedgerOntologyArtifactPin {
         artifact_id: "norn.ontology-pack.quantity-units".to_string(),
         artifact_version: "0.1.0".to_string(),
@@ -141,15 +141,6 @@ fn fixture_pack(case: &FixtureCase) -> LedgerPackIr {
     }
 }
 
-fn parameter() -> LedgerParameterIr {
-    LedgerParameterIr {
-        parameter_id: "quantity".to_string(),
-        scale: 2,
-        min_unscaled: "-1000000".to_string(),
-        max_unscaled: "1000000".to_string(),
-    }
-}
-
 fn parameter_amount(coefficient: &str) -> LinearAmountIr {
     LinearAmountIr {
         result_scale: 2,
@@ -163,48 +154,64 @@ fn parameter_amount(coefficient: &str) -> LinearAmountIr {
     }
 }
 
-fn symbolic_pack(right_coefficient: &str) -> LedgerPackIr {
+pub(super) fn two_leg_pack(
+    pack_id: &str,
+    template_id: &str,
+    unit_term_id: &str,
+    min_unscaled: &str,
+    destination: (&str, &str),
+) -> LedgerPackIr {
+    let accounts = ["warehouse-a", "warehouse-b"];
     LedgerPackIr {
         ir_version: LEDGER_PACK_IR_VERSION.to_string(),
-        pack_id: "pack.symbolic".to_string(),
+        pack_id: pack_id.to_string(),
         ontology_artifact: ontology_pin(),
-        units: vec![ledger_unit("kg".to_string(), 2)],
-        accounts: vec![
-            LedgerAccountIr {
+        units: vec![LedgerUnitIr {
+            unit_term_id: unit_term_id.to_string(),
+            ..ledger_unit("kg".to_string(), 2)
+        }],
+        accounts: accounts
+            .into_iter()
+            .map(|account_id| LedgerAccountIr {
                 funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: "warehouse-a".to_string(),
+                account_id: account_id.to_string(),
                 allowed_unit_ids: vec!["kg".to_string()],
-            },
-            LedgerAccountIr {
-                funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: "warehouse-b".to_string(),
-                allowed_unit_ids: vec!["kg".to_string()],
-            },
-        ],
+            })
+            .collect(),
         layers: vec![LedgerLayerIr {
             layer_id: "posted".to_string(),
         }],
         templates: vec![LedgerTemplateIr {
-            template_id: "move".to_string(),
-            parameters: vec![parameter()],
-            legs: vec![
-                LedgerLegIr {
-                    leg_id: "source".to_string(),
-                    account_id: "warehouse-a".to_string(),
+            template_id: template_id.to_string(),
+            parameters: vec![LedgerParameterIr {
+                parameter_id: "quantity".to_string(),
+                scale: 2,
+                min_unscaled: min_unscaled.to_string(),
+                max_unscaled: "1000000".to_string(),
+            }],
+            legs: [("source", "-1"), destination]
+                .into_iter()
+                .zip(accounts)
+                .map(|((leg_id, coefficient), account_id)| LedgerLegIr {
+                    leg_id: leg_id.to_string(),
+                    account_id: account_id.to_string(),
                     unit_id: "kg".to_string(),
                     layer: "posted".to_string(),
-                    amount: parameter_amount("-1"),
-                },
-                LedgerLegIr {
-                    leg_id: "target".to_string(),
-                    account_id: "warehouse-b".to_string(),
-                    unit_id: "kg".to_string(),
-                    layer: "posted".to_string(),
-                    amount: parameter_amount(right_coefficient),
-                },
-            ],
+                    amount: parameter_amount(coefficient),
+                })
+                .collect(),
         }],
     }
+}
+
+fn symbolic_pack(right_coefficient: &str) -> LedgerPackIr {
+    two_leg_pack(
+        "pack.symbolic",
+        "move",
+        "norn.measure.unit.kg",
+        "-1000000",
+        ("target", right_coefficient),
+    )
 }
 
 #[test]
@@ -444,37 +451,22 @@ fn exact_runtime_evaluator_uses_sealed_bounds_scale_and_normalized_coefficients(
 fn runtime_evaluator_rejects_wrong_scale_and_out_of_bounds_values() {
     let compiled =
         compile_ledger_pack(&symbolic_pack("1")).expect("symbolically balanced pack must compile");
-    let wrong_scale = evaluate_ledger_template(
-        &compiled,
-        "move",
-        &[LedgerParameterValue {
-            parameter_id: "quantity".to_string(),
-            scale: 1,
-            unscaled: "123".to_string(),
-        }],
-    )
-    .expect_err("wrong input scale must fail");
-    assert!(
-        wrong_scale
-            .iter()
-            .any(|diagnostic| { diagnostic.code == diagnostic_codes::INPUT_SCALE_MISMATCH })
-    );
-
-    let out_of_bounds = evaluate_ledger_template(
-        &compiled,
-        "move",
-        &[LedgerParameterValue {
-            parameter_id: "quantity".to_string(),
-            scale: 2,
-            unscaled: "1000001".to_string(),
-        }],
-    )
-    .expect_err("out-of-bound input must fail");
-    assert!(
-        out_of_bounds
-            .iter()
-            .any(|diagnostic| { diagnostic.code == diagnostic_codes::INPUT_OUT_OF_BOUNDS })
-    );
+    for (scale, unscaled, code) in [
+        (1, "123", diagnostic_codes::INPUT_SCALE_MISMATCH),
+        (2, "1000001", diagnostic_codes::INPUT_OUT_OF_BOUNDS),
+    ] {
+        let errors = evaluate_ledger_template(
+            &compiled,
+            "move",
+            &[LedgerParameterValue {
+                parameter_id: "quantity".to_string(),
+                scale,
+                unscaled: unscaled.to_string(),
+            }],
+        )
+        .expect_err("invalid runtime input must fail");
+        assert!(errors.iter().any(|d| d.code == code), "{code}: {errors:?}");
+    }
 }
 
 #[test]

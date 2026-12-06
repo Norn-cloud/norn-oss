@@ -22,26 +22,18 @@
 //! `norn-zen/7` temporal interval and DST resolution conformance tests,
 //! and the Allen-relation and civil-day laws of `verification/owl-time-v1`.
 
-use super::support::{Model, fields, roomy_limits};
-use norn_expr::check::{CHECKER_PROFILE, codes};
+use super::support::{Model, eval, fields, refused, roomy_limits};
+use norn_expr::check::codes;
 use norn_expr::{
-    EnvOptions, EvaluationBudget, ExprError, Expression, Number, Type, Value, ZenTypeEnv,
-    check_expression_with,
+    EvaluationBudget, ExprError, Expression, Number, Type, Value, ZenTypeEnv, check_expression_with,
 };
 use norn_ir::TimezonePolicy;
 
 const OUTSIDE: &[&str] = &[codes::UNSUPPORTED_CONSTRUCT, codes::SYNTAX];
 
 fn probe_env() -> ZenTypeEnv {
-    let model = Model::retail();
-    let defs = norn_expr::EntityDefinitions {
-        property_types: &model.property_types,
-        interfaces: &model.interfaces,
-        object_types: &model.object_types,
-        extensions: &model.extensions,
-    };
-    ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default())
-        .expect("env")
+    Model::retail()
+        .env()
         .bind_input(fields([(
             "timestamp_utc",
             Type::Timestamp {
@@ -51,38 +43,8 @@ fn probe_env() -> ZenTypeEnv {
         .expect("input")
 }
 
-fn verdict(source: &str, expected: &Type) -> Result<(), Vec<&'static str>> {
-    let expr = match Expression::compile(source) {
-        Ok(expr) => expr,
-        Err(_) => return Err(vec![codes::SYNTAX]),
-    };
-    check_expression_with(&expr, &probe_env(), expected, &roomy_limits())
-        .map(|_| ())
-        .map_err(|diagnostics| diagnostics.iter().map(|d| d.code).collect())
-}
-
-#[track_caller]
-fn refused(source: &str, expected: &Type, allowed: &[&str]) {
-    match verdict(source, expected) {
-        Ok(()) => panic!("`{source}` is outside {CHECKER_PROFILE} but was admitted"),
-        Err(found) => assert!(
-            found.iter().any(|code| allowed.contains(code)),
-            "`{source}`: expected one of {allowed:?}, got {found:?}"
-        ),
-    }
-}
-
 fn num(text: &str) -> Value {
     Value::Number(text.parse::<Number>().unwrap())
-}
-
-fn eval(source: &str, input: Value) -> Result<Value, ExprError> {
-    Expression::compile(source)?
-        .evaluate(
-            &Value::object([("input", input)]),
-            EvaluationBudget::default(),
-        )
-        .map(|evaluation| evaluation.value().clone())
 }
 
 #[test]
@@ -156,7 +118,7 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         "resolve_local_timestamp('2025-01-15T09:00:00', 'Factory', 'reject')",
         "resolve_local_timestamp('2025-01-15T09:00:00', 'UTC', 'shift')",
     ] {
-        refused(bad, &Type::Json, &[codes::TYPE_ERROR]);
+        refused(&probe_env(), bad, &Type::Json, &[codes::TYPE_ERROR]);
     }
 
     for forbidden in [
@@ -166,7 +128,7 @@ fn zen7_temporal_intervals_dst_resolution_and_no_epoch_builtins() {
         "to_epoch(timestamp('2025-03-09T14:00:00Z'))",
         "from_epoch(1741528800)",
     ] {
-        refused(forbidden, &Type::Json, OUTSIDE);
+        refused(&probe_env(), forbidden, &Type::Json, OUTSIDE);
     }
 }
 
@@ -521,40 +483,20 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
     let limits = roomy_limits();
 
     let epoch_ms = 1_798_785_000_000_i64;
-    assert_eq!(
-        naming_series_date_at_in(epoch_ms, "America/Edmonton", b25),
-        Ok(NamingSeriesDate {
-            year: 2026,
-            month: 12,
-            day: 31,
-        })
-    );
-    assert_eq!(
-        naming_series_date_at_in(epoch_ms, "America/Edmonton", b26),
-        Ok(NamingSeriesDate {
-            year: 2027,
-            month: 1,
-            day: 1,
-        })
-    );
-    assert_eq!(
-        resolve_local_timestamp_in(
-            "2026-12-31T23:30:00",
-            "America/Edmonton",
-            DstPolicy::Reject,
-            b25
-        ),
-        Ok("2027-01-01T06:30:00Z".to_owned())
-    );
-    assert_eq!(
-        resolve_local_timestamp_in(
-            "2027-01-01T00:30:00",
-            "America/Edmonton",
-            DstPolicy::Reject,
-            b26
-        ),
-        Ok("2027-01-01T06:30:00Z".to_owned())
-    );
+    for (bundle, local, (year, month, day)) in [
+        (b25, "2026-12-31T23:30:00", (2026, 12, 31)),
+        (b26, "2027-01-01T00:30:00", (2027, 1, 1)),
+    ] {
+        let zone = "America/Edmonton";
+        assert_eq!(
+            naming_series_date_at_in(epoch_ms, zone, bundle),
+            Ok(NamingSeriesDate { year, month, day }),
+        );
+        assert_eq!(
+            resolve_local_timestamp_in(local, zone, DstPolicy::Reject, bundle).as_deref(),
+            Ok("2027-01-01T06:30:00Z"),
+        );
+    }
 
     let source = "resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject')";
     let expr = Expression::compile(source)?;
@@ -578,34 +520,28 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
 
     let prepared_25 = expr.prepare_admitted_in(&env, &ts_utc, b25);
     let prepared_26 = expr.prepare_admitted_in(&env, &ts_utc, b26);
-    assert_eq!(prepared_25.tzdb_sha256(), b25.sha256());
-    assert_eq!(prepared_26.tzdb_sha256(), b26.sha256());
-    assert_eq!(
-        expr.evaluate_prepared_in(
-            &prepared_25,
-            &root,
-            EvaluationBudget::default(),
-            &env,
-            &ts_utc,
-            b25
-        )
-        .result?
-        .value(),
-        &Value::from("2027-01-01T06:30:00Z")
-    );
-    assert_eq!(
-        expr.evaluate_prepared_in(
-            &prepared_26,
-            &root,
-            EvaluationBudget::default(),
-            &env,
-            &ts_utc,
-            b26
-        )
-        .result?
-        .value(),
-        &Value::from("2027-01-01T05:30:00Z")
-    );
+    for (bundle, prepared, expected) in [
+        (b25, &prepared_25, "2027-01-01T06:30:00Z"),
+        (b26, &prepared_26, "2027-01-01T05:30:00Z"),
+    ] {
+        assert_eq!(prepared.tzdb_sha256(), bundle.sha256());
+        let evaluation = expr
+            .evaluate_prepared_in(
+                prepared,
+                &root,
+                EvaluationBudget::default(),
+                &env,
+                &ts_utc,
+                bundle,
+            )
+            .result?;
+        assert_eq!(
+            evaluation.value(),
+            &Value::from(expected),
+            "{}",
+            bundle.release()
+        );
+    }
     assert!(matches!(
         expr.evaluate_prepared_in(
             &prepared_25,
@@ -666,21 +602,7 @@ fn versioned_tzdb_2025b_and_2026c_edmonton_regression_and_isolation()
     }
 
     let utc_tzif = b25.tzif("UTC").ok_or("missing UTC tzif")?;
-    let utc_len = u32::try_from(utc_tzif.len())?;
-    let mut only_utc = Vec::new();
-    only_utc.extend_from_slice(norn_expr::temporal::TZDB_BUNDLE_MAGIC);
-    only_utc.extend_from_slice(&5_u16.to_le_bytes());
-    only_utc.extend_from_slice(&0_u16.to_le_bytes());
-    only_utc.extend_from_slice(&1_u32.to_le_bytes());
-    only_utc.extend_from_slice(&3_u32.to_le_bytes());
-    only_utc.extend_from_slice(&utc_len.to_le_bytes());
-    only_utc.extend_from_slice(b"2099u");
-    only_utc.extend_from_slice(&0_u32.to_le_bytes());
-    only_utc.extend_from_slice(&3_u32.to_le_bytes());
-    only_utc.extend_from_slice(&0_u32.to_le_bytes());
-    only_utc.extend_from_slice(&utc_len.to_le_bytes());
-    only_utc.extend_from_slice(b"UTC");
-    only_utc.extend_from_slice(utc_tzif);
+    let only_utc = encode_tzdb_synthetic("2099u", &[("UTC", utc_tzif)])?;
     let utc_bundle = TzdbBundle::from_bytes(&only_utc)?;
 
     assert!(
