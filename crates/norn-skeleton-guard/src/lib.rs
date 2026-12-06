@@ -256,6 +256,7 @@ pub const CRATES: &[CrateRule] = &[
         dev_only_norn: &["norn-checker"],
         third_party: &[],
     },
+    rule("norn-workers", Ring::One, &["norn-canonical"]),
     CrateRule {
         name: "norn-testkit",
         ring: Ring::TestSupport,

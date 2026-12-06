@@ -1,0 +1,154 @@
+use lopdf::{Document, Object, Stream, dictionary};
+use norn_workers::{
+    EvidenceProvenance, LossKind,
+    media::{
+        archive::{self, ArchiveFormat, Member},
+        pdf as pdf_transform,
+    },
+    parsers::{
+        email, html,
+        office::{self, Block, OfficeFormat},
+        pdf,
+        table::{self, Delimiter},
+        text::TextEncoding,
+    },
+};
+use serde_json::json;
+
+#[test]
+fn utf8_digest_and_delimited_loss() {
+    assert_eq!(
+        EvidenceProvenance::of(b"abc").sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let input = "name;amount;note\nمورد;١٢٣;   \nreturn;۴\n".as_bytes();
+    let result = table::csv(input, TextEncoding::Detect, Delimiter::Detect).expect("CSV");
+    assert_eq!(
+        json!(result.value.rows),
+        json!([
+            ["name", "amount", "note"],
+            ["مورد", "123", null],
+            ["return", "4"]
+        ])
+    );
+    assert_eq!(result.source, EvidenceProvenance::of(input));
+    assert_eq!(
+        result.losses.first().map(|loss| loss.kind),
+        Some(LossKind::RaggedRow)
+    );
+}
+
+#[test]
+fn html_filters_executable_and_hidden_elements() {
+    let source = b"<h1>Title</h1><p>Hello <em>world</em> <a href='javascript:x'>link</a></p><script>drop()</script><span hidden>secret</span>";
+    let parsed = html::parse(source, TextEncoding::Utf8).expect("HTML");
+    assert_eq!(parsed.value, "# Title\n\nHello *world* link");
+    assert!(
+        parsed
+            .losses
+            .iter()
+            .any(|loss| loss.kind == LossKind::UnsupportedContent)
+    );
+}
+
+#[test]
+fn mime_attachment_hashes_decoded_bytes() {
+    let raw = concat!(
+        "From: alice@example.test\r\nSubject: Evidence\r\nMIME-Version: 1.0\r\n",
+        "Content-Type: multipart/mixed; boundary=example\r\n\r\n--example\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n\r\nMessage text\r\n--example\r\n",
+        "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=data.bin\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--example--\r\n",
+    );
+    let parsed = email::eml(raw.as_bytes()).expect("MIME");
+    assert_eq!(parsed.value.paragraphs, ["Message text"]);
+    let attachment = parsed.value.attachments.first().expect("attachment");
+    assert_eq!(attachment.name, "data.bin");
+    assert_eq!(attachment.evidence, EvidenceProvenance::of(b"abc"));
+}
+
+#[test]
+fn office_extracts_ordered_blocks_and_attachment_evidence() {
+    let members = [
+        Member { name: "word/document.xml".into(), bytes: br#"<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>Opening &amp; closing</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#.to_vec() },
+        Member { name: "word/media/image.png".into(), bytes: vec![1, 2, 3] },
+    ];
+    let zipped = archive::pack(&members, ArchiveFormat::Zip).expect("OOXML package");
+    let result = office::parse(&zipped.bytes, OfficeFormat::Docx).expect("DOCX");
+    let section = result.value.sections.first().expect("document part");
+    assert_eq!(
+        section.blocks,
+        [
+            Block::Paragraph("Opening & closing".to_owned()),
+            Block::Table(vec![vec!["Text".to_owned()]])
+        ]
+    );
+    assert_eq!(
+        result.value.attachments.first().expect("media").evidence,
+        EvidenceProvenance::of(&[1, 2, 3])
+    );
+}
+
+#[test]
+fn pdf_routes_text_and_visual_pages_and_preserves_selection_order() {
+    let bytes = fixture_pdf();
+    let parsed = pdf::parse(&bytes).expect("PDF");
+    let [first, second] = parsed.value.as_slice() else {
+        unreachable!("fixture has two pages")
+    };
+    assert!(first.text.contains("First page"));
+    assert!(!first.needs_vision_ocr);
+    assert!(second.needs_vision_ocr);
+    assert!(
+        parsed
+            .losses
+            .iter()
+            .any(|loss| loss.location == "page 2" && loss.kind == LossKind::VisionRequired)
+    );
+    let selected = pdf_transform::select(&bytes, &[2, 1, 1]).expect("selected pages");
+    let parsed = pdf::parse(&selected.bytes).expect("selected PDF");
+    let [visual, digital, duplicate] = parsed.value.as_slice() else {
+        unreachable!("three selected pages")
+    };
+    assert!(visual.needs_vision_ocr);
+    assert_eq!(digital.text, duplicate.text);
+    let joined =
+        pdf_transform::merge(&[bytes.as_slice(), selected.bytes.as_slice()]).expect("joined PDF");
+    assert_eq!(
+        pdf::parse(&joined.bytes).expect("joined pages").value.len(),
+        5
+    );
+}
+
+#[expect(clippy::expect_used, reason = "PDF fixture serialization must succeed")]
+fn fixture_pdf() -> Vec<u8> {
+    let mut document = Document::with_version("1.7");
+    let pages = document.new_object_id();
+    let font = document.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1",
+    "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let image = document.add_object(Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Image",
+        "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8 },
+        vec![255, 0, 0],
+    ));
+    let mut kids = Vec::new();
+    for content in [
+        b"BT /F1 12 Tf 10 70 Td (First page) Tj ET".as_slice(),
+        b"q 50 0 0 50 0 0 cm /Im0 Do Q",
+    ] {
+        let contents = document.add_object(Stream::new(dictionary! {}, content.to_vec()));
+        let page = document.add_object(
+            dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => contents },
+        );
+        kids.push(Object::Reference(page));
+    }
+    document.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font }, "XObject" => dictionary! { "Im0" => image } },
+    }.into());
+    let root = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    document.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).expect("PDF fixture");
+    bytes
+}

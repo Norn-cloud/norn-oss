@@ -22,6 +22,7 @@
     "crates/norn-skeleton-guard/README.md": 4096,
     "crates/norn-testkit/README.md": 4096,
     "crates/norn-ui-checker/README.md": 4096,
+    "crates/norn-workers/README.md": 236,
     "docs/authoring/runnable/README.md": 4096,
     "tools/norn-ts/templates/starter/AGENTS.md": 2048
   },
