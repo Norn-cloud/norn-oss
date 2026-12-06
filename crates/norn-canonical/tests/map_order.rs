@@ -1,23 +1,22 @@
-//! canonical bytes and digests do not depend on `serde_json`'s map
-//! backend. CI runs this crate with `serde_json/preserve_order` off (the
-//! default `-p norn-canonical` build) and on (`--features
-//! serde_json/preserve_order`, as feature-unified by `cedar-policy`); the
-//! pinned values must hold in both.
+//! Canonical bytes and digests must match with either serde_json map backend.
 #![allow(clippy::expect_used, reason = "integration-test crate")]
 
 use norn_canonical::{canonical_json_of, domain_hash_hex, legacy_hash_value};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 /// Keys inserted in reverse order at every level: under `preserve_order` a raw
 /// `serde_json::to_vec` would emit `b` before `a`.
 fn reversed() -> Value {
-    let mut inner = Map::new();
-    inner.insert("z".to_owned(), json!([true, "x"]));
-    inner.insert("y".to_owned(), json!(1));
-    let mut outer = Map::new();
-    outer.insert("b".to_owned(), json!(0.5));
-    outer.insert("a".to_owned(), Value::Object(inner));
-    Value::Object(outer)
+    serde_json::from_str(r#"{"b":0.5,"a":{"z":[true,"x"],"y":1}}"#).expect("reversed")
+}
+
+#[test]
+fn shared_norn1_bytes() {
+    let suite = include_str!("../../../fixtures/canonical/norn1-vectors.json");
+    for (input, expected) in serde_json::from_str::<Vec<(&str, &str)>>(suite).expect("vectors") {
+        let bytes = norn_canonical::canonicalize_json(input).expect(input);
+        assert_eq!(bytes, expected.as_bytes(), "{input}");
+    }
 }
 
 const CANONICAL: &str = r#"{"a":{"y":1,"z":[true,"x"]},"b":0.5}"#;
