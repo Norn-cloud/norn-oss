@@ -302,8 +302,13 @@ fn index_laws(laws: &[LawIR]) -> (BTreeMap<&str, &LawIR>, BTreeSet<&str>) {
 }
 
 fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
-    if old.owner != new.owner || (old.severity == norn_ir::verification::LawSeverity::Error && new.severity != old.severity) {
-        return LawSetEntryStatus::Unknown { reason: "law ownership or enforcement was weakened".into() };
+    if old.owner != new.owner
+        || (old.severity == norn_ir::verification::LawSeverity::Error
+            && new.severity != old.severity)
+    {
+        return LawSetEntryStatus::Unknown {
+            reason: "law ownership or enforcement was weakened".into(),
+        };
     }
     if old.subject == new.subject
         && old.scope == new.scope
@@ -338,12 +343,18 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
         (Err(reason), _) | (_, Err(reason)) => return LawSetEntryStatus::Unknown { reason },
     };
     match rational_satisfiable(&format!("({new_expr}) and not ({old_expr})")) {
-        Ok(false) => return LawSetEntryStatus::Kept { evidence: LockEvidence::CheckedProof },
+        Ok(false) => {
+            return LawSetEntryStatus::Kept {
+                evidence: LockEvidence::CheckedProof,
+            };
+        }
         Err(reason) => return LawSetEntryStatus::Unknown { reason },
         Ok(true) => {}
     }
     match check_law_weakening(&old_expr, &new_expr, &[]).verdict {
-        LawLockVerdict::Kept { .. } => LawSetEntryStatus::Unknown { reason: "a fractional counterexample prevents preservation".into() },
+        LawLockVerdict::Kept { .. } => LawSetEntryStatus::Unknown {
+            reason: "a fractional counterexample prevents preservation".into(),
+        },
         LawLockVerdict::Weaker {
             counterexample,
             runtime_confirmed,

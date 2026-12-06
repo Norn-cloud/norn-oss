@@ -67,7 +67,13 @@ pub use termination::{
 mod upgrade;
 pub use upgrade::check_upgrade;
 
-fn finding(code: &str, severity: crate::DiagnosticSeverity, id: &str, pointer: &str, message: String) -> crate::Diagnostic {
+fn finding(
+    code: &str,
+    severity: crate::DiagnosticSeverity,
+    id: &str,
+    pointer: &str,
+    message: String,
+) -> crate::Diagnostic {
     crate::Diagnostic {
         code: crate::DiagnosticCode::new(code),
         severity,

@@ -19,7 +19,14 @@ fn literal(text: &str) -> Option<(i128, i128)> {
             return None;
         }
         let d = 10_i128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
-        (whole.parse::<i128>().ok()?.checked_mul(d)?.checked_add(fraction.parse().ok()?)?, d)
+        (
+            whole
+                .parse::<i128>()
+                .ok()?
+                .checked_mul(d)?
+                .checked_add(fraction.parse().ok()?)?,
+            d,
+        )
     } else if let Some((n, d)) = text.split_once('/') {
         (n.parse().ok()?, d.parse().ok()?)
     } else {
@@ -41,16 +48,22 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
     let mut denominator = 1_i128;
     while let Some(first) = rest.chars().next() {
         let length = if first.is_ascii_digit() {
-            rest.bytes().take_while(|c| c.is_ascii_digit() || matches!(c, b'.' | b'/')).count()
+            rest.bytes()
+                .take_while(|c| c.is_ascii_digit() || matches!(c, b'.' | b'/'))
+                .count()
         } else if first.is_ascii_alphabetic() || first == '_' {
-            rest.bytes().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_')).count()
+            rest.bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+                .count()
         } else {
             first.len_utf8()
         };
         let (part, tail) = rest.split_at_checked(length)?;
         let value = if first.is_ascii_digit() {
             let (n, d) = literal(part)?;
-            denominator = denominator.checked_div(gcd(denominator, d))?.checked_mul(d)?;
+            denominator = denominator
+                .checked_div(gcd(denominator, d))?
+                .checked_mul(d)?;
             Some((n, d))
         } else {
             None
@@ -58,11 +71,17 @@ pub(in crate::formal) fn normalize(source: &str) -> Option<String> {
         parts.push((part, value));
         rest = tail;
     }
-    let grid = i128::try_from(MAX_OCTAGON_VARS).ok()?.checked_mul(8)?.checked_add(8)?;
+    let grid = i128::try_from(MAX_OCTAGON_VARS)
+        .ok()?
+        .checked_mul(8)?
+        .checked_add(8)?;
     let mut output = String::new();
     for (part, value) in parts {
         if let Some((n, d)) = value {
-            let scaled = denominator.checked_div(d)?.checked_mul(n)?.checked_mul(grid)?;
+            let scaled = denominator
+                .checked_div(d)?
+                .checked_mul(n)?
+                .checked_mul(grid)?;
             if scaled > i128::MAX.checked_div(grid.checked_mul(grid)?)? {
                 return None;
             }

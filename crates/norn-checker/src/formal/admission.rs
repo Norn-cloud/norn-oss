@@ -1,15 +1,15 @@
 //! Declaration-level verification. Only co-enabled transitions compete. Named
 //! action transitions and ordered decision rows can legitimately be disjoint or overlap.
 
-use norn_ir::{
-    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, RuleRoot,
-    ZenExpression,
-};
-use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
-use crate::{Diagnostic, DiagnosticSeverity};
 use super::{
     LivenessGraph, LivenessVerdict, SizeChangeGraph, TerminationVerdict, check_fair_liveness,
     check_size_change_termination, finding, law_lock::rational_satisfiable,
+};
+use crate::{Diagnostic, DiagnosticSeverity};
+use norn_ir::rule::{RuleConditionV1, RuleDecisionV1, RuleHitPolicyV1};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactPayload, EntityRoot, Invariant, JdmNode, Lifecycle, RuleRoot,
+    ZenExpression,
 };
 
 const DEAD: &str = "verification.guard.unsatisfiable";
@@ -17,7 +17,11 @@ const OVERLAP: &str = "verification.guard.ambiguous";
 const ADVISORY: &str = "verification.analysis.advisory";
 
 fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
-    expressions.into_iter().map(|s| format!("({s})")).collect::<Vec<_>>().join(" and ")
+    expressions
+        .into_iter()
+        .map(|s| format!("({s})"))
+        .collect::<Vec<_>>()
+        .join(" and ")
 }
 
 struct Checks<'a> {
@@ -27,7 +31,11 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn emit(&mut self, code: &str, at: &str, message: String) {
-        let severity = if code == ADVISORY { DiagnosticSeverity::Warning } else { DiagnosticSeverity::Error };
+        let severity = if code == ADVISORY {
+            DiagnosticSeverity::Warning
+        } else {
+            DiagnosticSeverity::Error
+        };
         self.out.push(finding(code, severity, self.id, at, message));
     }
 
@@ -38,12 +46,27 @@ impl Checks<'_> {
     }
 
     fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
-        let always = conjunction(invariants.iter().filter(|i| i.classification.is_integrity()).map(|i| i.expression.as_str()));
+        let always = conjunction(
+            invariants
+                .iter()
+                .filter(|i| i.classification.is_integrity())
+                .map(|i| i.expression.as_str()),
+        );
         self.dead(&always, &format!("{at}/invariants"));
         for (i, machine) in machines.iter().enumerate() {
             let at = format!("{at}/lifecycles/{i}");
-            if machine.transitions.iter().map(|t| t.from.len().max(1)).sum::<usize>() > 512 {
-                self.emit("verification.analysis.refused", &at, "lifecycle verification exceeds 512 transition edges".into());
+            if machine
+                .transitions
+                .iter()
+                .map(|t| t.from.len().max(1))
+                .sum::<usize>()
+                > 512
+            {
+                self.emit(
+                    "verification.analysis.refused",
+                    &at,
+                    "lifecycle verification exceeds 512 transition edges".into(),
+                );
                 continue;
             }
             let mut graph = LivenessGraph::from_lifecycle(machine);
@@ -52,23 +75,50 @@ impl Checks<'_> {
                 && let LivenessVerdict::Livelock { lassos, .. } = check_fair_liveness(&graph)
                 && let Some(lasso) = lassos.first()
             {
-                self.emit(ADVISORY, &at, format!("a fair execution can remain in states {:?}", lasso.scc_states));
+                self.emit(
+                    ADVISORY,
+                    &at,
+                    format!(
+                        "a fair execution can remain in states {:?}",
+                        lasso.scc_states
+                    ),
+                );
             }
             let mut guards = Vec::new();
             for (j, t) in machine.transitions.iter().enumerate() {
-                let guard = conjunction(t.guards.iter().map(ZenExpression::as_str)
-                    .chain((!always.is_empty()).then_some(always.as_str())));
+                let guard = conjunction(
+                    t.guards
+                        .iter()
+                        .map(ZenExpression::as_str)
+                        .chain((!always.is_empty()).then_some(always.as_str())),
+                );
                 self.dead(&guard, &format!("{at}/transitions/{j}/guards"));
-                guards.push(if guard.is_empty() { "true".into() } else { guard });
+                guards.push(if guard.is_empty() {
+                    "true".into()
+                } else {
+                    guard
+                });
             }
             for (j, (t, guard)) in machine.transitions.iter().zip(&guards).enumerate() {
                 if t.trigger.is_none() {
                     continue;
                 }
                 for (u, other) in machine.transitions.iter().zip(&guards).take(j) {
-                    if t.trigger == u.trigger && t.to != u.to && t.from.iter().any(|s| u.from.contains(s))
-                        && rational_satisfiable(&conjunction([guard.as_str(), other.as_str()])) == Ok(true) {
-                        self.emit(OVERLAP, &format!("{at}/transitions/{j}"), format!("{} and {} enable different destinations for the same trigger", t.id.as_str(), u.id.as_str()));
+                    if t.trigger == u.trigger
+                        && t.to != u.to
+                        && t.from.iter().any(|s| u.from.contains(s))
+                        && rational_satisfiable(&conjunction([guard.as_str(), other.as_str()]))
+                            == Ok(true)
+                    {
+                        self.emit(
+                            OVERLAP,
+                            &format!("{at}/transitions/{j}"),
+                            format!(
+                                "{} and {} enable different destinations for the same trigger",
+                                t.id.as_str(),
+                                u.id.as_str()
+                            ),
+                        );
                     }
                 }
             }
@@ -76,21 +126,38 @@ impl Checks<'_> {
     }
 
     fn rule(&mut self, rule: &RuleRoot) {
-        if let Some(RuleDecisionV1::DecisionTable { hit_policy, rows, .. }) = &rule.decision {
+        if let Some(RuleDecisionV1::DecisionTable {
+            hit_policy, rows, ..
+        }) = &rule.decision
+        {
             if *hit_policy == RuleHitPolicyV1::Unique && rows.len() > 256 {
-                self.emit("verification.analysis.refused", "/payload/decision/rows", "unique-table comparison exceeds 256 rows".into());
+                self.emit(
+                    "verification.analysis.refused",
+                    "/payload/decision/rows",
+                    "unique-table comparison exceeds 256 rows".into(),
+                );
                 return;
             }
             let mut earlier = Vec::new();
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
-                let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else { continue };
-                let guard = if atoms.is_empty() { "true".into() } else { conjunction(atoms.iter().map(String::as_str)) };
+                let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
+                    continue;
+                };
+                let guard = if atoms.is_empty() {
+                    "true".into()
+                } else {
+                    conjunction(atoms.iter().map(String::as_str))
+                };
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
                     for (id, other) in &earlier {
                         if rational_satisfiable(&format!("({guard}) and ({other})")) == Ok(true) {
-                            self.emit(OVERLAP, &at, format!("unique table rows {id} and {} overlap", row.row_id));
+                            self.emit(
+                                OVERLAP,
+                                &at,
+                                format!("unique table rows {id} and {} overlap", row.row_id),
+                            );
                             break;
                         }
                     }
@@ -102,17 +169,34 @@ impl Checks<'_> {
         for (i, node) in graph.nodes.iter().enumerate() {
             if let JdmNode::SwitchNode { content, .. } = node {
                 for (j, branch) in content.statements.iter().enumerate() {
-                    self.dead(branch.condition.as_str(), &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"));
+                    self.dead(
+                        branch.condition.as_str(),
+                        &format!("/payload/graph/nodes/{i}/content/statements/{j}/condition"),
+                    );
                 }
             }
         }
         if graph.edges.len() > 256 {
-            self.emit("verification.analysis.refused", "/payload/graph/edges", "flow termination analysis exceeds 256 edges".into());
+            self.emit(
+                "verification.analysis.refused",
+                "/payload/graph/edges",
+                "flow termination analysis exceeds 256 edges".into(),
+            );
             return;
         }
-        let edges: Vec<_> = graph.edges.iter().map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[])).collect();
-        if let TerminationVerdict::NonTerminating { witness_cycle, .. } = check_size_change_termination(&edges) {
-            self.emit(ADVISORY, "/payload/graph/edges", format!("flow cycle has no decreasing measure: {witness_cycle:?}"));
+        let edges: Vec<_> = graph
+            .edges
+            .iter()
+            .map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[]))
+            .collect();
+        if let TerminationVerdict::NonTerminating { witness_cycle, .. } =
+            check_size_change_termination(&edges)
+        {
+            self.emit(
+                ADVISORY,
+                "/payload/graph/edges",
+                format!("flow cycle has no decreasing measure: {witness_cycle:?}"),
+            );
         }
     }
 }
@@ -128,24 +212,45 @@ fn condition(c: &RuleConditionV1) -> Option<String> {
         C::Gte { field, value } => (field, ">=", value),
         _ => return None,
     };
-    let norn_ir::JsonValue::Number(number) = value else { return None };
-    if !field.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+    let norn_ir::JsonValue::Number(number) = value else {
+        return None;
+    };
+    if !field
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
         return None;
     }
     Some(format!("input.{field} {op} {number}"))
 }
 
 pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
-    let mut checks = Checks { id: &artifact.artifact_id, out: Vec::new() };
+    let mut checks = Checks {
+        id: &artifact.artifact_id,
+        out: Vec::new(),
+    };
     match &artifact.payload {
-        ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => match p.to_json_value().decode::<EntityRoot>() {
-            Ok(EntityRoot::V2(r)) => checks.declarations("/payload/objectType", &r.object_type.invariants, &r.object_type.lifecycles),
-            Ok(EntityRoot::V2Interface(r)) => checks.declarations("/payload/interface", &r.interface.invariants, &r.interface.lifecycles),
-            _ => {}
-        },
+        ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => {
+            match p.to_json_value().decode::<EntityRoot>() {
+                Ok(EntityRoot::V2(r)) => checks.declarations(
+                    "/payload/objectType",
+                    &r.object_type.invariants,
+                    &r.object_type.lifecycles,
+                ),
+                Ok(EntityRoot::V2Interface(r)) => checks.declarations(
+                    "/payload/interface",
+                    &r.interface.invariants,
+                    &r.interface.lifecycles,
+                ),
+                _ => {}
+            }
+        }
         ArtifactPayload::Action(_) => {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
-                checks.dead(&conjunction(action.preconditions.iter().map(ZenExpression::as_str)), "/payload/preconditions");
+                checks.dead(
+                    &conjunction(action.preconditions.iter().map(ZenExpression::as_str)),
+                    "/payload/preconditions",
+                );
             }
         }
         ArtifactPayload::Rule(p) => {

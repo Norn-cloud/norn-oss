@@ -74,12 +74,24 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
         "start < end && end <= start",
         "limit <= 100 && reserved + spend <= limit && reserved >= 60 && spend >= 50",
     ] {
-        assert_eq!(check_guard_satisfiable(guard).unwrap(), GuardSatResult::Unsatisfiable);
+        assert_eq!(
+            check_guard_satisfiable(guard).unwrap(),
+            GuardSatResult::Unsatisfiable
+        );
     }
-    for (guard, expected) in [("amount >= 51", GuardSatResult::Unsatisfiable), ("amount >= 50", GuardSatResult::Satisfiable)] {
-        assert_eq!(check_guards_overlap("amount <= 50", guard).unwrap(), expected);
+    for (guard, expected) in [
+        ("amount >= 51", GuardSatResult::Unsatisfiable),
+        ("amount >= 50", GuardSatResult::Satisfiable),
+    ] {
+        assert_eq!(
+            check_guards_overlap("amount <= 50", guard).unwrap(),
+            expected
+        );
     }
-    for (expr, sat) in [("x > 0.1 and x < 1/5", true), ("x <= 1/3 and x >= 0.34", false)] {
+    for (expr, sat) in [
+        ("x > 0.1 and x < 1/5", true),
+        ("x <= 1/3 and x >= 0.34", false),
+    ] {
         assert_eq!(super::law_lock::rational_satisfiable(expr), Ok(sat));
     }
     let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
@@ -100,10 +112,26 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     let x = odd.lookup_var("x").unwrap();
     let y = odd.lookup_var("y").unwrap();
     for constraint in [
-        OctagonConstraint::SumLe { lhs: x, rhs: y, bound: 1 },
-        OctagonConstraint::DiffLe { lhs: x, rhs: y, bound: 0 },
-        OctagonConstraint::DiffLe { lhs: y, rhs: x, bound: 0 },
-        OctagonConstraint::NegSumLe { lhs: x, rhs: y, bound: -1 },
+        OctagonConstraint::SumLe {
+            lhs: x,
+            rhs: y,
+            bound: 1,
+        },
+        OctagonConstraint::DiffLe {
+            lhs: x,
+            rhs: y,
+            bound: 0,
+        },
+        OctagonConstraint::DiffLe {
+            lhs: y,
+            rhs: x,
+            bound: 0,
+        },
+        OctagonConstraint::NegSumLe {
+            lhs: x,
+            rhs: y,
+            bound: -1,
+        },
     ] {
         odd.add_constraint(constraint).unwrap();
     }

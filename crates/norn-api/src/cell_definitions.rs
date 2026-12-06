@@ -386,13 +386,22 @@ fn candidate<E: SqlEngine>(
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
-    let upgrade = norn_checker::formal::check_upgrade(&before_artifacts, &after_artifacts, &std::collections::BTreeSet::new());
+    let upgrade = norn_checker::formal::check_upgrade(
+        &before_artifacts,
+        &after_artifacts,
+        &std::collections::BTreeSet::new(),
+    );
     if !upgrade.is_empty() {
         return Err(refused(crate::provision::placed(&upgrade, &tenant)));
     }
     let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
-    let retained: Vec<_> = after_artifacts.iter().filter(|a| !submitted.contains(&a.artifact_id)).cloned().collect();
-    let verification = kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
+    let retained: Vec<_> = after_artifacts
+        .iter()
+        .filter(|a| !submitted.contains(&a.artifact_id))
+        .cloned()
+        .collect();
+    let verification =
+        kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,

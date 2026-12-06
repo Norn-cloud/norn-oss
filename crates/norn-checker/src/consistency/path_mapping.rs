@@ -325,7 +325,9 @@ pub(crate) fn admit_with_work(
         target: &target_theory,
     };
     let coverage = super::check_mapping_totality(&exchange, &BTreeSet::new());
-    if coverage.iter().any(Diagnostic::is_error) { return Err(coverage); }
+    if coverage.iter().any(Diagnostic::is_error) {
+        return Err(coverage);
+    }
     let obligations = target_theory.dependencies.len();
     if obligations > 0 {
         exchange

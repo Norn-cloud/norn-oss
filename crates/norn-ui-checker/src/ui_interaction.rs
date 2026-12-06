@@ -637,9 +637,13 @@ fn pointer_of(map: &BTreeMap<String, String>, id: &str) -> String {
 
 /// Stratum 0: ancestors and reachability. Stratum 1 and 2: rules with negation. Findings last.
 fn derive(facts: &Facts) -> Vec<Finding> {
-    let parent = facts.parent.iter().map(|(child, parent)| (child.as_str(), parent.as_str()));
+    let parent = facts
+        .parent
+        .iter()
+        .map(|(child, parent)| (child.as_str(), parent.as_str()));
     let ancestor = match norn_checker::formal::propagate_labels(
-        parent.clone(), parent.map(|(child, parent)| (parent, child)),
+        parent.clone(),
+        parent.map(|(child, parent)| (parent, child)),
     ) {
         Ok(labels) => labels,
         Err(error) => return vec![evaluation_refusal(&error)],

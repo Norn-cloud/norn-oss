@@ -28,10 +28,23 @@ pub(crate) fn check_with_red_team(
     if !admitted {
         return Ok((report, false));
     }
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: Value = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
-    let base = context.get("base").cloned().map(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-    let registry = context.get("registry").cloned().map(serde_json::from_value).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    let base = context
+        .get("base")
+        .cloned()
+        .map(serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let registry = context
+        .get("registry")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
     let obligations =
         match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json).and_then(

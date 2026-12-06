@@ -83,7 +83,9 @@ impl IndexedTable {
     fn index(&mut self, row: &[u32], meter: &mut Meter) -> Result<(), Diagnostic> {
         for (columns, buckets) in &mut self.indexes {
             meter.work(columns.len().saturating_add(row.len()), None)?;
-            let key = columns.iter().map(|&i| row.get(i).copied().ok_or_else(broken))
+            let key = columns
+                .iter()
+                .map(|&i| row.get(i).copied().ok_or_else(broken))
                 .collect::<Result<Row, _>>()?;
             buckets.entry(key).or_default().insert(row.to_vec());
         }
@@ -225,7 +227,11 @@ impl Domain<'_> {
                 }
             });
         }
-        Ok(CompiledAtom { relation, slots, lookup: Vec::new() })
+        Ok(CompiledAtom {
+            relation,
+            slots,
+            lookup: Vec::new(),
+        })
     }
 
     fn rule<'r>(
@@ -244,12 +250,15 @@ impl Domain<'_> {
         }
         let mut bound = BTreeSet::new();
         for atom in &mut positive {
-            let columns: Vec<_> = atom.slots.iter().enumerate().filter_map(|(column, slot)| {
-                match slot {
+            let columns: Vec<_> = atom
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(column, slot)| match slot {
                     Slot::Variable(index) if !bound.contains(index) => None,
                     _ => Some(column),
-                }
-            }).collect();
+                })
+                .collect();
             if columns.iter().copied().ne(0..columns.len()) {
                 atom.lookup = columns;
             }
@@ -379,8 +388,17 @@ fn load(
     meter: &mut Meter,
 ) -> Result<Vec<IndexedTable>, Diagnostic> {
     let mut tables = vec![IndexedTable::default(); domain.relations.len()];
-    for atom in rules.iter().flat_map(|rule| &rule.positive).filter(|atom| !atom.lookup.is_empty()) {
-        tables.get_mut(atom.relation).ok_or_else(broken)?.indexes.entry(atom.lookup.clone()).or_default();
+    for atom in rules
+        .iter()
+        .flat_map(|rule| &rule.positive)
+        .filter(|atom| !atom.lookup.is_empty())
+    {
+        tables
+            .get_mut(atom.relation)
+            .ok_or_else(broken)?
+            .indexes
+            .entry(atom.lookup.clone())
+            .or_default();
     }
     for (name, rows) in keyed {
         let relation = *domain.relations.get(name.as_str()).ok_or_else(broken)?;
@@ -485,13 +503,24 @@ impl Pass<'_, '_> {
         let (rows, leading) = if atom.lookup.is_empty() {
             (&table.rows, prefix(atom, binding))
         } else {
-            let key = atom.lookup.iter().map(|&i| match atom.slots.get(i) {
-                Some(Slot::Constant(value)) => Ok(*value),
-                Some(Slot::Variable(index)) => binding.get(*index).copied().flatten().ok_or_else(broken),
-                None => Err(broken()),
-            }).collect::<Result<Row, _>>()?;
+            let key = atom
+                .lookup
+                .iter()
+                .map(|&i| match atom.slots.get(i) {
+                    Some(Slot::Constant(value)) => Ok(*value),
+                    Some(Slot::Variable(index)) => {
+                        binding.get(*index).copied().flatten().ok_or_else(broken)
+                    }
+                    None => Err(broken()),
+                })
+                .collect::<Result<Row, _>>()?;
             meter.work(key.len(), Some(rule.id))?;
-            let Some(bucket) = table.indexes.get(&atom.lookup).ok_or_else(broken)?.get(&key) else {
+            let Some(bucket) = table
+                .indexes
+                .get(&atom.lookup)
+                .ok_or_else(broken)?
+                .get(&key)
+            else {
                 return Ok(());
             };
             (bucket, Row::new())
@@ -531,7 +560,8 @@ impl Pass<'_, '_> {
             .full
             .get(rule.head.relation)
             .ok_or_else(broken)?
-            .rows.contains(&row);
+            .rows
+            .contains(&row);
         let queue = pending
             .rows
             .get_mut(rule.head.relation)
@@ -547,7 +577,11 @@ impl Pass<'_, '_> {
     }
 }
 
-fn absorb(pending: Pending, full: &mut [IndexedTable], meter: &mut Meter) -> Result<BTreeMap<usize, IndexedTable>, Diagnostic> {
+fn absorb(
+    pending: Pending,
+    full: &mut [IndexedTable],
+    meter: &mut Meter,
+) -> Result<BTreeMap<usize, IndexedTable>, Diagnostic> {
     let mut delta = BTreeMap::new();
     for (relation, rows) in pending.rows.into_iter().enumerate() {
         if rows.is_empty() {
@@ -557,7 +591,12 @@ fn absorb(pending: Pending, full: &mut [IndexedTable], meter: &mut Meter) -> Res
         table.extend(&rows, meter)?;
         let mut recent = IndexedTable {
             rows: Table::new(),
-            indexes: table.indexes.keys().cloned().map(|columns| (columns, Buckets::new())).collect(),
+            indexes: table
+                .indexes
+                .keys()
+                .cloned()
+                .map(|columns| (columns, Buckets::new()))
+                .collect(),
         };
         for row in &rows {
             recent.index(row, meter)?;
