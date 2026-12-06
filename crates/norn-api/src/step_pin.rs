@@ -271,14 +271,17 @@ fn verify_explicit_fields(
         .definitions_version
         .is_some_and(|expected| expected != installed_version)
         || explicit
+            .artifact
             .artifact_id
             .as_deref()
             .is_some_and(|expected| expected != active_artifact.artifact_id)
         || explicit
+            .artifact
             .version
             .as_deref()
             .is_some_and(|expected| expected != active_artifact.version)
         || explicit
+            .artifact
             .digest
             .as_deref()
             .is_some_and(|expected| expected != active_digest)

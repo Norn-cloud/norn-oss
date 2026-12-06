@@ -14,9 +14,7 @@ pub const MAX_INPUT_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct QuestionStepPin {
-    pub artifact_id: Option<String>,
-    pub version: Option<String>,
-    pub digest: Option<String>,
+    pub artifact: crate::ArtifactPin,
     pub definitions_version: Option<u64>,
 }
 
@@ -26,12 +24,17 @@ pub struct QuestionFreshnessGuard {
     pub require_exact: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuestionReadConstraints {
+    pub as_of: Option<String>,
+    pub freshness: Option<QuestionFreshnessGuard>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuestionStep {
     pub question: String,
-    pub params: Option<BTreeMap<String, RuntimeValue>>,
-    pub as_of: Option<String>,
-    pub freshness: Option<QuestionFreshnessGuard>,
+    pub params: BTreeMap<String, RuntimeValue>,
+    pub constraints: QuestionReadConstraints,
     pub trace: Option<TraceContext>,
     pub pin: Option<QuestionStepPin>,
 }
@@ -74,7 +77,7 @@ pub fn parse_step(input: &RuntimeValue) -> Result<QuestionStep, StepRefusal> {
         return Err(StepRefusal::Shape);
     }
     let params = match members.get("params") {
-        None => None,
+        None => BTreeMap::new(),
         Some(RuntimeValue::Object(map)) => {
             if !map.iter().all(|(key, val)| {
                 !key.trim().is_empty()
@@ -89,7 +92,7 @@ pub fn parse_step(input: &RuntimeValue) -> Result<QuestionStep, StepRefusal> {
             }) {
                 return Err(StepRefusal::Shape);
             }
-            Some(map.clone())
+            map.clone()
         }
         Some(
             RuntimeValue::Null
@@ -139,8 +142,7 @@ pub fn parse_step(input: &RuntimeValue) -> Result<QuestionStep, StepRefusal> {
     Ok(QuestionStep {
         question: question.clone(),
         params,
-        as_of,
-        freshness,
+        constraints: QuestionReadConstraints { as_of, freshness },
         trace,
         pin,
     })
@@ -190,7 +192,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<QuestionStepPin, StepRefusal> {
                 if text.trim().is_empty() || text.len() > MAX_QUESTION_ID_BYTES {
                     return Err(StepRefusal::Shape);
                 }
-                pin.artifact_id = Some(text.clone());
+                pin.artifact.artifact_id = Some(text.clone());
             }
             "version" => {
                 let RuntimeValue::String(text) = field_val else {
@@ -199,7 +201,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<QuestionStepPin, StepRefusal> {
                 if text.trim().is_empty() || text.len() > MAX_VERSION_BYTES {
                     return Err(StepRefusal::Shape);
                 }
-                pin.version = Some(text.clone());
+                pin.artifact.version = Some(text.clone());
             }
             "digest" => {
                 let RuntimeValue::String(text) = field_val else {
@@ -212,7 +214,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<QuestionStepPin, StepRefusal> {
                 {
                     return Err(StepRefusal::Shape);
                 }
-                pin.digest = Some(text.clone());
+                pin.artifact.digest = Some(text.clone());
             }
             "definitionsVersion" => {
                 let version: u64 =

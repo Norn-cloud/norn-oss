@@ -110,23 +110,30 @@ impl StepContracts {
         input: bool,
         meter: Option<&Meter>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        self.check_declared(key, value, input, meter, false)
-            .map(drop)
+        let mode = if input {
+            BoundaryCheck::ExactInput
+        } else {
+            BoundaryCheck::ExactOutput
+        };
+        self.check_declared(key, value, mode, meter).map(drop)
     }
 
     fn check_declared(
         &self,
         key: &str,
         value: &Variable,
-        input: bool,
+        mode: BoundaryCheck,
         meter: Option<&Meter>,
-        project: bool,
     ) -> Result<norn_expr::Value, Box<dyn std::error::Error>> {
         let (before, after) = self
             .schemas
             .get(key)
             .ok_or_else(|| format!("sub-decision `{key}` has no admitted schema contract"))?;
-        let schema = if input { before } else { after };
+        let (schema, path, project) = match mode {
+            BoundaryCheck::ExactInput => (before, "step.input", false),
+            BoundaryCheck::ProjectedInput => (before, "step.input", true),
+            BoundaryCheck::ExactOutput => (after, "step.output", false),
+        };
         if let Some(meter) = meter {
             meter.charge(boundary_units(value, meter.remaining()))?;
         }
@@ -138,10 +145,17 @@ impl StepContracts {
             members.retain(|name, _| declared.contains_key(name));
         }
         schema
-            .check(&value, if input { "step.input" } else { "step.output" })
+            .check(&value, path)
             .map_err(|error| format!("{}: {}", error.path, error.reason))?;
         Ok(value)
     }
+}
+
+#[derive(Clone, Copy)]
+enum BoundaryCheck {
+    ExactInput,
+    ProjectedInput,
+    ExactOutput,
 }
 
 impl DecisionContracts for StepContracts {
@@ -207,7 +221,12 @@ impl DecisionContracts for StepContracts {
         input: bool,
         meter: Option<&Meter>,
     ) -> Result<Option<Variable>, Box<dyn std::error::Error>> {
-        let checked = self.check_declared(key, value, input, meter, input)?;
+        let mode = if input {
+            BoundaryCheck::ProjectedInput
+        } else {
+            BoundaryCheck::ExactOutput
+        };
+        let checked = self.check_declared(key, value, mode, meter)?;
         Ok(Some(crate::convert::to_variable_exact(&checked)?))
     }
 }

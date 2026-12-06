@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::{Ex, Lowering, Over, Refusal, Scope, refusal};
+use super::{CallQualifier, Ex, Lowering, Over, Refusal, Scope, refusal};
 
 impl Lowering<'_> {
     /// One window node over output columns named by the select list.
@@ -46,8 +46,12 @@ impl Lowering<'_> {
                 return Err(refusal("windows in one SELECT share one OVER (…)", *at));
             }
             over = Some(this);
-            if call.distinct || call.star {
-                let modifier = if call.distinct { "DISTINCT …" } else { "*" };
+            let modifier = match call.qualifier {
+                CallQualifier::Plain => None,
+                CallQualifier::Distinct => Some("DISTINCT …"),
+                CallQualifier::Star => Some("*"),
+            };
+            if let Some(modifier) = modifier {
                 return Err(refusal(
                     format!(
                         "{}({modifier}) OVER (…) has no typed window operator",

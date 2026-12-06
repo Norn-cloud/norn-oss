@@ -37,6 +37,7 @@ pub mod ratchet;
 mod raw_json;
 pub mod report;
 pub mod ring0_boundary;
+mod runtime_reachability;
 mod script_hygiene;
 pub mod test_loc;
 pub mod tzdb_pin;

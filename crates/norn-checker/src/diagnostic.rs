@@ -216,6 +216,45 @@ pub struct StructuralEvidence {
     pub basis: &'static str,
 }
 
+/// Suggested remediation class attached to a [`Diagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RemediationHint {
+    /// No specific remediation hint.
+    #[default]
+    None,
+    /// Suggested remediation class.
+    Suggested(DiagnosticRemediation),
+}
+
+impl RemediationHint {
+    /// Returns the hint as an optional reference to [`DiagnosticRemediation`].
+    #[must_use]
+    pub const fn as_option(&self) -> Option<&DiagnosticRemediation> {
+        match self {
+            Self::None => None,
+            Self::Suggested(remediation) => Some(remediation),
+        }
+    }
+
+    /// Converts the hint into an optional [`DiagnosticRemediation`].
+    #[must_use]
+    pub fn into_option(self) -> Option<DiagnosticRemediation> {
+        match self {
+            Self::None => None,
+            Self::Suggested(remediation) => Some(remediation),
+        }
+    }
+}
+
+impl From<Option<DiagnosticRemediation>> for RemediationHint {
+    fn from(value: Option<DiagnosticRemediation>) -> Self {
+        match value {
+            None => Self::None,
+            Some(remediation) => Self::Suggested(remediation),
+        }
+    }
+}
+
 /// One checker finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -230,7 +269,7 @@ pub struct Diagnostic {
     /// The artifact the finding belongs to, when checking an artifact set.
     pub artifact_id: Option<String>,
     /// Suggested remediation class.
-    pub remediation: Option<DiagnosticRemediation>,
+    pub remediation: RemediationHint,
     /// A run that shows the finding, when the check found one (a composition's counterexample).
     pub witness: Option<DiagnosticWitness>,
 }
@@ -496,7 +535,7 @@ impl Diagnostic {
             message: legacy.message,
             span: legacy.path.as_deref().map(Span::from_legacy_path),
             artifact_id: legacy.artifact_id,
-            remediation: legacy.remediation,
+            remediation: RemediationHint::from(legacy.remediation),
             witness: None,
         }
     }
@@ -597,7 +636,7 @@ impl Diagnostic {
         });
         let remediation = self
             .remediation
-            .as_ref()
+            .as_option()
             .and_then(|remediation| serde_json::to_value(remediation).ok())
             .unwrap_or(serde_json::Value::Null);
         let mut output = serde_json::json!({

@@ -520,20 +520,20 @@ impl Display for CanonicalJsonError {
 
 impl std::error::Error for CanonicalJsonError {}
 
-fn parse_with(
-    bytes: &[u8],
-    normalize_strings: bool,
-    normalize_numbers: bool,
-) -> Result<JsonValue, CanonicalJsonError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseMode {
+    Canonical,
+    VerbatimStrings,
+    RawTokens,
+}
+
+fn parse_with(bytes: &[u8], mode: ParseMode) -> Result<JsonValue, CanonicalJsonError> {
     if let Err(error) = str::from_utf8(bytes) {
         return Err(CanonicalJsonError::InvalidUtf8 {
             offset: error.valid_up_to(),
         });
     }
-    let mut parser = Parser::new(bytes);
-    parser.normalize_strings = normalize_strings;
-    parser.normalize_numbers = normalize_numbers;
-    parser.parse_document()
+    Parser::new(bytes, mode).parse_document()
 }
 
 /// Parse and normalize one Norn1 JSON document.
@@ -543,7 +543,7 @@ fn parse_with(
 /// Returns [`CanonicalJsonError`] for invalid UTF-8, invalid JSON, duplicate
 /// keys, non-finite numbers, or an unsupported exact decimal.
 pub fn parse(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
-    parse_with(input.as_ref(), true, true)
+    parse_with(input.as_ref(), ParseMode::Canonical)
 }
 
 /// Parse one JSON document like [`parse`], with numbers normalized to exact
@@ -558,7 +558,7 @@ pub fn parse(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
 ///
 /// Returns the same errors as [`parse`].
 pub fn parse_json_verbatim(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
-    parse_with(input.as_ref(), false, true)
+    parse_with(input.as_ref(), ParseMode::VerbatimStrings)
 }
 
 /// Parse one JSON document like [`parse_json_verbatim`], but with every
@@ -572,7 +572,7 @@ pub fn parse_json_verbatim(input: impl AsRef<[u8]>) -> Result<JsonValue, Canonic
 ///
 /// Returns the same errors as [`parse`], except a number's exact expansion.
 pub fn parse_json_tokens(input: impl AsRef<[u8]>) -> Result<JsonValue, CanonicalJsonError> {
-    parse_with(input.as_ref(), false, false)
+    parse_with(input.as_ref(), ParseMode::RawTokens)
 }
 
 /// Encode a typed value as compact Serde JSON for an exact-byte commitment.
@@ -810,21 +810,17 @@ pub fn legacy_hash_value(value: &serde_json::Value) -> Result<String, CanonicalJ
 struct Parser<'a> {
     input: &'a [u8],
     position: usize,
-    /// Whether strings and keys are NFC-normalized (Norn1) or kept verbatim.
-    normalize_strings: bool,
-    /// Whether numbers are expanded to Norn1 decimals or kept as their token.
-    normalize_numbers: bool,
+    mode: ParseMode,
     /// Cumulative expanded decimal bytes parsed in this document.
     number_bytes: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(input: &'a [u8]) -> Self {
+    fn new(input: &'a [u8], mode: ParseMode) -> Self {
         Self {
             input,
             position: 0,
-            normalize_strings: true,
-            normalize_numbers: true,
+            mode,
             number_bytes: 0,
         }
     }
@@ -966,7 +962,7 @@ impl<'a> Parser<'a> {
                 Some(b'"') => {
                     self.expect_byte(b'"')?;
                     return Ok(
-                        if self.normalize_strings
+                        if self.mode == ParseMode::Canonical
                             && unicode_normalization::is_nfc_quick(value.chars())
                                 != unicode_normalization::IsNormalized::Yes
                         {
@@ -1143,10 +1139,10 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.invalid("number range overflow"))?;
         let raw = str::from_utf8(raw)
             .map_err(|_error| CanonicalJsonError::InvalidUtf8 { offset: start })?;
-        if self.normalize_numbers {
-            normalize_number(raw, start, &mut self.number_bytes)
-        } else {
+        if self.mode == ParseMode::RawTokens {
             Ok(raw.to_owned())
+        } else {
+            normalize_number(raw, start, &mut self.number_bytes)
         }
     }
 

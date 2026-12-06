@@ -149,8 +149,8 @@ pub(super) fn effective_contract_unchanged(
         || base_obj.interfaces != target_obj.interfaces
         || base_obj.lifecycles != target_obj.lifecycles
         || base_obj.owned_collections != target_obj.owned_collections
-        || base_obj.has_links != target_obj.has_links
-        || base_obj.has_invariants != target_obj.has_invariants
+        || base_obj.links != target_obj.links
+        || base_obj.invariants != target_obj.invariants
         || base_obj.markings != target_obj.markings
         || base_obj.referenced_property_types != target_obj.referenced_property_types
         || base_obj.properties.len() != target_obj.properties.len()

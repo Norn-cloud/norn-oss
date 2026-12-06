@@ -4,6 +4,33 @@ use norn_ir::ViewNode;
 
 use super::valid_name;
 
+/// Optional reader-facing label attached to a typed transform column.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ColumnLabel {
+    /// Column carries no explicit display label.
+    #[default]
+    Unnamed,
+    /// Column carries a declared reader-facing label.
+    Named(String),
+}
+
+impl ColumnLabel {
+    /// Returns the label as an optional string slice.
+    #[must_use]
+    pub fn as_deref(&self) -> Option<&str> {
+        match self {
+            Self::Unnamed => None,
+            Self::Named(label) => Some(label.as_str()),
+        }
+    }
+
+    /// Clones the label into an optional owned string.
+    #[must_use]
+    pub fn to_option(&self) -> Option<String> {
+        self.as_deref().map(str::to_owned)
+    }
+}
+
 /// The labels a node declares for the columns it defines: (column, label,
 /// pointer below the node).
 pub(super) fn declared_labels(node: &ViewNode) -> Vec<(&str, &str, String)> {

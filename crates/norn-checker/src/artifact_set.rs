@@ -249,7 +249,7 @@ pub fn resolve_artifact_set<'a>(
                 Ok(Some(Target::Candidate(index))) => {
                     if index != owner_index {
                         targets.insert(index);
-                    } else if reference.pack_member {
+                    } else if reference.origin == ReferenceOrigin::PackMember {
                         findings.push(finding(
                             codes::DEPENDENCY_CYCLE,
                             format!(
@@ -540,7 +540,7 @@ pub(crate) fn scope_finding(
         ),
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(owner.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::CheckScope),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::CheckScope),
     })
 }
 
@@ -570,15 +570,26 @@ fn scope_findings(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> 
     findings
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReferenceOrigin {
+    OptionalDependency,
+    RequiredDependency,
+    PackMember,
+}
+
+impl ReferenceOrigin {
+    const fn is_required(self) -> bool {
+        matches!(self, Self::RequiredDependency | Self::PackMember)
+    }
+}
+
 /// One reference of an artifact, with the JSON pointer of the reference
 /// object in its envelope.
 struct Reference {
     artifact_id: String,
     kind: ArtifactKind,
     version: String,
-    required: bool,
-    /// A composition pack member rather than an envelope dependency.
-    pack_member: bool,
+    origin: ReferenceOrigin,
     pointer: String,
 }
 
@@ -612,7 +623,7 @@ impl Pools<'_> {
             (true, self.artifacts, indices)
         } else if let Some(indices) = self.base_by_id.get(id) {
             (false, self.base, indices)
-        } else if reference.required {
+        } else if reference.origin.is_required() {
             return Err(Box::new(finding(
                 codes::MISSING_DEPENDENCY,
                 format!(
@@ -682,8 +693,11 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
                     artifact_id: dependency.artifact_id.clone(),
                     kind: dependency.kind.clone(),
                     version,
-                    required: dependency.required,
-                    pack_member: false,
+                    origin: if dependency.required {
+                        ReferenceOrigin::RequiredDependency
+                    } else {
+                        ReferenceOrigin::OptionalDependency
+                    },
                     pointer: format!("/dependencies/{index}"),
                 })
             });
@@ -694,14 +708,13 @@ fn references(artifact: &ArtifactEnvelope) -> Vec<Reference> {
             artifact_id: member.artifact_id,
             kind: pack_kind(member.kind),
             version: member.version,
-            required: true,
-            pack_member: true,
+            origin: ReferenceOrigin::PackMember,
             pointer: format!("/payload/artifacts/{index}"),
         });
     dependencies
         .chain(members)
         .filter(|reference| {
-            let self_dependency = !reference.pack_member
+            let self_dependency = reference.origin != ReferenceOrigin::PackMember
                 && reference.artifact_id == artifact.artifact_id
                 && reference.version == artifact.version;
             !self_dependency
@@ -898,6 +911,6 @@ fn finding(code: &str, message: String, artifact: &ArtifactEnvelope, pointer: &s
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::ResolveDependency),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::ResolveDependency),
     }
 }

@@ -110,7 +110,9 @@ pub(crate) fn check(
             message: finding.message,
             span: Some(Span::pointer(finding.pointer)),
             artifact_id: Some(owner.artifact_id.clone()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: norn_checker::RemediationHint::Suggested(
+                DiagnosticRemediation::FixDefinition,
+            ),
             witness: finding.witness,
         })
         .collect()
@@ -305,7 +307,7 @@ impl Page<'_> {
                 verdict
                     .states
                     .get(*state)
-                    .is_some_and(|found| found.reachable)
+                    .is_some_and(|found| found.is_reachable())
                     && allowed.is_none_or(|states| states.contains(state))
             })
             .collect();
@@ -573,7 +575,7 @@ impl Page<'_> {
             };
             let (code, what) = if found.stuck() {
                 (STUCK, "no ending of both is reachable")
-            } else if found.reachable && found.completion == Completion::Unknown {
+            } else if found.is_reachable() && found.completion == Completion::Unknown {
                 (
                     COMPLETION_UNKNOWN,
                     "an ending of both is reachable only through guarded transitions",

@@ -3,8 +3,8 @@ use norn_ir::ResourceLimitProfile;
 use zen_expression::intellisense::IntelliSense;
 
 use super::{
-    CHECKER_PROFILE, CheckOptions, Checker, CostEstimate, Diagnostic, Type, ZenTypeEnv, codes,
-    cost, sites,
+    CHECKER_PROFILE, CheckMode, CheckOptions, Checker, CostEstimate, Diagnostic, Type, ZenTypeEnv,
+    codes, cost, sites,
 };
 
 pub(super) fn lowered_cost(
@@ -22,8 +22,7 @@ pub(super) fn lowered_cost(
     let mut parser = IntelliSense::new();
     let outcome = parser.with_ast(&runtime_source.text, false, |ast, metadata| {
         let mut checker = Checker::new(env, metadata, None, options.tzdb);
-        checker.exact_math = true;
-        checker.allow_narrowed_null_checks = true;
+        checker.mode = CheckMode::EXACT_NARROWED;
         checker.non_null = options.assumed.to_vec();
         checker.currency_guards = options.assumed_currencies.to_vec();
         let expected = checker.expectation(expected);

@@ -41,6 +41,60 @@ impl RuleKind {
     }
 }
 
+/// Whether a rule is protected by a verified profile pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleProtection {
+    /// Ordinary rule: disagreement grades Unknown.
+    Standard,
+    /// Protected rule: disagreement is refused.
+    Protected,
+}
+
+impl RuleProtection {
+    /// Classify protection from a boolean predicate.
+    #[must_use]
+    pub const fn from_protected(protected: bool) -> Self {
+        if protected {
+            Self::Protected
+        } else {
+            Self::Standard
+        }
+    }
+
+    /// Whether the rule is protected by a verified profile pin.
+    #[must_use]
+    pub const fn is_protected(self) -> bool {
+        matches!(self, Self::Protected)
+    }
+}
+
+/// Whether every commit evaluates a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleEnforcement {
+    /// Not enforced on every commit.
+    Advisory,
+    /// Evaluated and enforced on every commit.
+    Enforced,
+}
+
+impl RuleEnforcement {
+    /// Classify enforcement from a boolean predicate.
+    #[must_use]
+    pub const fn from_enforced(enforced: bool) -> Self {
+        if enforced {
+            Self::Enforced
+        } else {
+            Self::Advisory
+        }
+    }
+
+    /// Whether every commit evaluates the rule.
+    #[must_use]
+    pub const fn is_enforced(self) -> bool {
+        matches!(self, Self::Enforced)
+    }
+}
+
 /// One rule with the expressions it evaluates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -50,11 +104,10 @@ pub struct Rule {
     pub artifact_id: String,
     /// The rule inside the artifact: a law id, `property.transition`, or `preconditions`.
     pub member: String,
-    /// A protected rule (declared by a member of a verified profile pin, or a law the pin
-    /// exports) refuses rather than reads Unknown on disagreement.
-    pub protected: bool,
+    /// Whether a verified profile pin protects this rule.
+    pub protection: RuleProtection,
     /// Whether every commit evaluates it.
-    pub enforced: bool,
+    pub enforcement: RuleEnforcement,
     /// The ZEN sources it evaluates.
     pub expressions: Vec<String>,
     /// The numeric fields those sources read, or why they have no contract.
@@ -162,9 +215,12 @@ impl Pool<'_> {
             kind,
             artifact_id: self.artifact.to_owned(),
             member: law.id.clone(),
-            protected: self.protection.member(self.artifact) || self.protection.law(&law.id),
-            enforced: classify_law(self.artifact, law).enforcement
-                == LawEnforcementStatus::Enforced,
+            protection: RuleProtection::from_protected(
+                self.protection.member(self.artifact) || self.protection.law(&law.id),
+            ),
+            enforcement: RuleEnforcement::from_enforced(
+                classify_law(self.artifact, law).enforcement == LawEnforcementStatus::Enforced,
+            ),
             expressions,
             fields,
         });
@@ -175,8 +231,8 @@ impl Pool<'_> {
             kind: RuleKind::Law,
             artifact_id: self.artifact.to_owned(),
             member: member.to_owned(),
-            protected: self.protection.member(self.artifact),
-            enforced: false,
+            protection: RuleProtection::from_protected(self.protection.member(self.artifact)),
+            enforcement: RuleEnforcement::Advisory,
             expressions: Vec::new(),
             fields: Err(format!("law payload failed to decode: {error}")),
         });
@@ -200,8 +256,10 @@ impl Pool<'_> {
                     kind: RuleKind::Guard,
                     artifact_id: self.artifact.to_owned(),
                     member: format!("{property}.{}", text(transition.get("id"))),
-                    protected: self.protection.member(self.artifact),
-                    enforced: true,
+                    protection: RuleProtection::from_protected(
+                        self.protection.member(self.artifact),
+                    ),
+                    enforcement: RuleEnforcement::Enforced,
                     expressions: guards,
                     fields: typed(&self.catalog, name),
                 });
@@ -237,8 +295,8 @@ impl Pool<'_> {
                 kind: RuleKind::Precondition,
                 artifact_id: self.artifact.to_owned(),
                 member: "preconditions".into(),
-                protected: self.protection.member(self.artifact),
-                enforced: true,
+                protection: RuleProtection::from_protected(self.protection.member(self.artifact)),
+                enforcement: RuleEnforcement::Enforced,
                 expressions: preconditions,
                 fields: Ok(BTreeMap::new()),
             });
@@ -294,8 +352,10 @@ pub fn rules_with_pin_findings(
                 kind: RuleKind::Decision,
                 artifact_id: artifact.artifact_id.clone(),
                 member: artifact.name.clone(),
-                protected: pool.protection.member(&artifact.artifact_id),
-                enforced: true,
+                protection: RuleProtection::from_protected(
+                    pool.protection.member(&artifact.artifact_id),
+                ),
+                enforcement: RuleEnforcement::Enforced,
                 expressions: Vec::new(),
                 fields: Err("a decision table has no symbolic model".into()),
             });

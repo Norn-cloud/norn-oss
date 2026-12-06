@@ -12,12 +12,16 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::{
     MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc,
 };
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
 use norn_skeleton_guard::test_loc::TEST_LOC_BASELINE;
+use norn_skeleton_guard::{
+    Violation,
+    config::Config,
+    workspace::{Options, run},
+};
 use serde_json::{Value, json};
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
@@ -39,80 +43,57 @@ fn write_file(root: &Path, rel: &str, text: &str) {
 }
 
 #[test]
-fn new_file_over_cap_fails_and_at_cap_passes() {
+fn loc_cap_checks_new_and_allowlisted_files() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
-
-    write_file(
-        dir.path(),
-        "crates/demo/src/at_cap.rs",
-        &repeat_lines(MAX_NON_TEST_LOC),
-    );
-    let ok = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
-    assert!(ok.is_empty(), "{}", render(&ok));
-
-    write_file(
-        dir.path(),
-        "crates/demo/src/over_cap.rs",
-        &repeat_lines(MAX_NON_TEST_LOC.saturating_add(1)),
-    );
-    let bad = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
-    assert_eq!(rules_of(&bad), ["loc-cap-exceeded"], "{}", render(&bad));
-    assert!(
-        bad.first()
-            .is_some_and(|v| v.message.contains("crates/demo/src/over_cap.rs")),
-        "{}",
-        render(&bad)
-    );
-}
-
-#[test]
-fn allowlisted_file_growing_by_one_line_fails_and_shrinking_passes() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let empty = loc_baseline_json(&BTreeMap::new()).to_string();
     let ceiling = MAX_NON_TEST_LOC.saturating_add(25);
-    let rel = "crates/demo/src/legacy.rs";
-    write_file(dir.path(), rel, &repeat_lines(ceiling));
-
-    let initial = loc_counts(dir.path()).expect("scan");
+    let rel = "crates/demo/src/lib.rs";
+    let counts = |lines| {
+        write_file(dir.path(), rel, &repeat_lines(lines));
+        loc_counts(dir.path()).expect("scan")
+    };
+    let initial = counts(ceiling);
     assert_eq!(initial.get(rel), Some(&ceiling));
-    let baseline = loc_baseline_json(&initial).to_string();
-    assert_eq!(
-        check_loc_cap(&initial, &baseline).expect("check"),
-        Vec::<Violation>::new()
-    );
-
-    for count in [ceiling.saturating_sub(1), 10] {
-        write_file(dir.path(), rel, &repeat_lines(count));
-        let counts = loc_counts(dir.path()).expect("scan");
-        assert_eq!(check_loc_cap(&counts, &baseline).expect("check"), []);
+    let recorded = loc_baseline_json(&initial).to_string();
+    for (baseline, lines, limit) in [
+        (&empty, MAX_NON_TEST_LOC, MAX_NON_TEST_LOC),
+        (&empty, MAX_NON_TEST_LOC.saturating_add(1), MAX_NON_TEST_LOC),
+        (&recorded, ceiling, ceiling),
+        (&recorded, ceiling.saturating_sub(1), ceiling),
+        (&recorded, ceiling.saturating_add(1), ceiling),
+        (&recorded, 10, ceiling),
+    ] {
+        let findings = check_loc_cap(&counts(lines), baseline).expect("check");
+        if lines > limit {
+            assert_eq!(rules_of(&findings), ["loc-cap-exceeded"]);
+            let message = render(&findings);
+            assert!(message.contains(rel), "{message}");
+            assert!(message.contains(&limit.to_string()), "{message}");
+        } else {
+            assert!(findings.is_empty(), "{}", render(&findings));
+        }
     }
-
-    write_file(dir.path(), rel, &repeat_lines(ceiling.saturating_add(1)));
-    let counts = loc_counts(dir.path()).expect("scan");
-    let grew = check_loc_cap(&counts, &baseline).expect("check");
-    assert_eq!(rules_of(&grew), ["loc-cap-exceeded"]);
-    assert!(render(&grew).contains(&ceiling.to_string()));
 }
 
 #[test]
 fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
-    let mut with_tail_tests = repeat_lines(MAX_NON_TEST_LOC);
-    with_tail_tests.push_str("#[cfg(test)]\nmod tests {\n");
-    with_tail_tests.push_str(&repeat_lines(500));
-    with_tail_tests.push_str("}\n");
-    assert_eq!(non_test_loc(&with_tail_tests), MAX_NON_TEST_LOC);
-
-    let top_decl = format!(
-        "#[cfg(test)]\nmod sub_tests;\n{}",
-        repeat_lines(MAX_NON_TEST_LOC.saturating_add(5))
-    );
-    assert_eq!(non_test_loc(&top_decl), MAX_NON_TEST_LOC.saturating_add(5));
-
-    let commented = format!(
-        "// #[cfg(test)]\nconst S: &str = \"#[cfg(test)]\\nmod fake {{}}\";\n{}",
-        repeat_lines(10)
-    );
-    assert_eq!(non_test_loc(&commented), 12);
+    let body = repeat_lines(MAX_NON_TEST_LOC);
+    let suite = repeat_lines(500);
+    let over = MAX_NON_TEST_LOC.saturating_add(5);
+    let extra = repeat_lines(5);
+    for (source, expected) in [
+        (
+            format!("{body}#[cfg(test)]\nmod tests {{\n{suite}}}\n"),
+            MAX_NON_TEST_LOC,
+        ),
+        (format!("#[cfg(test)]\nmod sub_tests;\n{body}{extra}"), over),
+        (
+            "// #[cfg(test)]\nconst S: &str = \"#[cfg(test)]\\nmod fake {{}}\";\n".to_owned(),
+            2,
+        ),
+    ] {
+        assert_eq!(non_test_loc(&source), expected);
+    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     write_file(
@@ -120,13 +101,16 @@ fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
         "crates/demo/src/lib.rs",
         "#[cfg(test)]\nmod helper_tests;\npub fn ok() {}\n",
     );
-    let test_paths = [
-        ("crates/demo/src/helper_tests.rs", 1_500),
-        ("crates/demo/tests/integration.rs", 2_000),
-    ];
-    for (path, lines) in test_paths {
-        write_file(dir.path(), path, &repeat_lines(lines));
-    }
+    write_file(
+        dir.path(),
+        "crates/demo/src/helper_tests.rs",
+        &repeat_lines(1_500),
+    );
+    write_file(
+        dir.path(),
+        "crates/demo/tests/integration.rs",
+        &repeat_lines(2_000),
+    );
     let counts = loc_counts(dir.path()).expect("scan");
     assert_eq!(
         counts,
@@ -191,6 +175,7 @@ fn init_shrink_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
 
 const BASELINE: &str = "crates/norn-skeleton-guard/baseline.json";
 const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
+const SHELFWARE: &str = "crates/norn-skeleton-guard/shelfware-baseline.json";
 const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 const STRICT_DOC: &str = "docs/spec.md";
 const EDITABLE_DOC: &str = "README.md";
@@ -257,6 +242,53 @@ fn shrink_only_script_rejects_loc_ratchet_and_ui_growth() {
     write_file(root, base, &skeleton.to_string());
     let (ok, out) = run_shrink_gate(root);
     assert!(!ok && out.contains("ring0_ui_modules"), "{out}");
+}
+
+#[test]
+fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), String> {
+    let dir = init_shrink_repo(&[(SHELFWARE, r#"["norn-cell::direct","norn-cell::removed"]"#)]);
+    let root = dir.path();
+    let cell = "pub mod direct {} pub mod named { pub struct Named; } pub mod glob { pub struct ViaGlob; } pub mod unused {} pub mod test_only { pub fn run() {} } #[cfg(test)] pub mod ignored {} pub use self::named::{Named as Alias}; pub use glob::*; pub use norn_projections::cross as handoff;";
+    let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(test)] mod test_only; #[test] fn helper() { norn_cell::test_only::run(); }";
+    let test_only = "use norn_cell::test_only;";
+    let cross = "pub mod cross { pub fn run() {} }";
+    write_file(root, "crates/norn-cell/src/lib.rs", cell);
+    write_file(root, "crates/norn-projections/src/lib.rs", cross);
+    write_file(root, "crates/norn-api/src/lib.rs", runtime);
+    write_file(root, "crates/norn-api/src/test_only.rs", test_only);
+    write_file(root, "crates/norn-api/src/tests/mod.rs", test_only);
+    let only = &["runtime-reachability"];
+    let opts = Options {
+        only,
+        ..Options::default()
+    };
+    let report = run(root, &Config::default(), &opts)?;
+    assert!(report.cargo_fallback.is_none());
+    let check = report.checks.first().ok_or("expected one check")?;
+    let findings: Vec<_> = check
+        .violations
+        .iter()
+        .map(|v| (v.rule, v.message.split_whitespace().next()))
+        .collect();
+    assert_eq!(
+        findings,
+        [
+            ("shelfware-stale", Some("norn-cell::direct")),
+            ("shelfware-stale", Some("norn-cell::removed")),
+            ("shelfware-unwired", Some("norn-cell::test_only")),
+            ("shelfware-unwired", Some("norn-cell::unused")),
+        ]
+    );
+    write_file(root, SHELFWARE, "[]");
+    let (ok, out) = run_shrink_gate(root);
+    assert!(ok, "{out}");
+    write_file(root, SHELFWARE, r#"["norn-cell::unused"]"#);
+    let (ok, out) = run_shrink_gate(root);
+    assert!(
+        !ok && out.contains("baseline is shrink-only") && out.contains("norn-cell::unused"),
+        "{out}"
+    );
+    Ok(())
 }
 
 #[test]

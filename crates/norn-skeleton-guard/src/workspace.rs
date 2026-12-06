@@ -25,7 +25,7 @@ use crate::{Violation, violation};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
 const IR_SRC: &str = "crates/norn-ir/src";
-const GUARDS: [&str; 27] = [
+const GUARDS: [&str; 28] = [
     "skeleton-dependencies",
     "ascent-no-clock",
     "boundary-files",
@@ -53,6 +53,7 @@ const GUARDS: [&str; 27] = [
     "quality",
     "baseline-shrink-only",
     "script-hygiene",
+    "runtime-reachability",
 ];
 
 /// Input and scope for a workspace check.
@@ -340,7 +341,12 @@ impl Workspace<'_> {
             return Ok((Vec::new(), Some("Git comparison base")));
         };
         Ok((
-            crate::baseline_shrink::check(self.root, base, allowlist)?,
+            crate::baseline_shrink::check(
+                self.root,
+                base,
+                allowlist,
+                &self.config.runtime_reachability.baseline,
+            )?,
             None,
         ))
     }
@@ -415,6 +421,10 @@ impl Workspace<'_> {
                 "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
                 "laws" => crate::laws::check(root)?,
                 "quality" => crate::quality::check(root)?,
+                "runtime-reachability" => crate::runtime_reachability::check(
+                    root,
+                    &self.config.runtime_reachability.baseline,
+                )?,
                 "machine-boundaries" => policy::machine_boundaries(root, selected)?,
                 "ring0-boundary" => {
                     let (out, skip) = self.check_ring0_boundary(inputs, &baseline()?)?;

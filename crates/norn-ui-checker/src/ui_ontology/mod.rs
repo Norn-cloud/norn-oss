@@ -81,7 +81,9 @@ impl CheckCtx<'_> {
             message,
             span: Some(Span::pointer(pointer)),
             artifact_id: Some(self.owner.artifact_id.clone()),
-            remediation: Some(DiagnosticRemediation::FixDefinition),
+            remediation: norn_checker::RemediationHint::Suggested(
+                DiagnosticRemediation::FixDefinition,
+            ),
         });
     }
 

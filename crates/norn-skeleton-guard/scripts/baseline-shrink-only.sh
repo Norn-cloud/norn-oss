@@ -16,6 +16,7 @@
 # still validated when present on disk).
 # Markdown also freezes paths and ceilings. Its first baseline may list only
 # Markdown already present on the base, and strict entries may only shrink.
+# Shelfware entries can only be removed after the first baseline.
 # Quality freezes each crate's count per category after the first baseline.
 # Pass the built norn-guard to run the workspace guards against the same base.
 # Usage: baseline-shrink-only.sh [base-ref] [norn-guard]
@@ -87,6 +88,27 @@ if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
   exit 1
 fi
 
+shelfware_file="crates/norn-skeleton-guard/shelfware-baseline.json"
+shelfware_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${shelfware_file}")"
+if [[ -n "${shelfware_entry}" || -e "${shelfware_file}" ]]; then
+  if ! jq -ne --slurpfile new "${shelfware_file}" '
+    ($new | length == 1) and ($new[0] | type == "array" and all(.[]; type == "string")
+      and . == unique)
+  ' >/dev/null 2>&1; then
+    printf '::error::%s is missing or is not a sorted array of unique entries.\n' "${shelfware_file}"
+    exit 1
+  fi
+  if [[ -n "${shelfware_entry}" ]]; then
+    shelfware_old="$(git show "${base}:${shelfware_file}")"
+    shelfware_added="$(jq -r --argjson old "${shelfware_old}" '(. - $old)[]' "${shelfware_file}")"
+    if [[ -n "${shelfware_added}" ]]; then
+      printf '::error::%s gained entries relative to %s (baseline is shrink-only):\n%s\n' "${shelfware_file}" "${base}" "${shelfware_added}"
+      exit 1
+    fi
+    echo "${shelfware_file}: no entries added relative to ${base}."
+  fi
+fi
+
 quality_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${quality_file}")"
 if [[ -n "${quality_entry}" || -e "${quality_file}" ]]; then
   if ! jq -ne --slurpfile new "${quality_file}" '
@@ -140,16 +162,37 @@ if [[ -n "${md_entry}" || -e "${md_file}" ]]; then
     | $old[$section] as $was
     | $new[0][$section] | to_entries[]
     | if $was[.key] == null then
-        "\($section): new entry \(.key) is forbidden"
+        "new\t\($section)\t\(.key)\t\(.value)"
       elif .value > $was[.key] and ($prior != "" or $section == "shrink_only") then
-        "\($section): \(.key) ceiling rose from \($was[.key]) to \(.value) bytes"
+        "rose\t\($section)\t\(.key)\t\($was[.key]) to \(.value) bytes"
       else empty end
   ')"
-  if [[ -n "${md_grew}" ]]; then
-    printf '::error::%s grew relative to %s:\n%s\n' "${md_file}" "${base}" "${md_grew}"
+  md_errors=()
+  while IFS=$'\t' read -r kind section key detail; do
+    [[ -n "${kind}" ]] || continue
+    if [[ "${kind}" == rose ]]; then
+      md_errors+=("${section}: ${key} ceiling rose from ${detail}")
+      continue
+    fi
+    if [[ "${key}" =~ ^crates/([^/]+)/README\.md$ ]]; then
+      crate_manifest="crates/${BASH_REMATCH[1]}/Cargo.toml"
+      base_manifest="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${crate_manifest}")"
+      if [[ -z "${base_manifest}" && -f "${crate_manifest}" ]]; then
+        if (( detail <= 2048 )); then
+          continue
+        fi
+        md_errors+=("${section}: new crate README ${key} ceiling (${detail} bytes) exceeds 2048-byte limit")
+        continue
+      fi
+    fi
+    md_errors+=("${section}: new entry ${key} is forbidden")
+  done <<<"${md_grew}"
+  if ((${#md_errors[@]} > 0)); then
+    printf '::error::%s grew relative to %s:\n' "${md_file}" "${base}"
+    printf '%s\n' "${md_errors[@]}"
     exit 1
   fi
-  echo "${md_file}: no entries added and no ceiling raised relative to ${base}."
+  echo "${md_file}: no disallowed entries added and no ceiling raised relative to ${base}."
 fi
 
 baseline_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${baseline_file}")"

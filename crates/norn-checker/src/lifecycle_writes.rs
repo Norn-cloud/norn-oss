@@ -741,7 +741,8 @@ impl Target<'_> {
                     .into_iter()
                     .map(|mut diagnostic| {
                         diagnostic.artifact_id = Some(self.artifact.artifact_id.clone());
-                        diagnostic.remediation = Some(DiagnosticRemediation::FixDefinition);
+                        diagnostic.remediation =
+                            crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition);
                         diagnostic
                     }),
             );
@@ -763,6 +764,6 @@ pub(crate) fn finding(
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }

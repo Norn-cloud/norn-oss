@@ -11,16 +11,36 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{Lifecycle, LifecycleOutcome, TransitionMode, TransitionTrigger};
 
+/// Whether a state is active or absorbing / terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum StateLiveness {
+    /// State may transition onward.
+    #[default]
+    Active,
+    /// State is absorbing / terminal.
+    Terminal,
+}
+
+/// Whether non-lifecycle properties are frozen in a state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum StateMutability {
+    /// Non-lifecycle properties remain writable.
+    #[default]
+    Mutable,
+    /// Non-lifecycle properties are frozen.
+    Immutable,
+}
+
 /// Observable classification of a state used to form the initial Myhill-Nerode
 /// partition before transition-based refinement.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct StateObservation {
     /// Whether the state is absorbing / terminal.
-    pub is_terminal: bool,
+    pub liveness: StateLiveness,
     /// Declared lifecycle ending outcome, when present.
     pub outcome: Option<LifecycleOutcome>,
     /// Whether non-lifecycle properties are frozen in this state.
-    pub is_immutable: bool,
+    pub mutability: StateMutability,
     /// External event ids explicitly ignored in this state.
     pub ignored_events: BTreeSet<String>,
     /// Optional domain-specific classification tag for generic flow LTSs.
@@ -162,9 +182,17 @@ impl DeterministicLts {
         let mut observations = BTreeMap::new();
         for state in &states {
             let obs = StateObservation {
-                is_terminal: terminal_set.contains(state.as_str()),
+                liveness: if terminal_set.contains(state.as_str()) {
+                    StateLiveness::Terminal
+                } else {
+                    StateLiveness::Active
+                },
                 outcome: outcomes.get(state.as_str()).copied(),
-                is_immutable: immutable_set.contains(state.as_str()),
+                mutability: if immutable_set.contains(state.as_str()) {
+                    StateMutability::Immutable
+                } else {
+                    StateMutability::Mutable
+                },
                 ignored_events: ignored_by_state
                     .get(state.as_str())
                     .cloned()
@@ -569,7 +597,7 @@ fn build_report(
             });
         }
         let obs = lts.observations.get(&rep).cloned().unwrap_or_default();
-        if obs.is_terminal {
+        if obs.liveness == StateLiveness::Terminal {
             terminal.push(rep.clone());
         }
         observations.insert(rep.clone(), obs);

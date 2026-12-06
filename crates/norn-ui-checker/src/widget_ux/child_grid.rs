@@ -493,8 +493,7 @@ impl UxChecker<'_, '_, '_, '_> {
         self.register_semantic_node(
             field_id,
             Some(value_type),
-            true,
-            false,
+            super::SemanticTargetKind::Control,
             option_type,
             field_path,
         );

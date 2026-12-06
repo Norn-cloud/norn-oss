@@ -153,22 +153,52 @@ pub enum Completion {
     None,
 }
 
+/// Whether a state is reachable from an initial state along any edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateReachability {
+    /// No path from any initial state reaches this state.
+    Unreachable,
+    /// At least one path from an initial state reaches this state.
+    Reachable,
+}
+
+/// Whether a non-final state has an outgoing transition to another state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateExit {
+    /// Final ending or has an outgoing edge to a different state.
+    HasExit,
+    /// Not a final ending and no edge leaves it for another state (absorbing).
+    Deadlock,
+}
+
 /// The verdict for one state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateVerdict {
-    /// Reachable from an initial state along any edge.
-    pub reachable: bool,
-    /// Not a final ending and no edge leaves it for another state (absorbing).
-    pub deadlock: bool,
+    /// Reachability from an initial state along any edge.
+    pub reachability: StateReachability,
+    /// Whether the state is absorbing (deadlocked).
+    pub exit: StateExit,
     /// Whether an ending is reachable from it.
     pub completion: Completion,
 }
 
 impl StateVerdict {
+    /// Reachable from an initial state along any edge.
+    #[must_use]
+    pub const fn is_reachable(self) -> bool {
+        matches!(self.reachability, StateReachability::Reachable)
+    }
+
+    /// Not a final ending and no edge leaves it for another state (absorbing).
+    #[must_use]
+    pub const fn is_deadlock(self) -> bool {
+        matches!(self.exit, StateExit::Deadlock)
+    }
+
     /// Reachable and refuted: a deadlock, or a trap (it has exits but no ending is reachable).
     #[must_use]
     pub const fn stuck(self) -> bool {
-        self.reachable && (self.deadlock || matches!(self.completion, Completion::None))
+        self.is_reachable() && (self.is_deadlock() || matches!(self.completion, Completion::None))
     }
 }
 
@@ -271,8 +301,16 @@ pub fn analyse(net: &Net) -> Verdict {
         .map(|state| {
             let ending = net.endings.get(state).copied().flatten();
             StateVerdict {
-                reachable: reach.get(state).copied().unwrap_or(false),
-                deadlock: !ending.is_some_and(Ending::is_final) && !leaves.contains(&state),
+                reachability: if reach.get(state).copied().unwrap_or(false) {
+                    StateReachability::Reachable
+                } else {
+                    StateReachability::Unreachable
+                },
+                exit: if !ending.is_some_and(Ending::is_final) && !leaves.contains(&state) {
+                    StateExit::Deadlock
+                } else {
+                    StateExit::HasExit
+                },
                 completion: if exit.get(state).copied().unwrap_or(false) {
                     Completion::Must
                 } else if may_exit.get(state).copied().unwrap_or(false) {
@@ -381,13 +419,13 @@ mod tests {
         let verdict = analyse(&planted());
         for trap in [3, 4] {
             let state = verdict.states[trap];
-            assert!(state.reachable && !state.deadlock, "{trap}");
+            assert!(state.is_reachable() && !state.is_deadlock(), "{trap}");
             assert_eq!(state.completion, Completion::None, "{trap}");
             assert!(state.stuck(), "{trap}");
         }
         assert_eq!(verdict.states[1].completion, Completion::Must);
         assert!(!verdict.states[1].stuck());
-        assert!(verdict.states[6].deadlock && !verdict.states[6].reachable);
+        assert!(verdict.states[6].is_deadlock() && !verdict.states[6].is_reachable());
         assert!(!verdict.states[6].stuck());
     }
 
@@ -410,9 +448,9 @@ mod tests {
             edges: vec![edge(0, 0, Modality::Must)],
         };
         let verdict = analyse(&net);
-        assert!(verdict.states[0].deadlock);
+        assert!(verdict.states[0].is_deadlock());
         assert_eq!(verdict.states[0].completion, Completion::Must);
-        assert!(!verdict.states[1].deadlock);
+        assert!(!verdict.states[1].is_deadlock());
     }
 
     #[test]

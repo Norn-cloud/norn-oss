@@ -1,55 +1,14 @@
 import { expect, test } from "bun:test"
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TOOL_ROOT } from "../src/profile.ts"
 
-const native = process.env.NORN_DEV_HOST_BIN
-if (process.env.CI && !native) throw new Error("dev loop tests require NORN_DEV_HOST_BIN")
-const CLI = join(TOOL_ROOT, "src/cli.ts")
+import { Dev, native, type Event } from "./dev-harness.ts"
+import { readProject } from "../src/project.ts"
+import { compileProjectPack } from "../src/worker.ts"
+
 const FIXTURE = join(TOOL_ROOT, "..", "..", "fixtures", "examples", "purchase-requests")
-const env = { ...process.env, NORN_DEV_HOST_BIN: native ?? "" }
-
-type Event = Record<string, any>
-
-class Dev {
-  readonly events: Event[] = []
-  private readonly waiters: Array<() => void> = []
-  readonly child: ChildProcessWithoutNullStreams
-  private exited = false
-  constructor(dir: string, extra: string[] = []) {
-    this.child = spawn(process.execPath, [CLI, "dev", "--json", "--port", "0", ...extra], { cwd: dir, env })
-    let buffer = ""
-    this.child.stdout.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString()
-      let newline: number
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, newline)
-        buffer = buffer.slice(newline + 1)
-        if (line.trim()) this.events.push(JSON.parse(line))
-        this.waiters.splice(0).forEach((wake) => wake())
-      }
-    })
-    this.child.on("exit", () => { this.exited = true; this.waiters.splice(0).forEach((wake) => wake()) })
-  }
-  async next(match: (event: Event) => boolean, from: number, timeoutMs = 60_000): Promise<Event> {
-    const deadline = Date.now() + timeoutMs
-    for (;;) {
-      const found = this.events.slice(from).find(match)
-      if (found) return found
-      if (this.exited) throw new Error(`norn dev exited ${this.child.exitCode ?? this.child.signalCode}: ${JSON.stringify(this.events)}`)
-      if (Date.now() > deadline) throw new Error(`timed out: ${JSON.stringify(this.events)}`)
-      await new Promise<void>((wake) => { this.waiters.push(wake); setTimeout(wake, 250) })
-    }
-  }
-  async stop(): Promise<void> {
-    if (this.exited) return
-    const exited = new Promise((done) => this.child.on("exit", done))
-    this.child.kill("SIGTERM")
-    await exited
-  }
-}
 
 test("purchase_requests_builder_loop: load, workflow, approval and separation of duties on norn dev", async () => {
   if (!native) return
@@ -227,84 +186,38 @@ test("a malformed, duplicated or default-exported approval refuses the compile",
   }
 }, 120_000)
 
-test("a decimal approval threshold compiles exactly as written", async () => {
-  const { readProject } = await import("../src/project.ts")
-  const { compileProjectPack } = await import("../src/worker.ts")
-  const root = mkdtempSync(join(tmpdir(), "norn-purchase-requests-when-"))
+test("approval thresholds preserve exact TypeScript and JSON values", () => {
+  const root = mkdtempSync(join(tmpdir(), "norn-purchase-requests-values-"))
   const dir = join(root, "purchase-requests")
-  const threshold = (literal: string) => {
-    rmSync(dir, { recursive: true, force: true })
-    cpSync(FIXTURE, dir, { recursive: true, filter: (path) => !path.includes(".norn") })
-    const file = join(dir, "src/purchasing.ts")
-    writeFileSync(file, readFileSync(file, "utf8").replace('op: "gt", value: "1000" }', `op: "gt", value: ${literal} }`))
-    const { root: projectRoot, manifest } = readProject(dir)
-    const pack = compileProjectPack(projectRoot, manifest)
+  cpSync(FIXTURE, dir, { recursive: true, filter: (path) => !path.includes(".norn") })
+  const file = join(dir, "src/purchasing.ts")
+  const source = readFileSync(file, "utf8")
+  const { root: projectRoot, manifest } = readProject(dir)
+  const compile = () => compileProjectPack(projectRoot, manifest)
+  const value = (pack: ReturnType<typeof compile>, id: string) => {
     if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
-    return (pack.retained[0]!.payload as { when: { value: unknown } }).when.value
+    return (pack.retained.find((definition) => definition.id === id)!.payload as { when: { value: unknown } }).when.value
   }
   try {
-    expect(threshold("1000.10")).toBe("1000.10")
-    expect(threshold("1000")).toBe(1000)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-}, 120_000)
-
-test("a JSON approval threshold is refused unless it is exact as written", async () => {
-  const { readProject } = await import("../src/project.ts")
-  const { compileProjectPack } = await import("../src/worker.ts")
-  const root = mkdtempSync(join(tmpdir(), "norn-purchase-requests-json-"))
-  const dir = join(root, "purchase-requests")
-  const compiled = (value: string) => {
-    rmSync(dir, { recursive: true, force: true })
-    cpSync(FIXTURE, dir, { recursive: true, filter: (path) => !path.includes(".norn") })
-    writeFileSync(join(dir, "src/other.json"), `{ "kind": "approval", "id": "purchasing.other", "payload": { "action": "purchasing.request.approve", "decider": { "roles": ["admin"] }, "question": "Sign off?", "risk": "low", "when": { "property": "amount", "op": "gt", "value": ${value} } } }`)
-    const { root: projectRoot, manifest } = readProject(dir)
-    return compileProjectPack(projectRoot, manifest)
-  }
-  const message = (value: string) => {
-    const pack = compiled(value)
-    if (pack.ok) throw new Error(`compiled ${value}`)
-    return pack.failures.flatMap((f) => f.diagnostics).map((d) => d.message).join("\n")
-  }
-  try {
-    expect(message("1000.00000000000001")).toContain("writes the number 1000.00000000000001")
-    expect(message("1000.5")).toContain("writes the number 1000.5")
-    expect(message("1e3")).toContain("writes the number 1e3")
-    const pack = compiled("1000")
-    if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
-    const other = pack.retained.find((definition) => definition.id === "purchasing.other")!
-    expect((other.payload as { when: { value: unknown } }).when.value).toBe(1000)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-}, 120_000)
-
-test("a const or long decimal approval threshold compiles exactly", async () => {
-  const { readProject } = await import("../src/project.ts")
-  const { compileProjectPack } = await import("../src/worker.ts")
-  const root = mkdtempSync(join(tmpdir(), "norn-purchase-requests-const-"))
-  const dir = join(root, "purchase-requests")
-  const compile = (literal: string, prelude = "") => {
-    rmSync(dir, { recursive: true, force: true })
-    cpSync(FIXTURE, dir, { recursive: true, filter: (path) => !path.includes(".norn") })
-    const file = join(dir, "src/purchasing.ts")
-    writeFileSync(file, `${prelude}\n${readFileSync(file, "utf8").replace('op: "gt", value: "1000" }', `op: "gt", value: ${literal} }`)}`)
-    const { root: projectRoot, manifest } = readProject(dir)
-    return compileProjectPack(projectRoot, manifest)
-  }
-  const threshold = (literal: string, prelude = "") => {
-    const pack = compile(literal, prelude)
-    if (!pack.ok) throw new Error(JSON.stringify(pack.failures))
-    return (pack.retained[0]!.payload as { when: { value: unknown } }).when.value
-  }
-  try {
-    expect(threshold("1000.00000000000001")).toBe("1000.00000000000001")
-    expect(threshold("LIMIT", "const LIMIT = 1000.10")).toBe("1000.10")
-    expect(threshold("LIMIT", "const LIMIT = 1000")).toBe(1000)
-    const exponent = compile("1e3")
-    expect(exponent.ok).toBe(false)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+    for (const [literal, prelude, expected] of [
+      ["1000.10", "", "1000.10"], ["1000", "", 1000], ["1000.00000000000001", "", "1000.00000000000001"],
+      ["LIMIT", "const LIMIT = 1000.10", "1000.10"], ["LIMIT", "const LIMIT = 1000", 1000], ["1e3", "", undefined],
+    ] as const) {
+      writeFileSync(file, `${prelude}
+${source.replace('op: "gt", value: "1000" }', `op: "gt", value: ${literal} }`)}`)
+      const pack = compile()
+      if (expected === undefined) expect(pack.ok).toBe(false)
+      else expect(value(pack, "purchasing.large_requests")).toBe(expected)
+    }
+    writeFileSync(file, source)
+    for (const literal of ["1000.00000000000001", "1000.5", "1e3", "1000"]) {
+      writeFileSync(join(dir, "src/other.json"), `{ "kind": "approval", "id": "purchasing.other", "payload": { "action": "purchasing.request.approve", "decider": { "roles": ["admin"] }, "question": "Sign off?", "risk": "low", "when": { "property": "amount", "op": "gt", "value": ${literal} } } }`)
+      const pack = compile()
+      if (literal === "1000") expect(value(pack, "purchasing.other")).toBe(1000)
+      else {
+        if (pack.ok) throw new Error(`compiled ${literal}`)
+        expect(pack.failures.flatMap((f) => f.diagnostics).map((d) => d.message).join("\n")).toContain(`writes the number ${literal}`)
+      }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 }, 120_000)
