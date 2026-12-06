@@ -432,14 +432,6 @@ fn candidate<E: SqlEngine>(
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
-    let upgrade = norn_checker::formal::check_upgrade(
-        &before_artifacts,
-        &after_artifacts,
-        &std::collections::BTreeSet::new(),
-    );
-    if !upgrade.is_empty() {
-        return Err(refused(crate::provision::placed(&upgrade, &tenant)));
-    }
     let diagnostics = admission_diagnostics(&tenant, &after_artifacts, &admitted);
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
@@ -489,6 +481,14 @@ fn candidate<E: SqlEngine>(
             .collect();
         (model, unchanged, new_object_types, next_version, checked)
     };
+    let upgrade = norn_checker::formal::check_upgrade(
+        &before_artifacts,
+        &after_artifacts,
+        &std::collections::BTreeSet::new(),
+    );
+    if !upgrade.is_empty() {
+        return Err(refused(crate::provision::placed(&upgrade, &tenant)));
+    }
     Ok((
         Candidate {
             disclosure_catalog,
