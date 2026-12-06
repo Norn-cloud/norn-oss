@@ -1191,7 +1191,9 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         let got = [g("id"), g("title"), g("body"), g("norm_kind")];
         assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
     }
-    let link = s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
+    let link = s
+        .read()
+        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
     assert!(link.expect("link").is_some());
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
         let reader = s.read();
