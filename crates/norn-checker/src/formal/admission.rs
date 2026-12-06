@@ -29,6 +29,7 @@ fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
 struct Checks<'a> {
     id: &'a str,
     integer_fields: BTreeSet<String>,
+    boolean_fields: BTreeSet<String>,
     overlaps: BTreeMap<(String,String),bool>,
     out: Vec<Diagnostic>,
 }
@@ -73,12 +74,10 @@ impl Checks<'_> {
         let contradiction = if let Some(Ok(sat)) = decimal {
             !sat
         } else {
-            let proof = RelationProver::prove_aligned(
-                &CanonicalNormalizer::normalize(guard),
-                &CanonicalNormalizer::normalize("true"),
-            );
-            proof.relation == SemanticRelation::Contradictory
-                && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite
+            let expr=CanonicalNormalizer::normalize(guard);
+            if !expr.var_map.keys().all(|v|self.boolean_fields.contains(v)) {return;}
+            let proof = RelationProver::prove_aligned(&expr,&CanonicalNormalizer::normalize("false"));
+            proof.relation == SemanticRelation::Equivalent && matches!(proof.evidence,StructuralEvidenceLevel::ExhaustiveFinite|StructuralEvidenceLevel::Structural)
         };
         if contradiction {
             self.emit(DEAD, at, format!("no valuation satisfies {guard}"));
@@ -267,6 +266,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let mut checks = Checks {
         id: &artifact.artifact_id,
         integer_fields:BTreeSet::new(),
+        boolean_fields:BTreeSet::new(),
         overlaps:BTreeMap::new(),
         out: Vec::new(),
     };
@@ -275,7 +275,11 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
             match p.to_json_value().decode::<EntityRoot>() {
                 Ok(EntityRoot::V2(r)) => {
                     let object = &r.object_type;
-                    checks.integer_fields.extend(object.properties.iter().filter(|p|matches!(p.property_type,norn_ir::PropertyType::Integer{..}) && !p.constraints.nullable).map(|p|format!("self.{}",p.id.as_str())));
+                    for p in object.properties.iter().filter(|p| !p.constraints.nullable) {
+                        let name=format!("self.{}",p.id.as_str());
+                        if matches!(p.property_type,norn_ir::PropertyType::Integer{..}) {checks.integer_fields.insert(name);}
+                        else if matches!(p.property_type,norn_ir::PropertyType::Boolean{..}) {checks.boolean_fields.insert(name);}
+                    }
                     checks.declarations(
                         "/payload/objectType",
                         &object.invariants,
@@ -303,7 +307,14 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
                 if let Some(props) = action.input_schema.get("properties").and_then(norn_ir::JsonValue::as_object) {
                     let required:BTreeSet<_>=action.input_schema.get("required").and_then(norn_ir::JsonValue::as_array).into_iter().flatten().filter_map(norn_ir::JsonValue::as_string).collect();
-                    checks.integer_fields.extend(props.iter().filter(|(name,schema)|required.contains(name.as_str()) && schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string)==Some("integer")).map(|(name,_)|format!("input.{name}")));
+                    for (name,schema) in props.iter().filter(|(name,_)|required.contains(name.as_str())) {
+                        let field=format!("input.{name}");
+                        match schema.as_object().and_then(|o|o.get("type")).and_then(norn_ir::JsonValue::as_string) {
+                            Some("integer")=>{checks.integer_fields.insert(field);}
+                            Some("boolean")=>{checks.boolean_fields.insert(field);}
+                            _=>{}
+                        }
+                    }
                 }
                 checks.dead(
                     &conjunction(action.preconditions.iter().map(ZenExpression::as_str)),
