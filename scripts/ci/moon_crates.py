@@ -73,7 +73,7 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
     "crates-wasm-pkg": (
         ("norn-checker-wasm",),
         False,
-        (),
+        ("/crates/norn-checker-wasm/tests/**/*",),
     ),
     "crates-cli": (
         ("norn-cli",),
@@ -176,13 +176,22 @@ def _closure(
                 continue
             if scope == "production" or (include_root_dev and current in root_set):
                 queue.append(dep)
-    return sorted(f"/{graph[name][0]}/**/*" for name in seen)
+    globs = [f"/{graph[name][0]}/**/*" for name in sorted(seen)]
+    if not include_root_dev:
+        # Downstream binary/WASM/Rivet groups depend on library code, not upstream integration tests.
+        globs.extend(f"!/{graph[name][0]}/tests/**/*" for name in sorted(seen))
+    return globs
 
 
 def _file_group_lines(graph: dict[str, tuple[str, dict[str, str]]]) -> list[str]:
     lines: list[str] = []
     for group, (roots, include_root_dev, extra) in CRATE_FILE_GROUPS.items():
-        globs = sorted({*_closure(graph, roots, include_root_dev=include_root_dev), *extra})
+        closure = _closure(graph, roots, include_root_dev=include_root_dev)
+        positives = sorted({*(g for g in closure if not g.startswith("!")), *(g for g in extra if not g.startswith("!"))})
+        negatives = sorted({*(g for g in closure if g.startswith("!")), *(g for g in extra if g.startswith("!"))})
+        # Re-include any explicit positive override after negatives (e.g. norn-checker-wasm/tests).
+        overrides = [g for g in extra if not g.startswith("!") and f"!{g}" in negatives]
+        globs = [g for g in positives if g not in overrides] + negatives + overrides
         if not globs:
             continue
         lines.append(f"  {group}:")

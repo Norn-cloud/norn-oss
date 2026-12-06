@@ -17,10 +17,17 @@ ensure_tool cargo-deny 0.22.2 cargo-deny
   # crate and feature bans (GEO-1: `h3o/std`) are checked against this graph too.
   cargo deny --locked --config ../../deny.toml check bans
   cargo fmt --check
-  cargo clippy --locked --all-targets -- -D warnings
-  cargo clippy --locked --all-targets --features conformance -- -D warnings
-  RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
-  RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features conformance
-  cargo test --locked
-  cargo test --locked --features conformance
+  if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+    # On PRs, check the superset `--features conformance` pass once; main pushes run both.
+    cargo clippy --locked --all-targets --features conformance -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features conformance
+    cargo test --locked --features conformance
+  else
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo clippy --locked --all-targets --features conformance -- -D warnings
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --features conformance
+    cargo test --locked
+    cargo test --locked --features conformance
+  fi
 )
