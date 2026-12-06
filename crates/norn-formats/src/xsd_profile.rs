@@ -11,6 +11,13 @@ pub(crate) enum OccurrenceLimit {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ParticleTarget {
+    pub name: Option<String>,
+    pub reference: Option<String>,
+    pub type_name: Option<String>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Particle {
     pub node: String,
     pub kind: String,
@@ -18,9 +25,8 @@ pub(crate) struct Particle {
     pub max_occurs: OccurrenceLimit,
     pub nillable: Option<bool>,
     pub parent: Option<String>,
-    pub name: Option<String>,
-    pub reference: Option<String>,
-    pub type_name: Option<String>,
+    #[serde(flatten)]
+    pub target: ParticleTarget,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,17 +139,19 @@ pub(crate) fn describe(nodes: &[XsdNode]) -> Result<XsdProfile, String> {
                 max_occurs: max,
                 nillable: optional_bool(node, "nillable")?,
                 parent: node.parent.clone(),
-                name: node.attributes.get("name").cloned(),
-                reference: node
-                    .attributes
-                    .get("ref")
-                    .map(|v| node.qname(v))
-                    .transpose()?,
-                type_name: node
-                    .attributes
-                    .get("type")
-                    .map(|v| node.qname(v))
-                    .transpose()?,
+                target: ParticleTarget {
+                    name: node.attributes.get("name").cloned(),
+                    reference: node
+                        .attributes
+                        .get("ref")
+                        .map(|v| node.qname(v))
+                        .transpose()?,
+                    type_name: node
+                        .attributes
+                        .get("type")
+                        .map(|v| node.qname(v))
+                        .transpose()?,
+                },
             });
         }
         if [

@@ -121,7 +121,7 @@ impl Graph {
                 .filter(|blocked| blocked.from == row)
                 .min_by_key(|blocked| blocked.laws.len());
             let bottom =
-                outcome.deadlock || closure(&forward, row).is_subset(&closure(&backward, row));
+                outcome.is_deadlock() || closure(&forward, row).is_subset(&closure(&backward, row));
             if core.is_none() && !bottom {
                 continue;
             }
@@ -146,7 +146,7 @@ impl Graph {
                 && verdict
                     .states
                     .get(blocked.from)
-                    .is_some_and(|outcome| outcome.reachable)
+                    .is_some_and(|outcome| outcome.is_reachable())
             {
                 out.push(RowFinding {
                     code: codes::FACT_REFUSED,
@@ -166,10 +166,10 @@ impl Graph {
                 .all(|finding| verdict
                     .states
                     .get(finding.row)
-                    .is_some_and(|outcome| outcome.reachable
+                    .is_some_and(|outcome| outcome.is_reachable()
                         && (finding.code == codes::FACT_REFUSED
                             || outcome.completion != Completion::Must
-                            || outcome.deadlock))),
+                            || outcome.is_deadlock()))),
             "only reachable stuck rows are refuted"
         );
         Ok(out)

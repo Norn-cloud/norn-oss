@@ -46,8 +46,11 @@
 //! inherits, that axiom is not lowered. Both are recorded with the reason, and
 //! the resolution repeats until it is stable, so the output always admits.
 
+mod link;
+
 use std::collections::{BTreeMap, BTreeSet};
 
+use self::link::{LinkCardinality, LinkTarget, describe_restriction, reaches};
 use serde_json::{Value, json};
 
 use crate::codes;
@@ -812,9 +815,9 @@ fn restriction_shape(
     let (least, most) = match kind {
         Restriction::All => {
             return if is_object {
-                let (target, uses_range) = match filler {
-                    Filler::Unqualified => (range, true),
-                    Filler::Named(iri) => (Some(iri), false),
+                let target = match filler {
+                    Filler::Unqualified => LinkTarget::Range(range),
+                    Filler::Named(iri) => LinkTarget::Filler(iri),
                     Filler::Expression => {
                         return defer(
                             &codes::OWL_CLASS_EXPRESSION,
@@ -824,7 +827,7 @@ fn restriction_shape(
                         );
                     }
                 };
-                Ok(link(context, target, false, false, None, uses_range))
+                Ok(link(context, target, LinkCardinality::OptionalMany, None))
             } else {
                 let (datatype, uses_range) = match filler {
                     Filler::Unqualified => (range.unwrap_or(""), range.is_some()),
@@ -894,7 +897,13 @@ fn restriction_shape(
                 ),
             });
             return if is_object {
-                Ok(link(context, range, false, true, degraded, true))
+                let target = LinkTarget::Range(range);
+                Ok(link(
+                    context,
+                    target,
+                    LinkCardinality::RequiredMany,
+                    degraded,
+                ))
             } else if !context.at_most_one(class, property) {
                 defer(
                     &codes::OWL_FILLER_SCOPED,
@@ -977,9 +986,14 @@ fn restriction_shape(
             .collect::<Vec<_>>()
             .join("; "),
     });
-    let to_one = most == Some(1);
     if is_object {
-        Ok(link(context, range, to_one, required, degraded, true))
+        let cardinality = LinkCardinality::from_upper_bound(most, required);
+        Ok(link(
+            context,
+            LinkTarget::Range(range),
+            cardinality,
+            degraded,
+        ))
     } else {
         Ok(Ask::Member {
             shape: Shape::Value {
@@ -992,28 +1006,15 @@ fn restriction_shape(
     }
 }
 
-/// The functional-syntax keyword of a counting restriction.
-fn describe_restriction(kind: &Restriction) -> String {
-    match kind {
-        Restriction::Some => "a someValuesFrom restriction".to_owned(),
-        Restriction::Min(n) => format!("a qualified min {n}"),
-        Restriction::Max(n) => format!("a qualified max {n}"),
-        Restriction::Exact(n) => format!("a qualified exactly {n}"),
-        Restriction::All | Restriction::HasValue(_) | Restriction::HasSelf => {
-            "the restriction".to_owned()
-        }
-    }
-}
-
 /// A link member to `target`, or why there is none.
 fn link(
     context: &Context<'_>,
-    target: Option<&str>,
-    to_one: bool,
-    required: bool,
+    target: LinkTarget<'_>,
+    cardinality: LinkCardinality,
     degraded: Option<Degradation>,
-    uses_range: bool,
 ) -> Ask {
+    let (target, uses_range) = target.into_parts();
+    let (to_one, required) = cardinality.into_flags();
     match target {
         Some(target) if context.names.contains_key(target) => Ask::Member {
             shape: Shape::Link {
@@ -1039,26 +1040,6 @@ fn link(
             "no named filler and no single named range: the link has no target".into(),
         )),
     }
-}
-
-fn reaches(edges: &BTreeMap<String, BTreeMap<String, usize>>, from: &str, to: &str) -> bool {
-    let mut stack = vec![from];
-    let mut seen = BTreeSet::new();
-    while let Some(node) = stack.pop() {
-        if node == to {
-            return true;
-        }
-        if seen.insert(node) {
-            stack.extend(
-                edges
-                    .get(node)
-                    .into_iter()
-                    .flat_map(BTreeMap::keys)
-                    .map(String::as_str),
-            );
-        }
-    }
-    false
 }
 
 enum Resolution {

@@ -13,9 +13,7 @@ pub const MAX_INPUT_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ActionStepPin {
-    pub artifact_id: Option<String>,
-    pub version: Option<String>,
-    pub digest: Option<String>,
+    pub artifact: crate::ArtifactPin,
     pub definitions_version: Option<u64>,
 }
 
@@ -103,7 +101,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<ActionStepPin, StepRefusal> {
                 if text.trim().is_empty() || text.len() > MAX_ACTION_ID_BYTES {
                     return Err(StepRefusal::Shape);
                 }
-                pin.artifact_id = Some(text.clone());
+                pin.artifact.artifact_id = Some(text.clone());
             }
             "version" => {
                 let RuntimeValue::String(text) = field_val else {
@@ -112,7 +110,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<ActionStepPin, StepRefusal> {
                 if text.trim().is_empty() || text.len() > MAX_VERSION_BYTES {
                     return Err(StepRefusal::Shape);
                 }
-                pin.version = Some(text.clone());
+                pin.artifact.version = Some(text.clone());
             }
             "digest" => {
                 let RuntimeValue::String(text) = field_val else {
@@ -125,7 +123,7 @@ fn parse_pin(value: &RuntimeValue) -> Result<ActionStepPin, StepRefusal> {
                 {
                     return Err(StepRefusal::Shape);
                 }
-                pin.digest = Some(text.clone());
+                pin.artifact.digest = Some(text.clone());
             }
             "definitionsVersion" => {
                 let version: u64 =

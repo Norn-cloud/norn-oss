@@ -149,7 +149,7 @@ fn stub_rs(kind: &str, payload: &str, metrics: &[MetricDefinition]) -> Result<St
 }
 #[rustfmt::skip]
 fn diag(code: &str, msg: String, ptr: &str) -> Vec<Diagnostic> {
-    vec![Diagnostic { witness: None, code: DiagnosticCode::new(code), severity: DiagnosticSeverity::Error, message: msg, span: Some(Span::pointer(ptr)), artifact_id: None, remediation: None }]
+    vec![Diagnostic { witness: None, code: DiagnosticCode::new(code), severity: DiagnosticSeverity::Error, message: msg, span: Some(Span::pointer(ptr)), artifact_id: None, remediation: norn_checker::RemediationHint::None }]
 }
 
 #[test]

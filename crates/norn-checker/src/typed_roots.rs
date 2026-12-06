@@ -2649,7 +2649,7 @@ fn push_local(
             message: finding.message,
             artifact_id: artifact_id.map(str::to_owned),
             path: Some(legacy_path(prefix, pointer)),
-            remediation: finding.remediation,
+            remediation: finding.remediation.into_option(),
         });
     }
 }

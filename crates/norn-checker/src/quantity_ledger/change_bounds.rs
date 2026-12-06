@@ -9,13 +9,66 @@ use std::collections::BTreeMap;
 pub type BalanceSlice = (String, String, String);
 
 /// Directional invariant relative to the opening balance, ignoring any extra
-/// runtime fences. Both bounds hold for a slice that never changes.
+/// runtime fences.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ChangeBounds {
+pub enum ChangeBounds {
+    /// Balance may move both below and above its opening amount.
+    #[default]
+    Unbounded,
     /// Every reachable balance is at least its opening amount.
-    pub never_decreases_below_opening: bool,
+    NonDecreasing,
     /// Every reachable balance is at most its opening amount.
-    pub never_increases_above_opening: bool,
+    NonIncreasing,
+    /// Every reachable balance equals its opening amount.
+    Constant,
+}
+
+impl ChangeBounds {
+    /// Every reachable balance is at least its opening amount.
+    #[must_use]
+    pub const fn never_decreases_below_opening(self) -> bool {
+        matches!(self, Self::NonDecreasing | Self::Constant)
+    }
+
+    /// Every reachable balance is at most its opening amount.
+    #[must_use]
+    pub const fn never_increases_above_opening(self) -> bool {
+        matches!(self, Self::NonIncreasing | Self::Constant)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum ChangeDirection {
+    #[default]
+    Constant,
+    DownOnly,
+    UpOnly,
+    Both,
+}
+
+impl ChangeDirection {
+    fn merge_interval(&mut self, interval: Option<(i128, i128)>) {
+        let down = interval.is_none_or(|(lo, _)| lo < 0);
+        let up = interval.is_none_or(|(_, hi)| hi > 0);
+        *self = match (*self, down, up) {
+            (Self::Both, _, _)
+            | (_, true, true)
+            | (Self::DownOnly, _, true)
+            | (Self::UpOnly, true, _) => Self::Both,
+            (Self::Constant, true, false) | (Self::DownOnly, _, false) => Self::DownOnly,
+            (Self::Constant, false, true) | (Self::UpOnly, false, _) => Self::UpOnly,
+            (Self::Constant, false, false) => Self::Constant,
+        };
+    }
+
+    const fn step_bounds(self) -> (i128, i128) {
+        match self {
+            Self::Constant => (0, 0),
+            Self::DownOnly => (1, 0),
+            Self::UpOnly => (0, 1),
+            Self::Both => (1, 1),
+        }
+    }
 }
 
 fn endpoints(sum: &NormalizedLinear, template: &CompiledLedgerTemplate) -> Option<(i128, i128)> {
@@ -39,7 +92,8 @@ fn add(sum: &mut NormalizedLinear, amount: &NormalizedLinear) -> Option<()> {
     Some(())
 }
 
-fn closure(down: bool, up: bool) -> Option<ChangeBounds> {
+fn closure(direction: ChangeDirection) -> Option<ChangeBounds> {
+    let (down, up) = direction.step_bounds();
     let mut origin = OctagonDomain::with_vars(&["delta"]).ok()?;
     let var = origin.lookup_var("delta")?;
     origin
@@ -54,26 +108,33 @@ fn closure(down: bool, up: bool) -> Option<ChangeBounds> {
             if let Some(lo) = current.lower_bound(var) {
                 next.add_constraint(OctagonConstraint::LowerBound {
                     var,
-                    bound: lo.saturating_sub(i128::from(down)),
+                    bound: lo.saturating_sub(down),
                 })?;
             }
             if let Some(hi) = current.upper_bound(var) {
                 next.add_constraint(OctagonConstraint::UpperBound {
                     var,
-                    bound: hi.saturating_add(i128::from(up)),
+                    bound: hi.saturating_add(up),
                 })?;
             }
             Ok(next)
         })
         .ok()??;
-    Some(ChangeBounds {
-        never_decreases_below_opening: hull.lower_bound(var) == Some(0),
-        never_increases_above_opening: hull.upper_bound(var) == Some(0),
-    })
+    Some(
+        match (
+            hull.lower_bound(var) == Some(0),
+            hull.upper_bound(var) == Some(0),
+        ) {
+            (false, false) => ChangeBounds::Unbounded,
+            (true, false) => ChangeBounds::NonDecreasing,
+            (false, true) => ChangeBounds::NonIncreasing,
+            (true, true) => ChangeBounds::Constant,
+        },
+    )
 }
 
 pub(super) fn analyze(pack: &CompiledLedgerPack) -> BTreeMap<BalanceSlice, ChangeBounds> {
-    let mut signs = BTreeMap::<BalanceSlice, (bool, bool)>::new();
+    let mut signs = BTreeMap::<BalanceSlice, ChangeDirection>::new();
     for template in pack.templates.values() {
         let mut changes = BTreeMap::<BalanceSlice, Option<NormalizedLinear>>::new();
         for leg in &template.legs {
@@ -89,19 +150,17 @@ pub(super) fn analyze(pack: &CompiledLedgerPack) -> BTreeMap<BalanceSlice, Chang
             }
         }
         for (slice, sum) in changes {
-            let s = signs.entry(slice).or_default();
             let interval = sum.and_then(|s| endpoints(&s, template));
-            s.0 |= interval.is_none_or(|(lo, _)| lo < 0);
-            s.1 |= interval.is_none_or(|(_, hi)| hi > 0);
+            signs.entry(slice).or_default().merge_interval(interval);
         }
     }
     let mut shapes = BTreeMap::new();
     signs
         .into_iter()
-        .map(|(key, (down, up))| {
+        .map(|(key, direction)| {
             let bounds = shapes
-                .entry((down, up))
-                .or_insert_with(|| closure(down, up).unwrap_or_default());
+                .entry(direction)
+                .or_insert_with(|| closure(direction).unwrap_or_default());
             (key, *bounds)
         })
         .collect()

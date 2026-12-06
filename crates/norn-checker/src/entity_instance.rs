@@ -65,8 +65,8 @@ use crate::{Diagnostic, DiagnosticSeverity};
 
 mod types;
 pub use types::{
-    ComputedInputs, EffectiveKind, EffectiveLifecycle, InstanceError, PostCreateMutability,
-    PropertyKind, Unsupported, WriteAuthority,
+    ComputedInputs, EffectiveKind, EffectiveLifecycle, InstanceError, InvariantPresence,
+    LinkPresence, PostCreateMutability, PropertyKind, Unsupported, WriteAuthority,
 };
 
 /// The effective view of one object type: what an object of the type must
@@ -89,9 +89,9 @@ pub struct EffectiveObjectType {
     pub keys: Vec<EffectiveKey>,
     /// Whether the type or a supertype declares a link, or an extension adds
     /// one.
-    pub has_links: bool,
+    pub links: LinkPresence,
     /// Whether the type, a supertype, or an implemented interface declares an invariant.
-    pub has_invariants: bool,
+    pub invariants: InvariantPresence,
     /// Effective type-level markings inherited through supertypes and
     /// implemented interfaces.
     pub markings: Vec<norn_ir::MarkingId>,
@@ -198,8 +198,8 @@ impl EffectiveObjectType {
                 .iter()
                 .map(|key| EffectiveKey::new(&def.name, key))
                 .collect(),
-            has_links: !def.links.is_empty(),
-            has_invariants: !def.invariants.is_empty(),
+            links: LinkPresence::from_present(!def.links.is_empty()),
+            invariants: InvariantPresence::from_present(!def.invariants.is_empty()),
             markings: def.markings.clone(),
             referenced_property_types: def
                 .properties
@@ -261,7 +261,7 @@ impl EffectiveObjectType {
     /// validated completely.
     #[must_use]
     pub fn unsupported(&self) -> Option<Unsupported> {
-        if self.has_links {
+        if self.links.is_declared() {
             return Some(Unsupported {
                 feature: "links (a v2 link has no instance representation in storage yet)"
                     .to_owned(),
@@ -274,7 +274,7 @@ impl EffectiveObjectType {
                 path: "artifact.payload.objectType.identity",
             });
         }
-        if self.has_invariants {
+        if self.invariants.is_declared() {
             return Some(Unsupported {
                 feature: "invariants (commit-time ZEN Expression evaluation is pending)".to_owned(),
                 path: "artifact.payload.objectType.invariants",

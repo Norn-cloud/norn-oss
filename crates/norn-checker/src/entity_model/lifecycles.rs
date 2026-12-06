@@ -708,7 +708,8 @@ impl<'a> Checker<'a, '_> {
             .as_deref()
             .is_some_and(|code| {
                 inherited
-                    .guard_refusal_code
+                    .guard_refusal
+                    .as_str()
                     .is_some_and(|parent| code != parent)
             })
         {

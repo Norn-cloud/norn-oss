@@ -28,11 +28,11 @@ struct ObligationsContextInput {
     #[serde(default)]
     registry: BTreeSet<PropertyTypeName>,
     #[serde(default)]
-    tenant: Option<Value>,
+    tenant: Value,
     #[serde(default)]
     limits: Option<ResourceLimitProfile>,
     #[serde(default)]
-    flow_source_map: Option<Value>,
+    flow_source_map: Value,
 }
 
 /// Generate a read-only, bounded proof obligation summary for an admitted
@@ -61,7 +61,7 @@ pub fn analyze_obligations_json(
             .unwrap_or_default();
 
     drop(context.flow_source_map);
-    if context.tenant.is_some() {
+    if !context.tenant.is_null() {
         return Ok(unavailable_summary(
             "obligation summary requires a non-tenant base/candidate layer",
         ));

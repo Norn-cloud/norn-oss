@@ -277,7 +277,9 @@ pub fn check_principal_catalog(
                 ),
                 span: Some(norn_checker::Span::pointer("/payload/principalCatalog")),
                 artifact_id: Some(artifact_id),
-                remediation: Some(norn_ir::DiagnosticRemediation::FixDefinition),
+                remediation: norn_checker::RemediationHint::Suggested(
+                    norn_ir::DiagnosticRemediation::FixDefinition,
+                ),
                 witness: None,
             }])
         })

@@ -31,7 +31,7 @@ fn refusal(code: &str, message: impl Into<String>) -> Vec<Diagnostic> {
         message: message.into(),
         span: None,
         artifact_id: None,
-        remediation: None,
+        remediation: crate::RemediationHint::None,
     }]
 }
 

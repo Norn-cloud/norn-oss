@@ -6,7 +6,9 @@
 pub mod compute;
 pub mod derive;
 mod markings;
+mod path;
 pub use markings::{retained_metric_markings, retained_question_markings};
+use path::{Path, PathMultiplicity};
 pub mod question_display;
 pub mod restate;
 
@@ -139,12 +141,6 @@ enum SignatureCurrency {
     Code(String),
     /// METRIC-UNIT-PARTITION-1: summed per the code stored at this path.
     Per(DimensionPath),
-}
-
-struct Path<'a> {
-    properties: Vec<&'a EffectiveProperty>,
-    fan_out: bool,
-    partial: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -479,7 +475,8 @@ impl<'a> Checker<'a> {
             code,
             codes::UNDECLARED_ADDITIVITY | codes::RATIO_AGGREGATION
         ) {
-            finding.remediation = Some(crate::DiagnosticRemediation::FixDefinition);
+            finding.remediation =
+                crate::RemediationHint::Suggested(crate::DiagnosticRemediation::FixDefinition);
         }
         self.out.push(finding);
     }
@@ -566,7 +563,7 @@ impl<'a> Checker<'a> {
         }
         Some(Path {
             properties,
-            fan_out,
+            multiplicity: PathMultiplicity::from_fan_out(fan_out),
             partial,
         })
     }
@@ -695,7 +692,8 @@ impl<'a> Checker<'a> {
         if let Some(code) = refusal {
             self.reject(code, &format!("{at}/measure/property"));
             if let Some(finding) = self.out.last_mut() {
-                finding.remediation = Some(crate::DiagnosticRemediation::FixDefinition);
+                finding.remediation =
+                    crate::RemediationHint::Suggested(crate::DiagnosticRemediation::FixDefinition);
             }
         }
     }
@@ -852,7 +850,8 @@ impl<'a> Checker<'a> {
 
     fn time_and_filters(&mut self, metric: &BoundMetric, root: &str, at: &str) {
         if let Some(path) = self.path(root, &metric.time_dimension, &format!("{at}/timeDimension"))
-            && (path.fan_out || path.properties.iter().any(|p| !is_time(p) || p.nullable))
+            && (path.multiplicity.is_fan_out()
+                || path.properties.iter().any(|p| !is_time(p) || p.nullable))
         {
             self.reject(codes::INVALID_TIME, &format!("{at}/timeDimension"));
         }
@@ -861,7 +860,7 @@ impl<'a> Checker<'a> {
                 "{at}/type_params/metric_aggregation_params/non_additive_dimension/window_groupings/{index}"
             );
             if let Some(path) = self.path(root, grouping, &grouping_at)
-                && (path.fan_out
+                && (path.multiplicity.is_fan_out()
                     || path.partial
                     || path.properties.iter().any(|p| !is_scalar(p) || p.nullable))
             {
@@ -909,7 +908,7 @@ impl<'a> Checker<'a> {
                 )
                 | EffectiveKind::Unresolved => false,
             };
-            if !valid || path.fan_out {
+            if !valid || path.multiplicity.is_fan_out() {
                 self.reject(codes::INVALID_CURRENCY, at);
             }
             nullable |= property.nullable;
@@ -926,7 +925,7 @@ impl<'a> Checker<'a> {
             }
             if let Some(rate) = self.path(root, &conversion.rate, &format!("{at}/conversion/rate"))
             {
-                if rate.fan_out
+                if rate.multiplicity.is_fan_out()
                     || rate.properties.iter().any(|p| {
                         p.nullable
                             || !matches!(
@@ -1302,7 +1301,7 @@ impl<'a> Checker<'a> {
         for (index, dimension) in question.dimensions.iter().enumerate() {
             let dimension_at = format!("{at}/groupBy/{index}");
             if let Some(path) = self.path(root, &dimension.path, &format!("{dimension_at}/path")) {
-                if path.fan_out && !symmetric {
+                if path.multiplicity.is_fan_out() && !symmetric {
                     self.reject(codes::FAN_OUT, &dimension_at);
                 }
                 if path
@@ -1367,7 +1366,7 @@ impl<'a> Checker<'a> {
                 let axis_at = format!("{at}/across/{index}");
                 if self
                     .path(&root, axis, &axis_at)
-                    .is_some_and(|path| path.fan_out)
+                    .is_some_and(|path| path.multiplicity.is_fan_out())
                 {
                     self.reject(codes::FAN_OUT_ROLLUP, &axis_at);
                 }
@@ -1647,6 +1646,6 @@ pub(crate) fn projection_path(
         out: Vec::new(),
     };
     let resolved = checker.path(root, path, "/path");
-    let result = resolved.map(|p| (p.fan_out, p.properties.iter().all(|p| is_time(p))));
+    let result = resolved.map(|p| (p.is_fan_out(), p.properties.iter().all(|p| is_time(p))));
     result.ok_or(checker.out)
 }

@@ -525,7 +525,7 @@ fn column(column: &Column, schema: &NodeSchema) -> NornTransformColumn {
         markings: column.markings.iter().cloned().collect(),
         currency_from: column.currency.as_ref().and_then(holding),
         unit_from: column.units.iter().filter_map(holding).collect(),
-        label: column.label.clone(),
+        label: column.label.to_option(),
     }
 }
 

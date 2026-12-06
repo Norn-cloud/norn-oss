@@ -641,7 +641,7 @@ fn evaluate_as_starter<E: SqlEngine>(
         &plan.question().freshness,
         result,
         &eval.evidence.required_sources,
-        step.freshness.as_ref(),
+        step.constraints.freshness.as_ref(),
         eval.evidence.source_clearance == SourceClearance::Granted,
     ) {
         let sources = merge_dispatch_sources(
@@ -754,7 +754,7 @@ fn evaluate_retained_question<E: SqlEngine>(
     )?;
 
     apply_step_overrides(&mut question_ir, step)?;
-    if step.as_of.is_some() {
+    if step.constraints.as_of.is_some() {
         admitted = check_ad_hoc(host, scope, &starter.subject, &question_ir, ad_hoc)?;
     }
 
@@ -771,7 +771,7 @@ fn evaluate_retained_question<E: SqlEngine>(
             connections: run_connection_bindings,
         },
         explicit: step.pin.as_ref(),
-        as_of_override: step.as_of.as_deref(),
+        as_of_override: step.constraints.as_of.as_deref(),
         max_rows: ad_hoc.max_rows(),
     };
 
@@ -848,17 +848,13 @@ fn evaluate_named_question<E: SqlEngine>(
     require_values_access(host, disclosure, actor, &step.question)?;
     require_plan_source_access(host, disclosure, actor, &plan)?;
 
-    if let Some(as_of) = step.as_of.as_deref()
+    if let Some(as_of) = step.constraints.as_of.as_deref()
         && (norn_checker::transform::instant(as_of).is_none()
             || as_of != plan.question().time_window.end.as_str())
     {
         return Err(as_of_mismatch());
     }
-    if step
-        .params
-        .as_ref()
-        .is_some_and(|params| !params.is_empty())
-    {
+    if !step.params.is_empty() {
         return Err(unsupported_params());
     }
 
@@ -944,16 +940,14 @@ fn require_values_access<E: SqlEngine>(
 /// - Refuse any undeclared parameter binding fail-closed (`QuestionIR` carries
 ///   no declared parameter slots).
 fn apply_step_overrides(question_ir: &mut QuestionIR, step: &QuestionStep) -> Result<(), Refusal> {
-    if let Some(as_of) = step.as_of.as_deref() {
+    if let Some(as_of) = step.constraints.as_of.as_deref() {
         if norn_checker::transform::instant(as_of).is_none() {
             return Err(as_of_mismatch());
         }
         question_ir.time_window.end = UtcTimestamp(as_of.to_owned());
     }
-    if let Some(params) = &step.params
-        && !params.is_empty()
-    {
-        for (key, value) in params {
+    if !step.params.is_empty() {
+        for (key, value) in &step.params {
             if key.trim().is_empty() || key.chars().any(char::is_control) {
                 return Err(invalid_param(
                     "parameter names must be non-empty identifiers",

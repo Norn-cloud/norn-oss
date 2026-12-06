@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::{snapshot_values_schema_error, validate_rule_bindings};
 use crate::EffectiveCatalog;
-use crate::envelope::{ClosedSchemaProfile, ClosedSchemaUnions, validate_closed_schema};
+use crate::envelope::{
+    ClosedSchemaProfile, ClosedSchemaUnions, ClosedStringEnums, validate_closed_schema,
+};
 
 fn effective(properties: Value) -> crate::EffectiveObjectType {
     let mut object_type = json!({"name": "retail.Snapshot"});
@@ -54,8 +56,7 @@ fn admission_findings(schema: &JsonValue) -> Vec<norn_ir::Diagnostic> {
         ClosedSchemaProfile {
             code: "rule.validation.invalid_schema",
             subject: "RuleIR",
-            string_enums: true,
-            allow_fixed_currency: false,
+            string_enums: ClosedStringEnums::General,
             unions: ClosedSchemaUnions::Nullable,
         },
     );

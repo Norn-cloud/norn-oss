@@ -305,7 +305,7 @@ fn check_artifact_set_with_receipt_inner(
                 ),
                 span: None,
                 artifact_id: Some(artifact.artifact_id.clone()),
-                remediation: Some(DiagnosticRemediation::FixDefinition),
+                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             });
         }
     }
@@ -329,7 +329,7 @@ fn check_artifact_set_with_receipt_inner(
                 ),
                 span: None,
                 artifact_id: None,
-                remediation: Some(DiagnosticRemediation::FixDefinition),
+                remediation: norn_checker::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             })),
             Err(Err(error)) => return Err(error.into()),
         }
@@ -429,7 +429,7 @@ pub fn explain(
             message: "definition count exceeds the graph node budget".to_owned(),
             span: None,
             artifact_id: None,
-            remediation: None,
+            remediation: norn_checker::RemediationHint::None,
         }]);
     }
     let diagnostics = check_artifact_set(artifacts, context);

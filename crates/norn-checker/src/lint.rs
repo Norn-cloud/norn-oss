@@ -176,6 +176,6 @@ fn finding(
         message,
         span: pointer.map(Span::pointer),
         artifact_id: Some(artifact_id.to_owned()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
