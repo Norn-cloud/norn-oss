@@ -113,6 +113,6 @@ pub fn check_guards_overlap(left: &str, right: &str) -> Result<bool, String> {
 ///
 /// # Errors
 /// Either guard is unsupported or the implication exceeds the analysis budget.
-pub fn check_guard_entailment(premise: &str, conclusion: &str) -> Result<bool,String> {
-    check_guard_satisfiable(&format!("({premise}) and not ({conclusion})")).map(|sat|!sat)
+pub fn check_guard_entailment(premise: &str, conclusion: &str) -> Result<bool, String> {
+    check_guard_satisfiable(&format!("({premise}) and not ({conclusion})")).map(|sat| !sat)
 }

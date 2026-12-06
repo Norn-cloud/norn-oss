@@ -125,8 +125,7 @@ impl Checks<'_> {
                     if t.trigger == u.trigger
                         && t.to != u.to
                         && t.from.iter().any(|s| u.from.contains(s))
-                        && scaled::check_guards_overlap(guard,other)
-                            == Ok(true)
+                        && scaled::check_guards_overlap(guard, other) == Ok(true)
                     {
                         self.emit(
                             OVERLAP,
@@ -156,7 +155,7 @@ impl Checks<'_> {
                 );
                 return;
             }
-            let mut earlier: Vec<(&String,String)> = Vec::new();
+            let mut earlier: Vec<(&String, String)> = Vec::new();
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
                 let Some(atoms) = row.when.iter().map(condition).collect::<Option<Vec<_>>>() else {
@@ -170,7 +169,7 @@ impl Checks<'_> {
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
                     for (id, other) in &earlier {
-                        if scaled::check_guards_overlap(&guard,other) == Ok(true) {
+                        if scaled::check_guards_overlap(&guard, other) == Ok(true) {
                             self.emit(
                                 OVERLAP,
                                 &at,
@@ -251,10 +250,16 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         ArtifactPayload::Entity(p) if p.is_entity_ir_v2() => {
             match p.to_json_value().decode::<EntityRoot>() {
                 Ok(EntityRoot::V2(r)) => {
-                    let object=&r.object_type;
-                    checks.declarations("/payload/objectType",&object.invariants,&object.lifecycles);
-                    for (i,machine) in object.lifecycles.iter().enumerate() {
-                        if let Some(blocked)=super::lifecycle_ranges::unreachable(machine,&object.properties) {
+                    let object = &r.object_type;
+                    checks.declarations(
+                        "/payload/objectType",
+                        &object.invariants,
+                        &object.lifecycles,
+                    );
+                    for (i, machine) in object.lifecycles.iter().enumerate() {
+                        if let Some(blocked) =
+                            super::lifecycle_ranges::unreachable(machine, &object.properties)
+                        {
                             for index in blocked {
                                 checks.emit(DEAD,&format!("/payload/objectType/lifecycles/{i}/transitions/{index}/guards"),"no reachable source state satisfies the immutable integer guards".into());
                             }

@@ -359,36 +359,59 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
-fn check_retained_disclosure<E: SqlEngine>(store: &norn_cell::store::CellStore<E>, catalog: Option<&norn_checker::EffectiveCatalog>) -> Result<(),Refusal> {
-    let Some(catalog)=catalog else {return Ok(())};
-    let reader=store.read();
-    let mut bytes=16_usize * 1024 * 1024;
-    for kind in ["question","dashboard"] {
-        let mut after=None;
+fn check_retained_disclosure<E: SqlEngine>(
+    store: &norn_cell::store::CellStore<E>,
+    catalog: Option<&norn_checker::EffectiveCatalog>,
+) -> Result<(), Refusal> {
+    let Some(catalog) = catalog else {
+        return Ok(());
+    };
+    let reader = store.read();
+    let mut bytes = 16_usize * 1024 * 1024;
+    for kind in ["question", "dashboard"] {
+        let mut after = None;
         loop {
-            let page=reader.retained_definitions(kind,false,after.as_deref(),32).map_err(Refusal::host)?;
-            let done=page.len()<32;
+            let page = reader
+                .retained_definitions(kind, false, after.as_deref(), 32)
+                .map_err(Refusal::host)?;
+            let done = page.len() < 32;
             for record in page {
-                let def=record.definition;
-                bytes=bytes.checked_sub(def.payload.len()).ok_or_else(||refused(vec![RefusalDiagnostic::error("verification.analysis.refused","saved-question verification exceeds 16 MiB","/artifacts")]))?;
-                let value:serde_json::Value=serde_json::from_str(&def.payload).map_err(Refusal::host)?;
-                let check=|doc:&serde_json::Value| -> Result<(),Refusal> {
-                    let question=serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
-                    let findings=norn_checker::metric::retained_question_markings(&question,catalog);
-                    if findings.is_empty() {return Ok(())}
-                    let mut placed=RefusalDiagnostic::from_checker(&findings,"");
+                let def = record.definition;
+                bytes = bytes.checked_sub(def.payload.len()).ok_or_else(|| {
+                    refused(vec![RefusalDiagnostic::error(
+                        "verification.analysis.refused",
+                        "saved-question verification exceeds 16 MiB",
+                        "/artifacts",
+                    )])
+                })?;
+                let value: serde_json::Value =
+                    serde_json::from_str(&def.payload).map_err(Refusal::host)?;
+                let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
+                    let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
+                    let findings =
+                        norn_checker::metric::retained_question_markings(&question, catalog);
+                    if findings.is_empty() {
+                        return Ok(());
+                    }
+                    let mut placed = RefusalDiagnostic::from_checker(&findings, "");
                     for d in &mut placed {
-                        d.span=None;
-                        d.message=format!("saved {kind} {}: {}",def.id,d.message);
+                        d.span = None;
+                        d.message = format!("saved {kind} {}: {}", def.id, d.message);
                     }
                     Err(refused(placed))
                 };
-                if kind=="question" {check(&value)?;} else if let Some(tiles)=value["tiles"].as_array() {
-                    for q in tiles.iter().filter_map(|t|t.get("question")) {check(q)?;}
+                if kind == "question" {
+                    check(&value)?;
+                } else if let Some(tiles) = value["tiles"].as_array() {
+                    for q in tiles.iter().filter_map(|t| t.get("question")) {
+                        check(q)?;
+                    }
                 }
-                after=Some(def.id);
+                after = Some(def.id);
             }
-            if done {break;}
+            if done {
+                break;
+            }
         }
     }
     Ok(())
@@ -445,11 +468,30 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
-    let disclosure_catalog = tenant.iter().any(|a| matches!(a.kind(),norn_ir::ArtifactKind::Entity | norn_ir::ArtifactKind::Derived | norn_ir::ArtifactKind::Mapping | norn_ir::ArtifactKind::SourceSchema) && !same.contains(&a.artifact_id)).then(|| norn_checker::entity_scopes::ScopedView::bound(&host.scope().as_scope_ref(),&after_artifacts,&[],&std::collections::BTreeSet::new()).into_catalog());
+    let disclosure_catalog = tenant
+        .iter()
+        .any(|a| {
+            matches!(
+                a.kind(),
+                norn_ir::ArtifactKind::Entity
+                    | norn_ir::ArtifactKind::Derived
+                    | norn_ir::ArtifactKind::Mapping
+                    | norn_ir::ArtifactKind::SourceSchema
+            ) && !same.contains(&a.artifact_id)
+        })
+        .then(|| {
+            norn_checker::entity_scopes::ScopedView::bound(
+                &host.scope().as_scope_ref(),
+                &after_artifacts,
+                &[],
+                &std::collections::BTreeSet::new(),
+            )
+            .into_catalog()
+        });
     let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();
-        check_retained_disclosure(store,disclosure_catalog.as_ref())?;
+        check_retained_disclosure(store, disclosure_catalog.as_ref())?;
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
             .map_err(|refusal| unservable(refusal.explanation))?;
@@ -911,7 +953,13 @@ pub fn apply_definitions<E: SqlEngine>(
             plan,
         });
     }
-    let installed = host.install_definitions_with(Some(model), input, Some(expected), |store| check_retained_disclosure(store,disclosure_catalog.as_ref()), &changes)?;
+    let installed = host.install_definitions_with(
+        Some(model),
+        input,
+        Some(expected),
+        |store| check_retained_disclosure(store, disclosure_catalog.as_ref()),
+        &changes,
+    )?;
     plan.checked_objects = host.cell()?.store().live_law_checked();
     Ok(DefinitionsApplied {
         outcome: ApplyOutcome::Installed,

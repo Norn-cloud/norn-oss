@@ -297,7 +297,8 @@ fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() 
     let bounded = [
         ("start", "enter_retry", SizeChange::DownEq),
         ("retry", "attempt_fail", SizeChange::Down),
-    ].map(|(from, label, order)| SizeChangeGraph::new(from, "retry", label, &[(0, order, 0)]));
+    ]
+    .map(|(from, label, order)| SizeChangeGraph::new(from, "retry", label, &[(0, order, 0)]));
     assert!(matches!(
         check_size_change_termination(&bounded),
         TerminationVerdict::Terminating { .. }

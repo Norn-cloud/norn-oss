@@ -694,7 +694,11 @@ pub(crate) fn sink_markings<'a>(
     for origin in origins {
         seeds.insert(origin);
         if seeds.len() > budget.max_input_facts {
-            return Err(norn_datalog::Diagnostic {code:norn_datalog::Code::BudgetExhausted,rule_id:None,symbol:None});
+            return Err(norn_datalog::Diagnostic {
+                code: norn_datalog::Code::BudgetExhausted,
+                rule_id: None,
+                symbol: None,
+            });
         }
     }
     if seeds.is_empty() {

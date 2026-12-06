@@ -7,22 +7,56 @@ use super::{UpgradeVerdict, check_law_set_lock, check_lifecycle_upgrade};
 use crate::{Diagnostic, DiagnosticSeverity, EffectiveCatalog};
 
 fn preserved_guards(old: &norn_ir::Lifecycle, next: &norn_ir::Lifecycle) -> bool {
-    let candidate: BTreeMap<_,_> = next.transitions.iter().map(|t|(t.id.as_str(),t)).collect();
+    let candidate: BTreeMap<_, _> = next
+        .transitions
+        .iter()
+        .map(|t| (t.id.as_str(), t))
+        .collect();
     old.transitions.iter().all(|previous| {
-        let Some(replacement)=candidate.get(previous.id.as_str()) else {return false};
-        if previous.trigger!=replacement.trigger || previous.is_fact()!=replacement.is_fact() { return false; }
-        if replacement.guards.iter().all(|g|previous.guards.contains(g)) {return true;}
-        let conjunction=|guards: &[norn_ir::ZenExpression]| {
-            if guards.is_empty() {"true".into()} else {guards.iter().map(|s|format!("({})",s.as_str())).collect::<Vec<_>>().join(" and ")}
+        let Some(replacement) = candidate.get(previous.id.as_str()) else {
+            return false;
         };
-        let before=conjunction(&previous.guards);
-        let after=conjunction(&replacement.guards);
-        !before.contains('/') && !after.contains('/') && super::octagon::scaled::check_guard_entailment(&before,&after)==Ok(true)
+        if previous.trigger != replacement.trigger || previous.is_fact() != replacement.is_fact() {
+            return false;
+        }
+        if replacement
+            .guards
+            .iter()
+            .all(|g| previous.guards.contains(g))
+        {
+            return true;
+        }
+        let conjunction = |guards: &[norn_ir::ZenExpression]| {
+            if guards.is_empty() {
+                "true".into()
+            } else {
+                guards
+                    .iter()
+                    .map(|s| format!("({})", s.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            }
+        };
+        let before = conjunction(&previous.guards);
+        let after = conjunction(&replacement.guards);
+        !before.contains('/')
+            && !after.contains('/')
+            && super::octagon::scaled::check_guard_entailment(&before, &after) == Ok(true)
     })
 }
 
 fn simulation_size(machine: &norn_ir::Lifecycle) -> usize {
-    machine.initial.len().saturating_add(machine.terminal.len()).saturating_add(machine.transitions.iter().map(|t|t.from.len().saturating_add(1)).sum::<usize>())
+    machine
+        .initial
+        .len()
+        .saturating_add(machine.terminal.len())
+        .saturating_add(
+            machine
+                .transitions
+                .iter()
+                .map(|t| t.from.len().saturating_add(1))
+                .sum::<usize>(),
+        )
 }
 
 /// Check law preservation and the effective lifecycle of each installed object.
@@ -78,10 +112,13 @@ pub fn check_upgrade(
     let next = EffectiveCatalog::from_artifacts_with_registry(after, registry);
     for (id, object) in &prior.by_artifact {
         let Ok(object) = object else { continue };
-        let candidate = next
-            .object_type(id)
-            .and_then(Result::ok)
-            .filter(|o| o.name == object.name && before_by_id.get(id).zip(after_by_id.get(id)).is_some_and(|(old, new)| old.scope == new.scope));
+        let candidate = next.object_type(id).and_then(Result::ok).filter(|o| {
+            o.name == object.name
+                && before_by_id
+                    .get(id)
+                    .zip(after_by_id.get(id))
+                    .is_some_and(|(old, new)| old.scope == new.scope)
+        });
         for machine in &object.lifecycles {
             let old = &machine.lifecycle;
             let new = candidate.and_then(|o| {
@@ -95,8 +132,13 @@ pub fn check_upgrade(
             }
             let reason = match new {
                 None => "the installed lifecycle was removed".into(),
-                Some(new) if simulation_size(old).saturating_mul(simulation_size(new)) > 65_536 => "lifecycle simulation exceeds its state-pair budget".into(),
-                Some(new) if !preserved_guards(old,new) => "installed event triggers or enabled transition guards cannot be preserved".into(),
+                Some(new) if simulation_size(old).saturating_mul(simulation_size(new)) > 65_536 => {
+                    "lifecycle simulation exceeds its state-pair budget".into()
+                }
+                Some(new) if !preserved_guards(old, new) => {
+                    "installed event triggers or enabled transition guards cannot be preserved"
+                        .into()
+                }
                 Some(new) => match check_lifecycle_upgrade(old, new, &BTreeSet::new()) {
                     UpgradeVerdict::HotUpgradeable { .. } => continue,
                     UpgradeVerdict::MigrationRequired {

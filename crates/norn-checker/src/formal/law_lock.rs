@@ -254,10 +254,10 @@ pub(super) fn rational_satisfiable(source: &str) -> Result<bool, String> {
     let mut vars = BTreeSet::new();
     let formula = parse_formula(&scaled, &mut vars)?;
     let names: Vec<_> = vars.iter().map(String::as_str).collect();
-    let branches=to_dnf(&formula,false,MAX_DNF_BRANCHES)?;
-    let constraints:usize=branches.iter().map(Vec::len).sum();
-    let dimension=names.len().saturating_mul(2).max(1);
-    if constraints.saturating_mul(dimension.saturating_pow(3))>4_000_000 {
+    let branches = to_dnf(&formula, false, MAX_DNF_BRANCHES)?;
+    let constraints: usize = branches.iter().map(Vec::len).sum();
+    let dimension = names.len().saturating_mul(2).max(1);
+    if constraints.saturating_mul(dimension.saturating_pow(3)) > 4_000_000 {
         return Err("octagon closure work budget exceeded".into());
     }
     for branch in branches {

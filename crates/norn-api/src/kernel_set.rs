@@ -491,10 +491,20 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
     for report in verification {
         let checks = &report["checks"];
         if checks["governance"]["status"] == "invalid" {
-            diagnostics.push(advisory("governance","invalid",std::slice::from_ref(&checks["governance"]),&report["scope"]));
+            diagnostics.push(advisory(
+                "governance",
+                "invalid",
+                std::slice::from_ref(&checks["governance"]),
+                &report["scope"],
+            ));
         }
         if checks["dependencyMarkings"]["status"] == "incomplete" {
-            diagnostics.push(advisory("dependencyMarkings","incomplete",std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),&report["scope"]));
+            diagnostics.push(advisory(
+                "dependencyMarkings",
+                "incomplete",
+                std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),
+                &report["scope"],
+            ));
         }
         for (engine, sources) in [
             (
@@ -521,10 +531,7 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                     "evaluationErrors",
                 ][..],
             ),
-            (
-                "structural",
-                &["nonTrivialDuplicates", "decodeErrors"][..],
-            ),
+            ("structural", &["nonTrivialDuplicates", "decodeErrors"][..]),
             ("anchoring", &["findings"][..]),
             ("ontologyLint", &["findings"][..]),
         ] {
@@ -536,9 +543,13 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                     continue;
                 };
                 if *key == "nonTrivialDuplicates" {
-                    let active:Vec<_> = items.iter().filter(|item| item["waived"] != true).cloned().collect();
+                    let active: Vec<_> = items
+                        .iter()
+                        .filter(|item| item["waived"] != true)
+                        .cloned()
+                        .collect();
                     if !active.is_empty() {
-                        diagnostics.push(advisory(engine,key,&active,&report["scope"]));
+                        diagnostics.push(advisory(engine, key, &active, &report["scope"]));
                     }
                 } else {
                     diagnostics.push(advisory(engine, key, items, &report["scope"]));

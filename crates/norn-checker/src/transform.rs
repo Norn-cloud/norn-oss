@@ -956,7 +956,7 @@ impl Builder<'_, '_> {
             fanned: false,
             currency: None,
             units: Vec::new(),
-            markings: self.scan_markings(alias,&object.markings,at)?,
+            markings: self.scan_markings(alias, &object.markings, at)?,
             label: None,
         }];
         for id in &input.properties {
@@ -998,7 +998,8 @@ impl Builder<'_, '_> {
                     Vec::new()
                 }
             };
-            let markings = self.scan_markings(alias, object.markings.iter().chain(&property.markings), at)?;
+            let markings =
+                self.scan_markings(alias, object.markings.iter().chain(&property.markings), at)?;
             columns.push(Column {
                 name: id.clone(),
                 ty: field.ty.clone(),
@@ -1128,7 +1129,7 @@ impl Builder<'_, '_> {
         let predicate_at = format!("{at}/predicate");
         let (predicate_expr, _) = self.typed(&schema, predicate, &Type::Bool, &predicate_at)?;
         let read = self.read_columns(&schema, predicate, &predicate_at);
-        if !self.read_markings(read.iter(),&predicate_at)?.is_empty() {
+        if !self.read_markings(read.iter(), &predicate_at)?.is_empty() {
             self.fail(
                 metric_codes::MARKED_FIELD,
                 "a filter cannot read a marked column",
@@ -1201,7 +1202,7 @@ impl Builder<'_, '_> {
             };
             let reads = self.read_columns(&schema, &column.expression, &pointer);
             let mut computed = Column::derived(&column.name, ty, PropertyAdditivity::Undeclared {});
-            computed.markings = self.read_markings(reads.iter(),&pointer)?;
+            computed.markings = self.read_markings(reads.iter(), &pointer)?;
             for read in reads {
                 computed.origins.extend(read.origins);
                 computed.fanned |= read.fanned;
@@ -2035,7 +2036,8 @@ impl Builder<'_, '_> {
         )];
         for (index, column) in first.columns.iter().enumerate() {
             let mut merged = column.clone();
-            merged.markings = self.read_markings(schemas.iter().filter_map(|s|s.columns.get(index)),at)?;
+            merged.markings =
+                self.read_markings(schemas.iter().filter_map(|s| s.columns.get(index)), at)?;
             for other in schemas
                 .iter()
                 .skip(1)

@@ -1224,7 +1224,9 @@ fn validate_ontology_artifact_pin(
 
 fn exact_identity(value: &str, forbidden: &[u8]) -> bool {
     nonempty(value)
-        && !value.bytes().any(|byte| byte.is_ascii_whitespace() || forbidden.contains(&byte))
+        && !value
+            .bytes()
+            .any(|byte| byte.is_ascii_whitespace() || forbidden.contains(&byte))
 }
 
 fn is_canonical_sha256(value: &str) -> bool {
