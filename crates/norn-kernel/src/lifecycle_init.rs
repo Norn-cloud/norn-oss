@@ -426,9 +426,11 @@ pub(crate) fn check_update_lifecycles(
     let (replayed, set_properties) = replay.replay(events, fuel)?;
     let reached = replay.effective(&replayed)?;
     let written = replay.effective(values)?;
-    let state = |values: &JsonObject, lifecycle: &PropertyId| match values.get(lifecycle.as_str()) {
-        Some(JsonValue::String(state)) => Some(state.clone()),
-        _ => None,
+    let state = |values: &JsonObject, lifecycle: &PropertyId| {
+        values
+            .get(lifecycle.as_str())
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
     };
     let governed: BTreeSet<&PropertyId> = replay
         .lifecycle_properties

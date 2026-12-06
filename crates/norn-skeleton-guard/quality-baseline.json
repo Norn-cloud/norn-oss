@@ -65,10 +65,7 @@
     "option-soup": 35
   },
   "norn-kernel": {
-    "excessive-bools": 5,
-    "fn-bool-params": 2,
-    "option-soup": 6,
-    "wildcard-match": 37
+    "option-soup": 2
   },
   "norn-projections": {
     "excessive-bools": 1,

@@ -74,13 +74,15 @@ impl<'de> Deserialize<'de> for OutboxDigest {
 }
 
 const fn hex_nibble(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => digit.checked_sub(b'0'),
-        b'a'..=b'f' => match digit.checked_sub(b'a') {
+    if digit.is_ascii_digit() {
+        digit.checked_sub(b'0')
+    } else if matches!(digit, b'a'..=b'f') {
+        match digit.checked_sub(b'a') {
             Some(offset) => offset.checked_add(10),
             None => None,
-        },
-        _ => None,
+        }
+    } else {
+        None
     }
 }
 
@@ -359,6 +361,109 @@ pub struct ReconciliationEntry {
     pub commit_seq: u64,
 }
 
+/// Write-once lifecycle progression of one `(operation, generation)` record.
+///
+/// Illegal combinations (such as an unknown outcome without a dispatch proof,
+/// or consumption before an outcome exists) are unrepresentable by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GenerationLifecycle {
+    /// Enqueued and not yet claimed or resolved.
+    Requested,
+    /// Durably claimed for external dispatch with no recorded outcome yet.
+    Dispatched {
+        /// Durable dispatch proof for this generation (write-once).
+        proof: DispatchProof,
+    },
+    /// Claimed for external dispatch and a crash was observed before any outcome.
+    OutcomeUnknown {
+        /// Durable dispatch proof for this generation (write-once).
+        proof: DispatchProof,
+    },
+    /// An immutable outcome was established (directly resolved, via dispatch
+    /// proof, or via durable reconciliation).
+    Resolved {
+        /// Durable dispatch proof if this generation was claimed (write-once).
+        dispatch: Option<DispatchProof>,
+        /// Immutable outcome established for this generation (write-once).
+        outcome: RecordedOutcome,
+    },
+    /// This generation's outcome was durably consumed.
+    Consumed {
+        /// Durable dispatch proof if this generation was claimed (write-once).
+        dispatch: Option<DispatchProof>,
+        /// Immutable outcome established for this generation (write-once).
+        outcome: RecordedOutcome,
+        /// Commit sequence that consumed this generation's outcome (write-once).
+        consumed_commit_seq: u64,
+    },
+}
+
+/// Restore-fence and post-restore reconciliation status of one generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GenerationFenceState {
+    /// Neither restore-fenced nor reconciled.
+    Unfenced,
+    /// Outcome confirmed by durable reconciliation without a restore fence.
+    ReconciledUnfenced,
+    /// Restored at `commit_seq` and awaiting durable reconciliation.
+    Fenced {
+        /// Highest restore fence commit sequence recorded on this generation.
+        commit_seq: u64,
+    },
+    /// Restored at `commit_seq` and durably reconciled after that fence.
+    ReconciledAfterFence {
+        /// Highest restore fence commit sequence recorded on this generation.
+        commit_seq: u64,
+    },
+}
+
+impl GenerationFenceState {
+    /// Highest restore fence commit sequence recorded on this generation, if any.
+    #[must_use]
+    pub const fn fenced_commit_seq(self) -> Option<u64> {
+        match self {
+            Self::Unfenced | Self::ReconciledUnfenced => None,
+            Self::Fenced { commit_seq } | Self::ReconciledAfterFence { commit_seq } => {
+                Some(commit_seq)
+            }
+        }
+    }
+
+    /// Whether durable reconciliation confirmed this generation's outcome after
+    /// its most recent restore fence.
+    #[must_use]
+    pub const fn has_reconciled_outcome(self) -> bool {
+        matches!(
+            self,
+            Self::ReconciledUnfenced | Self::ReconciledAfterFence { .. }
+        )
+    }
+
+    /// Record a restore fence at `commit_seq`, clearing any prior post-restore
+    /// reconciliation confirmation.
+    #[must_use]
+    pub const fn mark_fenced(self, commit_seq: u64) -> Self {
+        let next = match self.fenced_commit_seq() {
+            Some(existing) if existing > commit_seq => existing,
+            Some(_) | None => commit_seq,
+        };
+        Self::Fenced { commit_seq: next }
+    }
+
+    /// Record durable outcome reconciliation while retaining any fence sequence.
+    #[must_use]
+    pub const fn mark_reconciled(self) -> Self {
+        match self {
+            Self::Unfenced | Self::ReconciledUnfenced => Self::ReconciledUnfenced,
+            Self::Fenced { commit_seq } | Self::ReconciledAfterFence { commit_seq } => {
+                Self::ReconciledAfterFence { commit_seq }
+            }
+        }
+    }
+}
+
 /// Immutable per-generation history retained for `(operation, generation)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -373,35 +478,80 @@ pub struct GenerationRecord {
     pub dedup_contract: ProviderDedupContract,
     /// Commit sequence that enqueued this generation.
     pub enqueue_commit_seq: u64,
-    /// Durable dispatch proof if this generation was claimed (write-once).
-    pub dispatch: Option<DispatchProof>,
-    /// Whether a crash was observed while this generation's dispatch had no outcome.
-    pub outcome_unknown: bool,
-    /// Immutable outcome once established for this generation (write-once).
-    pub outcome: Option<RecordedOutcome>,
-    /// Restore fence commit sequence if restored at this generation.
-    pub fenced_commit_seq: Option<u64>,
-    /// Whether durable reconciliation confirmed this generation's outcome
-    /// after its most recent restore fence (cleared on every `RestoreFenced`).
-    pub reconciled_since_restore: bool,
+    /// Write-once dispatch, outcome, and consumption lifecycle of this generation.
+    pub lifecycle: GenerationLifecycle,
+    /// Restore-fence and reconciliation confirmation status of this generation.
+    pub restore_fence: GenerationFenceState,
     /// Append-only reconciliation records targeting this generation.
     pub reconciliations: Vec<ReconciliationEntry>,
-    /// Commit sequence that consumed this generation's outcome, if any (write-once).
-    pub consumed_commit_seq: Option<u64>,
 }
 
 impl GenerationRecord {
+    /// Durable dispatch proof if this generation was claimed (write-once).
+    #[must_use]
+    pub const fn dispatch(&self) -> Option<DispatchProof> {
+        match self.lifecycle {
+            GenerationLifecycle::Requested => None,
+            GenerationLifecycle::Dispatched { proof }
+            | GenerationLifecycle::OutcomeUnknown { proof } => Some(proof),
+            GenerationLifecycle::Resolved { dispatch, .. }
+            | GenerationLifecycle::Consumed { dispatch, .. } => dispatch,
+        }
+    }
+
+    /// Immutable outcome once established for this generation (write-once).
+    #[must_use]
+    pub const fn outcome(&self) -> Option<RecordedOutcome> {
+        match self.lifecycle {
+            GenerationLifecycle::Requested
+            | GenerationLifecycle::Dispatched { .. }
+            | GenerationLifecycle::OutcomeUnknown { .. } => None,
+            GenerationLifecycle::Resolved { outcome, .. }
+            | GenerationLifecycle::Consumed { outcome, .. } => Some(outcome),
+        }
+    }
+
+    /// Commit sequence that consumed this generation's outcome, if any (write-once).
+    #[must_use]
+    pub const fn consumed_commit_seq(&self) -> Option<u64> {
+        match self.lifecycle {
+            GenerationLifecycle::Consumed {
+                consumed_commit_seq,
+                ..
+            } => Some(consumed_commit_seq),
+            GenerationLifecycle::Requested
+            | GenerationLifecycle::Dispatched { .. }
+            | GenerationLifecycle::OutcomeUnknown { .. }
+            | GenerationLifecycle::Resolved { .. } => None,
+        }
+    }
+
+    /// Restore fence commit sequence if restored at this generation.
+    #[must_use]
+    pub const fn fenced_commit_seq(&self) -> Option<u64> {
+        self.restore_fence.fenced_commit_seq()
+    }
+
+    /// Whether a crash was observed while this generation's dispatch had no outcome.
+    #[must_use]
+    pub const fn is_outcome_unknown(&self) -> bool {
+        matches!(self.lifecycle, GenerationLifecycle::OutcomeUnknown { .. })
+    }
+
     /// Whether this generation was durably claimed and still has no outcome.
     #[must_use]
     pub const fn is_ambiguous_dispatch(&self) -> bool {
-        self.dispatch.is_some() && self.outcome.is_none()
+        matches!(
+            self.lifecycle,
+            GenerationLifecycle::Dispatched { .. } | GenerationLifecycle::OutcomeUnknown { .. }
+        )
     }
 
     /// Whether durable reconciliation confirmed this generation's outcome
     /// after any restore fence on this generation.
     #[must_use]
     pub const fn has_reconciled_outcome(&self) -> bool {
-        self.reconciled_since_restore
+        self.restore_fence.has_reconciled_outcome()
     }
 }
 

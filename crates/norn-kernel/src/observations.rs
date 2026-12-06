@@ -198,7 +198,7 @@ impl ScenarioClock {
                 effective,
                 recorded,
             }),
-            _ => None,
+            (Some(_) | None, None) | (None, Some(_)) => None,
         }
     }
 }

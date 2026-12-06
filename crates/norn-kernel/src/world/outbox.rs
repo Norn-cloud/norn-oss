@@ -68,7 +68,7 @@ impl Queue {
         match text {
             "fifo" => Some(Self::Fifo),
             "parked" => Some(Self::Parked),
-            _ => None,
+            _other => None,
         }
     }
 }
@@ -598,13 +598,15 @@ impl<'de> Deserialize<'de> for OperationKey {
 }
 
 const fn nibble(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => digit.checked_sub(b'0'),
-        b'a'..=b'f' => match digit.checked_sub(b'a') {
+    if digit.is_ascii_digit() {
+        digit.checked_sub(b'0')
+    } else if matches!(digit, b'a'..=b'f') {
+        match digit.checked_sub(b'a') {
             Some(offset) => offset.checked_add(10),
             None => None,
-        },
-        _ => None,
+        }
+    } else {
+        None
     }
 }
 

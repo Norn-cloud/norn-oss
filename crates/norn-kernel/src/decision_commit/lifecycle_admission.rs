@@ -54,15 +54,14 @@ pub(crate) fn materialize_lifecycle_defaults<X>(
             values.insert(property.to_owned(), default);
         }
         if validate_initial {
-            let state = match values.get(property) {
-                Some(JsonValue::String(state)) => Some(state),
-                _ => None,
-            };
-            if !state.is_some_and(|state| lifecycle.initial.contains(state)) {
+            let state = values.get(property).and_then(JsonValue::as_str);
+            if !state
+                .is_some_and(|state| lifecycle.initial.iter().any(|candidate| candidate == state))
+            {
                 return Err(DecisionRefusal::InvalidInitialState {
                     key: key.clone(),
                     lifecycle: property.to_owned(),
-                    state: state.cloned(),
+                    state: state.map(str::to_owned),
                     initial: lifecycle.initial.clone(),
                 });
             }
@@ -101,10 +100,10 @@ pub(crate) fn resolve_transition<X>(
             },
         );
     };
-    let current = match values.get(lifecycle.as_str()) {
-        Some(JsonValue::String(state)) => Some(state.clone()),
-        _ => None,
-    };
+    let current = values
+        .get(lifecycle.as_str())
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
     match declared.fire(transition.as_str(), current.as_deref()) {
         Ok(fired) => Ok((fired.clone(), current.unwrap_or_default())),
         Err(FiringRefusal::UnknownTransition) => Err(DecisionRefusal::UnknownTransition {

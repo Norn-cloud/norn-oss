@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_kernel::action::{
     ActionCommandRejection, ActionCommandShape, ActionRejection, AuthorizedActionRequest,
     AuthorizedActionShell, AuthorizedActionState, AuthorizedBinding, AuthorizedOutcome,
-    AuthorizedRejection, OwnerExpectation, TransitionBinding, VersionedAction,
-    VersionedActionRequest, check_action_command, decide_authorized,
+    AuthorizedRejection, OwnerExpectation, TransitionBinding, TransitionIdOwnership,
+    VersionedAction, VersionedActionRequest, check_action_command, decide_authorized,
 };
 use norn_kernel::{Decider, Entropy, LogicalTime, Observations};
 use norn_testkit::proptest::prelude::*;
@@ -298,9 +298,7 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
         commit_logical_time: time,
     };
     let recorded = AuthorizedActionState {
-        existing: Some(binding("a")),
-        used_by_authority_protocol: true,
-        used_by_versioned_protocol: true,
+        transition: TransitionIdOwnership::Authorized(binding("a")),
         last_commit_logical_time: Some(100),
     };
 
@@ -337,8 +335,8 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     assert_eq!(s.log, ["verify", "authorize"]);
 
     let mut fresh = AuthorizedActionState {
-        existing: None,
-        ..recorded
+        transition: TransitionIdOwnership::AuthorityProtocol,
+        last_commit_logical_time: recorded.last_commit_logical_time,
     };
     let mut s = shell(Ok(()), Ok(1));
     assert_eq!(
@@ -347,12 +345,12 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
             transition_id: "t".to_string()
         })
     );
-    fresh.used_by_authority_protocol = false;
+    fresh.transition = TransitionIdOwnership::LegacyVersionedProtocol;
     assert_eq!(
         decide_authorized(&fresh, &request("a", 50), &mut s),
         Err(AuthorizedRejection::LegacyVersionedReceipt)
     );
-    fresh.used_by_versioned_protocol = false;
+    fresh.transition = TransitionIdOwnership::Available;
     assert_eq!(
         decide_authorized(&fresh, &request("a", 50), &mut s),
         Err(AuthorizedRejection::LogicalTimeRollback)

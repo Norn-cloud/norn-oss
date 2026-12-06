@@ -90,14 +90,14 @@ pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
 pub struct TypeCatalog<'a> {
     pub(crate) observer: Option<&'a dyn crate::action_commit::trace::DecisionObserver>,
     pub(crate) action_rules: &'a [crate::SynchronousRule],
-    pub(crate) transition_guards: Option<&'a [crate::TransitionGuard]>,
+    pub(crate) transition_guards: crate::independence::TransitionGuardBinding<'a>,
     pub(crate) law_artifacts: Vec<&'a norn_ir::ArtifactEnvelope>,
     pub(crate) path_equations:
         Option<&'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>>,
     types: BTreeMap<&'a str, &'a ObjectTypeDef>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     extensions: Vec<&'a ObjectTypeExtension>,
-    property_types: Option<&'a [PropertyTypeDef]>,
+    property_types: &'a [PropertyTypeDef],
     /// Work derived from the object, interface, extension and property-type
     /// definitions alone, shared with every catalog over the same ones.
     work: Arc<DefinitionWork>,
@@ -154,7 +154,7 @@ impl<'a> TypeCatalog<'a> {
         Self {
             observer: None,
             action_rules: &[],
-            transition_guards: None,
+            transition_guards: crate::independence::TransitionGuardBinding::Unbound,
             types: types
                 .into_iter()
                 .map(|object_type| (object_type.name.as_str(), object_type))
@@ -163,7 +163,7 @@ impl<'a> TypeCatalog<'a> {
             law_artifacts: Vec::new(),
             interfaces: BTreeMap::new(),
             extensions: Vec::new(),
-            property_types: None,
+            property_types: &[],
             work: Arc::default(),
             laws: crate::governing_laws::LawMemo::default(),
         }
@@ -215,7 +215,7 @@ impl<'a> TypeCatalog<'a> {
     /// `independentOf`. Without them a writer may fire no transition.
     #[must_use]
     pub fn with_transition_guards(mut self, guards: &'a [crate::TransitionGuard]) -> Self {
-        self.transition_guards = Some(guards);
+        self.transition_guards = crate::independence::TransitionGuardBinding::Bound(guards);
         self
     }
 
@@ -288,7 +288,7 @@ impl<'a> TypeCatalog<'a> {
     /// used to resolve object properties declared with `ref`.
     #[must_use]
     pub fn with_property_types(mut self, property_types: &'a [PropertyTypeDef]) -> Self {
-        self.property_types = Some(property_types);
+        self.property_types = property_types;
         self.work = Arc::default();
         self.laws = crate::governing_laws::LawMemo::default();
         self
@@ -437,7 +437,7 @@ impl<'a> TypeCatalog<'a> {
         let interfaces: Vec<_> = self.interfaces.values().map(|d| (*d).clone()).collect();
         let extensions: Vec<_> = self.extensions.iter().map(|d| (*d).clone()).collect();
         let definitions = norn_expr::EntityDefinitions {
-            property_types: self.property_types.unwrap_or_default(),
+            property_types: self.property_types,
             object_types: &objects,
             interfaces: &interfaces,
             extensions: &extensions,
@@ -680,7 +680,7 @@ impl<'a> TypeCatalog<'a> {
             .iter()
             .map(|extension| (**extension).clone())
             .collect();
-        let property_types = self.property_types.unwrap_or_default().to_vec();
+        let property_types = self.property_types.to_vec();
         let registry = BTreeSet::new();
         let model = EntityModel {
             interfaces: &interfaces,
@@ -968,7 +968,7 @@ impl<'a> TypeCatalog<'a> {
         {
             return Ok(None);
         }
-        let mut property_types: Vec<_> = self.property_types.unwrap_or(&[]).iter().collect();
+        let mut property_types: Vec<_> = self.property_types.iter().collect();
         property_types.sort_by_key(|declaration| &declaration.name);
         let mut extensions = self
             .extensions
@@ -1507,7 +1507,7 @@ impl FactEventOp {
             "deleted" => Ok(Self::Deleted),
             "transitioned" => Ok(Self::Transitioned),
             "invariant_refused" => Ok(Self::InvariantRefused),
-            _ => Err(E::unknown_variant(
+            _unknown => Err(E::unknown_variant(
                 op,
                 &[
                     "command_enqueued",

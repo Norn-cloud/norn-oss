@@ -31,6 +31,8 @@
 //!   [`HeadProjection`] as incremental [`OperationLedger::apply`], and any
 //!   refused [`OperationLedger::apply`] leaves the ledger unchanged.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 mod types;
 
 use std::collections::BTreeMap;
@@ -39,10 +41,10 @@ use serde::Serialize;
 
 use super::outbox::{OperationKey, OutboxState, Queue};
 pub use types::{
-    ApplyStatus, CompensationStatus, DispatchProof, GenerationKey, GenerationRecord,
-    HeadProjection, OutboxDigest, OutboxLedgerRefusal, OutboxRecord, OutboxRecordKind,
-    OutcomeEvidence, OutcomeSource, ProviderDedupContract, ReconciliationDecision,
-    ReconciliationEntry, RecordedOutcome, ReissueAuthorization,
+    ApplyStatus, CompensationStatus, DispatchProof, GenerationFenceState, GenerationKey,
+    GenerationLifecycle, GenerationRecord, HeadProjection, OutboxDigest, OutboxLedgerRefusal,
+    OutboxRecord, OutboxRecordKind, OutcomeEvidence, OutcomeSource, ProviderDedupContract,
+    ReconciliationDecision, ReconciliationEntry, RecordedOutcome, ReissueAuthorization,
 };
 
 /// Immutable per-generation ledger for one business operation (`OperationKey`).
@@ -88,13 +90,9 @@ impl OperationLedger {
                 payload_digest,
                 dedup_contract,
                 enqueue_commit_seq: commit_seq,
-                dispatch: None,
-                outcome_unknown: false,
-                outcome: None,
-                fenced_commit_seq: None,
-                reconciled_since_restore: false,
+                lifecycle: GenerationLifecycle::Requested,
+                restore_fence: GenerationFenceState::Unfenced,
                 reconciliations: Vec::new(),
-                consumed_commit_seq: None,
             },
             prior_generations: BTreeMap::new(),
             fence: None,
@@ -185,7 +183,7 @@ impl OperationLedger {
     pub fn prior_confirmed_successes(&self) -> Vec<u64> {
         self.prior_generations
             .iter()
-            .filter(|(_, rec)| rec.outcome.is_some_and(|outcome| outcome.ok))
+            .filter(|(_, rec)| rec.outcome().is_some_and(|outcome| outcome.ok))
             .map(|(gen_id, _)| *gen_id)
             .collect()
     }
@@ -196,7 +194,7 @@ impl OperationLedger {
         matches!(
             self.compensation,
             Some(CompensationStatus::Compensated { .. })
-        ) || self.active.consumed_commit_seq.is_some()
+        ) || self.active.consumed_commit_seq().is_some()
     }
 
     /// Derive the mutable queue head purely from the immutable ledger.
@@ -211,37 +209,53 @@ impl OperationLedger {
             Some(CompensationStatus::Pending { attempts, .. }) => {
                 OutboxState::CompensationPending { attempts }
             }
-            None => {
-                if let Some(commit_seq) = self.active.consumed_commit_seq {
-                    OutboxState::Consumed { commit_seq }
-                } else if let Some(fenced_at) = active_fence.filter(|_| !reconciled_outcome) {
-                    OutboxState::ReconciliationRequired { fenced_at }
-                } else if let Some(outcome) = self.active.outcome {
-                    if outcome.ok {
-                        OutboxState::Succeeded
+            None => match self.active.lifecycle {
+                GenerationLifecycle::Consumed {
+                    consumed_commit_seq,
+                    ..
+                } => OutboxState::Consumed {
+                    commit_seq: consumed_commit_seq,
+                },
+                GenerationLifecycle::Requested
+                | GenerationLifecycle::Dispatched { .. }
+                | GenerationLifecycle::OutcomeUnknown { .. }
+                | GenerationLifecycle::Resolved { .. } => {
+                    if let Some(fenced_at) = active_fence.filter(|_| !reconciled_outcome) {
+                        OutboxState::ReconciliationRequired { fenced_at }
                     } else {
-                        OutboxState::Failed
-                    }
-                } else if self.active.dispatch.is_some() {
-                    if self.active.outcome_unknown {
-                        OutboxState::OutcomeUnknown {
-                            generation: self.active.generation,
+                        match self.active.lifecycle {
+                            GenerationLifecycle::Requested => OutboxState::Requested,
+                            GenerationLifecycle::Dispatched { .. } => OutboxState::Dispatched {
+                                generation: self.active.generation,
+                            },
+                            GenerationLifecycle::OutcomeUnknown { .. } => {
+                                OutboxState::OutcomeUnknown {
+                                    generation: self.active.generation,
+                                }
+                            }
+                            GenerationLifecycle::Resolved { outcome, .. } => {
+                                if outcome.ok {
+                                    OutboxState::Succeeded
+                                } else {
+                                    OutboxState::Failed
+                                }
+                            }
+                            GenerationLifecycle::Consumed {
+                                consumed_commit_seq,
+                                ..
+                            } => OutboxState::Consumed {
+                                commit_seq: consumed_commit_seq,
+                            },
                         }
-                    } else {
-                        OutboxState::Dispatched {
-                            generation: self.active.generation,
-                        }
                     }
-                } else {
-                    OutboxState::Requested
                 }
-            }
+            },
         };
 
         let outcome = if masked_by_fence {
             None
         } else {
-            self.active.outcome
+            self.active.outcome()
         };
 
         HeadProjection {
@@ -442,7 +456,7 @@ impl OperationLedger {
                     },
                 );
             }
-        } else if self.active.outcome.is_some_and(|outcome| outcome.ok) {
+        } else if self.active.outcome().is_some_and(|outcome| outcome.ok) {
             return Err(OutboxLedgerRefusal::NotPending);
         }
 
@@ -452,13 +466,9 @@ impl OperationLedger {
             payload_digest,
             dedup_contract,
             enqueue_commit_seq: commit_seq,
-            dispatch: None,
-            outcome_unknown: false,
-            outcome: None,
-            fenced_commit_seq: None,
-            reconciled_since_restore: false,
+            lifecycle: GenerationLifecycle::Requested,
+            restore_fence: GenerationFenceState::Unfenced,
             reconciliations: Vec::new(),
-            consumed_commit_seq: None,
         };
         let previous = std::mem::replace(&mut self.active, next);
         self.prior_generations.insert(previous.generation, previous);
@@ -483,18 +493,30 @@ impl OperationLedger {
         if let Some(fenced_at) = self.active_fence() {
             return Err(OutboxLedgerRefusal::Fenced { fenced_at });
         }
-        if self.active.dispatch.is_some() {
-            return Err(OutboxLedgerRefusal::AlreadyClaimed);
+        match self.active.lifecycle {
+            GenerationLifecycle::Requested => {
+                self.active.lifecycle = GenerationLifecycle::Dispatched {
+                    proof: DispatchProof {
+                        operation: self.operation,
+                        generation,
+                        claim_commit_seq,
+                    },
+                };
+                Ok(ApplyStatus::Applied)
+            }
+            GenerationLifecycle::Dispatched { .. }
+            | GenerationLifecycle::OutcomeUnknown { .. }
+            | GenerationLifecycle::Resolved {
+                dispatch: Some(_), ..
+            }
+            | GenerationLifecycle::Consumed {
+                dispatch: Some(_), ..
+            } => Err(OutboxLedgerRefusal::AlreadyClaimed),
+            GenerationLifecycle::Resolved { dispatch: None, .. }
+            | GenerationLifecycle::Consumed { dispatch: None, .. } => {
+                Err(OutboxLedgerRefusal::NotPending)
+            }
         }
-        if self.active.outcome.is_some() {
-            return Err(OutboxLedgerRefusal::NotPending);
-        }
-        self.active.dispatch = Some(DispatchProof {
-            operation: self.operation,
-            generation,
-            claim_commit_seq,
-        });
-        Ok(ApplyStatus::Applied)
     }
 
     fn apply_active_outcome(
@@ -519,10 +541,10 @@ impl OperationLedger {
                 self.attach_dispatch_outcome(generation, proof, ok, outcome_digest, commit_seq)
             }
             OutcomeEvidence::Resolved => {
-                if self.active.dispatch.is_some() {
+                if self.active.dispatch().is_some() {
                     return Err(OutboxLedgerRefusal::NotPending);
                 }
-                if let Some(existing) = self.active.outcome {
+                if let Some(existing) = self.active.outcome() {
                     if existing.source == OutcomeSource::Resolved
                         && existing.ok == ok
                         && existing.outcome_digest == outcome_digest
@@ -531,12 +553,15 @@ impl OperationLedger {
                     }
                     return Err(OutboxLedgerRefusal::OutcomeDiverged);
                 }
-                self.active.outcome = Some(RecordedOutcome {
-                    source: OutcomeSource::Resolved,
-                    ok,
-                    outcome_digest,
-                    commit_seq,
-                });
+                self.active.lifecycle = GenerationLifecycle::Resolved {
+                    dispatch: None,
+                    outcome: RecordedOutcome {
+                        source: OutcomeSource::Resolved,
+                        ok,
+                        outcome_digest,
+                        commit_seq,
+                    },
+                };
                 Ok(ApplyStatus::Applied)
             }
         }
@@ -556,14 +581,14 @@ impl OperationLedger {
         };
         if proof.operation != operation
             || proof.generation != generation
-            || gen_rec.dispatch != Some(proof)
+            || gen_rec.dispatch() != Some(proof)
         {
             return Err(OutboxLedgerRefusal::InvalidDispatchProof);
         }
         let source = OutcomeSource::DispatchProof {
             claim_commit_seq: proof.claim_commit_seq,
         };
-        if let Some(existing) = gen_rec.outcome {
+        if let Some(existing) = gen_rec.outcome() {
             if existing.source == source
                 && existing.ok == ok
                 && existing.outcome_digest == outcome_digest
@@ -572,13 +597,15 @@ impl OperationLedger {
             }
             return Err(OutboxLedgerRefusal::OutcomeDiverged);
         }
-        gen_rec.outcome = Some(RecordedOutcome {
-            source,
-            ok,
-            outcome_digest,
-            commit_seq,
-        });
-        gen_rec.outcome_unknown = false;
+        gen_rec.lifecycle = GenerationLifecycle::Resolved {
+            dispatch: Some(proof),
+            outcome: RecordedOutcome {
+                source,
+                ok,
+                outcome_digest,
+                commit_seq,
+            },
+        };
         Ok(ApplyStatus::Applied)
     }
 
@@ -593,10 +620,10 @@ impl OperationLedger {
         let Some(gen_rec) = self.prior_generations.get_mut(&generation) else {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         };
-        if gen_rec.dispatch.is_none() {
+        let Some(dispatch) = gen_rec.dispatch() else {
             return Err(OutboxLedgerRefusal::NotPending);
-        }
-        if let Some(existing) = gen_rec.outcome {
+        };
+        if let Some(existing) = gen_rec.outcome() {
             if existing.ok != ok || existing.outcome_digest != outcome_digest {
                 return Err(OutboxLedgerRefusal::OutcomeDiverged);
             }
@@ -604,15 +631,17 @@ impl OperationLedger {
                 return Ok(ApplyStatus::IdempotentDuplicate);
             }
         } else {
-            gen_rec.outcome = Some(RecordedOutcome {
-                source: OutcomeSource::Reconciliation,
-                ok,
-                outcome_digest,
-                commit_seq,
-            });
-            gen_rec.outcome_unknown = false;
+            gen_rec.lifecycle = GenerationLifecycle::Resolved {
+                dispatch: Some(dispatch),
+                outcome: RecordedOutcome {
+                    source: OutcomeSource::Reconciliation,
+                    ok,
+                    outcome_digest,
+                    commit_seq,
+                },
+            };
         }
-        gen_rec.reconciled_since_restore = true;
+        gen_rec.restore_fence = gen_rec.restore_fence.mark_reconciled();
         gen_rec.reconciliations.push(ReconciliationEntry {
             decision,
             commit_seq,
@@ -624,14 +653,16 @@ impl OperationLedger {
         let Some(gen_rec) = self.prior_generations.get_mut(&generation) else {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         };
-        if !gen_rec.is_ambiguous_dispatch() {
-            return Err(OutboxLedgerRefusal::StaleGeneration);
+        match gen_rec.lifecycle {
+            GenerationLifecycle::Dispatched { proof } => {
+                gen_rec.lifecycle = GenerationLifecycle::OutcomeUnknown { proof };
+                Ok(ApplyStatus::Applied)
+            }
+            GenerationLifecycle::OutcomeUnknown { .. } => Ok(ApplyStatus::IdempotentDuplicate),
+            GenerationLifecycle::Requested
+            | GenerationLifecycle::Resolved { .. }
+            | GenerationLifecycle::Consumed { .. } => Err(OutboxLedgerRefusal::StaleGeneration),
         }
-        if gen_rec.outcome_unknown {
-            return Ok(ApplyStatus::IdempotentDuplicate);
-        }
-        gen_rec.outcome_unknown = true;
-        Ok(ApplyStatus::Applied)
     }
 
     const fn apply_active_crash(
@@ -641,11 +672,16 @@ impl OperationLedger {
         if generation != self.active.generation {
             return Err(OutboxLedgerRefusal::UnknownGeneration);
         }
-        if self.active.is_ambiguous_dispatch() && !self.active.outcome_unknown {
-            self.active.outcome_unknown = true;
-            return Ok(ApplyStatus::Applied);
+        match self.active.lifecycle {
+            GenerationLifecycle::Dispatched { proof } => {
+                self.active.lifecycle = GenerationLifecycle::OutcomeUnknown { proof };
+                Ok(ApplyStatus::Applied)
+            }
+            GenerationLifecycle::Requested
+            | GenerationLifecycle::OutcomeUnknown { .. }
+            | GenerationLifecycle::Resolved { .. }
+            | GenerationLifecycle::Consumed { .. } => Ok(ApplyStatus::IdempotentDuplicate),
         }
-        Ok(ApplyStatus::IdempotentDuplicate)
     }
 
     fn apply_restore_fenced(
@@ -664,12 +700,7 @@ impl OperationLedger {
                 .map_or(generation, |existing| existing.max(generation)),
         );
         self.authorized_reissue = None;
-        self.active.reconciled_since_restore = false;
-        self.active.fenced_commit_seq = Some(
-            self.active
-                .fenced_commit_seq
-                .map_or(commit_seq, |existing| existing.max(commit_seq)),
-        );
+        self.active.restore_fence = self.active.restore_fence.mark_fenced(commit_seq);
         Ok(ApplyStatus::Applied)
     }
 
@@ -692,7 +723,7 @@ impl OperationLedger {
         if let Some(fenced_at) = active_fence
             && self
                 .active
-                .fenced_commit_seq
+                .fenced_commit_seq()
                 .is_some_and(|fence_seq| commit_seq <= fence_seq)
         {
             return Err(OutboxLedgerRefusal::Fenced { fenced_at });
@@ -700,7 +731,7 @@ impl OperationLedger {
 
         match decision {
             ReconciliationDecision::ConfirmedOutcome { ok, outcome_digest } => {
-                if let Some(existing) = self.active.outcome {
+                if let Some(existing) = self.active.outcome() {
                     if existing.ok != ok || existing.outcome_digest != outcome_digest {
                         return Err(OutboxLedgerRefusal::OutcomeDiverged);
                     }
@@ -708,15 +739,17 @@ impl OperationLedger {
                         return Ok(ApplyStatus::IdempotentDuplicate);
                     }
                 } else {
-                    self.active.outcome = Some(RecordedOutcome {
-                        source: OutcomeSource::Reconciliation,
-                        ok,
-                        outcome_digest,
-                        commit_seq,
-                    });
-                    self.active.outcome_unknown = false;
+                    self.active.lifecycle = GenerationLifecycle::Resolved {
+                        dispatch: self.active.dispatch(),
+                        outcome: RecordedOutcome {
+                            source: OutcomeSource::Reconciliation,
+                            ok,
+                            outcome_digest,
+                            commit_seq,
+                        },
+                    };
                 }
-                self.active.reconciled_since_restore = true;
+                self.active.restore_fence = self.active.restore_fence.mark_reconciled();
                 self.active.reconciliations.push(ReconciliationEntry {
                     decision,
                     commit_seq,
@@ -815,15 +848,19 @@ impl OperationLedger {
         if self.compensation.is_some() {
             return Err(OutboxLedgerRefusal::NotPending);
         }
-        if self.active.outcome.is_none() {
+        let GenerationLifecycle::Resolved { dispatch, outcome } = self.active.lifecycle else {
             return Err(OutboxLedgerRefusal::NotPending);
-        }
+        };
         if let Some(fenced_at) = self.active_fence()
             && !self.active.has_reconciled_outcome()
         {
             return Err(OutboxLedgerRefusal::Fenced { fenced_at });
         }
-        self.active.consumed_commit_seq = Some(commit_seq);
+        self.active.lifecycle = GenerationLifecycle::Consumed {
+            dispatch,
+            outcome,
+            consumed_commit_seq: commit_seq,
+        };
         Ok(ApplyStatus::Applied)
     }
 }

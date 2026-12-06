@@ -21,6 +21,34 @@ pub(crate) enum RowSource<'p, T> {
     Deleted { tombstone: u64 },
 }
 
+/// Whether an edge was live in the canonical before-image.
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum EdgePresence {
+    Present,
+    Absent,
+}
+
+impl EdgePresence {
+    pub(crate) const fn from_live(live: bool) -> Self {
+        if live { Self::Present } else { Self::Absent }
+    }
+}
+
+/// Requested membership mutation on one canonical edge.
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum EdgeMutation {
+    Add,
+    Remove,
+}
+
+impl EdgeMutation {
+    pub(crate) const fn from_add(add: bool) -> Self {
+        if add { Self::Add } else { Self::Remove }
+    }
+}
+
 /// Delta to a canonical before-image; a redundant add or remove is a no-op.
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -142,12 +170,13 @@ pub(crate) fn resolve<T>(puts: &[T], change: Option<RowChange>) -> Option<RowSou
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
     #![verifier::proof_note("edge_delta")]
-    r == delta(before, add),
+    r == delta(before == EdgePresence::Present, mutation == EdgeMutation::Add),
 ))]
-pub(crate) const fn edge_delta(before: bool, add: bool) -> EdgeDelta {
-    match (before, add) {
-        (false, true) => EdgeDelta::Insert,
-        (true, false) => EdgeDelta::Remove,
-        (false, false) | (true, true) => EdgeDelta::Keep,
+pub(crate) const fn edge_delta(before: EdgePresence, mutation: EdgeMutation) -> EdgeDelta {
+    match (before, mutation) {
+        (EdgePresence::Absent, EdgeMutation::Add) => EdgeDelta::Insert,
+        (EdgePresence::Present, EdgeMutation::Remove) => EdgeDelta::Remove,
+        (EdgePresence::Absent, EdgeMutation::Remove)
+        | (EdgePresence::Present, EdgeMutation::Add) => EdgeDelta::Keep,
     }
 }

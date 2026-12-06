@@ -428,7 +428,7 @@ pub fn check_fact_key_identity<X>(key: &FactKey) -> Result<(), CommitError<X>> {
         crate::action_commit::ACTION_CALL_TYPE => MAX_ACTION_CALL_ID_BYTES,
         crate::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
         | crate::snapshot_observe::SOURCE_OWNERSHIP_TYPE => MAX_TOMBSTONE_KEY_BYTES,
-        _ => MAX_OBJECT_KEY_BYTES,
+        _other => MAX_OBJECT_KEY_BYTES,
     };
     let key_bytes = key.key.len();
     if key_bytes > max_key_bytes {

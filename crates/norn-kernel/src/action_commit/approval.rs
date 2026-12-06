@@ -64,13 +64,9 @@ pub fn validate_accountable_person(person: Option<&str>) -> Option<&str> {
 /// Missing or malformed identities always fail closed (`false`).
 #[must_use]
 pub fn independent_accountable_people(first: Option<&str>, second: Option<&str>) -> bool {
-    match (
-        validate_accountable_person(first),
-        validate_accountable_person(second),
-    ) {
-        (Some(left), Some(right)) => left != right,
-        _ => false,
-    }
+    validate_accountable_person(first)
+        .zip(validate_accountable_person(second))
+        .is_some_and(|(left, right)| left != right)
 }
 
 /// Whether a call by `current` matches a record retained for `recorded`.

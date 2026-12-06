@@ -813,16 +813,12 @@ impl ObservationAuthorization {
                     "pending record CAS differs from its preparation".to_owned(),
                 ));
             }
-            let entries =
-                |values: Option<&JsonObject>| -> Result<Vec<JsonValue>, ObservationRefusal> {
-                    match values.and_then(|values| values.get("links")) {
-                        Some(JsonValue::Array(links)) => Ok(links.clone()),
-                        None => Ok(Vec::new()),
-                        _ => Err(ObservationRefusal::Encoding(
-                            "pending links must be an array".to_owned(),
-                        )),
-                    }
-                };
+            let entries = |values: Option<&JsonObject>| match values.and_then(|v| v.get("links")) {
+                None => Ok(Vec::new()),
+                Some(raw) => raw.as_array().cloned().ok_or_else(|| {
+                    ObservationRefusal::Encoding("pending links must be an array".to_owned())
+                }),
+            };
             let old = entries(original.values.as_ref())?;
             let new = entries(match &write.mutation {
                 FactMutation::Put { values } => Some(values),

@@ -249,10 +249,11 @@ where
     );
     let record = ActionCallRecord {
         action_id: action.action_id.clone(),
-        action_artifact_id: Some(call.action_artifact_id.to_owned()),
-        action_version: Some(call.action_version.to_owned()),
-        effect_kind: Some("upsert_input_object".to_owned()),
-        rule_binding: rule.map(|rule| rule.binding(call)).transpose()?,
+        attribution: super::types::ActionCallAttribution::for_call(
+            call,
+            "upsert_input_object",
+            rule.map(|rule| rule.binding(call)).transpose()?,
+        ),
         object: target.clone(),
         input: call.input.clone(),
         effective_input: preparation.recorded_effective_input(),

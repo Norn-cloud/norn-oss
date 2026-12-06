@@ -141,10 +141,11 @@ where
         )?;
         let record = ActionCallRecord {
             action_id: call.action.action_id.clone(),
-            action_artifact_id: Some(call.action_artifact_id.to_owned()),
-            action_version: Some(call.action_version.to_owned()),
-            effect_kind: Some("upsert_input_object".to_owned()),
-            rule_binding: None,
+            attribution: super::types::ActionCallAttribution::for_call(
+                call,
+                "upsert_input_object",
+                None,
+            ),
             row_operations: Vec::new(),
             object: target.clone(),
             input: call.input.clone(),

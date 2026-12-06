@@ -28,6 +28,8 @@
 //! Digests are computed by the shell and enter as opaque strings: this crate
 //! does not hash.
 
+#![deny(clippy::wildcard_enum_match_arm)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
@@ -485,16 +487,28 @@ impl AuthorizedBinding {
     }
 }
 
+/// Protocol ownership of a transition id in one scope when deciding an
+/// authorized action transition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransitionIdOwnership {
+    /// Unused transition id: a fresh authorized transition may proceed.
+    #[default]
+    Available,
+    /// A strong authorized receipt is already recorded for this transition id.
+    Authorized(AuthorizedBinding),
+    /// Reserved by the authorization-authority protocol.
+    AuthorityProtocol,
+    /// Occupied by a legacy (unauthorized) versioned receipt.
+    LegacyVersionedProtocol,
+}
+
 /// What the kernel knows of one scope when deciding an authorized transition.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorizedActionState {
-    /// The strong receipt already recorded for this transition id, if any.
-    pub existing: Option<AuthorizedBinding>,
-    /// Whether the authorization-authority protocol uses this transition id.
-    pub used_by_authority_protocol: bool,
-    /// Whether a legacy (unauthorized) versioned receipt uses this id.
-    pub used_by_versioned_protocol: bool,
+    /// Protocol ownership of the requested transition id in this scope.
+    pub transition: TransitionIdOwnership,
     /// Logical time of the scope's last authorized commit.
     pub last_commit_logical_time: Option<u64>,
 }
@@ -589,26 +603,27 @@ pub fn decide_authorized<S: AuthorizedActionShell>(
     request: &AuthorizedActionRequest,
     shell: &mut S,
 ) -> Result<AuthorizedOutcome<S::Authorized>, AuthorizedRejection<S::Error>> {
-    let replay = if let Some(existing) = &state.existing {
-        if !existing.matches(&request.binding) {
-            return Err(AuthorizedRejection::BindingMismatch {
-                transition_id: request.transition_id.clone(),
-            });
+    let replay = match &state.transition {
+        TransitionIdOwnership::Authorized(existing) => {
+            if !existing.matches(&request.binding) {
+                return Err(AuthorizedRejection::BindingMismatch {
+                    transition_id: request.transition_id.clone(),
+                });
+            }
+            shell
+                .verify_recorded_receipt()
+                .map_err(AuthorizedRejection::Shell)?;
+            true
         }
-        shell
-            .verify_recorded_receipt()
-            .map_err(AuthorizedRejection::Shell)?;
-        true
-    } else {
-        if state.used_by_authority_protocol {
+        TransitionIdOwnership::AuthorityProtocol => {
             return Err(AuthorizedRejection::UsedByAuthorityProtocol {
                 transition_id: request.transition_id.clone(),
             });
         }
-        if state.used_by_versioned_protocol {
+        TransitionIdOwnership::LegacyVersionedProtocol => {
             return Err(AuthorizedRejection::LegacyVersionedReceipt);
         }
-        false
+        TransitionIdOwnership::Available => false,
     };
 
     if state

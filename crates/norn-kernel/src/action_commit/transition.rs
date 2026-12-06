@@ -93,7 +93,7 @@ where
     );
     let rule = crate::synchronous_rule::resolve::<H::Error>(catalog, call)?;
     let mut record = ActionCallRecord::for_transition(call, &preparation, &target, transition);
-    record.rule_binding = rule.map(|rule| rule.binding(call)).transpose()?;
+    record.attribution.rule_binding = rule.map(|rule| rule.binding(call)).transpose()?;
     let recorded = host.load(&record_key).map_err(host_failure)?;
     if let Some(outcome) = replay(&recorded, &record, &call.idempotency_key)? {
         return Ok(outcome);

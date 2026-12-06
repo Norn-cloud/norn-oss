@@ -353,29 +353,60 @@ pub(super) struct ActionPreconditionOutcomeRef<'a> {
     pub(super) satisfied: bool,
 }
 
-/// The idempotency record of a committed call (the values of its
-/// [`ACTION_CALL_TYPE`] object).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Admitted action artifact identity recorded on an [`ActionCallRecord`].
+///
+/// Always carries both `action_artifact_id` and `action_version` together so
+/// half-populated attribution is unrepresentable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionArtifactAttribution {
+    /// The action artifact that was admitted when the call committed.
+    pub action_artifact_id: String,
+    /// The action artifact version that was admitted when the call committed.
+    pub action_version: String,
+}
+
+/// Admitted artifact, effect, and rule attribution recorded on an [`ActionCallRecord`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ActionCallAttribution {
+    /// Admitted action artifact and version. Missing only on records written
+    /// before action attribution was recorded.
+    pub artifact: Option<ActionArtifactAttribution>,
+    /// The effect program that committed this call. Missing in legacy records
+    /// written before effect attribution and interpreted as `fire_transition`.
+    pub effect_kind: Option<String>,
+    /// TXN-RULE-1: exact writer closure, action, scope and world identity.
+    pub rule_binding: Option<String>,
+}
+
+impl ActionCallAttribution {
+    pub(super) fn for_call(
+        call: &ActionCall<'_>,
+        effect_kind: &str,
+        rule_binding: Option<String>,
+    ) -> Self {
+        Self {
+            artifact: Some(ActionArtifactAttribution {
+                action_artifact_id: call.action_artifact_id.to_owned(),
+                action_version: call.action_version.to_owned(),
+            }),
+            effect_kind: Some(effect_kind.to_owned()),
+            rule_binding,
+        }
+    }
+}
+
+/// The idempotency record of a committed call (the values of its
+/// [`ACTION_CALL_TYPE`] object).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ActionCallRecord {
     /// The action.
     pub action_id: String,
-    /// The action artifact that was admitted when the call committed. Missing
-    /// only on records written before action attribution was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_artifact_id: Option<String>,
-    /// The action artifact version that was admitted when the call committed.
-    /// Missing only on records written before action attribution was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action_version: Option<String>,
-    /// The effect program that committed this call. Missing in legacy records
-    /// written before effect attribution and interpreted as `fire_transition`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_kind: Option<String>,
-    /// TXN-RULE-1: exact writer closure, action, scope and world identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rule_binding: Option<String>,
+    /// Admitted artifact, effect, and rule attribution.
+    pub attribution: ActionCallAttribution,
     /// The target object.
     pub object: FactKey,
     /// The call's input.
@@ -383,17 +414,13 @@ pub struct ActionCallRecord {
     /// The final input after ordered derivations. Legacy records use `input`.
     /// Preserve source text and use an exact-number JSON parser for its values;
     /// JavaScript `JSON.parse` may lose precision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_input: Option<JsonObject>,
     /// The values produced by each derivation, in declaration order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived_values: Vec<ActionDerivedValue>,
     /// Successful precondition results, in declaration order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub precondition_outcomes: Vec<ActionPreconditionOutcome>,
     /// Effective-dated parameter pins resolved by declared parameter slices
     /// (PARAM-EXACT-1, PARAM-BOUND-1).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_pins: Vec<ActionParameterPin>,
     /// The actor.
     pub actor: String,
@@ -406,14 +433,11 @@ pub struct ActionCallRecord {
     /// The state it entered.
     pub to: String,
     /// Normalized row operations committed by a parent-and-rows action.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_operations: Vec<JsonValue>,
     /// Optional provenance trace context supplied by the caller.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<TraceContext>,
     /// PRINCIPAL-INPUT-1: the principal inputs resolved for the pinned
     /// decision. Replay reads them here; they are never resolved again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal_inputs: Option<crate::principal_inputs::ActionPrincipalInputs>,
 }
 
@@ -425,6 +449,36 @@ impl ActionCallRecord {
         include_str!("../../schema/action_call_record.schema.json")
     }
 
+    /// The admitted action artifact id recorded on this call, if present.
+    #[must_use]
+    pub fn action_artifact_id(&self) -> Option<&str> {
+        self.attribution
+            .artifact
+            .as_ref()
+            .map(|artifact| artifact.action_artifact_id.as_str())
+    }
+
+    /// The admitted action artifact version recorded on this call, if present.
+    #[must_use]
+    pub fn action_version(&self) -> Option<&str> {
+        self.attribution
+            .artifact
+            .as_ref()
+            .map(|artifact| artifact.action_version.as_str())
+    }
+
+    /// The effect program recorded on this call, if present.
+    #[must_use]
+    pub fn effect_kind(&self) -> Option<&str> {
+        self.attribution.effect_kind.as_deref()
+    }
+
+    /// The `TXN-RULE-1` rule binding recorded on this call, if present.
+    #[must_use]
+    pub fn rule_binding(&self) -> Option<&str> {
+        self.attribution.rule_binding.as_deref()
+    }
+
     pub(super) fn for_transition(
         call: &ActionCall<'_>,
         preparation: &ActionInputPreparation<'_>,
@@ -434,10 +488,7 @@ impl ActionCallRecord {
         let action = call.action;
         Self {
             action_id: action.action_id.clone(),
-            action_artifact_id: Some(call.action_artifact_id.to_owned()),
-            action_version: Some(call.action_version.to_owned()),
-            effect_kind: Some("fire_transition".to_owned()),
-            rule_binding: None,
+            attribution: ActionCallAttribution::for_call(call, "fire_transition", None),
             object: target.clone(),
             input: call.input.clone(),
             effective_input: preparation.recorded_effective_input(),
@@ -472,7 +523,7 @@ impl ActionCallRecord {
             object: &self.object,
             input: &self.input,
             actor: &self.actor,
-            rule_binding: (&self.rule_binding, &self.trace),
+            rule_binding: (&self.attribution.rule_binding, &self.trace),
         }
     }
 
@@ -489,200 +540,6 @@ impl ActionCallRecord {
             && self.input == *input
             && self.actor == actor
             && self.trace.as_ref() == trace
-    }
-
-    pub(super) fn to_values(&self) -> JsonObject {
-        let string = |value: &str| JsonValue::String(value.to_owned());
-        let mut values = JsonObject::from([
-            ("actionId".to_owned(), string(&self.action_id)),
-            (
-                "object".to_owned(),
-                JsonValue::Object(JsonObject::from([
-                    (
-                        "objectType".to_owned(),
-                        string(self.object.object_type.as_str()),
-                    ),
-                    ("key".to_owned(), string(&self.object.key)),
-                ])),
-            ),
-            ("input".to_owned(), JsonValue::Object(self.input.clone())),
-            ("actor".to_owned(), string(&self.actor)),
-            ("turn".to_owned(), string(&self.turn)),
-            ("transition".to_owned(), string(&self.transition)),
-            ("from".to_owned(), string(&self.from)),
-            ("to".to_owned(), string(&self.to)),
-            (
-                "rowOperations".to_owned(),
-                JsonValue::Array(self.row_operations.clone()),
-            ),
-        ]);
-        if let Some(effective_input) = &self.effective_input {
-            values.insert(
-                "effectiveInput".to_owned(),
-                JsonValue::Object(effective_input.clone()),
-            );
-        }
-        values.insert(
-            "derivedValues".to_owned(),
-            JsonValue::Array(
-                self.derived_values
-                    .iter()
-                    .map(|derived| {
-                        JsonValue::Object(JsonObject::from([
-                            ("field".to_owned(), JsonValue::String(derived.field.clone())),
-                            ("value".to_owned(), derived.value.clone()),
-                        ]))
-                    })
-                    .collect(),
-            ),
-        );
-        values.insert(
-            "preconditionOutcomes".to_owned(),
-            JsonValue::Array(
-                self.precondition_outcomes
-                    .iter()
-                    .map(|outcome| {
-                        JsonValue::Object(JsonObject::from([
-                            (
-                                "expression".to_owned(),
-                                JsonValue::String(outcome.expression.clone()),
-                            ),
-                            ("satisfied".to_owned(), JsonValue::Bool(outcome.satisfied)),
-                        ]))
-                    })
-                    .collect(),
-            ),
-        );
-        if !self.parameter_pins.is_empty() {
-            values.insert(
-                "parameterPins".to_owned(),
-                JsonValue::Array(
-                    self.parameter_pins
-                        .iter()
-                        .map(ActionParameterPin::to_runtime_value)
-                        .collect(),
-                ),
-            );
-        }
-        if let Some(action_artifact_id) = &self.action_artifact_id {
-            values.insert("actionArtifactId".to_owned(), string(action_artifact_id));
-        }
-        if let Some(action_version) = &self.action_version {
-            values.insert("actionVersion".to_owned(), string(action_version));
-        }
-        if let Some(binding) = &self.rule_binding {
-            values.insert("ruleBinding".to_owned(), string(binding));
-        }
-        if let Some(effect_kind) = &self.effect_kind {
-            values.insert("effectKind".to_owned(), string(effect_kind));
-        }
-        if let Some(trace) = &self.trace {
-            values.insert("trace".to_owned(), trace.to_runtime_value());
-        }
-        if let Some(principal) = &self.principal_inputs {
-            values.insert("principalInputs".to_owned(), principal.to_runtime_value());
-        }
-        values
-    }
-
-    /// Decodes a stored call record, including absent or null evidence columns
-    /// on records committed before those columns were added. Malformed
-    /// identities or non-null evidence values return `None`.
-    #[must_use]
-    pub fn from_values(values: &JsonObject) -> Option<Self> {
-        let string = |name: &str| match values.get(name) {
-            Some(JsonValue::String(value)) => Some(value.clone()),
-            _ => None,
-        };
-        let Some(JsonValue::Object(object)) = values.get("object") else {
-            return None;
-        };
-        let Some(JsonValue::Object(input)) = values.get("input") else {
-            return None;
-        };
-        let (Some(JsonValue::String(object_type)), Some(JsonValue::String(key))) =
-            (object.get("objectType"), object.get("key"))
-        else {
-            return None;
-        };
-        let metadata = (values.get("actionArtifactId"), values.get("actionVersion"));
-        let (action_artifact_id, action_version) = match metadata {
-            (Some(JsonValue::String(id)), Some(JsonValue::String(version))) => {
-                (Some(id.clone()), Some(version.clone()))
-            }
-            (None | Some(JsonValue::Null), None | Some(JsonValue::Null)) => (None, None),
-            _ => return None,
-        };
-        let effect_kind = match values.get("effectKind") {
-            Some(JsonValue::String(kind)) => Some(kind.clone()),
-            None | Some(JsonValue::Null) => Some("fire_transition".to_owned()),
-            _ => return None,
-        };
-        let row_operations = match values.get("rowOperations") {
-            Some(JsonValue::Array(operations)) => operations.clone(),
-            None | Some(JsonValue::Null) => Vec::new(),
-            _ => return None,
-        };
-        let effective_input = match values.get("effectiveInput") {
-            Some(JsonValue::Object(input)) => Some(input.clone()),
-            None | Some(JsonValue::Null) => None,
-            _ => return None,
-        };
-        let derived_values = match values.get("derivedValues") {
-            None | Some(JsonValue::Null) => Vec::new(),
-            Some(value) => norn_ir::runtime::decode(value).ok()?,
-        };
-        let precondition_outcomes = match values.get("preconditionOutcomes") {
-            None | Some(JsonValue::Null) => Vec::new(),
-            Some(value) => norn_ir::runtime::decode(value).ok()?,
-        };
-        let parameter_pins = match values.get("parameterPins") {
-            None | Some(JsonValue::Null) => Vec::new(),
-            Some(value) => {
-                let decoded: Vec<ActionParameterPin> = norn_ir::runtime::decode(value).ok()?;
-                if !decoded.iter().all(super::parameter::validate_parameter_pin) {
-                    return None;
-                }
-                decoded
-            }
-        };
-        let trace = match values.get("trace") {
-            None | Some(JsonValue::Null) => None,
-            Some(value) => {
-                let decoded: TraceContext = norn_ir::runtime::decode(value).ok()?;
-                decoded.validate().ok()?;
-                Some(decoded)
-            }
-        };
-        let principal_inputs = match values.get("principalInputs") {
-            None | Some(JsonValue::Null) => None,
-            Some(value) => Some(norn_ir::runtime::decode(value).ok()?),
-        };
-        Some(Self {
-            action_id: string("actionId")?,
-            action_artifact_id,
-            action_version,
-            effect_kind,
-            rule_binding: match values.get("ruleBinding") {
-                Some(JsonValue::String(value)) => Some(value.clone()),
-                None | Some(JsonValue::Null) => None,
-                _ => return None,
-            },
-            object: FactKey::new(object_type.clone(), key.clone()),
-            input: input.clone(),
-            effective_input,
-            derived_values,
-            precondition_outcomes,
-            parameter_pins,
-            actor: string("actor")?,
-            turn: string("turn")?,
-            transition: string("transition")?,
-            from: string("from")?,
-            to: string("to")?,
-            row_operations,
-            trace,
-            principal_inputs,
-        })
     }
 }
 

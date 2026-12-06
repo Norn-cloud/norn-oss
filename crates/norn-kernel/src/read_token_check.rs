@@ -61,15 +61,35 @@ verus! {
     {}
 }
 
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum ContextMatch {
+    Matched,
+    Mismatch,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
+#[derive(Clone, Copy)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum SnapshotFidelity {
+    ExactComplete,
+    Degraded,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
-    r == (context_matches && (!requires_exact || exact_complete)),
+    r == (context == ContextMatch::Matched
+        && (requirement == ReadRequirementKind::Any
+            || fidelity == SnapshotFidelity::ExactComplete)),
 ))]
 pub(crate) const fn accepts(
-    context_matches: bool,
-    exact_complete: bool,
-    requires_exact: bool,
+    context: ContextMatch,
+    fidelity: SnapshotFidelity,
+    requirement: ReadRequirementKind,
 ) -> bool {
-    context_matches && (!requires_exact || exact_complete)
+    matches!(context, ContextMatch::Matched)
+        && (!matches!(requirement, ReadRequirementKind::Exact)
+            || matches!(fidelity, SnapshotFidelity::ExactComplete))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
@@ -81,8 +101,17 @@ pub(crate) const fn validate_read_token(
     completeness: CompletenessKind,
     requirement: ReadRequirementKind,
 ) -> bool {
-    let exact_complete = matches!(semantics, ReadSemanticsKind::Exact)
-        && matches!(completeness, CompletenessKind::Complete);
-    let requires_exact = matches!(requirement, ReadRequirementKind::Exact);
-    accepts(context_matches, exact_complete, requires_exact)
+    let context = if context_matches {
+        ContextMatch::Matched
+    } else {
+        ContextMatch::Mismatch
+    };
+    let fidelity = if matches!(semantics, ReadSemanticsKind::Exact)
+        && matches!(completeness, CompletenessKind::Complete)
+    {
+        SnapshotFidelity::ExactComplete
+    } else {
+        SnapshotFidelity::Degraded
+    };
+    accepts(context, fidelity, requirement)
 }

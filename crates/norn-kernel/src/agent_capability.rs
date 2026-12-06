@@ -198,13 +198,15 @@ pub enum ArtifactSliceKind {
 ///
 /// Reversibility or compensation declarations are treated strictly as policy
 /// escalation gates, never as proof of external provider rollback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConnectorEffectGate {
-    /// True when the connector binding mutates external state (`command`).
-    pub is_command: bool,
-    /// True when policy requires human ratification before autonomous dispatch.
-    pub requires_human_escalation: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorEffectGate {
+    /// Read-only connector query; never requires human escalation.
+    Query,
+    /// State-mutating connector command permitted without human ratification.
+    AutonomousCommand,
+    /// State-mutating connector command requiring human ratification before autonomous dispatch.
+    HumanEscalatedCommand,
 }
 
 impl ConnectorEffectGate {
@@ -212,15 +214,27 @@ impl ConnectorEffectGate {
     #[must_use]
     pub const fn from_tool_effect(effect: &ToolEffect, requires_human_escalation: bool) -> Self {
         match effect {
-            ToolEffect::Query => Self {
-                is_command: false,
-                requires_human_escalation: false,
-            },
-            ToolEffect::Command { .. } => Self {
-                is_command: true,
-                requires_human_escalation,
-            },
+            ToolEffect::Query => Self::Query,
+            ToolEffect::Command { .. } => {
+                if requires_human_escalation {
+                    Self::HumanEscalatedCommand
+                } else {
+                    Self::AutonomousCommand
+                }
+            }
         }
+    }
+
+    /// True when the connector binding mutates external state (`command`).
+    #[must_use]
+    pub const fn is_command(self) -> bool {
+        matches!(self, Self::AutonomousCommand | Self::HumanEscalatedCommand)
+    }
+
+    /// True when policy requires human ratification before autonomous dispatch.
+    #[must_use]
+    pub const fn requires_human_escalation(self) -> bool {
+        matches!(self, Self::HumanEscalatedCommand)
     }
 }
 
@@ -517,7 +531,7 @@ fn enforce_human_signoff(
     let connector_requires_signoff = request.capability == AgentCapabilityKind::Connector
         && request
             .connector_effect
-            .is_some_and(|gate| gate.is_command && gate.requires_human_escalation);
+            .is_some_and(ConnectorEffectGate::requires_human_escalation);
     if !action_requires_signoff && !connector_requires_signoff {
         return Ok(());
     }

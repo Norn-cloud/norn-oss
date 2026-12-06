@@ -8,7 +8,7 @@ use crate::cell_host::JsonObject;
 use crate::decision_commit::TypeCatalog;
 
 use super::input::{
-    DerivationEvalEnv, canonical_object_bytes, check_canonical_object_bound,
+    DerivationEvalEnv, DerivationStage, canonical_object_bytes, check_canonical_object_bound,
     prepare_action_derivation, validate_action_input,
 };
 use super::slice::LoadedActionSlice;
@@ -215,10 +215,12 @@ pub(super) fn apply_post_slice_derivations<X>(
             &DerivationEvalEnv {
                 action,
                 effective_input: &preparation.effective_input,
-                actor: Some(call.actor.as_str()),
-                now: Some(call.turn.now),
-                slice: Some(slice),
-                catalog_env: catalog_env.as_ref(),
+                stage: DerivationStage::PostSlice {
+                    actor: call.actor.as_str(),
+                    now: call.turn.now,
+                    slice,
+                    catalog_env: catalog_env.as_ref(),
+                },
             },
             index,
             derivation,

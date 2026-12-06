@@ -1,6 +1,7 @@
 //! Ephemeral decision evidence. These records never enter a commit or receipt.
 
-use serde::Serialize;
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +22,48 @@ pub struct PreconditionTrace {
     pub satisfied: bool,
 }
 
+/// Outcome of evaluating a lifecycle transition after immutability checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleTransitionVerdict {
+    /// Immutability was checked and the transition guards permitted the change.
+    Permitted,
+    /// Immutability was checked and the transition or its guards refused it.
+    Denied,
+}
+
+impl LifecycleTransitionVerdict {
+    /// Construct a verdict from whether the transition guards succeeded.
+    #[must_use]
+    pub const fn from_permitted(permitted: bool) -> Self {
+        if permitted {
+            Self::Permitted
+        } else {
+            Self::Denied
+        }
+    }
+
+    /// Whether the transition was permitted.
+    #[must_use]
+    pub const fn is_permitted(self) -> bool {
+        matches!(self, Self::Permitted)
+    }
+
+    /// Immutability is checked on every traced lifecycle transition.
+    #[must_use]
+    pub const fn immutable_checked(self) -> bool {
+        true
+    }
+}
+
+impl Serialize for LifecycleTransitionVerdict {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("LifecycleTransitionVerdict", 2)?;
+        state.serialize_field("immutableChecked", &self.immutable_checked())?;
+        state.serialize_field("permitted", &self.is_permitted())?;
+        state.end()
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LifecycleTrace {
@@ -30,8 +73,8 @@ pub struct LifecycleTrace {
     pub from_state: Option<String>,
     pub to_state: Option<String>,
     pub transition_id: String,
-    pub immutable_checked: bool,
-    pub permitted: bool,
+    #[serde(flatten)]
+    pub verdict: LifecycleTransitionVerdict,
 }
 
 #[derive(Debug, Serialize)]
