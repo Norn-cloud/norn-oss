@@ -46,7 +46,7 @@ class RunnableStatusTests(unittest.TestCase):
 
     def test_full_workspace_report_can_include_the_same_test_in_another_package(self):
         suite = ElementTree.SubElement(self.report, "testsuite", name="norn-api")
-        ElementTree.SubElement(suite, "testcase", name=self.case.get("name"))
+        ElementTree.SubElement(suite, "testcase", name=self.case.attrib["name"])
         run = self.run_check()
         self.assertEqual(run.returncode, 0, run.stderr)
 
