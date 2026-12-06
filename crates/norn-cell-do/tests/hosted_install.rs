@@ -261,9 +261,9 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(json_of(&applied)["code"], "defs.live_data_refused");
     assert_eq!(cell.version(), base + 1);
     let looser = with_law("self.input_g >= self.output_g + self.loss_g");
-    let refused = cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1));
-    let diagnostic = json_of(&refused)["diagnostics"][0]["code"] == "verification.upgrade.law_lock";
-    assert!(diagnostic && cell.version() == base + 1);
+    let refusal = json_of(&cell.change(APPLY_PATH, Some("owner"), &looser, Some(base + 1)));
+    assert_eq!(refusal["diagnostics"][0]["code"], "verification.upgrade.law_lock");
+    assert_eq!(cell.version(), base + 1);
     let mut compatible = batches_pack();
     compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
     let applied = cell.change(APPLY_PATH, Some("owner"), &compatible, Some(base + 1));
