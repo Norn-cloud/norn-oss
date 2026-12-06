@@ -24,18 +24,11 @@ fn workspace_guards() -> Result<(), Box<dyn std::error::Error>> {
         "Cargo metadata required for the workspace tests: {:?}",
         report.cargo_fallback
     );
-    assert!(
-        report.ok,
-        "{}",
-        report
-            .checks
-            .iter()
-            .flat_map(|check| check
-                .violations
-                .iter()
-                .map(move |violation| format!("{}: {violation}", check.name)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    let violations: Vec<_> = report
+        .checks
+        .iter()
+        .flat_map(|check| &check.violations)
+        .collect();
+    assert!(report.ok, "{violations:#?}");
     Ok(())
 }
