@@ -12,7 +12,7 @@ use crate::production_ast::{ModuleGraph, node_is_production, production, source_
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
-const TABLE: &str = "crates/norn-api/src/route_table.rs";
+pub(crate) const TABLE: &str = "crates/norn-api/src/route_table.rs";
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
 pub(crate) fn scans(krate: &str) -> bool {
@@ -351,9 +351,7 @@ impl Dispatches {
             {
                 for (method, path) in [(left, right), (right, left)] {
                     alternatives(method, &mut |method| {
-                        if let Some(method) = method_pattern(method) {
-                            self.paths(path, Some(&method));
-                        }
+                        self.paths(path, method_pattern(method).as_deref());
                     });
                 }
             }
@@ -390,6 +388,7 @@ impl Parse for RouteDeclaration {
 
 impl<'ast> Visit<'ast> for Dispatches {
     crate::production_ast::production_node!(visit_item, Item);
+    crate::production_ast::production_attr_node!(visit_stmt_macro, StmtMacro);
     crate::production_ast::production_members!();
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -399,17 +398,22 @@ impl<'ast> Visit<'ast> for Dispatches {
     }
 
     fn visit_expr_match(&mut self, expr: &'ast syn::ExprMatch) {
+        self.visit_expr(&expr.expr);
         let outer = self.method.take();
         for arm in expr.arms.iter().filter(|arm| production(&arm.attrs)) {
             self.method = arm
                 .guard
                 .as_ref()
                 .and_then(|(_, guard)| compared_method(guard))
+                .or_else(|| method_pattern(&arm.pat))
                 .or_else(|| outer.clone());
             self.pattern(&expr.expr, &arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                self.visit_expr(guard);
+            }
+            self.visit_expr(&arm.body);
         }
         self.method = outer;
-        visit::visit_expr_match(self, expr);
     }
 
     fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
@@ -535,26 +539,22 @@ mod tests {
     #[test]
     fn rejects_invalid_metadata_and_collects_method_alternatives() -> syn::Result<()> {
         let file = syn::parse_file(
-            r#"const ROUTE_TABLE: &[RouteMeta] = &[
-            RouteMeta { method: "POST", template: "/healthz", authz: AuthzPolicy::PublicHealth },
-            RouteMeta { method: "POST", template: "/healthz", ..DEFAULT },
-        ];"#,
+            r#"const ROUTE_TABLE: &[RouteMeta] = &[RouteMeta { method: "POST", template: "/healthz", authz: AuthzPolicy::PublicHealth }, RouteMeta { method: "POST", template: "/healthz", ..DEFAULT }];"#,
         )?;
-        let mut findings = Vec::new();
-        assert_eq!(validate_table(&file, &mut findings).len(), 1);
+        let mut f = Vec::new();
+        assert_eq!(validate_table(&file, &mut f).len(), 1);
         assert_eq!(
-            findings
-                .iter()
-                .map(|finding| finding.rule)
-                .collect::<Vec<_>>(),
+            f.iter().map(|v| v.rule).collect::<Vec<_>>(),
             [
                 "route-public-unapproved",
                 "route-authz-invalid",
                 "route-table-invalid"
             ]
         );
-        let source = r#"fn dispatch() { match (method, path) { ("GET" | "HEAD", "/a" | "/b") => {}, #[cfg(test)] ("DELETE", "/test") => {}, _ => {} } }"#;
-        assert_eq!(summarize(source, &syn::parse_file(source)?)?.len(), 4);
+        let src = r#"fn dispatch() { match (method, path) { ("GET" | "HEAD", "/a" | "/b") => {}, (_, "/w") => {}, #[cfg(test)] ("DELETE", "/test") => {}, _ => {} } match method { _ if method == Method::DELETE => { if path == "/g" {} } _ => {} } #[cfg(kani)] matches!(path, "/__p"); }"#;
+        let d = summarize(src, &syn::parse_file(src)?)?;
+        assert_eq!(d.len(), 6);
+        assert!(d.iter().any(|x| x.method.as_deref() == Some("DELETE")));
         Ok(())
     }
 }
