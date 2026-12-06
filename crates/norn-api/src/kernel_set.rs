@@ -422,7 +422,7 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
 /// The native CLI uses the same admitted declarations as the verification engines.
 #[cfg(feature = "native")]
 pub mod proof {
-    pub use norn_checker::obligations::quint::driver::{DriverMode, DriverRequest, run};
+    pub use norn_checker::obligations::quint::{Batch as QuintBatch, Bounds};
     pub use norn_checker::obligations::translation::{Answer, Batch, classify};
     use norn_checker::obligations::{ApprovedContract, ChallengeError, DefinitionSource};
     use serde_json::json;
@@ -443,5 +443,16 @@ pub mod proof {
             json!({"level":"smt"}),
         )?
         .translation(&source, &registry)
+    }
+
+    /// Lower the admitted one-create challenge using the declared finite bounds.
+    ///
+    /// # Errors
+    /// The declarations, base, or bounds cannot generate the challenge.
+    pub fn quint(definitions: &str, base: &str, bounds: &Bounds) -> Result<QuintBatch, ChallengeError> {
+        let source = DefinitionSource::parse(definitions, base)?;
+        let registry = BTreeSet::new();
+        ApprovedContract::approve(&source, &registry, json!({"expression":"norn-zen/7","lowering":"norn.quint.one-create/1"}),
+            json!({"store":"empty","objects":1,"steps":1}), json!({"level":"exhaustive-finite/bounded"}))?.quint(&source, &registry, bounds)
     }
 }
