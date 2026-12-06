@@ -55,6 +55,8 @@ mod h {
     pub fn exec_sql(p: &Path, sql: &str, params: impl rusqlite::Params) { rusqlite::Connection::open(p).expect("s").execute(sql, params).expect("m"); }
     pub fn set_stamp(p: &Path, s: &str) { exec_sql(p, "INSERT INTO \"_norn_meta\" (\"key\",\"value\") VALUES (?2,?1) ON CONFLICT (\"key\") DO UPDATE SET \"value\"=excluded.\"value\"", rusqlite::params![s, STAMP_KEY]); }
     pub fn jmode(p: &Path) -> String { let SqlValue::Text(m) = &NativeEngine::open_read_only(p).expect("ro").query("PRAGMA journal_mode", &[]).expect("j")[0][0] else { panic!("j") }; m.to_ascii_lowercase() }
+    pub fn norm_schema(img: &Value) -> Vec<(String, Option<String>)> { let mut s: Vec<_> = arr(&img["schema"]).iter().map(|v| (v["name"].to_string(), v["sql"].as_str().map(|q| q.split_whitespace().collect::<Vec<_>>().join(" ")))).collect(); s.sort(); s }
+    pub fn expected_fact_time_state(at: &serde_json::Map<String, Value>) -> Value { let fv = &at["_norn_fact_values"]; let fc = arr(&fv["columns"]).iter().position(|c| c == "commit_seq").expect("c"); let ms = arr(&fv["rows"]).iter().filter_map(|r| r[fc].as_i64()).max().unwrap_or(0); json!([[1, 1, ms]]) }
 }
 use h::*;
 
@@ -142,23 +144,8 @@ fn verify_upgraded(
     cp_head: Option<(u64, u64, &str)>,
     v7m: bool,
 ) {
-    let norm = |img: &Value| {
-        let mut s: Vec<_> = arr(&img["schema"])
-            .iter()
-            .map(|v| {
-                (
-                    v["name"].to_string(),
-                    v["sql"]
-                        .as_str()
-                        .map(|q| q.split_whitespace().collect::<Vec<_>>().join(" ")),
-                )
-            })
-            .collect();
-        s.sort();
-        s
-    };
     assert_eq!(aft["storage"], STORAGE_VERSION);
-    assert_eq!(norm(aft), norm(fresh), "v{from} schema");
+    assert_eq!(norm_schema(aft), norm_schema(fresh), "v{from} schema");
     let (at, bt, ft) = (
         aft["tables"].as_object().expect("a"),
         bef["tables"].as_object().expect("b"),
@@ -235,6 +222,9 @@ fn verify_upgraded(
                 assert!(arr(&av["rows"]).len() == 1 && arr(&av["rows"])[0][2] == c);
             }
             "_norn_merkle_node" if cp_head.is_some() => assert_ne!(av["rows"], json!([])),
+            "_norn_fact_time_state" if !bt.contains_key(name) => {
+                assert_eq!(av["rows"], expected_fact_time_state(at), "v{from} {name}");
+            }
             _ if bt.contains_key(name) => {
                 assert_eq!(av["rows"], bt[name]["rows"], "v{from} {name}");
             }

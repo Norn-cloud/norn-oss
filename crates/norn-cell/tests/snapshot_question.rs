@@ -11,12 +11,12 @@
 //! carried forward and summed across subjects, never over time. The generated
 //! histories are the oracle vectors every other engine's lowering must match.
 
-use super::builders::put_row;
+use super::builders::{delete_row, put_row};
 use norn_cell::test_door::TestCommit as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::compute::{QueryContext, QueryResult};
-use norn_cell::{CellStore, CommitBatch, KnowledgeCutoff, Model};
+use norn_cell::{CellError, CellStore, CommitBatch, KnowledgeCutoff, Model, StoreOptions};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::derive::derive_metric_space;
 use norn_ir::{ArtifactEnvelope, Decimal, LawRoot, ObjectTypeDef, QuestionIR, RuntimeValue as V};
@@ -367,4 +367,159 @@ proptest! {
         }
         prop_assert_eq!(answer(&store, &plan), expected);
     }
+}
+
+fn stock_put(key: &str, quantity: i64, at: &str) -> norn_cell::FactWriteRow {
+    let q = V::from(Decimal::parse(&quantity.to_string()).expect("qty"));
+    put_row(
+        TYPE,
+        key,
+        BTreeMap::from([
+            ("quantity".into(), q),
+            ("observed_at".into(), V::from(at)),
+            ("location".into(), V::from("north")),
+        ]),
+    )
+}
+
+fn week_map(vals: [i64; 5]) -> BTreeMap<String, (String, u64)> {
+    WEEKS
+        .into_iter()
+        .zip(vals)
+        .map(|(w, q)| (w.to_owned(), (q.to_string(), 0)))
+        .collect()
+}
+
+fn eval_known_at(
+    store: &CellStore,
+    plan: &norn_checker::metric::compute::QuestionPlan,
+    (ms, frontier): (u64, u64),
+) -> BTreeMap<String, (String, u64)> {
+    let mut ctx = context();
+    ctx.now_ms = ms;
+    let cut = KnowledgeCutoff {
+        recorded_at: norn_kernel::LogicalTime::from_millis(ms),
+        frontier,
+    };
+    weekly(
+        store
+            .evaluate_question_known_at(plan, ctx, cut, |_| Ok(true))
+            .expect("known at")
+            .result,
+    )
+}
+
+#[test]
+fn indexed_as_of_handles_over_10000_revisions_and_authenticates_only_winners() {
+    let (mut store, plan) = question(false);
+    let weeks = [
+        ("2026-07-07T00:00:00Z", "2026-07-08T00:00:00Z", 111),
+        ("2026-07-14T00:00:00Z", "2026-07-15T00:00:00Z", 222),
+        ("2026-07-21T00:00:00Z", "2026-07-22T00:00:00Z", 333),
+        ("2026-07-28T00:00:00Z", "2026-07-29T00:00:00Z", 444),
+        ("2026-08-04T00:00:00Z", "2026-08-05T00:00:00Z", 555),
+    ];
+    let (mut tick, mut mid_cutoff) = (1_u64, None);
+    for (idx, (filler_at, win_at, win_qty)) in weeks.into_iter().enumerate() {
+        for _ in 0..20 {
+            let writes = (0..100).map(|j| stock_put("s1", j, filler_at)).collect();
+            let lt = CLOCK.checked_add(tick).expect("clock");
+            store
+                .commit(&CommitBatch {
+                    world: WORLD.into(),
+                    scope: "synthetic".into(),
+                    logical_time: lt,
+                    writes,
+                    ..CommitBatch::default()
+                })
+                .expect("bulk");
+            tick = tick.checked_add(1).expect("tick");
+        }
+        commit(&mut store, tick, "s1", Some(win_qty), win_at, "north");
+        if idx == 1 {
+            mid_cutoff = Some((
+                CLOCK.checked_add(tick).expect("clock"),
+                store.verified_head().expect("h").commits,
+            ));
+        }
+        tick = tick.checked_add(1).expect("tick");
+    }
+    assert!(store.read().version(WORLD, TYPE, "s1").expect("v") > 10_000);
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(answer(&store, &plan), week_map([111, 222, 333, 444, 555]));
+    assert_eq!(crate::history::proven_snapshot_count(), 5);
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(
+        eval_known_at(&store, &plan, mid_cutoff.expect("mid")),
+        week_map([111, 222, 222, 222, 222])
+    );
+    assert!(crate::history::proven_snapshot_count() <= 3);
+}
+
+#[test]
+fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("asof.sqlite");
+    let (_, plan) = question(false);
+    let model = Model::from_definitions(&[object_type()], &[]).expect("model");
+    let mut store = CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("db");
+    for (t, q, at) in [
+        (1, 10, "2026-07-07T10:00:00Z"),
+        (2, 15, "2026-07-07T12:00:00+02:00"),
+    ] {
+        commit(&mut store, t, "s1", Some(q), at, "north");
+    }
+    let c_live = (
+        CLOCK.checked_add(2).expect("c"),
+        store.verified_head().expect("h").commits,
+    );
+    let del = CommitBatch {
+        world: WORLD.into(),
+        scope: "synthetic".into(),
+        logical_time: CLOCK.checked_add(3).expect("c"),
+        writes: vec![delete_row(TYPE, "s1")],
+        ..CommitBatch::default()
+    };
+    store.commit(&del).expect("tombstone");
+    let c_del = (
+        CLOCK.checked_add(3).expect("c"),
+        store.verified_head().expect("h").commits,
+    );
+    for (t, q, at) in [
+        (4, 30, "2026-07-21T00:00:00.000000001Z"),
+        (5, 35, "2026-07-21T00:00:00.000000002Z"),
+    ] {
+        commit(&mut store, t, "s1", Some(q), at, "north");
+    }
+    let recreated = week_map([15, 15, 35, 35, 35]);
+    assert_eq!(answer(&store, &plan), recreated);
+    assert_eq!(
+        eval_known_at(&store, &plan, c_live),
+        week_map([15, 15, 15, 15, 15])
+    );
+    assert_eq!(eval_known_at(&store, &plan, c_del), BTreeMap::new());
+    drop(store);
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute_batch("DROP TABLE _norn_fact_time_index; DROP TABLE _norn_fact_time_state;")
+        .expect("drop");
+    drop(raw);
+    let reopened = CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
+    crate::history::reset_proven_snapshot_count();
+    assert_eq!(answer(&reopened, &plan), recreated);
+    assert_eq!(crate::history::proven_snapshot_count(), 2);
+    drop(reopened);
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute(
+        "UPDATE _norn_fact_time_index SET effective_secs = effective_secs - 1 WHERE id = 's1'",
+        [],
+    )
+    .expect("tamper");
+    drop(raw);
+    let tampered = CellStore::open(&db_path, model, StoreOptions::default()).expect("open");
+    let mut ctx = context();
+    ctx.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
+    assert!(matches!(
+        tampered.evaluate_question(&plan, ctx, |_| Ok(true)),
+        Err(CellError::HistoricalValueUnproven(_))
+    ));
 }

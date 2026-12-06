@@ -282,6 +282,125 @@ pub type Instant = (i64, u32);
 /// exclusive end.
 pub type Period = (Option<String>, Instant);
 
+/// Checked effective-time property and ordered output buckets for one snapshot
+/// (`as_of`) plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsOfBuckets {
+    /// Stored `Date` or `Timestamp` property that orders revisions in valid time.
+    pub time_property: String,
+    /// `true` when `time_property` is a civil `Date` (UTC midnight), `false` for `Timestamp`.
+    pub is_date: bool,
+    /// Output buckets as `(period_label, exclusive_end_instant)`.
+    pub buckets: Vec<Period>,
+}
+
+/// METRIC-SNAPSHOT-ASOF-1: validate a snapshot (`as_of`) plan and return its
+/// effective-time property contract and ordered output buckets.
+///
+/// # Errors
+/// Refuses a plan that is not one snapshot sum, has an unsupported time
+/// property or window, or exceeds `MAX_AS_OF_BUCKETS`.
+pub fn as_of_buckets(plan: &QuestionPlan) -> Result<AsOfBuckets, &'static str> {
+    let [sum] = plan.sums() else {
+        return Err(UNSUPPORTED_ENGINE);
+    };
+    if !sum.as_of {
+        return Err(UNSUPPORTED_ENGINE);
+    }
+    let time_prop = plan
+        .properties
+        .iter()
+        .find(|p| p.id == sum.time_property)
+        .ok_or(UNSUPPORTED_ENGINE)?;
+    if time_prop.is_computed() {
+        return Err(UNSUPPORTED_ENGINE);
+    }
+    let is_date = match time_prop.kind {
+        EffectiveKind::Base(PropertyType::Date {}) => true,
+        EffectiveKind::Base(PropertyType::Timestamp { .. }) => false,
+        EffectiveKind::Base(_) | EffectiveKind::Registry(_) | EffectiveKind::Unresolved => {
+            return Err(UNSUPPORTED_ENGINE);
+        }
+    };
+    let parse = norn_expr::temporal::timestamp_ordering_key;
+    let window = &plan.question().time_window;
+    let start = parse(window.start.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
+    let end = parse(window.end.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
+    let dimensions = &plan.question().dimensions;
+    let timed: Vec<_> = dimensions.iter().filter(|d| d.grain.is_some()).collect();
+    let buckets = match timed.as_slice() {
+        [] => vec![(None, end)],
+        [dimension] if dimension.path.property == sum.time_property => {
+            periods(start, end, dimension.grain.ok_or(UNSUPPORTED_ENGINE)?)?
+        }
+        _ => return Err(UNSUPPORTED_ENGINE),
+    };
+    Ok(AsOfBuckets {
+        time_property: sum.time_property.as_str().to_owned(),
+        is_date,
+        buckets,
+    })
+}
+
+/// METRIC-SNAPSHOT-ASOF-1: project one already-selected winning revision for a
+/// single snapshot bucket `(label, bucket_end)`.
+///
+/// # Errors
+/// Refuses a non-snapshot plan, a winning revision whose effective instant is
+/// not strictly before `bucket_end`, or values outside the numeric profile.
+pub fn project_as_of_bucket(
+    plan: &QuestionPlan,
+    label: Option<&str>,
+    bucket_end: Instant,
+    version: u64,
+    row: &RuntimeObject,
+) -> Result<Option<(u64, Contribution)>, &'static str> {
+    let [sum] = plan.sums() else {
+        return Err(UNSUPPORTED_ENGINE);
+    };
+    if !sum.as_of {
+        return Err(UNSUPPORTED_ENGINE);
+    }
+    let at = instant(plan, row, sum.time_property.as_str())?;
+    if at >= bucket_end {
+        return Err(UNSUPPORTED_ENGINE);
+    }
+    if !matches_filters(plan, row, &plan.question().filters)?
+        || !matches_filters(plan, row, &sum.filters)?
+    {
+        return Ok(None);
+    }
+    let members = plan
+        .question()
+        .dimensions
+        .iter()
+        .map(|dimension| match (label, dimension.grain) {
+            (Some(label), Some(_)) => Ok(RuntimeValue::from(label)),
+            _ => Ok(value(plan, row, dimension.path.property.as_str())?.clone()),
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    let bucket = match <[RuntimeValue; 1]>::try_from(members) {
+        Ok([one]) => one,
+        Err(members) if members.is_empty() => RuntimeValue::Null,
+        Err(members) => RuntimeValue::Array(members),
+    };
+    let measured = value(plan, row, sum.property.id.as_str())?;
+    let (amount, null) = if measured.is_null() {
+        (None, true)
+    } else {
+        let number = measured.as_decimal().ok_or(UNSUPPORTED_ENGINE)?;
+        (Some(coefficient(number).ok_or(UNSUPPORTED_ENGINE)?), false)
+    };
+    Ok(Some((
+        version,
+        Contribution {
+            bucket,
+            amounts: vec![amount],
+            nulls: vec![null],
+        },
+    )))
+}
+
 /// METRIC-SNAPSHOT-ASOF-1: one subject's contributions, given its stored
 /// versions as `(version, values)` in any order. A time grouping (on the
 /// measure's own time property) cuts the window into its civil periods,
@@ -300,73 +419,22 @@ pub fn as_of(
     plan: &QuestionPlan,
     versions: &[(u64, RuntimeObject)],
 ) -> Result<Vec<(u64, Contribution)>, &'static str> {
-    let [sum] = plan.sums() else {
-        return Err(UNSUPPORTED_ENGINE);
-    };
-    if !sum.as_of {
-        return Err(UNSUPPORTED_ENGINE);
-    }
-    let parse = norn_expr::temporal::timestamp_ordering_key;
-    let window = &plan.question().time_window;
-    let start = parse(window.start.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
-    let end = parse(window.end.as_str()).map_err(|_time| UNSUPPORTED_ENGINE)?;
+    let spec = as_of_buckets(plan)?;
     let mut series = versions
         .iter()
-        .map(|(version, row)| {
-            Ok((
-                instant(plan, row, sum.time_property.as_str())?,
-                *version,
-                row,
-            ))
-        })
+        .map(|(version, row)| Ok((instant(plan, row, &spec.time_property)?, *version, row)))
         .collect::<Result<Vec<_>, &'static str>>()?;
     series.sort_by_key(|(at, version, _)| (*at, *version));
-    let dimensions = &plan.question().dimensions;
-    let timed: Vec<_> = dimensions.iter().filter(|d| d.grain.is_some()).collect();
-    let buckets = match timed.as_slice() {
-        [] => vec![(None, end)],
-        [dimension] if dimension.path.property == sum.time_property => {
-            periods(start, end, dimension.grain.ok_or(UNSUPPORTED_ENGINE)?)?
-        }
-        _ => return Err(UNSUPPORTED_ENGINE),
-    };
     let mut contributions = Vec::new();
-    for (label, bucket_end) in buckets {
+    for (label, bucket_end) in spec.buckets {
         let Some((_, version, row)) = series.iter().rev().find(|(at, ..)| *at < bucket_end) else {
             continue;
         };
-        if !matches_filters(plan, row, &plan.question().filters)?
-            || !matches_filters(plan, row, &sum.filters)?
+        if let Some(entry) =
+            project_as_of_bucket(plan, label.as_deref(), bucket_end, *version, row)?
         {
-            continue;
+            contributions.push(entry);
         }
-        let members = dimensions
-            .iter()
-            .map(|dimension| match (&label, dimension.grain) {
-                (Some(label), Some(_)) => Ok(RuntimeValue::from(label.clone())),
-                _ => Ok(value(plan, row, dimension.path.property.as_str())?.clone()),
-            })
-            .collect::<Result<Vec<_>, &'static str>>()?;
-        let bucket = match <[RuntimeValue; 1]>::try_from(members) {
-            Ok([one]) => one,
-            Err(members) if members.is_empty() => RuntimeValue::Null,
-            Err(members) => RuntimeValue::Array(members),
-        };
-        let measured = value(plan, row, sum.property.id.as_str())?;
-        let (amount, null) = if measured.is_null() {
-            (None, true)
-        } else {
-            let number = measured.as_decimal().ok_or(UNSUPPORTED_ENGINE)?;
-            (Some(coefficient(number).ok_or(UNSUPPORTED_ENGINE)?), false)
-        };
-        contributions.push((
-            *version,
-            Contribution {
-                bucket,
-                amounts: vec![amount],
-                nulls: vec![null],
-            },
-        ));
     }
     Ok(contributions)
 }

@@ -5,14 +5,15 @@
 )]
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ActionRoot, ObjectTypeName, RuntimeValue};
+use norn_ir::{ActionRoot, RuntimeValue};
+use serde_json::json;
 
 use crate::cell_host::{
     CellCommit, FactExpectation, FactKey, FactMutation, FactVersion, FactWrite, JsonObject,
     LinkKey, LinkReadExpectation, LinkReadTarget, PredicateQuery, PredicateReadExpectation,
     PredicateReadMember,
 };
-use crate::decision_commit::DecisionTurn;
+use crate::decision_commit::{DecisionTurn, TypeCatalog};
 use crate::observations::{LogicalTime, World};
 
 use super::approval::{PreparedCommit, bind_approved_intent};
@@ -94,144 +95,35 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
 
 
 
-/// a receipt pin on a supertype and a write of its concrete subtype
-/// are one expectation: the same version adds no read (reads stay disjoint
-/// from writes), another version is a stale read; an untouched object's pin
-/// is a new read.
 #[test]
 fn receipt_pins_merge_with_writes_by_canonical_identity() -> Result<(), serde_json::Error> {
-    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(serde_json::json!([
-        {"name": "receipt.Base"},
-        {"name": "receipt.Child", "extends": "receipt.Base"}
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"receipt.Base"},{"name":"receipt.Child","extends":"receipt.Base"}
     ]))?;
-    let catalog = crate::decision_commit::TypeCatalog::new(&types);
+    let catalog = TypeCatalog::new(&types);
     let writes = [FactWrite {
         key: FactKey::new("receipt.Child", "k"),
         expected: FactVersion(3),
-        mutation: FactMutation::Put {
-            values: JsonObject::new(),
-        },
+        mutation: FactMutation::Put { values: JsonObject::new() },
     }];
-    let pin = |key: &str, version| FactExpectation {
-        key: FactKey::new("receipt.Base", key),
-        expected: FactVersion(version),
-    };
-    let mut reads = Vec::new();
-    let merged =
-        super::receipt::merge_receipt_pins::<()>(&catalog, &[pin("k", 3)], &writes, &mut reads);
-    assert!(merged.is_ok());
-    assert_eq!(reads.len(), 0);
-    let stale =
-        super::receipt::merge_receipt_pins::<()>(&catalog, &[pin("k", 2)], &writes, &mut reads);
-    assert!(matches!(
-        stale,
-        Err(ActionRefusal::StalePreconditionRead { ref key, link: None })
-            if *key == FactKey::new("receipt.Base", "k")
-    ));
-    assert_eq!(reads.len(), 0);
-    let fresh =
-        super::receipt::merge_receipt_pins::<()>(&catalog, &[pin("other", 1)], &writes, &mut reads);
-    assert!(fresh.is_ok());
-    assert_eq!(reads, [pin("other", 1)]);
+    for (id, version, result) in [("k",3,Some(false)),("k",2,None),("other",1,Some(true))] {
+        let pin = FactExpectation { key:FactKey::new("receipt.Base",id),expected:FactVersion(version) };
+        let mut reads = Vec::new();
+        let merged = super::receipt::merge_receipt_pins::<()>(&catalog,std::slice::from_ref(&pin),&writes,&mut reads);
+        match result {
+            Some(added) => {
+                assert!(merged.is_ok());
+                assert_eq!(reads, if added { vec![pin] } else { Vec::new() });
+            }
+            None => {
+                assert!(matches!(merged,Err(ActionRefusal::StalePreconditionRead { key,link:None }) if key == pin.key));
+                assert_eq!(reads, []);
+            }
+        }
+    }
     Ok(())
 }
 
-/// The evidence a commit was decided on: its pinned parameters, fact reads,
-/// link reads and predicate memberships.
-type Evidence = (
-    Vec<ActionParameterPin>,
-    Vec<FactExpectation>,
-    Vec<LinkReadExpectation>,
-    Vec<PredicateReadExpectation>,
-);
-
-fn decided_on<'a>(
-    keys: &'a (FactKey, FactKey),
-    input: &'a JsonObject,
-    evidence: &'a Evidence,
-) -> PreparedCommit<'a> {
-    PreparedCommit {
-        target: &keys.0,
-        effective_input: input,
-        record: &keys.1,
-        parameter_pins: &evidence.0,
-        consumes: None,
-        reads: &evidence.1,
-        link_reads: &evidence.2,
-        predicate_reads: &evidence.3,
-        writes: &[],
-        links: &[],
-        effects: &[],
-        quantity: None,
-    }
-}
-
-/// The evidence of one commit, with each piece at the version `at` names:
-/// `[pinned, read, linked, member]`.
-fn evidence_at(setting: &FactKey, [pinned, read, linked, member]: [u64; 4]) -> Evidence {
-    let owner = LinkKey::new(setting.clone(), "owner", FactKey::new("test.Owner", "W-1"));
-    let selected = PredicateQuery {
-        object_type: ObjectTypeName("test.Setting".to_owned()),
-        filter: BTreeMap::new(),
-        window: None,
-    };
-    (
-        vec![ActionParameterPin {
-            entry: "rate".to_owned(),
-            setting_key: "test.rate".to_owned(),
-            effective_at: "2026-06-30T00:00:00Z".to_owned(),
-            setting: setting.clone(),
-            version: pinned,
-            digest: format!("sha256:{}", "0".repeat(64)),
-        }],
-        vec![FactExpectation {
-            key: setting.clone(),
-            expected: FactVersion(read),
-        }],
-        vec![LinkReadExpectation {
-            source: setting.clone(),
-            link: "owner".to_owned(),
-            targets: vec![LinkReadTarget {
-                key: owner,
-                version: FactVersion(linked),
-            }],
-        }],
-        vec![PredicateReadExpectation {
-            predicate: selected,
-            members: vec![PredicateReadMember {
-                key: setting.clone(),
-                version: FactVersion(member),
-            }],
-        }],
-    )
-}
-
-/// A call of `action` with no input, on a fixed turn.
-fn bind_call(action: &ActionRoot) -> ActionCall<'_> {
-    ActionCall {
-        action,
-        action_artifact_id: "test.bind.action",
-        action_version: "1.0.0",
-        scope: BTreeMap::new(),
-        actor: "operator".to_owned(),
-        approved_intent: None,
-        input: JsonObject::new(),
-        idempotency_key: "bind-1".to_owned(),
-        object_type: None,
-        turn: DecisionTurn {
-            id: "turn-bind".to_owned(),
-            now: LogicalTime::from_millis(1_000),
-            world: World::Main,
-            consumes: None,
-        },
-        trace: None,
-    }
-}
-
-/// AUTH-INDEPENDENT-PERSON, exhaustive over the evidence a commit was
-/// decided on: with everything else equal, a changed pinned parameter, fact
-/// read, link read or predicate membership alone is another prepared commit,
-/// and a commit under the unchanged one's approval is refused.
 #[test]
 fn approved_intent_binds_each_piece_of_decision_evidence() {
     let action: ActionRoot = serde_json::from_str(
@@ -240,29 +132,48 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
           "outputSchema":{"type":"object","properties":{},"additionalProperties":false}}"#,
     )
     .expect("action");
-    let call = bind_call(&action);
-    let setting = FactKey::new("test.Setting", "S-1");
-    let keys = (
-        FactKey::new("test.Order", "O-1"),
-        FactKey::new(ACTION_CALL_TYPE, "test.bind/bind-1"),
-    );
-    let evidence: Vec<Evidence> = [
-        [1, 1, 1, 1],
-        [2, 1, 1, 1],
-        [1, 2, 1, 1],
-        [1, 1, 2, 1],
-        [1, 1, 1, 2],
-    ]
-    .into_iter()
-    .map(|at| evidence_at(&setting, at))
-    .collect();
-    let digests: Vec<String> = evidence
+    let call = ActionCall {
+        action:&action, action_artifact_id:"test.bind.action",action_version:"1.0.0",
+        scope:BTreeMap::new(),actor:"operator".into(),approved_intent:None,input:JsonObject::new(),
+        idempotency_key:"bind-1".into(),object_type:None,
+        turn:DecisionTurn { id:"turn-bind".into(),now:LogicalTime::from_millis(1000),world:World::Main,consumes:None },
+        trace:None,
+    };
+    let setting = FactKey::new("test.Setting","S-1");
+    let target = FactKey::new("test.Order","O-1");
+    let record = FactKey::new(ACTION_CALL_TYPE,"test.bind/bind-1");
+    let base = PreparedCommit {
+        target:&target,effective_input:&call.input,record:&record,consumes:None,
+        parameter_pins:&[],reads:&[],link_reads:&[],predicate_reads:&[],writes:&[],links:&[],effects:&[],quantity:None,
+    };
+    let fixtures = [None,Some(0),Some(1),Some(2),Some(3)].map(|changed| {
+        let version = |index| 1 + u64::from(changed == Some(index));
+        let parameter = [ActionParameterPin {
+            entry:"rate".into(),setting_key:"test.rate".into(),effective_at:"2026-06-30T00:00:00Z".into(),
+            setting:setting.clone(),version:version(0),digest:format!("sha256:{}","0".repeat(64)),
+        }];
+        let fact = [FactExpectation { key:setting.clone(),expected:FactVersion(version(1)) }];
+        let link = [LinkReadExpectation {
+            source:setting.clone(),link:"owner".into(),targets:vec![LinkReadTarget {
+                key:LinkKey::new(setting.clone(),"owner",FactKey::new("test.Owner","W-1")),version:FactVersion(version(2)),
+            }],
+        }];
+        let predicate = [PredicateReadExpectation {
+            predicate:PredicateQuery { object_type:setting.object_type.clone(),filter:BTreeMap::new(),window:None },
+            members:vec![PredicateReadMember { key:setting.clone(),version:FactVersion(version(3)) }],
+        }];
+        (parameter,fact,link,predicate)
+    });
+    let preparations = fixtures.each_ref().map(|(pins,reads,links,predicates)| PreparedCommit {
+        parameter_pins:pins,reads,link_reads:links,predicate_reads:predicates,..base
+    });
+    let digests: Vec<String> = preparations
         .iter()
         .map(|decided| {
             let mut slot = None;
             let captured = bind_approved_intent::<()>(
                 &call,
-                &decided_on(&keys, &call.input, decided),
+                decided,
                 Some(&mut slot),
             );
             assert!(matches!(captured, Err(ActionRefusal::TargetNotFound)));
@@ -271,15 +182,15 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
         .collect();
     assert_eq!(
         digests.iter().collect::<BTreeSet<_>>().len(),
-        evidence.len()
+        preparations.len()
     );
     let approved = ActionCall {
         approved_intent: digests.first().cloned(),
         ..call.clone()
     };
-    for (index, decided) in evidence.iter().enumerate() {
+    for (index, decided) in preparations.iter().enumerate() {
         let bound =
-            bind_approved_intent::<()>(&approved, &decided_on(&keys, &call.input, decided), None);
+            bind_approved_intent::<()>(&approved, decided, None);
         if index == 0 {
             assert!(bound.is_ok(), "{bound:?}");
         } else {
@@ -291,156 +202,52 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
     }
 }
 
-fn hr_create_types() -> Vec<norn_ir::ObjectTypeDef> {
-    serde_json::from_value(serde_json::json!([
-        {
-            "name": "hr.Person",
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "status", "type": {"kind": "text"}},
-                {"id": "department", "type": {"kind": "text"}},
-                {"id": "national_id", "type": {"kind": "text"}}
-            ]
-        },
-        {
-            "name": "hr.Employee",
-            "extends": "hr.Person",
-            "properties": [
-                {"id": "badge", "type": {"kind": "text"}},
-                {"id": "computed_summary", "type": {"kind": "text"}, "computed": "self.national_id"}
-            ]
-        },
-        {
-            "name": "hr.LeaveRequest",
-            "identity": [{"name": "primary", "properties": ["id"]}],
-            "properties": [
-                {"id": "id", "type": {"kind": "text"}},
-                {"id": "days", "type": {"kind": "integer"}}
-            ],
-            "links": [{
-                "id": "employee",
-                "target": "hr.Person",
-                "inverse": "leave_requests",
-                "cardinality": {"to": "one", "from": "many"}
-            }]
-        }
-    ]))
-    .expect("types")
-}
-
-fn hr_create_action(
-    preconditions: &serde_json::Value,
-    slice: &serde_json::Value,
-    create_links: &serde_json::Value,
-) -> ActionRoot {
-    serde_json::from_value(serde_json::json!({
-        "actionId": "hr.submit_leave",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "id": {"type": "string"},
-                "employee_id": {"type": "string"},
-                "days": {"type": "integer"}
-            },
-            "required": ["id", "employee_id", "days"]
-        },
-        "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
-        "slice": slice,
-        "preconditions": preconditions,
-        "createLinks": create_links,
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectIdField": "id",
-            "objectKind": "hr.LeaveRequest",
-            "entityArtifactId": "hr.LeaveRequest.entity",
-            "entityArtifactVersion": "1.0.0",
-            "writeMode": {"kind": "create_only"}
-        }
-    }))
-    .expect("action")
-}
-
-fn hr_law(id: &str, subject: &str, expression: &str) -> norn_ir::ArtifactEnvelope {
-    serde_json::from_value(serde_json::json!({
-        "artifactId": format!("hr.{id}.law"),
-        "version": "1.0.0",
-        "kind": "law",
-        "name": id,
-        "namespace": "hr",
-        "irVersion": "0.1",
-        "lifecycle": "draft",
-        "dependencies": [],
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "provenance": {"source": "system", "sourcePath": "test"},
-        "payload": {
-            "id": id,
-            "lawVersion": "0.1",
-            "modality": {"kind": "always"},
-            "owner": "hr",
-            "provenance": {"source": "system", "sourcePath": "test"},
-            "rationale": id,
-            "response": {"kind": "predicate", "expression": expression},
-            "scope": {"objectTypes": [subject], "root": {"kind": "entity", "id": subject}},
-            "severity": "error",
-            "subject": subject
-        }
-    }))
-    .expect("law")
-}
-
-
-
 #[test]
-fn create_slice_property_reads_fails_closed_on_whole_object_computed_and_inverse_laws() {
-    let types = hr_create_types();
-    let target = FactKey::new("hr.LeaveRequest", "L1");
-    let catalog = crate::decision_commit::TypeCatalog::new(&types);
-    let emp_slice = serde_json::json!([
-        {"name": "emp", "objectType": "hr.Employee", "key": {"property": {"from": "input", "property": "employee_id"}}}
-    ]);
-    for precond in [
-        serde_json::json!(["slice.emp != null"]),
-        serde_json::json!(["slice.emp.computed_summary != ''"]),
+fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
+    let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
+        {"name":"hr.Person","identity":[{"name":"primary","properties":["id"]}],"properties":[
+            {"id":"id","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"}}
+        ]},
+        {"name":"hr.Employee","extends":"hr.Person","properties":[
+            {"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}
+        ]},
+        {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[
+            {"id":"id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}}
+        ],"links":[{"id":"employee","target":"hr.Person","inverse":"leave_requests",
+            "cardinality":{"to":"one","from":"many"}}]}
+    ])).expect("types");
+    let provenance = json!({"source":"system","sourcePath":"test"});
+    let law = serde_json::from_value(json!({
+        "artifactId":"hr.person_leave_cap.law","version":"1.0.0","kind":"law","name":"cap",
+        "namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],
+        "scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":provenance,
+        "payload":{"id":"person_leave_cap","lawVersion":"0.1","modality":{"kind":"always"},
+            "owner":"hr","provenance":provenance,"rationale":"cap","response":{
+                "kind":"predicate","expression":"sum(map(self.leave_requests, #.days)) <= 30"},
+            "scope":{"objectTypes":["hr.Person"],"root":{"kind":"entity","id":"hr.Person"}},
+            "severity":"error","subject":"hr.Person"}
+    })).expect("law");
+    let mut scoped_link = json!({"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"});
+    scoped_link["source"] = json!({"objectType":"hr.LeaveRequest","idField":"id"});
+    let target = FactKey::new("hr.LeaveRequest","L1");
+    for (guard, ty, links, laws) in [
+        (Some("slice.emp != null"),"hr.Employee",json!([]),&[][..]),
+        (Some("slice.emp.summary != ''"),"hr.Employee",json!([]),&[][..]),
+        (None,"hr.Employee",json!([scoped_link]),&[][..]),
+        (None,"hr.Person",json!([{"link":"employee","targetType":"hr.Person","targetIdField":"employee_id"}]),std::slice::from_ref(&law)),
     ] {
-        let action = hr_create_action(&precond, &emp_slice, &serde_json::json!([]));
-        assert!(super::receipt::create_slice_property_reads(&catalog, &action, &target).is_none());
+        let catalog = TypeCatalog::new(&types).with_governing_laws(laws);
+        let guards:Vec<_> = guard.into_iter().collect();
+        let action = serde_json::from_value(json!({
+            "actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["id","employee_id","days"],
+                "properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"}}},
+            "outputSchema":{"type":"object","additionalProperties":false,"properties":{}},
+            "slice":[{"name":"emp","objectType":ty,"key":{"property":{"from":"input","property":"employee_id"}}}],
+            "preconditions":guards,"createLinks":links,
+            "effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest",
+                "entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}
+        })).expect("action");
+        assert!(super::receipt::create_slice_property_reads(&catalog,&action,&target).is_none());
     }
-    let sourced_link = hr_create_action(
-        &serde_json::json!([]),
-        &emp_slice,
-        &serde_json::json!([{
-            "source": {"objectType": "hr.LeaveRequest", "idField": "id"},
-            "link": "employee",
-            "targetType": "hr.Employee",
-            "targetIdField": "employee_id"
-        }]),
-    );
-    assert!(
-        super::receipt::create_slice_property_reads(&catalog, &sourced_link, &target).is_none()
-    );
-    let inverse_law = hr_law(
-        "person_leave_cap",
-        "hr.Person",
-        "sum(map(self.leave_requests, #.days)) <= 30",
-    );
-    let inverse_catalog = crate::decision_commit::TypeCatalog::new(&types)
-        .with_governing_laws(std::slice::from_ref(&inverse_law));
-    let empty_precond = hr_create_action(
-        &serde_json::json!([]),
-        &serde_json::json!([
-            {"name": "emp", "objectType": "hr.Person", "key": {"property": {"from": "input", "property": "employee_id"}}}
-        ]),
-        &serde_json::json!([
-            {"link": "employee", "targetType": "hr.Person", "targetIdField": "employee_id"}
-        ]),
-    );
-    assert!(
-        super::receipt::create_slice_property_reads(&inverse_catalog, &empty_precond, &target)
-            .is_none()
-    );
 }

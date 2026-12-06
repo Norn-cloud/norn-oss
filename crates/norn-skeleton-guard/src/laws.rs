@@ -15,7 +15,7 @@ use crate::{Violation, violation};
 
 const MANIFEST: &str = "LAWS.toml";
 /// Existing Rust admission APIs share the spelling of the proof primitive.
-const ADMIT_BASELINE: &str = include_str!("../law-admit-baseline.json");
+const ADMIT_BASELINE_PATH: &str = "crates/norn-skeleton-guard/law-admit-baseline.json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,8 +137,13 @@ fn tokens(source: &str) -> Vec<&str> {
 }
 
 fn check_escapes(root: &Path, findings: &mut Vec<Violation>) -> Result<(), String> {
-    let mut baseline: BTreeMap<String, usize> =
-        serde_json::from_str(ADMIT_BASELINE).map_err(|err| err.to_string())?;
+    let baseline_path = root.join(ADMIT_BASELINE_PATH);
+    let mut baseline: BTreeMap<String, usize> = if baseline_path.exists() {
+        let text = read(&baseline_path)?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())?
+    } else {
+        BTreeMap::new()
+    };
     for entry in WalkDir::new(root.join("crates"))
         .into_iter()
         .filter_entry(|entry| entry.file_name() != "target" && entry.file_name() != "node_modules")

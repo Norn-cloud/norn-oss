@@ -170,45 +170,28 @@ fn ref_rec(c: &CommandCell, prior: usize, k: &FK, own: &IO, inv: &str, att: &str
         if key == k && owner == own && id.as_str() == inv && !message.is_empty() && attempt_id == att)
     );
 }
-fn mk_act(id: &str, ty: &str, id_f: &str, props: Value, req: &[&str], tr: bool) -> ActionRoot {
-    let kind = if tr {
-        "fire_transition"
-    } else {
-        "upsert_input_object"
-    };
-    let mut eff = json!({"kind":kind,"objectIdField":id_f,"objectKind":ty,"entityArtifactId":format!("{ty}.entity"),"entityArtifactVersion":"1.0.0"});
-    let ch: &[&str] = if tr {
-        eff["lifecycle"] = json!("status");
-        eff["transition"] = json!("approve");
-        &["modified"]
-    } else {
-        &["created", "modified"]
-    };
-    let ws: Vec<_> = ch
-        .iter()
-        .map(|c| json!({"entityKind": ty, "change": c}))
-        .collect();
-    let dt = ty.rsplit('.').next().unwrap();
-    jv(
-        json!({"actionId":id,"scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"ledgerCategory":"invariant.test","inputSchema":closed_schema(props,req),"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"writes":ws,"effectProgram":eff,"commands":[{"connector":"test","operation":"submit","doctype":dt,"name":format!("input.{id_f}"),"fields":{}}]}),
-    )
-}
 fn item_act(kind: &str) -> ActionRoot {
-    let tr = kind == "fire_transition";
-    let p = if tr {
-        j(r#"{"item_id":{"type":"string"}}"#)
+    let mut effect = json!({"kind":kind,"objectIdField":"item_id","objectKind":ITEM,
+        "entityArtifactId":"invariant.Item.entity","entityArtifactVersion":"1.0.0"});
+    let mut input = json!({"item_id":{"type":"string"}});
+    let mut writes = vec![json!({"entityKind":ITEM,"change":"modified"})];
+    if kind == "fire_transition" {
+        effect["lifecycle"] = json!("status");
+        effect["transition"] = json!("approve");
     } else {
-        j(r#"{"item_id":{"type":"string"},"amount":{"type":"integer"},"status":{"type":"string"}}"#)
-    };
-    mk_act(
-        &format!("invariant.{kind}"),
-        ITEM,
-        "item_id",
-        p,
-        &["item_id"],
-        tr,
-    )
+        writes.push(json!({"entityKind":ITEM,"change":"created"}));
+        input["amount"] = json!({"type":"integer"});
+        input["status"] = json!({"type":"string"});
+    }
+    jv(json!({
+        "actionId":format!("invariant.{kind}"),"scopeRequired":["orgId","environmentId"],
+        "idempotent":false,"ledgered":true,"ledgerCategory":"invariant.test",
+        "inputSchema":closed_schema(input,&["item_id"]),"outputSchema":crate::support::scalar_schema(&[]),
+        "writes":writes,"effectProgram":effect,
+        "commands":[{"connector":"test","operation":"submit","doctype":"Item","name":"input.item_id","fields":{}}]
+    }))
 }
+
 fn acall<'a>(action: &'a ActionRoot, input: Value, ik: &str, tid: &str) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -291,33 +274,25 @@ fn mk_lk(s: &FK, l: &str, t: &FK) -> LinkWrite {
 }
 fn link_adm(def: ObjectTypeDef, vals: JsonObject, exp: Option<&JsonObject>) {
     let ty_name = def.name.as_str();
-    let (src, tgt, sd) = (fk(ty_name, "s"), fk(ty_name, "t"), fk(ty_name, "sd"));
+    let [src, tgt, side] = ["s", "t", "side"].map(|id| fk(ty_name, id));
     let lk = LinkKey::new(src.clone(), "related", tgt.clone());
     let mut host = new_cell().with_types(vec![def]);
     host.commit(empty_cr([src.clone(), tgt.clone()])).unwrap();
-    let bef = [&src, &tgt].map(|k| host.load(k).unwrap());
-    let ws = vec![put_fact(sd.clone(), FV::ABSENT, JsonObject::new())];
-    let ls = vec![crate::support::add_link(lk.clone(), FV::ABSENT, vals)];
-    let res = host.commit(commit_writes_and_links(ws, ls));
-    if exp.is_some() {
-        assert_eq!(
-            (
-                res.unwrap().written.len(),
-                host.load(&sd).unwrap().exists(),
-                host.ledger().len()
-            ),
-            (1, true, 2)
-        );
+    let bef = [&src, &tgt].map(|key| host.load(key).unwrap());
+    let res = host.commit(commit_writes_and_links(
+        vec![put_fact(side.clone(), FV::ABSENT, JsonObject::new())],
+        vec![crate::support::add_link(lk.clone(), FV::ABSENT, vals)],
+    ));
+    let admitted = exp.is_some();
+    if admitted {
+        assert_eq!(res.unwrap().written.len(), 1);
     } else {
-        assert_eq!(
-            (
-                res.unwrap_err().code(),
-                host.load(&sd).unwrap().exists(),
-                host.ledger().len()
-            ),
-            ("commit.effective_values", false, 1)
-        );
+        assert_eq!(res.unwrap_err().code(), "commit.effective_values");
     }
+    assert_eq!(
+        (host.load(&side).unwrap().exists(), host.ledger().len()),
+        (admitted, 1 + usize::from(admitted))
+    );
     assert_eq!(host.load_link(&lk).unwrap().values.as_ref(), exp);
     assert_eq!([&src, &tgt].map(|k| host.load(k).unwrap()), bef);
     assert_eq!(host.outbox().len(), 0);
@@ -609,32 +584,21 @@ fn history_observed_fuel_and_property_pins() {
             cat1.classify_data_quality_rule(&rref).unwrap(),
             DQC::Builtin
         );
-        assert_eq!(
-            TypeCatalog::new([&td1])
-                .with_interfaces([&iface1])
-                .with_property_types(&pfix(s2, "0").2)
-                .classify_data_quality_rule(&rref)
-                .unwrap(),
-            DQC::Unverified
-        );
-        assert_eq!(
-            TypeCatalog::new([&td1])
-                .with_interfaces([&iface1])
-                .with_property_types(&pfix(s1, "1").2)
-                .classify_data_quality_rule(&rref)
-                .unwrap(),
-            DQC::Unverified
-        );
-        let mut ci = iface1.clone();
-        ci.properties[0].constraints.max = Some(norn_ir::DecimalLiteral("9".into()));
-        assert_eq!(
-            TypeCatalog::new([&td1])
-                .with_interfaces([&ci])
-                .with_property_types(&pts1)
-                .classify_data_quality_rule(&rref)
-                .unwrap(),
-            DQC::Unverified
-        );
+        let mut adjusted = iface1.clone();
+        adjusted.properties[0].constraints.max = Some(norn_ir::DecimalLiteral("9".into()));
+        for (iface, types) in [
+            (&iface1, pfix(s2, "0").2),
+            (&iface1, pfix(s1, "1").2),
+            (&adjusted, pts1.clone()),
+        ] {
+            let changed = TypeCatalog::new([&td1])
+                .with_interfaces([iface])
+                .with_property_types(&types);
+            assert_eq!(
+                changed.classify_data_quality_rule(&rref).unwrap(),
+                DQC::Unverified
+            );
+        }
         assert_eq!(
             cat1.classify_data_quality_rule(&DQR::Builtin {
                 id: norn_kernel::decision_commit::PROPERTY_DOMAIN_RULE_ID.into(),
@@ -647,62 +611,40 @@ fn history_observed_fuel_and_property_pins() {
     .run();
 }
 
-struct EmptyView;
-impl CommitView for EmptyView {
-    type Error = Infallible;
-    fn version(&self, _: &FK) -> Result<FV, Infallible> {
-        Ok(FV::ABSENT)
-    }
-    fn concrete(&self, _: &FK) -> Result<Option<OTN>, Infallible> {
-        Ok(None)
-    }
-    fn link_version(&self, _: &LinkKey) -> Result<FV, Infallible> {
-        Ok(FV::ABSENT)
-    }
-    fn links_of(&self, _: &FK) -> Result<Vec<LinkKey>, Infallible> {
-        Ok(Vec::new())
-    }
-    fn object_values(&self, _: &FK) -> Result<Option<JsonObject>, Infallible> {
-        Ok(None)
-    }
-    fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
-        Ok(false)
-    }
-}
-struct StoredDoc(u64);
+struct StoredDoc(Option<u64>);
 impl CommitView for StoredDoc {
     type Error = Infallible;
     fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
-        Ok(true)
+        Ok(self.0.is_some())
     }
     fn version(&self, k: &FK) -> Result<FV, Infallible> {
-        Ok(if matches!(k.key.as_str(), "d" | "l") {
+        Ok(if self.0.is_some() && matches!(k.key.as_str(), "d" | "l") {
             FV(1)
         } else {
             FV::ABSENT
         })
     }
     fn concrete(&self, k: &FK) -> Result<Option<OTN>, Infallible> {
-        Ok(match k.key.as_str() {
-            "d" => Some(OTN(SDOC.into())),
-            "l" => Some(OTN(SLINE.into())),
+        Ok(match (self.0, k.key.as_str()) {
+            (Some(_), "d") => Some(OTN(SDOC.into())),
+            (Some(_), "l") => Some(OTN(SLINE.into())),
             _ => None,
         })
     }
     fn link_version(&self, _: &LinkKey) -> Result<FV, Infallible> {
-        Ok(FV(self.0))
+        Ok(FV(self.0.unwrap_or_default()))
     }
     fn links_of(&self, k: &FK) -> Result<Vec<LinkKey>, Infallible> {
-        Ok(if matches!(k.key.as_str(), "d" | "l") {
+        Ok(if self.0.is_some() && matches!(k.key.as_str(), "d" | "l") {
             vec![LinkKey::new(fk(LINE, "l"), "doc", fk(DOC, "d"))]
         } else {
             Vec::new()
         })
     }
     fn object_values(&self, k: &FK) -> Result<Option<JsonObject>, Infallible> {
-        Ok(match k.key.as_str() {
-            "d" => Some(j(r#"{"limit":3}"#)),
-            "l" => Some(j(r#"{"amount":1}"#)),
+        Ok(match (self.0, k.key.as_str()) {
+            (Some(_), "d") => Some(j(r#"{"limit":3}"#)),
+            (Some(_), "l") => Some(j(r#"{"amount":1}"#)),
             _ => None,
         })
     }
@@ -788,25 +730,12 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         *l.pointer_mut(fld).unwrap() = val;
         let ls: [ArtifactEnvelope; 1] = [jv(l)];
         let (k, v) = (fk(ITEM, "v"), j(r#"{"item_id":"v","amount":1}"#));
+        let catalog = TypeCatalog::new([&qt]).with_governing_laws(&ls);
+        let evaluated = governing_laws::evaluate(&catalog, &k, &v, &mut TurnFuel::default());
+        let committed = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
         assert_eq!(
-            governing_laws::evaluate(
-                &TypeCatalog::new([&qt]).with_governing_laws(&ls),
-                &k,
-                &v,
-                &mut TurnFuel::default()
-            )
-            .unwrap_err()
-            .code(),
-            code
-        );
-        assert_eq!(
-            cell()
-                .with_types(vec![qt.clone()])
-                .with_governing_laws(ls.to_vec())
-                .commit(create_commit(k, v))
-                .unwrap_err()
-                .code(),
-            code
+            (evaluated.unwrap_err().code(), committed.unwrap_err().code()),
+            (code, code)
         );
     }
 
@@ -1230,7 +1159,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             let aud = norn_kernel::check_commit_with_audit(
                 &create_commit::<FactEvent, JsonObject, JsonObject>(ak.clone(), av),
                 &norn_kernel::CommitModel::new(&c),
-                &EmptyView,
+                &StoredDoc(None),
             )?;
             assert_eq!(&aud.applied_exceptions[0].subject, &ak);
             assert_eq!(
@@ -1420,7 +1349,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             &src_prov(),
         );
         cm.reads.push(pin.clone());
-        au.refresh_link_findings(&c, &mut cm, &StoredDoc(1))?;
+        au.refresh_link_findings(&c, &mut cm, &StoredDoc(Some(1)))?;
         let r = oc.commit_observed(cm, au);
         if sh {
             assert!(r.is_ok() && !last_f(&oc).is_empty());
@@ -1448,7 +1377,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         norn_kernel::check_commit(
             &ov_cm,
             &norn_kernel::CommitModel::new(&TypeCatalog::new(&dts).with_governing_laws(&ov_laws)),
-            &StoredDoc(u64::MAX)
+            &StoredDoc(Some(u64::MAX))
         ),
         Err(CE::Overflow)
     );
@@ -1551,49 +1480,32 @@ fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
         "test.Doc",
         "sum(map(self.effects, #.amount)) != 0",
     );
-    let mut cell = law_cell(types.clone(), vec![inv_bal.clone()]);
-    assert!(
-        cell.commit(commit_writes_and_links(
-            vec![
-                pnew("test.Doc", "d1", json!({})),
-                pnew("test.Debit", "z", json!({"amount":100})),
-                pnew("test.Credit", "z", json!({"amount":-100}))
-            ],
-            vec![
-                mk_lk(&fk("test.Debit", "z"), "doc", &fk("test.Doc", "d1")),
-                mk_lk(&fk("test.Credit", "z"), "doc", &fk("test.Doc", "d1"))
-            ]
-        ))
-        .is_ok()
-    );
-    let mut col_cell = law_cell(types, vec![inv_bal]);
-    let Err(CE::Law {
-        reason: LEE::Violated(f),
-        ..
-    }) = col_cell.commit(commit_writes_and_links(
-        vec![
-            pnew("test.Doc", "d2", json!({})),
-            pnew("test.Debit", "z", json!({"amount":100})),
-            pnew("test.Credit", "z", json!({"amount":-100})),
-            pnew("test.Debit", "test.Credit/z", json!({"amount":10})),
-        ],
-        vec![
-            mk_lk(&fk("test.Debit", "z"), "doc", &fk("test.Doc", "d2")),
-            mk_lk(&fk("test.Credit", "z"), "doc", &fk("test.Doc", "d2")),
-            mk_lk(
-                &fk("test.Debit", "test.Credit/z"),
-                "doc",
-                &fk("test.Doc", "d2"),
-            ),
-        ],
-    ))
-    else {
-        panic!("expected unbalanced multi-inverse violation")
-    };
-    assert_eq!(
-        f.links.len(),
-        3,
-        "collision-free pins must retain all 3 rows: {:?}",
-        f.links
-    );
+    for colliding in [false, true] {
+        let doc = fk("test.Doc", "d");
+        let mut writes = vec![pnew("test.Doc", "d", json!({}))];
+        let mut edges = Vec::new();
+        let balanced = [("test.Debit", "z", 100), ("test.Credit", "z", -100)];
+        for (ty, id, amount) in
+            balanced
+                .into_iter()
+                .chain(colliding.then_some(("test.Debit", "test.Credit/z", 10)))
+        {
+            writes.push(pnew(ty, id, json!({"amount":amount})));
+            edges.push(mk_lk(&fk(ty, id), "doc", &doc));
+        }
+        let result = law_cell(types.clone(), vec![inv_bal.clone()])
+            .commit(commit_writes_and_links(writes, edges));
+        if colliding {
+            let Err(CE::Law {
+                reason: LEE::Violated(finding),
+                ..
+            }) = result
+            else {
+                panic!("expected unbalanced multi-inverse violation: {result:?}");
+            };
+            assert_eq!(finding.links.len(), 3);
+        } else {
+            assert!(result.is_ok());
+        }
+    }
 }

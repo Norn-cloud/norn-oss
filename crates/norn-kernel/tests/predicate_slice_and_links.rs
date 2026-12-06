@@ -369,17 +369,17 @@ fn assert_batch(cell: &Cell, count: usize, roles: &[(&str, &str, &str)], committ
 #[test]
 fn predicate_slice_phantoms_and_combined_link_budget() {
     let types = types();
-    let roles = [("for_agent", AGENT, "A1"), ("for_plan", PLAN, "P1")];
+    let endpoints = [("for_agent", AGENT, "A1"), ("for_plan", PLAN, "P1")];
     for (count, two_roles) in [(10, true), (18, false)] {
         let rules = [batch_rule(count, two_roles)];
         let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
         let action = action(50, true, true);
-        let call = standard_call(&action);
+        let invocation = standard_call(&action);
         let mut cell = seeded(&types);
-        let result = commit_action(&mut cell, &catalog, &call, &ALLOW);
+        let result = commit_action(&mut cell, &catalog, &invocation, &ALLOW);
         if two_roles {
             assert!(matches!(result, Ok(ActionOutcome::Committed { .. })));
-            assert_batch(&cell, count, &roles, true);
+            assert_batch(&cell, count, &endpoints, true);
         } else {
             assert!(matches!(
                 result,
@@ -401,7 +401,7 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
                     max_timers: 32,
                 },
             );
-            commit_action_with_meter(&mut cell, &catalog, &call, &ALLOW, &mut meter).unwrap();
+            commit_action_with_meter(&mut cell, &catalog, &invocation, &ALLOW, &mut meter).unwrap();
             assert_eq!(meter.used().events, 38);
         }
     }
@@ -417,7 +417,7 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
         commit_action(&mut cell, &catalog, &overlap, &ALLOW),
         Err(ActionRefusal::PreconditionFailed { reason: None, .. })
     ));
-    assert_batch(&cell, 1, &roles[..1], false);
+    assert_batch(&cell, 1, &endpoints[..1], false);
     for (date, start, end, stale) in [
         ("2026-11-23", "11:15", "11:45", true),
         ("2026-11-23", "14:00", "15:00", true),
@@ -434,7 +434,7 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
         } else {
             assert!(matches!(result, Ok(ActionOutcome::Committed { .. })));
         }
-        assert_batch(&host.cell(), 3, &roles[..1], !stale);
+        assert_batch(&host.cell(), 3, &endpoints[..1], !stale);
     }
 }
 
@@ -579,7 +579,7 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         assert_batch(&cell, 1, &[], false);
     }
     let action = action(50, true, false);
-    let call = standard_call(&action);
+    let invocation = standard_call(&action);
     let edge = LinkKey::new(fk(ITEM, "C0"), "for_agent", fk(AGENT, "A1"));
     for op in LinkChangeOp::ALL {
         let mut cell = seeded(&types);
@@ -600,7 +600,7 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         let result = commit_action(
             &mut cell,
             &catalog,
-            &call,
+            &invocation,
             &Authority {
                 read_only: true,
                 ..ALLOW
@@ -626,14 +626,6 @@ fn change(
     (target_type, target): (&str, &str),
 ) -> Value {
     json!({"op":op,"sourceType":ty,"sourceKey":source,"link":role,"targetType":target_type,"targetKey":target})
-}
-
-fn doc_link(role: &str, target: &str, values: Option<Value>) -> Value {
-    let mut link = change("add", (DOCUMENT, "N1"), role, (DOCUMENT, target));
-    if let Some(values) = values {
-        link["values"] = values;
-    }
-    link
 }
 
 #[test]
@@ -667,69 +659,53 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     }
     let turn = main_turn("invalid-links", 1000);
     let docs = load_slice(&cell, ["N1", "N2"].map(|id| fk(DOCUMENT, id))).unwrap();
-    for (role, values) in [
-        ("annotated", json!({"role":"owner","sneaky":"injected"})),
-        ("annotated", json!({"role":"owner","computed_tag":"forged"})),
-        ("bare", json!({"unexpected":1})),
-    ] {
-        assert_eq!(
-            commit_decision(
-                &mut cell,
-                &catalog,
-                &docs,
-                &turn,
-                &output(&[doc_link(role, "N2", Some(values))])
-            )
-            .unwrap_err()
-            .code(),
-            INVALID
-        );
-    }
-    let mut slice = load_slice(&cell, [fk("hier.Base", "B1"), fk("hier.Parent", "P1")]).unwrap();
-    slice.insert(
+    let mut hierarchy =
+        load_slice(&cell, [fk("hier.Base", "B1"), fk("hier.Parent", "P1")]).unwrap();
+    hierarchy.insert(
         fk("hier.OwnedSub", "O1"),
         FactState {
             version: FactVersion(1),
             values: Some(rec(json!({"id":"O1","seq":1}))),
         },
     );
+    let parent = ("hier.Parent", "P1");
+    let owned = ("hier.OwnedSub", "O1");
+    let mut cases = vec![
+        (
+            &hierarchy,
+            true,
+            change("remove", ("hier.Base", "B1"), "peer", ("hier.Base", "B2")),
+        ),
+        (
+            &hierarchy,
+            true,
+            change("remove", ("hier.Sub", "B1"), "peer", ("hier.Base", "B1")),
+        ),
+    ];
+    for op in ["add", "remove"] {
+        cases.push((
+            &hierarchy,
+            true,
+            change(op, parent, "related", ("hier.Base", "O1")),
+        ));
+        cases.push((&hierarchy, true, change(op, parent, "children", owned)));
+    }
     let mut spy = HookCell::new(cell);
-    for (op, source, role, target) in [
-        ("remove", ("hier.Base", "B1"), "peer", ("hier.Base", "B2")),
-        ("remove", ("hier.Sub", "B1"), "peer", ("hier.Base", "B1")),
-        ("add", ("hier.Parent", "P1"), "related", ("hier.Base", "O1")),
-        (
-            "remove",
-            ("hier.Parent", "P1"),
-            "related",
-            ("hier.Base", "O1"),
-        ),
-        (
-            "add",
-            ("hier.Parent", "P1"),
-            "children",
-            ("hier.OwnedSub", "O1"),
-        ),
-        (
-            "remove",
-            ("hier.Parent", "P1"),
-            "children",
-            ("hier.OwnedSub", "O1"),
-        ),
+    for (role, values) in [
+        ("annotated", json!({"role":"owner","sneaky":"injected"})),
+        ("annotated", json!({"role":"owner","computed_tag":"forged"})),
+        ("bare", json!({"unexpected":1})),
     ] {
-        let result = commit_decision(
-            &mut spy,
-            &catalog,
-            &slice,
-            &turn,
-            &output(&[change(op, source, role, target)]),
-        );
-        assert_eq!(
-            result.unwrap_err().code(),
-            INVALID,
-            "{op} {source:?} {role} {target:?}"
-        );
-        assert_eq!(spy.link_loads(), 0);
+        let mut proposed = change("add", (DOCUMENT, "N1"), role, (DOCUMENT, "N2"));
+        proposed["values"] = values;
+        cases.push((&docs, false, proposed));
+    }
+    for (slice, track_reads, proposed) in cases {
+        let result = commit_decision(&mut spy, &catalog, slice, &turn, &output(&[proposed]));
+        assert_eq!(result.unwrap_err().code(), INVALID);
+        if track_reads {
+            assert_eq!(spy.link_loads(), 0);
+        }
     }
 }
 
