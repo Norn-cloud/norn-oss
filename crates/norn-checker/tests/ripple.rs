@@ -15,29 +15,18 @@ fn envelope(
     dependencies: &[Value],
     payload: &Value,
 ) -> ArtifactEnvelope {
-    let value = json!({
-        "irVersion": "0.1",
-        "artifactId": artifact_id,
-        "kind": kind,
-        "namespace": artifact_id.split('.').next().unwrap_or("demo"),
-        "name": artifact_id.rsplit('.').next().unwrap_or(artifact_id),
-        "version": "0.1.0",
-        "lifecycle": "draft",
-        "scope": ir::demo_scope(),
-        "dependencies": dependencies,
-        "provenance": { "source": "authoring_sdk" },
-        "payload": payload,
-    });
+    let namespace = artifact_id.split('.').next().unwrap_or("demo");
+    let name = artifact_id.rsplit('.').next().unwrap_or(artifact_id);
+    let value = ir::Envelope::draft(artifact_id, kind, namespace, name, "0.1.0")
+        .scoped(ir::demo_scope())
+        .authored(None)
+        .depending_on(json!(dependencies))
+        .payload(payload.clone());
     decode_artifact_json(&value).expect("test envelope decodes")
 }
 
 fn dep(artifact_id: &str, kind: &str) -> Value {
-    json!({
-        "artifactId": artifact_id,
-        "kind": kind,
-        "version": "0.1.0",
-        "required": true,
-    })
+    ir::dependency(artifact_id, kind, "0.1.0")
 }
 
 fn entity_v2(
@@ -61,7 +50,7 @@ fn entity_v2(
             map.insert("implements".to_owned(), json!(implements));
         }
     }
-    envelope(artifact_id, "entity", deps, &ir::entity(json!(object_type)))
+    envelope(artifact_id, "entity", deps, &ir::entity(object_type))
 }
 
 fn action_upsert(

@@ -14,7 +14,7 @@ use norn_checker::metric::restate::{
     RestateError, restate_dashboard, restate_question, restatement_sha256,
 };
 use norn_ir::{MetricDefinition, QuestionIR};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -87,19 +87,19 @@ fn the_hash_is_lower_case_hex_sha256_of_the_utf8_bytes() {
 fn an_undeclared_metric_or_a_malformed_dashboard_is_refused_not_guessed() {
     let (cases, metrics) = fixtures();
     let mut question = cases["questions"][0]["question"].clone();
-    question["aggregate"] = serde_json::json!([{ "metric": "demo.purity" }]);
+    question["aggregate"] = json!([{ "metric": "demo.purity" }]);
     let question: QuestionIR = serde_json::from_value(question).expect("QuestionIR");
     assert_eq!(
         restate_question(&question, &metrics),
         Err(RestateError::UnknownMetric("demo.purity".to_owned()))
     );
     assert!(matches!(
-        restate_dashboard(&serde_json::json!({ "tiles": [] }), &metrics),
+        restate_dashboard(&json!({ "tiles": [] }), &metrics),
         Err(RestateError::Dashboard(_))
     ));
     assert!(matches!(
         restate_dashboard(
-            &serde_json::json!({ "title": "x", "tiles": [{ "title": "t" }] }),
+            &json!({ "title": "x", "tiles": [{ "title": "t" }] }),
             &metrics
         ),
         Err(RestateError::Dashboard(_))
@@ -110,7 +110,7 @@ fn an_undeclared_metric_or_a_malformed_dashboard_is_refused_not_guessed() {
 fn an_inline_calculation_is_refused_not_restated_in_part() {
     let (cases, metrics) = fixtures();
     let mut question = cases["questions"][0]["question"].clone();
-    question["aggregate"] = serde_json::json!([{
+    question["aggregate"] = json!([{
         "metric": "demo.weight",
         "inline": {
             "name": "demo.weight",
@@ -130,71 +130,52 @@ fn an_inline_calculation_is_refused_not_restated_in_part() {
 #[test]
 fn derived_metrics_with_display_restate_in_plain_words_without_formula_or_conservation_jargon() {
     let (cases, _) = fixtures();
-    let metrics: Vec<MetricDefinition> = serde_json::from_value(serde_json::json!([
-        {
-            "name": "derived.completed",
-            "label": "sum(completed_count); conservation []",
-            "display": "total completed count",
-            "type": "simple",
-            "type_params": {
-                "expr": "completed_count",
-                "metric_aggregation_params": {
-                    "semantic_model": "demo.Application",
-                    "agg": "sum",
-                    "agg_time_dimension": "occurred_at"
-                }
-            },
-            "x-norn": {
-                "irVersion": "0.1",
-                "additivity": { "kind": "additive" },
-                "timeDimension": { "property": "occurred_at" },
-                "owner": "ops",
-                "certified": false
-            }
+    let metadata = |additivity| {
+        json!({
+            "irVersion": "0.1",
+            "additivity": { "kind": additivity },
+            "timeDimension": { "property": "occurred_at" },
+            "owner": "ops",
+            "certified": false
+        })
+    };
+    let mut definitions = ["completed", "application"]
+        .into_iter()
+        .zip(["derived.completed", "derived.applications"])
+        .map(|(stem, name)| {
+            json!({
+                "name": name,
+                "label": format!("sum({stem}_count); conservation []"),
+                "display": format!("total {stem} count"),
+                "type": "simple",
+                "type_params": {
+                    "expr": format!("{stem}_count"),
+                    "metric_aggregation_params": {
+                        "semantic_model": "demo.Application",
+                        "agg": "sum",
+                        "agg_time_dimension": "occurred_at"
+                    }
+                },
+                "x-norn": metadata("additive")
+            })
+        })
+        .collect::<Vec<_>>();
+    definitions.push(json!({
+        "name": "derived.completion_rate",
+        "label": "sum(completed_count) / sum(application_count); sum(completion_rate); conservation []",
+        "display": "completion rate",
+        "type": "ratio",
+        "type_params": {
+            "numerator": "derived.completed",
+            "denominator": "derived.applications"
         },
-        {
-            "name": "derived.applications",
-            "label": "sum(application_count); conservation []",
-            "display": "total application count",
-            "type": "simple",
-            "type_params": {
-                "expr": "application_count",
-                "metric_aggregation_params": {
-                    "semantic_model": "demo.Application",
-                    "agg": "sum",
-                    "agg_time_dimension": "occurred_at"
-                }
-            },
-            "x-norn": {
-                "irVersion": "0.1",
-                "additivity": { "kind": "additive" },
-                "timeDimension": { "property": "occurred_at" },
-                "owner": "ops",
-                "certified": false
-            }
-        },
-        {
-            "name": "derived.completion_rate",
-            "label": "sum(completed_count) / sum(application_count); sum(completion_rate); conservation []",
-            "display": "completion rate",
-            "type": "ratio",
-            "type_params": {
-                "numerator": "derived.completed",
-                "denominator": "derived.applications"
-            },
-            "x-norn": {
-                "irVersion": "0.1",
-                "additivity": { "kind": "non_additive" },
-                "timeDimension": { "property": "occurred_at" },
-                "owner": "ops",
-                "certified": false
-            }
-        }
-    ]))
-    .expect("derived metrics");
+        "x-norn": metadata("non_additive")
+    }));
+    let metrics: Vec<MetricDefinition> =
+        serde_json::from_value(Value::Array(definitions)).expect("derived metrics");
     let mut question = cases["questions"][0]["question"].clone();
-    question["objectSet"] = serde_json::json!("demo.Application");
-    question["aggregate"] = serde_json::json!([{ "metric": "derived.completion_rate" }]);
+    question["objectSet"] = json!("demo.Application");
+    question["aggregate"] = json!([{ "metric": "derived.completion_rate" }]);
     let question: QuestionIR = serde_json::from_value(question).expect("QuestionIR");
     let text = restate_question(&question, &metrics).expect("restates");
     assert!(

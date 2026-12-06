@@ -20,87 +20,25 @@ use norn_checker::quantity_ledger::{
     seal_ledger_pack, verify_conservation_certificate, verify_quantity_commit_observation,
 };
 use norn_ir::quantity_ledger::{
-    LEDGER_PACK_CHECKER_VERSION, LEDGER_PACK_IR_VERSION, LedgerAccountIr, LedgerLayerIr,
-    LedgerLegIr, LedgerOntologyArtifactPin, LedgerPackIr, LedgerParameterIr, LedgerParameterValue,
-    LedgerTemplateIr, LedgerUnitIr, LinearAmountIr, LinearTermIr,
+    LEDGER_PACK_CHECKER_VERSION, LedgerPackIr, LedgerParameterValue,
     QUANTITY_POSTING_CONTRACT_VERSION, QuantityAuthorityCommitObservation, QuantityCommitStatus,
     QuantityIdempotencyRecord, QuantityOutboxRecord, QuantityPostingCommitment,
     QuantityPostingIntent, QuantityReplayDecision,
 };
 
+use super::quantity_ledger::two_leg_pack;
+
 const STABLE_RESULT_SHA256: &str =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn ontology_pin() -> LedgerOntologyArtifactPin {
-    LedgerOntologyArtifactPin {
-        artifact_id: "norn.ontology-pack.quantity-units".to_string(),
-        artifact_version: "0.1.0".to_string(),
-        artifact_sha256: "45be55780443fa2ece436ba8ab89107dd4ffcef5388beb3d332142c033ecf7d1"
-            .to_string(),
-    }
-}
-
-fn amount(parameter_id: &str, coefficient: &str) -> LinearAmountIr {
-    LinearAmountIr {
-        result_scale: 2,
-        constant_unscaled: "0".to_string(),
-        constant_scale: 0,
-        terms: vec![LinearTermIr {
-            parameter_id: parameter_id.to_string(),
-            coefficient_unscaled: coefficient.to_string(),
-            coefficient_scale: 0,
-        }],
-    }
-}
-
 fn pack() -> LedgerPackIr {
-    LedgerPackIr {
-        ir_version: LEDGER_PACK_IR_VERSION.to_string(),
-        pack_id: "pack.boundary".to_string(),
-        ontology_artifact: ontology_pin(),
-        units: vec![LedgerUnitIr {
-            unit_id: "kg".to_string(),
-            unit_term_id: "norn.measure.unit.kilogram".to_string(),
-            quantity_kind_term_id: "norn.measure.quantity-kind.mass".to_string(),
-            precision: 2,
-        }],
-        accounts: ["warehouse-a", "warehouse-b"]
-            .into_iter()
-            .map(|account_id| LedgerAccountIr {
-                funding: norn_ir::quantity_ledger::LedgerFundingPolicy::Gross,
-                account_id: account_id.to_string(),
-                allowed_unit_ids: vec!["kg".to_string()],
-            })
-            .collect(),
-        layers: vec![LedgerLayerIr {
-            layer_id: "posted".to_string(),
-        }],
-        templates: vec![LedgerTemplateIr {
-            template_id: "transfer".to_string(),
-            parameters: vec![LedgerParameterIr {
-                parameter_id: "quantity".to_string(),
-                scale: 2,
-                min_unscaled: "0".to_string(),
-                max_unscaled: "1000000".to_string(),
-            }],
-            legs: vec![
-                LedgerLegIr {
-                    leg_id: "source".to_string(),
-                    account_id: "warehouse-a".to_string(),
-                    unit_id: "kg".to_string(),
-                    layer: "posted".to_string(),
-                    amount: amount("quantity", "-1"),
-                },
-                LedgerLegIr {
-                    leg_id: "destination".to_string(),
-                    account_id: "warehouse-b".to_string(),
-                    unit_id: "kg".to_string(),
-                    layer: "posted".to_string(),
-                    amount: amount("quantity", "1"),
-                },
-            ],
-        }],
-    }
+    two_leg_pack(
+        "pack.boundary",
+        "transfer",
+        "norn.measure.unit.kilogram",
+        "0",
+        ("destination", "1"),
+    )
 }
 
 fn intent(pack_sha256: &str) -> QuantityPostingIntent {
@@ -375,43 +313,39 @@ fn authority_observation_accepts_only_all_absent_or_complete_matching_state() {
 #[test]
 fn cross_wired_outbox_or_idempotency_evidence_is_rejected() {
     let commitment = commitment();
-    let mut wrong_outbox = complete_observation(&commitment);
-    wrong_outbox.outbox.as_mut().unwrap().message_id = "another-message".to_string();
-    let errors = verify_quantity_commit_observation(&commitment, &wrong_outbox)
-        .expect_err("cross-wired outbox must fail");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == diagnostic_codes::COMMIT_EVIDENCE_MISMATCH)
-    );
-
-    let mut wrong_idempotency = complete_observation(&commitment);
-    wrong_idempotency
-        .idempotency_result
-        .as_mut()
-        .unwrap()
-        .scope_key = "org:other".to_string();
-    let errors = verify_quantity_commit_observation(&commitment, &wrong_idempotency)
-        .expect_err("cross-scope idempotency result must fail");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == diagnostic_codes::IDEMPOTENCY_RECORD_MISMATCH)
-    );
-
-    let mut malformed_result = complete_observation(&commitment);
-    malformed_result
-        .idempotency_result
-        .as_mut()
-        .unwrap()
-        .stable_result_sha256 = "not-a-sha256".to_string();
-    let errors = verify_quantity_commit_observation(&commitment, &malformed_result)
-        .expect_err("a stable result must have one canonical SHA-256 identity");
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == diagnostic_codes::IDEMPOTENCY_RECORD_MISMATCH)
-    );
+    type Case = (fn(&mut QuantityAuthorityCommitObservation), &'static str);
+    let cases: [Case; 3] = [
+        (
+            |evidence| evidence.outbox.as_mut().unwrap().message_id = "another-message".to_string(),
+            diagnostic_codes::COMMIT_EVIDENCE_MISMATCH,
+        ),
+        (
+            |evidence| {
+                evidence.idempotency_result.as_mut().unwrap().scope_key = "org:other".to_string()
+            },
+            diagnostic_codes::IDEMPOTENCY_RECORD_MISMATCH,
+        ),
+        (
+            |evidence| {
+                evidence
+                    .idempotency_result
+                    .as_mut()
+                    .unwrap()
+                    .stable_result_sha256 = "not-a-sha256".to_string();
+            },
+            diagnostic_codes::IDEMPOTENCY_RECORD_MISMATCH,
+        ),
+    ];
+    for (mutate, code) in cases {
+        let mut observation = complete_observation(&commitment);
+        mutate(&mut observation);
+        let errors = verify_quantity_commit_observation(&commitment, &observation)
+            .expect_err("mismatched durable evidence must fail");
+        assert!(
+            errors.iter().any(|error| error.code == code),
+            "{code}: {errors:?}"
+        );
+    }
 }
 
 #[test]

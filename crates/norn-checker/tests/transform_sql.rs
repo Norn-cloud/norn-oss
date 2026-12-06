@@ -14,20 +14,21 @@
 use crate::ir_fixture as ir;
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::transform::eval::{InputRow, TransformInput, evaluate};
+use norn_checker::transform::eval::{TransformInput, evaluate};
 use norn_checker::transform::sql::{SqlMeta, sql_artifact};
 use norn_checker::transform::{TransformPlan, admit};
-use norn_ir::{ArtifactEnvelope, Decimal, RuntimeValue};
+use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
-fn entity(name: &str, object_type: Value) -> ArtifactEnvelope {
-    let mut object_type = object_type;
+use super::transform::{num, row, s};
+
+fn entity(name: &str, mut object_type: Value) -> ArtifactEnvelope {
     object_type["name"] = json!(name);
     serde_json::from_value(
         ir::Envelope::draft(&format!("{name}.entity"), "entity", "shop", name, "0.1.0")
             .scoped(ir::demo_scope())
             .authored(None)
-            .payload(ir::entity(json!(object_type))),
+            .payload(ir::entity(object_type)),
     )
     .expect("entity")
 }
@@ -76,7 +77,7 @@ fn compile(sql: &str) -> Result<(Value, TransformPlan), Vec<norn_checker::Diagno
             id: "shop.sql_view",
             title: "SQL view",
             version: "0.1.0",
-            scope: json!({"orgId": "org_demo", "environmentId": "dev"}),
+            scope: ir::demo_scope(),
         },
         &pool,
         &BTreeSet::new(),
@@ -95,25 +96,6 @@ fn refused(sql: &str, code: &str) {
         found.iter().any(|d| d.code == code),
         "{sql}: expected {code}, found {found:#?}"
     );
-}
-
-fn num(text: &str) -> RuntimeValue {
-    RuntimeValue::Number(Decimal::parse(text).expect("decimal"))
-}
-
-fn s(text: &str) -> RuntimeValue {
-    RuntimeValue::String(text.to_owned())
-}
-
-fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
-    InputRow {
-        id: id.to_owned(),
-        version: 1,
-        values: values
-            .iter()
-            .map(|(n, v)| ((*n).to_owned(), v.clone()))
-            .collect(),
-    }
 }
 
 #[test]

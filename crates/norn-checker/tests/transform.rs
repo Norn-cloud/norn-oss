@@ -141,15 +141,15 @@ fn admits(nodes: Value, output: &str) {
     assert_eq!(found, [], "{found:#?}");
 }
 
-fn num(text: &str) -> RuntimeValue {
+pub(super) fn num(text: &str) -> RuntimeValue {
     RuntimeValue::Number(Decimal::parse(text).expect("decimal"))
 }
 
-fn s(text: &str) -> RuntimeValue {
+pub(super) fn s(text: &str) -> RuntimeValue {
     RuntimeValue::String(text.to_owned())
 }
 
-fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
+pub(super) fn row(id: &str, values: &[(&str, RuntimeValue)]) -> InputRow {
     InputRow {
         id: id.to_owned(),
         version: 1,

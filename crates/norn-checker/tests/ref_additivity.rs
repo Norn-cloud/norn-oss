@@ -16,6 +16,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::ir_fixture as ir;
+
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::derive::derive_metric_space;
 use norn_checker::object_types::codes as object_codes;
@@ -27,11 +29,11 @@ use serde_json::{Value, json};
 const CLASSES: [&str; 4] = ["undeclared", "additive", "semi_additive", "non_additive"];
 
 fn envelope(id: &str, payload: &Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": id, "kind": "entity", "namespace": "demo",
-        "name": id, "version": "0.1.0", "lifecycle": "active", "scope": {},
-        "dependencies": [], "provenance": {"source": "system"}, "payload": payload,
-    }))
+    serde_json::from_value(
+        ir::Envelope::draft(id, "entity", "demo", id, "0.1.0")
+            .active()
+            .payload(payload.clone()),
+    )
     .expect("envelope")
 }
 

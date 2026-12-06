@@ -298,6 +298,36 @@ fn transition_frames_guards_inheritance_and_vacuity() {
     assert!(saw);
 }
 
+#[rustfmt::skip]
+fn assert_verbatim_profiles(registry: &Reg) {
+    let s0 = dsc(&pool());
+    let vars = [json!({"e\u{301}":{"nested":[{"أ":"أ"}]}}), json!({"é":{"nested":[{"ا\u{654}":"ا\u{654}"}]}}), json!({"é":"أ","e\u{301}":"ا\u{654}"})];
+    for (idx, key) in ["semantics", "assumptions", "assurance"].into_iter().enumerate() {
+        let mut ps = [j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#)];
+        ps[idx] = j(r#"{"é":{"nested":[{"أ":"أ"}]}}"#);
+        let mk = |p: &[Value; 3]| App::approve(&s0, registry, p[0].clone(), p[1].clone(), p[2].clone()).expect("a").challenge(&s0, registry).expect("c");
+        let orig = mk(&ps);
+        let mut seen = vec![orig.clone()];
+        for p in &vars {
+            ps[idx] = p.clone();
+            let c = mk(&ps);
+            assert!(&c.body()[key] == p && orig.body()["exactSourceDigest"] == c.body()["exactSourceDigest"]);
+            for previous in &seen { diff(previous, &c); }
+            seen.push(c);
+        }
+    }
+    let app_p = |p| App::approve(&s0, registry, p, j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#));
+    assert!(app_p(json!({"text":"a".repeat(65_525)})).is_ok());
+    for t in ["a".repeat(65_526), "e\u{301}".repeat(22_000)] {
+        assert_eq!(app_p(json!({"text":t})).err(), Some(E::Limit));
+    }
+    let mut deep = json!("e\u{301}");
+    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH {
+        deep = json!([deep]);
+    }
+    assert_eq!(app_p(json!({"nested":deep})).err(), Some(E::LossyInput));
+}
+
 #[test]
 #[rustfmt::skip]
 fn unicode_verbatim_profiles_sources_and_public_challenges() {
@@ -340,32 +370,7 @@ fn unicode_verbatim_profiles_sources_and_public_challenges() {
     let ed = raw.replace('é', "e\u{301}").replace('أ', "ا\u{654}");
     chk_u("erpnext.SalesOrder.entity", &raw, &ed, &ed.replace("e\u{301}", r"e\u0301").replace("ا\u{654}", r"\u0627\u0654"));
 
-    let s0 = dsc(&pool());
-    let vars = [json!({"e\u{301}":{"nested":[{"أ":"أ"}]}}), json!({"é":{"nested":[{"ا\u{654}":"ا\u{654}"}]}}), json!({"é":"أ","e\u{301}":"ا\u{654}"})];
-    for (idx, key) in ["semantics", "assumptions", "assurance"].into_iter().enumerate() {
-        let mut ps = [j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#)];
-        ps[idx] = j(r#"{"é":{"nested":[{"أ":"أ"}]}}"#);
-        let mk = |p: &[Value; 3]| App::approve(&s0, &r0, p[0].clone(), p[1].clone(), p[2].clone()).expect("a").challenge(&s0, &r0).expect("c");
-        let orig = mk(&ps);
-        let mut seen = vec![orig.clone()];
-        for p in &vars {
-            ps[idx] = p.clone();
-            let c = mk(&ps);
-            assert!(&c.body()[key] == p && orig.body()["exactSourceDigest"] == c.body()["exactSourceDigest"]);
-            for previous in &seen { diff(previous, &c); }
-            seen.push(c);
-        }
-    }
-    let app_p = |p| App::approve(&s0, &r0, p, j(r#"{"axioms":[]}"#), j(r#"{"proof":"checked"}"#));
-    assert!(app_p(json!({"text":"a".repeat(65_525)})).is_ok());
-    for t in ["a".repeat(65_526), "e\u{301}".repeat(22_000)] {
-        assert_eq!(app_p(json!({"text":t})).err(), Some(E::Limit));
-    }
-    let mut deep = json!("e\u{301}");
-    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH {
-        deep = json!([deep]);
-    }
-    assert_eq!(app_p(json!({"nested":deep})).err(), Some(E::LossyInput));
+    assert_verbatim_profiles(&r0);
 
     let ur = ts(&patch(&pool(), 0, "/payload/extensions", j(r#"{"test.unicode/0.1.0":{"é":"value"}}"#)));
     for (t, e) in [
@@ -509,18 +514,15 @@ fn conjunctive_and_projected_specialisation_reuse_and_recheck() {
     assert!(app_err(&ds(&[wl], &idocs), &r0).is_some());
 }
 
-#[test]
 #[rustfmt::skip]
-fn protected_base_retained_layers_and_source_spellings() {
-    struct Lf { s: Src, ss: String, r: String, rs: String }
-    let (orig, r0) = (pool(), Reg::new());
+fn assert_protected_base_refusals(orig: &[Value], registry: &Reg) {
     let (base, ext) = (vec![orig[0].clone()], v2_ext(&orig[0], "acme", "acme__flag"));
     let esrc = ds(std::slice::from_ref(&ext), &base);
     let eauth = app(&esrc);
-    eauth.challenge(&esrc, &r0).expect("ext");
+    eauth.challenge(&esrc, registry).expect("ext");
     let ref_e = |c: &[Value], b: &[Value], exp: E| {
         let s = ds(c, b);
-        assert!(app_err(&s, &r0) == Some(exp.clone()) && eauth.challenge(&s, &r0).err() == Some(exp));
+        assert!(app_err(&s, registry) == Some(exp.clone()) && eauth.challenge(&s, registry).err() == Some(exp));
     };
     let local = vec![orig[0].clone(), ext.clone()];
     ref_e(&local, &[], E::NotAdmitted);
@@ -535,6 +537,14 @@ fn protected_base_retained_layers_and_source_spellings() {
     mixed.reverse();
     ref_e(&[], &mixed, E::NotAdmitted);
     ref_e(&base, &[orig[3].clone()], E::NotAdmitted);
+}
+
+#[test]
+#[rustfmt::skip]
+fn protected_base_retained_layers_and_source_spellings() {
+    struct Lf { s: Src, ss: String, r: String, rs: String }
+    let (orig, r0) = (pool(), Reg::new());
+    assert_protected_base_refusals(&orig, &r0);
 
     let ret_fix = || -> Vec<Lf> {
         let mut b = Vec::new();

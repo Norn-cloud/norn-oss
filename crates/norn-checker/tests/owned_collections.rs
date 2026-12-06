@@ -250,6 +250,15 @@ fn row_collection_configs_are_checked_in_the_child_type_environment() {
     }
 }
 
+fn close_lifecycle(property: &str) -> Value {
+    json!([ir::lifecycle(
+        property,
+        &["open"],
+        &["closed"],
+        json!([ir::transition("close", &["open"], "closed")])
+    )])
+}
+
 #[test]
 fn ordinary_upsert_and_transition_effects_cannot_target_owned_child_types() {
     let parent = parent_artifact(&ordinary_parent_type());
@@ -258,12 +267,7 @@ fn ordinary_upsert_and_transition_effects_cannot_target_owned_child_types() {
         .as_array_mut()
         .expect("props")
         .push(ir::property("status", ir::enum_type(&["open", "closed"])));
-    child_def["lifecycles"] = json!([ir::lifecycle(
-        "status",
-        &["open"],
-        &["closed"],
-        json!([ir::transition("close", &["open"], "closed")])
-    )]);
+    child_def["lifecycles"] = close_lifecycle("status");
     let child = child_artifact(&child_def);
     for (id, aid, eff, writes) in [
         (
@@ -323,12 +327,7 @@ fn row_preconditions_cannot_read_computed_child_properties() {
 fn parent_values_schema_cannot_include_a_lifecycle_property() {
     let mut parent = ordinary_parent_type();
     parent["properties"] = json!([ir::property("status", ir::enum_type(&["open", "closed"]))]);
-    parent["lifecycles"] = json!([ir::lifecycle(
-        "status",
-        &["open"],
-        &["closed"],
-        json!([ir::transition("close", &["open"], "closed")])
-    )]);
+    parent["lifecycles"] = close_lifecycle("status");
     let mut action = action_artifact(&row_effect(&valid_collection_action()));
     action["payload"]["inputSchema"]["properties"]["parentValues"] =
         ir::closed_schema(json!({"status": {"type": "string"}}), &["status"]);
@@ -367,7 +366,7 @@ fn row_derivations_cannot_target_inherited_child_lifecycle_properties() {
     let base = entity_artifact(
         CHILD_BASE_ARTIFACT,
         CHILD_BASE,
-        &json!({"name":CHILD_BASE,"properties":[ir::property("status",ir::enum_type(&["open","closed"]))],"lifecycles":[ir::lifecycle("status",&["open"],&["closed"],json!([ir::transition("close",&["open"],"closed")]))]}),
+        &json!({"name":CHILD_BASE,"properties":[ir::property("status",ir::enum_type(&["open","closed"]))],"lifecycles":close_lifecycle("status")}),
         json!([]),
     );
     let mut ch = child_type("text", "integer");
@@ -376,7 +375,7 @@ fn row_derivations_cannot_target_inherited_child_lifecycle_properties() {
         CHILD_ARTIFACT,
         CHILD,
         &ch,
-        json!([{"artifactId":CHILD_BASE_ARTIFACT,"kind":"entity","version":"1.0.0","required":true}]),
+        json!([ir::dependency(CHILD_BASE_ARTIFACT, "entity", "1.0.0")]),
     );
     let mut cfg = valid_collection_action();
     cfg["derive"] = json!({"status": "self.status"});
@@ -452,12 +451,7 @@ fn parent_row_actions_reject_lifecycle_only_cas_touch_targets() {
     for computed in [false, true] {
         let mut parent = ordinary_parent_type();
         parent["properties"] = json!([{"id": "status", "type": ir::enum_type(&["open", "closed"]), "default": "open"}]);
-        parent["lifecycles"] = json!([ir::lifecycle(
-            "status",
-            &["open"],
-            &["closed"],
-            json!([ir::transition("close", &["open"], "closed")])
-        )]);
+        parent["lifecycles"] = close_lifecycle("status");
         if computed {
             parent["properties"].as_array_mut().expect("props").push(j(
                 r#"{"id":"display_status","type":{"kind":"text"},"computed":"self.status"}"#,
@@ -478,12 +472,7 @@ fn parent_row_actions_reject_lifecycle_only_cas_touch_targets() {
 fn row_effect_plumbing_can_share_a_name_with_parent_lifecycle_properties() {
     let mut parent = ordinary_parent_type();
     parent["properties"].as_array_mut().expect("props").push(json!({"id": "parent_version", "type": ir::enum_type(&["open", "closed"]), "default": "open"}));
-    parent["lifecycles"] = json!([ir::lifecycle(
-        "parent_version",
-        &["open"],
-        &["closed"],
-        json!([ir::transition("close", &["open"], "closed")])
-    )]);
+    parent["lifecycles"] = close_lifecycle("parent_version");
     let entities = vec![
         entity_artifact(PARENT_ARTIFACT, PARENT, &parent, json!([])),
         child_artifact(&child_type("text", "integer")),

@@ -5,10 +5,7 @@
 //! - ORIGIN-DATAFLOW-1 (`origin` and `immutableAfterCreate`, including subtype tightening)
 
 use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
-
-use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "integration test fixture helper")]
@@ -66,18 +63,24 @@ fn payout_entity() -> ArtifactEnvelope {
 }
 
 fn check(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
-    let registry = BTreeSet::<PropertyTypeName>::new();
-    check_artifact_set(
-        artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .map(|d| format!("{}: {}", d.code.as_str(), d.message))
-    .collect()
+    crate::checker_fixture::check_set(artifacts, &[])
+        .into_iter()
+        .map(|d| format!("{}: {}", d.code.as_str(), d.message))
+        .collect()
+}
+
+fn payout_effect(kind: &str, members: Value) -> Value {
+    let mut effect = json!({
+        "kind": kind,
+        "objectKind": "test.Payout",
+        "objectIdField": "id",
+        "entityArtifactId": "test.Payout.entity",
+        "entityArtifactVersion": "1.0.0"
+    });
+    if let (Value::Object(effect), Value::Object(members)) = (&mut effect, members) {
+        effect.extend(members);
+    }
+    effect
 }
 
 fn create_payout_action() -> ArtifactEnvelope {
@@ -98,14 +101,9 @@ fn create_payout_action() -> ArtifactEnvelope {
                 { "field": "generation", "expression": "1", "inputRequired": false }
             ],
             "writes": [{ "entityKind": "test.Payout", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("upsert_input_object", json!({
                 "writeMode": { "kind": "create_only" }
-            }
+            }))
         }),
     )
 }
@@ -129,16 +127,11 @@ fn retry_payout_action() -> ArtifactEnvelope {
             ],
             "preconditions": ["input.next_generation > 1"],
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("fire_transition", json!({
                 "lifecycle": "state",
                 "transition": "retry",
                 "setFields": { "generation": "next_generation" }
-            }
+            }))
         }),
     )
 }
@@ -153,12 +146,7 @@ fn confirm_payout_action() -> ArtifactEnvelope {
                     "receipt": { "type": "string" }
                 }), &["id", "receipt"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("fire_transition", json!({
                 "lifecycle": "state",
                 "transition": "confirm",
                 "acceptReceipt": {
@@ -167,7 +155,7 @@ fn confirm_payout_action() -> ArtifactEnvelope {
                     "digestProperty": "last_evidence_digest",
                     "resultBindings": { "provider_tx": "tx_id" }
                 }
-            }
+            }))
         }),
     )
 }
@@ -199,33 +187,23 @@ fn refuses_origin_violations_and_immutable_updates() {
                     "last_evidence_digest": { "type": "string" }
                 }), &["id", "payslip_id", "generation", "stamped_at", "last_evidence_digest"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("upsert_input_object", json!({
                 "writeMode": { "kind": "update_only" }
-            }
+            }))
         }),
     );
     let errs = check(&[payout_entity(), bad_upsert]);
-    assert!(
-        errs.iter().any(|e| e.contains("immutableAfterCreate")),
-        "{errs:?}"
-    );
-    assert!(
-        errs.iter().any(|e| e.contains("origin `clock`")),
-        "{errs:?}"
-    );
-    assert!(
-        errs.iter().any(|e| e.contains("origin `derived`")),
-        "{errs:?}"
-    );
-    assert!(
-        errs.iter().any(|e| e.contains("origin `receipt`")),
-        "{errs:?}"
-    );
+    for message in [
+        "immutableAfterCreate",
+        "origin `clock`",
+        "origin `derived`",
+        "origin `receipt`",
+    ] {
+        assert!(
+            errs.iter().any(|e| e.contains(message)),
+            "{message}: {errs:?}"
+        );
+    }
 }
 
 #[test]
@@ -244,15 +222,10 @@ fn refuses_slice_key_cycles_in_post_slice_derive() {
                 { "field": "id", "expression": "slice.instruction.payslip_id", "inputRequired": true }
             ],
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("fire_transition", json!({
                 "lifecycle": "state",
                 "transition": "retry"
-            }
+            }))
         }),
     );
     let cycle_errs = check(&[payout_entity(), cyclic]);
@@ -300,16 +273,12 @@ fn enforces_subtype_origin_inheritance_and_caller_taint() {
         }),
     );
     let subtype_errs = check(&[payout_entity(), wire_subtype, subtype_spoof]);
-    assert!(
-        subtype_errs
-            .iter()
-            .any(|e| e.contains("immutableAfterCreate")),
-        "{subtype_errs:?}"
-    );
-    assert!(
-        subtype_errs.iter().any(|e| e.contains("origin `clock`")),
-        "{subtype_errs:?}"
-    );
+    for message in ["immutableAfterCreate", "origin `clock`"] {
+        assert!(
+            subtype_errs.iter().any(|e| e.contains(message)),
+            "{message}: {subtype_errs:?}"
+        );
+    }
 }
 
 #[test]
@@ -327,14 +296,9 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
                 { "field": "generation", "expression": "input.caller_gen", "inputRequired": false }
             ],
             "writes": [{ "entityKind": "test.Payout", "change": "created" }],
-            "effectProgram": {
-                "kind": "upsert_input_object",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("upsert_input_object", json!({
                 "writeMode": { "kind": "create_only" }
-            }
+            }))
         }),
     );
     let passthrough_errs = check(&[payout_entity(), passthrough_derived]);
@@ -355,31 +319,23 @@ fn refuses_caller_passthrough_reserved_clock_and_bad_set_fields_type() {
                     "wrong_type": { "type": "string" }
                 }), &["id", "wrong_type"]),
             "writes": [{ "entityKind": "test.Payout", "change": "modified" }],
-            "effectProgram": {
-                "kind": "fire_transition",
-                "objectKind": "test.Payout",
-                "objectIdField": "id",
-                "entityArtifactId": "test.Payout.entity",
-                "entityArtifactVersion": "1.0.0",
+            "effectProgram": payout_effect("fire_transition", json!({
                 "lifecycle": "state",
                 "transition": "retry",
                 "setFields": { "generation": "wrong_type" }
-            }
+            }))
         }),
     );
     let patch_errs = check(&[payout_entity(), bad_clock_and_patch]);
-    assert!(
-        patch_errs
-            .iter()
-            .any(|e| e.contains("reserves actor, approved, and clock")),
-        "{patch_errs:?}"
-    );
-    assert!(
-        patch_errs
-            .iter()
-            .any(|e| e.contains("incompatible with the target property")),
-        "{patch_errs:?}"
-    );
+    for message in [
+        "reserves actor, approved, and clock",
+        "incompatible with the target property",
+    ] {
+        assert!(
+            patch_errs.iter().any(|e| e.contains(message)),
+            "{message}: {patch_errs:?}"
+        );
+    }
 }
 
 #[test]
