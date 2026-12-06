@@ -300,3 +300,70 @@ export class LiveClient {
     }, wait)
   }
 }
+
+export type LiveStreamItem =
+  | { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot }
+  | { readonly kind: "refused"; readonly refusal: LiveRefusal }
+
+/**
+ * Turns a `LiveClient` subscription into an `AsyncIterable<LiveStreamItem>` with
+ * clean unsubscribe on `return()` / abort — directly consumable by `for await`
+ * or `Stream.fromAsyncIterable(...)` in Effect v4.
+ */
+export function liveSubscriptionIterable(
+  live: LiveClient,
+  path: string,
+  options?: { readonly signal?: AbortSignal },
+): AsyncIterable<LiveStreamItem> {
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<LiveStreamItem> {
+      const queue: LiveStreamItem[] = []
+      const waiters: Array<(result: IteratorResult<LiveStreamItem>) => void> = []
+      let closed = false
+
+      const push = (item: LiveStreamItem) => {
+        if (closed) return
+        const waiter = waiters.shift()
+        if (waiter) waiter({ value: item, done: false })
+        else queue.push(item)
+      }
+
+      const close = () => {
+        if (closed) return
+        closed = true
+        unsub()
+        options?.signal?.removeEventListener("abort", close)
+        while (waiters.length > 0) {
+          const waiter = waiters.shift()
+          if (waiter) waiter({ value: undefined, done: true })
+        }
+      }
+
+      const unsub = live.subscribe(
+        path,
+        (snapshot) => push({ kind: "snapshot", snapshot }),
+        { onRefused: (refusal) => push({ kind: "refused", refusal }) },
+      )
+      if (options?.signal?.aborted) {
+        close()
+      } else {
+        options?.signal?.addEventListener("abort", close, { once: true })
+      }
+
+      return {
+        next(): Promise<IteratorResult<LiveStreamItem>> {
+          const item = queue.shift()
+          if (item !== undefined) return Promise.resolve({ value: item, done: false })
+          if (closed) return Promise.resolve({ value: undefined, done: true })
+          return new Promise((resolve) => {
+            waiters.push(resolve)
+          })
+        },
+        return(): Promise<IteratorResult<LiveStreamItem>> {
+          close()
+          return Promise.resolve({ value: undefined, done: true })
+        },
+      }
+    },
+  }
+}

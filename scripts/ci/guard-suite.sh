@@ -7,7 +7,6 @@ set -euo pipefail
 source scripts/ci/task-env.sh
 crates/norn-skeleton-guard/scripts/zen-dependency-tree.sh
 cargo fetch --locked
-bash scripts/ci/ascent-no-clock-dependency-tree.sh
 if [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then
   : "${NORN_CI_BASE:?guards: NORN_CI_BASE must be set in CI}"
 fi
@@ -21,8 +20,6 @@ if [[ $base_sha == "$head_sha" ]]; then
   printf 'guards: comparison base %s resolves to HEAD (%s); refusing self-comparison\n' "$base_ref" "$head_sha" >&2
   exit 1
 fi
-crates/norn-skeleton-guard/scripts/baseline-shrink-only.sh "$base_sha"
-crates/norn-checker/scripts/non-code-literals-shrink-only.sh "$base_sha"
 scope=${NORN_CI_SCOPE:-full}
 public_api_changes=
 if [[ $scope == affected ]]; then
@@ -53,7 +50,7 @@ if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
   cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
 fi
 workspace_status=0
-"$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
+crates/norn-skeleton-guard/scripts/baseline-shrink-only.sh "$base_sha" "$norn_guard" || workspace_status=$?
 
 if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")

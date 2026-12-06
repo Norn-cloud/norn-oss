@@ -445,14 +445,14 @@ fn oauth_refresh_pkce_and_races() {
         c.set(ACC, Some(REF), Some(2_000));
         let (err, st) = (c.tok(10_000).unwrap_err(), c.st());
         if rev {
-            assert_eq!((err, st.state.as_str(), st.last_error.as_deref()), (CE::ReconnectNeeded, "reconnect_needed", Some("invalid_grant")));
+            assert_eq!((err, st.state.as_str(), st.usage.last_error.as_deref()), (CE::ReconnectNeeded, "reconnect_needed", Some("invalid_grant")));
             let n = srv.seen().len();
             assert_eq!((c.tok(20_000).err(), srv.seen().len()), (Some(CE::ReconnectNeeded), n));
         } else {
-            assert_eq!((err, st.state.as_str(), st.last_error.as_deref()), (CE::Provider("unreadable_token_response"), "connected", Some("unreadable_token_response")));
+            assert_eq!((err, st.state.as_str(), st.usage.last_error.as_deref()), (CE::Provider("unreadable_token_response"), "connected", Some("unreadable_token_response")));
             assert_eq!((c.tok(10_001).err(), att.load(SeqCst)), (Some(CE::Provider("refresh_backoff")), 1));
             assert_eq!(c.tok(20_000).unwrap().expose(), NACC.as_bytes());
-            assert_eq!((c.st().state.as_str(), c.st().last_error, att.load(SeqCst)), ("connected", None, 2));
+            assert_eq!((c.st().state.as_str(), c.st().usage.last_error, att.load(SeqCst)), ("connected", None, 2));
         }
     }
 
@@ -465,7 +465,7 @@ fn oauth_refresh_pkce_and_races() {
     let st = c.st();
     let (u, _, k) = c.start(None, 20_000);
     let refu = c.comp("owner", ACME, &qp(&u, "state"), &k, 21_000).unwrap_err();
-    assert_eq!((st.last_error.as_deref(), &refu), (Some("provider_error"), &CE::Provider("provider_error")));
+    assert_eq!((st.usage.last_error.as_deref(), &refu), (Some("provider_error"), &CE::Provider("provider_error")));
     let txt = format!("{st:?}{:?}{refu}{refu:?}", c.0.audit_trail(ACME).unwrap());
     assert!("EVIL script PROVIDER-SECRET-TEXT".split(' ').all(|b| !txt.contains(b)));
 
@@ -505,7 +505,7 @@ fn oauth_refresh_pkce_and_races() {
         let (u, _, k) = cx.start(None, 1_000);
         let e1 = cx.comp("owner", ACME, &qp(&u, "state"), &k, 2_000);
         cx.set(ACC, Some(REF), Some(2_000));
-        let (e2, err_st) = (cx.tok(10_000), cx.st().last_error);
+        let (e2, err_st) = (cx.tok(10_000), cx.st().usage.last_error);
         cx.rev(true, 20_000);
         let last = cx.0.audit_trail(ACME).unwrap().pop().unwrap();
         if redir {

@@ -122,10 +122,22 @@ pub(crate) struct RowDisclosureState {
     /// Applies only to compact or sidecar answers governed by the probe.
     pub(crate) probe_withheld: bool,
     /// Whether a concrete `LinkedTarget` failed `Population` or `Values`.
-    pub(crate) linked_denied: bool,
+    linked: LinkedDisclosure,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum LinkedDisclosure {
+    #[default]
+    Clear,
+    Denied,
 }
 
 impl RowDisclosureState {
+    /// Whether a linked target was withheld from the question.
+    pub(crate) fn linked_denied(&self) -> bool {
+        self.linked == LinkedDisclosure::Denied
+    }
+
     /// Whether a synthetic `GrainProbe` Values denial applies to `result`.
     /// Exact concrete-row `Engine::Cell` answers without compact buckets never
     /// inherit a prior probe denial.
@@ -148,7 +160,7 @@ impl RowDisclosureState {
 /// separately so `:all` never enters the concrete withheld-ID set. A linked
 /// time target (`RowVisibilityRole::LinkedTarget`) requires BOTH `Population`
 /// and `Values` (and inherited clearance via `permits`); denial records
-/// `state.linked_denied` and hides the linked row so its timestamp is never
+/// a linked denial and hides the linked row so its timestamp is never
 /// read, even when the linked target has the same type as (or is a subtype of)
 /// the grain.
 pub(crate) fn visible_with_linked(
@@ -179,7 +191,7 @@ pub(crate) fn visible_with_linked(
         RowVisibilityRole::LinkedTarget => {
             if !permits(row, ReadCapability::Population)? || !permits(row, ReadCapability::Values)?
             {
-                state.linked_denied = true;
+                state.linked = LinkedDisclosure::Denied;
                 return Ok(false);
             }
             Ok(true)
@@ -414,13 +426,19 @@ pub(crate) fn plan_source_types(plan: &QuestionPlan) -> Vec<String> {
     types.into_iter().collect()
 }
 
-pub(crate) fn merge_dispatch_sources(
+#[derive(Clone, Copy)]
+pub(super) enum DispatchSourceEvidence {
+    Omitted,
+    Reported { includes_connection: bool },
+}
+
+pub(super) fn merge_dispatch_sources(
     plan: &QuestionPlan,
     concrete_source_types: BTreeSet<String>,
     inherited: Vec<RunQuestionSource>,
-    requires_sources: bool,
-    include_connection: bool,
+    evidence: DispatchSourceEvidence,
 ) -> Vec<RunQuestionSource> {
+    let requires_sources = matches!(evidence, DispatchSourceEvidence::Reported { .. });
     let mut merged: BTreeMap<String, bool> = BTreeMap::new();
     for ty in plan_source_types(plan)
         .into_iter()
@@ -428,7 +446,12 @@ pub(crate) fn merge_dispatch_sources(
     {
         *merged.entry(ty).or_insert(false) |= requires_sources;
     }
-    if include_connection {
+    if matches!(
+        evidence,
+        DispatchSourceEvidence::Reported {
+            includes_connection: true
+        }
+    ) {
         merged.insert("source.Connection".to_owned(), true);
     }
     for req in inherited {
@@ -489,18 +512,13 @@ pub(crate) fn denied_failure() -> StepOutcome {
 pub(crate) fn stale_failure(
     freshness: &str,
     complete: bool,
-    sources: Vec<String>,
-    sources_authorized: bool,
+    disclosed_sources: impl IntoIterator<Item = String>,
 ) -> StepOutcome {
-    let mut bounded_sources: Vec<RuntimeValue> = if sources_authorized {
-        sources
-            .into_iter()
-            .take(MAX_STALE_SOURCES)
-            .map(|id| RuntimeValue::String(truncate_utf8(&id, MAX_SOURCE_ID_BYTES)))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut bounded_sources: Vec<_> = disclosed_sources
+        .into_iter()
+        .take(MAX_STALE_SOURCES)
+        .map(|id| RuntimeValue::String(truncate_utf8(&id, MAX_SOURCE_ID_BYTES)))
+        .collect();
     loop {
         let wrapped = RuntimeValue::Object(BTreeMap::from([
             (
@@ -666,8 +684,7 @@ pub(crate) fn evaluate_freshness_guard(
         stale_failure(
             label,
             complete_flag,
-            bad.into_iter().collect(),
-            sources_authorized,
+            sources_authorized.then_some(bad).into_iter().flatten(),
         ),
         emitted,
     ))

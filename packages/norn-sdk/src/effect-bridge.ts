@@ -1,18 +1,16 @@
 /**
- * Zero-dependency Effect v4 bridge for `NornClient` and `LiveClient`.
- *
- * `@norn/sdk` keeps zero runtime dependencies (`boundary.json`), while letting
- * Effect apps pass their own `Effect` module once (`createEffectNornClient`) to
- * get typed `Effect.Effect<..., NornRefusalError | NornUnavailable | NornUnexpectedResponse>`
- * calls compatible with `Effect.catchTag("NornRefusal", ...)` and Effect Streams.
+ * The legacy structural adapter and the shared implementation behind
+ * the native Effect v4 entry point.
  */
-import type {
-  ActionId, ActionInput, ActionMapShape, ActionReceipt, ActionSummary, CallOptions,
-  ExactDocument, FileRoute, GetRoute, Intent, NornClient, NornUnavailable, NornUnexpectedResponse,
-  Operation, PendingDecision, PostRoute, Refusal, RouteArgs, Success, UntypedActions,
+import {
+  NornUnavailable,
+  type ActionId, type ActionInput, type ActionMapShape, type ActionReceipt, type ActionSummary,
+  type CallOptions, type DeleteRoute, type ExactDocument, type FileRoute, type GetRoute, type Intent, type IntentOptions,
+  type NornClient, type ObjectMapShape, type Operation, type PendingDecision, type PostRoute, type PutRoute, type Refusal,
+  type RouteArgs, type Success, type UntypedActions, type UntypedObjects,
 } from "./client.ts"
-import type { LiveClient, LiveRefusal, LiveSnapshot } from "./live.ts"
 import type { EffectLike } from "./perform.ts"
+import type { DiffOptions, ForkOptions } from "./scenarios.ts"
 
 /** Tagged error raised in the Effect failure channel when the cell returns a `Refusal@2`. */
 export class NornRefusalError extends Error {
@@ -38,21 +36,33 @@ export class NornPendingError extends Error {
   }
 }
 
-/** Minimal Effect module surface required by `createEffectNornClient`. */
-export interface EffectAdapter {
+export interface EffectFamily {
+  readonly success: unknown
+  readonly error: unknown
+  readonly effect: unknown
+}
+
+interface StructuralEffect extends EffectFamily {
+  readonly effect: EffectLike<this["success"], this["error"], never>
+}
+
+type Kind<F extends EffectFamily, A, E> = (F & { readonly success: A; readonly error: E })["effect"]
+
+/** The operations shared by the structural adapter and the native Effect entry point. */
+export interface EffectAdapter<F extends EffectFamily = StructuralEffect> {
   readonly tryPromise: <A, E>(opts: {
     readonly try: (signal: AbortSignal) => Promise<A>
     readonly catch: (error: unknown) => E
-  }) => EffectLike<A, E, never>
-  readonly fail: <E>(error: E) => EffectLike<never, E, never>
-  readonly succeed: <A>(value: A) => EffectLike<A, never, never>
+  }) => Kind<F, A, E>
+  readonly fail: <E>(error: E) => Kind<F, never, E>
+  readonly succeed: <A>(value: A) => Kind<F, A, never>
   readonly flatMap: <A, E1, B, E2>(
-    self: EffectLike<A, E1, never>,
-    f: (a: A) => EffectLike<B, E2, never>,
-  ) => EffectLike<B, E1 | E2, never>
+    self: Kind<F, A, E1>,
+    f: (a: A) => Kind<F, B, E2>,
+  ) => Kind<F, B, E1 | E2>
 }
 
-export type NornEffectError = NornRefusalError | NornUnavailable | NornUnexpectedResponse
+export type NornEffectError = NornRefusalError | NornUnavailable
 
 export type EffectCallSuccess =
   | { readonly kind: "receipt"; readonly receipt: ActionReceipt }
@@ -75,192 +85,123 @@ export interface EffectFileSuccess {
   readonly bytes: ArrayBuffer
 }
 
-function asTransportError(error: unknown): NornUnavailable | NornUnexpectedResponse {
-  return error as NornUnavailable | NornUnexpectedResponse
+function asTransportError(error: unknown): NornUnavailable {
+  if (error instanceof NornUnavailable) return error
+  throw error
 }
 
-function stripKind({ kind: _kind, ...refusal }: { readonly kind: "refused" } & Refusal): Refusal {
-  return refusal
+type Refused = { readonly kind: "refused" } & Refusal
+
+function isRefused(result: { readonly kind: string }): result is Refused {
+  return result.kind === "refused"
 }
 
-function withSignal<T extends readonly unknown[]>(args: T, signal: AbortSignal): T {
-  const first = args[0]
-  if (first !== null && typeof first === "object") {
-    const rec = first as Record<string, unknown>
-    return [{ ...rec, signal: rec.signal ?? signal }] as unknown as T
-  }
-  return [{ signal }] as unknown as T
+function withSignal<O>(args: RouteArgs<O>, signal: AbortSignal): RouteArgs<O> {
+  const call = args[0]
+  return [{ ...call, signal: call?.signal ?? signal }] as RouteArgs<O>
 }
 
-export function createEffectNornClient<M extends ActionMapShape<M> = UntypedActions>(
-  client: NornClient<M>,
+export function createEffectNornClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O> = UntypedObjects>(
+  client: NornClient<M, O>,
   effectApi: EffectAdapter,
 ) {
-  function runCall<A extends ActionId<M>>(
-    actionId: A,
-    input: ActionInput<M, A>,
-    options: CallOptions,
-  ): EffectLike<EffectCallSuccess, NornEffectError, never> {
-    const eff = effectApi.tryPromise({
-      try: (signal) => client.call(actionId, input, { ...options, signal: options.signal ?? signal }),
-      catch: asTransportError,
+  return bridgeClient<M, O, StructuralEffect>(client, effectApi)
+}
+
+export function bridgeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>, F extends EffectFamily>(
+  client: NornClient<M, O>,
+  effectApi: EffectAdapter<F>,
+) {
+  function lift<S extends { readonly kind: string }>(
+    run: (signal: AbortSignal) => Promise<S | Refused>,
+  ): Kind<F, S, NornEffectError> {
+    const effect = effectApi.tryPromise({ try: run, catch: asTransportError })
+    return effectApi.flatMap<S | Refused, NornUnavailable, S, NornRefusalError>(effect, (result) => {
+      if (isRefused(result)) {
+        const { kind: _kind, ...refusal } = result
+        return effectApi.fail(new NornRefusalError(refusal))
+      }
+      return effectApi.succeed(result)
     })
-    return effectApi.flatMap(eff, (res) => {
-      if (res.kind === "refused") return effectApi.fail(new NornRefusalError(stripKind(res)))
-      return effectApi.succeed(res)
-    })
+  }
+
+  function runCall<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options: CallOptions) {
+    return lift<EffectCallSuccess>((signal) => client.call(actionId, input, { ...options, signal: options.signal ?? signal }))
   }
 
   return {
     raw: client,
 
-    intent<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, idempotencyKey?: string): Intent {
-      return client.intent(actionId, input, idempotencyKey)
+    intent<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options?: string | IntentOptions): Intent {
+      return client.intent(actionId, input, options)
     },
 
     pinned(definitionsVersion: number) {
-      return createEffectNornClient(client.pinned(definitionsVersion), effectApi)
+      return bridgeClient<M, O, F>(client.pinned(definitionsVersion), effectApi)
     },
 
     call: runCall,
 
-    callReceipt<A extends ActionId<M>>(
-      actionId: A,
-      input: ActionInput<M, A>,
-      options: CallOptions,
-    ): EffectLike<ActionReceipt, NornEffectError | NornPendingError, never> {
-      return effectApi.flatMap(runCall(actionId, input, options), (res) => {
-        if (res.kind === "pending") return effectApi.fail(new NornPendingError(res.decision))
-        return effectApi.succeed(res.receipt)
-      })
+    callEncoded(actionId: ActionId<M>, input: string, options: CallOptions) {
+      return lift<EffectCallSuccess>((signal) => client.callEncoded(actionId, input, { ...options, signal: options.signal ?? signal }))
     },
 
-    listActions(
-      query?: { readonly objectKind?: string; readonly objectId?: string },
-    ): EffectLike<EffectCatalogSuccess, NornEffectError, never> {
-      const eff = effectApi.tryPromise({
-        try: (signal) => client.listActions(query, signal),
-        catch: asTransportError,
-      })
-      return effectApi.flatMap(eff, (res) => {
-        if (res.kind === "refused") return effectApi.fail(new NornRefusalError(stripKind(res)))
-        return effectApi.succeed(res)
-      })
+    callReceipt<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options: CallOptions) {
+      return effectApi.flatMap<EffectCallSuccess, NornEffectError, ActionReceipt, NornPendingError>(
+        runCall(actionId, input, options),
+        (result) => result.kind === "pending"
+          ? effectApi.fail(new NornPendingError(result.decision))
+          : effectApi.succeed(result.receipt),
+      )
     },
 
-    get<P extends GetRoute>(
-      route: P,
-      ...args: RouteArgs<Operation<P, "get">>
-    ): EffectLike<EffectDocumentSuccess<Success<Operation<P, "get">>>, NornEffectError, never> {
-      const eff = effectApi.tryPromise({
-        try: (signal) => client.get(route, ...withSignal(args, signal)),
-        catch: asTransportError,
-      })
-      return effectApi.flatMap(eff, (res) => {
-        if (res.kind === "refused") return effectApi.fail(new NornRefusalError(stripKind(res)))
-        return effectApi.succeed(res)
-      })
+    listActions(query?: Parameters<typeof client.listActions>[0]) {
+      return lift<EffectCatalogSuccess>((signal) => client.listActions(query, signal))
     },
 
-    post<P extends PostRoute>(
-      route: P,
-      ...args: RouteArgs<Operation<P, "post">>
-    ): EffectLike<EffectDocumentSuccess<Success<Operation<P, "post">>>, NornEffectError, never> {
-      const eff = effectApi.tryPromise({
-        try: (signal) => client.post(route, ...withSignal(args, signal)),
-        catch: asTransportError,
-      })
-      return effectApi.flatMap(eff, (res) => {
-        if (res.kind === "refused") return effectApi.fail(new NornRefusalError(stripKind(res)))
-        return effectApi.succeed(res)
-      })
+    get<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) {
+      return lift<EffectDocumentSuccess<Success<Operation<P, "get">>>>((signal) => client.get(route, ...withSignal<Operation<P, "get">>(args, signal)))
     },
 
-    download<P extends FileRoute>(
-      route: P,
-      ...args: RouteArgs<Operation<P, "get">>
-    ): EffectLike<EffectFileSuccess, NornEffectError, never> {
-      const eff = effectApi.tryPromise({
-        try: (signal) => client.download(route, ...withSignal(args, signal)),
-        catch: asTransportError,
-      })
-      return effectApi.flatMap(eff, (res) => {
-        if (res.kind === "refused") return effectApi.fail(new NornRefusalError(stripKind(res)))
-        return effectApi.succeed(res)
-      })
+    post<P extends PostRoute>(route: P, ...args: RouteArgs<Operation<P, "post">>) {
+      return lift<EffectDocumentSuccess<Success<Operation<P, "post">>>>((signal) => client.post(route, ...withSignal<Operation<P, "post">>(args, signal)))
     },
 
-    path<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>): string {
+    put<P extends PutRoute>(route: P, ...args: RouteArgs<Operation<P, "put">>) {
+      return lift<EffectDocumentSuccess<Success<Operation<P, "put">>>>((signal) => client.put(route, ...withSignal<Operation<P, "put">>(args, signal)))
+    },
+
+    delete<P extends DeleteRoute>(route: P, ...args: RouteArgs<Operation<P, "delete">>) {
+      return lift<EffectDocumentSuccess<Success<Operation<P, "delete">>>>((signal) => client.delete(route, ...withSignal<Operation<P, "delete">>(args, signal)))
+    },
+
+    download<P extends FileRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) {
+      return lift<EffectFileSuccess>((signal) => client.download(route, ...withSignal<Operation<P, "get">>(args, signal)))
+    },
+
+    path<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) {
       return client.path(route, ...args)
     },
-  }
-}
 
-export type EffectNornClient<M extends ActionMapShape<M> = UntypedActions> = ReturnType<typeof createEffectNornClient<M>>
-
-export type LiveStreamItem =
-  | { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot }
-  | { readonly kind: "refused"; readonly refusal: LiveRefusal }
-
-/**
- * Turns a `LiveClient` subscription into an `AsyncIterable<LiveStreamItem>` with
- * clean unsubscribe on `return()` / abort — directly consumable by `for await`
- * or `Stream.fromAsyncIterable(...)` in Effect v4.
- */
-export function liveSubscriptionIterable(
-  live: LiveClient,
-  path: string,
-  options?: { readonly signal?: AbortSignal },
-): AsyncIterable<LiveStreamItem> {
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<LiveStreamItem> {
-      const queue: LiveStreamItem[] = []
-      const waiters: Array<(result: IteratorResult<LiveStreamItem>) => void> = []
-      let closed = false
-
-      const push = (item: LiveStreamItem) => {
-        if (closed) return
-        const waiter = waiters.shift()
-        if (waiter) waiter({ value: item, done: false })
-        else queue.push(item)
-      }
-
-      const close = () => {
-        if (closed) return
-        closed = true
-        unsub()
-        options?.signal?.removeEventListener("abort", close)
-        while (waiters.length > 0) {
-          const waiter = waiters.shift()
-          if (waiter) waiter({ value: undefined, done: true })
-        }
-      }
-
-      const unsub = live.subscribe(
-        path,
-        (snapshot) => push({ kind: "snapshot", snapshot }),
-        { onRefused: (refusal) => push({ kind: "refused", refusal }) },
-      )
-      if (options?.signal?.aborted) {
-        close()
-      } else {
-        options?.signal?.addEventListener("abort", close, { once: true })
-      }
-
-      return {
-        next(): Promise<IteratorResult<LiveStreamItem>> {
-          const item = queue.shift()
-          if (item !== undefined) return Promise.resolve({ value: item, done: false })
-          if (closed) return Promise.resolve({ value: undefined, done: true })
-          return new Promise((resolve) => {
-            waiters.push(resolve)
-          })
-        },
-        return(): Promise<IteratorResult<LiveStreamItem>> {
-          close()
-          return Promise.resolve({ value: undefined, done: true })
-        },
-      }
+    scenarios: {
+      fork: (name: string, options?: ForkOptions) =>
+        lift((signal) => client.scenarios.fork(name, { ...options, signal: options?.signal ?? signal })),
+      list: () => lift((signal) => client.scenarios.list(signal)),
+      get: (id: string) => lift((signal) => client.scenarios.get(id, signal)),
+      call: <A extends ActionId<M>>(id: string, action: A, input: ActionInput<M, A>, options: CallOptions) =>
+        lift((signal) => client.scenarios.call(id, action, input, { ...options, signal: options.signal ?? signal })),
+      object: <T extends keyof O & string>(id: string, type: T, objectId: string) =>
+        lift((signal) => client.scenarios.object(id, type, objectId, signal)),
+      answer: (id: string, question: string) => lift((signal) => client.scenarios.answer(id, question, signal)),
+      diff: (id: string, options?: DiffOptions) =>
+        lift((signal) => client.scenarios.diff(id, { ...options, signal: options?.signal ?? signal })),
+      propose: (id: string) => lift((signal) => client.scenarios.propose(id, signal)),
+      discard: (id: string) => lift((signal) => client.scenarios.discard(id, signal)),
     },
   }
 }
+
+export type EffectNornClient<M extends ActionMapShape<M> = UntypedActions, O extends ObjectMapShape<O> = UntypedObjects> =
+  ReturnType<typeof createEffectNornClient<M, O>>
+
+export { liveSubscriptionIterable, type LiveStreamItem } from "./live.ts"

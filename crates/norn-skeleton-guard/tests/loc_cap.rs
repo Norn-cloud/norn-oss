@@ -81,23 +81,17 @@ fn allowlisted_file_growing_by_one_line_fails_and_shrinking_passes() {
         Vec::<Violation>::new()
     );
 
+    for count in [ceiling.saturating_sub(1), 10] {
+        write_file(dir.path(), rel, &repeat_lines(count));
+        let counts = loc_counts(dir.path()).expect("scan");
+        assert_eq!(check_loc_cap(&counts, &baseline).expect("check"), []);
+    }
+
     write_file(dir.path(), rel, &repeat_lines(ceiling.saturating_add(1)));
-    let grew = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
-    assert_eq!(rules_of(&grew), ["loc-cap-exceeded"], "{}", render(&grew));
-    assert!(
-        grew.first()
-            .is_some_and(|v| v.message.contains(&ceiling.to_string())),
-        "{}",
-        render(&grew)
-    );
-
-    write_file(dir.path(), rel, &repeat_lines(ceiling.saturating_sub(1)));
-    let shrunk = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
-    assert!(shrunk.is_empty(), "{}", render(&shrunk));
-
-    write_file(dir.path(), rel, &repeat_lines(10));
-    let tiny = check_loc_cap(&loc_counts(dir.path()).expect("scan"), &baseline).expect("check");
-    assert!(tiny.is_empty(), "{}", render(&tiny));
+    let counts = loc_counts(dir.path()).expect("scan");
+    let grew = check_loc_cap(&counts, &baseline).expect("check");
+    assert_eq!(rules_of(&grew), ["loc-cap-exceeded"]);
+    assert!(render(&grew).contains(&ceiling.to_string()));
 }
 
 #[test]
@@ -126,20 +120,18 @@ fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
         "crates/demo/src/lib.rs",
         "#[cfg(test)]\nmod helper_tests;\npub fn ok() {}\n",
     );
-    write_file(
-        dir.path(),
-        "crates/demo/src/helper_tests.rs",
-        &repeat_lines(1_500),
-    );
-    write_file(
-        dir.path(),
-        "crates/demo/tests/integration.rs",
-        &repeat_lines(2_000),
-    );
+    let test_paths = [
+        ("crates/demo/src/helper_tests.rs", 1_500),
+        ("crates/demo/tests/integration.rs", 2_000),
+    ];
+    for (path, lines) in test_paths {
+        write_file(dir.path(), path, &repeat_lines(lines));
+    }
     let counts = loc_counts(dir.path()).expect("scan");
-    assert_eq!(counts.get("crates/demo/src/lib.rs"), Some(&1));
-    assert!(!counts.contains_key("crates/demo/src/helper_tests.rs"));
-    assert!(!counts.contains_key("crates/demo/tests/integration.rs"));
+    assert_eq!(
+        counts,
+        BTreeMap::from([("crates/demo/src/lib.rs".into(), 1)])
+    );
 }
 
 #[test]
@@ -152,10 +144,7 @@ fn malformed_loc_baselines_are_refused() {
         json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 1_000 } }),
         json!({ "max_non_test_loc": MAX_NON_TEST_LOC, "files": { "crates/a/src/lib.rs": 0 } }),
     ] {
-        assert!(
-            check_loc_cap(&found, &bad.to_string()).is_err(),
-            "{bad} must be refused"
-        );
+        assert!(check_loc_cap(&found, &bad.to_string()).is_err(), "{bad}");
     }
 }
 
@@ -424,38 +413,23 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
     let over = MAX_NON_TEST_LOC.saturating_add(5);
     let body = repeat_lines(over);
 
-    let struct_field = format!("struct S {{\n    #[cfg(test)]\n    _x: (),\n}}\n{body}");
-    assert!(
-        non_test_loc(&struct_field) > MAX_NON_TEST_LOC,
-        "struct field #[cfg(test)] leaked: counted {}",
-        non_test_loc(&struct_field)
-    );
-
-    let enum_variant = format!("enum E {{\n    #[cfg(test)]\n    Variant,\n}}\n{body}");
-    assert!(
-        non_test_loc(&enum_variant) > MAX_NON_TEST_LOC,
-        "enum variant #[cfg(test)] leaked: counted {}",
-        non_test_loc(&enum_variant)
-    );
-
-    let mut fn_body = String::new();
+    let mut statements = String::new();
     for idx in 0..over {
-        writeln!(fn_body, "    let _v_{idx} = {idx};").expect("write stmt");
+        writeln!(statements, "    let _v_{idx} = {idx};").expect("write stmt");
     }
-    let fn_param = format!("pub fn huge(#[cfg(test)] _x: ()) {{\n{fn_body}}}\n");
-    assert!(
-        non_test_loc(&fn_param) > MAX_NON_TEST_LOC,
-        "fn parameter #[cfg(test)] leaked: counted {}",
-        non_test_loc(&fn_param)
-    );
-
-    let closure_param =
-        format!("pub fn wrap() {{\n    let _f = |#[cfg(test)] _x: ()| {{\n{fn_body}    }};\n}}\n");
-    assert!(
-        non_test_loc(&closure_param) > MAX_NON_TEST_LOC,
-        "closure parameter #[cfg(test)] leaked: counted {}",
-        non_test_loc(&closure_param)
-    );
+    for source in [
+        format!("struct S {{\n    #[cfg(test)]\n    _x: (),\n}}\n{body}"),
+        format!("enum E {{\n    #[cfg(test)]\n    Variant,\n}}\n{body}"),
+        format!("pub fn huge(#[cfg(test)] _x: ()) {{\n{statements}}}\n"),
+        format!(
+            "pub fn wrap() {{\n    let _f = |#[cfg(test)] _x: ()| {{\n{statements}    }};\n}}\n"
+        ),
+    ] {
+        assert!(
+            non_test_loc(&source) > MAX_NON_TEST_LOC,
+            "test marker hid production LOC"
+        );
+    }
 
     let same_line =
         "const A: usize = 1; #[cfg(test)] mod t {}\n#[cfg(test)] mod u {} const B: usize = 2;\n";
@@ -465,9 +439,7 @@ fn non_item_cfg_test_attributes_cannot_swallow_production_lines() {
 #[test]
 fn dual_included_and_src_tests_production_files_are_not_exempted() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
     let over_body = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
-
     write_file(
         dir.path(),
         "crates/foo/src/lib.rs",
@@ -478,121 +450,48 @@ fn dual_included_and_src_tests_production_files_are_not_exempted() {
     write_file(dir.path(), "crates/foo/src/tests/mod.rs", "pub mod big;\n");
     write_file(dir.path(), "crates/foo/src/tests/big.rs", &over_body);
 
-    let counts = loc_counts(dir.path()).expect("scan");
-    assert!(
-        counts
-            .get("crates/foo/src/huge.rs")
-            .is_some_and(|loc| *loc > MAX_NON_TEST_LOC),
-        "dual-included file was wrongly exempted: {counts:?}"
-    );
-    assert!(
-        counts
-            .get("crates/foo/src/tests/big.rs")
-            .is_some_and(|loc| *loc > MAX_NON_TEST_LOC),
-        "src/tests/big.rs production file was wrongly exempted: {counts:?}"
-    );
-
-    let violations = check_loc_cap(&counts, &baseline).expect("check");
-    assert_eq!(
-        rules_of(&violations),
-        ["loc-cap-exceeded", "loc-cap-exceeded"],
-        "{}",
-        render(&violations)
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|v| v.message.contains("crates/foo/src/huge.rs")),
-        "{}",
-        render(&violations)
-    );
-    assert!(
-        violations
-            .iter()
-            .any(|v| v.message.contains("crates/foo/src/tests/big.rs")),
-        "{}",
-        render(&violations)
+    assert_production_over_cap(
+        dir.path(),
+        &["crates/foo/src/huge.rs", "crates/foo/src/tests/big.rs"],
     );
 }
 
 #[test]
 fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
     let over_body = repeat_lines(MAX_NON_TEST_LOC.saturating_add(5));
-
-    write_file(
-        dir.path(),
-        "crates/foo/src/lib.rs",
-        concat!(
-            "#[path = \"real\"]\n",
-            "pub mod a {\n",
-            "    pub mod huge;\n",
-            "}\n",
-            "#[cfg(test)]\n",
-            "#[path = \"real/huge.rs\"]\n",
-            "mod _decoy_inline;\n",
-            "#[cfg_attr(all(), path = \"real_cfg\")]\n",
-            "pub mod b {\n",
-            "    pub mod huge_cfg;\n",
-            "}\n",
-            "#[cfg(test)]\n",
-            "#[path = \"real_cfg/huge_cfg.rs\"]\n",
-            "mod _decoy_inline_cfg;\n",
-            "#[cfg_attr(all(), path = \"huge_all.rs\")]\n",
-            "pub mod prod_alias;\n",
-            "#[cfg(test)]\n",
-            "#[path = \"huge_all.rs\"]\n",
-            "mod _decoy_all;\n",
-            "#[cfg_attr(true, path = \"huge_true.rs\")]\n",
-            "pub mod prod_alias_true;\n",
-            "#[cfg(test)]\n",
-            "#[path = \"huge_true.rs\"]\n",
-            "mod _decoy_true;\n",
+    let cases = [
+        (
+            "real/huge.rs",
+            r#"#[path = "real"] pub mod a { pub mod huge; }"#,
         ),
-    );
-    write_file(dir.path(), "crates/foo/src/real/huge.rs", &over_body);
-    write_file(
-        dir.path(),
-        "crates/foo/src/real_cfg/huge_cfg.rs",
-        &over_body,
-    );
-    write_file(dir.path(), "crates/foo/src/huge_all.rs", &over_body);
-    write_file(dir.path(), "crates/foo/src/huge_true.rs", &over_body);
-
-    let counts = loc_counts(dir.path()).expect("scan");
-    let expected_files = [
-        "crates/foo/src/real/huge.rs",
-        "crates/foo/src/real_cfg/huge_cfg.rs",
-        "crates/foo/src/huge_all.rs",
-        "crates/foo/src/huge_true.rs",
+        (
+            "real_cfg/huge_cfg.rs",
+            r#"#[cfg_attr(all(), path = "real_cfg")] pub mod b { pub mod huge_cfg; }"#,
+        ),
+        (
+            "huge_all.rs",
+            r#"#[cfg_attr(all(), path = "huge_all.rs")] pub mod prod_alias;"#,
+        ),
+        (
+            "huge_true.rs",
+            r#"#[cfg_attr(true, path = "huge_true.rs")] pub mod prod_alias_true;"#,
+        ),
     ];
-    for rel in expected_files {
-        assert!(
-            counts.get(rel).is_some_and(|loc| *loc > MAX_NON_TEST_LOC),
-            "{rel} was wrongly exempted: {counts:?}"
-        );
+    let mut source = String::new();
+    let mut paths = Vec::new();
+    for (index, (file, declaration)) in cases.into_iter().enumerate() {
+        writeln!(
+            source,
+            "{declaration}\n#[cfg(test)]\n#[path = {file:?}]\nmod _decoy_{index};"
+        )
+        .expect("write source");
+        let path = format!("crates/foo/src/{file}");
+        write_file(dir.path(), &path, &over_body);
+        paths.push(path);
     }
-
-    let violations = check_loc_cap(&counts, &baseline).expect("check");
-    assert_eq!(
-        rules_of(&violations),
-        [
-            "loc-cap-exceeded",
-            "loc-cap-exceeded",
-            "loc-cap-exceeded",
-            "loc-cap-exceeded",
-        ],
-        "{}",
-        render(&violations)
-    );
-    for rel in expected_files {
-        assert!(
-            violations.iter().any(|v| v.message.contains(rel)),
-            "missing violation for {rel}:\n{}",
-            render(&violations)
-        );
-    }
+    write_file(dir.path(), "crates/foo/src/lib.rs", &source);
+    assert_production_over_cap(dir.path(), &paths);
 
     let bad_dir = tempfile::tempdir().expect("tempdir");
     write_file(
@@ -601,4 +500,28 @@ fn inline_path_and_cfg_attr_path_mods_cannot_be_exempted_by_test_decoy() {
         "#[cfg_attr(true)]\npub mod broken;\n",
     );
     assert!(loc_counts(bad_dir.path()).is_err());
+}
+
+fn assert_production_over_cap(root: &Path, paths: &[impl AsRef<str>]) {
+    let counts = loc_counts(root).expect("scan");
+    let baseline = loc_baseline_json(&BTreeMap::new()).to_string();
+    let violations = check_loc_cap(&counts, &baseline).expect("check");
+    assert_eq!(
+        rules_of(&violations),
+        vec!["loc-cap-exceeded"; paths.len()],
+        "{}",
+        render(&violations)
+    );
+    for path in paths {
+        let path = path.as_ref();
+        assert!(
+            counts.get(path).is_some_and(|loc| *loc > MAX_NON_TEST_LOC),
+            "{path}: {counts:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.message.contains(path)),
+            "{path}: {}",
+            render(&violations)
+        );
+    }
 }

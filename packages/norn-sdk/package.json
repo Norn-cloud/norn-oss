@@ -1,11 +1,15 @@
 {
   "name": "@norn/sdk",
   "private": true,
-  "description": "Generated IR and checker types, and the domain-agnostic action and live-read client (TypeScript source, no dependencies)",
+  "description": "Typed Norn client, live reads, and performer runtime",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./live": "./src/live.ts",
+    "./performer": "./src/perform.ts",
+    "./effect": "./src/effect.ts",
+    "./schema": "./src/schema.ts"
   },
   "scripts": {
     "generate": "openapi-typescript ../../sdks/openapi/norn-api.openapi.json -o src/generated/norn-api.ts",
@@ -14,8 +18,18 @@
   },
   "devDependencies": {
     "@types/bun": "1.4.2",
+    "effect": "4.2.0",
     "openapi-typescript": "7.13.0",
     "tsrs": "7.1.0-beta.tsrs9",
     "typescript": "6.0.3"
+  },
+  "sideEffects": false,
+  "peerDependencies": {
+    "effect": "^4.2.0"
+  },
+  "peerDependenciesMeta": {
+    "effect": {
+      "optional": true
+    }
   }
 }

@@ -15,6 +15,7 @@
 //! source bundle, all refuse with the same opaque 404.
 
 use std::collections::{BTreeMap, BTreeSet};
+use utoipa::IntoParams;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
@@ -49,15 +50,40 @@ pub const LINK_COUNT_BOUND: u64 = 500;
 type CountKey = (NornLinkDirection, String, String, String);
 
 /// The raw query string fields of `GET /v1/objects/{type}/{id}/links`.
+#[derive(Debug, Default, Clone)]
+pub struct ObjectLinkParams {
+    /// The link identity and direction to list.
+    pub filter: ObjectLinkFilter,
+    /// The requested link page.
+    pub page: ObjectLinkPage,
+}
+
+impl IntoParams for ObjectLinkParams {
+    fn into_params(
+        location: impl Fn() -> Option<utoipa::openapi::path::ParameterIn>,
+    ) -> Vec<utoipa::openapi::path::Parameter> {
+        let mut params = ObjectLinkFilter::into_params(&location);
+        params.extend(ObjectLinkPage::into_params(location));
+        params
+    }
+}
+
+/// Filters for links out of, or into, one object.
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub struct ObjectLinkParams {
+pub struct ObjectLinkFilter {
     /// `out`, `in` or `both` (the default).
     #[param(value_type = Option<String>, pattern = "^(out|in|both)$", nullable = false)]
     pub direction: Option<String>,
     /// One declared link id, to list only those links.
     #[param(nullable = false)]
     pub link: Option<String>,
+}
+
+/// Pagination for links.
+#[derive(Debug, Default, Clone, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ObjectLinkPage {
     /// Page size, 1 to 100; 50 when absent.
     #[param(value_type = Option<u32>, minimum = 1, maximum = 100, nullable = false)]
     pub limit: Option<String>,
@@ -152,7 +178,7 @@ fn declared_links<E: SqlEngine>(host: &DevHost<E>) -> Result<BTreeSet<String>, R
 /// Parse and validate `params`; every violation is reported at its pointer.
 fn parse_links(params: &ObjectLinkParams, links: &BTreeSet<String>) -> Result<LinkQuery, Refusal> {
     let mut violations = Vec::new();
-    let (direction, direction_name) = match params.direction.as_deref() {
+    let (direction, direction_name) = match params.filter.direction.as_deref() {
         None | Some("both") => (LinkDirection::Both, "both"),
         Some("out") => (LinkDirection::Out, "out"),
         Some("in") => (LinkDirection::In, "in"),
@@ -165,7 +191,7 @@ fn parse_links(params: &ObjectLinkParams, links: &BTreeSet<String>) -> Result<Li
             (LinkDirection::Both, "both")
         }
     };
-    if let Some(link) = params.link.as_deref()
+    if let Some(link) = params.filter.link.as_deref()
         && !links.contains(link)
     {
         violations.push((
@@ -174,7 +200,7 @@ fn parse_links(params: &ObjectLinkParams, links: &BTreeSet<String>) -> Result<Li
             "/link".to_owned(),
         ));
     }
-    let limit = match params.limit.as_deref() {
+    let limit = match params.page.limit.as_deref() {
         None => DEFAULT_LINK_LIMIT,
         Some(text) => match text.parse::<usize>() {
             Ok(limit)
@@ -197,7 +223,7 @@ fn parse_links(params: &ObjectLinkParams, links: &BTreeSet<String>) -> Result<Li
         Ok(LinkQuery {
             direction,
             direction_name,
-            link: params.link.clone(),
+            link: params.filter.link.clone(),
             limit,
         })
     } else {
@@ -539,6 +565,7 @@ pub fn get_object_links<E: SqlEngine>(
             ]
     };
     let cursor = params
+        .page
         .after
         .as_deref()
         .map(|text| {

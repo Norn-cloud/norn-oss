@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// # Errors
 /// Tenant declarations using SQLite-equivalent reserved names or invalid models refuse.
 pub fn prepare_action_model(model: &norn_cell::Model) -> Result<norn_cell::Model, Refusal> {
-    prepare(model, false, false, false)
+    prepare(model, Serving::ACTIONS)
 }
 
 /// Whether a cell's stored model serves `norn.ObservedTombstone` records.
@@ -27,25 +27,50 @@ pub enum ObservedTombstone {
 /// revision keeps (DEFS-REOPEN-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Serving {
-    /// The kernel's action receipt and owned-row types.
-    pub actions: bool,
-    /// The call record's `principalInputs` column. Once a revision records
-    /// it, later revisions keep it whether or not they declare principal
-    /// inputs, so a rollback never orphans stored values.
-    pub principal_inputs: bool,
+    action_records: ActionRecords,
     pub function_commands: bool,
     /// The kernel's `norn.ObservedTombstone` record type for mapping deletes.
     pub observed_tombstone: ObservedTombstone,
 }
 
+/// The action receipt and owned-row types registered in the stored model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActionRecords {
+    Absent,
+    Standard,
+    PrincipalInputs,
+}
+
+impl ActionRecords {
+    const fn served(principal_inputs: bool) -> Self {
+        if principal_inputs {
+            Self::PrincipalInputs
+        } else {
+            Self::Standard
+        }
+    }
+}
+
 impl Serving {
     /// A cell that serves actions and has recorded no principal inputs.
     pub const ACTIONS: Self = Self {
-        actions: true,
-        principal_inputs: false,
+        action_records: ActionRecords::Standard,
         function_commands: false,
         observed_tombstone: ObservedTombstone::Absent,
     };
+
+    /// Whether this model serves the kernel's action receipt and owned-row types.
+    #[must_use]
+    pub const fn serves_actions(self) -> bool {
+        !matches!(self.action_records, ActionRecords::Absent)
+    }
+
+    /// Whether receipt rows already record `principalInputs`. Future revisions
+    /// keep the column so a rollback never orphans stored values.
+    #[must_use]
+    pub const fn records_principal_inputs(self) -> bool {
+        matches!(self.action_records, ActionRecords::PrincipalInputs)
+    }
 
     /// Whether this model serves `norn.ObservedTombstone`.
     #[must_use]
@@ -63,12 +88,12 @@ impl Serving {
             declared.name.as_str() == norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE
         });
         Self {
-            actions: call_record.is_some(),
-            principal_inputs: call_record.is_some_and(|record| {
-                record
-                    .properties
-                    .iter()
-                    .any(|property| property.id.as_str() == norn_cell::PRINCIPAL_INPUTS_PROPERTY)
+            action_records: call_record.map_or(ActionRecords::Absent, |record| {
+                ActionRecords::served(
+                    record.properties.iter().any(|property| {
+                        property.id.as_str() == norn_cell::PRINCIPAL_INPUTS_PROPERTY
+                    }),
+                )
             }),
             function_commands: model.object_types().any(|declared| {
                 declared.name.as_str() == norn_cell::function_receipt::FUNCTION_COMMAND_TYPE
@@ -116,11 +141,21 @@ pub fn prepare_action_model_keeping(
     artifacts: &[ArtifactEnvelope],
     kept: Serving,
 ) -> Result<norn_cell::Model, Refusal> {
+    let action_records = ActionRecords::served(
+        declares_principal_inputs(artifacts) || kept.records_principal_inputs(),
+    );
+    let observed_tombstone = if declares_mappings(artifacts) {
+        ObservedTombstone::Served
+    } else {
+        kept.observed_tombstone
+    };
     prepare(
         model,
-        declares_principal_inputs(artifacts) || kept.principal_inputs,
-        accepts_function_receipts(artifacts) || kept.function_commands,
-        declares_mappings(artifacts) || kept.serves_observed_tombstone(),
+        Serving {
+            action_records,
+            function_commands: accepts_function_receipts(artifacts) || kept.function_commands,
+            observed_tombstone,
+        },
     )
 }
 
@@ -141,7 +176,18 @@ pub fn prepare_action_model_installed(
             (principal, false),
             (true, false),
         ] {
-            let candidate = prepare(model, principal, function, observed_tombstone)?;
+            let candidate = prepare(
+                model,
+                Serving {
+                    action_records: ActionRecords::served(principal),
+                    function_commands: function,
+                    observed_tombstone: if observed_tombstone {
+                        ObservedTombstone::Served
+                    } else {
+                        ObservedTombstone::Absent
+                    },
+                },
+            )?;
             if candidate.model_hash() == model_hash {
                 return Ok(candidate);
             }
@@ -193,12 +239,7 @@ fn declares_principal_inputs(artifacts: &[ArtifactEnvelope]) -> bool {
     })
 }
 
-fn prepare(
-    model: &norn_cell::Model,
-    principal_inputs: bool,
-    function_commands: bool,
-    observed_tombstone: bool,
-) -> Result<norn_cell::Model, Refusal> {
+fn prepare(model: &norn_cell::Model, serving: Serving) -> Result<norn_cell::Model, Refusal> {
     let mut snapshot = model.definitions_snapshot();
     let declared = snapshot.object_types.iter().map(|ty| ty.name.as_str());
     if declared
@@ -207,17 +248,19 @@ fn prepare(
     {
         return Err(Refusal::invalid("reserved kernel object type"));
     }
-    snapshot.object_types.extend(if principal_inputs {
-        norn_cell::kernel_record_types_recording_principal_inputs()
-    } else {
-        norn_cell::kernel_record_types()
-    });
-    if function_commands {
+    snapshot
+        .object_types
+        .extend(if serving.records_principal_inputs() {
+            norn_cell::kernel_record_types_recording_principal_inputs()
+        } else {
+            norn_cell::kernel_record_types()
+        });
+    if serving.function_commands {
         snapshot
             .object_types
             .push(norn_cell::function_command_record_type());
     }
-    if observed_tombstone {
+    if serving.serves_observed_tombstone() {
         snapshot
             .object_types
             .push(norn_cell::observed_tombstone_record_type());
@@ -683,7 +726,7 @@ mod tests {
         let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
         let plain_model = prepare_action_model(&model).expect("served model");
         let plain = call_record_properties(&plain_model);
-        assert!(!Serving::of(&model).actions);
+        assert!(!Serving::of(&model).serves_actions());
         assert_eq!(Serving::of(&plain_model), Serving::ACTIONS);
         assert!(!plain.iter().any(|id| id == "principalInputs"));
         assert!(!plain_model.has_type(norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE));
@@ -697,8 +740,7 @@ mod tests {
         );
         let recorded = prepare_action_model_for(&model, &[declared]).expect("served model");
         let want = Serving {
-            actions: true,
-            principal_inputs: true,
+            action_records: ActionRecords::PrincipalInputs,
             function_commands: false,
             observed_tombstone: ObservedTombstone::Absent,
         };
@@ -716,11 +758,11 @@ mod tests {
         assert!(prepare_action_model_installed(&model, &[], "unrecorded").is_err());
 
         let keep = Serving {
-            principal_inputs: true,
+            action_records: ActionRecords::PrincipalInputs,
             ..Serving::ACTIONS
         };
         let kept = prepare_action_model_keeping(&model, &undeclared, keep).expect("served model");
-        assert!(Serving::of(&kept).principal_inputs);
+        assert!(Serving::of(&kept).records_principal_inputs());
         let dropped =
             prepare_action_model_keeping(&model, &undeclared, Serving::ACTIONS).expect("served");
         assert_eq!(dropped.model_hash(), plain_model.model_hash());

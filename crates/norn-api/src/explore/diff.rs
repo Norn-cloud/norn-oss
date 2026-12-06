@@ -24,13 +24,22 @@ pub(crate) struct Snapshot {
     pub object_types: Vec<serde_json::Value>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct FieldChange<'a> {
     before: Option<&'a RuntimeValue>,
     after: Option<&'a RuntimeValue>,
-    before_present: bool,
-    after_present: bool,
+}
+
+impl Serialize for FieldChange<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut fields = serializer.serialize_struct("FieldChange", 4)?;
+        fields.serialize_field("before", &self.before)?;
+        fields.serialize_field("after", &self.after)?;
+        fields.serialize_field("beforePresent", &self.before.is_some())?;
+        fields.serialize_field("afterPresent", &self.after.is_some())?;
+        fields.end()
+    }
 }
 
 #[derive(Serialize)]
@@ -89,15 +98,7 @@ pub(super) fn diff<'a>(left: &'a Snapshot, right: &'a Snapshot) -> WorldStateDif
                     .filter_map(|field| {
                         let before = old.get(field);
                         let after = new.get(field);
-                        (before != after).then_some((
-                            field.as_str(),
-                            FieldChange {
-                                before,
-                                after,
-                                before_present: before.is_some(),
-                                after_present: after.is_some(),
-                            },
-                        ))
+                        (before != after).then_some((field.as_str(), FieldChange { before, after }))
                     })
                     .collect();
                 updated.push(Update {

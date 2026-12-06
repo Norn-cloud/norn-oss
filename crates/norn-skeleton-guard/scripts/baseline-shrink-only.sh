@@ -17,7 +17,8 @@
 # Markdown also freezes paths and ceilings. Its first baseline may list only
 # Markdown already present on the base, and strict entries may only shrink.
 # Quality freezes each crate's count per category after the first baseline.
-# Usage: baseline-shrink-only.sh [base-ref]
+# Pass the built norn-guard to run the workspace guards against the same base.
+# Usage: baseline-shrink-only.sh [base-ref] [norn-guard]
 set -euo pipefail
 
 base="${1:-${NORN_CI_BASE:-origin/main}}"
@@ -139,16 +140,37 @@ if [[ -n "${md_entry}" || -e "${md_file}" ]]; then
     | $old[$section] as $was
     | $new[0][$section] | to_entries[]
     | if $was[.key] == null then
-        "\($section): new entry \(.key) is forbidden"
+        "new\t\($section)\t\(.key)\t\(.value)"
       elif .value > $was[.key] and ($prior != "" or $section == "shrink_only") then
-        "\($section): \(.key) ceiling rose from \($was[.key]) to \(.value) bytes"
+        "rose\t\($section)\t\(.key)\t\($was[.key]) to \(.value) bytes"
       else empty end
   ')"
-  if [[ -n "${md_grew}" ]]; then
-    printf '::error::%s grew relative to %s:\n%s\n' "${md_file}" "${base}" "${md_grew}"
+  md_errors=()
+  while IFS=$'\t' read -r kind section key detail; do
+    [[ -n "${kind}" ]] || continue
+    if [[ "${kind}" == rose ]]; then
+      md_errors+=("${section}: ${key} ceiling rose from ${detail}")
+      continue
+    fi
+    if [[ "${key}" =~ ^crates/([^/]+)/README\.md$ ]]; then
+      crate_manifest="crates/${BASH_REMATCH[1]}/Cargo.toml"
+      base_manifest="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${crate_manifest}")"
+      if [[ -z "${base_manifest}" && -f "${crate_manifest}" ]]; then
+        if (( detail <= 2048 )); then
+          continue
+        fi
+        md_errors+=("${section}: new crate README ${key} ceiling (${detail} bytes) exceeds 2048-byte limit")
+        continue
+      fi
+    fi
+    md_errors+=("${section}: new entry ${key} is forbidden")
+  done <<<"${md_grew}"
+  if ((${#md_errors[@]} > 0)); then
+    printf '::error::%s grew relative to %s:\n' "${md_file}" "${base}"
+    printf '%s\n' "${md_errors[@]}"
     exit 1
   fi
-  echo "${md_file}: no entries added and no ceiling raised relative to ${base}."
+  echo "${md_file}: no disallowed entries added and no ceiling raised relative to ${base}."
 fi
 
 baseline_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${baseline_file}")"
@@ -292,4 +314,8 @@ if git cat-file -e "${base}:${admit_file}" 2>/dev/null; then
     exit 1
   fi
   echo "${admit_file}: no entries added and no count raised relative to ${base}."
+fi
+
+if [[ -n ${2:-} ]]; then
+  exec "$2" check --root "$PWD" --base "$base"
 fi

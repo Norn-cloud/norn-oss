@@ -44,8 +44,8 @@ pub(crate) use self::freshness::{
     visible_with_linked,
 };
 use self::freshness::{
-    collect_step_sources, denied_failure, evaluate_freshness_guard, merge_dispatch_sources,
-    plan_source_types, refused_failure, stale_failure,
+    DispatchSourceEvidence, collect_step_sources, denied_failure, evaluate_freshness_guard,
+    merge_dispatch_sources, plan_source_types, refused_failure, stale_failure,
 };
 use self::pin::{
     NamedPinTarget, RetainedPinTarget, plan_digest, verify_named_pin_on, verify_retained_pin_on,
@@ -117,11 +117,15 @@ pub(crate) struct QuestionStepEval {
 }
 
 /// Coordinates and inputs for one parked `norn.question@1` step.
+pub(crate) struct RunDefinitionPin<C> {
+    pub(crate) version: Option<u64>,
+    pub(crate) connections: Option<C>,
+}
+
 pub(crate) struct QuestionStepContext<'a> {
     pub(crate) input: &'a RuntimeValue,
     pub(crate) starter: Option<&'a RunStarter>,
-    pub(crate) run_definitions_version: Option<u64>,
-    pub(crate) run_connection_bindings: Option<&'a ConnectionBindings>,
+    pub(crate) run_pin: RunDefinitionPin<&'a ConnectionBindings>,
     pub(crate) run_named_question_pins: Option<&'a BTreeMap<String, String>>,
 }
 
@@ -303,8 +307,8 @@ pub(crate) fn dispatch_question_step<E: SqlEngine>(
             &parsed,
             starter,
             (
-                ctx.run_definitions_version,
-                ctx.run_connection_bindings,
+                ctx.run_pin.version,
+                ctx.run_pin.connections,
                 ctx.run_named_question_pins,
             ),
             disclosure,
@@ -323,7 +327,7 @@ fn classify_refusal(refused: Refusal) -> Result<StepOutcome, Refusal> {
         return Ok(denied_failure());
     }
     if refused.code == question_step_codes::STALE_SOURCE {
-        return Ok(stale_failure("incomplete", false, Vec::new(), false));
+        return Ok(stale_failure("incomplete", false, []));
     }
     match refused.category {
         RefusalCategory::Internal => Err(refused),
@@ -644,8 +648,13 @@ fn evaluate_as_starter<E: SqlEngine>(
             &plan,
             eval.evidence.concrete_source_types,
             eval.evidence.inherited_sources,
-            emitted_sources,
-            emitted_sources && eval.evidence.has_connection_type,
+            if emitted_sources {
+                DispatchSourceEvidence::Reported {
+                    includes_connection: eval.evidence.has_connection_type,
+                }
+            } else {
+                DispatchSourceEvidence::Omitted
+            },
         );
         return Ok(QuestionDispatch {
             outcome: stale,
@@ -658,8 +667,7 @@ fn evaluate_as_starter<E: SqlEngine>(
         &plan,
         eval.evidence.concrete_source_types,
         eval.evidence.inherited_sources,
-        false,
-        false,
+        DispatchSourceEvidence::Omitted,
     );
     Ok(QuestionDispatch { outcome, sources })
 }
@@ -758,8 +766,10 @@ fn evaluate_retained_question<E: SqlEngine>(
         initial_version,
         plan: &plan,
         configured: &configured,
-        run_definitions_version,
-        run_connection_bindings,
+        run_pin: RunDefinitionPin {
+            version: run_definitions_version,
+            connections: run_connection_bindings,
+        },
         explicit: step.pin.as_ref(),
         as_of_override: step.as_of.as_deref(),
         max_rows: ad_hoc.max_rows(),
@@ -862,8 +872,10 @@ fn evaluate_named_question<E: SqlEngine>(
         question_id: &step.question,
         plan: &plan,
         configured: &configured,
-        run_definitions_version,
-        run_connection_bindings,
+        run_pin: RunDefinitionPin {
+            version: run_definitions_version,
+            connections: run_connection_bindings,
+        },
         run_named_question_pin: run_named_question_pins
             .and_then(|pins| pins.get(&step.question))
             .map(String::as_str),

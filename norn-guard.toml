@@ -1,0 +1,2 @@
+[script_hygiene]
+allowlist = "crates/norn-skeleton-guard/script-allowlist.json"
