@@ -106,7 +106,11 @@ fn sync<E: SqlEngine>(
 ) -> (RunSummary, Vec<HttpRequest>) {
     let system = id.split_once('.').unwrap().0;
     let profile = profile_of(system);
-    let mut pages = if replay { recorded_pages(system) } else { BTreeMap::new() };
+    let mut pages = if replay {
+        recorded_pages(system)
+    } else {
+        BTreeMap::new()
+    };
     let mut sent = Vec::new();
     let mut step = sources.step(host, id, None, now);
     loop {
@@ -315,7 +319,9 @@ fn sync_pacing_and_claims_fence_live_leases() {
     claim(&mut paced, ODOO, "user:a", T0).unwrap();
     paced.pace(ODOO, 3);
     let req = request(paced.step(&host, ODOO, None, T0));
-    let (status, page) = recorded_pages("odoo").remove(feed_for(&profile_of("odoo"), &req)).unwrap();
+    let (status, page) = recorded_pages("odoo")
+        .remove(feed_for(&profile_of("odoo"), &req))
+        .unwrap();
     assert!(page["records"].as_array().unwrap().len() > 3);
     assert_eq!(paced.mapped(ODOO), 0);
     let body = page.to_string();

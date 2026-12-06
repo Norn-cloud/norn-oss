@@ -129,7 +129,9 @@ mod tests {
         Sources::with_allowed_hosts(&cell_scope(), config, &secrets(), SANDBOX_HOSTS).unwrap()
     }
 
-    use super::super::pull_rest::{CFG as ERPNEXT_CONFIG, empty_page, profile_of, record, recorded_pages};
+    use super::super::pull_rest::{
+        CFG as ERPNEXT_CONFIG, empty_page, profile_of, record, recorded_pages,
+    };
 
     fn sealed_page_for(system: &str, dataset: &str, now: u64) -> (Vec<SealedRow>, Watermark) {
         seal(system, dataset, now, |_| {})
