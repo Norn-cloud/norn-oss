@@ -700,7 +700,7 @@ fn find_test_files(
 ) -> Result<BTreeSet<PathBuf>, ScanError> {
     let mut decls: BTreeMap<&PathBuf, Vec<ModDecl>> = BTreeMap::new();
     for (path, file) in files {
-        let found = module_decls(path, &file.syntax)
+        let found = module_decls(path, &file.syntax.items)
             .map_err(|err| ScanError::Parse(workspace_root.join(path), err))?;
         decls.insert(path, found);
     }
