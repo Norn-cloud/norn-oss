@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { LIVE_UNAVAILABLE, LiveClient, type LiveClientRefusal, type LiveRefusal, type LiveSnapshot, type SocketLike } from "../src/live.ts"
+import { LIVE_UNAVAILABLE, LiveClient, liveSubscriptionIterable, type LiveClientRefusal, type LiveRefusal, type LiveSnapshot, type SocketLike } from "@norn/sdk/live"
 
 type Listener = (event: { code?: number; data?: unknown }) => void
 
@@ -385,4 +385,19 @@ test("close cancels pending reconnect timers and ignores in-flight async url res
   expect(sockets).toHaveLength(1)
   expect(client.state).toBe("idle")
   unsub2()
+})
+
+test("breaking out of a live iterator unsubscribes", async () => {
+  const { client, sockets, flush } = harness()
+  const items = liveSubscriptionIterable(client, "/v1/decisions")
+  const reading = (async () => {
+    for await (const item of items) return item
+  })()
+  await flush()
+  const socket = sockets[0]!
+  socket.emit("open")
+  socket.snapshot("s1", "d1", { items: [] })
+  expect(await reading).toMatchObject({ kind: "snapshot", snapshot: { digest: "d1" } })
+  expect(socket.sent.at(-1)).toEqual({ type: "unsubscribe", id: "s1" })
+  expect(socket.closed).toBe(1000)
 })

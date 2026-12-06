@@ -24,10 +24,10 @@
  * retry of that intent. It is never derived from the payload, so two deliberate identical
  * submissions stay two calls. There is no mock mode; `norn dev` serves the real routes locally.
  *
- * Any other route of the contract is read and written through `get`, `post` and `download`,
+ * Any other route of the contract is read and written through `get`, `post`, `put`, `delete` and `download`,
  * typed by the generated `paths`: a route, its path parameters, query, body and success document
  * come from `norn openapi`, so a server field change is a compile error in every caller. A
- * document is read exactly (`ExactDocument`: every number is its source text). A route's
+ * document keeps protocol numbers numeric and runtime numbers exact. A route's
  * Refusal@2 is its `refused` arm, a 404 one included (a record the route does not hold), except
  * `route.not_found`: like a 404 that is no refusal, and the deployment's no-host 503, the route is
  * not served (`NornUnavailable` with `notServed`). A success whose body is not a JSON document
@@ -36,7 +36,12 @@
  */
 import type { components, paths } from "./generated/norn-api.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
+import { readDocument, type ExactDocument } from "./documents.ts"
+import { resources, type Objects, type Questions, type Decisions } from "./resources.ts"
+import { scenarios, type Scenarios } from "./scenarios.ts"
 import { conforms } from "./shapes.ts"
+
+export type { ExactDocument } from "./documents.ts"
 
 type Wire = components["schemas"]
 
@@ -62,6 +67,14 @@ export type ObjectMapShape<O> = { readonly [T in keyof O]: object }
 
 /** A client with no generated map: any action id, any JSON object input. */
 export type UntypedActions = { readonly [actionId: string]: { readonly input: { readonly [field: string]: unknown }; readonly output: object } }
+export type UntypedObjects = Readonly<Record<string, Readonly<Record<string, ExactJson>>>>
+
+/** The interface emitted by `norn codegen --ts`. */
+export interface NornDefinitions<M = object, O = object> {
+  readonly actions: M
+  readonly objects: O
+  readonly definitionsDigest: `sha256:${string}`
+}
 
 /** The action ids of a map. */
 export type ActionId<M> = keyof M & string
@@ -244,20 +257,23 @@ export function routeRefusalOf(status: number, body: unknown, exact: () => Exact
 }
 
 type Defined<T> = Exclude<T, undefined>
+type Method = "get" | "post" | "put" | "delete"
 /** The generated operation behind `route` and `method`. */
-export type Operation<P extends keyof paths, M extends "get" | "post"> = Defined<paths[P][M]>
-type RoutesWith<M extends "get" | "post"> = { [P in keyof paths]: [Operation<P, M>] extends [never] ? never : P }[keyof paths]
+export type Operation<P extends keyof paths, M extends Method> = Defined<paths[P][M]>
+type RoutesWith<M extends Method> = { [P in keyof paths]: [Operation<P, M>] extends [never] ? never : P }[keyof paths]
 type SuccessStatus = 200 | 201 | 202 | 203 | 204
 type MediaOf<R> = R extends { readonly content: infer C } ? keyof C & string : never
 /** The media types a route answers with when it succeeds. */
 export type SuccessMedia<O> = O extends { readonly responses: infer R } ? MediaOf<R[Extract<keyof R, SuccessStatus>]> : never
 /** Whether `O` answers a success with something other than a JSON document (a Parquet export, …). */
 type ServesFile<O> = [Exclude<SuccessMedia<O>, "application/json">] extends [never] ? false : true
-type DocumentRoutesWith<M extends "get" | "post"> = { [P in RoutesWith<M>]: ServesFile<Operation<P, M>> extends true ? never : P }[RoutesWith<M>]
+type DocumentRoutesWith<M extends Method> = { [P in RoutesWith<M>]: ServesFile<Operation<P, M>> extends true ? never : P }[RoutesWith<M>]
 /** Every route whose GET answers with a JSON document (or nothing): what `get` reads. */
 export type GetRoute = DocumentRoutesWith<"get">
 /** Every route whose POST answers with a JSON document (or nothing): what `post` calls. */
 export type PostRoute = DocumentRoutesWith<"post">
+export type PutRoute = DocumentRoutesWith<"put">
+export type DeleteRoute = DocumentRoutesWith<"delete">
 /** Every route whose GET answers with a file (`application/vnd.apache.parquet`, …): what `download` reads. */
 export type FileRoute = { [P in RoutesWith<"get">]: ServesFile<Operation<P, "get">> extends true ? P : never }[RoutesWith<"get">]
 
@@ -277,23 +293,25 @@ type Responses<O> = O extends { readonly responses: infer R } ? R : never
 type SuccessOf<O> = Extract<keyof Responses<O>, SuccessStatus>
 /** The success statuses `O` declares without content (a `202` to a notification). */
 type EmptySuccess<O> = { [S in SuccessOf<O>]: Responses<O>[S] extends { readonly content: object } ? never : S }[SuccessOf<O>]
-type EmptyRoutes<M extends "get" | "post"> = { [P in DocumentRoutesWith<M>]: [EmptySuccess<Operation<P, M>>] extends [never] ? never : P }[DocumentRoutesWith<M>]
-type EmptyTable<M extends "get" | "post"> = { readonly [P in EmptyRoutes<M>]: readonly EmptySuccess<Operation<P, M>>[] }
+type EmptyRoutes<M extends Method> = { [P in DocumentRoutesWith<M>]: [EmptySuccess<Operation<P, M>>] extends [never] ? never : P }[DocumentRoutesWith<M>]
+type EmptyTable<M extends Method> = { readonly [P in EmptyRoutes<M>]: readonly EmptySuccess<Operation<P, M>>[] }
 
 /**
  * The successes each route declares without content: only these may answer with an empty body,
- * which `get` and `post` return as `document: undefined`. Any other empty success is
+ * which the route methods return as `document: undefined`. Any other empty success is
  * `NornUnexpectedResponse`, never an undefined document typed as the route's. The compiler holds
  * the table to the contract both ways, as it does `FILE_MEDIA`.
  */
 export const EMPTY_SUCCESS = {
   GET: {},
   POST: { "/v1/mcp": [202] },
-} as const satisfies { readonly GET: EmptyTable<"get">; readonly POST: EmptyTable<"post"> }
-type UnlistedEmpty<M extends "get" | "post", K extends keyof typeof EMPTY_SUCCESS> = {
+  PUT: {},
+  DELETE: {},
+} as const satisfies { readonly [M in Method as Uppercase<M>]: EmptyTable<M> }
+type UnlistedEmpty<M extends Method, K extends keyof typeof EMPTY_SUCCESS = Uppercase<M>> = {
   [P in EmptyRoutes<M>]: Exclude<EmptySuccess<Operation<P, M>>, P extends keyof (typeof EMPTY_SUCCESS)[K] ? (typeof EMPTY_SUCCESS)[K][P] extends readonly (infer S)[] ? S : never : never>
 }[EmptyRoutes<M>]
-const everyEmptyListed: [UnlistedEmpty<"get", "GET"> | UnlistedEmpty<"post", "POST">] extends [never] ? true : never = true
+const everyEmptyListed: [{ [M in Method]: UnlistedEmpty<M> }[Method]] extends [never] ? true : never = true
 void everyEmptyListed
 
 type ParamsOf<O> = O extends { readonly parameters: infer X } ? X : never
@@ -318,12 +336,6 @@ export type RouteArgs<O> = [RequiredKeys<RouteCall<O>>] extends [never] ? [call?
 type ResponseJson<R> = R extends { readonly content: { readonly "application/json": infer B } } ? B : undefined
 /** The document a route answers with when it succeeds (a union when it has several successes). */
 export type Success<O> = O extends { readonly responses: infer R } ? ResponseJson<R[Extract<keyof R, SuccessStatus>]> : never
-
-/** A contract document as `parseExactJson` reads it: every number in it is its JSON source text. */
-export type ExactDocument<T> = T extends number ? string
-  : T extends readonly (infer I)[] ? readonly ExactDocument<I>[]
-  : T extends object ? { readonly [K in keyof T]: ExactDocument<T[K]> }
-  : T
 
 /** What a route answered: its document, read exactly, or its refusal. Anything else throws `NornUnavailable`. */
 export type RouteResult<T> =
@@ -387,6 +399,8 @@ export interface CallOptions {
   readonly trace?: TraceContext
 }
 
+export type IntentOptions = Omit<CallOptions, "idempotencyKey" | "signal"> & { readonly idempotencyKey?: string }
+
 /** One user intent: its body and key are fixed, so `send` may be repeated after a lost answer. */
 export interface Intent {
   readonly actionId: string
@@ -396,22 +410,28 @@ export interface Intent {
   send(signal?: AbortSignal): Promise<CallResult>
 }
 
-export interface NornClient<M extends ActionMapShape<M> = UntypedActions> {
+export interface NornClient<M extends ActionMapShape<M> = UntypedActions, O extends ObjectMapShape<O> = UntypedObjects> {
   readonly scope: Scope
   readonly definitionsVersion: number | undefined
+  readonly objects: Objects<O>
+  readonly questions: Questions
+  readonly decisions: Decisions
+  readonly scenarios: Scenarios<M, O>
   /** This client pinned to `version` (a catalog's `definitionsVersion`, say). */
-  pinned(version: number): NornClient<M>
+  pinned(version: number): NornClient<M, O>
   listActions(query?: { readonly objectKind?: string; readonly objectId?: string }, signal?: AbortSignal): Promise<ActionCatalog>
   /** Call `actionId` with typed `input` under the intent's key. */
   call<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options: CallOptions): Promise<CallResult>
   /** Call with `input` already encoded as JSON text (a form that keeps exact digits as typed). */
   callEncoded(actionId: ActionId<M>, input: string, options: CallOptions): Promise<CallResult>
   /** Fix one intent (body and a fresh key) to send, and resend, as one call. */
-  intent<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, idempotencyKey?: string): Intent
+  intent<A extends ActionId<M>>(actionId: A, input: ActionInput<M, A>, options?: string | IntentOptions): Intent
   /** Read a route that answers with a JSON document. */
   get<P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>): Promise<RouteResult<Success<Operation<P, "get">>>>
   /** Call a route that answers with a JSON document (or nothing). */
   post<P extends PostRoute>(route: P, ...args: RouteArgs<Operation<P, "post">>): Promise<RouteResult<Success<Operation<P, "post">>>>
+  put<P extends PutRoute>(route: P, ...args: RouteArgs<Operation<P, "put">>): Promise<RouteResult<Success<Operation<P, "put">>>>
+  delete<P extends DeleteRoute>(route: P, ...args: RouteArgs<Operation<P, "delete">>): Promise<RouteResult<Success<Operation<P, "delete">>>>
   /** Read a route that answers with a file (an export): its bytes, never decoded as JSON. */
   download<P extends FileRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>): Promise<FileResult>
   /** The scoped path a GET of `route` asks, without the base URL: what a live subscription names. */
@@ -447,7 +467,15 @@ function routeOf(template: string, call: LooseCall): { readonly path: string; re
   return { path: fillRoute(template, call.path), query }
 }
 
-export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(options: NornClientOptions): NornClient<M> {
+export function createNornClient<D extends NornDefinitions<ActionMapShape<D["actions"]>, ObjectMapShape<D["objects"]>> = NornDefinitions<UntypedActions, UntypedObjects>>(
+  options: NornClientOptions,
+): NornClient<D["actions"], D["objects"]>
+export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(options: NornClientOptions): NornClient<M>
+export function createNornClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(options: NornClientOptions): NornClient<M, O> {
+  return makeClient<M, O>(options)
+}
+
+function makeClient<M extends ActionMapShape<M>, O extends ObjectMapShape<O>>(options: NornClientOptions): NornClient<M, O> {
   const fetcher: Fetch = options.fetch ?? ((input, init) => fetch(input, init))
   const base = options.baseUrl ?? ""
   const pin = options.definitionsVersion
@@ -502,7 +530,7 @@ export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(o
     return refusal
   }
 
-  async function routeDocument(method: "GET" | "POST", template: string, call: LooseCall = {}): Promise<RouteResult<unknown>> {
+  async function routeDocument(method: Uppercase<Method>, template: string, call: LooseCall = {}): Promise<RouteResult<unknown>> {
     const { path, query } = routeOf(template, call)
     const body = call.body === undefined ? undefined : json(call.body, "the call's body")
     const { status, ok, text, contentType } = await exchange(path, query, {
@@ -510,7 +538,7 @@ export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(o
       headers: { accept: "application/json", ...body === undefined ? {} : { "content-type": "application/json" } },
       ...body === undefined ? {} : { body },
       ...call.signal === undefined ? {} : { signal: call.signal },
-    }, method === "POST", async (response) => ({ status: response.status, ok: response.ok, contentType: response.headers.get("content-type"), text: await response.text() }))
+    }, method !== "GET", async (response) => ({ status: response.status, ok: response.ok, contentType: response.headers.get("content-type"), text: await response.text() }))
     if (!ok) return { kind: "refused", ...routeRefusal(status, text) }
     // A file's bytes are never decoded as a document. Only a success the route declares without
     // content (a `202` to a notification, `EMPTY_SUCCESS`) has no document; any other empty body,
@@ -522,7 +550,7 @@ export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(o
       if (empty.includes(status)) return { kind: "document", status, document: undefined }
       throw new NornUnexpectedResponse(status, "a JSON document")
     }
-    const document = parseExactJson(text)
+    const document = readDocument(text, template)
     if (document === undefined || document === null || typeof document !== "object") throw new NornUnexpectedResponse(status, "a JSON document")
     return { kind: "document", status, document }
   }
@@ -568,10 +596,23 @@ export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(o
     return { kind: "refused", ...refusalOrThrow(status, text) }
   }
 
-  return {
+  const routes = {
+    get: <P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) =>
+      routeDocument("GET", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "get">>>>,
+    post: <P extends PostRoute>(route: P, ...args: RouteArgs<Operation<P, "post">>) =>
+      routeDocument("POST", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "post">>>>,
+    put: <P extends PutRoute>(route: P, ...args: RouteArgs<Operation<P, "put">>) =>
+      routeDocument("PUT", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "put">>>>,
+    delete: <P extends DeleteRoute>(route: P, ...args: RouteArgs<Operation<P, "delete">>) =>
+      routeDocument("DELETE", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "delete">>>>,
+  }
+  const client: NornClient<M, O> = {
     scope: options.scope,
     definitionsVersion: pin,
-    pinned: (version) => createNornClient<M>({ ...options, definitionsVersion: version }),
+    ...routes,
+    ...resources<O>(routes),
+    get scenarios() { return scenarioClient },
+    pinned: (version) => makeClient<M, O>({ ...options, definitionsVersion: version }),
     async listActions(query = {}, signal) {
       const params: [string, string][] = []
       if (query.objectKind !== undefined) {
@@ -595,23 +636,28 @@ export function createNornClient<M extends ActionMapShape<M> = UntypedActions>(o
     callEncoded(actionId, input, call) {
       return send(actionId, input, call)
     },
-    intent(actionId, input, idempotencyKey = createIntentKey()) {
+    intent(actionId, input, keyOrOptions) {
+      const { idempotencyKey = createIntentKey(), trace, definitionsVersion } =
+        typeof keyOrOptions === "string" ? { idempotencyKey: keyOrOptions } : keyOrOptions ?? {}
       const body = json(input)
+      const call: CallOptions = {
+        idempotencyKey,
+        ...definitionsVersion === undefined ? {} : { definitionsVersion },
+        ...trace === undefined ? {} : { trace: { ...trace } },
+      }
       return {
         actionId,
         idempotencyKey,
         input: body,
-        send: (signal) => send(actionId, body, { idempotencyKey, ...signal === undefined ? {} : { signal } }),
+        send: (signal) => send(actionId, body, { ...call, ...signal === undefined ? {} : { signal } }),
       }
     },
-    get: <P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) =>
-      routeDocument("GET", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "get">>>>,
-    post: <P extends PostRoute>(route: P, ...args: RouteArgs<Operation<P, "post">>) =>
-      routeDocument("POST", route, args[0] as LooseCall | undefined) as Promise<RouteResult<Success<Operation<P, "post">>>>,
     download: <P extends FileRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) => download(route, args[0] as LooseCall | undefined),
     path: <P extends GetRoute>(route: P, ...args: RouteArgs<Operation<P, "get">>) => {
       const { path, query } = routeOf(route, (args[0] ?? {}) as LooseCall)
       return scoped(path, query)
     },
   }
+  const scenarioClient = scenarios(client)
+  return client
 }
