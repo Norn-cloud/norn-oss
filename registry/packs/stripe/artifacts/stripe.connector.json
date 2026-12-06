@@ -43,13 +43,13 @@
           {
             "dataset": "Charge",
             "fields": {
-              "amount": "/data/object/amount",
-              "created": "/data/object/created",
-              "currency": "/data/object/currency",
-              "customer": "/data/object/customer",
-              "id": "/data/object/id",
-              "paid": "/data/object/paid",
-              "status": "/data/object/status"
+              "amount": "/amount",
+              "created": "/created",
+              "currency": "/currency",
+              "customer": "/customer",
+              "id": "/id",
+              "paid": "/paid",
+              "status": "/status"
             },
             "idPath": "/id",
             "initial": {
@@ -65,22 +65,14 @@
             },
             "request": {
               "method": "GET",
-              "path": "/v1/events",
+              "path": "/v1/charges",
               "query": {
-                "created[gte]": "{{version}}",
                 "limit": "{{size}}",
-                "starting_after": "{{cursor}}",
-                "types[0]": "charge.succeeded",
-                "types[1]": "charge.updated",
-                "types[2]": "charge.failed",
-                "types[3]": "charge.pending",
-                "types[4]": "charge.captured",
-                "types[5]": "charge.refunded",
-                "types[6]": "charge.expired"
+                "starting_after": "{{cursor}}"
               }
             },
             "versionKind": "uint64",
-            "versionPath": "/created"
+            "versionPath": "content:/created"
           }
         ],
         "pipeline": "norn-stripe-pull/2",

@@ -89,44 +89,45 @@ impl<'d> Derivation<'d, '_> {
     }
 
     fn inverse_element(
-        &self,
+        &mut self,
         first: &DeclaredLink<'d>,
         declarations: &[&DeclaredLink<'d>],
         chains: &BTreeMap<&'d str, Vec<&'d ObjectTypeDef>>,
         ancestry: &BTreeMap<&'d str, BTreeSet<&'d str>>,
     ) -> Option<&'d str> {
-if declarations.len() == 1 {
-                Some(first.source)
+        if declarations.len() == 1 {
+            Some(first.source)
+        } else {
+            let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
+            if sources.len() != declarations.len()
+                || declarations
+                    .iter()
+                    .any(|d| d.link.cardinality.from != Multiplicity::Many)
+            {
+                None
             } else {
-                let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
-                if sources.len() != declarations.len()
-                    || declarations
-                        .iter()
-                        .any(|d| d.link.cardinality.from != Multiplicity::Many)
-                {
-                    None
-                } else {
-                    let common_object = chains
-                        .get(first.source)
-                        .into_iter()
-                        .flatten()
-                        .rev()
-                        .map(|d| d.name.as_str())
-                        .find(|ty| sources.iter().all(|source| self.record_narrows(source, ty)));
-                    common_object.or_else(|| {
-                        let common: Vec<_> = ancestry
-                            .keys()
-                            .copied()
-                            .filter(|ty| {
-                                sources.iter().all(|source| self.record_narrows(source, ty))
-                            })
-                            .collect();
-                        common
-                            .iter()
-                            .copied()
-                            .find(|ty| common.iter().all(|other| ancestry.get(ty).is_some_and(|parents| parents.contains(other))))
+                let common_object = chains
+                    .get(first.source)
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .map(|d| d.name.as_str())
+                    .find(|ty| sources.iter().all(|source| self.record_narrows(source, ty)));
+                common_object.or_else(|| {
+                    let common: Vec<_> = ancestry
+                        .keys()
+                        .copied()
+                        .filter(|ty| sources.iter().all(|source| self.record_narrows(source, ty)))
+                        .collect();
+                    common.iter().copied().find(|ty| {
+                        common.iter().all(|other| {
+                            ancestry
+                                .get(ty)
+                                .is_some_and(|parents| parents.contains(other))
+                        })
                     })
-                }
+                })
             }
+        }
     }
 }

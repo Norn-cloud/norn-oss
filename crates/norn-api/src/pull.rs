@@ -825,9 +825,11 @@ pub fn observation(
             .map_err(|e| e.to_string())?
             .canonical_id()
     };
-    let event_id = if profile.feeds.iter().any(|feed| {
-        feed.dataset == row.dataset && feed.version_path.starts_with("content:")
-    }) {
+    let event_id = if profile
+        .feeds
+        .iter()
+        .any(|feed| feed.dataset == row.dataset && feed.version_path.starts_with("content:"))
+    {
         format!("{event_id}/{digest}")
     } else {
         event_id

@@ -1203,15 +1203,40 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
             .is_some()
     );
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
-        let v = s.read().object_at_version(MAIN_WORLD, ty, "p-1", 1).expect("historical");
+        let v = s
+            .read()
+            .object_at_version(MAIN_WORLD, ty, "p-1", 1)
+            .expect("historical");
         assert_eq!(v.expect("retained").object_type.as_str(), "app.Leaf");
     }
-    let duplicate = json_fact("app.Leaf", "p-3", json!({"id":"POL-3","title":"Retention","body":"dup"}));
-    assert!(matches!(s.commit(&batch(duplicate, 5)), Err(CellError::Sqlite(_))));
-    let mut update = CommitBatch { world: MAIN_WORLD.into(), scope: SCOPE.into(), logical_time: 5, ..CommitBatch::default() };
-    update.facts.push(FactChange::Set { object_type: ObjectTypeName("app.Policy".into()), key: "p-1".into(), property: PropertyId("body".into()), value: Value::from("Keep 10y") });
+    let duplicate = json_fact(
+        "app.Leaf",
+        "p-3",
+        json!({"id":"POL-3","title":"Retention","body":"dup"}),
+    );
+    assert!(matches!(
+        s.commit(&batch(duplicate, 5)),
+        Err(CellError::Sqlite(_))
+    ));
+    let mut update = CommitBatch {
+        world: MAIN_WORLD.into(),
+        scope: SCOPE.into(),
+        logical_time: 5,
+        ..CommitBatch::default()
+    };
+    update.facts.push(FactChange::Set {
+        object_type: ObjectTypeName("app.Policy".into()),
+        key: "p-1".into(),
+        property: PropertyId("body".into()),
+        value: Value::from("Keep 10y"),
+    });
     s.commit(&update).expect("update");
-    assert_eq!(s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated").version, 2);
+    assert_eq!(
+        s.obj(MAIN_WORLD, "app.Policy", "p-1")
+            .expect("updated")
+            .version,
+        2
+    );
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }

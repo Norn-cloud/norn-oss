@@ -123,7 +123,12 @@ fn check_feed_request(
             continue;
         }
         let value = field(key);
-        let value = if key == "versionPath" && matches!(feed.pointer("/paging/kind").and_then(serde_json::Value::as_str), Some("cursor" | "token" | "last_item")) {
+        let value = if key == "versionPath"
+            && matches!(
+                feed.pointer("/paging/kind")
+                    .and_then(serde_json::Value::as_str),
+                Some("cursor" | "token" | "last_item")
+            ) {
             value.map(|path| path.strip_prefix("content:").unwrap_or(path))
         } else {
             value
