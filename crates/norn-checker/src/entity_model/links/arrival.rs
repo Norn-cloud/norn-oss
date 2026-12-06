@@ -56,7 +56,7 @@ impl<'a> Checker<'a, '_> {
                             }
                         }
                     }
-                 } else {
+                } else {
                     self.report_conflict(&existing, &member, name);
                 }
             }

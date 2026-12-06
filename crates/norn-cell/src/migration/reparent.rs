@@ -121,7 +121,7 @@ fn snapshot_size<E: SqlEngine>(
         byte_terms.join(" + "),
         quote_identifier(table),
     );
-    Ok(engine.query_row(&sql, params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    engine.query_row(&sql, params![limit], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 fn check_snapshot_size(object_type: &str, rows: i64, bytes: i64) -> Result<(), CellError> {

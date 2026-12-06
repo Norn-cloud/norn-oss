@@ -43,6 +43,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         if rows.next().is_some() {
             return Err(unproven_snapshot());
         }
-        Ok(SqlRow(row).get(0)?)
+        SqlRow(row).get(0)
     }
 }

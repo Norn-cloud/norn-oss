@@ -46,21 +46,17 @@ const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext R
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
 const LAW_ENT: &str = r#"{"artifactId":"upload.items.qty_nonnegative.law","kind":"law","dependencies":[{"artifactId":"upload.Items.entity","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","lifecycle":"active","name":"qty_nonnegative","namespace":"upload","provenance":{"source":"system"},"scope":{},"version":"0.1.0","payload":{"id":"qty_nonnegative","lawVersion":"0.1","modality":{"kind":"always"},"owner":"upload","provenance":{"source":"system"},"rationale":"qty_nonnegative","response":{"kind":"predicate","expression":"self.qty >= 0"},"scope":{"objectTypes":["upload.Items"],"root":{"kind":"entity","id":"upload.Items"}},"severity":"error","subject":"upload.Items"}}"#;
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn arts() -> Vec<ArtifactEnvelope> {
-    rest::artifacts().unwrap()
+    rest::artifacts().expect("artifacts")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn prof(s: &str) -> PullProfile {
-    rest::profile(s).unwrap()
+    rest::profile(s).expect("profile")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn rec(s: &str) -> rest::RecordedPages {
-    rest::recorded(s).unwrap()
+    rest::recorded(s).expect("recording")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn empty(p: &PullProfile, ds: &str) -> Value {
-    rest::empty_page(p, ds).unwrap()
+    rest::empty_page(p, ds).expect("empty page")
 }
 fn sq() -> ScopeQuery {
     ScopeQuery {
@@ -165,26 +161,28 @@ fn assert_fields(object: &RuntimeObject, fields: &[(&str, &str)]) {
 
 fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(summary.outcome, "failed");
-    assert_eq!(
-        summary.error.as_ref().map(|error| error.0.as_str()),
-        Some(code)
-    );
+    let error = summary.error.as_ref().expect("failed run");
+    assert_eq!(error.0, code);
 }
 
 #[test]
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
     use norn_api::pull::{Limits, Pull, observation};
-    let profile = |path| {
-        let artifact = rest::artifact(path).unwrap();
-        PullProfile::from_connector_json(&serde_json::to_string(&artifact.payload.to_json_value()).unwrap()).unwrap().unwrap()
+    let profile = |path: &str| {
+        let bytes = std::fs::read(root().join(path)).unwrap();
+        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+        PullProfile::from_connector(&artifact["payload"]).unwrap().unwrap()
+    };
+    let accept = |profile, body: Value| {
+        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+        pull.next_request().unwrap();
+        pull.accept(200, body.to_string().as_bytes()).unwrap().rows
     };
     let stripe = profile("registry/packs/stripe/artifacts/stripe.connector.json");
     let event = |customer| {
-        let mut pull = Pull::new(stripe.clone(), BTreeMap::new(), Limits::default());
         let page = json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
-        pull.next_request().unwrap();
-        let row = pull.accept(200, page.to_string().as_bytes()).unwrap().rows.remove(0);
+        let row = accept(stripe.clone(), page).remove(0);
         assert_eq!(row.source_id, "ch_1");
         observation(&stripe, &row, 99).unwrap().id
     };
@@ -194,13 +192,11 @@ fn connector_packs_distinguish_mutable_charges_and_duplicate_sheet_keys() {
     let feed = &mut sheets.feeds[0];
     feed.request.path = "/v4/spreadsheets/book/values/Sheet1!A10:B11".into();
     feed.fields.retain(|_, ptr| !ptr.starts_with("param:"));
-    let mut pull = Pull::new(sheets, BTreeMap::new(), Limits::default());
-    pull.next_request().unwrap();
-    let page = pull.accept(200, br#"{"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}"#).unwrap();
-    assert_ne!(page.rows[0].source_id, page.rows[1].source_id);
-    for row in page.rows {
-        assert_eq!(row.payload.get("id").and_then(RuntimeValue::as_str), Some(row.source_id.as_str()));
-        assert_eq!(row.payload.get("row_key").and_then(RuntimeValue::as_str), Some("dup"));
+    let rows = accept(sheets, json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}));
+    assert_ne!(rows[0].source_id, rows[1].source_id);
+    for row in rows {
+        let read = |key| row.payload.get(key).and_then(RuntimeValue::as_str);
+        assert_eq!((read("id"), read("row_key")), (Some(row.source_id.as_str()), Some("dup")));
     }
 }
 
@@ -258,13 +254,8 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
         let run = record(&host, "source.SyncRun", &summary.run);
         assert!(ran.insert(id.clone()));
         assert_eq!(summary.outcome, "ok");
-        assert_fields(
-            &run,
-            &[
-                ("run_by", &format!("connection:{id}")),
-                ("trigger", "schedule"),
-            ],
-        );
+        let principal = format!("connection:{id}");
+        assert_fields(&run, &[("run_by", &principal), ("trigger", "schedule")]);
     }
     assert_eq!(ran, BTreeSet::from([ERP.into(), ODOO.into()]));
     assert!(schedule.due(T0 + 60_000).is_none());
