@@ -142,7 +142,7 @@ fn check_feed_request(
         })
     {
         diagnostics.push(invalid(
-            &at,
+            at,
             "a feed needs a relative request path, a read method and field pointers",
         ));
     }
