@@ -75,8 +75,6 @@ tasks:
       - "authoring:typecheck"
       - "sdk:typecheck"
       - "sdk:test"
-      - "react:typecheck"
-      - "react:test"
     options:
       cache: false
   runnable-status:

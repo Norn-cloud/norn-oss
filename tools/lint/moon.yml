@@ -7,12 +7,11 @@ tasks:
     options:
       cache: false
   oxlint:
-    command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/oxlint.json --ignore-pattern '**/node_modules/**' --ignore-pattern '**/dist/**' --ignore-pattern 'packages/norn-sdk/src/generated/**' --report-unused-disable-directives-severity=error --deny-warnings tools/norn-ts/src packages/norn-sdk/src packages/norn-react/src"
+    command: "tools/lint/node_modules/.bin/oxlint --config tools/lint/oxlint.json --ignore-pattern '**/node_modules/**' --ignore-pattern '**/dist/**' --ignore-pattern 'packages/norn-sdk/src/generated/**' --report-unused-disable-directives-severity=error --deny-warnings tools/norn-ts/src packages/norn-sdk/src"
     inputs:
       - "/tools/lint/**/*"
       - "/tools/norn-ts/src/**/*"
       - "/packages/norn-sdk/src/**/*"
-      - "/packages/norn-react/src/**/*"
     deps:
       - "~:install"
     options:

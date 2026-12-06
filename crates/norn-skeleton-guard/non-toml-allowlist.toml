@@ -67,7 +67,6 @@ paths = [
   "crates/norn-projections/schemas/openlineage-norn-facets.json",
   "crates/norn-ui-checker/catalog/ui-sdk.json",
   "crates/norn-ui-checker/catalog/ui-sdk.symbols.json",
-  "packages/norn-react/boundary.json",
   "packages/norn-sdk/boundary.json",
   "scripts/importers/erpnext-runtime.lock.json",
   "sdks/boundary.json",
