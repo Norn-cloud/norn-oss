@@ -79,7 +79,7 @@ use crate::env::ZenTypeEnv;
 mod report;
 mod val_join;
 pub(super) use report::Assessment;
-use val_join::join;
+use val_join::{CopyBounds, join};
 
 /// Which elements a `[*]` path step denotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -264,18 +264,10 @@ fn loop_sum(lin: &Lin, level: u32, n: u64) -> Lin {
 struct Val {
     /// The shallow size (what an opcode taking the value is charged).
     size: Lin,
-    /// The recursive size after projecting a checked temporal Dynamic to its
-    /// canonical JSON string. Other values use `size` for their copy bound.
-    copy_size: Option<Lin>,
+    /// Optional recursive and aggregate copy bounds.
+    copy: CopyBounds,
     /// Lists: the maximum number of elements.
     count: u64,
-    /// Lists: an aggregate upper bound on the shallow bytes of all elements.
-    /// This is tighter than multiplying the per-element maximum for producers
-    /// such as `tokens`, whose output bytes cannot exceed its input bytes.
-    items_copy_size: Option<Lin>,
-    /// Aggregate recursive copy bound for a constructed list. Unlike the
-    /// joined element template, this retains each heterogeneous member.
-    literal_copy_size: Option<Lin>,
     /// The slice position the value is, if it is a direct slice read.
     origin: Option<Path>,
     /// Lists: a bound for every element.
@@ -306,13 +298,8 @@ impl Val {
     fn map_paths(&self, f: &impl Fn(&Path) -> Option<Path>) -> Self {
         Self {
             size: self.size.map_paths(f),
-            copy_size: self.copy_size.as_ref().map(|size| size.map_paths(f)),
-            literal_copy_size: self
-                .literal_copy_size
-                .as_ref()
-                .map(|size| size.map_paths(f)),
+            copy: self.copy.map_paths(f),
             count: self.count,
-            items_copy_size: self.items_copy_size.as_ref().map(|size| size.map_paths(f)),
             origin: self.origin.as_ref().and_then(f),
             elem: self.elem.as_ref().map(|elem| Box::new(elem.map_paths(f))),
             markers: self.markers.clone(),
@@ -449,11 +436,11 @@ impl<'a, 'n> Estimator<'a, 'n> {
         if let Some(path) = &val.origin {
             return Lin::atom(path.clone(), self.path_bytes(path));
         }
-        if let Some(size) = &val.literal_copy_size {
+        if let Some(size) = &val.copy.literal {
             return size.clone();
         }
         if let Some(elem) = &val.elem {
-            if let Some(items_copy_size) = &val.items_copy_size {
+            if let Some(items_copy_size) = &val.copy.items {
                 return items_copy_size.clone().plus(val.count).plus(1);
             }
             let elem = elem.bind(&val.markers, level);
@@ -470,7 +457,8 @@ impl<'a, 'n> Estimator<'a, 'n> {
         if val.record {
             return Lin::constant(self.bytes);
         }
-        val.copy_size
+        val.copy
+            .scalar
             .as_ref()
             .unwrap_or(&val.size)
             .clone()
@@ -605,9 +593,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                     markers: vec![marker],
                     fields: None,
                     record: false,
-                    copy_size: None,
-                    items_copy_size: None,
-                    literal_copy_size: None,
+                    copy: CopyBounds::default(),
                 }
             }
         }
@@ -753,7 +739,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 size: Lin::constant(count),
                 count,
                 elem: elem.map(Box::new),
-                literal_copy_size: Some(copy),
+                copy: CopyBounds::with_literal(copy),
                 ..Val::default()
             },
         }
@@ -921,7 +907,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
             FunctionKind::Internal(InternalFunction::CalendarDate | InternalFunction::AddDays) => {
                 Val {
                     size: Lin::constant(1),
-                    copy_size: Some(Lin::constant(10)),
+                    copy: CopyBounds::with_scalar(Lin::constant(10)),
                     ..Val::default()
                 }
             }
@@ -931,7 +917,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 | InternalFunction::ResolveLocalTimestamp,
             ) => Val {
                 size: Lin::constant(1),
-                copy_size: Some(Lin::constant(30)),
+                copy: CopyBounds::with_scalar(Lin::constant(30)),
                 ..Val::default()
             },
             FunctionKind::Internal(InternalFunction::Upper) => Val::sized(first.scaled(3)),
@@ -965,7 +951,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 Val {
                     size: Lin::constant(count),
                     count,
-                    items_copy_size: Some(Lin::constant(items_copy_size)),
+                    copy: CopyBounds::with_items(Lin::constant(items_copy_size)),
                     elem: Some(Box::new(Val::sized(Lin::constant(item_bytes)))),
                     ..Val::default()
                 }
@@ -991,7 +977,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
                 let item_bytes = list.elem.as_deref().map_or_else(
                     || self.bytes.saturating_mul(list.count),
                     |element| {
-                        list.items_copy_size.as_ref().map_or_else(
+                        list.copy.items.as_ref().map_or_else(
                             || {
                                 let level = self.level().saturating_add(1);
                                 let element = element.bind(&list.markers, level);
@@ -1039,7 +1025,7 @@ impl<'a, 'n> Estimator<'a, 'n> {
     /// this exactly the fork's `nested_size_capped` shape.
     fn nested_shallow(&mut self, list: &Val) -> Lin {
         let mut nested = list.size.clone();
-        if let Some(items_copy_size) = &list.items_copy_size {
+        if let Some(items_copy_size) = &list.copy.items {
             nested.add(items_copy_size);
         } else if let Some(element) = &list.elem {
             let level = self.level().saturating_add(1);
@@ -1087,7 +1073,10 @@ impl<'a, 'n> Estimator<'a, 'n> {
             ClosureFunction::Filter => Val {
                 size: list.val.size.clone(),
                 count: n,
-                items_copy_size: list.val.items_copy_size.clone(),
+                copy: CopyBounds {
+                    items: list.val.copy.items.clone(),
+                    ..CopyBounds::default()
+                },
                 elem: list.val.elem.clone(),
                 markers: list.val.markers.clone(),
                 ..Val::default()

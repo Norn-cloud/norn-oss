@@ -75,7 +75,7 @@ pub(crate) fn check_cycles(
                 message: "classification dependencies must be acyclic".into(),
                 span: Some(Span::pointer("/payload/dependencies")),
                 artifact_id: Some(artifact.artifact_id.clone()),
-                remediation: None,
+                remediation: crate::RemediationHint::None,
             })
         })
         .collect()
@@ -101,7 +101,7 @@ pub(crate) fn check_admission(
                     message: message.into(),
                     span: Some(Span::pointer("/payload")),
                     artifact_id: Some(artifact.artifact_id.clone()),
-                    remediation: None,
+                    remediation: crate::RemediationHint::None,
                 })
         })
         .collect()

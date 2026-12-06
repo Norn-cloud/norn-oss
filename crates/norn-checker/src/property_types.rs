@@ -1096,6 +1096,6 @@ pub(crate) fn error(code: &str, message: String, at: Span) -> Diagnostic {
         message,
         span: Some(at),
         artifact_id: None,
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }

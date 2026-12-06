@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use norn_ir::ResourceLimitProfile;
 
 use super::{
-    CheckOptions, CheckedExpression, ConstructionSource, CostEstimate, Diagnostic, InferredType,
-    RootCostBounds, check_expression_with_sources_and_root_bounds, check_guarded,
+    CheckMode, CheckOptions, CheckedExpression, ConstructionSource, CostEstimate, Diagnostic,
+    InferredType, RootCostBounds, check_expression_with_sources_and_root_bounds, check_guarded,
     check_unary_with_bundle, condition_currency_guards, condition_null_guards,
 };
 use crate::env::{Type, ZenTypeEnv};
@@ -194,8 +194,7 @@ pub fn check_expression_under_in(
         &CheckOptions {
             limits: &limits,
             root_bounds: None,
-            exact_enabled: false,
-            allow_narrowed_null_checks: false,
+            mode: CheckMode::LEGACY_STRICT,
             assumed: &assumed,
             assumed_currencies: &assumed_currencies,
             tzdb,
@@ -240,8 +239,7 @@ pub fn check_inherited_expression_in(
         &CheckOptions {
             limits: &limits,
             root_bounds: None,
-            exact_enabled: false,
-            allow_narrowed_null_checks: true,
+            mode: CheckMode::LEGACY_NARROWED,
             assumed: &[],
             assumed_currencies: &[],
             tzdb,
@@ -295,8 +293,7 @@ pub fn check_inherited_expression_under_in(
         &CheckOptions {
             limits: &limits,
             root_bounds: None,
-            exact_enabled: false,
-            allow_narrowed_null_checks: true,
+            mode: CheckMode::LEGACY_NARROWED,
             assumed: &assumed,
             assumed_currencies: &assumed_currencies,
             tzdb,

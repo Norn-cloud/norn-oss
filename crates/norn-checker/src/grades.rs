@@ -172,7 +172,7 @@ pub fn grade(rule: &Rule, verdict: &Verdict, evidence: Option<&Evidence>) -> (Gr
                 ),
             );
         }
-        Verdict::Passed { solver } if rule.enforced => {
+        Verdict::Passed { solver } if rule.enforcement.is_enforced() => {
             let reason = if proof.is_some_and(universal) && !solver {
                 "enforced and proved, but no solver chose the agreement inputs"
             } else if *solver {
@@ -184,14 +184,16 @@ pub fn grade(rule: &Rule, verdict: &Verdict, evidence: Option<&Evidence>) -> (Gr
         }
         Verdict::Passed { .. } | Verdict::Disagreed(_) | Verdict::NotModelled(_) => {}
     }
-    if rule.enforced && proof == Some(LawProofStatus::BoundedChecked) {
+    if rule.enforcement.is_enforced() && proof == Some(LawProofStatus::BoundedChecked) {
         return (
             Grade::Checked,
             "enforced; bounded evidence is current".into(),
         );
     }
     let reason = match verdict {
-        Verdict::NotModelled(reason) if rule.enforced => format!("no symbolic model: {reason}"),
+        Verdict::NotModelled(reason) if rule.enforcement.is_enforced() => {
+            format!("no symbolic model: {reason}")
+        }
         Verdict::Passed { .. } | Verdict::Disagreed(_) | Verdict::NotModelled(_) => {
             "not enforced at commit".to_owned()
         }
@@ -212,7 +214,7 @@ fn finding(rule: &Rule, mismatches: &[Mismatch]) -> Finding {
             })
         })
         .collect();
-    let (severity, outcome) = if rule.protected {
+    let (severity, outcome) = if rule.protection.is_protected() {
         ("error", "the protected rule is refused")
     } else {
         ("warning", "the rule grades Unknown")
@@ -249,7 +251,7 @@ fn graded(rule: Rule, verdict: &Verdict, evidence: &[Evidence]) -> (Graded, Opti
         evidence_digest: attached.map(|item| item.digest.clone()),
         artifact_id: rule.artifact_id,
         member: rule.member,
-        protected: rule.protected,
+        protected: rule.protection.is_protected(),
         grade,
         reason,
     };

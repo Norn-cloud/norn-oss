@@ -449,6 +449,6 @@ fn finding(
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id,
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }

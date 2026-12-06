@@ -201,7 +201,7 @@ fn slice_finding(artifact: &ArtifactEnvelope, pointer: &str, message: String) ->
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(DiagnosticRemediation::FixDefinition),
+        remediation: crate::RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
     }
 }
 

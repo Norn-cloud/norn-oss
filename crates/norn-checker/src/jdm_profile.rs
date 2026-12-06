@@ -104,7 +104,8 @@ use norn_ir::{
 };
 
 use crate::envelope::{
-    ClosedSchemaProfile, ClosedSchemaUnions, invalid_diagnostic, validate_closed_schema,
+    ClosedSchemaProfile, ClosedSchemaUnions, ClosedStringEnums, invalid_diagnostic,
+    validate_closed_schema,
 };
 use crate::graph::{cycle_groups, reachable, topological_order};
 use crate::{Diagnostic, DiagnosticCode, Span};
@@ -1156,8 +1157,7 @@ pub(crate) fn validate_rule_contract(
                 ClosedSchemaProfile {
                     code: codes::INVALID_SCHEMA,
                     subject: "RuleIR",
-                    string_enums: true,
-                    allow_fixed_currency: false,
+                    string_enums: ClosedStringEnums::General,
                     unions: ClosedSchemaUnions::Nullable,
                 },
             );
@@ -1685,7 +1685,7 @@ fn set_finding(
         message,
         span: Some(Span::pointer(pointer)),
         artifact_id: Some(artifact.artifact_id.clone()),
-        remediation: Some(remediation),
+        remediation: crate::RemediationHint::Suggested(remediation),
     }
 }
 

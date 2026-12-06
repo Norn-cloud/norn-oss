@@ -87,16 +87,19 @@ pub(crate) fn local_derivation_limit(
     payload: &JsonObject,
     derive: &[ActionInputDerivation],
 ) -> usize {
-    let has_slice = payload
+    let slice_len = payload
         .get("slice")
         .and_then(JsonValue::as_array)
-        .is_some_and(|entries| !entries.is_empty());
-    let has_aggregates = payload
+        .map_or(0, <[JsonValue]>::len);
+    let aggregates_len = payload
         .get("aggregates")
         .and_then(JsonValue::as_array)
-        .is_some_and(|entries| !entries.is_empty());
-    norn_expr::schema::first_slice_derivation_index_for(derive, has_slice, has_aggregates)
-        .unwrap_or(derive.len())
+        .map_or(0, <[JsonValue]>::len);
+    norn_expr::schema::first_slice_derivation_index_for(
+        derive,
+        norn_expr::schema::PostSliceRoots::from_counts(slice_len, aggregates_len),
+    )
+    .unwrap_or(derive.len())
 }
 
 /// ACTION-SLICE-DERIVE-1: type-check post-slice action derivations (steps from
@@ -313,17 +316,19 @@ pub(crate) fn action_input_fields_with_post_slice(
     schema: &JsonValue,
     derivations: &[ActionInputDerivation],
 ) -> Option<BTreeMap<String, Type>> {
-    let has_slice = payload
+    let slice_len = payload
         .get("slice")
         .and_then(JsonValue::as_array)
-        .is_some_and(|entries| !entries.is_empty());
-    let has_aggregates = payload
+        .map_or(0, <[JsonValue]>::len);
+    let aggregates_len = payload
         .get("aggregates")
         .and_then(JsonValue::as_array)
-        .is_some_and(|entries| !entries.is_empty());
-    let split =
-        norn_expr::schema::first_slice_derivation_index_for(derivations, has_slice, has_aggregates)
-            .unwrap_or(derivations.len());
+        .map_or(0, <[JsonValue]>::len);
+    let split = norn_expr::schema::first_slice_derivation_index_for(
+        derivations,
+        norn_expr::schema::PostSliceRoots::from_counts(slice_len, aggregates_len),
+    )
+    .unwrap_or(derivations.len());
     let (mut fields, _) = action_post_derivation_fields_prefix(schema, derivations, split)?;
     for step in derivations.get(split..).unwrap_or_default() {
         let expected = action_input_field_type(Some(schema), &step.field)?;

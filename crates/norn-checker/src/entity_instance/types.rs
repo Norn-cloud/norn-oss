@@ -82,6 +82,52 @@ pub enum PropertyKind {
     },
 }
 
+/// Whether an effective object type declares or inherits any links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPresence {
+    /// No link is declared on the type, its supertypes, or extensions.
+    None,
+    /// At least one link is declared on the type, a supertype, or an extension.
+    Declared,
+}
+
+impl LinkPresence {
+    /// Classify link presence from a boolean predicate.
+    #[must_use]
+    pub const fn from_present(present: bool) -> Self {
+        if present { Self::Declared } else { Self::None }
+    }
+
+    /// Whether at least one link is declared.
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        matches!(self, Self::Declared)
+    }
+}
+
+/// Whether an effective object type declares or inherits any invariants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvariantPresence {
+    /// No invariant is declared on the type, supertypes, or implemented interfaces.
+    None,
+    /// At least one invariant applies to the type.
+    Declared,
+}
+
+impl InvariantPresence {
+    /// Classify invariant presence from a boolean predicate.
+    #[must_use]
+    pub const fn from_present(present: bool) -> Self {
+        if present { Self::Declared } else { Self::None }
+    }
+
+    /// Whether at least one invariant applies.
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        matches!(self, Self::Declared)
+    }
+}
+
 /// Why an instance value is rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceError {

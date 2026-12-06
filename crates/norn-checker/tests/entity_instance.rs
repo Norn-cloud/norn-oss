@@ -206,7 +206,7 @@ fn historical_oversized_type_and_link_names_remain_projectable_but_not_admissibl
         .object_type_named("test.Customer")
         .expect("customer type is indexed")
         .expect("its historical oversized link remains readable");
-    assert!(customer_type.has_links);
+    assert!(customer_type.links.is_declared());
     assert_eq!(
         catalog
             .links_for_object_type("test.Customer")

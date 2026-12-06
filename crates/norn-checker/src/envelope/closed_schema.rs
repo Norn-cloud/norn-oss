@@ -44,6 +44,15 @@ fn validate_string_enum(
     }
 }
 
+/// Which string-enum forms a closed schema profile permits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClosedStringEnums {
+    /// General non-empty lists of distinct string literals (`RuleIR` v2).
+    General,
+    /// Only fixed single-currency string enums (`ActionIR` leaves).
+    FixedCurrencyOnly,
+}
+
 /// The closed JSON Schema subset one IR kind admits.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ClosedSchemaProfile {
@@ -51,15 +60,8 @@ pub(crate) struct ClosedSchemaProfile {
     pub(crate) code: &'static str,
     /// The IR named in messages (`ActionIR`).
     pub(crate) subject: &'static str,
-    /// Whether a `string` schema may carry `enum`: a non-empty list of
-    /// distinct strings. `RuleIR` v2 only: a decide
-    /// graph's fact changes enumerate the ops, object types, properties, and
-    /// transitions they emit, and the evaluator validates output against the
-    /// schema. `ActionIR` inputs keep the enum-free subset the
-    /// engine's input validation implements.
-    pub(crate) string_enums: bool,
-    /// Whether fixed single-currency string enums are permitted on string leaves.
-    pub(crate) allow_fixed_currency: bool,
+    /// Which `enum` forms a `string` schema may carry.
+    pub(crate) string_enums: ClosedStringEnums,
     /// Which precise type-array forms this profile admits.
     pub(crate) unions: ClosedSchemaUnions,
 }
@@ -247,10 +249,10 @@ fn validate_closed_schema_keywords(
         "object" => vec!["type", "properties", "required", "additionalProperties"],
         "array" => vec!["type", "items"],
         "string"
-            if profile.string_enums
+            if profile.string_enums == ClosedStringEnums::General
                 || action_input
-                || profile.allow_fixed_currency
-                    && norn_expr::schema::fixed_currency_schema(value) =>
+                || (profile.string_enums == ClosedStringEnums::FixedCurrencyOnly
+                    && norn_expr::schema::fixed_currency_schema(value)) =>
         {
             vec!["type", "enum"]
         }

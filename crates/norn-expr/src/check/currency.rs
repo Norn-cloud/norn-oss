@@ -46,7 +46,7 @@ impl Checker<'_> {
         target: Option<&Node<'_>>,
         ty: &mut T,
     ) {
-        if !self.exact_math || self.currency_guards.is_empty() {
+        if !self.mode.is_exact() || self.currency_guards.is_empty() {
             return;
         }
         let Some((dim_path, per_unit)) = units::currency_source_parts(field_ty) else {
