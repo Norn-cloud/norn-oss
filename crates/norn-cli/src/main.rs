@@ -6,7 +6,6 @@ mod cell_render;
 mod cell_source;
 mod check_grades;
 mod check_render;
-mod verify;
 #[cfg(test)]
 mod cli_contract;
 mod eval;
@@ -21,6 +20,7 @@ mod pack_lock;
 mod red_team;
 mod remote;
 mod source;
+mod verify;
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

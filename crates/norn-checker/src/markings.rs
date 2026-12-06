@@ -653,12 +653,32 @@ mod tests {
 /// Conservative artifact-level marking closure over declared dependencies.
 /// Marking checks in access predicates select data; they do not label it.
 pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Value {
-    let seeds: Vec<_> = pool.iter().filter(|a| matches!(a.payload, ArtifactPayload::Entity(_) | ArtifactPayload::SourceSchema(_)))
-        .flat_map(|a| collect_references(a).into_iter().map(|r| (a.artifact_id.as_str(), r.id))).collect();
+    let seeds: Vec<_> = pool
+        .iter()
+        .filter(|a| {
+            matches!(
+                a.payload,
+                ArtifactPayload::Entity(_) | ArtifactPayload::SourceSchema(_)
+            )
+        })
+        .flat_map(|a| {
+            collect_references(a)
+                .into_iter()
+                .map(|r| (a.artifact_id.as_str(), r.id))
+        })
+        .collect();
     let visible: BTreeSet<_> = pool.iter().map(|a| a.artifact_id.as_str()).collect();
-    let edges = pool.iter().flat_map(|a| a.dependencies.iter().filter(|d| visible.contains(d.artifact_id.as_str()))
-        .map(|d| (d.artifact_id.as_str(), a.artifact_id.as_str())));
-    match norn_datalog::dataflow::propagate(seeds.iter().map(|(node,label)| (*node, label.as_str())), edges, norn_datalog::ExecBudget::default()) {
+    let edges = pool.iter().flat_map(|a| {
+        a.dependencies
+            .iter()
+            .filter(|d| visible.contains(d.artifact_id.as_str()))
+            .map(|d| (d.artifact_id.as_str(), a.artifact_id.as_str()))
+    });
+    match norn_datalog::dataflow::propagate(
+        seeds.iter().map(|(node, label)| (*node, label.as_str())),
+        edges,
+        norn_datalog::ExecBudget::default(),
+    ) {
         Ok(labels) => serde_json::json!({"status":"complete","byArtifact":labels}),
         Err(error) => serde_json::json!({"status":"incomplete","diagnostic":error}),
     }

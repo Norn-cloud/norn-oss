@@ -358,12 +358,21 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
-fn verification_advice(engine: &str, check: &str, findings: &[serde_json::Value], scope: &serde_json::Value) -> RefusalDiagnostic {
+fn verification_advice(
+    engine: &str,
+    check: &str,
+    findings: &[serde_json::Value],
+    scope: &serde_json::Value,
+) -> RefusalDiagnostic {
     RefusalDiagnostic {
         code: "verification.analysis.advisory".into(),
         message: format!("{engine} reported {} {check} findings", findings.len()),
-        severity: "warning".into(), law: None, span: None,
-        witness: Some(serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings})),
+        severity: "warning".into(),
+        law: None,
+        span: None,
+        witness: Some(
+            serde_json::json!({"engine":engine,"check":check,"scope":scope,"findings":findings}),
+        ),
     }
 }
 
@@ -413,20 +422,56 @@ fn candidate<E: SqlEngine>(
     for report in verification {
         let checks = &report["checks"];
         for (engine, sources) in [
-            ("redTeam", &["scopeConfinement","unauthenticatedSettlements","selfRatifiableTransitions","unconstrainedWrites","missingReadPolicies","missingWritePolicies","readScopeBroaderThanWrite","evaluationErrors","decodeErrors"][..]),
-            ("governance", &["hierarchyCoi","circularRatification","delegationSelfRatify","goalCascadeInversions","evaluationErrors"][..]),
-            ("structural", &["nonTrivialDuplicates","nearDuplicates","decodeErrors"][..]),
-            ("anchoring", &["findings"][..]), ("ontologyLint", &["findings"][..]),
+            (
+                "redTeam",
+                &[
+                    "scopeConfinement",
+                    "unauthenticatedSettlements",
+                    "selfRatifiableTransitions",
+                    "unconstrainedWrites",
+                    "missingReadPolicies",
+                    "missingWritePolicies",
+                    "readScopeBroaderThanWrite",
+                    "evaluationErrors",
+                    "decodeErrors",
+                ][..],
+            ),
+            (
+                "governance",
+                &[
+                    "hierarchyCoi",
+                    "circularRatification",
+                    "delegationSelfRatify",
+                    "goalCascadeInversions",
+                    "evaluationErrors",
+                ][..],
+            ),
+            (
+                "structural",
+                &["nonTrivialDuplicates", "nearDuplicates", "decodeErrors"][..],
+            ),
+            ("anchoring", &["findings"][..]),
+            ("ontologyLint", &["findings"][..]),
         ] {
             for key in sources {
-                let Some(items) = checks[engine][*key].as_array().filter(|items| !items.is_empty()) else { continue };
+                let Some(items) = checks[engine][*key]
+                    .as_array()
+                    .filter(|items| !items.is_empty())
+                else {
+                    continue;
+                };
                 diagnostics.push(verification_advice(engine, key, items, &report["scope"]));
             }
         }
         if let Some(grades) = checks["derivedChecks"].as_array() {
             for grade in grades {
                 if let Some(items) = grade["findings"].as_array().filter(|rows| !rows.is_empty()) {
-                    diagnostics.push(verification_advice("derivedChecks", grade["subject"].as_str().unwrap_or("findings"), items, &report["scope"]));
+                    diagnostics.push(verification_advice(
+                        "derivedChecks",
+                        grade["subject"].as_str().unwrap_or("findings"),
+                        items,
+                        &report["scope"],
+                    ));
                 }
             }
         }

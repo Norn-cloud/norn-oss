@@ -40,14 +40,22 @@ impl Checks<'_> {
     }
 
     fn dead(&mut self, guard: &str, at: &str) {
-        use crate::structural::{CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel};
-        if guard.is_empty() || guard.len() > 4096 { return }
+        use crate::structural::{
+            CanonicalNormalizer, RelationProver, SemanticRelation, StructuralEvidenceLevel,
+        };
+        if guard.is_empty() || guard.len() > 4096 {
+            return;
+        }
         let decimal = (!guard.contains('/')).then(|| rational_satisfiable(guard));
         let contradiction = match decimal {
             Some(Ok(sat)) => !sat,
             _ => {
-                let proof = RelationProver::prove_aligned(&CanonicalNormalizer::normalize(guard), &CanonicalNormalizer::normalize("true"));
-                proof.relation == SemanticRelation::Contradictory && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite
+                let proof = RelationProver::prove_aligned(
+                    &CanonicalNormalizer::normalize(guard),
+                    &CanonicalNormalizer::normalize("true"),
+                );
+                proof.relation == SemanticRelation::Contradictory
+                    && proof.evidence == StructuralEvidenceLevel::ExhaustiveFinite
             }
         };
         if contradiction {

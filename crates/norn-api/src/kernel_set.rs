@@ -435,6 +435,13 @@ pub mod proof {
     pub fn translation(definitions: &str, base: &str) -> Result<Batch, ChallengeError> {
         let source = DefinitionSource::parse(definitions, base)?;
         let registry = BTreeSet::new();
-        ApprovedContract::approve(&source, &registry, json!({"expr":"norn-zen/6"}), json!({"store":"empty"}), json!({"level":"smt"}))?.translation(&source, &registry)
+        ApprovedContract::approve(
+            &source,
+            &registry,
+            json!({"expr":"norn-zen/6"}),
+            json!({"store":"empty"}),
+            json!({"level":"smt"}),
+        )?
+        .translation(&source, &registry)
     }
 }

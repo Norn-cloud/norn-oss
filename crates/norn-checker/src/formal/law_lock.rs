@@ -343,7 +343,9 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
         (Err(reason), _) | (_, Err(reason)) => return LawSetEntryStatus::Unknown { reason },
     };
     if old_expr.contains('/') || new_expr.contains('/') {
-        return LawSetEntryStatus::Unknown { reason: "runtime division is outside exact decimal law comparison".into() };
+        return LawSetEntryStatus::Unknown {
+            reason: "runtime division is outside exact decimal law comparison".into(),
+        };
     }
     match rational_satisfiable(&format!("({new_expr}) and not ({old_expr})")) {
         Ok(false) => {

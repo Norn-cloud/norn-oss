@@ -19,7 +19,7 @@ use super::octagon::{
     add_allen_relation, check_guard_entailment, check_guard_satisfiable, check_guards_overlap,
 };
 use super::stuttering::{
-    StrandedReason, UpgradeLts,  UpgradeVerdict, check_lifecycle_upgrade,
+    StrandedReason, UpgradeLts, UpgradeVerdict, check_lifecycle_upgrade,
     check_stuttering_simulation,
 };
 use super::termination::{
@@ -153,11 +153,13 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     let interval = |lower, upper| {
         let mut d = OctagonDomain::with_vars(&["x"]).unwrap();
         let var = d.lookup_var("x").unwrap();
-        d.add_constraint(OctagonConstraint::LowerBound { var, bound: lower }).unwrap();
-        d.add_constraint(OctagonConstraint::UpperBound { var, bound: upper }).unwrap();
+        d.add_constraint(OctagonConstraint::LowerBound { var, bound: lower })
+            .unwrap();
+        d.add_constraint(OctagonConstraint::UpperBound { var, bound: upper })
+            .unwrap();
         d
     };
-    let (left,right) = (interval(0,5), interval(3,10));
+    let (left, right) = (interval(0, 5), interval(3, 10));
     let vx = left.lookup_var("x").unwrap();
     let joined = left.join(&right).unwrap();
     assert_eq!(joined.lower_bound(vx), Some(0));
@@ -166,13 +168,19 @@ fn octagon_proves_integer_tightening_entailment_lattice_and_widening() {
     assert_eq!(met.lower_bound(vx), Some(3));
     assert_eq!(met.upper_bound(vx), Some(5));
 
-    let fixed = interval(0,0).widened_fixpoint(8, |d| {
-        Ok(match d.upper_bound(vx) {
-            Some(n) => interval(0,n.saturating_add(1)),
-            None => d.clone(),
+    let fixed = interval(0, 0)
+        .widened_fixpoint(8, |d| {
+            Ok(match d.upper_bound(vx) {
+                Some(n) => interval(0, n.saturating_add(1)),
+                None => d.clone(),
+            })
         })
-    }).unwrap().expect("widening stabilizes");
-    assert_eq!((fixed.lower_bound(vx), fixed.upper_bound(vx)), (Some(0),None));
+        .unwrap()
+        .expect("widening stabilizes");
+    assert_eq!(
+        (fixed.lower_bound(vx), fixed.upper_bound(vx)),
+        (Some(0), None)
+    );
 }
 
 #[test]
@@ -256,10 +264,15 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
         }
     }
 
-    let v2_breaking = UpgradeLts::from_lifecycle(&lifecycle(
-        &["draft"], &["approved"], &[("approved", LifecycleOutcome::Completed)],
-        vec![transition("approve", &["draft"], "approved", None)],
-    ), &BTreeSet::new());
+    let v2_breaking = UpgradeLts::from_lifecycle(
+        &lifecycle(
+            &["draft"],
+            &["approved"],
+            &[("approved", LifecycleOutcome::Completed)],
+            vec![transition("approve", &["draft"], "approved", None)],
+        ),
+        &BTreeSet::new(),
+    );
     let v1_lts = UpgradeLts::from_lifecycle(&v1, &BTreeSet::new());
     match check_stuttering_simulation(&v1_lts, &v2_breaking) {
         UpgradeVerdict::MigrationRequired {
@@ -370,7 +383,14 @@ fn fair_buchi_liveness_distinguishes_fair_exit_retry_from_livelock_scc() {
             ("to_s2", "s1", "s2", false),
             ("back_s1", "s2", "s1", false),
             ("fair_exit", "s2", "done", true),
-        ].map(|(id,from,to,is_fair)| LivenessEdge { id: id.into(), from: from.into(), to: to.into(), is_fair }).to_vec(),
+        ]
+        .map(|(id, from, to, is_fair)| LivenessEdge {
+            id: id.into(),
+            from: from.into(),
+            to: to.into(),
+            is_fair,
+        })
+        .to_vec(),
     };
     match check_fair_liveness(&livelock_graph) {
         LivenessVerdict::Livelock {

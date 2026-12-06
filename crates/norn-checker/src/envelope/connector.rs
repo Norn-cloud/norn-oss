@@ -10,7 +10,6 @@ use super::helpers::{
     validate_string_array, validate_string_array_field, validate_unique_string_array_field,
 };
 
-
 pub(super) fn validate_connector_payload(
     value: &JsonValue,
     diagnostics: &mut Vec<Diagnostic>,

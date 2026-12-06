@@ -1,7 +1,7 @@
 //! Admission contract for incremental connector feeds.
 
-use std::collections::{BTreeMap, BTreeSet};
 use crate::connector_path::ConnectorValuePath;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::helpers::invalid_diagnostic;
 use norn_ir::feed::{SourceVersion, VersionKind};
@@ -281,4 +281,3 @@ fn poll_value_path_error(path: &str) -> Option<String> {
         .err()
         .map(|error| error.to_string())
 }
-

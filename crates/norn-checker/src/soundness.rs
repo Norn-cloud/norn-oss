@@ -184,9 +184,17 @@ fn closure(seeds: impl IntoIterator<Item = usize>, next: &[Vec<usize>]) -> Vec<b
     let seeds: Vec<_> = seeds.into_iter().filter(|i| *i < next.len()).collect();
     let graph = Graph {
         nodes: (0..next.len()).collect(),
-        edges: next.iter().enumerate().flat_map(|(from, adjacent)| adjacent.iter().map(move |to| (from, *to))).collect(),
+        edges: next
+            .iter()
+            .enumerate()
+            .flat_map(|(from, adjacent)| adjacent.iter().map(move |to| (from, *to)))
+            .collect(),
     };
-    let budget = Budget { max_nodes: graph.nodes.len(), max_edges: graph.edges.len(), max_steps: norn_datalog::ExecBudget::default().max_work };
+    let budget = Budget {
+        max_nodes: graph.nodes.len(),
+        max_edges: graph.edges.len(),
+        max_steps: norn_datalog::ExecBudget::default().max_work,
+    };
     if let Ok(found) = reachability(&graph, &seeds, Direction::Downstream, budget) {
         return (0..next.len()).map(|i| found.contains(&i)).collect();
     }
