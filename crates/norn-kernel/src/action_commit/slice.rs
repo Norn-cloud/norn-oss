@@ -46,10 +46,10 @@ fn reference_action(
         && action.commands.is_empty()
         && action.synchronous_rule.is_none()
         && (!patch || action.aggregates.is_empty())
-        && norn_expr::schema::first_slice_derivation_index(action).is_none()
         && (patch || !action.slice.is_empty())
         && (!patch
-            || (action.create_links.is_empty()
+            || (norn_expr::schema::first_slice_derivation_index(action).is_none()
+                && action.create_links.is_empty()
                 && action.quantity_effect.is_none()
                 && catalog.lifecycles(&target.object_type).is_empty()
                 && catalog
@@ -167,7 +167,7 @@ pub(super) fn reference_read_proof<E, C, I>(
             action,
             target,
             effective_input,
-            &references,
+            &mut references,
             &predicate_members,
         )?
     };
