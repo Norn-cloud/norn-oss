@@ -1,7 +1,9 @@
 //! Golden parity and standalone native compiler integration tests for `norn-authoring`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use super::support::{mount_pinned_packages, mount_ts_dir};
 
 use norn_authoring::{
     AuthoringProgram, BoundedVfs, CompilerLimits, DashboardsCompileOutcome,
@@ -15,59 +17,11 @@ use norn_authoring::{
 };
 use serde_json::{Map, Value};
 
-fn tool_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts")
-}
-
 fn demo_scope() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("environmentId".to_owned(), "dev".to_owned()),
         ("orgId".to_owned(), "org_demo".to_owned()),
     ])
-}
-
-fn mount_ts_dir(
-    vfs: &mut BoundedVfs,
-    disk_dir: &Path,
-    virtual_prefix: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut entries = Vec::new();
-    for entry_res in std::fs::read_dir(disk_dir)? {
-        let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.as_bytes().ends_with(b".ts") {
-            entries.push((name, entry.path()));
-        }
-    }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut names = Vec::with_capacity(entries.len());
-    for (name, full_path) in entries {
-        let content = std::fs::read_to_string(&full_path)?;
-        vfs.add_file(&format!("{virtual_prefix}/{name}"), content)?;
-        names.push(name);
-    }
-    Ok(names)
-}
-
-fn mount_pinned_packages(
-    profile: &Profile,
-) -> Result<(PathBuf, BoundedVfs), Box<dyn std::error::Error>> {
-    let root = tool_root();
-    let effect_dir = root.join("node_modules/effect");
-    assert!(
-        effect_dir.join("package.json").is_file(),
-        "pinned effect package must be installed at {}",
-        effect_dir.display()
-    );
-    let mut vfs = BoundedVfs::default();
-    let effect_count = vfs.mount_pinned_effect_dir(&effect_dir, profile)?;
-    assert!(effect_count > 0, "expected pinned effect declarations");
-    Ok((root, vfs))
 }
 
 fn expected_code_header(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
@@ -479,25 +433,26 @@ fn compiler_rejection_parity_preserves_profile_and_schema_refusals()
     let invalid_closed_names =
         mount_ts_dir(&mut vfs, &invalid_closed_dir, "/schema/invalid-closed")?;
 
-    let mut root_paths: Vec<String> = Vec::new();
-    for name in &reject_names {
-        root_paths.push(format!("/corpus/reject/{name}"));
-    }
-    for name in &invalid_names {
-        root_paths.push(format!("/schema/invalid/{name}"));
-    }
-    for name in &invalid_closed_names {
-        root_paths.push(format!("/schema/invalid-closed/{name}"));
-    }
-    let root_slices: Vec<&str> = root_paths.iter().map(String::as_str).collect();
-    let program = AuthoringProgram::new(vfs, &root_slices, profile)?
-        .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-
-    let flow_reject_paths: Vec<String> = reject_names
+    let reject_paths: Vec<_> = reject_names
         .iter()
         .map(|name| format!("/corpus/reject/{name}"))
         .collect();
-    let flow_reject_slices: Vec<&str> = flow_reject_paths.iter().map(String::as_str).collect();
+    let flow_reject_slices: Vec<_> = reject_paths.iter().map(String::as_str).collect();
+    let schema_paths: Vec<_> = [
+        ("/schema/invalid", &invalid_names),
+        ("/schema/invalid-closed", &invalid_closed_names),
+    ]
+    .into_iter()
+    .flat_map(|(prefix, names)| names.iter().map(move |name| format!("{prefix}/{name}")))
+    .collect();
+    let roots: Vec<_> = flow_reject_slices
+        .iter()
+        .copied()
+        .chain(schema_paths.iter().map(String::as_str))
+        .collect();
+    let program = AuthoringProgram::new(vfs, &roots, profile)?
+        .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
+
     let flow_outcomes = compile_flow_program(
         &checker,
         &program,

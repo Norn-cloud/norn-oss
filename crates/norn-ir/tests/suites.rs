@@ -45,3 +45,10 @@ mod typed_payload_roots_schema;
 mod typed_remaining_roots;
 #[path = "typed_setting_business_pack_roots.rs"]
 mod typed_setting_business_pack_roots;
+
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixture decoding reports the source failure"
+)]
+mod support;

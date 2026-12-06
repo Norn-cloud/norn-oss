@@ -12,43 +12,12 @@
 //! through the strict typed root, and both re-encode to the same canonical
 //! JSON. The two new envelope fixtures pin their Norn1 canonical hashes.
 
-use norn_canonical::HashProfile;
+use super::support::{assert_typed_roundtrip, canonical_hash, payload_json};
 use norn_ir::{ArtifactEnvelope, SettingRoot};
 use serde_json::{Value, json};
 
 const SETTING_FIXTURE: &str =
     include_str!("../../../fixtures/ir/retail-reorder-threshold.setting.json");
-fn canonical_hash(bytes: &[u8]) -> String {
-    HashProfile::Norn1
-        .hash_json(bytes)
-        .expect("JSON should canonicalize")
-}
-
-fn payload_json(source: &str) -> Value {
-    let envelope: Value = serde_json::from_str(source).expect("fixture should parse");
-    envelope["payload"].clone()
-}
-
-/// Decode a payload into its typed root and assert the canonical JSON is
-/// unchanged by the typed round-trip.
-fn assert_typed_roundtrip<T>(name: &str, payload: &Value) -> T
-where
-    T: serde::de::DeserializeOwned + serde::Serialize,
-{
-    let typed: T = serde_json::from_value(payload.clone())
-        .unwrap_or_else(|error| panic!("{name} should decode into its typed root: {error}"));
-    let reencoded = serde_json::to_vec(&typed).expect("typed root should encode");
-    let source = serde_json::to_vec(payload).expect("payload should encode");
-    assert_eq!(
-        canonical_hash(&reencoded),
-        canonical_hash(&source),
-        "{name} canonical JSON changed after typed round-trip"
-    );
-    typed
-}
-
-type Decode = fn(Value) -> bool;
-
 fn decodes<T: serde::de::DeserializeOwned>(payload: Value) -> bool {
     serde_json::from_value::<T>(payload).is_ok()
 }

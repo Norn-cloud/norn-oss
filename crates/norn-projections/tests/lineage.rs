@@ -27,14 +27,10 @@ use norn_ir::{
 };
 use norn_projections::{LineageError, explain, explain_latest};
 
-const ORDER_ON_HOLD: &str =
+pub(crate) const ORDER_ON_HOLD: &str =
     include_str!("../../../fixtures/lineage/order-1001-on-hold.lineage.json");
-const TECHNICAL: &str =
-    include_str!("../../../fixtures/ir/entity-v2/technical-view/technical-view.object-types.json");
-const BUSINESS: &str =
-    include_str!("../../../fixtures/ir/entity-v2/technical-view/business.object-types.json");
 
-fn input() -> LineageInput {
+pub(crate) fn input() -> LineageInput {
     serde_json::from_str(ORDER_ON_HOLD).expect("lineage fixture decodes")
 }
 

@@ -1,29 +1,8 @@
 use super::fsx::Root;
 use super::store::read_lock;
 use super::upstream::{git, git_command};
+use crate::test_support::TempWorkspace;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let id = NEXT.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!("norn-pack-lock-{}-{id}", std::process::id()));
-        let _removed = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn run(dir: &Path, args: &[&str]) -> String {
     let out = git(dir, "file", args, None).unwrap();
     String::from_utf8(out).unwrap().trim().to_owned()
@@ -58,16 +37,16 @@ fn write(dir: &Path, path: &str, text: &str) {
 const INDEX: &str = r#"{"format":"norn-packs-index/1","packs":{"hr":{"path":"packs/hr"}}}"#;
 
 struct World {
-    scratch: Scratch,
+    scratch: TempWorkspace,
     upstream: PathBuf,
     project: PathBuf,
     cache: PathBuf,
 }
 
 fn world() -> World {
-    let scratch = Scratch::new();
-    let upstream = scratch.0.join("upstream");
-    let project = scratch.0.join("project");
+    let scratch = TempWorkspace::new("pack-lock").unwrap();
+    let upstream = scratch.path().join("upstream");
+    let project = scratch.path().join("project");
     std::fs::create_dir_all(&upstream).unwrap();
     std::fs::create_dir_all(&project).unwrap();
     run(&upstream, &["init", "-q", "-b", "main"]);
@@ -76,7 +55,7 @@ fn world() -> World {
     write(&upstream, "packs/hr/notes.md", "keep\n");
     commit_all(&upstream, "v1");
     write(&project, "norn.json", "{}\n");
-    let cache = scratch.0.join("cache/norn/pack-cache");
+    let cache = scratch.path().join("cache/norn/pack-cache");
     World {
         scratch,
         upstream,
@@ -109,7 +88,7 @@ impl World {
 #[test]
 fn symlinked_state_target_or_ancestor_directories_are_refused() {
     let world = world();
-    let outside = world.scratch.0.join("outside");
+    let outside = world.scratch.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, world.project.join(".norn")).unwrap();
     let error = super::add(

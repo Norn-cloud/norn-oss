@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::support::{mount_pinned_packages, mount_ts_dir};
+
 use norn_authoring::{
     AuthoringProgram, BoundedVfs, FileReport, PINNED_EFFECT_DIST_PREFIX, Profile, ProfileChecker,
 };
@@ -22,54 +24,6 @@ struct ExpectedReport {
     diagnostics: Vec<ExpectedDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uses: Option<Vec<String>>,
-}
-
-fn tool_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts")
-}
-
-fn list_ts_fixtures(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let mut names = Vec::new();
-    for entry_res in std::fs::read_dir(dir)? {
-        let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.as_bytes().ends_with(b".ts") {
-            names.push(name);
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
-fn mount_corpus_dir(
-    vfs: &mut BoundedVfs,
-    disk_dir: &Path,
-    virtual_prefix: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut entries = Vec::new();
-    for entry_res in std::fs::read_dir(disk_dir)? {
-        let entry = entry_res?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.as_bytes().ends_with(b".ts") {
-            entries.push((name, entry.path()));
-        }
-    }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
-    for (name, full_path) in entries {
-        let content = std::fs::read_to_string(&full_path)?;
-        vfs.add_file(&format!("{virtual_prefix}/{name}"), content)?;
-    }
-    Ok(())
 }
 
 fn observed_report(report: &FileReport, with_uses: bool) -> ExpectedReport {
@@ -205,28 +159,13 @@ fn verify_reject_corpus(
 
 #[test]
 fn golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tool_root();
-    let corpus_dir = root.join("corpus");
-    let effect_dir = root.join("node_modules/effect");
-    assert!(
-        effect_dir.join("package.json").is_file(),
-        "pinned effect package must be installed at {} before running corpus parity",
-        effect_dir.display()
-    );
-
     let profile = Profile::load()?;
     let checker = ProfileChecker::new(profile.clone());
-
-    let mut vfs = BoundedVfs::default();
-    let effect_count = vfs.mount_pinned_effect_dir(&effect_dir, &profile)?;
-    assert!(effect_count > 0, "expected pinned effect declarations");
-
-    mount_corpus_dir(&mut vfs, &corpus_dir.join("support"), "/corpus/support")?;
-    mount_corpus_dir(&mut vfs, &corpus_dir.join("accept"), "/corpus/accept")?;
-    mount_corpus_dir(&mut vfs, &corpus_dir.join("reject"), "/corpus/reject")?;
-
-    let accept_names = list_ts_fixtures(&corpus_dir.join("accept"))?;
-    let reject_names = list_ts_fixtures(&corpus_dir.join("reject"))?;
+    let (root, mut vfs) = mount_pinned_packages(&profile)?;
+    let corpus_dir = root.join("corpus");
+    mount_ts_dir(&mut vfs, &corpus_dir.join("support"), "/corpus/support")?;
+    let accept_names = mount_ts_dir(&mut vfs, &corpus_dir.join("accept"), "/corpus/accept")?;
+    let reject_names = mount_ts_dir(&mut vfs, &corpus_dir.join("reject"), "/corpus/reject")?;
     assert!(!accept_names.is_empty(), "expected accept corpus fixtures");
     assert!(!reject_names.is_empty(), "expected reject corpus fixtures");
 
@@ -264,15 +203,8 @@ fn golden_corpus_parity_matches_ts_profile_checker() -> Result<(), Box<dyn std::
 
 #[test]
 fn export_path_probes_resolve_to_recorded_identities() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tool_root();
-    let effect_dir = root.join("node_modules/effect");
-    assert!(
-        effect_dir.join("package.json").is_file(),
-        "pinned effect package must be installed at {}",
-        effect_dir.display()
-    );
-
     let profile = Profile::load()?;
+    let (_, mut vfs) = mount_pinned_packages(&profile)?;
     let checker = ProfileChecker::new(profile.clone());
 
     let mut probes: Vec<(&str, &str)> = Vec::new();
@@ -298,8 +230,6 @@ fn export_path_probes_resolve_to_recorded_identities() -> Result<(), Box<dyn std
     lines.push(String::new());
     let source = lines.join("\n");
 
-    let mut vfs = BoundedVfs::default();
-    vfs.mount_pinned_effect_dir(&effect_dir, &profile)?;
     vfs.add_file("/probe.ts", source)?;
 
     let program = AuthoringProgram::new(vfs, &["/probe.ts"], profile)?

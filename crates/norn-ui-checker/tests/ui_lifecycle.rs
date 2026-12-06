@@ -2,10 +2,10 @@
 //! order fixture's `status` lifecycle and its approval decision (which can emit `submit` and
 //! `approve`) back a page that submits an order.
 
-use crate::{JsonAt, TestMust};
+use crate::{JsonAt, TestMust, artifact};
 use std::collections::BTreeSet;
 
-use norn_checker::{Diagnostic, EntityArtifactSetContext};
+use norn_checker::Diagnostic;
 use norn_ir::ArtifactEnvelope;
 use norn_ui_checker::check_artifact_set;
 use serde_json::{Value, json};
@@ -19,14 +19,12 @@ fn read_json(path: &str) -> Value {
         .req("fixture parses")
 }
 
-fn artifact(kind: &str, id: &str, payload: &Value) -> Value {
-    json!({"irVersion":"0.1","artifactId":id,"kind":kind,"namespace":"commerce","name":id,"version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":payload})
-}
-
 /// The action that submits an order, deciding with the approval rule.
 fn action() -> Value {
     artifact(
         "action",
+        ACTION_ID,
+        "commerce",
         ACTION_ID,
         &json!({"actionId":"commerce.submit_purchase_order","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"ledgerCategory":"commerce","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"synchronousRule":{"artifactId":"commerce.purchase_order_approval.rule","version":"0.1.0"}}),
     )
@@ -44,6 +42,8 @@ fn widget(lifecycle: &Value) -> Value {
     let node = |id: &str, component: &Value, children: &Value| json!({"nodeId":id,"semanticId":id,"component":component,"children":children});
     let mut value = artifact(
         "widget",
+        WIDGET_ID,
+        "commerce",
         WIDGET_ID,
         &json!({"widgetVersion":"0.1","widgetId":WIDGET_ID,"dataDependencies":[],"viewStates":[{"stateId":"ready","kind":"ready"}],"actionBindings":[],"permissions":[],"ux":{"uxVersion":"0.1","pages":[{"pageId":"main","name":"Main","contextParams":[],"root":node("root",&json!({"kind":"section","section":{"sectionId":"main","kind":"section","label":{"en":"Main"},"fields":[],"order":1}}),&json!([node("invoke",&json!({"kind":"action","placementId":"invoke"}),&json!([]))])),"machine":machine(lifecycle)}],"dataBindings":[],"fields":[],"forms":[],"navigationItems":[],"overrides":[],"actionBindings":[{"bindingId":"invoke","action":{"id":ACTION_ID,"version":"0.1.0"},"inputMapping":{},"inputs":{},"requiredCapability":"commerce.submit"}],"actionPlacements":[{"placementId":"invoke","bindingId":"invoke","label":{"en":"Submit"},"location":"toolbar","order":1,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"}}]}}),
     );
@@ -78,14 +78,8 @@ fn lifecycle_diagnostics(lifecycle: &Value, edit: impl FnOnce(&mut Value)) -> Ve
     .into_iter()
     .map(|value| serde_json::from_value(value).req("artifact decodes"))
     .collect();
-    let found: Vec<Diagnostic> = check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
-    );
+    let found: Vec<Diagnostic> =
+        check_artifact_set(&artifacts, &crate::context(&[], &BTreeSet::new()));
     found
         .into_iter()
         .filter(|finding| finding.code.as_str().starts_with("widget.lifecycle."))
@@ -210,6 +204,8 @@ fn host() -> Value {
     let mut value = artifact(
         "widget",
         "commerce.host.widget",
+        "commerce",
+        "commerce.host.widget",
         &json!({
             "widgetVersion": "0.1", "widgetId": "commerce.host.widget",
             "dataDependencies": [], "viewStates": [{ "stateId": "ready", "kind": "ready" }],
@@ -249,14 +245,7 @@ fn a_composed_retained_page_is_held_to_its_lifecycle_composition() {
         .map(|value| serde_json::from_value(value).req("artifact decodes"))
         .collect();
         let host: ArtifactEnvelope = serde_json::from_value(host()).req("host decodes");
-        let found = check_artifact_set(
-            &[host],
-            &EntityArtifactSetContext {
-                registry: &BTreeSet::new(),
-                base: &base,
-                tenant: None,
-            },
-        );
+        let found = check_artifact_set(&[host], &crate::context(&base, &BTreeSet::new()));
         let host_refused = found.iter().any(|finding| {
             finding.is_error() && finding.artifact_id.as_deref() == Some("commerce.host.widget")
         });

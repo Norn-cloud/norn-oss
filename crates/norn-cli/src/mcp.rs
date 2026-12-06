@@ -216,40 +216,9 @@ pub(super) fn serve(explore: bool) -> Result<(String, bool), String> {
 #[allow(clippy::unwrap_used, reason = "human/MCP correspondence assertions")]
 mod tests {
     use super::{Human, catalog_session, catalog_session_for};
+    use crate::test_support::TempWorkspace;
     use norn_api::mcp::Backend as _;
     use norn_ir::{RuntimeObject, RuntimeValue};
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static MCP_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct ScratchWorkspace(PathBuf);
-
-    impl ScratchWorkspace {
-        fn new(label: &str) -> Self {
-            let seq = MCP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir()
-                .join(format!("norn-cli-mcp-{label}-{}-{seq}", std::process::id()));
-            let _stale = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(&root).unwrap();
-            Self(std::fs::canonicalize(&root).unwrap())
-        }
-
-        fn write(&self, rel: &str, content: &str) -> PathBuf {
-            let path = self.0.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(&path, content).unwrap();
-            path
-        }
-    }
-
-    impl Drop for ScratchWorkspace {
-        fn drop(&mut self) {
-            let _cleanup = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn clap_flag_injection_and_outside_check_paths_are_refused() {
@@ -329,9 +298,9 @@ mod tests {
 
     #[test]
     fn mcp_refuses_parent_traversal_and_escaping_symlink_paths() {
-        let ws = ScratchWorkspace::new("escape-refusal");
-        let mut session = catalog_session_for(&ws.0).unwrap().stateless();
-        let mut backend = Human::with_workspace(ws.0.clone());
+        let ws = TempWorkspace::new("escape-refusal").unwrap();
+        let mut session = catalog_session_for(ws.path()).unwrap().stateless();
+        let mut backend = Human::with_workspace(ws.path().to_path_buf());
 
         let escape_res = mcp_call(
             &mut session,
@@ -357,10 +326,10 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let outside = ScratchWorkspace::new("outside-symlink");
-            let secret = outside.write("secret.ts", "export const x = 1\n");
-            std::fs::create_dir_all(ws.0.join("src")).unwrap();
-            let link = ws.0.join("src/escape_link.ts");
+            let outside = TempWorkspace::new("outside-symlink").unwrap();
+            let secret = outside.write("secret.ts", "export const x = 1\n").unwrap();
+            std::fs::create_dir_all(ws.path().join("src")).unwrap();
+            let link = ws.path().join("src/escape_link.ts");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
             let sym_res = mcp_call(
                 &mut session,
@@ -388,28 +357,19 @@ mod tests {
 
     #[test]
     fn mcp_check_source_stops_norn_json_walk_at_workspace_root() {
-        let parent = ScratchWorkspace::new("confinement-parent");
+        let parent = TempWorkspace::new("confinement-parent").unwrap();
         parent.write(
             "norn.json",
             r#"{"format":"norn-project/1","name":"outside","sources":["workspace/src"],"scope":{"orgId":"org_outside","environmentId":"prod"}}"#,
-        );
-        parent.write(".github/workflows/ci.yml", "name: outside-ci\non: push\n");
-        let workspace_root = parent.0.join("workspace");
+        ).unwrap();
+        parent
+            .write(".github/workflows/ci.yml", "name: outside-ci\non: push\n")
+            .unwrap();
+        let workspace_root = parent.path().join("workspace");
         std::fs::create_dir_all(&workspace_root).unwrap();
-        parent.write(
-            "workspace/src/model.ts",
-            r#"import { Schema } from "effect"
-import { Norn } from "@norn/authoring"
-
-export const Ticket = Norn.type({
-  name: "ops.Ticket",
-  title: "Ticket",
-  version: "0.1.0",
-  properties: Schema.Struct({ ticket_id: Schema.String }),
-  identity: [{ name: "primary", properties: ["ticket_id"] }],
-})
-"#,
-        );
+        parent
+            .write("workspace/src/model.ts", crate::test_support::TICKET_TS)
+            .unwrap();
 
         let without_scope = crate::mcp_tools::call_tool(
             "norn.check",

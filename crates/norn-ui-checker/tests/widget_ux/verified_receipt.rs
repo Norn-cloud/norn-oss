@@ -8,8 +8,7 @@ use super::{
 };
 use crate::TestMust;
 use norn_checker::{
-    CheckReceipt, CheckedArtifactSet, DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
-    ReceiptVersion,
+    CheckReceipt, CheckedArtifactSet, DiagnosticsDigest, ReceiptSources, ReceiptVersion,
 };
 use norn_ir::{ArtifactEnvelope, ResourceLimitProfile};
 use serde_json::{Value, json};
@@ -37,11 +36,7 @@ fn stored(receipt: &CheckReceipt) -> String {
 fn retained(artifacts: &[ArtifactEnvelope]) -> ReceiptVersion {
     let limits = ResourceLimitProfile::norn_limits_v1();
     let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
+    let context = crate::context(&[], &registry);
     let issued =
         norn_ui_checker::check_artifact_set_with_receipt(&sources(artifacts), &context, &limits)
             .req("receipt issued");
@@ -72,11 +67,7 @@ fn rechecked(artifacts: &[ArtifactEnvelope]) -> (CheckedArtifactSet, CheckedArti
     let version = retained(artifacts);
     let limits = ResourceLimitProfile::norn_limits_v1();
     let registry = BTreeSet::new();
-    let context = EntityArtifactSetContext {
-        registry: &registry,
-        base: &[],
-        tenant: None,
-    };
+    let context = crate::context(&[], &registry);
     let ring0 = norn_checker::check_artifact_set_with_verified_receipt(
         &sources(artifacts),
         &context,

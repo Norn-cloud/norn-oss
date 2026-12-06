@@ -1,7 +1,7 @@
 //! Admission for Widget UX documents and their artifact dependencies.
 
 use crate::{JsonAt, TestMust};
-use norn_checker::{Diagnostic, EntityArtifactSetContext};
+use norn_checker::Diagnostic;
 use norn_ir::ArtifactEnvelope;
 use norn_ui_checker::check_artifact_set;
 use serde_json::{Value, json};
@@ -54,15 +54,14 @@ fn drop_transition(machine: &mut Value, id: &str) {
         .retain(|t| t.at("transitionId") != id);
 }
 
-fn artifact(id: &str, name: &str, kind: &str, payload: Value) -> Value {
-    let mut doc = json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind, "version": "0.1.0",
-        "name": name, "namespace": id.split('.').next().req("namespace"), "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [], "provenance": {"source": "authoring_sdk"}
-    });
-    doc.set("payload", payload);
-    doc
+fn artifact(id: &str, name: &str, kind: &str, payload: &Value) -> Value {
+    crate::artifact(
+        kind,
+        id,
+        id.split('.').next().req("namespace"),
+        name,
+        payload,
+    )
 }
 
 fn entity(id: &str, name: &str, key: &str, props: &str, links: &str) -> Value {
@@ -70,7 +69,7 @@ fn entity(id: &str, name: &str, key: &str, props: &str, links: &str) -> Value {
         id,
         name,
         "entity",
-        json!({
+        &json!({
             "entityVersion": "2.0", "objectType": {
                 "name": name, "properties": j(props), "links": j(links),
                 "identity": [{"name": "primary", "properties": [key]}]
@@ -116,7 +115,7 @@ fn action_artifact() -> Value {
         "commerce.order.approve.action",
         "Approve order",
         "action",
-        j(r#"{
+        &j(r#"{
         "actionId":"commerce.order.approve","scopeRequired":["orgId","environmentId"],
         "idempotent":true,"ledgered":true,"ledgerCategory":"commerce.order",
         "inputSchema":{"type":"object","properties":{
@@ -134,14 +133,7 @@ fn support_artifacts() -> Vec<Value> {
 }
 
 fn diagnose(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
-    check_artifact_set(
-        artifacts,
-        &EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base,
-            tenant: None,
-        },
-    )
+    check_artifact_set(artifacts, &crate::context(base, &BTreeSet::new()))
 }
 
 fn findings_with_support(
@@ -230,7 +222,7 @@ fn fixture(name: &str) -> Value {
                 "commerce.widget.baseline",
                 "Baseline widget",
                 "widget",
-                j(r#"{
+                &j(r#"{
 "actionBindings":[],
 "dataDependencies":[],
 "permissions":[],
@@ -247,7 +239,7 @@ fn fixture(name: &str) -> Value {
             "commerce.OrderItem.entity",
             "commerce.OrderItem",
             "entity",
-            j(r#"{
+            &j(r#"{
 "entityVersion":"2.0",
 "objectType":{"identity":[{"name":"primary","properties":["row_id"]}],"links":[],"name":"commerce.OrderItem","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"item_code","type":{"kind":"text"}},{"id":"quantity","type":{"kind":"integer"}},{"constraints":{"nullable":true},"id":"optional_note","type":{"kind":"text"}}]}
 }"#),
@@ -257,7 +249,7 @@ fn fixture(name: &str) -> Value {
                 "commerce.order.create-with-rows.action",
                 "commerce.order.create-with-rows",
                 "action",
-                j(r#"{
+                &j(r#"{
 "actionId":"commerce.order.create-with-rows",
 "effectProgram":{"collections":[{"id":"items"}],"entityArtifactId":"commerce.Order.entity","entityArtifactVersion":"0.1.0","kind":"mutate_parent_with_rows","objectIdField":"orderId","objectKind":"commerce.Order","parentValuesField":"parent","parentVersionField":"expectedParentVersion","rowOpsField":"rows"},
 "idempotent":true,

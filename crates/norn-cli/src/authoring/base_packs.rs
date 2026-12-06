@@ -509,9 +509,8 @@ fn open_rel_source_target_impl(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::{TempWorkspace, repo_root, tools_norn_ts_root};
     use std::error::Error;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::{Value, json};
 
@@ -519,48 +518,6 @@ mod tests {
     use crate::{CheckArgs, run_check_args};
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "norn-cli-base-packs-{label}-{}-{seq}",
-                std::process::id()
-            ));
-            if root.exists() {
-                std::fs::remove_dir_all(&root)?;
-            }
-            std::fs::create_dir_all(&root)?;
-            Ok(Self(std::fs::canonicalize(&root)?))
-        }
-
-        fn write(&self, rel: &str, text: &str) -> Result<PathBuf, Box<dyn Error>> {
-            let path = self.0.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, text)?;
-            Ok(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
-        }
-    }
-
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
-    fn tools_norn_ts_root() -> PathBuf {
-        repo_root().join("tools/norn-ts")
-    }
 
     const SHARED_TAG_TS: &str = r#"import { Schema } from "effect"
 import { Norn } from "@norn/authoring"
@@ -592,7 +549,7 @@ export const Item = Norn.type({
 
     #[test]
     fn manifest_base_packs_loads_ts_base_and_refuses_traversal() -> TestResult {
-        let scratch = Scratch::new("manifest-base")?;
+        let scratch = TempWorkspace::new("manifest-base")?;
         let ts_root = tools_norn_ts_root();
         let core_units =
             std::fs::read_to_string(repo_root().join("registry/core/artifacts/core.units.json"))?;
@@ -612,7 +569,7 @@ export const Item = Norn.type({
         )?;
 
         let admitted = execute_check_source(&CheckSourceRequest {
-            source: &scratch.0,
+            source: scratch.path(),
             context: None,
             base: &[],
             org: None,
@@ -639,7 +596,7 @@ export const Item = Norn.type({
             .to_string(),
         )?;
         let refused = execute_check_source(&CheckSourceRequest {
-            source: &scratch.0,
+            source: scratch.path(),
             context: None,
             base: &[],
             org: None,
@@ -659,7 +616,7 @@ export const Item = Norn.type({
 
     #[test]
     fn check_artifacts_merges_cli_base_pack_with_context() -> TestResult {
-        let scratch = Scratch::new("artifacts-base")?;
+        let scratch = TempWorkspace::new("artifacts-base")?;
         let crm_ir = tools_norn_ts_root().join("fixtures/definitions/crm.ir.json");
         let core_units = repo_root().join("registry/core/artifacts/core.units.json");
         let context_path = scratch.write("context.json", "{}")?;
