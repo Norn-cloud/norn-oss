@@ -3756,6 +3756,8 @@ mod identity_history_tests {
                     default: None,
                     markings: vec![],
                     computed: None,
+                    currency_field: None,
+                    semantic_unit: None,
                 }],
                 links: vec![],
                 owned_collections: vec![],

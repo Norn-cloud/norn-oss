@@ -387,6 +387,8 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
         default: None,
         markings: vec![],
         computed: None,
+        currency_field: None,
+        semantic_unit: None,
     }
 }
 
