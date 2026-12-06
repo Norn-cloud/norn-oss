@@ -591,39 +591,12 @@ fn concurrent_landings_of_the_same_load_never_share_bytes() {
     let planted = daemon.root.join("tmp").join("load-same");
     std::fs::create_dir_all(daemon.root.join("tmp")).unwrap();
     std::fs::write(&planted, b"planted").unwrap();
-    let request = |of: &TenantId, name: &str, bytes: &[u8]| LandRequest {
-        load: LoadRequest {
-            tenant: of.clone(),
-            table: TableSchema {
-                name: "shop.Sale".to_owned(),
-                columns: vec![Column {
-                    id: "n".to_owned(),
-                    kind: ColumnKind::Text,
-                    nullable: false,
-                    laws: Vec::new(),
-                }],
-                pin: "p1".to_owned(),
-            },
-            load: "same".to_owned(),
-            file: FileSource {
-                url: format!("http://{store}/{name}.csv"),
-                uri: format!("s3://uploads/{name}.csv"),
-                sha256: body_digest(bytes),
-                format: FileFormat::Csv,
-            },
-            headers: std::collections::BTreeMap::new(),
-        },
-        pins: ManifestPins {
-            definitions_version: 1,
-            model_hash: "model".to_owned(),
-            binding: "binding".to_owned(),
-            mapping: "mapping@sha".to_owned(),
-            laws: "laws".to_owned(),
-        },
-        landing: "same".to_owned(),
-        attempt: String::new(),
-        checks: Vec::new(),
-        residue_page: 64,
+    let request = |of: &TenantId, name: &str, bytes: &[u8]| {
+        let mut request = land_request(of, format!("http://{store}/{name}.csv"), bytes);
+        request.load.load = "same".into();
+        request.load.file.uri = format!("s3://uploads/{name}.csv");
+        request.landing = "same".into();
+        request
     };
     let loads = [
         (

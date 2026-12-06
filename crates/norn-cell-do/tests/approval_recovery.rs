@@ -22,8 +22,8 @@ use super::approvals::{
     pending,
 };
 use super::step_cell::{
-    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call,
-    call_with, cell_on, melt_body, melt_store_on, not_executed,
+    APPROVER, Cell, DERIVES_LOSS, MELT_ACTION, NAMES, NOW, OPERATOR, REVOKED, SCOPE, call_with,
+    cell_on, melt_body, melt_store_on, not_executed,
 };
 use norn_api::timers::{DueWork, next_due, run_due};
 use norn_cell::engine::{
@@ -56,13 +56,7 @@ fn melt<E: SqlEngine>(cell: &Cell<E>) -> (u16, Value) {
 
 /// The operator's melt call with key `key` and fine input `input`.
 fn melt_call<E: SqlEngine>(cell: &Cell<E>, input: &str, key: &str) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/actions/{MELT_ACTION}"),
-        OPERATOR,
-        &melt_body("melt-7", input, "10", key),
-    )
+    crate::step_cell::call_melt(cell, OPERATOR, &melt_body("melt-7", input, "10", key))
 }
 
 /// The requester calls again with the same key and input: what the cell
@@ -799,24 +793,18 @@ fn a_requester_verified_from_another_role_table_never_consumes_the_approval() {
     assert_eq!(standing(&cell, &id), committed());
 }
 
-/// S2, the flow's dispatch: the drive reads the step unapproved and tries
-/// its call under the starter's recorded authority; an approval recorded in
-/// between is judged under the dispatch's own hold, where that try carries
-/// no authenticated principal. It never consumes the approval: nothing
-/// runs, and the step stays pending for its requester.
-#[test]
-fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_consumed() {
+fn drive_racing_approval(
+    cell: &Cell,
+    during_dispatch: impl Fn(),
+    check: impl Fn(&Result<(), norn_api::refusal::Refusal>),
+) {
     use norn_api::refusal::Refusal;
     use norn_cell::flow_run::RunStarter;
     use norn_cell_do::policy::Caller;
     type Dispatch<'a> = &'a mut dyn FnMut() -> Result<(), Refusal>;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cell.sqlite");
-    let id = parked_step(&path);
-    let cell = cell_on(file(&path), false);
     let raced = std::cell::Cell::new(false);
     let as_starter = |starter: &RunStarter, dispatch: Dispatch<'_>| {
-        assert_status(approve(&cell, &id), 200);
+        during_dispatch();
         raced.set(true);
         cell.caller.record(Some(Caller {
             subject_id: starter.subject.clone(),
@@ -827,6 +815,7 @@ fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_c
         }));
         let answer = dispatch();
         cell.caller.record(None);
+        check(&answer);
         Some(answer)
     };
     let as_requester = |_requester: &RunStarter, _dispatch: Dispatch<'_>| None;
@@ -840,6 +829,26 @@ fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_c
     )
     .unwrap();
     assert!(raced.get());
+}
+
+/// S2, the flow's dispatch: the drive reads the step unapproved and tries
+/// its call under the starter's recorded authority; an approval recorded in
+/// between is judged under the dispatch's own hold, where that try carries
+/// no authenticated principal. It never consumes the approval: nothing
+/// runs, and the step stays pending for its requester.
+#[test]
+fn an_approval_recorded_while_a_step_dispatches_on_recorded_authority_is_never_consumed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cell.sqlite");
+    let id = parked_step(&path);
+    let cell = cell_on(file(&path), false);
+    drive_racing_approval(
+        &cell,
+        || {
+            assert_status(approve(&cell, &id), 200);
+        },
+        |_| {},
+    );
     assert_eq!(melt(&cell).0, 404, "never on the starter's recorded roles");
     assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
     assert_eq!(standing(&cell, &id), not_executed());
@@ -959,46 +968,24 @@ fn a_recorded_refusal_stays_final_when_the_call_commits_under_another_approval()
 /// committed outcome, never the denial.
 #[test]
 fn a_stale_drive_denied_after_the_requesters_commit_delivers_the_commit() {
-    use norn_api::refusal::Refusal;
-    use norn_cell::flow_run::RunStarter;
-    use norn_cell_do::policy::Caller;
-    type Dispatch<'a> = &'a mut dyn FnMut() -> Result<(), Refusal>;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let id = parked_step(&path);
     let cell = cell_on(file(&path), false);
-    let raced = std::cell::Cell::new(false);
-    let as_starter = |starter: &RunStarter, dispatch: Dispatch<'_>| {
-        let decided = approve_dispatching(&cell, &id, &|| {});
-        assert_eq!(decided, committed(), "{decided}");
-        assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
-        raced.set(true);
-        cell.caller.record(Some(Caller {
-            subject_id: starter.subject.clone(),
-            roles: starter.roles.clone(),
-            actor_kind: "user",
-            role_table: norn_cell_do::principal::FIXTURE_ROLES,
-            accountable_person: starter.accountable_person.clone(),
-        }));
-        let answer = dispatch();
-        cell.caller.record(None);
-        assert!(
-            matches!(&answer, Err(refused) if refused.status == 403),
-            "the stale try is denied: {answer:?}"
-        );
-        Some(answer)
-    };
-    let as_requester = |_requester: &RunStarter, _dispatch: Dispatch<'_>| None;
-    norn_api::flow_driver::drive_run(
-        &cell.host,
-        "melt-run",
-        &as_starter,
-        &as_requester,
-        &cell.handles,
-        LogicalTime::from_millis(NOW * 1000 + 5),
-    )
-    .unwrap();
-    assert!(raced.get());
+    drive_racing_approval(
+        &cell,
+        || {
+            let decided = approve_dispatching(&cell, &id, &|| {});
+            assert_eq!(decided, committed(), "{decided}");
+            assert_eq!(run_state(&cell), json!("awaiting_perform_convert"));
+        },
+        |answer| {
+            assert!(
+                matches!(answer, Err(refused) if refused.status == 403),
+                "the stale try is denied: {answer:?}"
+            )
+        },
+    );
     assert_eq!(run_state(&cell), json!("completed"));
     assert_eq!(melt(&cell).0, 200);
     assert_eq!(standing(&cell, &id), committed());

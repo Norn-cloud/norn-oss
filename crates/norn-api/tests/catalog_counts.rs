@@ -23,7 +23,7 @@ use norn_api::object_routes::get_object_query;
 use norn_api::objects::NornQueryTotal;
 use norn_api::refusal::Refusal;
 use norn_api::routes::object_counts;
-use norn_api::scope::{CellScope, ScopeQuery};
+use norn_api::scope::ScopeQuery;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{CellStore, FactWriteRow};
 use norn_ir::RuntimeValue as V;
@@ -34,12 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const OTHER: &str = "demo.Other";
 const CALLER: &str = "caller";
 
-fn physical() -> CellScope {
-    CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    }
-}
+use crate::cell_fixture::demo_scope as physical;
 
 /// What the caller holds: Population on some collections, and Population or
 /// Values on some rows. Nothing else is granted, to anyone.

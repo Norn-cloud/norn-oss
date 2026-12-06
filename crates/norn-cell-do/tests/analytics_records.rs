@@ -316,11 +316,7 @@ fn clauses(column: &Column, value: &Value) -> Vec<Value> {
 fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
     let scope = seed::demo_scope();
     let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
+    let (host, principals) = crate::hosted::fixture_host(store, scope, DEMO_FIXTURES).unwrap();
     let uploads = [
         (
             "Orders",
@@ -349,17 +345,11 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         .collect();
     let dir = tempfile::tempdir().unwrap();
     let transport = open_loading_transport(dir.path());
+    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     let mut compared = 0;
     for (name, table) in &tables {
         let path = format!("/v1/objects/{}", encode(name));
-        let (native, routed) = get(
-            &host,
-            &principals,
-            &transport,
-            ADMIN,
-            &path,
-            &query(None, None),
-        );
+        let (native, routed) = read(ADMIN, &path, &query(None, None));
         assert!(
             !routed,
             "{name}: no dataset yet, so the cell's grid answers"
@@ -386,27 +376,9 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         }
         let before: Vec<_> = queries
             .iter()
-            .map(|(filter, sort)| {
-                let (response, _) = get(
-                    &host,
-                    &principals,
-                    &transport,
-                    ADMIN,
-                    &path,
-                    &query(filter.as_ref(), sort.as_deref()),
-                );
-                response
-            })
+            .map(|(filter, sort)| read(ADMIN, &path, &query(filter.as_ref(), sort.as_deref())).0)
             .collect();
-        let viewer_before = get(
-            &host,
-            &principals,
-            &transport,
-            VIEWER,
-            &path,
-            &query(None, None),
-        )
-        .0;
+        let viewer_before = read(VIEWER, &path, &query(None, None)).0;
         let id = name.replace('.', "_");
         transport
             .1
@@ -424,7 +396,7 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
             continue;
         }
         let lineage_path = format!("/v1/datasets/{name}/rows/1:lineage");
-        let (traced, routed) = get(&host, &principals, &transport, ADMIN, &lineage_path, SCOPE);
+        let (traced, routed) = read(ADMIN, &lineage_path, SCOPE);
         assert!(routed, "{name}: a dataset row's lineage is the engine's");
         assert_eq!(traced.status, 200, "{name}: {}", traced.body);
         let traced: Value = serde_json::from_str(&traced.body).unwrap();
@@ -438,22 +410,9 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
             "{name}"
         );
         let past = format!("/v1/datasets/{name}/rows/{}:lineage", raw.len() + 1);
-        assert_eq!(
-            get(&host, &principals, &transport, ADMIN, &past, SCOPE)
-                .0
-                .status,
-            404,
-            "{name}"
-        );
+        assert_eq!(read(ADMIN, &past, SCOPE).0.status, 404, "{name}");
         for ((filter, sort), native) in queries.iter().zip(&before) {
-            let (engine, routed) = get(
-                &host,
-                &principals,
-                &transport,
-                ADMIN,
-                &path,
-                &query(filter.as_ref(), sort.as_deref()),
-            );
+            let (engine, routed) = read(ADMIN, &path, &query(filter.as_ref(), sort.as_deref()));
             assert!(routed, "{name}: the dataset's grid is the engine's");
             let (want, want_total, _) = rows(native);
             let (got, got_total, _) = rows(&engine);
@@ -471,24 +430,10 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
                 assert_eq!(sorted(got), sorted(want), "{name} {filter:?}");
             }
         }
-        let listed: Value = serde_json::from_str(
-            &get(
-                &host,
-                &principals,
-                &transport,
-                ADMIN,
-                &path,
-                &query(None, None),
-            )
-            .0
-            .body,
-        )
-        .unwrap();
+        let listed: Value =
+            serde_json::from_str(&read(ADMIN, &path, &query(None, None)).0.body).unwrap();
         let first = &listed["records"][0];
-        let (one, routed) = get(
-            &host,
-            &principals,
-            &transport,
+        let (one, routed) = read(
             ADMIN,
             &format!("{path}/{}", encode(first["id"].as_str().unwrap())),
             SCOPE,
@@ -497,27 +442,10 @@ fn a_loaded_datasets_grid_equals_the_native_grid_of_the_same_rows() {
         assert_eq!(one.status, 200, "{name}: {}", one.body);
         let alone: Value = serde_json::from_str(&one.body).unwrap();
         assert_eq!(alone["values"], first["values"], "{name}");
-        let (absent, _) = get(
-            &host,
-            &principals,
-            &transport,
-            ADMIN,
-            &format!("{path}/0"),
-            SCOPE,
-        );
+        let (absent, _) = read(ADMIN, &format!("{path}/0"), SCOPE);
         assert_eq!(absent.status, 404, "{name}: {}", absent.body);
         let (_, viewer_total, viewer_withheld) = rows(&viewer_before);
-        let (_, engine_total, engine_withheld) = rows(
-            &get(
-                &host,
-                &principals,
-                &transport,
-                VIEWER,
-                &path,
-                &query(None, None),
-            )
-            .0,
-        );
+        let (_, engine_total, engine_withheld) = rows(&read(VIEWER, &path, &query(None, None)).0);
         assert_eq!(
             (engine_total, engine_withheld),
             (viewer_total, viewer_withheld),
@@ -545,11 +473,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
 
     let scope = seed::demo_scope();
     let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(LINEAGE_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
+    let (host, principals) = crate::hosted::fixture_host(store, scope, LINEAGE_FIXTURES).unwrap();
 
     let schema_csv = "code,units\nA1,10\nA2,20\n";
     let table = norn_api::uploads::parse_csv(schema_csv).unwrap();
@@ -565,6 +489,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     let data_csv = "row_id,code,units\nr1,A1,10\nr2,A2,not-an-int\n";
     let dir = tempfile::tempdir().unwrap();
     let transport = open_loading_transport(dir.path());
+    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
     transport
         .1
         .lock()
@@ -587,7 +512,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
         let mut bodies = Vec::new();
         for row in probes {
             let path = format!("/v1/datasets/upload.LineageItems/rows/{row}:lineage");
-            let (resp, routed) = get(&host, &principals, &transport, caller, &path, SCOPE);
+            let (resp, routed) = read(caller, &path, SCOPE);
             assert!(routed, "lineage route for {caller:?} row={row}");
             assert_eq!(resp.status, 403, "{caller:?} row={row}: {}", resp.body);
             let doc: Value = serde_json::from_str(&resp.body).unwrap();
@@ -610,10 +535,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
         );
     }
 
-    let (admitted, routed) = get(
-        &host,
-        &principals,
-        &transport,
+    let (admitted, routed) = read(
         ADMIN,
         "/v1/datasets/upload.LineageItems/rows/1:lineage",
         SCOPE,
@@ -629,10 +551,7 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
         "s3://uploads/demo/lineage_items.csv"
     );
 
-    let (held, routed) = get(
-        &host,
-        &principals,
-        &transport,
+    let (held, routed) = read(
         ADMIN,
         "/v1/datasets/upload.LineageItems/rows/2:lineage",
         SCOPE,
@@ -645,16 +564,46 @@ fn dataset_lineage_requires_values_and_sources_capabilities() {
     assert!(held["refused"].as_str().is_some(), "{held}");
 
     for missing in ["999", "not-a-row"] {
-        let (resp, _) = get(
-            &host,
-            &principals,
-            &transport,
+        let (resp, _) = read(
             ADMIN,
             &format!("/v1/datasets/upload.LineageItems/rows/{missing}:lineage"),
             SCOPE,
         );
         assert_eq!(resp.status, 404, "{missing}: {}", resp.body);
     }
+}
+
+fn load_contacts(
+    host: &DevHost<NativeEngine>,
+    principals: &FixturePrincipals,
+    transport: &Loading,
+    schema_csv: &str,
+    rows_csv: &str,
+) -> norn_api::uploads::Generated {
+    use norn_api::uploads::{LoadRequest, generate, install, parse_csv};
+
+    let request: LoadRequest = serde_json::from_value(json!({
+        "typeName": "Contacts",
+        "columns": [{"id": "score", "type": "integer", "measure": true}]
+    }))
+    .unwrap();
+    let generated = generate(
+        &parse_csv(schema_csv).unwrap(),
+        &request,
+        "s3://uploads/demo/contacts.csv",
+        &hex_digest(schema_csv.as_bytes()),
+        "2026-11-12T12:00:00Z",
+    )
+    .unwrap();
+    install(host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
+    transport
+        .1
+        .lock()
+        .unwrap()
+        .insert("file://contacts".into(), rows_csv.as_bytes().to_vec());
+    let load = load_dataset(host, principals, transport, "contacts", "upload.Contacts");
+    assert_eq!(load.status, 200, "{}", load.body);
+    generated
 }
 
 /// (#6): a dataset point read keeps the collection gate, then
@@ -670,45 +619,14 @@ fn dataset_point_reads_decide_the_fetched_row() {
     let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(policy);
-    let csv_text = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
-    let table = norn_api::uploads::parse_csv(csv_text).unwrap();
-    let load_req: norn_api::uploads::LoadRequest = serde_json::from_value(json!({
-        "typeName": "Contacts",
-        "columns": [{"id": "score", "type": "integer", "measure": true}]
-    }))
-    .unwrap();
-    let generated = norn_api::uploads::generate(
-        &table,
-        &load_req,
-        "s3://uploads/demo/contacts.csv",
-        &hex_digest(csv_text.as_bytes()),
-        "2026-11-12T12:00:00Z",
-    )
-    .unwrap();
-    norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let transport = open_loading_transport(dir.path());
-    transport.1.lock().unwrap().insert(
-        "file://contacts".into(),
-        b"row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n"
-            .to_vec(),
-    );
-    let load = load_dataset(
-        &host,
-        &principals,
-        &transport,
-        "contacts",
-        "upload.Contacts",
-    );
-    assert_eq!(load.status, 200, "{}", load.body);
-    let (page, _) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts",
-        &query(None, None),
-    );
+    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
+    let schema_csv = "contact_id,email,score\nC1,alice@example.com,10\nC2,bob@example.com,90\n";
+    let rows_csv =
+        "row_id,contact_id,email,score\nr1,C1,alice@example.com,10\nr2,C2,bob@example.com,90\n";
+    load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
+    let (page, _) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
     assert_eq!(page.status, 200, "{}", page.body);
     let page: Value = serde_json::from_str(&page.body).unwrap();
     let id_of = |email: &str| {
@@ -750,10 +668,7 @@ fn dataset_point_reads_decide_the_fetched_row() {
     );
 
     let point = |id: &str| {
-        get(
-            &host,
-            &principals,
-            &transport,
+        read(
             ADMIN,
             &format!("/v1/objects/upload.Contacts/{}", encode(id)),
             SCOPE,
@@ -814,68 +729,27 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
 
     let scope = seed::demo_scope();
     let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy)
-        .with_pseudonym_secret(Some(&[7_u8; 32]));
-
-    let csv_text = "contact_id,email,score,recorded_at\nC1,alice@example.com,10,2026-10-21T08:00:00Z\nC2,bob@example.com,90,2026-10-22T09:00:00Z\n";
-    let table = norn_api::uploads::parse_csv(csv_text).unwrap();
-    let load_req: norn_api::uploads::LoadRequest = serde_json::from_value(json!({
-        "typeName": "Contacts",
-        "columns": [{"id": "score", "type": "integer", "measure": true}]
-    }))
-    .unwrap();
-    let uri = "s3://uploads/demo/contacts.csv";
-    let sha256 = hex_digest(csv_text.as_bytes());
-    let generated =
-        norn_api::uploads::generate(&table, &load_req, uri, &sha256, "2026-11-12T12:00:00Z")
-            .unwrap();
-    norn_api::uploads::install(&host, &generated, norn_cell::provision::DEMO_ROWS_AT + 1).unwrap();
+    let (host, principals) =
+        crate::hosted::fixture_host(store, scope.clone(), DEMO_FIXTURES).unwrap();
+    let host = host.with_pseudonym_secret(Some(&[7_u8; 32]));
 
     let dir = tempfile::tempdir().unwrap();
     let transport = open_loading_transport(dir.path());
-    let data_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
-    transport
-        .1
-        .lock()
-        .unwrap()
-        .insert("file://contacts".into(), data_csv.as_bytes().to_vec());
-    let load = load_dataset(
-        &host,
-        &principals,
-        &transport,
-        "contacts",
-        "upload.Contacts",
-    );
-    assert_eq!(load.status, 200, "{}", load.body);
+    let read = |who, path: &str, query: &str| get(&host, &principals, &transport, who, path, query);
+    let schema_csv = "contact_id,email,score,recorded_at\nC1,alice@example.com,10,2026-10-21T08:00:00Z\nC2,bob@example.com,90,2026-10-22T09:00:00Z\n";
+    let rows_csv = "row_id,contact_id,email,score,recorded_at\nr1,C1,alice@example.com,10,2026-10-21T08:00:00Z\nr2,C2,bob@example.com,90,2026-10-22T09:00:00Z\n";
+    let generated = load_contacts(&host, &principals, &transport, schema_csv, rows_csv);
 
     let v1_manifest = norn_api::analytics_routes::current_manifest(&host, "upload.Contacts")
         .unwrap()
         .expect("committed manifest");
     assert!(v1_manifest.manifest.markings.is_empty());
 
-    let (page_v1, routed) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts",
-        &query(None, None),
-    );
+    let (page_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
     assert!(routed && page_v1.status == 200, "{}", page_v1.body);
     assert!(page_v1.body.contains("alice@example.com"));
 
-    let (profile_v1, routed) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts:profile",
-        SCOPE,
-    );
+    let (profile_v1, routed) = read(ADMIN, "/v1/objects/upload.Contacts:profile", SCOPE);
     assert!(routed && profile_v1.status == 200, "{}", profile_v1.body);
     let profile_v1_doc: Value = serde_json::from_str(&profile_v1.body).unwrap();
     assert_eq!(
@@ -888,12 +762,16 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     let derived_v1 = dq_v1.questions(&host).expect("derived metrics at v1");
     let engine_q_v1 = EngineQuestions::new(&derived_v1, &transport, host.scope());
     let q_v1: &dyn AdHocQuestions<NativeEngine> = &engine_q_v1;
-    let listed = server::handle_with(
-        &host,
-        &principals,
-        Some(q_v1),
-        &crate::hosted::request("GET", "/v1/questions:metrics", SCOPE, ADMIN, 0, ""),
-    );
+    let question_request =
+        |runtime: &dyn AdHocQuestions<NativeEngine>, method, path, body: &str| {
+            server::handle_with(
+                &host,
+                &principals,
+                Some(runtime),
+                &crate::hosted::request(method, path, SCOPE, ADMIN, 0, body),
+            )
+        };
+    let listed = question_request(q_v1, "GET", "/v1/questions:metrics", "");
     assert_eq!(listed.status, 200, "{}", listed.body);
     let listed_doc: Value = serde_json::from_str(&listed.body).unwrap();
     let score_metric = listed_doc["metrics"]
@@ -917,19 +795,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
         }
     })
     .to_string();
-    let answer_v1 = server::handle_with(
-        &host,
-        &principals,
-        Some(q_v1),
-        &crate::hosted::request(
-            "POST",
-            "/v1/questions:evaluate",
-            SCOPE,
-            ADMIN,
-            0,
-            &question_body,
-        ),
-    );
+    let answer_v1 = question_request(q_v1, "POST", "/v1/questions:evaluate", &question_body);
     assert_eq!(answer_v1.status, 200, "{}", answer_v1.body);
 
     let markings_artifact: ArtifactEnvelope = serde_json::from_value(json!({
@@ -979,14 +845,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     )
     .expect("install v2 adding marking to email");
 
-    let (page_v2, routed) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts",
-        &query(None, None),
-    );
+    let (page_v2, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &query(None, None));
     assert!(routed && page_v2.status == 200, "{}", page_v2.body);
     assert!(
         !page_v2.body.contains("alice@example.com") && !page_v2.body.contains("bob@example.com"),
@@ -1004,10 +863,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     assert!(first["masked"].get("score").is_none(), "{first}");
 
     let first_id = first["id"].as_str().unwrap();
-    let (one_v2, routed) = get(
-        &host,
-        &principals,
-        &transport,
+    let (one_v2, routed) = read(
         ADMIN,
         &format!("/v1/objects/upload.Contacts/{}", encode(first_id)),
         SCOPE,
@@ -1024,33 +880,21 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
 
     let filter_email =
         json!({"all": [{"property": "email", "op": "eq", "value": "alice@example.com"}]});
-    let (filtered, routed) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts",
-        &query(Some(&filter_email), None),
-    );
-    assert!(routed && filtered.status == 403, "{}", filtered.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&filtered.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
-
-    let (sorted, routed) = get(
-        &host,
-        &principals,
-        &transport,
-        ADMIN,
-        "/v1/objects/upload.Contacts",
-        &query(None, Some("email:asc")),
-    );
-    assert!(routed && sorted.status == 403, "{}", sorted.body);
-    assert_eq!(
-        serde_json::from_str::<Value>(&sorted.body).unwrap()["code"],
-        "privacy.marked_column"
-    );
+    for parameters in [
+        query(Some(&filter_email), None),
+        query(None, Some("email:asc")),
+    ] {
+        let (response, routed) = read(ADMIN, "/v1/objects/upload.Contacts", &parameters);
+        assert!(
+            routed && response.status == 403,
+            "{parameters}: {}",
+            response.body
+        );
+        assert_eq!(
+            crate::hosted::json_of(&response)["code"],
+            "privacy.marked_column"
+        );
+    }
 
     let profile_v2 = server::analytics(
         &host,
@@ -1077,19 +921,7 @@ fn dataset_markings_enforce_post_load_additions_and_profile_refusal() {
     let derived_v2 = dq_v2.questions(&host).expect("derived metrics at v2");
     let engine_q_v2 = EngineQuestions::new(&derived_v2, &PanicTransport, host.scope());
     let q_v2: &dyn AdHocQuestions<NativeEngine> = &engine_q_v2;
-    let answer_v2 = server::handle_with(
-        &host,
-        &principals,
-        Some(q_v2),
-        &crate::hosted::request(
-            "POST",
-            "/v1/questions:evaluate",
-            SCOPE,
-            ADMIN,
-            0,
-            &question_body,
-        ),
-    );
+    let answer_v2 = question_request(q_v2, "POST", "/v1/questions:evaluate", &question_body);
     assert_eq!(answer_v2.status, 422, "{}", answer_v2.body);
     assert_eq!(
         serde_json::from_str::<Value>(&answer_v2.body).unwrap()["code"],

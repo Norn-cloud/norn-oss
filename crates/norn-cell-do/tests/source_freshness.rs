@@ -275,9 +275,7 @@ impl Env {
         )
     }
     fn eval(&self, a: Option<&str>, now: u64, q: &Value) -> Value {
-        let r = self.eval_raw(a, now, q);
-        assert_eq!(r.status, 200, "{}", r.body);
-        j(&r.body)
+        crate::hosted::expect_document(&self.eval_raw(a, now, q), 200)
     }
     #[allow(
         clippy::unwrap_used,
@@ -292,8 +290,7 @@ impl Env {
             (bd["knownAsOf"], bd["nowMs"]) = (ans["knownAsOf"].clone(), ans["nowMs"].clone());
         }
         let r = self.http(&rt, a, "POST", "/v1/questions:trace", &bd.to_string());
-        assert_eq!(r.status, 200, "{}", r.body);
-        j(&r.body)
+        crate::hosted::expect_document(&r, 200)
     }
 }
 

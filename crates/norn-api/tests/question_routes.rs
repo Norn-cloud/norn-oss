@@ -537,8 +537,17 @@ fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
         ("core.projection.lineage_incomplete", 422, Precondition),
         ("core.compute.bound_exceeded", 413, Limit),
     ];
-    for (code, status, category) in cases {
-        let error = Refusal::from_compute(CellError::ComputeRefused(code));
+    let cases = cases
+        .into_iter()
+        .map(|(code, status, category)| (CellError::ComputeRefused(code), code, status, category))
+        .chain([(
+            CellError::TemporalLeakage,
+            "core.compute.stale_input",
+            422,
+            Precondition,
+        )]);
+    for (failure, code, status, category) in cases {
+        let error = Refusal::from_compute(failure);
         assert_eq!(error.code, code);
         assert_eq!(
             (error.status, error.category, error.retryable),
@@ -548,12 +557,6 @@ fn compute_refusals_keep_public_codes_and_hide_diagnostics() {
             assert_eq!(error.message, "the data changed since this answer");
         }
     }
-    let temporal = Refusal::from_compute(CellError::TemporalLeakage);
-    assert_eq!(temporal.code, "core.compute.stale_input");
-    assert_eq!(
-        (temporal.status, temporal.category, temporal.retryable),
-        (422, Precondition, false)
-    );
     let hidden = Refusal::from_compute(CellError::Engine("private stored value".into()));
     assert_eq!(hidden.status, 500);
     assert!(!wire(&hidden).contains("private stored value"));

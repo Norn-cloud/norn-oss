@@ -162,10 +162,10 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let base = cell.version();
     assert_ne!(cell.batches().status, 200);
 
+    let pack = batches_pack();
     let broken = with_law("self.input_g == self.output_g + self.loss_kg");
     let planned = cell.change(PLAN_PATH, Some("owner"), &broken, None);
-    assert_eq!(planned.status, 422, "{}", planned.body);
-    let refusal = json_of(&planned);
+    let refusal = crate::hosted::expect_document(&planned, 422);
     assert_eq!(refusal["code"], "defs.refused");
     let diagnostics = refusal["diagnostics"].as_array().unwrap();
     assert_ne!(diagnostics.len(), 0, "{refusal}");
@@ -180,11 +180,11 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(json_of(&applied)["diagnostics"], refusal["diagnostics"]);
     assert_eq!(cell.version(), base);
 
-    let denied = cell.change(APPLY_PATH, None, &batches_pack(), Some(base));
+    let denied = cell.change(APPLY_PATH, None, &pack, Some(base));
     assert_eq!(denied.status, 403);
     for role in ["member", "viewer"] {
         for route in [PLAN_PATH, APPLY_PATH] {
-            let response = cell.change(route, Some(role), &batches_pack(), Some(base));
+            let response = cell.change(route, Some(role), &pack, Some(base));
             assert_eq!(response, denied, "{role} {route}");
         }
     }
@@ -192,14 +192,13 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
         "POST",
         APPLY_PATH,
         Some(&token("org_b", "owner")),
-        &json!({ "artifacts": batches_pack(), "expectedVersion": 1 }).to_string(),
+        &json!({ "artifacts": pack, "expectedVersion": 1 }).to_string(),
     );
     assert_eq!(other_org, denied);
     assert_eq!(cell.version(), base);
 
-    let planned = cell.change(PLAN_PATH, Some("owner"), &batches_pack(), None);
-    assert_eq!(planned.status, 200, "{}", planned.body);
-    let plan = json_of(&planned);
+    let planned = cell.change(PLAN_PATH, Some("owner"), &pack, None);
+    let plan = crate::hosted::expect_document(&planned, 200);
     assert_eq!(plan["baseVersion"], base);
     assert_eq!(plan["nextVersion"], base + 1);
     assert_eq!(plan["unchanged"], false);
@@ -207,18 +206,17 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     assert_eq!(plan["newObjectTypes"], json!([BATCH]));
     assert_eq!(cell.version(), base, "a plan writes nothing");
 
-    let unplanned = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), None);
+    let unplanned = cell.change(APPLY_PATH, Some("admin"), &pack, None);
     assert_eq!(unplanned.status, 400);
-    let stale = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), Some(base - 1));
+    let stale = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base - 1));
     assert_eq!(json_of(&stale)["code"], "defs.stale");
-    let applied = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), Some(base));
-    assert_eq!(applied.status, 200, "{}", applied.body);
-    let receipt = json_of(&applied);
+    let applied = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base));
+    let receipt = crate::hosted::expect_document(&applied, 200);
     assert_eq!(receipt["outcome"], "installed");
     assert_eq!(receipt["definitionsVersion"], base + 1);
     assert_eq!(receipt["receiptSha256"], plan["receiptSha256"]);
     assert_eq!(cell.version(), base + 1);
-    let again = cell.change(APPLY_PATH, Some("admin"), &batches_pack(), Some(base + 1));
+    let again = cell.change(APPLY_PATH, Some("admin"), &pack, Some(base + 1));
     assert_eq!(json_of(&again)["outcome"], "unchanged", "{}", again.body);
     assert_eq!(cell.version(), base + 1);
 
@@ -249,8 +247,7 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
 
     let stricter = with_law("self.input_g == self.output_g");
     let held = cell.change(PLAN_PATH, Some("owner"), &stricter, None);
-    assert_eq!(held.status, 409, "{}", held.body);
-    let held = json_of(&held);
+    let held = crate::hosted::expect_document(&held, 409);
     assert_eq!(held["code"], "defs.live_data_refused");
     assert_eq!(
         held["diagnostics"][0]["span"]["pointer"],
@@ -265,7 +262,7 @@ fn a_pack_is_planned_and_applied_on_a_running_cell() {
     let diagnostic = &refusal["diagnostics"][0];
     assert_eq!(diagnostic["code"], "verification.upgrade.law_lock");
     assert_eq!(cell.version(), base + 1);
-    let mut compatible = batches_pack();
+    let mut compatible = pack;
     compatible[2]["payload"]["rationale"] = json!("Account for each recorded gram of loss.");
     let applied = cell.change(APPLY_PATH, Some("owner"), &compatible, Some(base + 1));
     let plan = &json_of(&applied)["plan"];
@@ -301,8 +298,7 @@ fn failed_gate_changes_leave_actions_absent_and_a_valid_apply_gates_every_call()
     let mut cell = provisioned(&dir.path().join("cell.sqlite"));
     let base = cell.version();
     let planned = cell.change_with(PLAN_PATH, &[record_gate(&["admin"])], None);
-    assert_eq!(planned.status, 200, "{}", planned.body);
-    let plan = json_of(&planned);
+    let plan = crate::hosted::expect_document(&planned, 200);
     let approval = &plan["approvals"][0];
     assert_eq!(approval["id"], "lab.batch.record_approval", "{plan}");
     assert!(approval["restatement"].as_str().unwrap().contains(RECORD));
@@ -1073,8 +1069,7 @@ fn a_flow_step_calling_for_its_starter_resolves_no_principal_input() {
     let decided = cell.decided(&id);
 
     let run = cell.call("GET", "/v1/runs/run-1", Some(&admin), "");
-    assert_eq!(run.status, 200, "{}", run.body);
-    let run = json_of(&run);
+    let run = crate::hosted::expect_document(&run, 200);
     assert_eq!(run["state"], "failed_refused", "{decided}\n{run}");
     let step = &run["steps"][1];
     assert_eq!(
