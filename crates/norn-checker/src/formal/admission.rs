@@ -238,6 +238,46 @@ impl Checks<'_> {
         }
     }
 
+    fn action(&mut self, action: &norn_ir::ActionRoot) {
+        if let Some(props) = action
+            .input_schema
+            .get("properties")
+            .and_then(norn_ir::JsonValue::as_object)
+        {
+            let required: BTreeSet<_> = action
+                .input_schema
+                .get("required")
+                .and_then(norn_ir::JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(norn_ir::JsonValue::as_string)
+                .collect();
+            for (name, schema) in props
+                .iter()
+                .filter(|(name, _)| required.contains(name.as_str()))
+            {
+                let field = format!("input.{name}");
+                match schema
+                    .as_object()
+                    .and_then(|o| o.get("type"))
+                    .and_then(norn_ir::JsonValue::as_string)
+                {
+                    Some("integer") => {
+                        self.integer_fields.insert(field);
+                    }
+                    Some("boolean") => {
+                        self.boolean_fields.insert(field);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.required_guards(
+            action.preconditions.iter().map(ZenExpression::as_str),
+            "/payload/preconditions",
+        );
+    }
+
     fn rule(&mut self, rule: &RuleRoot) {
         if let Some(RuleDecisionV1::DecisionTable {
             hit_policy, rows, ..
@@ -399,43 +439,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         }
         ArtifactPayload::Action(_) => {
             if let Some(action) = crate::core_preservation::decode_action(artifact) {
-                if let Some(props) = action
-                    .input_schema
-                    .get("properties")
-                    .and_then(norn_ir::JsonValue::as_object)
-                {
-                    let required: BTreeSet<_> = action
-                        .input_schema
-                        .get("required")
-                        .and_then(norn_ir::JsonValue::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(norn_ir::JsonValue::as_string)
-                        .collect();
-                    for (name, schema) in props
-                        .iter()
-                        .filter(|(name, _)| required.contains(name.as_str()))
-                    {
-                        let field = format!("input.{name}");
-                        match schema
-                            .as_object()
-                            .and_then(|o| o.get("type"))
-                            .and_then(norn_ir::JsonValue::as_string)
-                        {
-                            Some("integer") => {
-                                checks.integer_fields.insert(field);
-                            }
-                            Some("boolean") => {
-                                checks.boolean_fields.insert(field);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                checks.required_guards(
-                    action.preconditions.iter().map(ZenExpression::as_str),
-                    "/payload/preconditions",
-                );
+                checks.action(&action);
             }
         }
         ArtifactPayload::Rule(p) => {

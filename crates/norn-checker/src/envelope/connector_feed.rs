@@ -28,6 +28,10 @@ pub(super) fn check(
         }
         return;
     };
+    check_pull(profile, id, diagnostics);
+}
+
+fn check_pull(profile:&JsonValue,id:Option<&str>,diagnostics:&mut Vec<Diagnostic>) {
     let path = "payload.extensions.norn.pull/1";
     let invalid = |field: &str, message: &str| {
         invalid_diagnostic(
@@ -74,49 +78,7 @@ pub(super) fn check(
                 "a feed needs a unique dataset",
             ));
         }
-        let pointer = |s: &str| {
-            let path = s.strip_prefix("text:").unwrap_or(s);
-            path.is_empty() || path.starts_with('/')
-        };
-        for key in ["idPath", "versionPath", "itemsPath"] {
-            if !field(key).is_some_and(pointer) {
-                diagnostics.push(invalid(
-                    &format!("{at}.{key}"),
-                    "the feed requires a JSON pointer",
-                ));
-            }
-        }
-        let paging = &feed["paging"];
-        if !paging["size"]
-            .as_f64()
-            .is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
-            || !match paging["kind"].as_str() {
-                Some("keyset") => true,
-                Some("cursor") => ["hasNextPath", "nextCursorPath"]
-                    .iter()
-                    .all(|key| paging[*key].as_str().is_some_and(pointer)),
-                _ => false,
-            }
-        {
-            diagnostics.push(invalid(
-                &format!("{at}.paging"),
-                "declare a positive page size and keyset or cursor continuation",
-            ));
-        }
-        let request = &feed["request"];
-        if !matches!(request["method"].as_str(), Some("GET" | "POST"))
-            || !request["path"]
-                .as_str()
-                .is_some_and(|s| s.starts_with('/') && !s.contains("://"))
-            || !feed["fields"].as_object().is_some_and(|fields| {
-                !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(pointer))
-            })
-        {
-            diagnostics.push(invalid(
-                &at,
-                "a feed needs a relative request path, a read method and field pointers",
-            ));
-        }
+        check_feed_request(feed,&at,&invalid,diagnostics);
         if feed
             .get("mode")
             .filter(|mode| !mode.is_null())
@@ -131,6 +93,53 @@ pub(super) fn check(
         if !valid_watermark(feed) {
             diagnostics.push(invalid(&format!("{at}.initial"), "an initial watermark requires an orderable version and exactly one id or exact idDecimal"));
         }
+    }
+}
+
+fn check_feed_request(feed:&serde_json::Value,at:&str,invalid:&impl Fn(&str,&str)->Diagnostic,diagnostics:&mut Vec<Diagnostic>) {
+    let field = |key| feed.get(key).and_then(serde_json::Value::as_str);
+    let pointer = |s: &str| {
+        let path = s.strip_prefix("text:").unwrap_or(s);
+        path.is_empty() || path.starts_with('/')
+    };
+    for key in ["idPath", "versionPath", "itemsPath"] {
+        if !field(key).is_some_and(pointer) {
+            diagnostics.push(invalid(
+                &format!("{at}.{key}"),
+                "the feed requires a JSON pointer",
+            ));
+        }
+    }
+    let paging = &feed["paging"];
+    if !paging["size"]
+        .as_f64()
+        .is_some_and(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n))
+        || !match paging["kind"].as_str() {
+            Some("keyset") => true,
+            Some("cursor") => ["hasNextPath", "nextCursorPath"]
+                .iter()
+                .all(|key| paging[*key].as_str().is_some_and(pointer)),
+            _ => false,
+        }
+    {
+        diagnostics.push(invalid(
+            &format!("{at}.paging"),
+            "declare a positive page size and keyset or cursor continuation",
+        ));
+    }
+    let request = &feed["request"];
+    if !matches!(request["method"].as_str(), Some("GET" | "POST"))
+        || !request["path"]
+            .as_str()
+            .is_some_and(|s| s.starts_with('/') && !s.contains("://"))
+        || !feed["fields"].as_object().is_some_and(|fields| {
+            !fields.is_empty() && fields.values().all(|v| v.as_str().is_some_and(pointer))
+        })
+    {
+        diagnostics.push(invalid(
+            &at,
+            "a feed needs a relative request path, a read method and field pointers",
+        ));
     }
 }
 
@@ -150,7 +159,7 @@ fn valid_watermark(feed: &serde_json::Value) -> bool {
     let decimal = initial.and_then(|v| v.get("idDecimal"));
     let valid_id = match (initial.and_then(|v| v.get("id")), decimal) {
         (Some(id), None) => {
-            norn_ir::RuntimeValue::from_json_text(&id.to_string()).is_ok_and(|value| {
+            norn_ir::RuntimeValue::from_json_text(id.to_string()).is_ok_and(|value| {
                 if let norn_ir::RuntimeValue::Number(decimal) = value {
                     serde_json::from_str::<norn_ir::JsonValue>(&decimal.canonical())
                         .ok()

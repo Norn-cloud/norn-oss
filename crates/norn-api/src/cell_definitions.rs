@@ -359,6 +359,43 @@ fn diff(
 /// install on the store without writing. Call only after authorization.
 type Approvals = Vec<crate::definition_routes::InstallDefinitionRequest>;
 
+fn admission_diagnostics(tenant:&[ArtifactEnvelope],after_artifacts:&[ArtifactEnvelope],admitted:&AdmittedSet)->Vec<RefusalDiagnostic>{
+    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
+    let retained: Vec<_> = after_artifacts
+        .iter()
+        .filter(|a| !submitted.contains(&a.artifact_id))
+        .cloned()
+        .collect();
+    let verification =
+        kernel_set::scope_reports(tenant, &retained, &std::collections::BTreeSet::new());
+    let mut diagnostics = crate::provision::placed(&admitted.diagnostics, tenant);
+    diagnostics.extend(kernel_set::verification_advice(verification));
+    diagnostics
+}
+
+fn disclosure_catalog(scope:&norn_ir::ScopeRef,tenant:&[ArtifactEnvelope],after_artifacts:&[ArtifactEnvelope],same:&[String])->Option<norn_checker::EffectiveCatalog> {
+    tenant
+        .iter()
+        .any(|a| {
+            matches!(
+                a.kind(),
+                norn_ir::ArtifactKind::Entity
+                    | norn_ir::ArtifactKind::Derived
+                    | norn_ir::ArtifactKind::Mapping
+                    | norn_ir::ArtifactKind::SourceSchema
+            ) && !same.contains(&a.artifact_id)
+        })
+        .then(|| {
+            norn_checker::entity_scopes::ScopedView::bound(
+                scope,
+                after_artifacts,
+                &[],
+                &std::collections::BTreeSet::new(),
+            )
+            .into_catalog()
+        })
+}
+
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
@@ -394,16 +431,7 @@ fn candidate<E: SqlEngine>(
     if !upgrade.is_empty() {
         return Err(refused(crate::provision::placed(&upgrade, &tenant)));
     }
-    let submitted: std::collections::BTreeSet<_> = tenant.iter().map(|a| &a.artifact_id).collect();
-    let retained: Vec<_> = after_artifacts
-        .iter()
-        .filter(|a| !submitted.contains(&a.artifact_id))
-        .cloned()
-        .collect();
-    let verification =
-        kernel_set::scope_reports(&tenant, &retained, &std::collections::BTreeSet::new());
-    let mut diagnostics = crate::provision::placed(&admitted.diagnostics, &tenant);
-    diagnostics.extend(kernel_set::verification_advice(verification));
+    let diagnostics = admission_diagnostics(&tenant, &after_artifacts, &admitted);
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
     let ripples = Some(crate::plan_ripples::compute(
         &before_artifacts,
@@ -411,26 +439,7 @@ fn candidate<E: SqlEngine>(
         &added,
         &changed,
     ));
-    let disclosure_catalog = tenant
-        .iter()
-        .any(|a| {
-            matches!(
-                a.kind(),
-                norn_ir::ArtifactKind::Entity
-                    | norn_ir::ArtifactKind::Derived
-                    | norn_ir::ArtifactKind::Mapping
-                    | norn_ir::ArtifactKind::SourceSchema
-            ) && !same.contains(&a.artifact_id)
-        })
-        .then(|| {
-            norn_checker::entity_scopes::ScopedView::bound(
-                &host.scope().as_scope_ref(),
-                &after_artifacts,
-                &[],
-                &std::collections::BTreeSet::new(),
-            )
-            .into_catalog()
-        });
+    let disclosure_catalog = disclosure_catalog(&host.scope().as_scope_ref(),&tenant,&after_artifacts,&same);
     let (model, unchanged, new_object_types, next_version, checked_objects) = {
         let cell = host.cell()?;
         let store = cell.store();

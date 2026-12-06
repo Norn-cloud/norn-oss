@@ -654,39 +654,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
                 ),
             });
     }
-    for dialog in &facts.dialog {
-        let pointer = pointer_of(&facts.node_pointer, dialog);
-        if result.contains("pointer_only", dialog) {
-            findings.push(Finding {
-                code: DIALOG_NO_KEYBOARD_CLOSE,
-                pointer: pointer.clone(),
-                message: format!(
-                    "dialog {:?} can only be dismissed by pointer; declare visible_close or escape",
-                    show(dialog),
-                ),
-            });
-        }
-        if result.contains("no_restore", dialog) {
-            findings.push(Finding {
-                code: DIALOG_NO_RESTORE_TARGET,
-                pointer: pointer.clone(),
-                message: format!(
-                    "dialog {:?} has no focus restore target in the document: it needs an action control inside it or a named enclosing region or page",
-                    show(dialog),
-                ),
-            });
-        }
-        if result.nesting(dialog) >= VERIFIED_MODAL_DEPTH {
-            findings.push(Finding {
-                code: DIALOG_DEPTH,
-                pointer,
-                message: format!(
-                    "dialog {:?} nests deeper than the {VERIFIED_MODAL_DEPTH} stacked dialogs the renderer statechart models",
-                    show(dialog),
-                ),
-            });
-        }
-    }
+    dialog_findings(facts,&result,&mut findings);
     for field in result.ids("no_clear") {
         let forced = facts.always_required.contains(field);
         let why = if forced {
@@ -768,4 +736,40 @@ fn derive(facts: &Facts) -> Vec<Finding> {
         });
     }
     findings
+}
+
+fn dialog_findings(facts:&Facts,result:&relations::ResultSets,findings:&mut Vec<Finding>) {
+    for dialog in &facts.dialog {
+        let pointer = pointer_of(&facts.node_pointer, dialog);
+        if result.contains("pointer_only", dialog) {
+            findings.push(Finding {
+                code: DIALOG_NO_KEYBOARD_CLOSE,
+                pointer: pointer.clone(),
+                message: format!(
+                    "dialog {:?} can only be dismissed by pointer; declare visible_close or escape",
+                    show(dialog),
+                ),
+            });
+        }
+        if result.contains("no_restore", dialog) {
+            findings.push(Finding {
+                code: DIALOG_NO_RESTORE_TARGET,
+                pointer: pointer.clone(),
+                message: format!(
+                    "dialog {:?} has no focus restore target in the document: it needs an action control inside it or a named enclosing region or page",
+                    show(dialog),
+                ),
+            });
+        }
+        if result.nesting(dialog) >= VERIFIED_MODAL_DEPTH {
+            findings.push(Finding {
+                code: DIALOG_DEPTH,
+                pointer,
+                message: format!(
+                    "dialog {:?} nests deeper than the {VERIFIED_MODAL_DEPTH} stacked dialogs the renderer statechart models",
+                    show(dialog),
+                ),
+            });
+        }
+    }
 }
