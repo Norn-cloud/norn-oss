@@ -294,20 +294,10 @@ fn stuttering_simulation_certifies_silent_refinement_and_rejects_breaking_upgrad
 
 #[test]
 fn size_change_termination_proves_bounded_retry_and_catches_unbounded_cascade() {
-    let bounded = vec![
-        SizeChangeGraph::new(
-            "start",
-            "retry",
-            "enter_retry",
-            &[(0, SizeChange::DownEq, 0)],
-        ),
-        SizeChangeGraph::new(
-            "retry",
-            "retry",
-            "attempt_fail",
-            &[(0, SizeChange::Down, 0)],
-        ),
-    ];
+    let bounded = [
+        ("start", "enter_retry", SizeChange::DownEq),
+        ("retry", "attempt_fail", SizeChange::Down),
+    ].map(|(from, label, order)| SizeChangeGraph::new(from, "retry", label, &[(0, order, 0)]));
     assert!(matches!(
         check_size_change_termination(&bounded),
         TerminationVerdict::Terminating { .. }
@@ -504,14 +494,8 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
 
     let blocked = check_law_set_lock(&old_laws, &new_laws);
     assert!(!blocked.is_admitted());
-    assert_eq!(
-        blocked.blocking_law_ids,
-        vec![
-            "law.removed".to_owned(),
-            "law.unknown".to_owned(),
-            "law.weaker".to_owned()
-        ]
-    );
+    let blocked_ids = ["law.removed", "law.unknown", "law.weaker"];
+    assert_eq!(blocked.blocking_law_ids, blocked_ids);
     let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
         .entries
         .iter()
@@ -540,7 +524,7 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
         LawSetEntryStatus::Unknown { .. }
     ));
 
-    let approvals = ["law.weaker", "law.removed", "law.unknown"]
+    let approvals = blocked_ids
         .into_iter()
         .map(|id| LawLockApproval {
             law_id: id.to_owned(),
