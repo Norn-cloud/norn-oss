@@ -1,18 +1,4 @@
-//! a hosted cell provisioned with the privacy set (`canon.Party`'s
-//! `display_name` marked `pii.contact`) and fed by `ERPNext`, then Shopify, each
-//! through the cell's own mappings, as `POST /v1/observations:load` lands them.
-//!
-//! - A Holding declares no marking: none of its values carries `pii.contact`
-//!   and its profile is of the values, though the page that wrote it read
-//!   the marked Parties it links to (before the fix, every Holding property
-//!   came back as a pseudonym).
-//! - Every Party, fed by `ERPNext` and again by Shopify, keeps its unmarked
-//!   `kind` clear.
-//! - The marked `display_name` stays marked on every Party: a member's list,
-//!   record and facets show the pseudonym, never the value.
-//!
-//! Lineage pins on the privacy boundary: each names one label a read
-//! path decides by.
+//! Privacy checks on a hosted cell fed through its ERPNext and Shopify mappings.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,8 +8,9 @@
 )]
 
 use crate::hosted::request as http_request;
-use crate::hosted::root;
-use crate::hosted::{NOW, PROD_SCOPE as QUERY, bearer, file_tenant, prod_scope as scope};
+use crate::hosted::{
+    NOW, PROD_SCOPE as QUERY, bearer, document, file_tenant, json_of, prod_scope as scope, root,
+};
 use std::path::Path;
 
 use norn_api::provision::PROVISION_PATH;
@@ -34,48 +21,31 @@ use norn_cell_do::server::Response;
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
 
-const HANDLE_KEY: [u8; 32] = [7; 32];
-
 fn user(role: &str) -> String {
     bearer("user", "org_a", role, &format!("user-{role}"), false)
 }
 
-fn read(path: &str) -> Value {
+fn read<T: serde::de::DeserializeOwned>(path: &str) -> T {
     serde_json::from_str(&std::fs::read_to_string(root().join(path)).expect(path)).expect(path)
 }
 
-/// The recorded three-systems tenant set with the privacy set: the
-/// `canon.Party` overlay, the markings catalog and the reveal policy.
 fn privacy_set() -> Vec<Value> {
-    let recorded = read("fixtures/demo/explorer/three-systems.definitions.json");
-    let mut set: Vec<Value> = recorded
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|artifact| {
-            !norn_api::kernel_set::is_reserved(artifact["artifactId"].as_str().unwrap())
-        })
-        .map(|artifact| {
-            if artifact["artifactId"] == "canon.Party.entity" {
-                read("registry/privacy/overlays/canon.Party.entity.json")
-            } else {
-                artifact.clone()
-            }
-        })
-        .collect();
-    set.push(read(
-        "registry/privacy/artifacts/privacy.markings.entity.json",
-    ));
-    set.push(read(
-        "registry/privacy/artifacts/privacy.reveal.policy.json",
-    ));
+    let mut set: Vec<Value> = read("fixtures/demo/explorer/three-systems.definitions.json");
+    set.retain(|artifact| {
+        let id = artifact["artifactId"].as_str().unwrap();
+        id != "canon.Party.entity" && !norn_api::kernel_set::is_reserved(id)
+    });
+    set.extend([
+        read("registry/privacy/overlays/canon.Party.entity.json"),
+        read("registry/privacy/artifacts/privacy.markings.entity.json"),
+        read("registry/privacy/artifacts/privacy.reveal.policy.json"),
+    ]);
     set
 }
 
 struct Cell {
     tenant: Tenant<NativeEngine>,
     tokens: TokenPrincipals,
-    connect: Connect,
 }
 
 impl Cell {
@@ -85,13 +55,21 @@ impl Cell {
             &http_request(method, path, QUERY, Some(auth), NOW, body),
         )
     }
+}
 
-    /// An admin's load of one system's recorded export.
-    fn load(&mut self, system: &str) {
-        let export = read(&format!("registry/packs/{system}/synthetic.json"));
-        let body = json!({ "profile": export["profile"], "snapshot": export["snapshot"] });
-        let body = body.to_string();
-        let admin = user("admin");
+fn loaded(path: &Path) -> Cell {
+    let (tenant, tokens) = file_tenant(path, &scope(), Some(&[7; 32])).unwrap();
+    let mut cell = Cell { tenant, tokens };
+    let body = crate::hosted::submission(&privacy_set()).unwrap();
+    let provisioned = cell.call("POST", PROVISION_PATH, &user("owner"), &body.to_string());
+    assert_eq!(provisioned.status, 200, "{}", provisioned.body);
+    let mut connect = Connect::new(&scope(), "[]", "{}").unwrap();
+    let admin = user("admin");
+    let host = cell.tenant.serving_host();
+    for system in ["erpnext", "shopify"] {
+        let export: Value = read(&format!("registry/packs/{system}/synthetic.json"));
+        let body =
+            json!({ "profile": export["profile"], "snapshot": export["snapshot"] }).to_string();
         let request = http_request(
             "POST",
             "/v1/observations:load",
@@ -100,71 +78,12 @@ impl Cell {
             NOW,
             &body,
         );
-        let routed = self
-            .connect
-            .route(
-                self.tenant.serving_host(),
-                &self.tokens,
-                &request,
-                NOW * 1000,
-            )
+        let routed = connect
+            .route(host, &cell.tokens, &request, NOW * 1000)
             .expect("a connect route");
-        assert_eq!(
-            routed.response.status, 200,
-            "{system}: {}",
-            routed.response.body
-        );
-        let landed: Value = serde_json::from_str(&routed.response.body).unwrap();
+        let (status, landed) = document(&routed.response);
+        assert_eq!(status, 200, "{system}: {landed}");
         assert_eq!(landed["landed"], landed["rows"], "{system}: {landed}");
-    }
-
-    /// A member's page of `object_type`: each record's id and what the
-    /// server masked in it.
-    fn masked(&mut self, object_type: &str) -> Vec<(String, Value)> {
-        let page = self.call(
-            "GET",
-            &format!("/v1/objects/{object_type}"),
-            &user("member"),
-            "",
-        );
-        assert_eq!(page.status, 200, "{}", page.body);
-        let page: Value = serde_json::from_str(&page.body).unwrap();
-        page["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|record| {
-                (
-                    record["id"].as_str().unwrap_or_default().to_owned(),
-                    record.get("masked").cloned().unwrap_or(Value::Null),
-                )
-            })
-            .collect()
-    }
-}
-
-fn loaded(path: &Path) -> Cell {
-    let (tenant, tokens) = file_tenant(path, &scope(), Some(&HANDLE_KEY)).unwrap();
-    let vars = json!({
-        "NORN_S3_ENDPOINT": "https://storage.example.test",
-        "NORN_S3_BUCKET": "uploads-bucket",
-        "NORN_S3_ACCESS_KEY_ID": "key-id",
-        "NORN_S3_SECRET_ACCESS_KEY": "secret",
-    });
-    let connect = Connect::new(&scope(), "[]", &vars.to_string())
-        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"));
-    let mut cell = Cell {
-        tenant,
-        tokens,
-        connect,
-    };
-    let body = crate::hosted::submission(&privacy_set())
-        .unwrap()
-        .to_string();
-    let provisioned = cell.call("POST", PROVISION_PATH, &user("owner"), &body);
-    assert_eq!(provisioned.status, 200, "{}", provisioned.body);
-    for system in ["erpnext", "shopify"] {
-        cell.load(system);
     }
     cell
 }
@@ -197,61 +116,46 @@ fn an_unlabeled_type_profiles_on_the_engine_and_a_marked_one_natively() {
     let member = user("member");
     for (object_type, engine) in [("canon.Holding", "duckdb"), ("canon.Party", "cell")] {
         let path = format!("/v1/objects/{object_type}:profile");
-        let native = cell.call("GET", &path, &member, "");
-        assert_eq!(native.status, 200, "{}", native.body);
-        let native: Value = serde_json::from_str(&native.body).unwrap();
+        let (status, native) = document(&cell.call("GET", &path, &member, ""));
+        assert_eq!(status, 200, "{native}");
         let request = http_request("GET", &path, QUERY, Some(&member), NOW, "");
         let host = cell.tenant.serving_host().expect("serving");
         let answered =
             norn_cell_do::server::analytics(host, &cell.tokens, &transport, None, &request)
                 .expect("an engine route");
-        assert_eq!(answered.status, 200, "{}", answered.body);
-        let answered: Value = serde_json::from_str(&answered.body).unwrap();
+        let (status, answered) = document(&answered);
+        assert_eq!(status, 200, "{answered}");
         assert_eq!(answered["engine"], engine, "{object_type}: {answered}");
         assert_eq!(without(&answered), without(&native), "{object_type}");
     }
 }
 
-/// review: a definitions version whose reveal policy does not compile
-/// reveals nothing. The previous version's reveal grants never outlive it:
-/// before the fix, an admin could still reveal under v1's rule after v2 (which
-/// drops that rule) was applied, because v2's reveal policy failed to compile
-/// and the old one kept serving.
+/// A failed reveal-policy compile discards the previous revision's grants.
 #[test]
 fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
     use norn_api::cell_definitions::APPLY_PATH;
     let directory = tempfile::tempdir().unwrap();
     let mut cell = loaded(&directory.path().join("a.sqlite"));
     let admin = user("admin");
-    let reveal = |cell: &mut Cell, key: &str| {
+    let reveal = |cell: &mut Cell, actor: &str, key: &str| {
         cell.call(
             "POST",
             "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer/reveal",
-            &admin,
+            actor,
             &json!({ "property": "display_name", "purpose": "support case",
                      "idempotencyKey": key })
             .to_string(),
         )
     };
 
-    let revealed = reveal(&mut cell, "v1");
+    let revealed = reveal(&mut cell, &admin, "v1");
     assert_eq!(revealed.status, 200, "{}", revealed.body);
-    let denied = cell.call(
-        "POST",
-        "/v1/objects/canon.Party/demo%2Fparty%2Fcustomer/reveal",
-        &user("member"),
-        &json!({ "property": "display_name", "idempotencyKey": "member" }).to_string(),
-    );
+    let denied = reveal(&mut cell, &user("member"), "member");
     assert_eq!(denied.status, 403, "{}", denied.body);
-    let code = |response: &Response| {
-        serde_json::from_str::<Value>(&response.body).unwrap()["code"].clone()
-    };
 
     let read = cell.call("GET", "/v1/definitions", &admin, "");
     assert_eq!(read.status, 200, "{}", read.body);
-    let version = serde_json::from_str::<Value>(&read.body).unwrap()["version"]
-        .as_u64()
-        .unwrap();
+    let version = json_of(&read)["version"].as_u64().unwrap();
     let mut artifacts = privacy_set();
     let policy = artifacts
         .iter_mut()
@@ -264,8 +168,8 @@ fn a_reveal_policy_that_does_not_compile_revokes_the_previous_grants() {
     assert_eq!(applied.status, 200, "{}", applied.body);
 
     for key in ["v2", "v2-retry"] {
-        let refused = reveal(&mut cell, key);
+        let refused = reveal(&mut cell, &admin, key);
         assert_eq!(refused.status, 403, "{key}: {}", refused.body);
-        assert_eq!(code(&refused), code(&denied), "{key}: {}", refused.body);
+        assert_eq!(json_of(&refused)["code"], json_of(&denied)["code"], "{key}");
     }
 }

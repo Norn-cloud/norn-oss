@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{BoundedJsonArray, BoundedJsonWriter, InvocationBudget, is_formattable_file};
+use super::tests::tools_norn_ts_root;
 use super::trusted_dir::TrustedDir;
 use super::zero_ci::find_norn_app_root_from_dir_with_limit;
 use super::{
@@ -54,14 +55,6 @@ impl Drop for SecWorkspace {
     fn drop(&mut self) {
         if let Err(_cleanup) = std::fs::remove_dir_all(&self.0) {}
     }
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn tools_norn_ts_root() -> PathBuf {
-    repo_root().join("tools/norn-ts")
 }
 
 fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
@@ -299,6 +292,7 @@ fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
         source_path: None,
         modules: None,
         allow_empty: false,
+        include_questions: false,
         max_expansion_work: None,
     }
 }

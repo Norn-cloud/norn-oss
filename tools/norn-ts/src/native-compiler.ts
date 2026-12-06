@@ -108,6 +108,11 @@ export interface NativePackFlow {
   readonly builderSourceMap?: Json
 }
 
+export interface CompiledQuestion {
+  readonly file: string
+  readonly payload: Json
+}
+
 export interface NativePackModuleOk {
   readonly file: string
   readonly ok: true
@@ -139,6 +144,7 @@ export interface NativePackOutputOk {
   readonly warnings: ReadonlyArray<Diagnostic & { readonly file: string }>
   readonly examples: ReadonlyArray<CompiledExample>
   readonly retained: ReadonlyArray<RetainedDefinitionDoc>
+  readonly questions?: ReadonlyArray<CompiledQuestion>
   readonly flows: ReadonlyArray<NativePackFlow>
   readonly flowSourceMap?: FlowSourceMapDraft
   readonly modules: ReadonlyArray<NativePackModule>
@@ -210,6 +216,7 @@ export interface NativeCompilePackArgs {
   readonly sourcePath?: string
   readonly forbidUnsafeZen?: boolean
   readonly allowEmpty?: boolean
+  readonly includeQuestions?: boolean
   readonly maxExpansionWork?: number
   readonly modules?: ReadonlyArray<{
     readonly path: string
@@ -233,6 +240,7 @@ export function runNativeCompilePackJson(options: NativeCompilePackArgs): Native
     if (options.sourcePath) args.push("--source-path", options.sourcePath)
     if (options.forbidUnsafeZen) args.push("--forbid-unsafe-zen")
     if (options.allowEmpty) args.push("--allow-empty")
+    if (options.includeQuestions) args.push("--include-questions")
     if (options.maxExpansionWork !== undefined) args.push("--max-expansion-work", String(options.maxExpansionWork))
     if (options.modules) {
       manifestDir = mkdtempSync(join(tmpdir(), "norn-modules-"))

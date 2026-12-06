@@ -409,13 +409,13 @@ fn project<E: SqlEngine>(
         return projected;
     };
     for (property, ids) in markings.iter().filter(|(_, ids)| !ids.is_empty()) {
+        let Some(value) = row.values.get_mut(property) else {
+            continue;
+        };
         let mask = strongest(catalog, ids);
         let revealable = mask.is_some() && ids.iter().all(|id| host.reveals(actor, id));
         let mask = mask.unwrap_or(MaskPolicy::Refuse {});
-        let mode = match row.values.get_mut(property) {
-            Some(value) => apply(&mask, host.pseudonym_key(), value),
-            None => continue,
-        };
+        let mode = apply(&mask, host.pseudonym_key(), value);
         if mode == NornMaskMode::Refuse {
             row.values.remove(property);
             projected.withheld.push(property.clone());

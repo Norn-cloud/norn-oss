@@ -5,6 +5,7 @@ import type { CheckResult, CheckerAbi } from "./checker-abi.ts"
 import { FLOW_SOURCE_MAP_DRAFT_FORMAT, FLOW_SOURCE_MAP_FORMAT, type FlowSourceMap, type FlowSourceMapDraft, type FlowSourceMapFlow } from "./flow-source-map.ts"
 import type { CompiledExample } from "./examples.ts"
 import {
+  type CompiledQuestion,
   type DefinitionSource,
   type Diagnostic,
   PENDING_SOURCE_SHA256,
@@ -30,6 +31,8 @@ export interface PackOptions {
   readonly root?: string
   /** Promote `NORN-AUTHORING-UNSAFE-ZEN` from warning to hard error; defaults to true when `registry` is set or any pack/module path lies under a `registry/` directory segment. */
   readonly forbidUnsafeZen?: boolean
+  /** Lower standalone questions with the rest of the dev project. */
+  readonly includeQuestions?: boolean
 }
 
 export interface PackFlow {
@@ -62,6 +65,7 @@ export type PackResult =
       readonly examples: ReadonlyArray<CompiledExample>
       /** Retained definitions (`Norn.approval`), installed beside the set. */
       readonly retained: ReadonlyArray<RetainedDefinitionDoc>
+      readonly questions: ReadonlyArray<CompiledQuestion>
     }
   | { readonly ok: false; readonly failures: ReadonlyArray<PackModuleFailure>; readonly profile: string }
 
@@ -167,6 +171,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
   const sourceMap: DefinitionSource[] = []
   const examples: CompiledExample[] = []
   const retained: RetainedDefinitionDoc[] = []
+  let questions: ReadonlyArray<CompiledQuestion> = []
   const warnings: Array<Diagnostic & { readonly file: string }> = []
   let flowSourceMap: FlowSourceMapDraft | undefined
 
@@ -193,6 +198,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
       ...(registryPackagePath ? { registry: registryPackagePath } : { scope: options.scope }),
       forbidUnsafeZen,
       allowEmpty: false,
+      includeQuestions: options.includeQuestions ?? false,
       modules: specs,
     })
     if (!compiled.ok) {
@@ -207,6 +213,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
       warnings.push(...compiled.warnings)
       examples.push(...compiled.examples)
       retained.push(...compiled.retained)
+      questions = compiled.questions ?? []
       for (const flow of compiled.flows) {
         flows.push({ file: flow.file, artifacts: flow.artifacts, flowSourceMap: flow.flowSourceMap })
       }
@@ -223,7 +230,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
     ? readArtifacts(join(registryPath, "artifacts")).map(({ artifact }) => artifact).filter((artifact) => !authoredIds.has(artifactId(artifact)))
     : []
   const baseArtifacts = [...registryBaseArtifacts, ...baseRegistryPaths.flatMap(packageArtifacts)]
-  return { ok: true, artifacts, sources, sourceMap, warnings, flows, baseArtifacts, profile, examples, retained, ...(flowSourceMap ? { flowSourceMap } : {}) }
+  return { ok: true, artifacts, sources, sourceMap, warnings, flows, baseArtifacts, profile, examples, retained, questions, ...(flowSourceMap ? { flowSourceMap } : {}) }
 }
 
 /** Check a compiled set with the Rust checker (the CheckReceipt hash comes from the checker). */
