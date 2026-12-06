@@ -536,6 +536,14 @@ fn optimization_schema(tool: &mut Value) -> Result<(), serde_json::Error> {
             .iter()
             .any(|arg| arg.get("name").and_then(Value::as_str) == Some(name.as_str()))
     });
+    object_at(&mut schema, "")?.insert(
+        "anyOf".to_owned(),
+        json!([
+            {"required": ["objective"]},
+            {"required": ["stages"]},
+            {"required": ["decisionEconomics"]}
+        ]),
+    );
     object_at(tool, "")?.insert("inputSchema".to_owned(), schema);
     Ok(())
 }
@@ -584,6 +592,7 @@ fn hosted_tool(mut tool: Value) -> Result<Value, serde_json::Error> {
         _ => {}
     }
     let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+    let scenario = supports_scenario(name);
     if matches!(name, "norn_trace_answer" | "norn_trace_evaluated") {
         let location = if name == "norn_trace_answer" {
             "query"
@@ -605,7 +614,7 @@ fn hosted_tool(mut tool: Value) -> Result<Value, serde_json::Error> {
             );
         }
     }
-    if supports_scenario(name) {
+    if scenario {
         add_argument(
             &mut tool,
             "scenarioId",

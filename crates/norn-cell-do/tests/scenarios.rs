@@ -142,6 +142,10 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
                 "additivity":{"kind":"additive"}}});
             artifacts
                 .iter_mut()
+                .filter(|doc| {
+                    doc.get("artifactId").and_then(Value::as_str)
+                        == Some("constitution.Melt.entity")
+                })
                 .filter_map(|doc| doc.pointer_mut("/payload/objectType/properties"))
                 .filter_map(Value::as_array_mut)
                 .for_each(|properties| properties.extend([time.clone(), measure.clone()]));
@@ -221,7 +225,10 @@ fn mcp_simulates_actions_reads_and_questions_in_one_fork() -> Result<(), Box<dyn
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .find(|metric| metric.get("expression") == Some(&json!("measure_g")))
+        .find(|metric| {
+            metric.get("expression") == Some(&json!("measure_g"))
+                && metric.get("objectType") == Some(&json!(MELT))
+        })
         .and_then(|metric| metric.get("name"))
         .ok_or("missing melt metric")?;
     let question = json!({"irVersion":"0.1", "name":"ops.melt_total", "objectSet":MELT,
