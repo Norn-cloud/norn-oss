@@ -14,19 +14,26 @@ path = "src/lib.rs"
 name = "suites"
 path = "tests/suites.rs"
 
+[features]
+default = ["data-science"]
+data-science = [
+  "dep:anofox-forecast",
+  "dep:nalgebra",
+  "dep:ndarray",
+  "dep:statrs",
+  "dep:survival",
+]
+
 [dependencies]
-anofox-forecast = { version = "0.23.0", default-features = false }
+anofox-forecast = { version = "0.23.0", default-features = false, features = ["js"], optional = true }
 microlp = "0.9.0"
-nalgebra = { version = "0.33.3", default-features = false, features = ["std"] }
-ndarray = "0.17.2"
+nalgebra = { version = "0.33.3", default-features = false, features = ["std"], optional = true }
+ndarray = { version = "0.17.2", optional = true }
 norn-ir = { path = "../norn-ir" }
 rapidfuzz = "0.5.0"
-statrs = { version = "0.18.0", default-features = false }
-survival = { version = "2.1.0", default-features = false }
+statrs = { version = "0.18.0", default-features = false, optional = true }
+survival = { version = "2.1.0", default-features = false, optional = true }
 vpsearch = "2.1.0"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-anofox-forecast = { version = "0.23.0", default-features = false, features = ["js"] }
 
 [lints]
 workspace = true

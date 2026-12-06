@@ -14,7 +14,7 @@ path = "src/lib.rs"
 norn-checker = { path = "../norn-checker", optional = true }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
-norn-projections = { path = "../norn-projections", optional = true }
+norn-projections = { path = "../norn-projections", default-features = false, optional = true }
 norn-ui-checker = { path = "../norn-ui-checker", optional = true }
 # Typed, deny-unknown-fields decoding of the `context` argument.
 serde = { version = "1.0.228", features = ["derive"] }

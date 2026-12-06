@@ -407,9 +407,14 @@ impl DecisionEconomicsPolicy {
     }
 }
 
-/// Compute `numerator / (numerator + other)` scaled by `max(numerator, other)`
-/// so finite large costs (such as `1e308`) never overflow to `0.0`.
+/// Compute `numerator / (numerator + other)`, scaling by `max(numerator, other)`
+/// when the sum overflows `f64` (such as `1e308`) while preserving exact IEEE
+/// ratios for finite sums.
 fn normalized_ratio(numerator: f64, other: f64) -> f64 {
+    let sum = numerator + other;
+    if sum.is_finite() {
+        return normalize_float(numerator / sum);
+    }
     let scale = numerator.max(other);
     let a = numerator / scale;
     let b = other / scale;
