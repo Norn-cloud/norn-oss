@@ -4,15 +4,333 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use norn_ir::{RuntimeValue as Value, mapping::ObservedLinkClaim};
 
-use crate::engine::{ReadIsolation, SqlEngine, SqlRow, params};
+use crate::engine::{ReadIsolation, SqlEngine, SqlRow, SqlValue, params};
 use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::link_claim_frontier::{
     DISPUTE_RESOLUTION, DisputeResolutionRecord, FRONTIER_STORAGE_VERSION, LINK_CLAIM_FRONTIER,
     claim_source_meta_cached, dispute_consumption_valid, insert_claim_row, parse_claim_from_values,
 };
-use crate::read::{StoreReader, to_i64, to_u64};
+use crate::read::{LedgerHead, StoreReader, to_i64, to_u64};
 use crate::system::{FACT_VALUES, LEDGER, RECEIPT};
+
+const LINK_CLAIM_CHECKPOINT_TABLE: &str = "_norn_link_claim_checkpoint";
+
+const LINK_CLAIM_CHECKPOINT_DDL: &str = r#"CREATE TABLE IF NOT EXISTS "_norn_link_claim_checkpoint" (
+  "id" INTEGER NOT NULL PRIMARY KEY CHECK ("id" = 1),
+  "commits" INTEGER NOT NULL,
+  "ledger_seq" INTEGER NOT NULL,
+  "ledger_hash" TEXT NOT NULL,
+  "frontier_digest" TEXT NOT NULL,
+  "resolution_digest" TEXT NOT NULL,
+  "mac" TEXT NOT NULL
+)"#;
+
+/// Create the additive link-claim projection checkpoint table idempotently.
+pub(crate) fn init_checkpoint_table<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    conn.execute_batch(LINK_CLAIM_CHECKPOINT_DDL)
+}
+
+/// Remove any persisted link-claim checkpoint row when the open checkpoint drops.
+pub(crate) fn drop_checkpoint<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
+    let has_table = conn
+        .query_optional(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![LINK_CLAIM_CHECKPOINT_TABLE],
+            |_| Ok(()),
+        )?
+        .is_some();
+    if has_table {
+        conn.execute(
+            &format!("DELETE FROM \"{LINK_CLAIM_CHECKPOINT_TABLE}\""),
+            params![],
+        )?;
+    }
+    Ok(())
+}
+
+fn hash_sql_rows(domain: &[u8], rows: &[Vec<SqlValue>]) -> String {
+    use transparency_sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(domain);
+    hasher.update(u64::try_from(rows.len()).unwrap_or(u64::MAX).to_be_bytes());
+    for row in rows {
+        hasher.update(u64::try_from(row.len()).unwrap_or(u64::MAX).to_be_bytes());
+        for value in row {
+            match value {
+                SqlValue::Null => hasher.update([0_u8]),
+                SqlValue::Integer(n) => {
+                    hasher.update([1_u8]);
+                    hasher.update(n.to_be_bytes());
+                }
+                SqlValue::Real(f) => {
+                    hasher.update([2_u8]);
+                    hasher.update(f.to_bits().to_be_bytes());
+                }
+                SqlValue::Text(s) => {
+                    hasher.update([3_u8]);
+                    hasher.update(u64::try_from(s.len()).unwrap_or(u64::MAX).to_be_bytes());
+                    hasher.update(s.as_bytes());
+                }
+                SqlValue::Blob(b) => {
+                    hasher.update([4_u8]);
+                    hasher.update(u64::try_from(b.len()).unwrap_or(u64::MAX).to_be_bytes());
+                    hasher.update(b);
+                }
+            }
+        }
+    }
+    crate::open_checkpoint::root_hex(&hasher.finalize())
+}
+
+fn stored_frontier_digest<E: SqlEngine>(conn: &E) -> Result<String, CellError> {
+    let rows = conn.query(
+        &format!(
+            "SELECT \"claim_id\", \"contribution_id\", \"source_scope\", \"source_type\", \
+                    \"source_key\", \"role\", \"target_type\", \"target_key\", \"observation_id\", \
+                    \"commit_seq\", \"claim_ordinal\", \"source_version\", \"version_kind\", \
+                    \"event_keys_json\", \"active\", \"claim_json\" \
+             FROM \"{LINK_CLAIM_FRONTIER}\" ORDER BY \"claim_id\""
+        ),
+        params![],
+    )?;
+    Ok(hash_sql_rows(b"norn.link-claim-frontier.state/1\0", &rows))
+}
+
+fn stored_resolution_digest<E: SqlEngine>(conn: &E) -> Result<String, CellError> {
+    let rows = conn.query(
+        &format!(
+            "SELECT \"dispute_id\", \"decision\", \"actor\", \"reason\", \"commit_seq\", \"receipt_hash\" \
+             FROM \"{DISPUTE_RESOLUTION}\" ORDER BY \"commit_seq\", \"dispute_id\""
+        ),
+        params![],
+    )?;
+    Ok(hash_sql_rows(b"norn.dispute-resolution.state/1\0", &rows))
+}
+
+fn checkpoint_mac(
+    key: &crate::open_checkpoint::CheckpointKey,
+    cell_id: &str,
+    fork_pin: Option<&crate::fork::ForkPin>,
+    head: &LedgerHead,
+    frontier_digest: &str,
+    resolution_digest: &str,
+) -> Result<hmac::Hmac<transparency_sha2::Sha256>, CellError> {
+    use hmac::{KeyInit as _, Mac as _};
+    let message = match fork_pin {
+        None => norn_ir::canonical::canonical_json_of(&(
+            "norn.link-claim-checkpoint.mac/1",
+            cell_id,
+            head.commits,
+            head.seq,
+            &head.hash,
+            frontier_digest,
+            resolution_digest,
+        ))?,
+        Some(pin) => norn_ir::canonical::canonical_json_of(&(
+            "norn.link-claim-checkpoint.fork.mac/1",
+            cell_id,
+            pin,
+            head.commits,
+            head.seq,
+            &head.hash,
+            frontier_digest,
+            resolution_digest,
+        ))?,
+    };
+    let mut mac = hmac::Hmac::<transparency_sha2::Sha256>::new_from_slice(key.as_bytes())
+        .map_err(|_length| CellError::Encoding("link-claim checkpoint key length".to_owned()))?;
+    mac.update(&message);
+    Ok(mac)
+}
+
+/// Cryptographically bind the verified link-claim frontier and dispute-resolution
+/// tables to `head` so cold open from a valid checkpoint skips full replay.
+pub(crate) fn record_checkpoint<E: SqlEngine>(
+    conn: &E,
+    head: &LedgerHead,
+) -> Result<(), CellError> {
+    use hmac::Mac as _;
+    let (Some(key), Some(cell_id)) = (conn.checkpoint_key(), crate::cell_identity::read(conn)?)
+    else {
+        return Ok(());
+    };
+    let frontier_digest = stored_frontier_digest(conn)?;
+    let resolution_digest = stored_resolution_digest(conn)?;
+    let fork_pin = crate::fork::read_pin_unvalidated_state(conn)?;
+    let tag = crate::open_checkpoint::root_hex(
+        &checkpoint_mac(
+            &key,
+            cell_id.as_str(),
+            fork_pin.as_ref(),
+            head,
+            &frontier_digest,
+            &resolution_digest,
+        )?
+        .finalize()
+        .into_bytes(),
+    );
+    conn.execute(
+        &format!(
+            "INSERT INTO \"{LINK_CLAIM_CHECKPOINT_TABLE}\" \
+             (\"id\", \"commits\", \"ledger_seq\", \"ledger_hash\", \"frontier_digest\", \"resolution_digest\", \"mac\") \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (\"id\") DO UPDATE SET \
+             \"commits\" = excluded.\"commits\", \"ledger_seq\" = excluded.\"ledger_seq\", \
+             \"ledger_hash\" = excluded.\"ledger_hash\", \"frontier_digest\" = excluded.\"frontier_digest\", \
+             \"resolution_digest\" = excluded.\"resolution_digest\", \"mac\" = excluded.\"mac\""
+        ),
+        params![
+            to_i64(head.commits, "link claim checkpoint commits")?,
+            to_i64(head.seq, "link claim checkpoint seq")?,
+            head.hash.clone(),
+            frontier_digest,
+            resolution_digest,
+            tag,
+        ],
+    )
+}
+
+fn delta_touches_frontier_or_disputes<E: SqlEngine>(
+    conn: &E,
+    after_commit: u64,
+) -> Result<bool, CellError> {
+    let after = to_i64(after_commit, "link claim checkpoint commits")?;
+    let has_claim = conn
+        .query_optional(
+            &format!(
+                "SELECT 1 FROM \"{FACT_VALUES}\" \
+                 WHERE \"world\" = ?1 AND \"root_type\" = ?2 AND \"commit_seq\" > ?3 LIMIT 1"
+            ),
+            params![
+                crate::MAIN_WORLD,
+                norn_ir::mapping::OBSERVED_LINK_CLAIM_TYPE,
+                after
+            ],
+            |_| Ok(()),
+        )?
+        .is_some();
+    if has_claim {
+        return Ok(true);
+    }
+    let has_dispute = conn
+        .query_optional(
+            &format!(
+                "SELECT 1 FROM \"{LEDGER}\" \
+                 WHERE \"world\" = ?1 AND \"commit_seq\" > ?2 \
+                   AND json_extract(\"event\", '$.op') = 'dispute_resolved' LIMIT 1"
+            ),
+            params![crate::MAIN_WORLD, after],
+            |_| Ok(()),
+        )?
+        .is_some();
+    if has_dispute {
+        return Ok(true);
+    }
+    let has_zero_write_obs = conn
+        .query_optional(
+            &format!(
+                "SELECT 1 FROM \"{RECEIPT}\" \
+                 WHERE \"world\" = ?1 AND \"commit_seq\" > ?2 \
+                   AND json_extract(\"receipt\", '$.consumed.kind') = 'observation' \
+                   AND json_array_length(json_extract(\"receipt\", '$.written')) = 0 LIMIT 1"
+            ),
+            params![crate::MAIN_WORLD, after],
+            |_| Ok(()),
+        )?
+        .is_some();
+    Ok(has_zero_write_obs)
+}
+
+fn checkpoint_authenticates_open<E: SqlEngine>(
+    conn: &E,
+    head: &LedgerHead,
+) -> Result<bool, CellError> {
+    use hmac::Mac as _;
+    let (Some(key), Some(cell_id)) = (conn.checkpoint_key(), crate::cell_identity::read(conn)?)
+    else {
+        return Ok(false);
+    };
+    let Some(row) = conn
+        .query(
+            &format!(
+                "SELECT \
+                 CASE WHEN typeof(c.\"commits\") = 'integer' AND c.\"commits\" >= 0 THEN c.\"commits\" ELSE -1 END, \
+                 CASE WHEN typeof(c.\"ledger_seq\") = 'integer' AND c.\"ledger_seq\" >= 0 THEN c.\"ledger_seq\" ELSE -1 END, \
+                 CASE WHEN typeof(c.\"ledger_hash\") = 'text' THEN CAST(c.\"ledger_hash\" AS BLOB) ELSE NULL END, \
+                 CASE WHEN typeof(c.\"frontier_digest\") = 'text' THEN CAST(c.\"frontier_digest\" AS BLOB) ELSE NULL END, \
+                 CASE WHEN typeof(c.\"resolution_digest\") = 'text' THEN CAST(c.\"resolution_digest\" AS BLOB) ELSE NULL END, \
+                 CASE WHEN typeof(c.\"mac\") = 'text' THEN CAST(c.\"mac\" AS BLOB) ELSE NULL END \
+                 FROM \"{LINK_CLAIM_CHECKPOINT_TABLE}\" AS c WHERE c.\"id\" = 1"
+            ),
+            params![],
+        )?
+        .into_iter()
+        .next()
+    else {
+        return Ok(false);
+    };
+    let row = SqlRow(row);
+    let (Ok(commits_i64), Ok(seq_i64)) = (row.get::<i64>(0), row.get::<i64>(1)) else {
+        return Ok(false);
+    };
+    let (Ok(commits), Ok(seq)) = (u64::try_from(commits_i64), u64::try_from(seq_i64)) else {
+        return Ok(false);
+    };
+    let blob_str = |index: usize| -> Option<String> {
+        match row.get_ref(index).ok()? {
+            SqlValue::Blob(bytes) => String::from_utf8(bytes.clone()).ok(),
+            SqlValue::Text(text) => Some(text.clone()),
+            SqlValue::Null | SqlValue::Integer(_) | SqlValue::Real(_) => None,
+        }
+    };
+    let (Some(ledger_hash), Some(frontier_digest), Some(resolution_digest), Some(mac_hex)) =
+        (blob_str(2), blob_str(3), blob_str(4), blob_str(5))
+    else {
+        return Ok(false);
+    };
+    if commits != head.commits || seq != head.seq || ledger_hash != head.hash {
+        return Ok(false);
+    }
+    let Some(tag_bytes) = crate::open_checkpoint::decode_hex_bytes(&mac_hex) else {
+        return Ok(false);
+    };
+    let Ok(tag): Result<[u8; 32], _> = tag_bytes.try_into() else {
+        return Ok(false);
+    };
+    let fork_pin = crate::fork::read_pin_unvalidated_state(conn)?;
+    let verified = checkpoint_mac(
+        &key,
+        cell_id.as_str(),
+        fork_pin.as_ref(),
+        head,
+        &frontier_digest,
+        &resolution_digest,
+    )
+    .is_ok_and(|mac| mac.verify_slice(&tag).is_ok());
+    if !verified {
+        return Ok(false);
+    }
+    if delta_touches_frontier_or_disputes(conn, head.commits)? {
+        return Ok(false);
+    }
+    Ok(stored_frontier_digest(conn)? == frontier_digest
+        && stored_resolution_digest(conn)? == resolution_digest)
+}
+
+/// Verify or rebuild the link-claim frontier on open, using an authenticated
+/// open checkpoint to skip full historical decoding when proven unchanged.
+pub(crate) fn verify_open<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+    admission: crate::engine_release::Admission,
+    trusted: Option<&crate::open_checkpoint::OpenCheckpoint>,
+) -> Result<(), CellError> {
+    let allow_backfill = matches!(
+        admission,
+        crate::engine_release::Admission::Upgrade { from } if from < 13
+    );
+    verify_or_rebuild_on_open_checkpointed(reader, allow_backfill, trusted)
+}
 
 /// Verified records are reusable only inside this pass's stable snapshot.
 pub(crate) struct JournalPass {
@@ -99,6 +417,24 @@ impl JournalPass {
                 .get(conn, reader, first)?
                 .is_some_and(|record| record.previous.is_empty()))
     }
+}
+
+/// Fast open path when an authenticated open checkpoint binds the link-claim
+/// frontier and dispute-resolution tables and no post-checkpoint commit touched
+/// claims, disputes, or zero-write observations. Falls back to full replay on
+/// any missing/invalid checkpoint, tampered table row, or post-checkpoint delta.
+pub(crate) fn verify_or_rebuild_on_open_checkpointed<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+    force_rebuild: bool,
+    trusted: Option<&crate::open_checkpoint::OpenCheckpoint>,
+) -> Result<(), CellError> {
+    if !force_rebuild
+        && let Some(checkpoint) = trusted
+        && checkpoint_authenticates_open(reader.conn, &checkpoint.head)?
+    {
+        return Ok(());
+    }
+    verify_or_rebuild_on_open(reader, force_rebuild)
 }
 
 /// Verify `_norn_link_claim_frontier` and `_norn_dispute_resolution` field-for-field

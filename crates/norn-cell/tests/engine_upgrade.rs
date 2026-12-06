@@ -227,14 +227,14 @@ fn verify_upgraded(
             "_norn_approved_call" if from <= 2 => assert_eq!(&av["rows"], app.expect("app")),
             "_norn_open_checkpoint" if from < 6 => {
                 let ((c, seq, hash), r) = (cp_head.expect("cp"), &arr(&av["rows"])[0]);
-                assert!(
-                    arr(&av["rows"]).len() == 1
-                        && r[2] == c
-                        && r[3] == seq
-                        && r[4] == hash
-                        && txt(&r[12]).len() == 64
-                );
+                assert!(arr(&av["rows"]).len() == 1 && (r[2] == c && r[3] == seq));
+                assert!(r[4] == hash && txt(&r[12]).len() == 64);
             }
+            "_norn_merkle_frontier" | "_norn_link_claim_checkpoint" if cp_head.is_some() => {
+                let (c, _, _) = cp_head.expect("cp");
+                assert!(arr(&av["rows"]).len() == 1 && arr(&av["rows"])[0][2] == c);
+            }
+            "_norn_merkle_node" if cp_head.is_some() => assert_ne!(av["rows"], json!([])),
             _ if bt.contains_key(name) => {
                 assert_eq!(av["rows"], bt[name]["rows"], "v{from} {name}");
             }

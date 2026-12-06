@@ -1,6 +1,5 @@
 //! OPEN-CHECKPOINT-1: authenticated fast open, bounded scrub and durable fencing.
 #![cfg(feature = "native")]
-
 use super::builders::put_row;
 use super::common::delegate_sql_engine;
 use super::engine_fixture::{self, SCOPE};
@@ -15,102 +14,87 @@ use norn_cell::{
 };
 use norn_ir::{RuntimeValue, quantity_ledger::QuantityRequest, runtime_object};
 use norn_testkit::{hegel, insta};
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-
+use std::{cell::Cell, collections::BTreeMap, fmt::Write as _, rc::Rc};
 const EVERY: u64 = 128;
 const ITEM: &str = "fixture.Item";
 const DROP_CHECKPOINT: &str = "DELETE FROM _norn_open_checkpoint";
 const MISSING_VERSION: &str = "DELETE FROM _norn_fact_values WHERE commit_seq = 10";
 const PAST_END: &str =
     "INSERT INTO _norn_open_checkpoint VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)";
-
 fn keyed() -> StoreOptions {
+    let key = norn_cell::CheckpointKey::from_bytes([7; 32]);
     StoreOptions {
-        checkpoint_key: Some(norn_cell::CheckpointKey::from_bytes([7; 32])),
+        checkpoint_key: Some(key),
         ..StoreOptions::default()
     }
 }
-
 fn open(path: &Path) -> Result<CellStore, CellError> {
     CellStore::open(path, engine_fixture::model(), keyed())
 }
-
 fn genesis(path: &Path) -> Result<CellStore, CellError> {
     CellStore::open(path, engine_fixture::model(), StoreOptions::default())
 }
-
 fn raw(path: &Path) -> NativeEngine {
     NativeEngine::open(path, StoreOptions::default()).expect("SQLite")
 }
-
 fn execute(path: &Path, sql: &str) {
     raw(path).execute_batch(sql).expect(sql);
 }
-
 fn checkpoint(path: &Path) -> Option<u64> {
-    raw(path)
+    let rows = raw(path)
         .query("SELECT commits FROM _norn_open_checkpoint", &[])
-        .expect("checkpoint")
-        .first()
-        .map(|row| match row.as_slice() {
-            [SqlValue::Integer(commits)] => u64::try_from(*commits).expect("commit count"),
-            other => panic!("checkpoint: {other:?}"),
-        })
+        .expect("cp");
+    rows.first().map(|row| match row.as_slice() {
+        [SqlValue::Integer(commits)] => u64::try_from(*commits).expect("commit count"),
+        other => panic!("checkpoint: {other:?}"),
+    })
 }
-
 fn batch(n: u64, width: u64) -> CommitBatch {
     let value = i64::try_from(n).expect("quantity");
+    let writes = (0..width)
+        .map(|slot| {
+            let key = if width == 1 {
+                format!("c{}", n % 7)
+            } else {
+                format!("m-{n}-{slot}")
+            };
+            put_row(
+                ITEM,
+                key,
+                BTreeMap::from([("qty".into(), RuntimeValue::from(value))]),
+            )
+        })
+        .collect();
     CommitBatch {
         world: WORLD.into(),
         scope: SCOPE.into(),
         logical_time: 10_000_u64.saturating_add(n),
         idempotency_key: Some(format!("put-{n}")),
-        writes: (0..width)
-            .map(|slot| {
-                let key = if width == 1 {
-                    format!("c{}", n % 7)
-                } else {
-                    format!("m-{n}-{slot}")
-                };
-                put_row(
-                    ITEM,
-                    key,
-                    BTreeMap::from([("qty".into(), RuntimeValue::from(value))]),
-                )
-            })
-            .collect(),
+        writes,
         events: vec![runtime_object! {"type" => "fixture.put", "n" => value}],
         ..CommitBatch::default()
     }
 }
-
 fn append(store: &mut CellStore, from: u64, to: u64) {
     for n in from..to {
         store.commit(&batch(n, 1)).expect("append");
     }
 }
-
 fn quantity<E: SqlEngine>(store: &mut CellStore<E>, n: u64, mut request: QuantityRequest) {
     request.balance_versions = store
         .read()
         .quantity_balance_versions(WORLD, &request)
-        .expect("versions");
-    store
-        .commit(&CommitBatch {
-            writes: Vec::new(),
-            events: Vec::new(),
-            quantity: Some(request.into()),
-            ..batch(n, 1)
-        })
-        .expect("quantity transition");
+        .expect("v");
+    let b = CommitBatch {
+        writes: vec![],
+        events: vec![],
+        quantity: Some(request.into()),
+        ..batch(n, 1)
+    };
+    store.commit(&b).expect("quantity transition");
 }
-
 struct Fixture(tempfile::TempDir);
-
 impl Fixture {
     fn new(total: u64, with_quantity: bool) -> Self {
         let fixture = Self(tempfile::tempdir().expect("directory"));
@@ -119,11 +103,12 @@ impl Fixture {
         let mut store = open(&path).expect("initial fixture");
         let mut n = engine_fixture::COMMITS;
         if with_quantity {
-            for request in [
+            let qs = [
                 define(),
                 post(0, "fund", "fund", 10),
                 reserve(0, "hold", 3, 1_000_000),
-            ] {
+            ];
+            for request in qs {
                 quantity(&mut store, n, request);
                 n = n.saturating_add(1);
             }
@@ -132,18 +117,15 @@ impl Fixture {
         assert_eq!(store.verified_head().expect("verified head").commits, total);
         fixture
     }
-
     fn path(&self) -> PathBuf {
         self.0.path().join("cell.sqlite")
     }
-
     fn copy(&self, name: &str) -> PathBuf {
         let path = self.0.path().join(format!("{name}.sqlite"));
         std::fs::copy(self.path(), &path).expect("closed SQLite image");
         path
     }
 }
-
 fn status<T>(result: Result<T, CellError>) -> &'static str {
     match result {
         Ok(_) => "served",
@@ -155,7 +137,6 @@ fn status<T>(result: Result<T, CellError>) -> &'static str {
         Err(error) => panic!("unexpected refusal: {error:?}"),
     }
 }
-
 fn until<E: SqlEngine>(store: &CellStore<E>, ready: impl Fn(&ScrubStatus) -> bool) {
     for _ in 0..128 {
         let phase = store.scrub_step();
@@ -166,15 +147,12 @@ fn until<E: SqlEngine>(store: &CellStore<E>, ready: impl Fn(&ScrubStatus) -> boo
     }
     panic!("scrub failed to reach phase");
 }
-
 fn at_phase(status: &ScrubStatus, name: &str) -> bool {
     matches!(status, ScrubStatus::Verifying { phase, .. } if *phase == name)
 }
-
 fn history(phase: &ScrubStatus) -> bool {
     matches!(phase, ScrubStatus::Verifying { phase: "history", verified, .. } if *verified >= 64)
 }
-
 #[test]
 fn checkpoint_history_model() {
     let fixture = Fixture::new(EVERY.saturating_sub(1), false);
@@ -194,7 +172,6 @@ fn checkpoint_history_model() {
         let anchored = genesis(&path).expect("genesis oracle").verified_head().expect("head");
         assert_eq!(store.verified_head().expect("head"), anchored);
         assert!(store.scrub_pending());
-
         for _ in 0..tc.draw(gs::integers::<u8>().max_value(4)) {
             match tc.draw(gs::integers::<u8>().max_value(2)) {
                 0 => { let _progress = store.scrub_step(); }
@@ -209,7 +186,6 @@ fn checkpoint_history_model() {
             store = open(&path).expect("restart");
             assert_eq!(store.verified_head().expect("head").commits, head);
         }
-
         let damages = [None, Some(MISSING_VERSION), Some("UPDATE _norn_ledger SET event = replace(event, 'fixture.put', 'fixture.pux') WHERE commit_seq = 10")];
         if let Some(sql) = tc.draw(gs::sampled_from(&damages)) {
             execute(&path, sql);
@@ -235,7 +211,6 @@ fn checkpoint_history_model() {
     .settings(hegel::Settings::new().test_cases(12).derandomize(true).database(None))
     .run();
 }
-
 #[test]
 fn checkpoint_and_suffix_refusals() {
     let fixture = Fixture::new(138, false);
@@ -267,7 +242,7 @@ fn checkpoint_and_suffix_refusals() {
     }
     #[rustfmt::skip]
     let damaged = [
-        ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
+        ("tampered frontier", "UPDATE _norn_merkle_frontier SET peaks_json = '[]'; UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
         ("suffix receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 133"),
         ("suffix ledger digest", "UPDATE _norn_ledger SET hash = 'bad' WHERE commit_seq = 133"),
         ("suffix fact digest", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 133"),
@@ -295,14 +270,13 @@ fn checkpoint_and_suffix_refusals() {
         partial export served
         invalid MAC served
         unsigned change served
-        covered receipt digest corrupt corrupt
+        tampered frontier corrupt corrupt
         suffix receipt digest corrupt corrupt
         suffix ledger digest corrupt corrupt
         suffix fact digest unproven unproven
         cell binding binding binding
     ");
 }
-
 #[test]
 fn history_and_sibling_reader_gates() {
     let fixture = Fixture::new(138, false);
@@ -367,7 +341,7 @@ fn history_and_sibling_reader_gates() {
         } else {
             "served"
         };
-        for result in [
+        let live_checks = [
             status(reader.object(WORLD, ITEM, "c0")),
             status(reader.version(WORLD, ITEM, "c0")),
             status(reader.list(WORLD, ITEM, 10)),
@@ -379,20 +353,22 @@ fn history_and_sibling_reader_gates() {
             status(reader.source_event_mapping_bundles("conn", "p0", "src", "s1", "e1")),
             status(sibling.cell_id()),
             status(sibling.verified_head()),
-        ] {
-            assert_eq!(result, live);
-        }
+        ];
+        assert!(live_checks.into_iter().all(|result| result == live));
     }
     assert_eq!(status(sibling.commit(&batch(138, 1))), "fenced");
-    let inject = sibling.inject("hold", &RuntimeValue::Null);
-    assert_eq!(status(inject), "fenced");
+    assert_eq!(
+        status(sibling.inject("hold", &RuntimeValue::Null)),
+        "fenced"
+    );
     assert!(!sibling.scrub_pending());
     assert!(matches!(sibling.scrub_step(), ScrubStatus::Fenced { .. }));
     assert_eq!(checkpoint(&path), None);
-    assert_eq!(status(open(&path)), "fenced");
-    assert_eq!(status(genesis(&path)), "fenced");
+    assert_eq!(
+        (status(open(&path)), status(genesis(&path))),
+        ("fenced", "fenced")
+    );
 }
-
 #[test]
 fn receipt_gates_and_dirty_history() {
     let fixture = Fixture::new(138, false);
@@ -404,10 +380,10 @@ fn receipt_gates_and_dirty_history() {
     until(&store, |s| at_phase(s, "history"));
     assert!(miss().expect("miss after receipts").is_none());
     drop(store);
-
     #[rustfmt::skip]
     let covered = [
         ("hidden key", "UPDATE _norn_receipt SET idempotency_key = 'hidden' WHERE commit_seq = 109"),
+        ("covered receipt digest", "UPDATE _norn_receipt SET receipt_hash = 'bad' WHERE commit_seq = 7"),
         ("changed selector", "UPDATE _norn_receipt SET world = 'shadow' WHERE commit_seq = 7"),
         ("changed receipt", "UPDATE _norn_receipt SET receipt = json_set(receipt, '$.logicalTime', 1) WHERE commit_seq = 7"),
         ("changed fact", "UPDATE _norn_fact_values SET hash = 'bad' WHERE commit_seq = 7"),
@@ -418,7 +394,10 @@ fn receipt_gates_and_dirty_history() {
         execute(&path, sql);
         let mut store = open(&path).expect("covered damage waits for scrub");
         let reader = store.read();
-        let at_seven = matches!(name, "changed selector" | "changed receipt");
+        let at_seven = matches!(
+            name,
+            "covered receipt digest" | "changed selector" | "changed receipt"
+        );
         let damaged = at_seven || name == "hidden key";
         assert_eq!(reader.receipts().is_err(), damaged, "{name}");
         assert_eq!(reader.receipts_after(6, 1).is_err(), at_seven, "{name}");
@@ -436,11 +415,12 @@ fn receipt_gates_and_dirty_history() {
             matches!(store.scrub_to_end(), ScrubStatus::Fenced { .. }),
             "{name}"
         );
-        assert_eq!(status(store.commit(&retry)), "fenced");
-        assert_eq!(checkpoint(&path), None);
+        assert_eq!(
+            (status(store.commit(&retry)), checkpoint(&path)),
+            ("fenced", None)
+        );
     }
 }
-
 #[test]
 fn restore_and_sibling_seed_model() {
     for (cut, next) in [(100_u64, 128_u64), (200, 256), (328, 384)] {
@@ -450,14 +430,14 @@ fn restore_and_sibling_seed_model() {
         assert_eq!(writer.scrub_to_end(), ScrubStatus::Idle);
         append(&mut writer, cut, 514);
         drop(writer);
+        let sql = "SELECT * FROM _norn_open_checkpoint";
         let later = raw(&fixture.path())
-            .query("SELECT * FROM _norn_open_checkpoint", &[])
+            .query(sql, &[])
             .expect("later checkpoint");
         execute(&restored, DROP_CHECKPOINT);
         raw(&restored)
             .execute(PAST_END, later.first().expect("row"))
-            .expect("stale signed row");
-
+            .expect("stale");
         let mut store = open(&restored).expect("trimmed restore");
         assert_eq!(status(store.read().ledger(0)), "served");
         if cut > 256 {
@@ -479,7 +459,6 @@ fn restore_and_sibling_seed_model() {
     assert_eq!(older.scrub_to_end(), ScrubStatus::Idle);
     assert_eq!(checkpoint(&path), Some(256));
 }
-
 #[derive(Default)]
 struct Probe {
     rollback_after: Cell<Option<u32>>,
@@ -487,16 +466,13 @@ struct Probe {
     rows: Cell<usize>,
     fence_on_begin: Cell<bool>,
 }
-
 struct ObservedEngine {
     inner: NativeEngine,
     path: PathBuf,
     probe: Rc<Probe>,
 }
-
 impl SqlEngine for ObservedEngine {
     delegate_sql_engine!(inner => read_isolation, checkpoint_key, external_data_version, definition_writes, execute, execute_batch);
-
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
         let rows = self.inner.query(sql, params)?;
         self.probe
@@ -504,13 +480,11 @@ impl SqlEngine for ObservedEngine {
             .set(self.probe.rows.get().saturating_add(rows.len()));
         Ok(rows)
     }
-
     fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
         if self.probe.fence_on_begin.replace(false) {
-            execute(
-                &self.path,
-                "INSERT INTO _norn_meta (key,value) VALUES ('open_checkpoint:fenced','begin race')",
-            );
+            let sql =
+                "INSERT INTO _norn_meta (key,value) VALUES ('open_checkpoint:fenced','begin race')";
+            execute(&self.path, sql);
         }
         match self.probe.rollback_after.get() {
             None => self.inner.transaction(f),
@@ -518,9 +492,8 @@ impl SqlEngine for ObservedEngine {
                 self.probe.rollback_after.set(None);
                 self.inner.transaction(|| {
                     let _outcome = f()?;
-                    self.probe
-                        .rolled_back
-                        .set(self.probe.rolled_back.get().saturating_add(1));
+                    let n = self.probe.rolled_back.get().saturating_add(1);
+                    self.probe.rolled_back.set(n);
                     Err(CellError::Engine("transient commit rollback".into()).into())
                 })
             }
@@ -531,25 +504,27 @@ impl SqlEngine for ObservedEngine {
         }
     }
 }
-
 fn observe(path: &Path) -> (CellStore<ObservedEngine>, Rc<Probe>) {
     let probe = Rc::new(Probe::default());
+    let inner = NativeEngine::open(path, keyed()).expect("SQLite");
     let engine = ObservedEngine {
-        inner: NativeEngine::open(path, keyed()).expect("SQLite"),
+        inner,
         path: path.into(),
         probe: Rc::clone(&probe),
     };
-    (
-        CellStore::from_engine(engine, engine_fixture::model()).expect("observed open"),
-        probe,
-    )
+    let store = CellStore::from_engine(engine, engine_fixture::model()).expect("observed open");
+    (store, probe)
 }
-
 #[test]
 fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
     let fixture = Fixture::new(138, false);
     let path = fixture.path();
     let (store, probe) = observe(&path);
+    assert!(
+        probe.rows.get() < 240,
+        "checkpoint open scanned {} rows",
+        probe.rows.get()
+    );
     for (phase, next, rollbacks) in [
         ("receipts", "history", 1),
         ("history", "seed", 2),
@@ -569,36 +544,37 @@ fn scrub_transactions_retry_and_bind_rechecks_the_fence() {
     }
     assert_eq!(checkpoint(&path), Some(EVERY));
     assert_eq!(store.scrub_to_end(), ScrubStatus::Idle);
+    assert!(
+        store.transparency_inclusion(0).expect("inc").is_some()
+            && store.transparency_consistency(10).expect("cons").is_some()
+    );
     assert_eq!(checkpoint(&path), Some(138));
     drop(store);
-
     execute(&path, MISSING_VERSION);
     let (store, probe) = observe(&path);
     until(&store, |s| at_phase(s, "history"));
     probe.rollback_after.set(Some(1));
     assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
-    assert_eq!(probe.rolled_back.get(), 1);
-    assert_eq!(checkpoint(&path), Some(138));
+    assert_eq!((probe.rolled_back.get(), checkpoint(&path)), (1, Some(138)));
     assert!(matches!(store.scrub_step(), ScrubStatus::Fenced { .. }));
-    assert_eq!(checkpoint(&path), None);
-    assert_eq!(status(open(&path)), "fenced");
-
+    assert_eq!((checkpoint(&path), status(open(&path))), (None, "fenced"));
     let early = Fixture::new(10, false);
     let (mut binder, probe) = observe(&early.path());
     probe.fence_on_begin.set(true);
     assert_eq!(status(binder.bind("late", "forbidden")), "fenced");
     let sql = "SELECT value FROM _norn_meta WHERE key = 'binding:late'";
-    let bindings = raw(&early.path()).query(sql, &[]).expect("bindings");
-    assert_eq!(bindings, Vec::<Vec<SqlValue>>::new());
+    assert_eq!(
+        raw(&early.path()).query(sql, &[]).expect("bindings").len(),
+        0
+    );
 }
-
 fn bounded_scrub(store: &CellStore<ObservedEngine>, probe: &Probe) {
     for _ in 0..128 {
         probe.rows.set(0);
         let phase = store.scrub_step();
         assert!(
             probe.rows.get() <= 512,
-            "{phase:?} fetched {} SQL rows",
+            "{phase:?} fetched {} rows",
             probe.rows.get()
         );
         if !matches!(phase, ScrubStatus::Verifying { .. }) {
@@ -608,7 +584,6 @@ fn bounded_scrub(store: &CellStore<ObservedEngine>, probe: &Probe) {
     }
     panic!("bounded scrub did not finish");
 }
-
 #[test]
 fn scrub_restart_covers_large_and_corrupted_appends() {
     for (with_quantity, width, end) in [(false, 1, 728), (true, 1, 398), (false, 300, 130)] {
@@ -630,6 +605,14 @@ fn scrub_restart_covers_large_and_corrupted_appends() {
         }
         bounded_scrub(&measured, &probe);
         assert_eq!(checkpoint(&path), Some(end));
+        if end == 728 {
+            let (_, reopen_probe) = observe(&path);
+            assert!(
+                reopen_probe.rows.get() < 150,
+                "728-commit open scanned {} rows",
+                reopen_probe.rows.get()
+            );
+        }
     }
     #[rustfmt::skip]
     let corruptions = [
@@ -655,7 +638,6 @@ fn scrub_restart_covers_large_and_corrupted_appends() {
         assert_eq!(checkpoint(&path), None);
     }
 }
-
 #[test]
 fn quantity_projection_matches_verified_history() {
     let fixture = Fixture::new(EVERY, true);
@@ -669,15 +651,13 @@ fn quantity_projection_matches_verified_history() {
     for (name, sql) in cases {
         let path = fixture.copy(name);
         execute(&path, sql);
-        assert!(open(&path).is_err(), "{name}: checkpoint open");
-        assert!(genesis(&path).is_err(), "{name}: genesis open");
+        assert!(open(&path).is_err() && genesis(&path).is_err(), "{name}");
     }
-
     let path = fixture.path();
     let mut store = open(&path).expect("quantity tail");
     until(
         &store,
-        |status| matches!(status, ScrubStatus::Verifying { phase: "history", verified, target, .. } if verified == target),
+        |s| matches!(s, ScrubStatus::Verifying { phase: "history", verified, target, .. } if verified == target),
     );
     for (n, id) in [(128, "tail-one"), (129, "tail-two")] {
         quantity(&mut store, n, post(0, id, "fund", 5));

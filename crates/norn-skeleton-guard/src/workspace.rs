@@ -25,7 +25,7 @@ use crate::{Violation, violation};
 
 const GUARD_DIR: &str = "crates/norn-skeleton-guard";
 const IR_SRC: &str = "crates/norn-ir/src";
-const GUARDS: [&str; 23] = [
+const GUARDS: [&str; 24] = [
     "skeleton-dependencies",
     "boundary-files",
     "markdown-budget",
@@ -49,6 +49,7 @@ const GUARDS: [&str; 23] = [
     "test-loc",
     "lint-pin",
     "laws",
+    "quality",
 ];
 
 /// Input and scope for a workspace check.
@@ -389,6 +390,7 @@ impl Workspace<'_> {
                 }
                 "guard-workspace" => policy::guard_workspace(&guard, inputs.members, metadata)?,
                 "laws" => crate::laws::check(root)?,
+                "quality" => crate::quality::check(root)?,
                 "ring0-io" => {
                     if let Some(meta) = metadata {
                         policy::ring0_io(meta)?

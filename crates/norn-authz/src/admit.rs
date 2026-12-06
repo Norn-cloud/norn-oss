@@ -5,12 +5,16 @@
 //! crate-private, so hand-written Cedar cannot bypass the mandatory scope
 //! conjunct.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use cedar_policy::{Policy, PolicyId, PolicySet, ValidationMode, Validator};
 
 use crate::base::AuthzSchema;
 use crate::diag::{AuthzCode, AuthzDiagnostic, AuthzError};
+use crate::narrow::SchemaNarrower;
+
+const NARROW_VALIDATION_THRESHOLD: usize = 4;
 
 /// One compiled Cedar policy: its id and source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +25,10 @@ pub(crate) struct CompiledPolicy {
     pub(crate) source_policy_id: String,
     /// Source `AccessIR` rule identity.
     pub(crate) source_rule_id: String,
+    /// Cedar resource entity type pinned in the policy head.
+    pub(crate) resource_type: String,
+    /// `AccessIR` action ids pinned in the policy head.
+    pub(crate) actions: Vec<String>,
     pub(crate) text: String,
     /// Validation-only policy pinning the three `scope` types to
     /// `Norn::Scope`; never admitted.
@@ -29,14 +37,43 @@ pub(crate) struct CompiledPolicy {
     pub(crate) uses_entitlements: bool,
 }
 
-/// A policy set that parsed and passed strict Cedar validation against an
-/// [`AuthzSchema`] with no errors and no warnings.
-///
-/// This is the input the kernel PDP evaluates; the schema it
-/// was validated against travels with it so request validation uses the same
-/// schema. Policies keep compile order.
-#[derive(Debug, Clone)]
-pub struct ValidatedPolicySet {
+impl CompiledPolicy {
+    #[allow(clippy::too_many_arguments, reason = "compiled policy sink")]
+    pub(crate) fn record(
+        id: String,
+        source_policy_id: &str,
+        source_rule_id: &str,
+        actions: &[String],
+        lowered: (String, String, String),
+        uses_entitlements: bool,
+        rule_diagnostics: Vec<AuthzDiagnostic>,
+        compiled: &mut Vec<Self>,
+        diagnostics: &mut Vec<AuthzDiagnostic>,
+    ) {
+        if rule_diagnostics.is_empty() {
+            let (text, scope_probe, resource_type) = lowered;
+            compiled.push(Self {
+                id,
+                source_policy_id: source_policy_id.to_owned(),
+                source_rule_id: source_rule_id.to_owned(),
+                resource_type,
+                actions: actions.to_vec(),
+                text,
+                scope_probe,
+                uses_entitlements,
+            });
+        } else {
+            diagnostics.extend(
+                rule_diagnostics
+                    .into_iter()
+                    .map(|diagnostic| diagnostic.for_policy(id.as_str())),
+            );
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ValidatedPolicySetInner {
     policies: Vec<CompiledPolicy>,
     policy_positions: HashMap<String, usize>,
     set: PolicySet,
@@ -44,29 +81,41 @@ pub struct ValidatedPolicySet {
     uses_entitlements: bool,
 }
 
+/// A policy set that parsed and passed strict Cedar validation against an
+/// [`AuthzSchema`] with no errors and no warnings.
+///
+/// This is the input the kernel PDP evaluates; the schema it
+/// was validated against travels with it so request validation uses the same
+/// schema. Policies keep compile order. Cloning is O(1) via shared ownership.
+#[derive(Debug, Clone)]
+pub struct ValidatedPolicySet {
+    inner: Arc<ValidatedPolicySetInner>,
+}
+
 impl ValidatedPolicySet {
     /// Number of policies.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.policies.len()
+        self.inner.policies.len()
     }
 
     /// Whether the set is empty. An empty set denies every request.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.policies.is_empty()
+        self.inner.policies.is_empty()
     }
 
     /// Policy ids in compile order.
     pub fn policy_ids(&self) -> impl Iterator<Item = &str> {
-        self.policies.iter().map(|policy| policy.id.as_str())
+        self.inner.policies.iter().map(|policy| policy.id.as_str())
     }
 
     /// Source `AccessIR` identities for one exact Cedar policy id.
     pub(crate) fn source_ids(&self, cedar_policy_id: &str) -> Option<(&str, &str)> {
         let policy = self
+            .inner
             .policies
-            .get(*self.policy_positions.get(cedar_policy_id)?)?;
+            .get(*self.inner.policy_positions.get(cedar_policy_id)?)?;
         Some((&policy.source_policy_id, &policy.source_rule_id))
     }
 
@@ -75,6 +124,7 @@ impl ValidatedPolicySet {
     #[must_use]
     pub fn to_cedar(&self) -> String {
         let texts: Vec<&str> = self
+            .inner
             .policies
             .iter()
             .map(|policy| policy.text.as_str())
@@ -83,15 +133,15 @@ impl ValidatedPolicySet {
     }
 
     pub(crate) fn cedar_policies(&self) -> &PolicySet {
-        &self.set
+        &self.inner.set
     }
 
     pub(crate) fn schema(&self) -> &AuthzSchema {
-        &self.schema
+        &self.inner.schema
     }
 
-    pub(crate) const fn uses_entitlements(&self) -> bool {
-        self.uses_entitlements
+    pub(crate) fn uses_entitlements(&self) -> bool {
+        self.inner.uses_entitlements
     }
 }
 
@@ -103,14 +153,17 @@ pub(crate) fn admit(
 ) -> Result<ValidatedPolicySet, AuthzError> {
     let mut diagnostics = Vec::new();
     let mut set = PolicySet::new();
+    let mut parsed_policies = Vec::with_capacity(policies.len());
     for policy in &policies {
         match Policy::parse(Some(PolicyId::new(&policy.id)), &policy.text) {
             Ok(parsed) => {
-                if let Err(error) = set.add(parsed) {
+                if let Err(error) = set.add(parsed.clone()) {
                     diagnostics.push(
                         AuthzDiagnostic::new(AuthzCode::AccessRuleDuplicate, error.to_string())
                             .for_policy(&policy.id),
                     );
+                } else {
+                    parsed_policies.push(parsed);
                 }
             }
             Err(error) => diagnostics.push(
@@ -123,7 +176,216 @@ pub(crate) fn admit(
         return Err(AuthzError::new(diagnostics));
     }
 
-    let result = Validator::new(schema.cedar().clone()).validate(&set, ValidationMode::Strict);
+    if policies.len() > NARROW_VALIDATION_THRESHOLD
+        && let Some(narrower) = SchemaNarrower::from_fragments(schema.fragments())
+    {
+        validate_narrowed(
+            schema,
+            &narrower,
+            &policies,
+            &parsed_policies,
+            &mut diagnostics,
+        )?;
+    } else {
+        validate_full(schema, &policies, &set, &mut diagnostics)?;
+    }
+
+    let uses_entitlements = policies.iter().any(|policy| policy.uses_entitlements);
+    let policy_positions = policies
+        .iter()
+        .enumerate()
+        .map(|(position, policy)| (policy.id.clone(), position))
+        .collect();
+    Ok(ValidatedPolicySet {
+        inner: Arc::new(ValidatedPolicySetInner {
+            policies,
+            policy_positions,
+            set,
+            schema: schema.clone(),
+            uses_entitlements,
+        }),
+    })
+}
+
+fn validate_full(
+    schema: &AuthzSchema,
+    policies: &[CompiledPolicy],
+    set: &PolicySet,
+    diagnostics: &mut Vec<AuthzDiagnostic>,
+) -> Result<(), AuthzError> {
+    collect_policy_findings(
+        &Validator::new(schema.cedar().clone()).validate(set, ValidationMode::Strict),
+        diagnostics,
+    );
+    if !diagnostics.is_empty() {
+        sort_diagnostics(diagnostics);
+        return Err(AuthzError::new(std::mem::take(diagnostics)));
+    }
+    validate_probes_against(schema.cedar(), policies.iter(), diagnostics)?;
+    Ok(())
+}
+
+fn validate_narrowed(
+    schema: &AuthzSchema,
+    narrower: &SchemaNarrower,
+    policies: &[CompiledPolicy],
+    parsed_policies: &[Policy],
+    diagnostics: &mut Vec<AuthzDiagnostic>,
+) -> Result<(), AuthzError> {
+    let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut id_to_index: HashMap<&str, usize> = HashMap::with_capacity(policies.len());
+    for (index, policy) in policies.iter().enumerate() {
+        groups
+            .entry(policy.resource_type.as_str())
+            .or_default()
+            .push(index);
+        id_to_index.insert(policy.id.as_str(), index);
+    }
+
+    let mut full_policy_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut full_probe_indices: BTreeSet<usize> = BTreeSet::new();
+
+    for (resource_type, indices) in groups {
+        validate_narrowed_group(
+            narrower,
+            resource_type,
+            &indices,
+            policies,
+            parsed_policies,
+            &id_to_index,
+            &mut full_policy_indices,
+            &mut full_probe_indices,
+        );
+    }
+
+    if !full_policy_indices.is_empty() {
+        let mut subset = PolicySet::new();
+        for index in full_policy_indices {
+            if let Some(parsed) = parsed_policies.get(index)
+                && let Err(error) = subset.add(parsed.clone())
+                && let Some(policy) = policies.get(index)
+            {
+                diagnostics.push(
+                    AuthzDiagnostic::new(AuthzCode::AccessRuleDuplicate, error.to_string())
+                        .for_policy(&policy.id),
+                );
+            }
+        }
+        collect_policy_findings(
+            &Validator::new(schema.cedar().clone()).validate(&subset, ValidationMode::Strict),
+            diagnostics,
+        );
+    }
+    if !diagnostics.is_empty() {
+        sort_diagnostics(diagnostics);
+        return Err(AuthzError::new(std::mem::take(diagnostics)));
+    }
+
+    if !full_probe_indices.is_empty() {
+        validate_probes_against(
+            schema.cedar(),
+            full_probe_indices
+                .iter()
+                .filter_map(|&index| policies.get(index)),
+            diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal per-resource-type validation helper"
+)]
+fn validate_narrowed_group(
+    narrower: &SchemaNarrower,
+    resource_type: &str,
+    indices: &[usize],
+    policies: &[CompiledPolicy],
+    parsed_policies: &[Policy],
+    id_to_index: &HashMap<&str, usize>,
+    full_policy_indices: &mut BTreeSet<usize>,
+    full_probe_indices: &mut BTreeSet<usize>,
+) {
+    let actions: BTreeSet<&str> = indices
+        .iter()
+        .filter_map(|&index| policies.get(index))
+        .flat_map(|policy| policy.actions.iter().map(String::as_str))
+        .collect();
+    let Some(narrow_schema) = narrower.narrow_schema(resource_type, &actions) else {
+        full_policy_indices.extend(indices.iter().copied());
+        full_probe_indices.extend(indices.iter().copied());
+        return;
+    };
+
+    let mut group_set = PolicySet::new();
+    for &index in indices {
+        if let Some(parsed) = parsed_policies.get(index)
+            && group_set.add(parsed.clone()).is_err()
+        {
+            full_policy_indices.insert(index);
+        }
+    }
+    let validator = Validator::new(narrow_schema);
+    let result = validator.validate(&group_set, ValidationMode::Strict);
+    for error in result.validation_errors() {
+        let pid: &str = error.policy_id().as_ref();
+        if let Some(&index) = id_to_index.get(pid) {
+            full_policy_indices.insert(index);
+        }
+    }
+    for warning in result.validation_warnings() {
+        let pid: &str = warning.policy_id().as_ref();
+        if let Some(&index) = id_to_index.get(pid) {
+            full_policy_indices.insert(index);
+        }
+    }
+
+    let mut unique_probes: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for &index in indices {
+        if let Some(policy) = policies.get(index) {
+            unique_probes
+                .entry(policy.scope_probe.as_str())
+                .or_default()
+                .push(index);
+        }
+    }
+    let mut group_probes = PolicySet::new();
+    let mut probe_id_to_indices: HashMap<&str, Vec<usize>> =
+        HashMap::with_capacity(unique_probes.len());
+    for (probe_text, group_indices) in unique_probes {
+        let Some(&first) = group_indices.first() else {
+            continue;
+        };
+        let Some(policy) = policies.get(first) else {
+            continue;
+        };
+        match Policy::parse(Some(PolicyId::new(&policy.id)), probe_text) {
+            Ok(parsed) => {
+                if group_probes.add(parsed).is_ok() {
+                    probe_id_to_indices.insert(policy.id.as_str(), group_indices);
+                } else {
+                    full_probe_indices.extend(group_indices);
+                }
+            }
+            Err(_) => {
+                full_probe_indices.extend(group_indices);
+            }
+        }
+    }
+    let probe_result = validator.validate(&group_probes, ValidationMode::Strict);
+    for error in probe_result.validation_errors() {
+        let pid: &str = error.policy_id().as_ref();
+        if let Some(group_indices) = probe_id_to_indices.get(pid) {
+            full_probe_indices.extend(group_indices.iter().copied());
+        }
+    }
+}
+
+fn collect_policy_findings(
+    result: &cedar_policy::ValidationResult,
+    diagnostics: &mut Vec<AuthzDiagnostic>,
+) {
     for error in result.validation_errors() {
         diagnostics.push(
             AuthzDiagnostic::new(AuthzCode::PolicyInvalid, error.to_string())
@@ -136,13 +398,15 @@ pub(crate) fn admit(
                 .for_policy(warning.policy_id().to_string()),
         );
     }
-    if !diagnostics.is_empty() {
-        sort_diagnostics(&mut diagnostics);
-        return Err(AuthzError::new(diagnostics));
-    }
+}
 
+fn validate_probes_against<'a>(
+    schema: &cedar_policy::Schema,
+    policies: impl Iterator<Item = &'a CompiledPolicy>,
+    diagnostics: &mut Vec<AuthzDiagnostic>,
+) -> Result<(), AuthzError> {
     let mut probes = PolicySet::new();
-    for policy in &policies {
+    for policy in policies {
         match Policy::parse(Some(PolicyId::new(&policy.id)), &policy.scope_probe) {
             Ok(parsed) => {
                 if let Err(error) = probes.add(parsed) {
@@ -158,8 +422,7 @@ pub(crate) fn admit(
             ),
         }
     }
-    let probe_result =
-        Validator::new(schema.cedar().clone()).validate(&probes, ValidationMode::Strict);
+    let probe_result = Validator::new(schema.clone()).validate(&probes, ValidationMode::Strict);
     for error in probe_result.validation_errors() {
         diagnostics.push(
             AuthzDiagnostic::new(AuthzCode::SchemaScopeType, error.to_string())
@@ -167,23 +430,10 @@ pub(crate) fn admit(
         );
     }
     if !diagnostics.is_empty() {
-        sort_diagnostics(&mut diagnostics);
-        return Err(AuthzError::new(diagnostics));
+        sort_diagnostics(diagnostics);
+        return Err(AuthzError::new(std::mem::take(diagnostics)));
     }
-
-    let uses_entitlements = policies.iter().any(|policy| policy.uses_entitlements);
-    let policy_positions = policies
-        .iter()
-        .enumerate()
-        .map(|(position, policy)| (policy.id.clone(), position))
-        .collect();
-    Ok(ValidatedPolicySet {
-        policies,
-        policy_positions,
-        set,
-        schema: schema.clone(),
-        uses_entitlements,
-    })
+    Ok(())
 }
 
 /// The validator reports per policy in no promised order; sort so a rejection

@@ -45,11 +45,12 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   if [[ $group == checks ]]; then
-    export MBX_GC_MAX_SIZE="6GiB"
+    export MBX_GC_MAX_SIZE="4GiB"
+    export MBX_GC_MIN_FREE_SIZE="6GiB"
   else
     export MBX_GC_MAX_SIZE="8GiB"
+    export MBX_GC_MIN_FREE_SIZE="4GiB"
   fi
-  export MBX_GC_MIN_FREE_SIZE="4GiB"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
   # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and

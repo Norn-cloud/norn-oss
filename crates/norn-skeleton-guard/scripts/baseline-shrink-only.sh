@@ -16,14 +16,16 @@
 # still validated when present on disk).
 # Markdown also freezes paths and ceilings. Its first baseline may list only
 # Markdown already present on the base, and strict entries may only shrink.
+# Quality freezes each crate's count per category after the first baseline.
 # Usage: baseline-shrink-only.sh [base-ref]
 set -euo pipefail
 
-base="${1:-origin/main}"
+base="${1:-${NORN_CI_BASE:-origin/main}}"
 baseline_file="crates/norn-skeleton-guard/baseline.json"
 loc_file="crates/norn-skeleton-guard/loc-baseline.json"
 test_loc_file="crates/norn-skeleton-guard/test-loc-baseline.json"
 md_file="crates/norn-skeleton-guard/md-doc-baseline.json"
+quality_file="crates/norn-skeleton-guard/quality-baseline.json"
 repo_root="$(git rev-parse --show-toplevel)"
 cd "${repo_root}"
 
@@ -82,6 +84,33 @@ validate_test_loc_schema() {
 if ! git rev-parse --verify "${base}^{commit}" >/dev/null 2>&1; then
   printf '::error::base ref %s does not resolve to a commit.\n' "${base}"
   exit 1
+fi
+
+quality_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${quality_file}")"
+if [[ -n "${quality_entry}" || -e "${quality_file}" ]]; then
+  if ! jq -ne --slurpfile new "${quality_file}" '
+    ($new | length == 1) and ($new[0] | type == "object" and all(.[];
+      type == "object" and length > 0 and all(to_entries[];
+        (.key == "excessive-bools" or .key == "fn-bool-params" or .key == "option-soup" or .key == "wildcard-match")
+        and (.value | type == "number" and . == floor and . > 0))))
+  ' >/dev/null 2>&1; then
+    printf '::error::%s is missing or malformed.\n' "${quality_file}"
+    exit 1
+  fi
+  if [[ -n "${quality_entry}" ]]; then
+    quality_old="$(git show "${base}:${quality_file}")"
+    quality_grew="$(jq -r --argjson old "${quality_old}" '
+      to_entries[] | .key as $crate | .value | to_entries[]
+      | ($old[$crate][.key] // 0) as $was
+      | select(.value > $was)
+      | "\($crate).\(.key): ceiling rose from \($was) to \(.value)"
+    ' "${quality_file}")"
+    if [[ -n "${quality_grew}" ]]; then
+      printf '::error::%s grew relative to %s (quality ceilings are shrink-only):\n%s\n' "${quality_file}" "${base}" "${quality_grew}"
+      exit 1
+    fi
+    echo "${quality_file}: no entries added and no ceiling raised relative to ${base}."
+  fi
 fi
 
 md_entry="$(git ls-tree --full-tree --name-only "${base}^{commit}" -- "${md_file}")"

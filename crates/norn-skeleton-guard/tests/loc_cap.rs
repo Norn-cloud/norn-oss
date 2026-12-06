@@ -17,6 +17,7 @@ use norn_skeleton_guard::loc_cap::{
     MAX_NON_TEST_LOC, check_loc_cap, loc_baseline_json, loc_counts, non_test_loc,
 };
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
+use norn_skeleton_guard::test_loc::TEST_LOC_BASELINE;
 use serde_json::{Value, json};
 
 fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
@@ -170,12 +171,9 @@ fn run_shrink_gate(repo: &Path) -> (bool, String) {
         .current_dir(repo)
         .output()
         .expect("run baseline-shrink-only.sh");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    (output.status.success(), text)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    (output.status.success(), format!("{stdout}{stderr}"))
 }
 
 #[expect(
@@ -187,34 +185,24 @@ fn init_shrink_repo(files: &[(&str, &str)]) -> tempfile::TempDir {
     for &(path, text) in files {
         write_file(dir.path(), path, text);
     }
-    for args in [
-        &["init", "--quiet"][..],
-        &["add", "."][..],
-        &[
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=Test",
-            "commit",
-            "--quiet",
-            "-m",
-            "base",
-        ][..],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(dir.path())
-                .args(args)
-                .status()
-                .expect("git")
-                .success()
-        );
-    }
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "base"]);
     dir
 }
 
 const BASELINE: &str = "crates/norn-skeleton-guard/baseline.json";
 const LOC: &str = "crates/norn-skeleton-guard/loc-baseline.json";
+const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 const STRICT_DOC: &str = "docs/spec.md";
 const EDITABLE_DOC: &str = "README.md";
 
@@ -280,6 +268,77 @@ fn shrink_only_script_rejects_loc_ratchet_and_ui_growth() {
     write_file(root, base, &skeleton.to_string());
     let (ok, out) = run_shrink_gate(root);
     assert!(!ok && out.contains("ring0_ui_modules"), "{out}");
+}
+
+#[test]
+fn shrink_only_script_freezes_quality_ceilings() {
+    let dir = init_shrink_repo(&[(QUALITY, r#"{"norn-a":{"option-soup":2}}"#)]);
+    let root = dir.path();
+    write_file(root, QUALITY, r#"{"norn-a":{"option-soup":1}}"#);
+    let (ok, out) = run_shrink_gate(root);
+    assert!(ok, "{out}");
+    write_file(
+        root,
+        QUALITY,
+        r#"{"norn-a":{"option-soup":3,"fn-bool-params":1},"norn-b":{"option-soup":1}}"#,
+    );
+    let (ok, out) = run_shrink_gate(root);
+    for needle in [
+        "norn-a.option-soup: ceiling rose from 2 to 3",
+        "norn-a.fn-bool-params: ceiling rose from 0 to 1",
+        "norn-b.option-soup: ceiling rose from 0 to 1",
+    ] {
+        assert!(!ok && out.contains(needle), "{out}");
+    }
+}
+
+#[test]
+fn shrink_only_script_rejects_raised_test_loc_ceilings_and_old_unit_entries() {
+    let base = json!({ "rust": { "crates/a": 100 }, "ts": { "apps/web": 40 } });
+    let dir = init_shrink_repo(&[
+        (TEST_LOC_BASELINE, &base.to_string()),
+        ("crates/old/src/lib.rs", ""),
+        ("apps/old/package.json", "{}"),
+        (
+            "crates/named/Cargo.toml",
+            "[package]\nname = \"named-pkg\"\n\n[[test]]\nname = \"suites\"\n",
+        ),
+        ("packages/ui/package.json", r#"{"name": "@demo/ui"}"#),
+    ]);
+    let root = dir.path();
+    write_file(root, "crates/new/src/lib.rs", "");
+
+    let updated = |section: &str, unit: &str, value| {
+        let mut payload = base.clone();
+        payload[section][unit] = value;
+        payload
+    };
+    let raised = Some("ceiling rose");
+    let existing = Some("exists on");
+    let malformed = Some("malformed");
+    let cases = [
+        (base.clone(), None),
+        (json!({ "rust": { "crates/a": 99 }, "ts": {} }), None),
+        (updated("rust", "crates/new", json!(7)), None),
+        (updated("rust", "crates/a", json!(101)), raised),
+        (updated("ts", "apps/web", json!(41)), raised),
+        (updated("rust", "crates/old", json!(1)), existing),
+        (updated("ts", "apps/old", json!(1)), existing),
+        (updated("rust", "named-pkg", json!(1)), existing),
+        (updated("ts", "@demo/ui", json!(1)), existing),
+        (updated("rust", "suites", json!(3)), None),
+        (updated("rust", "fresh-pkg", json!(3)), None),
+        (json!({ "rust": { "crates/a": 100 } }), malformed),
+        (json!({ "rust": { "crates/a": 1.5 }, "ts": {} }), malformed),
+    ];
+    for (payload, refusal) in cases {
+        write_file(root, TEST_LOC_BASELINE, &payload.to_string());
+        let (ok, out) = run_shrink_gate(root);
+        assert!(
+            refusal.map_or(ok, |needle| !ok && out.contains(needle)),
+            "{payload} expected {refusal:?}:\n{out}"
+        );
+    }
 }
 
 #[test]

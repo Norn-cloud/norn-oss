@@ -26,11 +26,12 @@
 //!   `principalAttribute` any other name never holds (default deny).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_api::scope::CellScope;
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessIr, AccessRule, PolicyRoot};
-use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, IrVersion01, RuntimeValue};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, IrVersion01, RuleRoot, RuntimeValue};
 use norn_kernel::authz::{
     self, AccessRequest, ActorKind, AttrValue, AuthzSchema, Binding, CapabilityGrant, Pdp,
     PdpActionAuthorizer, PdpDecision, ResourceInput, ScopeKey, UnboundProfile, VerifiedPrincipal,
@@ -48,8 +49,9 @@ pub const PRINCIPAL_ID_ATTRIBUTE: &str = "id";
 /// the id of the policy artifact it came from.
 pub const ACTION_POLICY_ID: &str = "tenant.actions";
 
-/// The compiled action policy of one definitions revision.
-pub struct ActionPolicy {
+/// Immutable compiled action policy core, shared across cache hits for the
+/// same definitions revision and scope.
+struct CompiledCore {
     /// The tenant's rules, compiled, with no grant; each call adds its caller's.
     base: Pdp,
     /// The actions whose `access` ref names a compiled policy.
@@ -62,11 +64,6 @@ pub struct ActionPolicy {
     principal_id: bool,
     /// PRINCIPAL-INPUT-1: this revision's principal input resolver.
     principal: crate::principal_inputs::PrincipalResolver,
-    /// ADMIT-CACHE-1: each caller's PDP (the base rules plus that
-    /// caller's call grant), compiled once per revision instead of per call.
-    /// The grant is a function of the caller's subject and kind and of this
-    /// revision alone; at most [`CALLER_PDPS`] are kept.
-    callers: std::sync::Mutex<BTreeMap<(String, &'static str), std::sync::Arc<Pdp>>>,
     /// Each callable action's target type and title, for
     /// `GET /v1/access?objectType=` ([`ActionPolicy::role_decisions`]).
     targets: BTreeMap<String, (String, String)>,
@@ -76,6 +73,16 @@ pub struct ActionPolicy {
     /// rule with no role condition) may call it depending on the record or
     /// the person.
     conditional: BTreeMap<String, Vec<Vec<Vec<String>>>>,
+}
+
+/// The compiled action policy of one definitions revision.
+pub struct ActionPolicy {
+    core: Arc<CompiledCore>,
+    /// ADMIT-CACHE-1: each caller's PDP (the base rules plus that
+    /// caller's call grant), compiled once per revision instead of per call.
+    /// The grant is a function of the caller's subject and kind and of this
+    /// revision alone; at most [`CALLER_PDPS`] are kept.
+    callers: Mutex<BTreeMap<(String, &'static str), Arc<Pdp>>>,
 }
 
 /// What one declared role alone may do with one action
@@ -97,10 +104,19 @@ pub struct RoleAction {
 /// emptied and refills, so a flood of callers never grows it without bound.
 const CALLER_PDPS: usize = 1024;
 
+/// Maximum compiled action policy cores retained in process memory across
+/// actor wakes and revisions.
+const ACTION_POLICY_CACHE_CAP: usize = 32;
+
+fn action_policy_cache() -> &'static Mutex<BTreeMap<String, Arc<CompiledCore>>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<CompiledCore>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 impl std::fmt::Debug for ActionPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ActionPolicy")
-            .field("callable", &self.callable)
+            .field("callable", &self.core.callable)
             .finish_non_exhaustive()
     }
 }
@@ -216,6 +232,30 @@ struct Compiled {
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
 }
 
+fn rules_reference_host_schema(rules: &[AccessRule]) -> bool {
+    rules.iter().any(|rule| {
+        matches!(
+            rule.resource_type.as_str(),
+            "norn.Ledger"
+                | "norn.Definitions"
+                | "norn.Marking"
+                | "norn.Source"
+                | "norn.RefusalDetail"
+                | "norn.CommandTask"
+        ) || rule.actions.iter().any(|action| {
+            matches!(
+                action.as_str(),
+                "norn.read"
+                    | "norn.observe"
+                    | "norn.reveal"
+                    | "norn.declassify"
+                    | "norn.admin"
+                    | norn_ir::access::DISCLOSE_REFUSAL_DETAIL_ACTION
+            )
+        })
+    })
+}
+
 fn compiled(
     types: &[norn_ir::ObjectTypeDef],
     interfaces: &[norn_ir::InterfaceDef],
@@ -246,16 +286,24 @@ fn compiled(
             "action policy: principal attribute {name:?} is not one this host verifies; only `{PRINCIPAL_ID_ATTRIBUTE}` (the caller's subject id, a string) is"
         )));
     }
-    let projection = norn_projections::cedar::project_action_policy_schema(
-        types,
-        interfaces,
-        roots,
-        &principal,
-        &policy.rules,
-    );
-    let host = norn_projections::project_host_access_schema(types);
-    let schema = AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-        .map_err(|error| SeedError(format!("action schema: {error}")))?;
+    let projection = if principal.is_empty() {
+        plain
+    } else {
+        norn_projections::cedar::project_action_policy_schema(
+            types,
+            interfaces,
+            roots,
+            &principal,
+            &policy.rules,
+        )
+    };
+    let schema = if rules_reference_host_schema(&policy.rules) {
+        let host = norn_projections::project_host_access_schema(types);
+        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
+    } else {
+        AuthzSchema::from_projected_cedarschema(&projection.schema)
+    }
+    .map_err(|error| SeedError(format!("action schema: {error}")))?;
     let compiled = authz::compile_all_projected(&schema, &[policy], &projection)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
     let base =
@@ -282,6 +330,76 @@ fn compiled(
         principal_id: principal.contains_key(PRINCIPAL_ID_ATTRIBUTE),
         principal_attributes: principal,
     })
+}
+
+fn cache_digest(
+    key: &ScopeKey,
+    types: &[norn_ir::ObjectTypeDef],
+    interfaces: &[norn_ir::InterfaceDef],
+    roots: &[ActionRoot],
+    rules: &[AccessRule],
+    artifacts: &[ArtifactEnvelope],
+) -> Option<String> {
+    let principal_inputs: Vec<(&str, serde_json::Value)> = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            if artifact.kind() == ArtifactKind::Policy {
+                match payload::<PolicyRoot>(artifact).ok()? {
+                    PolicyRoot::Access(access) if !access.principal_catalog.is_empty() => Some((
+                        artifact.artifact_id.as_str(),
+                        serde_json::to_value(&access.principal_catalog).ok()?,
+                    )),
+                    PolicyRoot::Access(_)
+                    | PolicyRoot::Obligations(_)
+                    | PolicyRoot::Approval(_) => None,
+                }
+            } else if artifact.kind() == ArtifactKind::Rule {
+                let rule = payload::<RuleRoot>(artifact).ok()?;
+                (!rule.principal_inputs.is_empty()).then(|| {
+                    serde_json::to_value(&rule.principal_inputs)
+                        .ok()
+                        .map(|val| (artifact.artifact_id.as_str(), val))
+                })?
+            } else {
+                None
+            }
+        })
+        .collect();
+    let scope_tuple = (
+        key.org.as_str(),
+        key.tenant.as_deref(),
+        key.workspace.as_deref(),
+        key.environment.as_deref(),
+        key.business_unit.as_deref(),
+    );
+    norn_ir::canonical::domain_hash_hex(
+        b"norn.action_policy.cache/1\0",
+        &(
+            scope_tuple,
+            types,
+            interfaces,
+            roots,
+            rules,
+            principal_inputs,
+        ),
+    )
+    .ok()
+}
+
+fn cache_lookup(digest: Option<&str>) -> Option<Arc<CompiledCore>> {
+    let key = digest?;
+    action_policy_cache().lock().ok()?.get(key).map(Arc::clone)
+}
+
+fn cache_store(digest: Option<String>, core: &Arc<CompiledCore>) {
+    if let Some(cache_key) = digest
+        && let Ok(mut cache) = action_policy_cache().lock()
+    {
+        if cache.len() >= ACTION_POLICY_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(cache_key, Arc::clone(core));
+    }
 }
 
 impl ActionPolicy {
@@ -363,29 +481,44 @@ impl ActionPolicy {
         }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
-        let roots: Vec<ActionRoot> = actions.into_iter().map(|(_, action)| action).collect();
+        let roots: Vec<ActionRoot> = actions
+            .into_iter()
+            .map(|(_, action)| action)
+            .filter(|action| callable.contains(&action.action_id))
+            .collect();
+        let key = scope_key(scope);
+        let digest = cache_digest(&key, &types, &interfaces, &roots, &rules, artifacts);
+        if let Some(core) = cache_lookup(digest.as_deref()) {
+            return Ok(Some(Self {
+                core,
+                callers: Mutex::new(BTreeMap::new()),
+            }));
+        }
         let Compiled {
             base,
             resource_attributes,
             principal_id,
             principal_attributes,
         } = compiled(&types, &interfaces, &roots, rules)?;
-        let key = scope_key(scope);
         let principal = crate::principal_inputs::PrincipalResolver::compile(
             artifacts,
             &principal_attributes,
             &key,
         )?;
-        Ok(Some(Self {
+        let core = Arc::new(CompiledCore {
             base,
             callable,
             key,
             resource_attributes,
             principal_id,
             principal,
-            callers: std::sync::Mutex::new(BTreeMap::new()),
             targets,
             conditional,
+        });
+        cache_store(digest, &core);
+        Ok(Some(Self {
+            core,
+            callers: Mutex::new(BTreeMap::new()),
         }))
     }
 
@@ -398,7 +531,8 @@ impl ActionPolicy {
         object_type: &str,
         values: Option<&norn_kernel::cell_host::JsonObject>,
     ) -> BTreeMap<String, AttrValue> {
-        let (Some(projected), Some(values)) = (self.resource_attributes.get(object_type), values)
+        let (Some(projected), Some(values)) =
+            (self.core.resource_attributes.get(object_type), values)
         else {
             return BTreeMap::new();
         };
@@ -431,17 +565,18 @@ impl ActionPolicy {
     pub fn role_decisions(&self, role: &str, object_type: &str) -> Vec<RoleAction> {
         let subject = crate::policy::role_subject(role);
         let pdp = Pdp::new(
-            self.base.policy_set().clone(),
+            self.core.base.policy_set().clone(),
             &[CapabilityGrant {
                 subject_id: subject.clone(),
                 actor_kind: ActorKind::User,
                 agent_session_id: None,
-                scope: Some(self.key.clone()),
-                capabilities: self.callable.iter().cloned().collect(),
+                scope: Some(self.core.key.clone()),
+                capabilities: self.core.callable.iter().cloned().collect(),
                 binding: None,
             }],
         );
-        self.targets
+        self.core
+            .targets
             .iter()
             .filter(|(_, (kind, _))| kind == object_type)
             .map(|(action_id, (_, title))| {
@@ -456,13 +591,13 @@ impl ActionPolicy {
                                 vec![role.to_owned()],
                                 BTreeMap::new(),
                             ),
-                            Some(self.key.clone()),
+                            Some(self.core.key.clone()),
                             action_id,
                             action_id,
                             ResourceInput {
                                 object_type: object_type.to_owned(),
                                 id: String::new(),
-                                scope: self.key.clone(),
+                                scope: self.core.key.clone(),
                                 attributes: BTreeMap::new(),
                             },
                             BTreeMap::new(),
@@ -473,7 +608,7 @@ impl ActionPolicy {
                 });
                 let decision = if permitted {
                     "permit"
-                } else if self.conditional.get(action_id).is_some_and(|rules| {
+                } else if self.core.conditional.get(action_id).is_some_and(|rules| {
                     rules.iter().any(|lists| {
                         lists
                             .iter()
@@ -495,14 +630,14 @@ impl ActionPolicy {
 
     /// PRINCIPAL-INPUT-1: this revision's principal input resolver.
     #[must_use]
-    pub const fn principal_resolver(&self) -> &crate::principal_inputs::PrincipalResolver {
-        &self.principal
+    pub fn principal_resolver(&self) -> &crate::principal_inputs::PrincipalResolver {
+        &self.core.principal
     }
 
     /// Whether `action_id` names a callable action.
     #[must_use]
     pub fn callable(&self, action_id: &str) -> bool {
-        self.callable.contains(action_id)
+        self.core.callable.contains(action_id)
     }
 
     /// Core 05 `AUTH-ATTENUATE-1`: verify through this revision's scoped Cedar
@@ -538,7 +673,7 @@ impl ActionPolicy {
         let pdp = self
             .caller_pdp(&caller.subject_id, caller.actor_kind, actor_kind)
             .ok()?;
-        let principal_attributes = if self.principal_id {
+        let principal_attributes = if self.core.principal_id {
             BTreeMap::from([(
                 PRINCIPAL_ID_ATTRIBUTE.to_owned(),
                 AttrValue::String(caller.subject_id.clone()),
@@ -557,13 +692,13 @@ impl ActionPolicy {
             );
             let explanation = pdp.explain(&AccessRequest::new(
                 &principal,
-                Some(self.key.clone()),
+                Some(self.core.key.clone()),
                 action_id,
                 action_id,
                 ResourceInput {
                     object_type: resource_type.clone(),
                     id: String::new(),
-                    scope: self.key.clone(),
+                    scope: self.core.key.clone(),
                     attributes: BTreeMap::new(),
                 },
                 BTreeMap::new(),
@@ -589,30 +724,31 @@ impl ActionPolicy {
         subject: &str,
         kind: &'static str,
         actor_kind: ActorKind,
-    ) -> Result<std::sync::Arc<Pdp>, ActionDenial> {
+    ) -> Result<Arc<Pdp>, ActionDenial> {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
         };
         let key = (subject.to_owned(), kind);
         let mut callers = self.callers.lock().map_err(|_poisoned| denied())?;
         if let Some(pdp) = callers.get(&key) {
-            return Ok(std::sync::Arc::clone(pdp));
+            return Ok(Arc::clone(pdp));
         }
         let grant = CapabilityGrant {
             subject_id: subject.to_owned(),
             actor_kind,
             agent_session_id: None,
-            scope: Some(self.key.clone()),
-            capabilities: self.callable.iter().cloned().collect(),
+            scope: Some(self.core.key.clone()),
+            capabilities: self.core.callable.iter().cloned().collect(),
             binding: None,
         };
-        let pdp = std::sync::Arc::new(
-            Pdp::new(self.base.policy_set().clone(), &[grant]).map_err(|_unbuildable| denied())?,
+        let pdp = Arc::new(
+            Pdp::new(self.core.base.policy_set().clone(), &[grant])
+                .map_err(|_unbuildable| denied())?,
         );
         if callers.len() >= CALLER_PDPS {
             callers.clear();
         }
-        callers.insert(key, std::sync::Arc::clone(&pdp));
+        callers.insert(key, Arc::clone(&pdp));
         Ok(pdp)
     }
 
@@ -639,9 +775,9 @@ impl ActionPolicy {
             _ => return Err(denied()),
         };
         let pdp = self.caller_pdp(&caller.subject_id, caller.actor_kind, actor_kind)?;
-        let key = self.key.clone();
+        let key = self.core.key.clone();
         let roles = caller.roles.clone();
-        let principal_attributes = if self.principal_id {
+        let principal_attributes = if self.core.principal_id {
             BTreeMap::from([(
                 PRINCIPAL_ID_ATTRIBUTE.to_owned(),
                 AttrValue::String(caller.subject_id.clone()),

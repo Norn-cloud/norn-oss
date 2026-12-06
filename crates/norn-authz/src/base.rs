@@ -29,6 +29,8 @@
 //! ([`crate::AuthzCode::PolicyInvalid`], or
 //! [`crate::AuthzCode::SchemaScopeType`] when a `scope` is mistyped).
 
+use std::sync::Arc;
+
 use cedar_policy::{Schema, SchemaFragment};
 
 use crate::diag::{AuthzCode, AuthzError};
@@ -58,11 +60,17 @@ pub const NORN_BASE_SCHEMA: &str = "namespace Norn {
 }
 ";
 
+#[derive(Debug)]
+struct AuthzSchemaInner {
+    schema: Schema,
+    fragments: Vec<SchemaFragment>,
+}
+
 /// A composed, validated authorization schema: the Norn base fragment plus
 /// one projected fragment.
 #[derive(Debug, Clone)]
 pub struct AuthzSchema {
-    schema: Schema,
+    inner: Arc<AuthzSchemaInner>,
 }
 
 impl AuthzSchema {
@@ -143,15 +151,23 @@ impl AuthzSchema {
 
     fn compose_all(projected: Vec<SchemaFragment>) -> Result<Self, AuthzError> {
         let base = base_schema_fragment()?;
-        let schema = Schema::from_schema_fragments(std::iter::once(base).chain(projected))
-            .map_err(|error| {
-                AuthzError::one(AuthzCode::SchemaInvalid, format!("schema: {error}"))
-            })?;
-        Ok(Self { schema })
+        let mut fragments = Vec::with_capacity(projected.len().saturating_add(1));
+        fragments.push(base);
+        fragments.extend(projected);
+        let schema = Schema::from_schema_fragments(fragments.iter().cloned()).map_err(|error| {
+            AuthzError::one(AuthzCode::SchemaInvalid, format!("schema: {error}"))
+        })?;
+        Ok(Self {
+            inner: Arc::new(AuthzSchemaInner { schema, fragments }),
+        })
     }
 
     pub(crate) fn cedar(&self) -> &Schema {
-        &self.schema
+        &self.inner.schema
+    }
+
+    pub(crate) fn fragments(&self) -> &[SchemaFragment] {
+        &self.inner.fragments
     }
 }
 
