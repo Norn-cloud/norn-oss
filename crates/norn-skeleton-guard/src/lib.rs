@@ -267,6 +267,11 @@ pub const CRATES: &[CrateRule] = &[
         dev_only_norn: &["norn-checker"],
         third_party: &[],
     },
+    rule(
+        "norn-intake-gateway",
+        Ring::One,
+        &["norn-authz", "norn-canonical", "norn-ir"],
+    ),
     CrateRule {
         name: "norn-testkit",
         ring: Ring::TestSupport,

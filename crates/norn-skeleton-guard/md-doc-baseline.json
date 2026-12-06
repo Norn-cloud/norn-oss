@@ -16,6 +16,7 @@
     "crates/norn-decisions/README.md": 4096,
     "crates/norn-expr/README.md": 20712,
     "crates/norn-formats/README.md": 4096,
+    "crates/norn-intake-gateway/README.md": 2048,
     "crates/norn-ir/README.md": 4096,
     "crates/norn-kernel/README.md": 4096,
     "crates/norn-projections/README.md": 4096,

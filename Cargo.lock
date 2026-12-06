@@ -4172,6 +4172,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-intake-gateway"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "jiff",
+ "norn-authz",
+ "norn-canonical",
+ "norn-ir",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "ureq",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "norn-ir"
 version = "0.1.0"
 dependencies = [

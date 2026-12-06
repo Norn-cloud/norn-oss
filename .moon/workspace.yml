@@ -25,6 +25,7 @@ projects:
   norn-decisions: "crates/norn-decisions"
   norn-expr: "crates/norn-expr"
   norn-formats: "crates/norn-formats"
+  norn-intake-gateway: "crates/norn-intake-gateway"
   norn-ir: "crates/norn-ir"
   norn-kernel: "crates/norn-kernel"
   norn-projections: "crates/norn-projections"
