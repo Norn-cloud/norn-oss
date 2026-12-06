@@ -457,6 +457,12 @@ fn candidate<E: SqlEngine>(
     let mut diagnostics = crate::provision::placed(&admitted.diagnostics, &tenant);
     for report in verification {
         let checks = &report["checks"];
+        if checks["governance"]["status"] == "invalid" {
+            diagnostics.push(verification_advice("governance","invalid",std::slice::from_ref(&checks["governance"]),&report["scope"]));
+        }
+        if checks["dependencyMarkings"]["status"] == "incomplete" {
+            diagnostics.push(verification_advice("dependencyMarkings","incomplete",std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),&report["scope"]));
+        }
         for (engine, sources) in [
             (
                 "redTeam",
@@ -484,7 +490,7 @@ fn candidate<E: SqlEngine>(
             ),
             (
                 "structural",
-                &["nonTrivialDuplicates", "nearDuplicates", "decodeErrors"][..],
+                &["nonTrivialDuplicates", "decodeErrors"][..],
             ),
             ("anchoring", &["findings"][..]),
             ("ontologyLint", &["findings"][..]),
@@ -496,7 +502,14 @@ fn candidate<E: SqlEngine>(
                 else {
                     continue;
                 };
-                diagnostics.push(verification_advice(engine, key, items, &report["scope"]));
+                if *key == "nonTrivialDuplicates" {
+                    let active:Vec<_> = items.iter().filter(|item| item["waived"] != true).cloned().collect();
+                    if !active.is_empty() {
+                        diagnostics.push(verification_advice(engine,key,&active,&report["scope"]));
+                    }
+                } else {
+                    diagnostics.push(verification_advice(engine, key, items, &report["scope"]));
+                }
             }
         }
         if let Some(grades) = checks["derivedChecks"].as_array() {

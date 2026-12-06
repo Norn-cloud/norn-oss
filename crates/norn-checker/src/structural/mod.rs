@@ -352,6 +352,7 @@ fn analyze(
     );
     non_trivial_duplicates.extend(declaration_duplicates::findings(
         artifacts,
+        base,
         &exact_clusters,
         &near_duplicates,
         &base_matches,

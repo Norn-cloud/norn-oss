@@ -73,6 +73,7 @@ pub fn check_upgrade(
     {
         return out;
     }
+    let before_by_id: BTreeMap<_, _> = before.iter().map(|a| (&a.artifact_id, a)).collect();
     let prior = EffectiveCatalog::from_artifacts_with_registry(before, registry);
     let next = EffectiveCatalog::from_artifacts_with_registry(after, registry);
     for (id, object) in &prior.by_artifact {
@@ -80,7 +81,7 @@ pub fn check_upgrade(
         let candidate = next
             .object_type(id)
             .and_then(Result::ok)
-            .filter(|o| o.name == object.name);
+            .filter(|o| o.name == object.name && before_by_id.get(id).zip(after_by_id.get(id)).is_some_and(|(old, new)| old.scope == new.scope));
         for machine in &object.lifecycles {
             let old = &machine.lifecycle;
             let new = candidate.and_then(|o| {

@@ -29,35 +29,43 @@ fn unit(artifact: &ArtifactEnvelope) -> Option<(IrSurface, String)> {
     }
 }
 
-fn waivers(artifacts: &[ArtifactEnvelope]) -> BTreeMap<(IrSurface, String, String), String> {
+fn waivers(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> BTreeMap<(IrSurface, String, String), String> {
     let mut waivers = BTreeMap::new();
-    for artifact in artifacts {
-        let Some((surface, owner)) = unit(artifact) else {
-            continue;
-        };
+    let by_id: BTreeMap<_, _> = base.iter().chain(artifacts).map(|a| (a.artifact_id.as_str(), a)).collect();
+    for artifact in by_id.values().copied() {
         let payload = artifact.payload.to_json_value();
-        let Some(rows) = payload
-            .as_object()
-            .and_then(|v| v.get("extensions"))
+        let Some(root) = payload.as_object() else {continue};
+        let Some(rows) = root.get("extensions")
             .and_then(norn_ir::JsonValue::as_object)
             .and_then(|v| v.get("norn.structural/1"))
             .and_then(norn_ir::JsonValue::as_object)
             .and_then(|v| v.get("distinctFrom"))
             .and_then(norn_ir::JsonValue::as_array)
-        else {
-            continue;
+        else {continue};
+        let reviewed = artifact.kind() == ArtifactKind::Setting &&
+            root.get("review").and_then(norn_ir::JsonValue::as_object).is_some_and(|r|
+                matches!(r.get("state").and_then(norn_ir::JsonValue::as_string), Some("approved" | "active")) &&
+                r.get("reviewedBy").and_then(norn_ir::JsonValue::as_string).is_some_and(|s| !s.trim().is_empty()));
+        let attached = unit(artifact);
+        let pinned = |id: &str| {
+            let item = *by_id.get(id)?;
+            (item.scope == artifact.scope && artifact.dependencies.iter().any(|d| d.required &&
+                d.artifact_id == id && d.kind == item.kind() && d.version.as_deref() == Some(item.version.as_str())))
+                .then(|| unit(item)).flatten()
         };
         for row in rows.iter().filter_map(norn_ir::JsonValue::as_object) {
-            if let (Some(target), Some(reason)) = (
-                row.get("target").and_then(norn_ir::JsonValue::as_string),
-                row.get("reason").and_then(norn_ir::JsonValue::as_string),
-            ) {
-                if target != owner && !reason.trim().is_empty() {
-                    waivers.insert(
-                        (surface, owner.clone(), target.into()),
-                        reason.trim().into(),
-                    );
-                }
+            let field = |key|row.get(key).and_then(norn_ir::JsonValue::as_string);
+            let Some(reason) = field("reason").map(str::trim).filter(|s|!s.is_empty()) else {continue};
+            let Some(target) = field("target") else {continue};
+            let pair = if reviewed {
+                field("owner").and_then(pinned).zip(pinned(target))
+                    .filter(|((left,_),(right,_))|left == right)
+                    .map(|((surface,owner),(_,other))|(surface,owner,other))
+            } else {
+                attached.clone().map(|(surface, owner)|(surface,owner,target.to_owned()))
+            };
+            if let Some((surface,owner,other)) = pair && owner != other {
+                waivers.insert((surface,owner,other),reason.to_owned());
             }
         }
     }
@@ -66,11 +74,12 @@ fn waivers(artifacts: &[ArtifactEnvelope]) -> BTreeMap<(IrSurface, String, Strin
 
 pub(super) fn findings(
     artifacts: &[ArtifactEnvelope],
+    base_artifacts: &[ArtifactEnvelope],
     clusters: &[StructuralCluster],
     near: &[NearDuplicateMatch],
     base: &[BaseMatch],
 ) -> Vec<NonTrivialDuplicate> {
-    let waivers = waivers(artifacts);
+    let waivers = waivers(artifacts, base_artifacts);
     let mut out = Vec::new();
     let mut add = |surface: IrSurface, kind: Kind, left: &str, right: &str, score| {
         let reason = waivers
