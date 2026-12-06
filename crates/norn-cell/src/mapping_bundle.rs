@@ -1,7 +1,7 @@
 //! OBS-EVIDENCE-1: retained mapping output is evidence, never write authority.
 use crate::{
     CellError, CellStore, StoreReader,
-    engine::{SqlEngine, params},
+    engine::{SqlEngine, SqlRow, params},
     system::INBOX,
 };
 use norn_checker::Diagnostic;
@@ -318,23 +318,52 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             &format!("SELECT observation_id, observed FROM {INBOX} WHERE observation_id LIKE 'mapping-bundle:%' AND json_extract(observed, '$.input.input.connectorInstance') = ?1 AND json_extract(observed, '$.input.input.partition') = ?2 AND json_extract(observed, '$.input.raw.source') = ?3 AND json_extract(observed, '$.input.raw.source_id') = ?4 AND json_extract(observed, '$.input.raw.event_id') = ?5 ORDER BY position"),
             params![&connector_instance, &partition, &source, &source_id, &event_id],
         )?;
-        let mut bundles = Vec::new();
-        for values in rows {
-            let row = crate::engine::SqlRow(values);
-            let stored_id: String = row.get(0)?;
-            let captured: String = row.get(1)?;
-            let observed: Observed<RuntimeValue> = serde_json::from_str(&captured)?;
-            let bundle: MappingBundle =
-                norn_ir::runtime::decode(&observed.input).map_err(CellError::Encoding)?;
-            self.recheck_mapping_bundle(&bundle)?;
-            if observed.id.0 != stored_id
-                || stored_id != format!("mapping-bundle:{}", bundle.digest)
-            {
-                return Err(CellError::MappingBundleMismatch);
-            }
-            bundles.push(bundle);
+        rows.into_iter()
+            .map(|values| self.checked_inbox_bundle(&SqlRow(values)))
+            .collect()
+    }
+
+    /// The latest captured source record, including consumed observations. Reprocessing an
+    /// older bundle does not change the last value delivered by the source.
+    ///
+    /// # Errors
+    /// Returns an error when the retained evidence cannot be verified.
+    pub fn latest_source_record(
+        &self,
+        instance: &str,
+        partition: &str,
+        source: &str,
+        source_id: &str,
+    ) -> Result<Option<RuntimeValue>, CellError> {
+        self.check_live()?;
+        let key: [String; 4] = serde_json::from_slice(&norn_ir::canonical::canonical_json_of(&(
+            instance, partition, source, source_id,
+        ))?)?;
+        let [instance, partition, source, source_id] = &key;
+        let rows = self.conn.query(
+            &format!("SELECT observation_id, observed FROM {INBOX} WHERE observation_id LIKE 'mapping-bundle:%' AND json_extract(observed, '$.input.input.connectorInstance') = ?1 AND json_extract(observed, '$.input.input.partition') = ?2 AND json_extract(observed, '$.input.raw.source') = ?3 AND json_extract(observed, '$.input.raw.source_id') = ?4 AND json_extract(observed, '$.input.reprocesses') IS NULL ORDER BY position DESC LIMIT 1"),
+            params![instance, partition, source, source_id],
+        )?;
+        rows.into_iter()
+            .next()
+            .map(|values| {
+                self.checked_inbox_bundle(&SqlRow(values))
+                    .map(|bundle| bundle.raw)
+            })
+            .transpose()
+    }
+
+    fn checked_inbox_bundle(&self, row: &SqlRow) -> Result<MappingBundle, CellError> {
+        let stored_id: String = row.get(0)?;
+        let captured: String = row.get(1)?;
+        let observed: Observed<RuntimeValue> = serde_json::from_str(&captured)?;
+        let bundle: MappingBundle =
+            norn_ir::runtime::decode(&observed.input).map_err(CellError::Encoding)?;
+        self.recheck_mapping_bundle(&bundle)?;
+        if observed.id.0 != stored_id || stored_id != format!("mapping-bundle:{}", bundle.digest) {
+            return Err(CellError::MappingBundleMismatch);
         }
-        Ok(bundles)
+        Ok(bundle)
     }
 
     /// Resolve a mapped subject's identity root under its retained definition version.
@@ -511,7 +540,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             crate::engine::params![seq],
         )?;
         for row in bodies {
-            let row = crate::engine::SqlRow(row);
+            let row = SqlRow(row);
             for column in 0..3 {
                 field(row.get::<String>(column)?.as_bytes());
             }

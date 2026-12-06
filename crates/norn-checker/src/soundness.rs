@@ -198,6 +198,10 @@ fn closure(seeds: impl IntoIterator<Item = usize>, next: &[Vec<usize>]) -> Vec<b
     if let Ok(found) = reachability(&graph, &seeds, Direction::Downstream, budget) {
         return (0..next.len()).map(|i| found.contains(&i)).collect();
     }
+    adjacent_closure(seeds, next)
+}
+
+fn adjacent_closure(seeds: impl IntoIterator<Item = usize>, next: &[Vec<usize>]) -> Vec<bool> {
     let mut seen = vec![false; next.len()];
     let mut queue = VecDeque::new();
     for seed in seeds {
@@ -327,7 +331,7 @@ pub fn input_free_cycles(net: &Net) -> Vec<bool> {
     let timed = adjacency(net, |edge| !edge.input, false);
     (0..net.states)
         .map(|state| {
-            closure(timed.get(state).cloned().unwrap_or_default(), &timed)
+            adjacent_closure(timed.get(state).into_iter().flatten().copied(), &timed)
                 .get(state)
                 .copied()
                 .unwrap_or(false)

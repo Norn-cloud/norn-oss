@@ -29,6 +29,8 @@
 //!   be removed or replaced. Their expressions must parse and type-check as
 //!   bool against the object or interface `self` record.
 
+mod arrival;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -434,34 +436,6 @@ impl<'a> Checker<'a, '_> {
         let table = Rc::new(table);
         self.link_tables.insert(name, Rc::clone(&table));
         table
-    }
-
-    /// Add one member to a table: an override replaces what it narrows, and
-    /// a collision is reported.
-    fn arrive(&mut self, table: &mut LinkTable<'a>, member: Member<'a>, name: &'a ObjectTypeName) {
-        let id = member.id();
-        let Some(existing) = table.get(id).copied() else {
-            table.insert(id, member);
-            return;
-        };
-        let own = Origin::Type(name);
-        match (existing.kind, member.kind) {
-            (MemberKind::Inverse(first), MemberKind::Inverse(second))
-                if std::ptr::eq(first.link, second.link) => {}
-            (
-                MemberKind::Property(_) | MemberKind::Link(_),
-                MemberKind::Property(_) | MemberKind::Link(_),
-            ) if existing.origin == member.origin => {}
-            (MemberKind::Property(_), MemberKind::Property(_)) => {
-                if member.origin == own {
-                    table.insert(id, member);
-                }
-            }
-            (MemberKind::Link(_), MemberKind::Link(_)) if member.origin == own => {
-                table.insert(id, member);
-            }
-            _ => self.report_conflict(&existing, &member, name),
-        }
     }
 
     /// The JSON pointer of a member's id in the checked model; `None` for a

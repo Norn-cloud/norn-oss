@@ -37,13 +37,13 @@
             "dataset": "SheetRow",
             "fields": {
               "cells_json": "json:",
-              "id": "text:/0",
+              "id": "source-id:",
               "row_index": "index:",
               "row_key": "text:/0",
               "sheet_range": "param:range",
               "spreadsheet_id": "param:spreadsheetId"
             },
-            "idPath": "/0",
+            "idPath": "address:",
             "initial": {
               "id": null,
               "version": "0"

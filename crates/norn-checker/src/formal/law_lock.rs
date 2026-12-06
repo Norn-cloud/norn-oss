@@ -259,6 +259,7 @@ pub(super) fn rational_satisfiable(source: &str) -> Result<bool, String> {
 pub(super) fn declared_guard_satisfiable(
     source: &str,
     integers: &BTreeSet<String>,
+    decimals: &BTreeSet<String>,
 ) -> Result<bool, String> {
     if !integers.is_empty() {
         let mut vars = BTreeSet::new();
@@ -268,7 +269,16 @@ pub(super) fn declared_guard_satisfiable(
             return satisfiable(&formula, &vars);
         }
     }
-    rational_satisfiable(source)
+    let scaled = super::octagon::scaled::normalize(source).ok_or("unsupported rational guard")?;
+    let mut vars = BTreeSet::new();
+    let formula = parse_formula(&scaled, &mut vars)?;
+    if vars
+        .iter()
+        .any(|v| !integers.contains(v) && !decimals.contains(v))
+    {
+        return Err("guard operands are not declared numeric".into());
+    }
+    satisfiable(&formula, &vars)
 }
 
 fn satisfiable(formula: &BoolFormula, vars: &BTreeSet<String>) -> Result<bool, String> {
@@ -372,6 +382,14 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
             reason: "runtime division is outside exact decimal law comparison".into(),
         };
     }
+    if [&old_expr, &new_expr]
+        .iter()
+        .any(|expr| !numeric_law_comparisons(expr))
+    {
+        return LawSetEntryStatus::Unknown {
+            reason: "law comparison lacks numeric type evidence".into(),
+        };
+    }
     match super::octagon::scaled::check_guard_entailment(&new_expr, &old_expr) {
         Ok(true) => {
             return LawSetEntryStatus::Kept {
@@ -394,6 +412,28 @@ fn compare_law_pair(old: &LawIR, new: &LawIR) -> LawSetEntryStatus {
         },
         LawLockVerdict::Unknown { reason } => LawSetEntryStatus::Unknown { reason },
     }
+}
+
+/// Without a subject schema, numeric literals supply type evidence only for
+/// their direct comparison operands. Arithmetic on a variable needs its type.
+fn numeric_law_comparisons(source: &str) -> bool {
+    let Some(scaled) = super::octagon::scaled::normalize(source) else {
+        return false;
+    };
+    let Ok(tokens) = tokenize(&scaled) else {
+        return false;
+    };
+    tokens.iter().enumerate().all(|(i, token)| {
+        !matches!(token, Token::Ident(_))
+            || (matches!(
+                tokens.get(i.saturating_add(1)..),
+                Some([Token::Cmp(_), Token::Int(_), ..])
+            ) && (i == 0
+                || matches!(
+                    tokens.get(i.saturating_sub(1)),
+                    Some(Token::And | Token::Or | Token::Not | Token::LParen)
+                )))
+    })
 }
 
 fn effective_law_expression(law: &LawIR) -> Result<String, String> {

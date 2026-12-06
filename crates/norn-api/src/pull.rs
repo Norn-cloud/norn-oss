@@ -48,7 +48,7 @@ use serde_json::Value;
 
 #[path = "pull_cursor.rs"]
 mod cursor;
-pub(crate) use cursor::SourceCursor;
+pub(crate) use cursor::{BoundCursor, SourceCursor};
 use cursor::{CursorContinuation, Start};
 #[path = "pull_paging.rs"]
 mod paging;
@@ -109,6 +109,8 @@ pub struct Feed {
     pub id_path: String,
     /// Pointer, inside an item, to the source's own version (its
     /// last-modified value); it orders the keyset and is the watermark.
+    /// On mutable cursor feeds `content:/path` seeds a uint64 revision.
+    /// Capture advances it when the last observed payload changes.
     pub version_path: String,
     /// Dataset field name to its pointer inside an item.
     pub fields: BTreeMap<String, String>,
@@ -443,6 +445,8 @@ pub struct Pull {
     feed: usize,
     page: u32,
     prior_pages: u64,
+    restarted: bool,
+    truncated: bool,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
@@ -489,6 +493,8 @@ impl Pull {
             feed: 0,
             page: 0,
             prior_pages: 0,
+            restarted: false,
+            truncated: false,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
@@ -512,6 +518,7 @@ impl Pull {
                 .cloned()
                 .unwrap_or_else(|| feed.initial.clone());
             self.page = 0;
+            self.restarted = false;
             self.prior_pages = 0;
             self.cursor = Value::Null;
             self.greatest =
@@ -604,7 +611,14 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
-        self.accept_at(status, body, 0)
+        let page = self.accept_at(status, body, 0)?;
+        if self.truncated {
+            return Err(PullError::Bound {
+                dataset: page.dataset,
+                reason: "page limit reached before the traversal completed".into(),
+            });
+        }
+        Ok(page)
     }
 
     pub(crate) fn accept_at(
@@ -617,6 +631,7 @@ impl Pull {
             return Err(PullError::NotWaiting);
         }
         self.waiting = false;
+        self.truncated = false;
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
         };
@@ -632,6 +647,36 @@ impl Pull {
             });
         }
         let response = RuntimeValue::from_json_text(body).map_err(|e| shape(e.to_string()))?;
+        if matches!(feed.paging, Paging::Token { .. })
+            && !self.cursor.is_null()
+            && response.pointer("/ok") == Some(&RuntimeValue::Bool(false))
+            && response.pointer(&feed.items_path).is_none()
+        {
+            if self.restarted {
+                return Err(shape(
+                    "provider rejected the cursor again after restart".into(),
+                ));
+            }
+            self.restarted = true;
+            let state = SourceCursor::Committed(self.position.clone());
+            self.cursor = Value::Null;
+            self.greatest = Some(self.position.version.clone());
+            self.prior_pages = 0;
+            self.page = self.page.saturating_add(1);
+            if self.page >= self.limits.max_pages {
+                self.truncated = true;
+                self.feed = self.feed.saturating_add(1);
+                self.enter_feed();
+            }
+            return Ok(AcceptedPage {
+                dataset: dataset_name.clone(),
+                rows: Vec::new(),
+                advance: CursorAdvance {
+                    dataset: dataset_name,
+                    state,
+                },
+            });
+        }
         let items = match response.pointer(&feed.items_path) {
             Some(RuntimeValue::Array(items)) => items.as_slice(),
             None if matches!(feed.paging, Paging::Snapshot { .. }) => &[],
@@ -650,7 +695,7 @@ impl Pull {
             .unwrap_or_default()
             .saturating_add(1)
             .max(captured_at);
-        let (rows, ids) = project_page(feed, items, snapshot_version)?;
+        let (rows, ids) = project_page(feed, items, &response, snapshot_version)?;
         let mut greatest = self.greatest.clone();
         update_greatest_version(&mut greatest, feed.effective_version_kind(), &rows, &shape)?;
         let done = self.advance_paging(&response, items, &rows, &ids)?;
@@ -752,7 +797,8 @@ impl Pull {
             }
             (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
         };
-        if done || self.page >= self.limits.max_pages {
+        self.truncated = !done && self.page >= self.limits.max_pages;
+        if done || self.truncated {
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
         }
@@ -760,69 +806,7 @@ impl Pull {
     }
 }
 
-/// Seal a pulled row as the raw observation (`norn.raw_observation/v1`) the
-/// cell's mapping path takes, observed at `extracted_at_ms`. The source's own
-/// version is the event identity, so a changed record is a new observation
-/// and a re-read of the same version is the same one.
-///
-/// # Errors
-/// A payload that cannot be hashed.
-pub fn observation(
-    profile: &PullProfile,
-    row: &Row,
-    extracted_at_ms: u64,
-) -> Result<norn_kernel::Observed<RuntimeValue>, String> {
-    let digest = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&row.payload).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let version_kind = profile.version_kind(&row.dataset);
-    let event_id = if version_kind == VersionKind::Lexicographical {
-        row.version.clone()
-    } else {
-        SourceVersion::parse(version_kind, &row.version)
-            .map_err(|e| e.to_string())?
-            .canonical_id()
-    };
-    let mut input = norn_ir::runtime_object! {
-        "contract" => "norn.raw_observation/v1",
-        "source" => profile.source.as_str(),
-        "source_id" => row.source_id.as_str(),
-        "event_id" => event_id.as_str(),
-        "source_version" => row.version.as_str(),
-        "pipeline_version" => profile.pipeline.as_str(),
-        "kind" => "upsert",
-        "extracted_at" => extracted_at_ms,
-        "payload" => row.payload.clone(),
-        "payload_digest" => digest,
-    };
-    if let RuntimeValue::Object(map) = &mut input {
-        if profile.feed_mode(&row.dataset) == FeedMode::Patch {
-            map.insert(
-                "feed_mode".to_owned(),
-                RuntimeValue::String(FeedMode::Patch.as_str().to_owned()),
-            );
-        }
-        if version_kind != VersionKind::Lexicographical {
-            map.insert(
-                "version_kind".to_owned(),
-                RuntimeValue::String(version_kind.as_str().to_owned()),
-            );
-        }
-    }
-    Ok(norn_kernel::Observed {
-        id: norn_kernel::ObservationId(format!(
-            "{}/{}/{}@{event_id}",
-            profile.source, row.dataset, row.source_id
-        )),
-        provenance: norn_kernel::Provenance {
-            source: profile.source.clone(),
-            source_id: row.source_id.clone(),
-            mapping_version: profile.pipeline.clone(),
-            observed_at: norn_kernel::LogicalTime::from_millis(extracted_at_ms),
-        },
-        input,
-    })
-}
+pub use crate::pull_feed::observation;
 
 /// Accumulate one mapping outcome into landed / quarantined / reason counts.
 pub(crate) fn tally_outcome(

@@ -104,13 +104,37 @@ fn check_feed_request(
 ) {
     let field = |key| feed.get(key).and_then(serde_json::Value::as_str);
     let pointer = |s: &str| s.is_empty() || s.starts_with('/');
-    let field_expr = |s: &str| match s.split_once(':') {
-        Some(("literal" | "param" | "index", _)) => true,
-        Some(("text" | "json" | "digest" | "epoch-ms", path)) => pointer(path),
-        Some(_) | None => pointer(s),
+    let field_expr = |s: &str| {
+        s == "source-id:"
+            || match s.split_once(':') {
+                Some(("literal" | "param" | "index", _)) => true,
+                Some(("text" | "json" | "digest" | "epoch-ms", path)) => pointer(path),
+                Some(_) | None => pointer(s),
+            }
     };
     for key in ["idPath", "versionPath", "itemsPath"] {
-        if !field(key).is_some_and(pointer) {
+        if key == "idPath"
+            && feed
+                .pointer("/paging/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("snapshot")
+            && field(key) == Some("address:")
+        {
+            continue;
+        }
+        let value = field(key);
+        let value = if key == "versionPath"
+            && field("versionKind") == Some("uint64")
+            && matches!(
+                feed.pointer("/paging/kind")
+                    .and_then(serde_json::Value::as_str),
+                Some("cursor" | "token" | "last_item")
+            ) {
+            value.map(|path| path.strip_prefix("content:").unwrap_or(path))
+        } else {
+            value
+        };
+        if !value.is_some_and(pointer) {
             diagnostics.push(invalid(
                 &format!("{at}.{key}"),
                 "the feed requires a JSON pointer",

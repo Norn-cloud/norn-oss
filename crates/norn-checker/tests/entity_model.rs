@@ -221,16 +221,8 @@ fn assert_model_codes(
 fn interface_graph_diagnostics() {
     let base = base();
     let check = |label, interfaces, objects| {
-        row(
-            label,
-            &run(
-                &layer(json!({
-                    "interfaces":interfaces, "objectTypes":objects
-                })),
-                &base,
-                None,
-            ),
-        )
+        let model = layer(json!({"interfaces":interfaces, "objectTypes":objects}));
+        row(label, &run(&model, &base, None))
     };
     let mut rows = Vec::new();
     let parent = json!({"name":"test.A","properties":[{"id":"code","type":{"kind":"text"},"constraints":{"minLength":3}}],
@@ -266,6 +258,10 @@ fn interface_graph_diagnostics() {
         rows.push(check(label, diamond.clone(), json!([{"name":"test.Thing","implements":["test.Child"],
             "properties":properties,"links":[{"id":"parent","target":"test.Child","cardinality":{"to":"one","from":"many","required":true}}]}])));
     }
+    let effect = json!({"id":"subject","target":"test.Subject","inverse":"effects","cardinality":{"to":"one","from":"many"}});
+    graph_cases! {
+        "compatible inverse sources": [{"name":"test.Event"}], [{"name":"test.Subject"},{"name":"test.A","implements":["test.Event"],"links":[effect]},{"name":"test.B","implements":["test.Event"],"links":[effect]}];
+    }
     let a = json!({"name":"test.A"});
     let b = json!({"name":"test.B","disjointWith":["test.A"]});
     graph_cases! {
@@ -289,6 +285,7 @@ fn interface_graph_diagnostics() {
         diamond: clean
         diamond default: object_type.validation.default_violates_constraint /objectTypes/0/properties/0/default
         diamond missing property: object_type.validation.missing_interface_property /objectTypes/0/implements/0
+        compatible inverse sources: clean
         separate implementors: clean
         disjoint direct: interface.validation.disjoint_violation /objectTypes/0/implements
         disjoint symmetric: interface.validation.disjoint_violation /objectTypes/0/implements

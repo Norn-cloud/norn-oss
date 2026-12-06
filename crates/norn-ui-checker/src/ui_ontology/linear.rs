@@ -99,7 +99,7 @@ impl<'a> CheckCtx<'a> {
                 self.owner,
                 self.ux,
                 self.ontology,
-                target,
+                target.binding_id.as_deref(),
                 lineage,
             ));
             for (prop_id, lifecycle) in &lifecycles {
@@ -220,11 +220,11 @@ impl<'a> CheckCtx<'a> {
     }
 }
 
-fn navigated_peer_triggers<'a>(
+pub(super) fn navigated_peer_triggers<'a>(
     owner: &'a ArtifactEnvelope,
     ux: &WidgetUx,
     ontology: &'a OntologyPool,
-    target: &LinearDisplayTarget,
+    binding_id: Option<&str>,
     lineage: &BTreeSet<String>,
 ) -> Vec<&'a ActionRoot> {
     if ontology.widgets.is_empty() {
@@ -233,14 +233,7 @@ fn navigated_peer_triggers<'a>(
     let mut visited: BTreeSet<(&str, &str)> = BTreeSet::new();
     visited.insert((owner.artifact_id.as_str(), owner.version.as_str()));
     let mut queue: VecDeque<&'a IndexedWidget> = VecDeque::new();
-    enqueue_nav_targets(
-        ux,
-        ontology,
-        lineage,
-        target.binding_id.as_deref(),
-        &mut visited,
-        &mut queue,
-    );
+    enqueue_nav_targets(ux, ontology, lineage, binding_id, &mut visited, &mut queue);
     let mut triggers = Vec::new();
     while let Some(peer) = queue.pop_front() {
         for anchor in &peer.ux.semantic_anchors {

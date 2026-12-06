@@ -67,16 +67,15 @@
               "method": "GET",
               "path": "/v1/charges",
               "query": {
-                "created[gte]": "{{version}}",
                 "limit": "{{size}}",
                 "starting_after": "{{cursor}}"
               }
             },
             "versionKind": "uint64",
-            "versionPath": "/created"
+            "versionPath": "content:/created"
           }
         ],
-        "pipeline": "norn-stripe-pull/1",
+        "pipeline": "norn-stripe-pull/2",
         "source": "stripe"
       }
     },

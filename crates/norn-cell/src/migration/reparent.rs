@@ -88,7 +88,6 @@ fn check_reparent_scan_budget<E: SqlEngine>(
     object_type: &str,
     old: &norn_projections::ObjectTable,
 ) -> Result<(), CellError> {
-    let limit = i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
     let mut quoted_cols = vec![
         quote_identifier(WORLD_COLUMN),
         quote_identifier(ID_COLUMN),
@@ -102,6 +101,16 @@ fn check_reparent_scan_budget<E: SqlEngine>(
             quoted_cols.push(quote_identifier(column));
         }
     }
+    let (rows, bytes) = snapshot_size(engine, &old.table, &quoted_cols)?;
+    check_snapshot_size(object_type, rows, bytes)
+}
+
+fn snapshot_size<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    quoted_cols: &[String],
+) -> Result<(i64, i64), CellError> {
+    let limit = i64::try_from(CONTRACT_SCAN_ROW_LIMIT.saturating_add(1)).unwrap_or(i64::MAX);
     let inner_cols = quoted_cols.join(", ");
     let byte_terms: Vec<String> = quoted_cols
         .iter()
@@ -110,10 +119,12 @@ fn check_reparent_scan_budget<E: SqlEngine>(
     let sql = format!(
         "SELECT COUNT(*), COALESCE(SUM({MIGRATION_SCAN_ROW_OVERHEAD_BYTES} + {}), 0) FROM (SELECT {inner_cols} FROM {} LIMIT ?1)",
         byte_terms.join(" + "),
-        quote_identifier(&old.table),
+        quote_identifier(table),
     );
-    let (rows, bytes): (i64, i64) =
-        engine.query_row(&sql, params![limit], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    engine.query_row(&sql, params![limit], |row| Ok((row.get(0)?, row.get(1)?)))
+}
+
+fn check_snapshot_size(object_type: &str, rows: i64, bytes: i64) -> Result<(), CellError> {
     if rows > i64::try_from(CONTRACT_SCAN_ROW_LIMIT).unwrap_or(i64::MAX) {
         return Err(refused(format!(
             "reparenting `{object_type}` exceeds the 4,096-row migration scan limit"
@@ -530,6 +541,8 @@ fn snapshot_dependents<E: SqlEngine>(
     let mut subtree_types = BTreeSet::new();
     subtree_types.insert(root_name.to_owned());
     let mut descendants = Vec::new();
+    let mut keys = Vec::new();
+    let mut budget = (0_i64, 0_i64);
     for table in &previous.schema().object_tables {
         let ty = table.object_type.as_str();
         if ty != root_name
@@ -537,7 +550,20 @@ fn snapshot_dependents<E: SqlEngine>(
             && candidate.schema().object_table(ty).is_some()
         {
             subtree_types.insert(ty.to_owned());
-            descendants.push(snapshot_table(engine, &table.table)?);
+            descendants.push((
+                previous.tables(ty)?.len(),
+                snapshot_table(engine, &table.table, &mut budget)?,
+            ));
+            let next = candidate.table(ty)?;
+            for key in &table.subtype_keys {
+                if next
+                    .subtype_keys
+                    .iter()
+                    .any(|retained| retained.table == key.table)
+                {
+                    keys.push(snapshot_table(engine, &key.table, &mut budget)?);
+                }
+            }
         }
     }
     let mut links = Vec::new();
@@ -552,13 +578,23 @@ fn snapshot_dependents<E: SqlEngine>(
         if subtree_types.contains(link.source.as_str())
             || subtree_types.contains(link.target.as_str())
         {
-            links.push(snapshot_table(engine, &link.table)?);
+            links.push(snapshot_table(engine, &link.table, &mut budget)?);
         }
     }
+    descendants.sort_by_key(|(depth, _)| *depth);
+    let descendants = descendants
+        .into_iter()
+        .map(|(_, table)| table)
+        .chain(keys)
+        .collect();
     Ok((descendants, links))
 }
 
-fn snapshot_table<E: SqlEngine>(engine: &E, table: &str) -> Result<TableSnapshot, CellError> {
+fn snapshot_table<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    budget: &mut (i64, i64),
+) -> Result<TableSnapshot, CellError> {
     let columns: Vec<String> = engine
         .query("SELECT \"name\" FROM pragma_table_info(?1)", params![table])?
         .into_iter()
@@ -574,8 +610,12 @@ fn snapshot_table<E: SqlEngine>(engine: &E, table: &str) -> Result<TableSnapshot
     let quoted = columns
         .iter()
         .map(|col| quote_identifier(col))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect::<Vec<_>>();
+    let (rows, bytes) = snapshot_size(engine, table, &quoted)?;
+    budget.0 = budget.0.saturating_add(rows);
+    budget.1 = budget.1.saturating_add(bytes);
+    check_snapshot_size(table, budget.0, budget.1)?;
+    let quoted = quoted.join(", ");
     let rows = engine.query(
         &format!("SELECT {quoted} FROM {}", quote_identifier(table)),
         params![],

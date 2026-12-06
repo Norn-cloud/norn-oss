@@ -621,7 +621,7 @@ fn law_types_and_absent_bindings_fail_closed() {
 }
 
 #[test]
-fn law_link_reads_admit_one_to_one_hop_only() {
+fn law_link_reads_admit_one_hop_on_singular_and_collection_links() {
     let mut values: Vec<Value> = serde_json::from_str(RECORDS).expect("entities");
     values[0]["payload"]["objectType"]["links"] =
         json!([ir::link("ticket", "erpnext.Request", "one", "many")]);
@@ -693,13 +693,7 @@ fn law_link_reads_admit_one_to_one_hop_only() {
         "sum(map(self.requests as r, 1)) > 0",
     ] {
         let errors = evaluate(None, expression, false);
-        assert!(
-            errors.iter().any(|d| d.code == codes::UNKNOWN_BINDING
-                && d.message
-                    .contains("`self.requests` is a to-many forward link")
-                && d.message.contains("inverse role")),
-            "{expression}: {errors:?}"
-        );
+        assert!(errors.is_empty(), "{expression}: {errors:?}");
     }
 }
 

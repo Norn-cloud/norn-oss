@@ -15,6 +15,7 @@ type Page = (Vec<Row>, Vec<RuntimeValue>);
 pub(super) fn project_page(
     feed: &Feed,
     items: &[RuntimeValue],
+    response: &RuntimeValue,
     snapshot_version: u64,
 ) -> Result<Page, PullError> {
     let shape = |reason: String| PullError::Shape {
@@ -26,9 +27,14 @@ pub(super) fn project_page(
     let mut rows = Vec::with_capacity(items.len());
     let mut ids = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let id = item
-            .pointer(&feed.id_path)
-            .ok_or_else(|| shape(format!("an item has no id at {}", feed.id_path)))?;
+        let address;
+        let id = if feed.id_path == "address:" && matches!(feed.paging, Paging::Snapshot { .. }) {
+            address = RuntimeValue::String(snapshot_address(feed, response, index));
+            &address
+        } else {
+            item.pointer(&feed.id_path)
+                .ok_or_else(|| shape(format!("an item has no id at {}", feed.id_path)))?
+        };
         let source_id = scalar_text(id).ok_or_else(|| {
             shape(format!(
                 "the id at {} is not text or a number",
@@ -38,10 +44,14 @@ pub(super) fn project_page(
         let version = if matches!(feed.paging, Paging::Snapshot { .. }) {
             snapshot_version.to_string()
         } else {
-            extract_version(item, &feed.version_path, version_kind, &shape)?
+            extract_version(item, ordering_pointer(feed), version_kind, &shape)?
         };
         let mut payload = BTreeMap::new();
         for (field, pointer) in &feed.fields {
+            if pointer == "source-id:" {
+                payload.insert(field.clone(), RuntimeValue::String(source_id.clone()));
+                continue;
+            }
             match mode {
                 FeedMode::FullSnapshot => {
                     payload.insert(field.clone(), project(item, pointer, index, &shape)?);
@@ -67,6 +77,31 @@ pub(super) fn project_page(
         });
     }
     Ok((rows, ids))
+}
+
+/// A Sheets values response carries its resolved A1 range even for a named
+/// range. Use its absolute row so overlapping reads agree on the same row.
+fn snapshot_address(feed: &Feed, response: &RuntimeValue, index: usize) -> String {
+    if let Some((book, _)) = feed.request.path.rsplit_once("/values/")
+        && let Some(range) = response.get("range").and_then(RuntimeValue::as_str)
+        && let Some((sheet, cells)) = range.rsplit_once('!')
+    {
+        let start = cells.split(':').next().unwrap_or(cells);
+        let digits = start.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '$');
+        let first = if digits.is_empty() {
+            Some(1)
+        } else {
+            digits.parse::<usize>().ok()
+        };
+        if let Some(row) = first.and_then(|n| n.checked_add(index)) {
+            let sheet = sheet
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .unwrap_or(sheet);
+            return format!("{book}/{}!{row}", sheet.replace("''", "'"));
+        }
+    }
+    format!("{}#{}", feed.request.path, index.saturating_add(1))
 }
 
 /// One field of an item: the value at its pointer (`null` when absent), or,
@@ -194,13 +229,37 @@ impl PullProfile {
     }
 }
 
+fn ordering_pointer(feed: &Feed) -> &str {
+    match feed.paging {
+        Paging::Cursor { .. } | Paging::Token { .. } | Paging::LastItem { .. } => feed
+            .version_path
+            .strip_prefix("content:")
+            .unwrap_or(&feed.version_path),
+        Paging::Keyset { .. } | Paging::Snapshot { .. } => &feed.version_path,
+    }
+}
+
 pub(super) fn validate_pointers(feed: &Feed) -> Result<(), PullError> {
-    let mut pointers = vec![feed.items_path.as_str(), feed.id_path.as_str()];
+    if feed.version_path.starts_with("content:")
+        && feed.effective_version_kind() != norn_ir::VersionKind::Uint64
+    {
+        return Err(PullError::Profile(format!(
+            "{}: content revisions require uint64",
+            feed.dataset
+        )));
+    }
+    let mut pointers = vec![feed.items_path.as_str()];
+    if !(matches!(feed.paging, Paging::Snapshot { .. }) && feed.id_path == "address:") {
+        pointers.push(feed.id_path.as_str());
+    }
     if !matches!(feed.paging, Paging::Snapshot { .. }) {
-        pointers.push(&feed.version_path);
+        pointers.push(ordering_pointer(feed));
     }
     pointers.extend(feed.paging.pointers());
     for value in feed.fields.values() {
+        if value == "source-id:" {
+            continue;
+        }
         let pointer = match value.split_once(':') {
             Some(("literal" | "param" | "index", _)) => continue,
             Some(("text" | "json" | "digest" | "epoch-ms", pointer)) => pointer,

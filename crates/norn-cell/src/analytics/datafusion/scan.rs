@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::common::Column;
@@ -152,7 +152,35 @@ where
     F: std::future::Future<Output = Outcome<T>> + Send,
     T: Send,
 {
-    block_on(super::cancellation::interruptible(work))?
+    std::thread::scope(|scope| {
+        let started = std::time::Instant::now();
+        let (finished, wait) = std::sync::mpsc::channel::<()>();
+        let (deadline, expired) = futures::channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("norn-scan-deadline".into())
+            .spawn_scoped(scope, move || {
+                if wait.recv_timeout(SCAN_DEADLINE)
+                    == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
+                    let _ = deadline.send(());
+                }
+            })
+            .map_err(|error| engine_error(error.to_string()))?;
+        let result = block_on(super::cancellation::interruptible(async {
+            futures::pin_mut!(work);
+            match futures::future::select(expired, work).await {
+                futures::future::Either::Left(_) => {
+                    Err(refusal(EXHAUSTED, "a scan ran past its deadline"))
+                }
+                futures::future::Either::Right((outcome, _)) => outcome,
+            }
+        }));
+        drop(finished);
+        if started.elapsed() >= SCAN_DEADLINE {
+            return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
+        }
+        result?
+    })
 }
 
 async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
@@ -196,10 +224,10 @@ pub(super) fn stream(
     plan: Plan,
     each: &mut (dyn FnMut(&RecordBatch) -> Outcome<()> + Send),
 ) -> Outcome<()> {
+    let started = std::time::Instant::now();
     let ctx = context(tenant, threads);
     let plan = resolve(tenant, plan)?;
-    let started = Instant::now();
-    block_on(super::cancellation::interruptible(async move {
+    run(async move {
         let Some(frame) = frame(&ctx, plan).await? else {
             return Ok(());
         };
@@ -215,13 +243,13 @@ pub(super) fn stream(
                     "a scan decodes more than the memory bound",
                 ));
             }
-            if started.elapsed() > SCAN_DEADLINE {
+            if started.elapsed() >= SCAN_DEADLINE {
                 return Err(refusal(EXHAUSTED, "a scan ran past its deadline"));
             }
             each(&batch)?;
         }
         Ok(())
-    }))?
+    })
 }
 
 /// Drive `future` on a current-thread runtime of its own, on a thread of its

@@ -38,6 +38,8 @@
 //! Link properties are not part of `norn.expr.env/1`: a traversal yields the
 //! target record only.
 
+mod inverses;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -1189,66 +1191,7 @@ impl<'d, 'e> Derivation<'d, 'e> {
             records.insert(name.to_owned(), record);
         }
 
-        let ancestry = if declared_links
-            .iter()
-            .any(|declared| declared.link.inverse.is_some())
-        {
-            self.interface_ancestry()
-        } else {
-            BTreeMap::new()
-        };
-        let inherits = |interface: &str, target: &str| {
-            ancestry
-                .get(interface)
-                .is_some_and(|names| names.contains(target))
-        };
-
-        for declared in &declared_links {
-            let Some(inverse) = &declared.link.inverse else {
-                continue;
-            };
-            let target = declared.link.target.as_str();
-            let ty = multiplicity_type(
-                declared.link.cardinality.from,
-                false,
-                Type::Record(declared.source.to_owned()),
-            );
-            let field = Field {
-                ty,
-                source: FieldSource::Inverse {
-                    link: format!("{}.{}", declared.source, declared.link.id.as_str()),
-                },
-            };
-            let holders: Vec<&str> = std::iter::once(target)
-                .chain(chains.iter().filter_map(|(name, chain)| {
-                    let reaches = chain.iter().any(|def| {
-                        def.name.as_str() == target
-                            || def
-                                .implements
-                                .iter()
-                                .any(|interface| inherits(interface.as_str(), target))
-                    });
-                    (reaches && *name != target).then_some(*name)
-                }))
-                .chain(
-                    self.interfaces
-                        .keys()
-                        .filter(|name| **name != target && inherits(name, target))
-                        .copied(),
-                )
-                .collect();
-            for holder in holders {
-                if let Some(record) = records.get_mut(holder) {
-                    insert_field(
-                        self.errors,
-                        holder,
-                        &mut record.fields,
-                        inverse.as_str(),
-                        field.clone(),
-                    );
-                }
-            }
-        }
+        self.insert_inverses(&declared_links, &chains, &mut records);
         self.enrich_intersections(&records);
         records.extend(self.value_records);
         let owners = crate::check::units::collect_decimal_binding_owners(

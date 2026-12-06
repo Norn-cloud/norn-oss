@@ -94,6 +94,9 @@ fn octagon_catches_contradictory_guards_intervals_and_underflows() {
     ] {
         assert_eq!(super::law_lock::rational_satisfiable(expr), Ok(sat));
     }
+    let concat = "input.a + input.b != input.b + input.a";
+    let unknown = std::collections::BTreeSet::new();
+    assert!(super::law_lock::declared_guard_satisfiable(concat, &unknown, &unknown).is_err());
     let mut intervals = OctagonDomain::with_vars(&["a_s", "a_e", "b_s", "b_e"]).unwrap();
     let (a_s, a_e, b_s, b_e) = (
         intervals.lookup_var("a_s").unwrap(),
@@ -413,13 +416,8 @@ fn predicate_law(id: &str, expr: &str, condition: Option<&str>) -> LawIR {
         "modality": {"kind": "always"},
         "response": {"kind": "predicate", "expression": expr}
     });
-    if let Some(cond) = condition
-        && let Some(obj) = doc.as_object_mut()
-    {
-        obj.insert(
-            "condition".to_owned(),
-            serde_json::Value::String(cond.to_owned()),
-        );
+    if let Some(cond) = condition {
+        doc["condition"] = cond.into();
     }
     serde_json::from_value(doc).unwrap()
 }
@@ -485,17 +483,19 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
         predicate_law("law.weaker", "self.amount <= 500", None),
         predicate_law("law.removed", "self.amount >= 0", None),
         predicate_law("law.unknown", "self.a * self.b <= 10", None),
+        predicate_law("law.concat", "self.a + self.b == self.b + self.a", None),
     ];
     let new_laws = vec![
         predicate_law("law.kept", "self.amount <= 500", None),
         predicate_law("law.weaker", "self.amount <= 500", Some("self.tier <= 1")),
         predicate_law("law.added", "self.spend <= 200", None),
         predicate_law("law.unknown", "self.a * self.b <= 5", None),
+        predicate_law("law.concat", "true", None),
     ];
 
     let blocked = check_law_set_lock(&old_laws, &new_laws);
     assert!(!blocked.is_admitted());
-    let blocked_ids = ["law.removed", "law.unknown", "law.weaker"];
+    let blocked_ids = ["law.concat", "law.removed", "law.unknown", "law.weaker"];
     assert_eq!(blocked.blocking_law_ids, blocked_ids);
     let statuses: BTreeMap<&str, &LawSetEntryStatus> = blocked
         .entries
@@ -520,10 +520,9 @@ fn law_set_lock_tracks_all_statuses_and_requires_explicit_approval() {
             ..
         }
     ));
-    assert!(matches!(
-        statuses["law.unknown"],
-        LawSetEntryStatus::Unknown { .. }
-    ));
+    for id in ["law.concat", "law.unknown"] {
+        assert!(matches!(statuses[id], LawSetEntryStatus::Unknown { .. }));
+    }
 
     let approvals = blocked_ids
         .into_iter()

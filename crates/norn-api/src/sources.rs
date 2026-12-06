@@ -916,9 +916,8 @@ fn drain<E: SqlEngine>(host: &DevHost<E>, run: &mut Run, now_ms: u64) -> Result<
             capture::ActiveCapture::DisputeFallback { advance, .. } => Some(advance),
         };
         if let (Some(pull), Some(advance)) = (run.pull.as_mut(), advance) {
-            let raw = advance
-                .state
-                .cursor_json()
+            let raw = pull
+                .confirmed_cursor_json(&advance)
                 .map_err(|error| fail("source.ingest", error.to_string()))?;
             run.committed_cursor_json
                 .insert(advance.dataset.clone(), raw);

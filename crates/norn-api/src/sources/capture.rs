@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::pull::BoundCursor;
 use norn_cell::MappingOutcome;
 use norn_cell::engine::SqlEngine;
 use norn_cell::source_cursor::{
@@ -228,13 +229,31 @@ pub(super) type LoadedWatermarks = (CursorCheckpoints, EncodedCursors, bool);
 type CursorCheckpoints = BTreeMap<String, SourceCursor>;
 type EncodedCursors = BTreeMap<String, String>;
 
+fn source_binding(config: &ConnectionConfig, profile: &PullProfile) -> Result<String, Failure> {
+    let identity = norn_ir::canonical::canonical_json_of(&(
+        &config.system,
+        &config.connector,
+        &config.base_url,
+        &config.instance,
+        &config.parameters,
+        &config.headers,
+        profile,
+    ))
+    .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
+    Ok(crate::uploads::sha256_hex(&identity))
+}
+
 fn decode_cursors(
     cursors: BTreeMap<String, SourceCursorRecord>,
 ) -> Result<(CursorCheckpoints, EncodedCursors), Failure> {
     let mut parsed = BTreeMap::new();
     let mut raw_cursors = BTreeMap::new();
     for (dataset, record) in cursors {
-        let cursor = SourceCursor::from_cursor_json(&record.cursor_json).map_err(|error| {
+        let bound = serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json).ok();
+        let raw = bound
+            .as_ref()
+            .map_or(record.cursor_json.as_str(), |stored| stored.cursor.get());
+        let cursor = SourceCursor::from_cursor_json(raw).map_err(|error| {
             fail(
                 "source.ingest",
                 format!("invalid stored cursor for {dataset}: {error}"),
@@ -289,7 +308,7 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
     host: &DevHost<E>,
     config: &ConnectionConfig,
     lease: &SourceLease,
-    expected_binding: &str,
+    (expected_binding, source_binding): (&str, &str),
     known: Option<BTreeMap<String, Watermark>>,
     has_pending: bool,
     now_ms: u64,
@@ -317,10 +336,16 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
         && host
             .legacy_cursors_match_mapping_binding(connection_id, &config.mapping, expected_binding)
             .unwrap_or(false);
-    let proven_match = match bound_mapping.as_deref() {
-        Some(bound) => bound == expected_binding,
-        None => legacy_revision_matches,
-    };
+    let source_matches = !cursors.is_empty()
+        && cursors.values().all(|record| {
+            serde_json::from_str::<BoundCursor<'_>>(&record.cursor_json)
+                .is_ok_and(|stored| stored.binding == source_binding)
+        });
+    let proven_match = source_matches
+        && match bound_mapping.as_deref() {
+            Some(bound) => bound == expected_binding,
+            None => legacy_revision_matches,
+        };
     let has_prior_state =
         !cursors.is_empty() || bound_mapping.is_some() || stored_mapping.is_some() || has_pending;
     if has_prior_state && !proven_match {
@@ -354,19 +379,14 @@ pub(super) fn load_and_seed_watermarks<E: SqlEngine>(
     if bound_mapping.is_some() {
         return Ok((BTreeMap::new(), BTreeMap::new(), false));
     }
-    let legacy = if legacy_revision_matches {
-        legacy_connection_watermarks(host, connection_id)
-            .or(known)
-            .unwrap_or_default()
-    } else {
-        known.unwrap_or_default()
-    };
+    let legacy = known.unwrap_or_default();
     let mut encoded = BTreeMap::new();
     for (dataset, watermark) in &legacy {
-        let cursor_json = watermark
+        let cursor = watermark
             .cursor_json()
+            .and_then(|raw| BoundCursor::encode(source_binding.to_owned(), &raw))
             .map_err(|e| fail("source.ingest", e.to_string()))?;
-        encoded.insert(dataset.clone(), cursor_json);
+        encoded.insert(dataset.clone(), cursor);
     }
     bind_mapping(host, connection_id, mapping, lease, now_ms, &encoded)?;
     let cursors = legacy
@@ -457,35 +477,19 @@ fn reported_mapping_id<E: SqlEngine>(
     config.mapping.clone()
 }
 
-fn legacy_connection_watermarks<E: SqlEngine>(
-    host: &DevHost<E>,
-    connection_id: &str,
-) -> Option<BTreeMap<String, Watermark>> {
-    host.host_object(CONNECTION_TYPE, connection_id)
-        .ok()
-        .flatten()
-        .and_then(|object| {
-            object
-                .get("watermark")
-                .and_then(RuntimeValue::as_str)
-                .map(str::to_owned)
-        })
-        .and_then(|text| serde_json::from_str::<BTreeMap<String, Watermark>>(&text).ok())
-}
-
 /// Build the atomic [`CursorAdvanceSpec`] for one complete accepted page,
 /// preserving exact stored `expected_previous_cursor` bytes when present.
 pub(super) fn cursor_advance_spec(
     config: &ConnectionConfig,
     lease: &SourceLease,
+    source_binding: &str,
     pending: &CursorAdvance,
     committed_cursor_json: &BTreeMap<String, String>,
     now_ms: u64,
 ) -> Result<CursorAdvanceSpec, Failure> {
     let expected_previous_cursor = committed_cursor_json.get(&pending.dataset).cloned();
     let next_cursor = pending
-        .state
-        .cursor_json()
+        .bound_json(source_binding)
         .map_err(|e| fail("source.ingest", e.to_string()))?;
     Ok(CursorAdvanceSpec {
         connection_id: config.id.clone(),
@@ -577,28 +581,53 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
     turn: &mut CaptureTurn<'_>,
 ) -> Result<(Option<ActiveCapture>, CursorAdvance), Failure> {
     let recorded_at = norn_ir::provenance::UtcTimestamp(rfc3339(turn.now_ms));
-    let batch = accepted
-        .rows
-        .iter()
-        .map(|row| {
-            observation(profile, row, turn.now_ms).map(|raw| {
-                (
-                    raw,
-                    MappingInput {
-                        mapping: config.mapping.clone(),
-                        dataset: row.dataset.clone(),
-                        connector_instance: config.instance.clone(),
-                        partition: row.dataset.clone(),
-                        recorded_at: recorded_at.clone(),
-                    },
+    let mut batch = Vec::<(norn_kernel::Observed<RuntimeValue>, MappingInput)>::new();
+    let mut positions = BTreeMap::<&str, usize>::new();
+    let mutable = crate::pull_feed::content_revisions(profile, &accepted.dataset);
+    for row in &accepted.rows {
+        let retained;
+        let prior = if !mutable {
+            None
+        } else if let Some((raw, _)) = positions
+            .get(row.source_id.as_str())
+            .and_then(|i| batch.get(*i))
+        {
+            Some(&raw.input)
+        } else {
+            retained = host
+                .cell()
+                .map_err(|e| fail("source.ingest", e.message))?
+                .store()
+                .read()
+                .latest_source_record(
+                    &config.instance,
+                    &row.dataset,
+                    &profile.source,
+                    &row.source_id,
                 )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| fail("source.seal", e))?;
+                .map_err(|e| fail("source.ingest", e.to_string()))?;
+            retained.as_ref()
+        };
+        let raw = crate::pull_feed::seal_observation(profile, row, turn.now_ms, prior)
+            .map_err(|e| fail("source.seal", e))?;
+        if mutable {
+            positions.insert(&row.source_id, batch.len());
+        }
+        batch.push((
+            raw,
+            MappingInput {
+                mapping: config.mapping.clone(),
+                dataset: row.dataset.clone(),
+                connector_instance: config.instance.clone(),
+                partition: row.dataset.clone(),
+                recorded_at: recorded_at.clone(),
+            },
+        ));
+    }
     let spec = cursor_advance_spec(
         config,
         turn.lease,
+        &source_binding(config, profile)?,
         &accepted.advance,
         turn.committed_cursor_json,
         turn.now_ms,
@@ -904,11 +933,12 @@ pub(super) fn begin<E: SqlEngine>(
         run.auth = auth_headers(&payload, secrets, config)?;
     }
     let pending = load_pending_captures(host, &config.id)?;
+    let identity = source_binding(config, &profile)?;
     let (cursors, raw_cursors, drain_only) = load_and_seed_watermarks(
         host,
         config,
         &lease,
-        &expected_binding,
+        (&expected_binding, &identity),
         known,
         !pending.is_empty(),
         now_ms,
@@ -928,15 +958,7 @@ pub(super) fn begin<E: SqlEngine>(
     let first = if drain_only {
         None
     } else {
-        let identity =
-            norn_ir::canonical::canonical_json_of(&(&config.base_url, &config.instance, &profile))
-                .map_err(|error| fail("source.profile_invalid", error.to_string()))?;
-        let mut pull = Pull::resume(
-            profile,
-            cursors,
-            crate::uploads::sha256_hex(&identity),
-            Limits::default(),
-        );
+        let mut pull = Pull::resume(profile, cursors, identity, Limits::default());
         let request = pull.next_request();
         run.pull = Some(pull);
         request

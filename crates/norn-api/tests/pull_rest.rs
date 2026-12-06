@@ -29,7 +29,7 @@ use norn_cell::analytics::{
     EngineCapabilities, LandRequest, LandResponse, LandedFile, LoadResponse, StoreRequest,
     dataset_cache_id,
 };
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{NativeEngine, SqlEngine};
 
 use norn_cell::{CellStore, InstalledDefinitionInput, Model};
 
@@ -42,25 +42,21 @@ use std::sync::{Arc, Mutex, OnceLock};
 const REC_AT: &str = "2026-11-12T12:00:00Z";
 const T0: u64 = 1_794_484_800_000;
 const HOSTS: &str = "erpnext.example,odoo.example";
-const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}},{"id":"odoo.rest","system":"odoo","label":"Odoo REST","connector":"odoo.rest.connector","mapping":"odoo.rest.mapping","instance":"sandbox","baseUrl":"http://odoo.example:8069","orgId":"org_demo","environmentId":"dev","secretRefs":["odoo_rest_api_key"]}]"#;
+pub(super) const CFG: &str = r#"[{"id":"erpnext.rest","system":"erpnext","label":"ERPNext REST","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"org_demo","environmentId":"dev","secretRefs":["erpnext_rest_token"],"headers":{"X-Frappe-Site-Name":"frontend"}},{"id":"odoo.rest","system":"odoo","label":"Odoo REST","connector":"odoo.rest.connector","mapping":"odoo.rest.mapping","instance":"sandbox","baseUrl":"http://odoo.example:8069","orgId":"org_demo","environmentId":"dev","secretRefs":["odoo_rest_api_key"]}]"#;
 const MARK_ENT: &str = r#"{"irVersion":"0.1","artifactId":"upload.markings.entity","kind":"entity","namespace":"upload","name":"Markings","version":"0.1.0","lifecycle":"draft","scope":{},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact","severity":"high","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
 const LAW_ENT: &str = r#"{"artifactId":"upload.items.qty_nonnegative.law","kind":"law","dependencies":[{"artifactId":"upload.Items.entity","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","lifecycle":"active","name":"qty_nonnegative","namespace":"upload","provenance":{"source":"system"},"scope":{},"version":"0.1.0","payload":{"id":"qty_nonnegative","lawVersion":"0.1","modality":{"kind":"always"},"owner":"upload","provenance":{"source":"system"},"rationale":"qty_nonnegative","response":{"kind":"predicate","expression":"self.qty >= 0"},"scope":{"objectTypes":["upload.Items"],"root":{"kind":"entity","id":"upload.Items"}},"severity":"error","subject":"upload.Items"}}"#;
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn arts() -> Vec<ArtifactEnvelope> {
-    rest::artifacts().unwrap()
+    rest::artifacts().expect("artifacts")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn prof(s: &str) -> PullProfile {
-    rest::profile(s).unwrap()
+pub(super) fn profile_of(s: &str) -> PullProfile {
+    rest::profile(s).expect("profile")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn rec(s: &str) -> rest::RecordedPages {
-    rest::recorded(s).unwrap()
+pub(super) fn recorded_pages(s: &str) -> rest::RecordedPages {
+    rest::recorded(s).expect("recording")
 }
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn empty(p: &PullProfile, ds: &str) -> Value {
-    rest::empty_page(p, ds).unwrap()
+pub(super) fn empty_page(p: &PullProfile, ds: &str) -> Value {
+    rest::empty_page(p, ds).expect("empty page")
 }
 fn sq() -> ScopeQuery {
     ScopeQuery {
@@ -92,17 +88,16 @@ fn txt<'a>(o: &'a RuntimeObject, f: &str) -> Option<&'a str> {
     o.get(f).and_then(RuntimeValue::as_str)
 }
 
-#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
 fn feed_for<'a>(profile: &'a PullProfile, request: &HttpRequest) -> &'a str {
     let feed = profile
         .feeds
         .iter()
         .find(|feed| request.url.contains(feed.request.path.as_str()));
-    &feed.unwrap().dataset
+    &feed.expect("matching feed").dataset
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn sync<E: norn_cell::engine::SqlEngine>(
+fn sync<E: SqlEngine>(
     host: &DevHost<E>,
     sources: &mut Sources,
     id: &str,
@@ -110,8 +105,12 @@ fn sync<E: norn_cell::engine::SqlEngine>(
     now: u64,
 ) -> (RunSummary, Vec<HttpRequest>) {
     let system = id.split_once('.').unwrap().0;
-    let profile = prof(system);
-    let mut pages = if replay { rec(system) } else { BTreeMap::new() };
+    let profile = profile_of(system);
+    let mut pages = if replay {
+        recorded_pages(system)
+    } else {
+        BTreeMap::new()
+    };
     let mut sent = Vec::new();
     let mut step = sources.step(host, id, None, now);
     loop {
@@ -122,7 +121,7 @@ fn sync<E: norn_cell::engine::SqlEngine>(
                 let dataset = feed_for(&profile, &request);
                 let (status, page) = pages
                     .remove(dataset)
-                    .unwrap_or_else(|| (200, empty(&profile, dataset)));
+                    .unwrap_or_else(|| (200, empty_page(&profile, dataset)));
                 sent.push(request);
                 Some((status, page.to_string()))
             }
@@ -149,11 +148,7 @@ fn request(step: Step) -> HttpRequest {
 }
 
 #[allow(clippy::unwrap_used, reason = "fixed test fixture")]
-fn record<E: norn_cell::engine::SqlEngine>(
-    host: &DevHost<E>,
-    kind: &str,
-    id: &str,
-) -> RuntimeObject {
+pub(super) fn record<E: SqlEngine>(host: &DevHost<E>, kind: &str, id: &str) -> RuntimeObject {
     host.host_object(kind, id).unwrap().unwrap()
 }
 
@@ -165,10 +160,79 @@ fn assert_fields(object: &RuntimeObject, fields: &[(&str, &str)]) {
 
 fn assert_sync_failure(summary: &RunSummary, code: &str) {
     assert_eq!(summary.outcome, "failed");
-    assert_eq!(
-        summary.error.as_ref().map(|error| error.0.as_str()),
-        Some(code)
+    let error = summary.error.as_ref().expect("failed run");
+    assert_eq!(error.0, code);
+}
+
+#[test]
+#[allow(clippy::unwrap_used, reason = "fixed test fixture")]
+fn connector_packs_preserve_record_identity_and_cursor_progress() {
+    use norn_api::pull::{Limits, Pull, PullError, observation};
+    let profile = |path: &str| {
+        let bytes = std::fs::read(root().join(path)).unwrap();
+        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
+        PullProfile::from_connector(&artifact["payload"])
+            .unwrap()
+            .unwrap()
+    };
+    let accept = |profile, body: Value| {
+        let mut pull = Pull::new(profile, BTreeMap::new(), Limits::default());
+        pull.next_request().unwrap();
+        pull.accept(200, body.to_string().as_bytes()).unwrap().rows
+    };
+    let messaging =
+        profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
+    let page = br#"{"messages":[],"response_metadata":{"next_cursor":"expired"}}"#;
+    let dataset = messaging.feeds[0].dataset.clone();
+    let mut watermark = messaging.feeds[0].initial.clone();
+    watermark.version = "123".into();
+    for max_pages in [1, 3] {
+        let limits = Limits {
+            max_pages,
+            ..Limits::default()
+        };
+        let known = [(dataset.clone(), watermark.clone())].into();
+        let mut pull = Pull::new(messaging.clone(), known, limits);
+        let start = pull.next_request().unwrap().path;
+        let result = pull.accept(200, page);
+        if max_pages == 1 {
+            assert!(matches!(result, Err(PullError::Bound { .. })));
+        } else {
+            pull.confirm(&result.unwrap().advance);
+            assert!(pull.next_request().unwrap().path.contains("cursor=expired"));
+            let reset = pull.accept(200, br#"{"ok":false}"#).unwrap();
+            pull.confirm(&reset.advance);
+            assert_eq!(pull.watermarks()[&dataset], watermark);
+            assert_eq!(pull.next_request().unwrap().path, start);
+        }
+    }
+    let stripe = profile("registry/packs/stripe/artifacts/stripe.connector.json");
+    let event = |customer| {
+        let page =
+            json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
+        let row = accept(stripe.clone(), page).remove(0);
+        assert_eq!(row.source_id, "ch_1");
+        observation(&stripe, &row, 99).unwrap().id
+    };
+    assert_eq!(event(None), event(None));
+    assert_ne!(event(None), event(Some("cus_1")));
+    let mut sheets = profile("registry/packs/google-sheets/artifacts/sheets.connector.json");
+    let feed = &mut sheets.feeds[0];
+    feed.request.path = "/v4/spreadsheets/book/values/Sheet1!A10:B11".into();
+    feed.fields.retain(|_, ptr| !ptr.starts_with("param:"));
+    let rows = accept(
+        sheets,
+        json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}),
     );
+    assert!(rows[0].source_id.ends_with("book/Sheet1!10"));
+    assert!(rows[1].source_id.ends_with("book/Sheet1!11"));
+    for row in rows {
+        let read = |key| row.payload.get(key).and_then(RuntimeValue::as_str);
+        assert_eq!(
+            (read("id"), read("row_key")),
+            (Some(row.source_id.as_str()), Some("dup"))
+        );
+    }
 }
 
 #[test]
@@ -185,13 +249,11 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     claim(&mut manual, ERP, T0).unwrap();
     assert_eq!(claim(&mut manual, ERP, T0 + 1), Err(ClaimError::Running));
     let (summary, requests) = sync(&host, &mut manual, ERP, true, T0);
-    assert_eq!(summary.outcome, "ok");
+    assert_eq!(summary.outcome, "ok", "{:?}", summary.error);
     assert!(summary.rows_read > 0 && summary.rows_landed == summary.rows_read);
     for req in requests {
-        assert!(
-            req.url
-                .starts_with("http://erpnext.example:8000/api/resource/")
-        );
+        let prefix = "http://erpnext.example:8000/api/resource/";
+        assert!(req.url.starts_with(prefix));
         for (key, value) in [
             ("Authorization", "token key:secret"),
             ("X-Frappe-Site-Name", "frontend"),
@@ -214,6 +276,10 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     assert_eq!(replay.outcome, "ok");
     assert!(requests[0].url.contains(&encoded));
 
+    let mut rebound = srcs_in(&cell_scope(), &CFG.replace("frontend", "other-site"));
+    claim(&mut rebound, ERP, later + RUN_LEASE_MS).unwrap();
+    let first = request(rebound.step(&host, ERP, None, later + RUN_LEASE_MS));
+    assert!(!first.url.contains(&encoded));
     let host = self::host();
     let mut schedule = srcs();
     let mut ran = BTreeSet::new();
@@ -223,13 +289,8 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
         let run = record(&host, "source.SyncRun", &summary.run);
         assert!(ran.insert(id.clone()));
         assert_eq!(summary.outcome, "ok");
-        assert_fields(
-            &run,
-            &[
-                ("run_by", &format!("connection:{id}")),
-                ("trigger", "schedule"),
-            ],
-        );
+        let principal = format!("connection:{id}");
+        assert_fields(&run, &[("run_by", &principal), ("trigger", "schedule")]);
     }
     assert_eq!(ran, BTreeSet::from([ERP.into(), ODOO.into()]));
     assert!(schedule.due(T0 + 60_000).is_none());
@@ -258,7 +319,9 @@ fn sync_pacing_and_claims_fence_live_leases() {
     claim(&mut paced, ODOO, "user:a", T0).unwrap();
     paced.pace(ODOO, 3);
     let req = request(paced.step(&host, ODOO, None, T0));
-    let (status, page) = rec("odoo").remove(feed_for(&prof("odoo"), &req)).unwrap();
+    let (status, page) = recorded_pages("odoo")
+        .remove(feed_for(&profile_of("odoo"), &req))
+        .unwrap();
     assert!(page["records"].as_array().unwrap().len() > 3);
     assert_eq!(paced.mapped(ODOO), 0);
     let body = page.to_string();
@@ -296,25 +359,25 @@ fn sync_pacing_and_claims_fence_live_leases() {
 fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
     let theirs = |o: &CellScope, refs: &[&str]| -> String {
         let mut c: Vec<Value> = serde_json::from_str(CFG).unwrap();
-        let entry = format!(
-            r#"{{"id":"erpnext.other","system":"erpnext","label":"Theirs","connector":"erpnext.rest.connector","mapping":"erpnext.rest.mapping","instance":"sandbox","baseUrl":"http://erpnext.example:8000","orgId":"{}","environmentId":"{}","secretRefs":{}}}"#,
-            o.org_id,
-            o.environment_id,
-            serde_json::to_string(refs).unwrap()
-        );
-        c.push(serde_json::from_str(&entry).unwrap());
+        let mut entry = c[0].clone();
+        for (key, value) in [
+            ("id", "erpnext.other"),
+            ("label", "Theirs"),
+            ("orgId", &o.org_id),
+            ("environmentId", &o.environment_id),
+        ] {
+            entry[key] = json!(value);
+        }
+        entry["secretRefs"] = json!(refs);
+        entry.as_object_mut().unwrap().remove("headers");
+        c.push(entry);
         Value::Array(c).to_string()
     };
-    for other in [
-        CellScope {
-            org_id: "org_other".into(),
-            environment_id: "dev".into(),
-        },
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "prod".into(),
-        },
-    ] {
+    for (org, stage) in [("org_other", "dev"), ("org_demo", "prod")] {
+        let other = CellScope {
+            org_id: org.into(),
+            environment_id: stage.into(),
+        };
         let (cfg, h) = (theirs(&other, &[]), host_in(&arts(), other.clone()));
         let mut prev = None;
         for (man, tr, act) in [
@@ -322,13 +385,10 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             (false, "schedule", "connection:erpnext.other"),
         ] {
             let mut sel = srcs_in(&other, &cfg);
-            assert_eq!(
-                sel.connections()
-                    .iter()
-                    .map(|c| c.id.as_str())
-                    .collect::<Vec<_>>(),
-                ["erpnext.other"]
-            );
+            let [only] = sel.connections() else {
+                panic!("expected one scoped connection")
+            };
+            assert_eq!(only.id, "erpnext.other");
             if man {
                 assert_eq!(
                     sel.claim("erpnext.rest", Trigger::Manual, act, T0),
@@ -360,8 +420,9 @@ fn scope_isolation_config_validation_page_size_and_restored_schedule_laws() {
             assert_sync_failure(&done(fgn.step(&h, &fid, None, T0)), "source.scope_mismatch");
         }
         let shared = theirs(&other, &["erpnext-rest-token"]);
+        let config = Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS);
         assert!(
-            Sources::with_allowed_hosts(&other, &shared, &secrets(), HOSTS)
+            config
                 .unwrap_err()
                 .contains("NORN_SECRET_ERPNEXT_REST_TOKEN")
         );
@@ -492,6 +553,7 @@ impl Authorizer for UploadsOnly {
     }
 }
 
+#[derive(Default)]
 struct MockUploads {
     issued: bool,
     signed: Mutex<usize>,
@@ -500,13 +562,7 @@ impl MockUploads {
     fn one() -> Self {
         Self {
             issued: true,
-            signed: Mutex::new(0),
-        }
-    }
-    fn none() -> Self {
-        Self {
-            issued: false,
-            signed: Mutex::new(0),
+            ..Self::default()
         }
     }
 }
@@ -725,18 +781,12 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
             && m.manifest.data.rows == 3
             && m.manifest.held.rows == 1
     );
-    assert_eq!(
-        m.manifest.data.uri,
-        format!(
-            "s3://uploads/datasets/{}/upload.Items/{}.parquet",
-            dataset_host.scope().key(),
-            "cd".repeat(32)
-        )
-    );
-    assert_eq!(
-        m.manifest.load,
-        dataset_cache_id(&m.manifest.table, &"cd".repeat(32), &"ef".repeat(32))
-    );
+    let scope = dataset_host.scope().key();
+    let data = "cd".repeat(32);
+    let path = format!("s3://uploads/datasets/{scope}/upload.Items/{data}.parquet");
+    assert_eq!(m.manifest.data.uri, path);
+    let load = dataset_cache_id(&m.manifest.table, &data, &"ef".repeat(32));
+    assert_eq!(m.manifest.load, load);
     let (landed, stored) = (eng.landed.lock().unwrap(), eng.stored.lock().unwrap());
     assert!(
         landed.len() == 1
@@ -788,13 +838,9 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         let exp = map_pin(&rev_h);
         let acc = load_items(&rev_h, &stable, "u1", None).unwrap();
         let cur = current_manifest(&rev_h, "upload.Items").unwrap().unwrap();
-        assert!(
-            cur.hash == acc.manifest
-                && (
-                    cur.manifest.pins.definitions_version,
-                    cur.manifest.pins.mapping
-                ) == exp
-        );
+        let pins = cur.manifest.pins;
+        assert_eq!(cur.hash, acc.manifest);
+        assert_eq!((pins.definitions_version, pins.mapping), exp);
         if rev == 12 {
             break;
         }
@@ -810,34 +856,12 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         assert!(e.status == 409 && e.code == "dataset.stale_pins");
     }
 
-    let fr = LandResponse {
-        landing: "other".into(),
-        attempt: "a0".into(),
-        load: LoadResponse {
-            load: "l-other".into(),
-            rows: 99,
-            rejected: 0,
-            reasons: BTreeMap::new(),
-            bytes: 1,
-            millis: 1,
-        },
-        data: Some(LandedFile {
-            sha256: "00".repeat(32),
-            rows: 99,
-            bytes: 1,
-        }),
-        held: Some(LandedFile {
-            sha256: "11".repeat(32),
-            rows: 0,
-            bytes: 1,
-        }),
-        valid_time: vec![],
-        findings: BTreeMap::new(),
-        held_by_rules: 0,
-        residue_total: 0,
-        residue: vec![],
-        stored: Some("l-other".into()),
-    };
+    let fr = json!({
+        "landing":"other", "attempt":"a0", "stored":"l-other",
+        "validTime":[], "findings":{}, "heldByRules":0, "residueTotal":0, "residue":[],
+        "load":{"load":"l-other","rows":99,"rejected":0,"reasons":{},"bytes":1,"millis":1},
+        "data":{"sha256":"00".repeat(32),"rows":99,"bytes":1}, "held":{"sha256":"11".repeat(32),"rows":0,"bytes":1}
+    });
     let feng = ThreeAndOne {
         resumed: Mutex::new(Some(EngineAnswer {
             op: "store".into(),
@@ -923,14 +947,13 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
     );
     let run = record(&ah, "source.SyncRun", &format!("upload.items/{T0}"));
     assert_fields(&run, &[("run_by", "loader"), ("outcome", "partial")]);
-    assert_eq!(
-        (
-            run.get("rows_read").and_then(RuntimeValue::as_i64),
-            run.get("rows_landed").and_then(RuntimeValue::as_i64),
-            run.get("rows_quarantined").and_then(RuntimeValue::as_i64)
-        ),
-        (Some(4), Some(3), Some(1))
-    );
+    for (field, count) in [
+        ("rows_read", 4),
+        ("rows_landed", 3),
+        ("rows_quarantined", 1),
+    ] {
+        assert_eq!(run.get(field).and_then(RuntimeValue::as_i64), Some(count));
+    }
 
     let fh = host();
     keep_upload(
@@ -951,7 +974,7 @@ fn dataset_manifest_pin_race_forged_and_authz_laws() {
         T0,
     )
     .unwrap();
-    let (ups, fe_eng) = (MockUploads::none(), ThreeAndOne::default());
+    let (ups, fe_eng) = (MockUploads::default(), ThreeAndOne::default());
     let fe = load_dataset(
         &fh.with_authorizer(UploadsOnly),
         &sq(),
@@ -1044,12 +1067,12 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
         sources.claim(ID, Trigger::Manual, "user:a", now).unwrap();
         sources
     };
-    let profile = prof("odoo");
+    let profile = profile_of("odoo");
     let mut sources = claim(T0);
     sources.pace(ID, 1);
     let first = request(sources.step(&good, ID, None, T0));
     let dataset = feed_for(&profile, &first);
-    let (status, page) = rec("odoo").remove(dataset).unwrap();
+    let (status, page) = recorded_pages("odoo").remove(dataset).unwrap();
     let body = page.to_string();
     assert!(matches!(
         sources.step(&good, ID, Some((status, body.as_bytes())), T0),
@@ -1059,12 +1082,8 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let connection = record(&good, "source.Connection", ID);
     assert_eq!(failed.outcome, "failed");
     assert_eq!(txt(&connection, "watermark"), Some("{}"));
-    assert!(
-        foreign
-            .host_object("source.Connection", ID)
-            .unwrap()
-            .is_none()
-    );
+    let foreign_connection = foreign.host_object("source.Connection", ID).unwrap();
+    assert!(foreign_connection.is_none());
     let retry = request(claim(T0 + 2).step(&foreign, ID, None, T0 + 2));
     assert_eq!((retry.url, retry.body), (first.url, first.body));
 
@@ -1106,7 +1125,7 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
         .find(|feed| feed.dataset == dataset)
         .unwrap();
     let initial: Value = serde_json::from_str(&feed.initial.cursor_json().unwrap()).unwrap();
-    assert_ne!(captured, initial);
+    assert_ne!(captured["cursor"], initial);
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("failed"));
     assert_eq!(txt(&connection, "watermark"), Some("{}"));
@@ -1119,5 +1138,5 @@ fn a_mid_page_ingest_failure_preserves_cursors_and_recovers_captured_rows() {
     let connection = record(&host, "source.Connection", ID);
     assert_eq!(txt(&connection, "status"), Some("ok"));
     let watermark: Value = serde_json::from_str(txt(&connection, "watermark").unwrap()).unwrap();
-    assert_eq!(watermark[dataset], captured);
+    assert_eq!(watermark[dataset], captured["cursor"]);
 }

@@ -1411,13 +1411,8 @@ fn to_many_element(ty: &Type) -> Option<&str> {
     }
 }
 
-/// LAW-LINK-1 / LAW-LINK-MANY-1: a law reads at most one hop: a declared
-/// to-one forward link of its subject and only its target's properties, or a
-/// to-many inverse role (on an interface: a to-many link requirement, which
-/// each implementer meets with an inverse role) and only its sources' own
-/// properties (`sum(map(self.lines, #.amount))`). A to-many forward link of
-/// an object type, a to-one inverse role or a second hop refuses admission
-/// (LAW-LINK-ADMISSION).
+/// A law may read the properties of one forward target or of elements of
+/// a to-many role. Traversing another link needs a separate law.
 fn link_reads(
     law: &LawIR,
     artifact: &ArtifactEnvelope,
@@ -1493,23 +1488,15 @@ fn link_read_refusal(path: &[String], record: &RecordType, env: &ZenTypeEnv) -> 
             )
         });
     }
-    let many =
-        to_many_element(&field.ty).filter(|_| inverse || record.kind == RecordKind::Interface);
-    let Some(element) = many else {
-        return Some(if inverse {
-            format!(
-                "LAW-LINK-MANY-1: `self.{name}` is a to-one inverse role; a law reads an inverse role only when many sources link to the subject"
-            )
-        } else {
-            format!(
-                "LAW-LINK-MANY-1: `self.{name}` is a to-many forward link of an object type; a law sums over the sources of an inverse role (declare the link on the line type, with an inverse role on the document)"
-            )
-        });
+    let Some(element) = to_many_element(&field.ty) else {
+        return Some(format!(
+            "LAW-LINK-MANY-1: `self.{name}` cannot be read as a collection; inverse roles must be to-many"
+        ));
     };
     let member = path.get(1)?;
     second_hop(element, member).then(|| {
         format!(
-            "LAW-LINK-MANY-1: `self.{name}.{member}` is a second hop; a law reads an inverse role's sources' own properties only"
+            "LAW-LINK-MANY-1: `self.{name}.{member}` is a second hop; a law reads only the collection elements' own properties"
         )
     })
 }
@@ -1536,7 +1523,7 @@ fn element_read_refusal(
     let element = to_many_element(&field.ty)?;
     let Some(member) = read.first() else {
         return Some(format!(
-            "LAW-LINK-MANY-1: a closure over `self.{name}` reads a source as a whole; a law reads an inverse role's sources' own properties only (`#.amount`)"
+            "LAW-LINK-MANY-1: a closure over `self.{name}` reads a source as a whole; a law reads only the collection elements' own properties (`#.amount`)"
         ));
     };
     let own = env
@@ -1545,7 +1532,7 @@ fn element_read_refusal(
         .is_some_and(|read| matches!(read.source, FieldSource::Property { .. }));
     (!own).then(|| {
         format!(
-            "LAW-LINK-MANY-1: `self.{name}` elements' `{member}` is a second hop; a law reads an inverse role's sources' own properties only"
+            "LAW-LINK-MANY-1: `self.{name}` elements' `{member}` is a second hop; a law reads only the collection elements' own properties"
         )
     })
 }

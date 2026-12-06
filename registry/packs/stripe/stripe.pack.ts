@@ -240,14 +240,14 @@ export const StripeConnector = Norn.connector({
   },
   pull: {
     source: "stripe",
-    pipeline: "norn-stripe-pull/1",
+    pipeline: "norn-stripe-pull/2",
     feeds: [{
       dataset: "Charge",
-      request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}", "created[gte]": "{{version}}" } },
+      request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}" } },
       itemsPath: "/data",
       paging: { kind: "last_item", size: 100, cursorPath: "/id", hasNextPath: "/has_more" },
       idPath: "/id",
-      versionPath: "/created",
+      versionPath: "content:/created",
       versionKind: "uint64",
       initial: { version: "0", id: null },
       fields: { id: "/id", amount: "/amount", currency: "/currency", status: "/status", customer: "/customer", paid: "/paid", created: "/created" },

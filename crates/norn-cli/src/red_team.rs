@@ -60,39 +60,35 @@ pub(crate) fn check_with_red_team(
             }),
         };
     if let Some(object) = value.as_object_mut() {
-        if let [scope] = verification.as_slice()
-            && let Some(checks) = scope.get("checks").and_then(Value::as_object)
-        {
-            object.extend(checks.clone());
-        } else {
-            for (name, report) in [
-                (
-                    "redTeam",
-                    norn_checker_wasm::analyze_red_team_json(artifacts_json),
+        for (name, report) in [
+            (
+                "structural",
+                norn_checker_wasm::analyze_structural_with_context_json(
+                    artifacts_json,
+                    context_json,
                 ),
-                (
-                    "structural",
-                    norn_checker_wasm::analyze_structural_with_context_json(
-                        artifacts_json,
-                        context_json,
-                    ),
-                ),
-                (
-                    "anchoring",
-                    norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json),
-                ),
-                (
-                    "ontologyLint",
-                    norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json),
-                ),
-            ] {
-                let report = report.map_err(|e| e.to_string())?;
-                object.insert(
-                    name.into(),
-                    serde_json::from_str(&report).map_err(|e| e.to_string())?,
-                );
-            }
+            ),
+            (
+                "anchoring",
+                norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json),
+            ),
+            (
+                "ontologyLint",
+                norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json),
+            ),
+        ] {
+            let report = report.map_err(|e| e.to_string())?;
+            object.insert(
+                name.into(),
+                serde_json::from_str(&report).map_err(|e| e.to_string())?,
+            );
         }
+        let red_team = norn_checker_wasm::analyze_red_team_json(artifacts_json)
+            .map_err(|error| error.to_string())?;
+        object.insert(
+            "redTeam".into(),
+            serde_json::from_str(&red_team).map_err(|error| error.to_string())?,
+        );
         object.insert("obligations".into(), obligations);
         object.insert("verification".into(), Value::Array(verification));
     }

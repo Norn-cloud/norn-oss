@@ -1151,7 +1151,11 @@ fn subtype_composite_keys_track_concrete_rows() {
 fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties() {
     let from_raw = |s: &str| {
         let d: Vec<norn_ir::entity_v2::object::ObjectTypeDef> = serde_json::from_str(s).expect("d");
-        Model::from_definitions(&d, &[]).expect("model")
+        let children: [_; 2] = serde_json::from_value(json!([
+            {"name":"app.Rule","extends":"app.Policy","properties":[]},
+            {"name":"app.Leaf","extends":"app.Rule","properties":[],"identity":[{"name":"title","properties":["title"]}]}
+        ])).expect("descendants");
+        Model::from_definitions(&[d, children.into()].concat(), &[]).expect("model")
     };
     let orig = from_raw(
         r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"app.Policy","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"body","type":{"kind":"text"}}],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
@@ -1163,18 +1167,13 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
     let mut s = seeded(&orig, "ext-v1");
+    let policy = |ty, key, id, title, body| {
+        json_fact(ty, key, json!({ "id":id, "title":title, "body":body }))
+    };
     let rows = vec![
         json_fact("app.Owner", "o-1", json!({"name":"Legal"})),
-        json_fact(
-            "app.Policy",
-            "p-1",
-            json!({"id":"POL-1","title":"Retention","body":"Keep 7y"}),
-        ),
-        json_fact(
-            "app.Policy",
-            "p-2",
-            json!({"id":"POL-2","title":"Access","body":"Least priv"}),
-        ),
+        policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
+        policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
     ];
     let links = vec![add_link("app.Policy", "owner", "p-1", "o-1")];
     seed_batch(&mut s, 2, MAIN_WORLD, rows, links);
@@ -1188,36 +1187,41 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     for ty in ["app.Policy", "gov.Norm"] {
         let p = s.obj(MAIN_WORLD, ty, "p-1").expect("p-1 readable");
         let g = |k| p.values.get(k).and_then(Value::as_str);
-        assert_eq!((p.object_type.as_str(), p.version), ("app.Policy", 1));
+        assert_eq!((p.object_type.as_str(), p.version), ("app.Leaf", 1));
         let got = [g("id"), g("title"), g("body"), g("norm_kind")];
         assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
     }
-    assert!(
-        s.read()
-            .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1")
-            .expect("link")
-            .is_some()
-    );
-    let set = FactChange::Set {
+    let link = s
+        .read()
+        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
+    assert!(link.expect("link").is_some());
+    for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
+        let reader = s.read();
+        assert_eq!(
+            reader
+                .version_as_of(MAIN_WORLD, ty, "p-1", 2)
+                .expect("as of"),
+            1
+        );
+        let v = reader.object_at_version(MAIN_WORLD, ty, "p-1", 1);
+        assert_eq!(
+            v.expect("read").expect("retained").object_type.as_str(),
+            "app.Leaf"
+        );
+    }
+    let duplicate = policy("app.Leaf", "p-3", "POL-3", "Retention", "dup");
+    let conflict = s.commit(&batch(duplicate, 5));
+    assert!(matches!(conflict, Err(CellError::Sqlite(_))));
+    let mut update = writes_batch(SCOPE, 5, vec![]);
+    update.facts.push(FactChange::Set {
         object_type: ObjectTypeName("app.Policy".into()),
         key: "p-1".into(),
         property: PropertyId("body".into()),
         value: Value::from("Keep 10y"),
-    };
-    let batch = CommitBatch {
-        world: MAIN_WORLD.into(),
-        scope: SCOPE.into(),
-        logical_time: 5,
-        facts: vec![set],
-        ..CommitBatch::default()
-    };
-    s.commit(&batch).expect("update");
-    assert_eq!(
-        s.obj(MAIN_WORLD, "app.Policy", "p-1")
-            .expect("updated")
-            .version,
-        2
-    );
+    });
+    s.commit(&update).expect("update");
+    let updated = s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated");
+    assert_eq!(updated.version, 2);
     s.put_at(delete_row("app.Policy", "p-2"), 6);
     assert!(s.obj(MAIN_WORLD, "gov.Norm", "p-2").is_none());
 }

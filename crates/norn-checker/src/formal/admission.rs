@@ -29,6 +29,7 @@ fn conjunction<'a>(expressions: impl IntoIterator<Item = &'a str>) -> String {
 struct Checks<'a> {
     id: &'a str,
     integer_fields: BTreeSet<String>,
+    decimal_fields: BTreeSet<String>,
     boolean_fields: BTreeSet<String>,
     overlaps: BTreeMap<(String, String), bool>,
     out: Vec<Diagnostic>,
@@ -89,8 +90,13 @@ impl Checks<'_> {
         if guard.is_empty() || guard.len() > 4096 {
             return;
         }
-        let decimal = (!guard.contains('/'))
-            .then(|| super::law_lock::declared_guard_satisfiable(guard, &self.integer_fields));
+        let decimal = (!guard.contains('/')).then(|| {
+            super::law_lock::declared_guard_satisfiable(
+                guard,
+                &self.integer_fields,
+                &self.decimal_fields,
+            )
+        });
         let contradiction = if let Some(Ok(sat)) = decimal {
             !sat
         } else {
@@ -160,7 +166,7 @@ impl Checks<'_> {
     }
 
     fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
-        let always = self.required_guards(
+        self.required_guards(
             invariants
                 .iter()
                 .filter(|i| i.classification.is_integrity())
@@ -201,10 +207,7 @@ impl Checks<'_> {
             let mut guards = Vec::new();
             for (j, t) in machine.transitions.iter().enumerate() {
                 let guard = self.required_guards(
-                    t.guards
-                        .iter()
-                        .map(ZenExpression::as_str)
-                        .chain((!always.is_empty()).then_some(always.as_str())),
+                    t.guards.iter().map(ZenExpression::as_str),
                     &format!("{at}/transitions/{j}/guards"),
                 );
                 guards.push(if guard.is_empty() {
@@ -265,6 +268,9 @@ impl Checks<'_> {
                     Some("integer") => {
                         self.integer_fields.insert(field);
                     }
+                    Some("number") => {
+                        self.decimal_fields.insert(field);
+                    }
                     Some("boolean") => {
                         self.boolean_fields.insert(field);
                     }
@@ -291,7 +297,7 @@ impl Checks<'_> {
                 );
                 return;
             }
-            let mut earlier: Vec<(&String, String)> = Vec::new();
+            let mut earlier: Vec<(&String, String, &[RuleConditionV1])> = Vec::new();
             let mut previous: Option<(&str, String)> = None;
             for (i, row) in rows.iter().enumerate() {
                 let at = format!("/payload/decision/rows/{i}/when");
@@ -305,7 +311,10 @@ impl Checks<'_> {
                 };
                 self.dead(&guard, &at);
                 if *hit_policy == RuleHitPolicyV1::Unique {
-                    for (id, other) in &earlier {
+                    for &(id, ref other, conditions) in &earlier {
+                        if disjoint_equalities(&row.when, conditions) {
+                            continue;
+                        }
                         if self.overlap(&guard, other, &at) {
                             self.emit(
                                 OVERLAP,
@@ -315,7 +324,7 @@ impl Checks<'_> {
                             break;
                         }
                     }
-                    earlier.push((&row.row_id, guard));
+                    earlier.push((&row.row_id, guard, row.when.as_slice()));
                 } else {
                     if let Some((id, prior)) = &previous
                         && scaled::check_guard_entailment(&guard, prior) == Ok(true)
@@ -370,6 +379,13 @@ impl Checks<'_> {
     }
 }
 
+fn disjoint_equalities(left: &[RuleConditionV1], right: &[RuleConditionV1]) -> bool {
+    left.iter().any(|condition| {
+        let RuleConditionV1::Eq { field, value } = condition else { return false };
+        right.iter().any(|other| matches!(other, RuleConditionV1::Eq { field: rhs, value: literal } if field == rhs && value != literal))
+    })
+}
+
 fn condition(c: &RuleConditionV1) -> Option<String> {
     use RuleConditionV1 as C;
     let (field, op, value) = match c {
@@ -397,6 +413,7 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
     let mut checks = Checks {
         id: &artifact.artifact_id,
         integer_fields: BTreeSet::new(),
+        decimal_fields: BTreeSet::new(),
         boolean_fields: BTreeSet::new(),
         overlaps: BTreeMap::new(),
         out: Vec::new(),
@@ -410,6 +427,8 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
                         let name = format!("self.{}", p.id.as_str());
                         if matches!(p.property_type, norn_ir::PropertyType::Integer { .. }) {
                             checks.integer_fields.insert(name);
+                        } else if matches!(p.property_type, norn_ir::PropertyType::Decimal { .. }) {
+                            checks.decimal_fields.insert(name);
                         } else if matches!(p.property_type, norn_ir::PropertyType::Boolean { .. }) {
                             checks.boolean_fields.insert(name);
                         }

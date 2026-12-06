@@ -4,6 +4,39 @@ use serde::{Deserialize, Serialize};
 
 use super::Watermark;
 
+/// Capture position tied to the bound source configuration.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BoundCursor<'a> {
+    pub(crate) binding: String,
+    #[serde(borrow)]
+    pub(crate) cursor: &'a serde_json::value::RawValue,
+}
+
+impl BoundCursor<'_> {
+    pub(crate) fn encode(binding: String, raw: &str) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&BoundCursor {
+            binding,
+            cursor: serde_json::from_str(raw)?,
+        })
+    }
+}
+
+impl super::CursorAdvance {
+    pub(crate) fn bound_json(&self, binding: &str) -> Result<String, serde_json::Error> {
+        BoundCursor::encode(binding.to_owned(), &self.state.cursor_json()?)
+    }
+}
+
+impl super::Pull {
+    pub(crate) fn confirmed_cursor_json(
+        &self,
+        advance: &super::CursorAdvance,
+    ) -> Result<String, serde_json::Error> {
+        advance.bound_json(&self.profile_id)
+    }
+}
+
 /// Durable position of a feed. The committed variant retains the original
 /// watermark encoding, so an existing cell can resume without a migration.
 #[derive(Debug, Clone, PartialEq, Eq)]

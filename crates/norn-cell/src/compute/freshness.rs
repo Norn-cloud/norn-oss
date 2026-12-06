@@ -131,11 +131,7 @@ pub(crate) fn parse_rfc3339_ms(text: &str) -> Option<u64> {
         .checked_add(u64::from(nanos.div_euclid(1_000_000)))
 }
 
-/// Strict validator for one connector cursor JSON value: only accepts
-/// `{"version": "<string>", "id": <string|number>}` with no unknown fields,
-/// rejecting `null`, booleans, arrays, objects, or malformed entries while
-/// allowing valid empty-feed initial cursors (e.g. `{"version":"","id":""}`)
-/// and preserving exact raw numeric `id` tokens matching `Watermark::cursor_json()`.
+/// Validate a committed watermark, preserving exact numeric IDs and empty initial positions.
 pub(crate) fn validate_cursor_json(raw: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -159,19 +155,32 @@ pub(crate) fn validate_cursor_json(raw: &str) -> Option<String> {
     ))
 }
 
+fn durable_watermark(raw: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Bound<'a> {
+        binding: &'a str,
+        #[serde(borrow)]
+        cursor: &'a serde_json::value::RawValue,
+    }
+    if let Ok(bound) = serde_json::from_str::<Bound<'_>>(raw) {
+        return (bound.binding.len() == 64 && bound.binding.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then(|| validate_cursor_json(bound.cursor.get()))
+            .flatten();
+    }
+    validate_cursor_json(raw)
+}
+
 /// Strict parser for a `source.Connection.watermark` JSON string.
 fn strict_watermark_text_cursors(raw: &str) -> BTreeMap<String, String> {
     let Ok(entries) = serde_json::from_str::<BTreeMap<String, &serde_json::value::RawValue>>(raw)
     else {
         return BTreeMap::new();
     };
-    let mut out = BTreeMap::new();
-    for (dataset, value) in entries {
-        if let Some(canonical) = validate_cursor_json(value.get()) {
-            out.insert(dataset, canonical);
-        }
-    }
-    out
+    entries
+        .into_iter()
+        .filter_map(|(ds, value)| Some((ds, validate_cursor_json(value.get())?)))
+        .collect()
 }
 
 /// Strict parser for `source.Connection.watermark` JSON: only accepts a map of
@@ -802,7 +811,7 @@ impl<E: SqlEngine> CellStore<E> {
             for dataset in &req.datasets {
                 let Some(cursor_json) = cursors
                     .get(dataset)
-                    .and_then(|record| validate_cursor_json(&record.cursor_json))
+                    .and_then(|record| durable_watermark(&record.cursor_json))
                     .or_else(|| {
                         (cursors.is_empty() && bound_mapping.is_none())
                             .then(|| conn_cursors.get(dataset).cloned())

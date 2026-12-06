@@ -145,7 +145,7 @@ export const MessagingConnector = Norn.connector({
       cursorParam: "cursor",
       nextCursorPath: "/response_metadata/next_cursor",
       itemsPath: "/messages",
-      missingItemsIsEmpty: true,
+      missingItemsIsEmpty: false,
     },
   ],
   mappings: [
