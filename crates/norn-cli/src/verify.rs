@@ -44,8 +44,30 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+enum Solver {
+    Z3,
+    Quint,
+}
+
+impl Solver {
+    fn command(self) -> Command {
+        let executable = match self {
+            Self::Z3 => "z3",
+            Self::Quint => "quint",
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the native verify command delegates proof obligations to these two solver executables"
+        )]
+        let mut command = Command::new(executable);
+        command.stdin(Stdio::null());
+        command
+    }
+}
+
 fn z3(query: &str, model: bool) -> Result<String, String> {
-    let mut child = Command::new("z3")
+    let mut child = Solver::Z3
+        .command()
         .args(["-in", "-smt2", "-T:30"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,7 +157,7 @@ fn quint(
         let model = output.join(format!("goal-{i}.qnt"));
         let trace = output.join(format!("goal-{i}.itf.json"));
         std::fs::write(&model, source).map_err(|e| e.to_string())?;
-        let mut solver = Command::new("quint");
+        let mut solver = Solver::Quint.command();
         solver.arg("verify").arg(&model).args([
             "--backend",
             "veil",
