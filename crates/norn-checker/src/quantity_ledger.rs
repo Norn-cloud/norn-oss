@@ -20,6 +20,8 @@ use norn_ir::quantity_ledger::*;
 use norn_ir::{Diagnostic, DiagnosticRemediation, DiagnosticSeverity};
 
 mod boundary;
+mod change_bounds;
+pub use change_bounds::{BalanceSlice, ChangeBounds};
 mod decimal;
 mod expression;
 pub(crate) use boundary::normalize_ledger_pack_for_conservation;

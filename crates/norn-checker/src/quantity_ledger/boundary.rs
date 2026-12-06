@@ -128,6 +128,7 @@ pub(crate) fn normalize_ledger_pack_for_conservation(
 /// A checked pack plus the exact certificates the runtime may rely on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerPackSeal {
+    change_bounds: std::collections::BTreeMap<super::BalanceSlice,super::ChangeBounds>,
     pack_sha256: String,
     ontology_artifact: LedgerOntologyArtifactPin,
     unit_bindings_sha256: String,
@@ -136,6 +137,10 @@ pub struct LedgerPackSeal {
 }
 
 impl LedgerPackSeal {
+    /// Inductive directional bounds on cumulative changes at each account, unit and layer.
+    #[must_use]
+    pub const fn change_bounds(&self) -> &std::collections::BTreeMap<super::BalanceSlice,super::ChangeBounds> { &self.change_bounds }
+
     /// Canonical SHA-256 identity of the exact ordered pack IR.
     #[must_use]
     pub fn pack_sha256(&self) -> &str {
@@ -272,6 +277,7 @@ pub fn seal_ledger_pack(pack: &LedgerPackIr) -> Result<LedgerPackSeal, LedgerPac
     let (validation, compiled, _truncated) = check_ledger_pack_raw(pack);
     if validation.ok {
         Ok(LedgerPackSeal {
+            change_bounds: super::change_bounds::analyze(&compiled),
             pack_sha256: ledger_pack_sha256(pack),
             ontology_artifact: pack.ontology_artifact.clone(),
             unit_bindings_sha256: ledger_unit_bindings_sha256(pack),
