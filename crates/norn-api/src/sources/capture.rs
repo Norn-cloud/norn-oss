@@ -482,15 +482,14 @@ fn reported_mapping_id<E: SqlEngine>(
 pub(super) fn cursor_advance_spec(
     config: &ConnectionConfig,
     lease: &SourceLease,
-    source_binding: String,
+    source_binding: &str,
     pending: &CursorAdvance,
     committed_cursor_json: &BTreeMap<String, String>,
     now_ms: u64,
 ) -> Result<CursorAdvanceSpec, Failure> {
     let expected_previous_cursor = committed_cursor_json.get(&pending.dataset).cloned();
     let next_cursor = pending
-        .state
-        .cursor_json()
+        .bound_json(source_binding)
         .map_err(|e| fail("source.ingest", e.to_string()))?;
     Ok(CursorAdvanceSpec {
         connection_id: config.id.clone(),
@@ -499,10 +498,7 @@ pub(super) fn cursor_advance_spec(
         generation: lease.generation,
         now_ms,
         expected_previous_cursor,
-        next_cursor: Some(
-            BoundCursor::encode(source_binding, &next_cursor)
-                .map_err(|e| fail("source.ingest", e.to_string()))?,
-        ),
+        next_cursor: Some(next_cursor),
         renew_ttl_ms: Some(RUN_LEASE_MS),
     })
 }
@@ -592,11 +588,23 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
         let retained;
         let prior = if !mutable {
             None
-        } else if let Some((raw, _)) = positions.get(row.source_id.as_str()).and_then(|i| batch.get(*i)) {
+        } else if let Some((raw, _)) = positions
+            .get(row.source_id.as_str())
+            .and_then(|i| batch.get(*i))
+        {
             Some(&raw.input)
         } else {
-            retained = host.cell().map_err(|e| fail("source.ingest", e.message))?
-                .store().read().latest_source_record(&config.instance, &row.dataset, &profile.source, &row.source_id)
+            retained = host
+                .cell()
+                .map_err(|e| fail("source.ingest", e.message))?
+                .store()
+                .read()
+                .latest_source_record(
+                    &config.instance,
+                    &row.dataset,
+                    &profile.source,
+                    &row.source_id,
+                )
                 .map_err(|e| fail("source.ingest", e.to_string()))?;
             retained.as_ref()
         };
@@ -605,16 +613,21 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
         if mutable {
             positions.insert(&row.source_id, batch.len());
         }
-        batch.push((raw, MappingInput {
-            mapping: config.mapping.clone(), dataset: row.dataset.clone(),
-            connector_instance: config.instance.clone(), partition: row.dataset.clone(),
-            recorded_at: recorded_at.clone(),
-        }));
+        batch.push((
+            raw,
+            MappingInput {
+                mapping: config.mapping.clone(),
+                dataset: row.dataset.clone(),
+                connector_instance: config.instance.clone(),
+                partition: row.dataset.clone(),
+                recorded_at: recorded_at.clone(),
+            },
+        ));
     }
     let spec = cursor_advance_spec(
         config,
         turn.lease,
-        source_binding(config, profile)?,
+        &source_binding(config, profile)?,
         &accepted.advance,
         turn.committed_cursor_json,
         turn.now_ms,

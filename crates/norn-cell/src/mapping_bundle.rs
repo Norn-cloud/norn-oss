@@ -336,16 +336,20 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         source_id: &str,
     ) -> Result<Option<RuntimeValue>, CellError> {
         self.check_live()?;
-        let key: [String; 4] = serde_json::from_slice(&norn_ir::canonical::canonical_json_of(
-            &(instance, partition, source, source_id),
-        )?)?;
+        let key: [String; 4] = serde_json::from_slice(&norn_ir::canonical::canonical_json_of(&(
+            instance, partition, source, source_id,
+        ))?)?;
         let [instance, partition, source, source_id] = &key;
         let rows = self.conn.query(
             &format!("SELECT observation_id, observed FROM {INBOX} WHERE observation_id LIKE 'mapping-bundle:%' AND json_extract(observed, '$.input.input.connectorInstance') = ?1 AND json_extract(observed, '$.input.input.partition') = ?2 AND json_extract(observed, '$.input.raw.source') = ?3 AND json_extract(observed, '$.input.raw.source_id') = ?4 AND json_extract(observed, '$.input.reprocesses') IS NULL ORDER BY position DESC LIMIT 1"),
             params![instance, partition, source, source_id],
         )?;
-        rows.into_iter().next()
-            .map(|values| self.checked_inbox_bundle(crate::engine::SqlRow(values)).map(|bundle| bundle.raw))
+        rows.into_iter()
+            .next()
+            .map(|values| {
+                self.checked_inbox_bundle(crate::engine::SqlRow(values))
+                    .map(|bundle| bundle.raw)
+            })
             .transpose()
     }
 

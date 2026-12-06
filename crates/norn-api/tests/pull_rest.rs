@@ -219,7 +219,7 @@ fn sync_records_manual_and_scheduled_principals_with_resume_and_failure() {
     claim(&mut manual, ERP, T0).unwrap();
     assert_eq!(claim(&mut manual, ERP, T0 + 1), Err(ClaimError::Running));
     let (summary, requests) = sync(&host, &mut manual, ERP, true, T0);
-    assert_eq!(summary.outcome, "ok");
+    assert_eq!(summary.outcome, "ok", "{:?}", summary.error);
     assert!(summary.rows_read > 0 && summary.rows_landed == summary.rows_read);
     for req in requests {
         let prefix = "http://erpnext.example:8000/api/resource/";

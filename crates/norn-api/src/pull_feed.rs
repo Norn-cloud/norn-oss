@@ -459,29 +459,44 @@ pub fn observation(
 }
 
 pub(crate) fn content_revisions(profile: &PullProfile, dataset: &str) -> bool {
-    profile.feeds.iter().any(|feed| feed.dataset == dataset && feed.version_path.starts_with("content:"))
+    profile
+        .feeds
+        .iter()
+        .any(|feed| feed.dataset == dataset && feed.version_path.starts_with("content:"))
 }
 
 fn revision(
-    first: &str, digest: &str, prior: Option<&RuntimeValue>,
+    first: &str,
+    digest: &str,
+    prior: Option<&RuntimeValue>,
 ) -> Result<(String, String), String> {
     let Some(prior) = prior else {
         return Ok((first.to_owned(), format!("{first}/{digest}")));
     };
-    let field = |key| prior.get(key).and_then(RuntimeValue::as_str)
-        .ok_or_else(|| format!("retained mutable record is missing {key}"));
+    let field = |key| {
+        prior
+            .get(key)
+            .and_then(RuntimeValue::as_str)
+            .ok_or_else(|| format!("retained mutable record is missing {key}"))
+    };
     let previous = field("source_version")?;
     if field("payload_digest")? == digest {
         return Ok((previous.to_owned(), field("event_id")?.to_owned()));
     }
     let previous = previous.parse::<u64>().map_err(|e| e.to_string())?;
     let first = first.parse::<u64>().map_err(|e| e.to_string())?;
-    let next = previous.checked_add(1).ok_or("mutable record revision exhausted")?.max(first);
+    let next = previous
+        .checked_add(1)
+        .ok_or("mutable record revision exhausted")?
+        .max(first);
     Ok((next.to_string(), format!("{next}/{digest}")))
 }
 
 pub(crate) fn seal_observation(
-    profile: &PullProfile, row: &Row, extracted_at_ms: u64, prior: Option<&RuntimeValue>,
+    profile: &PullProfile,
+    row: &Row,
+    extracted_at_ms: u64,
+    prior: Option<&RuntimeValue>,
 ) -> Result<norn_kernel::Observed<RuntimeValue>, String> {
     let digest = norn_ir::canonical::HashProfile::Norn1
         .hash_json(serde_json::to_string(&row.payload).map_err(|e| e.to_string())?)
@@ -539,4 +554,3 @@ pub(crate) fn seal_observation(
         input,
     })
 }
-
