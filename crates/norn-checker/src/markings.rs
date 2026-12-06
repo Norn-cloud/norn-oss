@@ -683,3 +683,21 @@ pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Valu
         Err(error) => serde_json::json!({"status":"incomplete","diagnostic":error}),
     }
 }
+
+/// Join the labels from concrete origins read by a single sink. The origin
+/// strings retain their identity through propagation (e.g. model lineage paths).
+pub(crate) fn sink_markings<'a>(origins: impl IntoIterator<Item = (&'a str,&'a str)>) -> Result<BTreeSet<String>, norn_datalog::Diagnostic> {
+    let seeds: BTreeSet<_> = origins.into_iter().collect();
+    if seeds.is_empty() { return Ok(BTreeSet::new()); }
+    let edges: BTreeSet<_> = seeds.iter().map(|(origin,_)| (*origin,"")).collect();
+    let mut labels = norn_datalog::dataflow::propagate(seeds, edges, norn_datalog::ExecBudget::default())?;
+    Ok(labels.remove("").unwrap_or_default())
+}
+
+/// Join effective property markings for a renderer, metric, or question access path.
+///
+/// # Errors
+/// A refused Datalog evaluation yields no disclosure decision.
+pub fn path_markings<'a>(path: impl IntoIterator<Item = &'a crate::EffectiveProperty>) -> Result<BTreeSet<String>, norn_datalog::Diagnostic> {
+    sink_markings(path.into_iter().flat_map(|p| p.markings.iter().map(|m| (p.id.as_str(),m.0.as_str()))))
+}

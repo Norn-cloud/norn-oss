@@ -1310,9 +1310,7 @@ impl<'a> Checker<'a> {
                 {
                     self.reject(codes::INVALID_DIMENSION, &dimension_at);
                 }
-                if path.properties.iter().any(|p| !p.markings.is_empty()) {
-                    self.reject(codes::MARKED_FIELD, &dimension_at);
-                }
+                self.check_path_markings(&path.properties, &dimension_at);
             }
         }
     }

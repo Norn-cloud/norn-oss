@@ -100,7 +100,14 @@ impl UxChecker<'_, '_, '_, '_> {
             return;
         };
         let entry = &renderer.entry_id;
-        if !found.markings.is_empty() && !renderer.handles.contains(&WidgetValueHandling::Masked) {
+        let marked = match norn_checker::path_markings([found]) {
+            Ok(labels) => !labels.is_empty(),
+            Err(problem) => {
+                self.coded("verification.analysis.refused", pointer, format!("unable to resolve property markings: {problem:?}"));
+                return;
+            }
+        };
+        if marked && !renderer.handles.contains(&WidgetValueHandling::Masked) {
             self.coded(
                 MARKED_UNHANDLED,
                 pointer,
