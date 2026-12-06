@@ -224,14 +224,17 @@ fn valid_default(projection: &PropertyProjection, value: &Value) -> bool {
         }
         PropertyType::JsonExt => true,
         PropertyType::Date => value.as_str().is_some_and(|s| {
-            s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+            s.len() == 10
+                && s.as_bytes()[4] == b'-'
+                && s.as_bytes()[7] == b'-'
+                && s.parse::<jiff::civil::Date>().is_ok()
         }),
         PropertyType::Timestamp { .. } => value.as_str().is_some_and(|s| {
             (20..=35).contains(&s.len())
                 && s.as_bytes().get(10) == Some(&b'T')
                 && !s.ends_with("-00:00")
                 && !s.ends_with('z')
-                && chrono::DateTime::parse_from_rfc3339(s).is_ok()
+                && s.parse::<jiff::Timestamp>().is_ok()
         }),
         PropertyType::DecimalBinding { .. } | PropertyType::Duration | PropertyType::Ref { .. } => {
             false
