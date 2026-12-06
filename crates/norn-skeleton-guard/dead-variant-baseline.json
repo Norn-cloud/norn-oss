@@ -1,0 +1,9 @@
+[
+  "norn-cell::ReceiptCommitMode::Normal",
+  "norn-kernel::ApprovalTrace::None",
+  "norn-kernel::AtomicOwnership::Foreign",
+  "norn-kernel::AtomicOwnership::Unknown",
+  "norn-kernel::PhenomenonTime::Instant",
+  "norn-kernel::PhenomenonTime::Interval",
+  "norn-kernel::SerializationLane::Entity"
+]

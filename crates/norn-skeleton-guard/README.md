@@ -27,3 +27,24 @@ runners without repository secrets. The trusted lane builds the base's checker,
 reads candidate content as data, preserves core obligations and validates exact
 source enrollment using the base's Python validator. Workflow and gate contract
 changes require a reviewed base-policy change before updating those contracts.
+
+## Production AST guards
+
+The 31-guard suite includes three source checks available with `--no-cargo`.
+Test and Kani configurations and files under `tests/`, `benches/`, and
+`examples/` are outside their scope.
+
+- `perf-antipatterns` detects repeated linear scans, heavyweight calls, and
+  SQL calls in loops and common iterator callbacks. For a justified exception,
+  use `// norn-guard: allow-perf-antipattern` or the narrower
+  `// norn-guard: allow-loop-sql` on the finding's line or the preceding line.
+- `no-float-money` detects floating-point types and casts in monetary modules.
+  Use `// norn-guard: allow-float` on the finding's line or the preceding line
+  for a justified non-monetary value.
+- `dead-enum-variants` checks domain enums in `norn-kernel`, `norn-cell`, and
+  `norn-cell-do` for source references outside the enum declaration. A serde
+  derive alone does not count as a reference.
+
+Append the reason to a suppression comment. Each guard measures existing
+findings against a shrink-only baseline. Remove entries or lower counts as
+the underlying findings are resolved.

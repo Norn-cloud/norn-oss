@@ -28,10 +28,14 @@ pub mod ci {
     pub mod yaml;
 }
 pub mod config;
+mod dead_enum_variants;
 mod laws;
 pub mod lint_pin;
 pub mod loc_cap;
 pub mod markdown;
+mod no_float_money;
+mod perf_antipatterns;
+mod production_ast;
 pub mod quality;
 pub mod ratchet;
 mod raw_json;
@@ -39,6 +43,7 @@ pub mod report;
 pub mod ring0_boundary;
 mod runtime_reachability;
 mod script_hygiene;
+mod source_guards;
 pub mod test_loc;
 pub mod tzdb_pin;
 pub mod workspace;

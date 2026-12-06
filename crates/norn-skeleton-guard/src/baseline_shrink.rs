@@ -6,8 +6,10 @@ use std::process::Command;
 
 use serde::{Deserialize, de::DeserializeOwned};
 
+use crate::config::ProductionAst;
 use crate::runtime_reachability::{BASELINE as SHELFWARE, read_baseline};
 use crate::script_hygiene::{ALLOWLIST, script_path};
+use crate::source_guards::{Counts, read_counts};
 use crate::workspace_policy::read;
 use crate::{Violation, violation};
 
@@ -64,6 +66,7 @@ pub(crate) fn check(
     base: &str,
     allowlist: &Path,
     shelfware: &Path,
+    production: &ProductionAst,
 ) -> Result<Vec<Violation>, String> {
     let revision = format!("{base}^{{commit}}");
     let commit = git(
@@ -103,7 +106,54 @@ pub(crate) fn check(
             base,
         ));
     }
+    for (canonical, path) in [
+        (
+            crate::perf_antipatterns::BASELINE,
+            &production.perf_baseline,
+        ),
+        (crate::no_float_money::BASELINE, &production.money_baseline),
+    ] {
+        if let Some(old) = previous::<Counts>(root, commit, canonical)? {
+            for (key, count) in read_counts(root, path)? {
+                let prior = old.get(&key).copied().unwrap_or_default();
+                if count > prior {
+                    findings.push(violation(
+                        "baseline-raised-count",
+                        format!(
+                            "{}: {key:?} rose from {prior} to {count} relative to {base}",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+        } else if root.join(path).exists() {
+            read_counts(root, path)?;
+        }
+    }
+    let path = &production.variant_baseline;
+    if let Some(old) = previous(root, commit, crate::dead_enum_variants::BASELINE)? {
+        findings.extend(additions(
+            &read_baseline(root, path)?,
+            &old,
+            &path.display().to_string(),
+            base,
+        ));
+    } else if root.join(path).exists() {
+        read_baseline(root, path)?;
+    }
     Ok(findings)
+}
+
+fn previous<T: DeserializeOwned>(
+    root: &Path,
+    commit: &str,
+    path: &str,
+) -> Result<Option<T>, String> {
+    if git(root, &["ls-tree", "--name-only", commit, "--", path])?.is_empty() {
+        return Ok(None);
+    }
+    let object = format!("{commit}:{path}");
+    parse(&git(root, &["show", &object])?, &object).map(Some)
 }
 
 fn additions(
