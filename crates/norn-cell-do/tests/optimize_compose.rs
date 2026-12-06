@@ -38,53 +38,43 @@ fn http_and_mcp_optimize_route_solves_and_enforces_contracts()
     let milp: Value = serde_json::from_str(
         r#"{"kind":"milp","variables":[{"name":"x","kind":"binary","lower":0,"upper":1},{"name":"y","kind":"integer","lower":0,"upper":4}],"constraints":[{"name":"cap","sense":"le","rhs":5.0,"terms":{"x":2.0,"y":1.0}}],"stages":[{"tier":"operational_target","label":"primary","sense":"maximize","constant":0.0,"epsilonTolerance":0.0,"terms":{"x":4.0,"y":3.0}}],"decisionEconomics":{"decisionId":"stock.order","kind":"newsvendor_quantile","underageCost":9.0,"overageCost":1.0,"criticalFractile":0.9}}"#,
     )?;
-    let (st, doc) = post(&h, &p, "/v1/optimize", SCOPE, ADMIN, &milp)?;
+    let solve = |query, auth, body: &Value| post(&h, &p, "/v1/optimize", query, auth, body);
+    let (st, doc) = solve(SCOPE, ADMIN, &milp)?;
     assert_eq!(st, 200, "{doc}");
     assert_eq!(doc.get("status").and_then(Value::as_str), Some("optimal"));
-    assert_eq!(
-        doc.pointer("/receiptSha256")
-            .and_then(Value::as_str)
-            .map(str::len),
-        Some(64)
-    );
-    assert_eq!(
-        doc.pointer("/economicsPolicy/criticalFractile")
-            .and_then(Value::as_f64),
-        Some(0.9)
-    );
-
-    let bad = json!({"kind": "lp", "unknownKey": 1});
-    assert_eq!(post(&h, &p, "/v1/optimize", SCOPE, ADMIN, &bad)?.0, 400);
+    let digest = doc.get("receiptSha256").and_then(Value::as_str);
+    assert_eq!(digest.map(str::len), Some(64));
+    let fractile = doc.pointer("/economicsPolicy/criticalFractile");
+    assert_eq!(fractile, Some(&json!(0.9)));
+    let vars = milp.get("variables");
+    let stage = milp.pointer("/stages/0");
+    let loose = json!({"kind": "milp", "variables": vars, "stages": [stage], "config": {"integralityTolerance": 0.1}});
+    let two_stages = json!({"kind": "milp", "variables": vars, "stages": [stage, stage]});
+    let hard = json!({"kind": "lexicographic_milp", "variables": vars, "stages": [{"label": "limit", "tier": "safety_harm_floor", "epsilonTolerance": 0.1, "sense": "maximize", "terms": {"x": 1}}]});
+    let partial = json!({"kind": "economics", "decisionId": "stock.order", "underageCost": 9, "overageCost": 1, "tier": "safety_harm_floor"});
+    let unknown = json!({"kind": "lp", "unknownKey": 1});
+    for rejected in [unknown, loose, two_stages, hard, partial] {
+        let (status, refusal) = solve(SCOPE, ADMIN, &rejected)?;
+        assert_eq!(status, 400, "{rejected}: {refusal}");
+    }
 
     let risk = json!({"kind": "economics", "decisionId": "unsafe.default"});
-    let (rst, rdoc) = post(&h, &p, "/v1/optimize", SCOPE, ADMIN, &risk)?;
+    let (rst, rdoc) = solve(SCOPE, ADMIN, &risk)?;
     assert_eq!(rst, 422, "{rdoc}");
     assert_eq!(
         rdoc.get("code").and_then(Value::as_str),
         Some("optimize.economics.undeclared_asymmetric_risk")
     );
-    assert_eq!(post(&h, &p, "/v1/optimize", SCOPE, None, &milp)?.0, 403);
+    assert_eq!(solve(SCOPE, None, &milp)?.0, 403);
     assert_eq!(
-        post(
-            &h,
-            &p,
-            "/v1/optimize",
-            "orgId=org_other&environmentId=dev",
-            ADMIN,
-            &milp
-        )?
-        .0,
+        solve("orgId=org_other&environmentId=dev", ADMIN, &milp)?.0,
         403
     );
 
     let mcp = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "norn_optimize", "arguments": milp}});
     let (mst, mdoc) = post(&h, &p, MCP_PATH, SCOPE, ADMIN, &mcp)?;
     assert_eq!(mst, 200, "{mdoc}");
-    assert_eq!(
-        mdoc.pointer("/result/structuredContent/status")
-            .and_then(Value::as_str),
-        Some("optimal")
-    );
+    assert_eq!(mdoc.pointer("/result/structuredContent"), Some(&doc));
     Ok(())
 }
 
@@ -100,6 +90,9 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
     assert_eq!(post(&h, &p, path, SCOPE, None, &payload)?.0, 403);
     let bad = json!({"sql": "SELECT 1", "inputs": [], "extra": true});
     assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &bad)?.0, 400);
+    let upper_digest =
+        serde_json::from_str(&payload.to_string().replace(&h_a, &h_a.to_uppercase()))?;
+    assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &upper_digest)?.0, 400);
 
     let (st, doc) = post(&h, &p, path, SCOPE, ADMIN, &payload)?;
     #[cfg(feature = "datafusion")]
@@ -107,6 +100,12 @@ fn http_compose_route_enforces_authz_validation_and_semantics()
         assert_eq!(st, 200, "{doc}");
         assert_eq!(doc.get("derivedSql").and_then(Value::as_bool), Some(true));
         assert_eq!(doc.get("rowCount").and_then(Value::as_u64), Some(1));
+        let constrained = json!({"sql": payload.get("sql"), "inputs": payload.get("inputs"), "limits": {"maxMemoryBytes": 64}});
+        assert_eq!(post(&h, &p, path, SCOPE, ADMIN, &constrained)?.0, 413);
+        let mcp = json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "norn_compose_questions", "arguments": payload}});
+        let (status, reply) = post(&h, &p, MCP_PATH, SCOPE, ADMIN, &mcp)?;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply.pointer("/result/structuredContent"), Some(&doc));
     }
     #[cfg(not(feature = "datafusion"))]
     {

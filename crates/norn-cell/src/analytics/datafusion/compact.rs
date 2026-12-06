@@ -58,18 +58,19 @@ pub(super) fn compact(
             catalog::segments(tx, table, world)?,
         ))
     })?;
-    let Some(last) = segments.last().map(|segment| segment.seq) else {
+    let Some((prefix, remaining)) = segments.split_at_checked(COMPACT_AFTER.saturating_add(1))
+    else {
         return Ok(false);
     };
-    if segments.len() <= COMPACT_AFTER {
+    let Some(last) = prefix.last().map(|segment| segment.seq) else {
         return Ok(false);
-    }
-    for segment in &segments {
+    };
+    for segment in prefix {
         tenant.verify(&segment.path, &segment.sha256)?;
     }
     let staged = tenant.staging().join(format!("compact-{last}.parquet"));
     let _stale = std::fs::remove_file(&staged);
-    let paths: Vec<PathBuf> = segments.iter().map(|s| s.path.clone()).collect();
+    let paths: Vec<PathBuf> = prefix.iter().map(|s| s.path.clone()).collect();
     if let Err(refused) = merge(engine.memory, &schema, last, &paths, &staged) {
         let _partial = std::fs::remove_file(&staged);
         return Err(refused);
@@ -85,13 +86,17 @@ pub(super) fn compact(
             return Err(refusal("analytics.frontier_moved", "the segments changed"));
         }
         catalog::clear_segments(tx, table, world)?;
-        catalog::add_segment(tx, table, world, &replacement)
+        catalog::add_segment(tx, table, world, &replacement)?;
+        for segment in remaining {
+            catalog::add_segment(tx, table, world, segment)?;
+        }
+        Ok(())
     });
     if let Err(refused) = published {
         mirror::remove_unnamed(tenant, &replacement.path)?;
         return Err(refused);
     }
-    for segment in &segments {
+    for segment in prefix {
         if segment.path != replacement.path {
             mirror::remove_unnamed(tenant, &segment.path)?;
         }
@@ -199,6 +204,7 @@ pub(super) fn merge(
     let mut pending: Vec<SegmentRow> = Vec::with_capacity(WRITE_ROWS);
     let mut pending_bytes = 0_usize;
     loop {
+        super::cancellation::check()?;
         let mut least: Option<String> = None;
         for input in &mut inputs {
             if let Some(id) = input.front(table)?

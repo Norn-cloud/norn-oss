@@ -9,7 +9,7 @@ use norn_api::refusal::{Refusal, RefusalCategory};
 use norn_api::scope::ScopeQuery;
 use norn_cell::engine::SqlEngine;
 
-use crate::server::{Route, document_json, parse};
+use crate::server::{Route, parse};
 
 /// Hard body-size bound for `/v1/optimize` and `/v1/questions:compose` (2 MiB).
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -51,7 +51,9 @@ pub(crate) fn dispatch<E: SqlEngine>(
         let request: ComposeHttpRequest = serde_json::from_str(body).map_err(|err| {
             Refusal::invalid(format!("the body is not a valid compose request: {err}"))
         })?;
-        document_json(&compose_questions(host, &scope, actor, &request)?)
+        let receipt = compose_questions(host, &scope, actor, &request)?;
+        let bytes = norn_ir::canonical::canonical_json_of(&receipt).map_err(Refusal::host)?;
+        String::from_utf8(bytes).map_err(Refusal::host)
     } else {
         Err(Refusal::new(
             StatusCode::NOT_FOUND,

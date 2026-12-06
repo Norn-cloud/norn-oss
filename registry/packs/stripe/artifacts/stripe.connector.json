@@ -37,6 +37,47 @@
             "resourceId": "payouts"
           }
         ]
+      },
+      "norn.pull/1": {
+        "feeds": [
+          {
+            "dataset": "Charge",
+            "fields": {
+              "amount": "/amount",
+              "created": "/created",
+              "currency": "/currency",
+              "customer": "/customer",
+              "id": "/id",
+              "paid": "/paid",
+              "status": "/status"
+            },
+            "idPath": "/id",
+            "initial": {
+              "id": null,
+              "version": "0"
+            },
+            "itemsPath": "/data",
+            "paging": {
+              "cursorPath": "/id",
+              "hasNextPath": "/has_more",
+              "kind": "last_item",
+              "size": 100
+            },
+            "request": {
+              "method": "GET",
+              "path": "/v1/charges",
+              "query": {
+                "created[gte]": "{{version}}",
+                "limit": "{{size}}",
+                "starting_after": "{{cursor}}"
+              }
+            },
+            "versionKind": "uint64",
+            "versionPath": "/created"
+          }
+        ],
+        "pipeline": "norn-stripe-pull/1",
+        "source": "stripe"
       }
     },
     "mappings": [

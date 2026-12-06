@@ -184,7 +184,7 @@ mod tests {
                 )
             })
             .collect();
-        (rows, accepted.advance.next.unwrap())
+        (rows, accepted.advance.watermark().unwrap().clone())
     }
 
     fn input(mapping: &str, dataset: &str, instance: &str) -> MappingInput {
@@ -276,7 +276,6 @@ mod tests {
         let feed = feed.clone();
         let id = "erpnext.cursor";
         doc["artifactId"] = json!("erpnext.cursor.connector");
-        doc["name"] = doc["artifactId"].clone();
         doc["payload"]["extensions"]["norn.pull/1"] = json!(profile);
         let host = native(&[serde_json::from_value(doc).unwrap()], None);
         let mut config: Value = serde_json::from_str(ERPNEXT_CONFIG).unwrap();
@@ -285,9 +284,8 @@ mod tests {
         config[0]["baseUrl"] = json!("http://cursor-mock:8000");
         let mut sources = rest_sources(&config.to_string());
         claim(&mut sources, id, T0);
-        request(sources.step(&host, id, None, T0));
-        let (_, mut page) = recorded_pages("erpnext").remove(&feed.dataset).unwrap();
-        let greatest = page["data"]
+        let (_, first) = recorded_pages("erpnext").remove(&feed.dataset).unwrap();
+        let greatest = first["data"]
             .as_array()
             .unwrap()
             .iter()
@@ -295,16 +293,37 @@ mod tests {
             .max()
             .unwrap()
             .to_owned();
-        page["pageInfo"] = json!({"hasNextPage": true, "endCursor": "cur-1"});
-        let mut step = respond(&mut sources, &host, id, T0 + 1, 200, &page);
-        while matches!(step, Step::Continue) {
-            step = sources.step(&host, id, None, T0 + 1);
-        }
-        assert!(request(step).url.contains("after=cur-1"));
-        assert!(cursors(&host, id).is_empty());
-        let page = json!({"data": [], "pageInfo": {"hasNextPage": false, "endCursor": "cur-2"}});
+        let mut pages = 0;
+        let summary = drive(&host, id, &mut sources, T0, |_| {
+            pages += 1;
+            let mut page = if pages == 1 {
+                first.clone()
+            } else {
+                json!({"data": []})
+            };
+            page["pageInfo"] = json!({"hasNextPage": true, "endCursor": format!("cur-{pages}")});
+            (200, page)
+        });
+        assert_eq!((summary.outcome, pages), ("ok", 1000));
+        let checkpoint = cursors(&host, id)[&feed.dataset].cursor_json.clone();
+        claim(&mut sources, id, T0 + 1);
+        request(sources.step(&host, id, None, T0 + 1));
+        let malformed = json!({"data": [], "pageInfo": {"hasNextPage": "false"}});
+        failure(
+            done(respond(&mut sources, &host, id, T0 + 2, 200, &malformed)),
+            "source.response_shape",
+        );
+        assert_eq!(cursors(&host, id)[&feed.dataset].cursor_json, checkpoint);
+        let mut sources = rest_sources(&config.to_string());
+        claim(&mut sources, id, T0 + 3);
+        assert!(
+            request(sources.step(&host, id, None, T0 + 3))
+                .url
+                .contains("after=cur-1000")
+        );
+        let page = json!({"data": [], "pageInfo": {"hasNextPage": false}});
         assert_eq!(
-            done(respond(&mut sources, &host, id, T0 + 2, 200, &page)).outcome,
+            done(respond(&mut sources, &host, id, T0 + 4, 200, &page)).outcome,
             "ok"
         );
         let cursor: Watermark =

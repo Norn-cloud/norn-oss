@@ -81,11 +81,19 @@ impl EngineCall {
 pub trait Transport: Send + Sync {
     /// What the engine this transport reaches answers exactly.
     fn capabilities(&self) -> norn_cell::analytics::EngineCapabilities;
+    /// Whether a request must catch up the mirror before issuing its read.
+    fn catches_up_inline(&self) -> bool {
+        true
+    }
     /// The answer the host re-entered the cell with, once.
     fn resumed(&self) -> Option<EngineAnswer>;
     /// Perform `call` now, or `None` when the host must perform it and re-enter.
     fn call(&self, call: &EngineCall) -> Option<EngineAnswer>;
 }
+
+mod mirror_consumer;
+use mirror_consumer::engine_failure;
+pub use mirror_consumer::{mirror_batch, mirror_head};
 
 mod answer_gate;
 mod profile_view;
@@ -138,7 +146,7 @@ fn exchange_from<E: SqlEngine>(
     last: &EngineCall,
     mut answer: Option<EngineAnswer>,
 ) -> Result<EngineAnswer, CellError> {
-    let Some((world, head)) = world else {
+    let Some((world, head)) = world.filter(|_| transport.catches_up_inline()) else {
         return match answer.filter(|a| a.digest == last.digest) {
             Some(answer) => Ok(answer),
             None => transport.call(last).ok_or_else(pending),
@@ -403,14 +411,6 @@ impl<E: SqlEngine> AdHocQuestions<E> for EngineQuestions<'_, E> {
     }
     fn unit_partition(&self, metric: &str) -> Vec<String> {
         self.inner.unit_partition(metric)
-    }
-}
-
-fn engine_failure(error: CellError) -> Refusal {
-    if matches!(error, CellError::ComputeRefused(_)) {
-        Refusal::from_compute(error)
-    } else {
-        Refusal::host(error)
     }
 }
 

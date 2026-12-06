@@ -1,3 +1,5 @@
+pub mod dispatch;
+
 use std::sync::{Mutex, PoisonError};
 
 use norn_api::analytics_routes::{EngineAnswer, EngineCall, Transport};
@@ -21,20 +23,27 @@ use serde::Serialize;
 /// Worker carries a fresh credential for this cell's own tenant, the only
 /// bearer the engine accepts.
 pub struct Exchange {
-    issuer: Issuer,
+    authority: Authority,
     tenant: TenantId,
     capabilities: EngineCapabilities,
     answer: Mutex<Option<EngineAnswer>>,
     pending: Mutex<Option<EngineCall>>,
 }
 
+enum Authority {
+    Sidecar(Box<Issuer>),
+    Embedded,
+}
+
 impl Exchange {
     /// The link of the cell whose engine database is `tenant`, minting with
     /// `issuer`, to an engine with `capabilities`.
     #[must_use]
-    pub const fn new(issuer: Issuer, tenant: TenantId, capabilities: EngineCapabilities) -> Self {
+    pub fn new(issuer: Option<Issuer>, tenant: TenantId, capabilities: EngineCapabilities) -> Self {
         Self {
-            issuer,
+            authority: issuer.map_or(Authority::Embedded, |issuer| {
+                Authority::Sidecar(Box::new(issuer))
+            }),
             tenant,
             capabilities,
             answer: Mutex::new(None),
@@ -62,11 +71,10 @@ impl Exchange {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()?;
-        call.credential =
-            Some(
-                self.issuer
-                    .mint(&self.tenant, &call.op, call.body.as_bytes(), now_ms),
-            );
+        if let Authority::Sidecar(issuer) = &self.authority {
+            call.credential =
+                Some(issuer.mint(&self.tenant, &call.op, call.body.as_bytes(), now_ms));
+        }
         Some(call)
     }
 }
@@ -74,6 +82,9 @@ impl Exchange {
 impl Transport for Exchange {
     fn capabilities(&self) -> EngineCapabilities {
         self.capabilities
+    }
+    fn catches_up_inline(&self) -> bool {
+        matches!(&self.authority, Authority::Sidecar(_))
     }
     fn resumed(&self) -> Option<EngineAnswer> {
         self.answer
@@ -173,6 +184,7 @@ pub fn refusal_status(code: &str) -> u16 {
             409
         }
         "analytics.engine" => 500,
+        "analytics.busy" => 503,
         code if code.starts_with("core.compute.") || code.starts_with("bulk.") => 422,
         _ => 400,
     }

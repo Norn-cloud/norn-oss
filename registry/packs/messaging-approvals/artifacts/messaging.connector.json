@@ -33,6 +33,48 @@
             "resourceId": "channel_history"
           }
         ]
+      },
+      "norn.pull/1": {
+        "feeds": [
+          {
+            "dataset": "ChannelMessage",
+            "fields": {
+              "accepted_at": "epoch-ms:/ts",
+              "channel": "param:channel",
+              "digest": "digest:",
+              "id": "/ts",
+              "issuer": "literal:slack",
+              "text": "/text",
+              "ts": "/ts",
+              "user": "/user"
+            },
+            "idPath": "/ts",
+            "initial": {
+              "id": null,
+              "version": "0"
+            },
+            "itemsPath": "/messages",
+            "paging": {
+              "kind": "token",
+              "nextCursorPath": "/response_metadata/next_cursor",
+              "size": 15
+            },
+            "request": {
+              "method": "GET",
+              "path": "/api/conversations.history",
+              "query": {
+                "channel": "{{param:channel}}",
+                "cursor": "{{cursor}}",
+                "inclusive": "true",
+                "limit": "{{size}}",
+                "oldest": "{{version}}"
+              }
+            },
+            "versionPath": "/ts"
+          }
+        ],
+        "pipeline": "norn-messaging-pull/1",
+        "source": "slack"
       }
     },
     "mappings": [

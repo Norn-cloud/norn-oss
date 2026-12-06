@@ -46,7 +46,6 @@ use crate::host::DevHost;
 use crate::pull::{Limits, Pull, PullError, PullProfile, Request, Watermark, observation};
 use crate::scope::CellScope;
 pub use auth::secret_env;
-use auth::{auth_headers, client_credentials};
 pub use capture::{
     KeptUpload, UPLOAD_TYPE, ensure_upload_records, keep_upload, kept_upload, kept_upload_key,
 };
@@ -85,7 +84,7 @@ pub struct ConnectionConfig {
     pub system: String,
     /// The display name.
     pub label: String,
-    /// The installed connector artifact carrying the `norn.pull/1` profile.
+    /// The installed connector artifact carrying an executable feed profile.
     pub connector: String,
     /// The installed mapping its rows go through.
     pub mapping: String,
@@ -93,6 +92,13 @@ pub struct ConnectionConfig {
     pub instance: String,
     /// The endpoint the profile's paths are relative to.
     pub base_url: String,
+    /// Values for the connector's declared request and projection parameters.
+    #[serde(default)]
+    pub parameters: BTreeMap<String, String>,
+    /// Bound server secret carrying a current OAuth bearer token for feeds
+    /// whose OAuth provider requires an authorization-code grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_access_token_ref: Option<String>,
     /// Fixed, non-secret headers this endpoint needs.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -620,7 +626,7 @@ impl Sources {
         run.mapped = 0;
         let outcome = match response {
             None if run.pull.is_some() || run.drain_only => drain(host, run, now_ms),
-            None => begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
+            None => capture::begin(host, &config, &self.secrets, run, watermarks_known, now_ms),
             Some((status, body)) => {
                 advance(host, &config, run, status, body, now_ms).and_then(|after| {
                     run.after = after;
@@ -761,98 +767,6 @@ fn new_run(
     }
 }
 
-fn begin<E: SqlEngine>(
-    host: &DevHost<E>,
-    config: &ConnectionConfig,
-    secrets: &BTreeMap<String, String>,
-    run: &mut Run,
-    known: Option<BTreeMap<String, Watermark>>,
-    now_ms: u64,
-) -> Result<Next, Failure> {
-    let lease = if let Some(lease) = run.lease.clone() {
-        let current = host
-            .source_lease(&config.id)
-            .map_err(|r| fail("source.ingest", r.message))?;
-        if !current.is_some_and(|cur| {
-            cur.lease_id == lease.lease_id
-                && cur.generation == lease.generation
-                && now_ms < cur.expires_at_ms
-        }) {
-            return Err(fail(
-                "source.lease_fenced",
-                "sync lease expired or was superseded before sync began",
-            ));
-        }
-        lease
-    } else {
-        let lease_id = capture::next_lease_id(&run.id);
-        let lease = host
-            .acquire_source_lease(&config.id, &lease_id, now_ms, RUN_LEASE_MS)
-            .map_err(|error| {
-                let (code, message) = error.code_and_message();
-                fail(code, message)
-            })?;
-        run.id = format!("{}/g{}", run.id, lease.generation);
-        run.lease = Some(lease.clone());
-        lease
-    };
-    let (profile, payload, expected_binding) = capture::load_connector_profile(host, config)?;
-    run.mapping_binding = Some(expected_binding.clone());
-    let token = client_credentials(&payload, secrets, config)?;
-    if token.is_none() {
-        run.auth = auth_headers(&payload, secrets, config)?;
-    }
-    let pending = capture::load_pending_captures(host, &config.id)?;
-    let (watermarks, raw_cursors, drain_only) = capture::load_and_seed_watermarks(
-        host,
-        config,
-        &lease,
-        &expected_binding,
-        known,
-        !pending.is_empty(),
-        now_ms,
-    )?;
-    run.drain_only = drain_only;
-    if drain_only {
-        run.mapping_binding = None;
-    }
-    run.watermark_from = watermark_text(&watermarks);
-    run.committed_watermarks = watermarks.clone();
-    run.committed_cursor_json = raw_cursors;
-    run.pending_captures.extend(pending);
-    let first = (!drain_only)
-        .then(|| {
-            let mut pull = Pull::new(profile, watermarks, Limits::default());
-            let first = pull.next_request();
-            run.pull = Some(pull);
-            first
-        })
-        .flatten();
-    if let Some(fenced) = report(
-        host,
-        config,
-        run,
-        &capture::running_summary(&run.id),
-        &run.watermark_from,
-        None,
-    ) {
-        return Err(fenced);
-    }
-    let next_req = if drain_only {
-        None
-    } else if let Some(token) = token {
-        run.held = first;
-        Some(token)
-    } else {
-        first.map(|request| http(config, &run.auth, request))
-    };
-    if !run.pending_captures.is_empty() {
-        run.after = next_req;
-        return drain(host, run, now_ms);
-    }
-    Ok(next_req.map_or(Next::Done, Next::Request))
-}
-
 fn advance<E: SqlEngine>(
     host: &DevHost<E>,
     config: &ConnectionConfig,
@@ -899,14 +813,16 @@ fn advance<E: SqlEngine>(
             .take()
             .map(|request| http(config, &run.auth, request)));
     }
-    let accepted = pull.accept(status, body).map_err(|error| match &error {
-        PullError::Status { .. } => fail("source.http_status", error.to_string()),
-        PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
-        PullError::Bound { .. } => fail("source.bound", error.to_string()),
-        PullError::Profile(_) | PullError::NotWaiting => {
-            fail("source.profile_invalid", error.to_string())
-        }
-    })?;
+    let accepted = pull
+        .accept_at(status, body, now_ms)
+        .map_err(|error| match &error {
+            PullError::Status { .. } => fail("source.http_status", error.to_string()),
+            PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
+            PullError::Bound { .. } => fail("source.bound", error.to_string()),
+            PullError::Profile(_) | PullError::NotWaiting => {
+                fail("source.profile_invalid", error.to_string())
+            }
+        })?;
     let rows_len = accepted.rows.len();
     let profile = pull.profile().clone();
     let lease = run
@@ -1000,12 +916,12 @@ fn drain<E: SqlEngine>(host: &DevHost<E>, run: &mut Run, now_ms: u64) -> Result<
             capture::ActiveCapture::DisputeFallback { advance, .. } => Some(advance),
         };
         if let (Some(pull), Some(advance)) = (run.pull.as_mut(), advance) {
-            if let Some(next_wm) = &advance.next
-                && let Ok(raw) = next_wm.cursor_json()
-            {
-                run.committed_cursor_json
-                    .insert(advance.dataset.clone(), raw);
-            }
+            let raw = advance
+                .state
+                .cursor_json()
+                .map_err(|error| fail("source.ingest", error.to_string()))?;
+            run.committed_cursor_json
+                .insert(advance.dataset.clone(), raw);
             pull.confirm(&advance);
             run.committed_watermarks = pull.watermarks().clone();
         }
@@ -1157,6 +1073,8 @@ pub fn report_upload<E: SqlEngine>(host: &DevHost<E>, upload: &UploadRun<'_>) {
         org_id: host.scope().org_id.clone(),
         environment_id: host.scope().environment_id.clone(),
         secret_refs: Vec::new(),
+        parameters: BTreeMap::new(),
+        oauth_access_token_ref: None,
         system: "upload".to_owned(),
         label: upload.label.to_owned(),
         connector: String::new(),
@@ -1389,16 +1307,16 @@ mod tests {
                 "name": "Authorization", "prefix": "Bearer ", "secretRef": reference}})
         };
         assert_eq!(
-            auth_headers(&header("shop_token"), &secrets, &config()),
+            auth::auth_headers(&header("shop_token"), &secrets, &config()),
             Ok(vec![("Authorization".to_owned(), "Bearer mine".to_owned())])
         );
-        let unbound = auth_headers(&header("other_cell"), &secrets, &config())
+        let unbound = auth::auth_headers(&header("other_cell"), &secrets, &config())
             .err()
             .ok_or("an unbound secret was resolved")?;
         assert_eq!(unbound.0, "source.secret_unbound");
         let oauth = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "/token",
             "clientSecretRef": "other_cell"}});
-        let unbound = client_credentials(&oauth, &secrets, &config())
+        let unbound = auth::client_credentials(&oauth, &secrets, &config())
             .err()
             .ok_or("an unbound client secret was resolved")?;
         assert_eq!(unbound.0, "source.secret_unbound");
@@ -1413,7 +1331,7 @@ mod tests {
             "NORN_SECRET_SHOPIFY_DEV_CLIENT".to_owned(),
             "id 1:s&ecret".to_owned(),
         )]);
-        let request = client_credentials(&payload, &secrets, &config())
+        let request = auth::client_credentials(&payload, &secrets, &config())
             .expect("planned")
             .expect("a token request");
         assert_eq!(
@@ -1424,11 +1342,11 @@ mod tests {
             request.body.as_deref(),
             Some("grant_type=client_credentials&client_id=id%201&client_secret=s%26ecret")
         );
-        assert!(client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
+        assert!(auth::client_credentials(&payload, &BTreeMap::new(), &config()).is_err());
         let absolute = serde_json::json!({"auth": {"kind": "oauth2", "tokenUrl": "https://elsewhere.example/token", "clientSecretRef": "shopify_dev_client"}});
-        assert!(client_credentials(&absolute, &secrets, &config()).is_err());
+        assert!(auth::client_credentials(&absolute, &secrets, &config()).is_err());
         assert_eq!(
-            client_credentials(
+            auth::client_credentials(
                 &serde_json::json!({"auth": {"kind": "none"}}),
                 &secrets,
                 &config()

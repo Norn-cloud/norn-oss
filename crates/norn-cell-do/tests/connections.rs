@@ -450,9 +450,9 @@ fn oauth_refresh_pkce_and_races() {
             assert_eq!((c.tok(20_000).err(), srv.seen().len()), (Some(CE::ReconnectNeeded), n));
         } else {
             assert_eq!((err, st.state.as_str(), st.last_error.as_deref()), (CE::Provider("unreadable_token_response"), "connected", Some("unreadable_token_response")));
+            assert_eq!((c.tok(10_001).err(), att.load(SeqCst)), (Some(CE::Provider("refresh_backoff")), 1));
             assert_eq!(c.tok(20_000).unwrap().expose(), NACC.as_bytes());
-            let s2 = c.st();
-            assert_eq!((s2.state.as_str(), s2.last_error, att.load(SeqCst)), ("connected", None, 2));
+            assert_eq!((c.st().state.as_str(), c.st().last_error, att.load(SeqCst)), ("connected", None, 2));
         }
     }
 
@@ -461,7 +461,7 @@ fn oauth_refresh_pkce_and_races() {
     let srv = Mock::start(move |_| (400, JCT.into(), bad_b.into()));
     let c = Cx::open(srv.0);
     c.set(ACC, Some(REF), Some(2_000));
-    assert_eq!(c.tok(10_000).err(), Some(CE::ReconnectNeeded));
+    assert_eq!(c.tok(10_000).err(), Some(CE::Provider("provider_error")));
     let st = c.st();
     let (u, _, k) = c.start(None, 20_000);
     let refu = c.comp("owner", ACME, &qp(&u, "state"), &k, 21_000).unwrap_err();

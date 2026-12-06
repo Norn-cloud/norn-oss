@@ -230,7 +230,13 @@ fn compiled(
         principal_catalog: vec![],
         extensions: None,
     };
-    let plain = norn_projections::project_cedar_schema(types, interfaces, roots);
+    let plain = norn_projections::cedar::project_action_policy_schema(
+        types,
+        interfaces,
+        roots,
+        &BTreeMap::new(),
+        &policy.rules,
+    );
     let principal = authz::infer_principal_attributes(std::slice::from_ref(&policy), &plain)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
     if let Some((name, _)) = principal.iter().find(|(name, kind)| {
@@ -240,8 +246,12 @@ fn compiled(
             "action policy: principal attribute {name:?} is not one this host verifies; only `{PRINCIPAL_ID_ATTRIBUTE}` (the caller's subject id, a string) is"
         )));
     }
-    let projection = norn_projections::project_cedar_schema_with_principal_attributes(
-        types, interfaces, roots, &principal,
+    let projection = norn_projections::cedar::project_action_policy_schema(
+        types,
+        interfaces,
+        roots,
+        &principal,
+        &policy.rules,
     );
     let host = norn_projections::project_host_access_schema(types);
     let schema = AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])

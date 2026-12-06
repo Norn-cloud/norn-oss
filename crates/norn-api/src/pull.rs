@@ -46,9 +46,20 @@ use norn_ir::{FeedMode, RuntimeValue, SourceVersion, VersionKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[path = "pull_cursor.rs"]
+mod cursor;
+pub(crate) use cursor::SourceCursor;
+use cursor::{CursorContinuation, Start};
+#[path = "pull_paging.rs"]
+mod paging;
+#[path = "pull_profile.rs"]
+mod profile;
+use paging::Continuation;
+pub use paging::Paging;
+use profile::project_page;
+
 use crate::pull_feed::{
-    Tokens, check_keyset_order, extract_version, form_urlencoded_pairs, project_patch, scalar_text,
-    update_greatest_version,
+    Tokens, check_keyset_order, form_urlencoded_pairs, update_greatest_version,
 };
 
 /// The connector extension key of a pull profile.
@@ -176,58 +187,6 @@ impl Method {
     }
 }
 
-/// How a feed's pages advance.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum Paging {
-    /// Rows after `(version, id)`, ordered by them; a short page ends the feed.
-    Keyset {
-        /// Rows per page.
-        #[serde(deserialize_with = "whole")]
-        size: u32,
-    },
-    /// A server cursor over rows at or after the stored version.
-    Cursor {
-        /// Rows per page.
-        #[serde(deserialize_with = "whole")]
-        size: u32,
-        /// Pointer to the next cursor in a response.
-        next_cursor_path: String,
-        /// Pointer to the boolean that says another page exists.
-        has_next_path: String,
-    },
-}
-
-/// A whole number however a JSON reader spelled it (`100` or `100.0`).
-fn whole<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    value
-        .as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .or_else(|| {
-            value
-                .as_f64()
-                .filter(|n| {
-                    n.fract().abs() < f64::EPSILON && (0.0..=f64::from(u32::MAX)).contains(n)
-                })
-                .and_then(|n| format!("{n}").parse().ok())
-        })
-        .ok_or_else(|| serde::de::Error::custom("expected a whole number"))
-}
-
-impl Paging {
-    const fn size(&self) -> u32 {
-        match self {
-            Self::Keyset { size } | Self::Cursor { size, .. } => *size,
-        }
-    }
-}
-
 /// A feed position: the source's own version and the record id that breaks
 /// ties among rows sharing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,15 +219,18 @@ impl Watermark {
 pub struct CursorAdvance {
     /// Dataset whose cursor is being advanced.
     pub dataset: String,
-    /// Previously confirmed watermark for `dataset` (`None` if never committed).
-    pub expected_previous: Option<Watermark>,
-    /// Next durable watermark to commit atomically with this page (`None` for
-    /// non-terminal cursor-paged pages where the durable watermark only
-    /// advances once the feed completes).
-    pub next: Option<Watermark>,
-    /// Whether this page completed the dataset's feed (including empty terminal
-    /// pages).
-    pub terminal: bool,
+    pub(crate) state: SourceCursor,
+}
+
+impl CursorAdvance {
+    /// The new watermark if the page advanced the source position.
+    #[must_use]
+    pub const fn watermark(&self) -> Option<&Watermark> {
+        match &self.state {
+            SourceCursor::Committed(watermark) => Some(watermark),
+            SourceCursor::Continuing(_) => None,
+        }
+    }
 }
 
 /// One accepted HTTP page: its projected rows and ephemeral cursor advance.
@@ -382,55 +344,6 @@ impl std::fmt::Display for PullError {
 impl std::error::Error for PullError {}
 
 impl PullProfile {
-    /// The profile in a connector payload's `extensions`, if it declares one.
-    ///
-    /// Callers with >53-bit decimal `initial.id` values should prefer
-    /// [`Self::from_connector_json`] so numbers never pass through binary64
-    /// `serde_json::Value`.
-    ///
-    /// # Errors
-    /// A present extension that is not a valid profile.
-    pub fn from_connector(payload: &Value) -> Result<Option<Self>, PullError> {
-        let Some(value) = payload
-            .get("extensions")
-            .and_then(|extensions| extensions.get(PULL_EXTENSION_KEY))
-        else {
-            return Ok(None);
-        };
-        let encoded =
-            serde_json::to_string(value).map_err(|error| PullError::Profile(error.to_string()))?;
-        let profile: Self = serde_json::from_str(&encoded)
-            .map_err(|error| PullError::Profile(error.to_string()))?;
-        profile.validate()?;
-        Ok(Some(profile))
-    }
-
-    /// The profile in a connector payload's raw JSON text, preserving exact
-    /// decimal tokens (such as >53-bit `initial.id` values) without passing
-    /// through binary64 `serde_json::Value`.
-    ///
-    /// # Errors
-    /// Invalid JSON or a present extension that is not a valid profile.
-    pub fn from_connector_json(payload_json: &str) -> Result<Option<Self>, PullError> {
-        #[derive(Deserialize)]
-        struct RawPayload<'a> {
-            #[serde(borrow, default)]
-            extensions: Option<BTreeMap<String, &'a serde_json::value::RawValue>>,
-        }
-        let parsed: RawPayload<'_> = serde_json::from_str(payload_json)
-            .map_err(|error| PullError::Profile(error.to_string()))?;
-        let Some(raw_ext) = parsed
-            .extensions
-            .and_then(|mut exts| exts.remove(PULL_EXTENSION_KEY))
-        else {
-            return Ok(None);
-        };
-        let profile: Self = serde_json::from_str(raw_ext.get())
-            .map_err(|error| PullError::Profile(error.to_string()))?;
-        profile.validate()?;
-        Ok(Some(profile))
-    }
-
     /// Check what serde cannot.
     ///
     /// # Errors
@@ -461,24 +374,16 @@ impl PullProfile {
             if feed.fields.is_empty() {
                 return bad(format!("{}: a feed declares its fields", feed.dataset));
             }
-            let mut pointers = vec![&feed.items_path, &feed.id_path, &feed.version_path];
-            if let Paging::Cursor {
-                next_cursor_path,
-                has_next_path,
-                ..
-            } = &feed.paging
-            {
-                pointers.push(next_cursor_path);
-                pointers.push(has_next_path);
-            }
-            pointers.extend(feed.fields.values());
-            if let Some(pointer) = pointers.iter().find(|p| {
-                let p = p.strip_prefix("text:").unwrap_or(p);
-                !p.is_empty() && !p.starts_with('/')
-            }) {
-                return bad(format!("{}: {pointer} is not a JSON pointer", feed.dataset));
-            }
+            profile::validate_pointers(feed)?;
             let version_kind = feed.effective_version_kind();
+            if matches!(feed.paging, Paging::Snapshot { .. })
+                && (version_kind != VersionKind::Uint64 || !feed.version_path.is_empty())
+            {
+                return bad(format!(
+                    "{}: a snapshot uses uint64 capture time and an empty versionPath",
+                    feed.dataset
+                ));
+            }
             if !version_kind.is_orderable() {
                 return bad(format!(
                     "{}: versionKind {:?} cannot order keyset or cursor watermarks",
@@ -537,12 +442,15 @@ pub struct Pull {
     limits: Limits,
     feed: usize,
     page: u32,
+    prior_pages: u64,
     position: Watermark,
     cursor: Value,
     /// The greatest version a cursor feed has seen.
     greatest: Option<String>,
     waiting: bool,
     watermarks: BTreeMap<String, Watermark>,
+    checkpoints: BTreeMap<String, SourceCursor>,
+    profile_id: String,
 }
 
 impl Pull {
@@ -554,11 +462,33 @@ impl Pull {
         watermarks: BTreeMap<String, Watermark>,
         limits: Limits,
     ) -> Self {
+        Self::resume(
+            profile,
+            watermarks
+                .into_iter()
+                .map(|(dataset, watermark)| (dataset, SourceCursor::Committed(watermark)))
+                .collect(),
+            String::new(),
+            limits,
+        )
+    }
+
+    pub(crate) fn resume(
+        profile: PullProfile,
+        checkpoints: BTreeMap<String, SourceCursor>,
+        profile_id: String,
+        limits: Limits,
+    ) -> Self {
+        let watermarks = checkpoints
+            .iter()
+            .filter_map(|(name, cursor)| Some((name.clone(), cursor.watermark()?.clone())))
+            .collect();
         let mut pull = Self {
             profile,
             limits,
             feed: 0,
             page: 0,
+            prior_pages: 0,
             position: Watermark {
                 version: String::new(),
                 id: RuntimeValue::Null,
@@ -567,6 +497,8 @@ impl Pull {
             greatest: None,
             waiting: false,
             watermarks,
+            checkpoints,
+            profile_id,
         };
         pull.enter_feed();
         pull
@@ -580,9 +512,20 @@ impl Pull {
                 .cloned()
                 .unwrap_or_else(|| feed.initial.clone());
             self.page = 0;
+            self.prior_pages = 0;
             self.cursor = Value::Null;
             self.greatest =
                 (!self.position.version.is_empty()).then(|| self.position.version.clone());
+            if let Some(SourceCursor::Continuing(checkpoint)) =
+                self.checkpoints.remove(&feed.dataset)
+                && checkpoint.profile_id == self.profile_id
+                && feed.paging.resumable()
+            {
+                self.prior_pages = checkpoint.committed_page;
+                self.cursor = Value::String(checkpoint.provider_cursor);
+                self.greatest = (!checkpoint.greatest_version.is_empty())
+                    .then_some(checkpoint.greatest_version);
+            }
         }
     }
 
@@ -605,7 +548,7 @@ impl Pull {
     /// Confirm that a previously accepted page and its [`CursorAdvance`] were
     /// durably captured by the cell, updating [`Self::watermarks`].
     pub fn confirm(&mut self, advance: &CursorAdvance) {
-        if let Some(next) = &advance.next {
+        if let Some(next) = advance.watermark() {
             self.watermarks
                 .insert(advance.dataset.clone(), next.clone());
         }
@@ -621,7 +564,11 @@ impl Pull {
             cursor: &self.cursor,
             size: feed.paging.size(),
         };
-        let mut query = form_urlencoded_pairs(&feed.request.query, &tokens);
+        let mut query = form_urlencoded_pairs(
+            &feed.request.query,
+            &tokens,
+            feed.paging.omit_empty_cursor(),
+        );
         let path = if query.is_empty() {
             feed.request.path.clone()
         } else {
@@ -657,6 +604,15 @@ impl Pull {
     /// bound reached. The pull stops; its confirmed watermarks stay at the
     /// last confirmed page's position.
     pub fn accept(&mut self, status: u16, body: &[u8]) -> Result<AcceptedPage, PullError> {
+        self.accept_at(status, body, 0)
+    }
+
+    pub(crate) fn accept_at(
+        &mut self,
+        status: u16,
+        body: &[u8],
+        captured_at: u64,
+    ) -> Result<AcceptedPage, PullError> {
         if !self.waiting {
             return Err(PullError::NotWaiting);
         }
@@ -676,8 +632,10 @@ impl Pull {
             });
         }
         let response = RuntimeValue::from_json_text(body).map_err(|e| shape(e.to_string()))?;
-        let Some(RuntimeValue::Array(items)) = response.pointer(&feed.items_path) else {
-            return Err(shape(format!("no item array at {}", feed.items_path)));
+        let items = match response.pointer(&feed.items_path) {
+            Some(RuntimeValue::Array(items)) => items.as_slice(),
+            None if matches!(feed.paging, Paging::Snapshot { .. }) => &[],
+            Some(_) | None => return Err(shape(format!("no item array at {}", feed.items_path))),
         };
         if items.len() > self.limits.max_items {
             return Err(PullError::Bound {
@@ -685,25 +643,26 @@ impl Pull {
                 reason: format!("a page held more than {} items", self.limits.max_items),
             });
         }
-        let (rows, ids) = project_page(feed, items)?;
-        update_greatest_version(
-            &mut self.greatest,
-            feed.effective_version_kind(),
-            &rows,
-            &shape,
-        )?;
+        let snapshot_version = self
+            .position
+            .version
+            .parse::<u64>()
+            .unwrap_or_default()
+            .saturating_add(1)
+            .max(captured_at);
+        let (rows, ids) = project_page(feed, items, snapshot_version)?;
+        let mut greatest = self.greatest.clone();
+        update_greatest_version(&mut greatest, feed.effective_version_kind(), &rows, &shape)?;
+        let done = self.advance_paging(&response, items, &rows, &ids)?;
+        self.greatest = greatest;
         self.page = self.page.saturating_add(1);
-        let done = self.advance_paging(&response, &rows, &ids, items.len())?;
-        let expected_previous = self.watermarks.get(&dataset_name).cloned();
-        let next = self.next_watermark(done, &dataset_name)?;
+        let state = self.next_cursor(done)?;
         Ok(AcceptedPage {
             dataset: dataset_name.clone(),
             rows,
             advance: CursorAdvance {
                 dataset: dataset_name,
-                expected_previous,
-                next,
-                terminal: done,
+                state,
             },
         })
     }
@@ -711,9 +670,9 @@ impl Pull {
     fn advance_paging(
         &mut self,
         response: &RuntimeValue,
+        items: &[RuntimeValue],
         rows: &[Row],
         ids: &[RuntimeValue],
-        items_len: usize,
     ) -> Result<bool, PullError> {
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
@@ -737,70 +696,67 @@ impl Pull {
                     check_keyset_order(version_kind, &self.position, rows, ids, &dataset)?;
                     self.position = next;
                 }
-                Ok(items_len < usize::try_from(*size).unwrap_or(usize::MAX))
+                Ok(items.len() < usize::try_from(*size).unwrap_or(usize::MAX))
             }
-            Paging::Cursor {
-                next_cursor_path,
-                has_next_path,
-                ..
-            } => {
-                let more = matches!(
-                    response.pointer(has_next_path),
-                    Some(RuntimeValue::Bool(true))
-                );
-                if more {
-                    let next = response
-                        .pointer(next_cursor_path)
-                        .and_then(RuntimeValue::as_str)
-                        .ok_or_else(|| PullError::Shape {
-                            dataset: dataset_name.clone(),
-                            reason: format!("no next cursor at {next_cursor_path}"),
-                        })?;
-                    if self.cursor.as_str() == Some(next) {
-                        return Err(PullError::Bound {
-                            dataset: dataset_name,
-                            reason: "the server cursor did not advance".into(),
-                        });
+            Paging::Snapshot { .. } => Ok(true),
+            Paging::Cursor { .. } | Paging::LastItem { .. } | Paging::Token { .. } => {
+                match feed.paging.continuation(response, items, &dataset_name)? {
+                    Continuation::End => Ok(true),
+                    Continuation::Next(next) => {
+                        if self.cursor.as_str() == Some(next) {
+                            return Err(PullError::Bound {
+                                dataset: dataset_name,
+                                reason: "the server cursor did not advance".into(),
+                            });
+                        }
+                        self.cursor = Value::String(next.to_owned());
+                        Ok(false)
                     }
-                    self.cursor = Value::String(next.to_owned());
                 }
-                Ok(!more)
             }
         }
     }
 
-    fn next_watermark(
-        &mut self,
-        done: bool,
-        dataset_name: &str,
-    ) -> Result<Option<Watermark>, PullError> {
+    fn next_cursor(&mut self, done: bool) -> Result<SourceCursor, PullError> {
         let Some(feed) = self.profile.feeds.get(self.feed) else {
             return Err(PullError::NotWaiting);
         };
-        if done {
-            let finished = match &feed.paging {
-                Paging::Keyset { .. } => self.position.clone(),
-                Paging::Cursor { .. } => Watermark {
-                    version: self
-                        .greatest
-                        .clone()
-                        .unwrap_or_else(|| self.position.version.clone()),
-                    id: self.position.id.clone(),
-                },
-            };
+        let state = match (&feed.paging, done) {
+            (Paging::Keyset { .. }, true | false) => SourceCursor::Committed(self.position.clone()),
+            (
+                Paging::Cursor { .. }
+                | Paging::LastItem { .. }
+                | Paging::Token { .. }
+                | Paging::Snapshot { .. },
+                true,
+            ) => SourceCursor::Committed(Watermark {
+                version: self
+                    .greatest
+                    .clone()
+                    .unwrap_or_else(|| self.position.version.clone()),
+                id: self.position.id.clone(),
+            }),
+            (Paging::Cursor { .. } | Paging::LastItem { .. } | Paging::Token { .. }, false) => {
+                let provider_cursor = self.cursor.as_str().ok_or(PullError::NotWaiting)?;
+                SourceCursor::Continuing(CursorContinuation {
+                    profile_id: self.profile_id.clone(),
+                    committed_page: self.prior_pages.saturating_add(u64::from(self.page)),
+                    provider_cursor: provider_cursor.to_owned(),
+                    starting: self
+                        .watermarks
+                        .get(&feed.dataset)
+                        .cloned()
+                        .map_or(Start::Initial, Start::Watermark),
+                    greatest_version: self.greatest.clone().unwrap_or_default(),
+                })
+            }
+            (Paging::Snapshot { .. }, false) => return Err(PullError::NotWaiting),
+        };
+        if done || self.page >= self.limits.max_pages {
             self.feed = self.feed.saturating_add(1);
             self.enter_feed();
-            Ok(Some(finished))
-        } else if self.page >= self.limits.max_pages {
-            Err(PullError::Bound {
-                dataset: dataset_name.to_owned(),
-                reason: format!("more than {} pages", self.limits.max_pages),
-            })
-        } else if matches!(feed.paging, Paging::Keyset { .. }) {
-            Ok(Some(self.position.clone()))
-        } else {
-            Ok(None)
         }
+        Ok(state)
     }
 }
 
@@ -866,78 +822,6 @@ pub fn observation(
         },
         input,
     })
-}
-
-/// A page's rows and their exact keyset ids.
-type Page = (Vec<Row>, Vec<RuntimeValue>);
-
-fn project_page(feed: &Feed, items: &[RuntimeValue]) -> Result<Page, PullError> {
-    let shape = |reason: String| PullError::Shape {
-        dataset: feed.dataset.clone(),
-        reason,
-    };
-    let mode = feed.effective_mode();
-    let version_kind = feed.effective_version_kind();
-    let mut rows = Vec::with_capacity(items.len());
-    let mut ids = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item
-            .pointer(&feed.id_path)
-            .ok_or_else(|| shape(format!("an item has no id at {}", feed.id_path)))?;
-        let source_id = scalar_text(id).ok_or_else(|| {
-            shape(format!(
-                "the id at {} is not text or a number",
-                feed.id_path
-            ))
-        })?;
-        let version = extract_version(item, &feed.version_path, version_kind, &shape)?;
-        let mut payload = BTreeMap::new();
-        for (field, pointer) in &feed.fields {
-            match mode {
-                FeedMode::FullSnapshot => {
-                    payload.insert(field.clone(), project(item, pointer));
-                }
-                FeedMode::Patch => {
-                    if let Some(value) = project_patch(item, field, pointer, &shape)? {
-                        payload.insert(field.clone(), value);
-                    }
-                }
-            }
-        }
-        ids.push(exact_keyset_id(id));
-        rows.push(Row {
-            dataset: feed.dataset.clone(),
-            source_id,
-            version,
-            payload: RuntimeValue::Object(payload),
-        });
-    }
-    Ok((rows, ids))
-}
-
-/// One field of an item: the value at its pointer (`null` when absent), or,
-/// for a `text:` pointer, that scalar's text (a source's numeric id becomes
-/// the text identity a source schema declares).
-fn project(item: &RuntimeValue, pointer: &str) -> RuntimeValue {
-    match pointer.strip_prefix("text:") {
-        Some(pointer) => item
-            .pointer(pointer)
-            .and_then(scalar_text)
-            .map_or(RuntimeValue::Null, RuntimeValue::String),
-        None => item.pointer(pointer).cloned().unwrap_or_default(),
-    }
-}
-
-/// Exact keyset id preserved as [`RuntimeValue`] (exact decimal or string).
-fn exact_keyset_id(value: &RuntimeValue) -> RuntimeValue {
-    match value {
-        RuntimeValue::Number(number) => RuntimeValue::Number(*number),
-        RuntimeValue::String(text) => RuntimeValue::String(text.clone()),
-        RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Array(_)
-        | RuntimeValue::Object(_) => RuntimeValue::Null,
-    }
 }
 
 /// Accumulate one mapping outcome into landed / quarantined / reason counts.
@@ -1007,25 +891,6 @@ mod tests {
             .map(|(v, i)| serde_json::json!({"id": i, "v": v, "code": format!("C{i}")}))
             .collect();
         serde_json::json!({ "data": page }).to_string().into_bytes()
-    }
-
-    #[test]
-    fn a_refused_status_stops_without_moving_the_watermark() {
-        let profile = keyset_profile(2);
-        let stored = BTreeMap::from([(
-            "Item".to_owned(),
-            Watermark {
-                version: "5".into(),
-                id: RuntimeValue::from(3),
-            },
-        )]);
-        let mut pull = Pull::new(profile, stored.clone(), Limits::default());
-        let _request = pull.next_request().expect("request");
-        assert!(matches!(
-            pull.accept(401, b"{}"),
-            Err(PullError::Status { status: 401, .. })
-        ));
-        assert_eq!(pull.watermarks(), &stored);
     }
 
     proptest! {

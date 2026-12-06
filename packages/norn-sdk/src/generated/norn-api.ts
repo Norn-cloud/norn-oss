@@ -1635,7 +1635,10 @@ export interface components {
         ComposeInputViewSpec: {
             /** @description Semantic column declarations for every column exposed by this view. */
             columns: components["schemas"]["ComposeColumnSpec"][];
-            /** @description Lowercase hex SHA-256 digest of the underlying governed read receipt. */
+            /**
+             * @description Caller-supplied digest from the governed read receipt, carried as provenance.
+             *     The cell checks the 64 lowercase hexadecimal characters.
+             */
             readReceiptSha256: string;
             /** @description Materialized rows mapping column names to JSON values. */
             rows: {
@@ -18210,7 +18213,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Canonical signed optimization receipt or derived decision-economics policy. */
+            /** @description Canonical optimization receipt with a SHA-256 digest, or derived decision-economics policy. */
             200: {
                 headers: {
                     [name: string]: unknown;

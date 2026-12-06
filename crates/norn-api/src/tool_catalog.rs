@@ -331,11 +331,11 @@ fn question_tools() -> Vec<Declared> {
 
 /// Governed Ring-0 optimization and asymmetric decision-economics tools.
 fn optimize_tools() -> Vec<Declared> {
-    vec![on::<crate::optimize_routes::__path_run_optimization>(
-        json!({
+    vec![
+        on::<crate::optimize_routes::__path_run_optimization>(json!({
             "name": "norn_optimize",
             "title": "Solve an optimization problem",
-            "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem and return a signed canonical OptimizationReceipt or structured refusal.",
+            "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem. A solve returns a canonical receipt with a SHA-256 digest or a structured refusal.",
             "inputSchema": {"type": "object", "additionalProperties": false, "properties": {
                 "kind": {"type": "string", "enum": ["lp", "milp", "lexicographic", "lexicographic_milp", "economics"]},
                 "variables": {"type": "array", "maxItems": 256, "items": {"type": "object"}},
@@ -358,8 +358,25 @@ fn optimize_tools() -> Vec<Declared> {
                 {"name": "decisionEconomics", "in": "body", "encoding": "object"},
                 {"name": "config", "in": "body", "encoding": "object"}
             ],
-        }),
-    )]
+        })),
+        on::<crate::compose_routes::__path_compose_questions>(json!({
+            "name": "norn_compose_questions",
+            "title": "Compose governed question results",
+            "description": "Run read-only SQL over governed input rows pinned to one cell snapshot. Supply the SHA-256 digests from the original read receipts as provenance.",
+            "inputSchema": {"type": "object", "additionalProperties": false, "required": ["sql", "inputs"], "properties": {
+                "sql": {"type": "string"},
+                "inputs": {"type": "array", "minItems": 1, "maxItems": crate::compose_routes::MAX_HTTP_COMPOSE_VIEWS, "items": {"type": "object"}},
+                "limits": {"type": "object"}
+            }},
+            "annotations": read_only(),
+            "offered": "always",
+            "arguments": [
+                {"name": "sql", "in": "body"},
+                {"name": "inputs", "in": "body", "encoding": "array"},
+                {"name": "limits", "in": "body", "encoding": "object"}
+            ],
+        })),
+    ]
 }
 
 /// `method` as an `OpenAPI` path item writes it.

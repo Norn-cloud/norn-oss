@@ -59,11 +59,36 @@ pub(super) struct Scope {
 
 /// One catalog snapshot of a mirror table (N7): its frontier, schema,
 /// model and segments, read in one transaction.
-struct Snapshot {
-    reached: u64,
-    schema: super::super::TableSchema,
-    model_pin: Option<String>,
-    segments: Vec<super::catalog::Segment>,
+pub(super) struct Snapshot {
+    pub(super) schema: super::super::TableSchema,
+    pub(super) model_pin: String,
+    pub(super) segments: Vec<super::catalog::Segment>,
+}
+
+pub(super) fn mirror_snapshot(
+    tenant: &mut Tenant,
+    world: &str,
+    table: &str,
+    frontier: u64,
+    expected: Option<&str>,
+) -> Outcome<Snapshot> {
+    tenant.catalog.read(|tx| {
+        let reached = super::catalog::frontier(tx, world)?;
+        if reached < frontier {
+            return Err(refusal(
+                "analytics.frontier_behind",
+                format!("the mirror is at {reached}"),
+            ));
+        }
+        let model_pin = super::catalog::get(tx, "model_pin")?
+            .filter(|pin| expected.is_some_and(|expected| pin == expected))
+            .ok_or_else(|| refusal(STALE, "the mirror is of another model"))?;
+        Ok(Snapshot {
+            schema: mirror::parse_schema(super::catalog::get(tx, &format!("schema:{table}"))?)?,
+            model_pin,
+            segments: super::catalog::segments(tx, table, world)?,
+        })
+    })
 }
 
 fn mirror_scope(
@@ -84,24 +109,7 @@ fn mirror_scope(
     else {
         return Err(refusal(UNSUPPORTED, "not a mirror"));
     };
-    let snapshot = tenant.catalog.read(|tx| {
-        Ok(Snapshot {
-            reached: super::catalog::frontier(tx, world)?,
-            schema: mirror::parse_schema(super::catalog::get(tx, &format!("schema:{table}"))?)?,
-            model_pin: super::catalog::get(tx, "model_pin")?,
-            segments: super::catalog::segments(tx, table, world)?,
-        })
-    })?;
-    if snapshot.reached < *frontier {
-        return Err(refusal(
-            "analytics.frontier_behind",
-            format!("the mirror is at {}", snapshot.reached),
-        ));
-    }
-    let model_pin = snapshot
-        .model_pin
-        .filter(|pin| expected.is_some_and(|expected| pin == expected))
-        .ok_or_else(|| refusal(STALE, "the mirror is of another model"))?;
+    let snapshot = mirror_snapshot(tenant, world, table, *frontier, expected)?;
     let need = if history {
         mirror::Need::History(*frontier)
     } else {
@@ -133,7 +141,7 @@ fn mirror_scope(
             table: table.clone(),
             frontier: *frontier,
             scope: scope.clone(),
-            model_pin,
+            model_pin: snapshot.model_pin,
             schema_pin: snapshot.schema.pin,
         },
     })

@@ -1,5 +1,6 @@
 mod aggregate;
 mod attempts;
+mod cancellation;
 mod catalog;
 mod columnar;
 mod compact;
@@ -11,6 +12,7 @@ mod laws;
 mod merge;
 mod mirror;
 mod page;
+mod page_source;
 mod pages;
 mod parquet_text;
 mod profile;
@@ -43,6 +45,7 @@ use catalog::Catalog;
 use scan::Tenant;
 
 pub use attempts::{ATTEMPT_BUSY, ATTEMPT_UNKNOWN};
+pub use cancellation::Cancellation;
 
 /// An engine outcome: a typed refusal the cell maps to its own answer.
 pub type Outcome<T> = Result<T, EngineRefusal>;
@@ -126,10 +129,13 @@ pub struct Engine {
     settings: Settings,
     memory: usize,
     pool: Arc<dyn MemoryPool>,
-    tenants: Mutex<BTreeMap<TenantId, Arc<Mutex<Tenant>>>>,
+    tenants: Mutex<BTreeMap<TenantId, Arc<TenantSlot>>>,
     attempts: Mutex<attempts::Attempts>,
     attempt_ttl: std::time::Duration,
 }
+
+#[derive(Default)]
+struct TenantSlot(Mutex<Option<Arc<Mutex<Tenant>>>>);
 
 impl Engine {
     /// An engine over `settings.root`, creating it and its `tmp/` directory.
@@ -172,8 +178,12 @@ impl Engine {
     }
 
     fn tenant(&self, tenant: &TenantId) -> Outcome<Arc<Mutex<Tenant>>> {
-        let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(open) = tenants.get(tenant) {
+        let slot = {
+            let mut tenants = self.tenants.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(tenants.entry(tenant.clone()).or_default())
+        };
+        let mut tenant_slot = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = tenant_slot.as_ref() {
             return Ok(Arc::clone(open));
         }
         let dir = self.private(tenant)?;
@@ -191,14 +201,16 @@ impl Engine {
             runtime,
             verified: Mutex::new(std::collections::BTreeSet::new()),
         }));
-        tenants.insert(tenant.clone(), Arc::clone(&open));
+        *tenant_slot = Some(Arc::clone(&open));
         Ok(open)
     }
 
     /// Run `f` with `tenant` held: one operation at a time per tenant.
     fn with<T>(&self, tenant: &TenantId, f: impl FnOnce(&mut Tenant) -> Outcome<T>) -> Outcome<T> {
+        cancellation::check()?;
         let open = self.tenant(tenant)?;
         let mut held = open.lock().unwrap_or_else(PoisonError::into_inner);
+        cancellation::check()?;
         f(&mut held)
     }
 

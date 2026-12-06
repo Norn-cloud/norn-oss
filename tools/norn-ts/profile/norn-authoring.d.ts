@@ -1333,7 +1333,11 @@ declare module "@norn/authoring" {
           readonly dataset: string
           readonly request: { readonly method: "GET" | "POST"; readonly path: string; readonly query?: Readonly<Record<string, string>>; readonly headers?: Readonly<Record<string, string>>; readonly body?: unknown }
           readonly itemsPath: string
-          readonly paging: { readonly kind: "keyset"; readonly size: number } | { readonly kind: "cursor"; readonly size: number; readonly nextCursorPath: string; readonly hasNextPath: string }
+          readonly paging:
+            | { readonly kind: "keyset" | "snapshot"; readonly size: number }
+            | { readonly kind: "cursor"; readonly size: number; readonly nextCursorPath: string; readonly hasNextPath: string }
+            | { readonly kind: "last_item"; readonly size: number; readonly cursorPath: string; readonly hasNextPath: string }
+            | { readonly kind: "token"; readonly size: number; readonly nextCursorPath: string }
           readonly idPath: string
           readonly versionPath: string
           readonly fields: Readonly<Record<string, string>>

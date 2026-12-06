@@ -35,7 +35,9 @@ use norn_api::scope::CellScope;
 use norn_cell::CellError;
 use norn_cell::engine_release;
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, Ctx, Handler, Request, Response, WebSocket};
+use rivetkit::{
+    Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
@@ -46,6 +48,9 @@ use crate::core::{Call, CellCore, OpenArgs, Reply};
 use crate::egress::perform;
 use crate::olap::{EmbeddedOlap, EngineAnswer};
 use crate::thread::{CellGone, CellThread};
+
+#[cfg(feature = "datafusion")]
+mod mirror;
 
 /// The cell actor's name in the registry.
 pub const CELL_ACTOR: &str = "cell";
@@ -61,6 +66,23 @@ pub const LARGE_BODY_PATHS: &[&str] = &[
     "/v1/cell/definitions:plan",
     "/v1/cell/definitions:apply",
 ];
+
+pub(crate) fn request_body_limit(path: &str, method: &http::Method) -> usize {
+    if *method == http::Method::PUT
+        && matches!(
+            norn_api::definition_staging::parse_stage_route(path),
+            Some(norn_api::definition_staging::StageRoute::Part(_, _))
+        )
+    {
+        norn_api::definition_staging::MAX_STAGE_PART_BYTES
+            .saturating_mul(6)
+            .saturating_add(1024)
+    } else if LARGE_BODY_PATHS.contains(&path) {
+        MAX_PROVISION_BODY
+    } else {
+        MAX_BODY
+    }
+}
 /// How long a guard or recovery wake waits (`wake.mjs` `RECOVERY_MS`).
 pub const RECOVERY_MS: u64 = 60_000;
 /// A failed cold open is not retried sooner (`OPEN_RETRY_MS`).
@@ -236,6 +258,8 @@ pub struct CellActor {
     live: crate::live::Sockets,
     http: crate::egress::Outbound,
     olap: Option<Arc<EmbeddedOlap>>,
+    #[cfg(feature = "datafusion")]
+    mirror: mirror::Work,
     /// The wake's conformance seams.
     #[cfg(feature = "conformance")]
     pub(crate) seam: crate::conformance::WakeSeam,
@@ -292,6 +316,8 @@ impl Actor for CellActor {
             live: crate::live::Sockets::default(),
             http,
             olap,
+            #[cfg(feature = "datafusion")]
+            mirror: mirror::Work::default(),
             #[cfg(feature = "conformance")]
             seam: crate::conformance::WakeSeam::default(),
             instance: uuid::Uuid::new_v4().to_string(),
@@ -338,7 +364,11 @@ impl Actor for CellActor {
         Ok(())
     }
 
-    async fn on_fetch(self: Arc<Self>, ctx: Ctx<Self>, req: Request) -> Result<Response> {
+    async fn on_fetch_response(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        req: Request,
+    ) -> Result<ActorHttpResponse> {
         Ok(self.serve_http(&ctx, &req).await)
     }
 
@@ -405,7 +435,7 @@ impl CellActor {
             .await
     }
 
-    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, req: &Request) -> Response {
+    async fn serve_http(self: &Arc<Self>, ctx: &Ctx<Self>, req: &Request) -> ActorHttpResponse {
         let header = req
             .headers()
             .get(CELL_HEADER)
@@ -420,7 +450,8 @@ impl CellActor {
                     "no cell scope",
                     &format!("{error:#}"),
                     false,
-                );
+                )
+                .into();
             }
         };
         if scope_refused(ctx, &scope, self.config.conformance) {
@@ -431,7 +462,8 @@ impl CellActor {
                 "this cell serves another scope",
                 "the scope and the actor key differ",
                 false,
-            );
+            )
+            .into();
         }
         if req.has_body_stream() {
             tracing::error!(
@@ -444,14 +476,11 @@ impl CellActor {
                 "the request body is too large",
                 "submissions are sent whole",
                 false,
-            );
+            )
+            .into();
         }
         let path = req.uri().path().to_owned();
-        let limit = if LARGE_BODY_PATHS.contains(&path.as_str()) {
-            MAX_PROVISION_BODY
-        } else {
-            MAX_BODY
-        };
+        let limit = request_body_limit(&path, req.method());
         if req.body().len() > limit {
             return refusal(
                 413,
@@ -460,9 +489,13 @@ impl CellActor {
                 "the request body is too large",
                 &format!("submissions are at most {limit} bytes"),
                 false,
-            );
+            )
+            .into();
         }
-        let body = if req.method() == http::Method::POST {
+        let body = if matches!(
+            *req.method(),
+            http::Method::POST | http::Method::PUT | http::Method::PATCH
+        ) {
             match std::str::from_utf8(req.body()) {
                 Ok(text) => Some(text.to_owned()),
                 Err(_invalid) => {
@@ -473,7 +506,8 @@ impl CellActor {
                         "the request body is not valid UTF-8",
                         "send UTF-8 JSON",
                         false,
-                    );
+                    )
+                    .into();
                 }
             }
         } else {
@@ -504,7 +538,7 @@ impl CellActor {
         ctx: &Ctx<Self>,
         scope: CellScope,
         call: Call,
-    ) -> Response {
+    ) -> ActorHttpResponse {
         if call.path == "/v1/subscribe" {
             return refusal(
                 426,
@@ -516,11 +550,12 @@ impl CellActor {
                     crate::live::PROTOCOL
                 ),
                 false,
-            );
+            )
+            .into();
         }
         if let Err(error) = self.ready(ctx, &scope).await {
             tracing::error!(error = %error, "cell open refused");
-            return unavailable_response("host.unavailable");
+            return unavailable_response("host.unavailable").into();
         }
         if call.method == "GET" {
             return self.respond(ctx, call).await;
@@ -529,7 +564,7 @@ impl CellActor {
             Ok(guard) => guard,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "write guard failed");
-                return unavailable_response("host.unavailable");
+                return unavailable_response("host.unavailable").into();
             }
         };
         let response = self.respond(ctx, call).await;
@@ -674,11 +709,8 @@ impl CellActor {
         };
         let sources = self.config.sources.clone();
         let vars = self.config.connect_vars.clone();
-        let olap = if self.config.olap_url.is_some() {
-            Some(self.config.olap())
-        } else {
-            self.olap.as_deref().map(EmbeddedOlap::olap)
-        };
+        let olap = self.config.olap_url.as_ref().map(|_| self.config.olap());
+        let embedded = olap.is_none() && self.olap.is_some();
         self.cell
             .call(move |slot| -> Result<bool, String> {
                 let mut core = CellCore::open(slot.engine(), args)?;
@@ -688,7 +720,9 @@ impl CellActor {
                 if let Err(error) = core.configure_connect(&sources, &vars) {
                     tracing::error!(error = %error, "source connections not configured");
                 }
-                if let Some(olap) = olap
+                if embedded {
+                    core.enable_embedded_analytics();
+                } else if let Some(olap) = olap
                     && let Err(error) = core.enable_analytics(&olap)
                 {
                     tracing::error!(error = %error, "analytics not enabled");
@@ -776,13 +810,16 @@ impl CellActor {
         self.alarm.set_earliest(ctx, signed(at.max(now))).await
     }
 
-    async fn opened(&self, ctx: &Ctx<Self>, now: u64) -> Result<()> {
+    async fn opened(self: &Arc<Self>, ctx: &Ctx<Self>, now: u64) -> Result<()> {
         if !self.serving().await? {
             return Ok(());
         }
         let _decision = self.deadline_lock().await;
         let next = self.next_due(now).await?;
-        self.earliest(ctx, next, now).await
+        self.earliest(ctx, next, now).await?;
+        #[cfg(feature = "datafusion")]
+        self.schedule_mirror(ctx);
+        Ok(())
     }
 
     /// Before a request that may write: the guard wake is durable first.
@@ -906,17 +943,21 @@ impl CellActor {
     }
 
     /// Serve one request on the opened cell (`Cell.respond`).
-    pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> Response {
+    pub async fn respond(self: &Arc<Self>, ctx: &Ctx<Self>, call: Call) -> ActorHttpResponse {
         match self.respond_inner(ctx, &call).await {
             Ok(response) => response,
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "request failed");
-                unavailable_response("host.unavailable")
+                unavailable_response("host.unavailable").into()
             }
         }
     }
 
-    async fn respond_inner(self: &Arc<Self>, ctx: &Ctx<Self>, call: &Call) -> Result<Response> {
+    async fn respond_inner(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        call: &Call,
+    ) -> Result<ActorHttpResponse> {
         let mut reply = self.cell_fetch(call.clone()).await?;
         if reply.refresh_jwks && self.refresh_jwks().await {
             reply = self.cell_fetch(call.clone()).await?;
@@ -924,7 +965,7 @@ impl CellActor {
         let mut then_steps = 0_usize;
         while let Some((token, planned)) = reply.then.take() {
             if then_steps >= MAX_THEN_STEPS {
-                return Ok(unavailable_response("host.unavailable"));
+                return Ok(unavailable_response("host.unavailable").into());
             }
             then_steps = then_steps.saturating_add(1);
             let (status, bytes) = perform(&self.http.any, &planned).await;
@@ -963,39 +1004,37 @@ impl CellActor {
         }
         let settled = self.settle(call, reply).await?;
         let reply = match settled {
-            Settled::Reply(reply) => reply,
-            Settled::Stream(response) => return Ok(response),
+            Settled::Reply(reply) => *reply,
+            Settled::Stream(response) => return Ok(response.into()),
         };
         if call.method != "GET" && reply.status < 400 {
             self.publish(ctx);
         }
-        Ok(json_response(reply.status, reply.body))
+        #[cfg(feature = "datafusion")]
+        if reply.status == 503 && reply.body.contains("analytics.frontier_behind") {
+            self.schedule_mirror(ctx);
+        }
+        Ok(json_response(reply.status, reply.body).into())
     }
 
     /// Run the cell's engine calls until it answers (`Cell.settle`).
     async fn settle(&self, call: &Call, mut reply: Reply) -> Result<Settled> {
         let mut steps = 0;
-        while let Some(engine) = reply.engine.take() {
+        while let Some((tenant, engine)) = reply.engine.take() {
             if steps >= ENGINE_STEPS {
-                return Ok(Settled::Reply(Reply {
+                return Ok(Settled::Reply(Box::new(Reply {
                     status: 503,
                     body: json!({"format": "norn/refusal@2", "retryable": true, "reason": null, "code": "analytics.unsettled", "category": "host", "message": "the analytics engine did not settle", "explanation": "retry the request"}).to_string(),
                     ..Reply::default()
-                }));
+                })));
             }
             steps = steps.saturating_add(1);
-            let parsed: Value = serde_json::from_str(&engine).context("a malformed engine call")?;
-            let credential_now = if self.config.conformance {
-                call.now_ms
-            } else {
-                now_ms()
-            };
             let (status, body) = match crate::olap::execute(
                 &self.config,
                 self.olap.as_deref(),
                 &self.http.any,
-                &parsed,
-                credential_now,
+                tenant,
+                &engine,
             )
             .await
             {
@@ -1011,7 +1050,7 @@ impl CellActor {
                         resumed.now_ms = now_ms();
                     }
                     match slot.core.as_mut() {
-                        Some(core) => core.resume_engine(&resumed, &engine, status, body),
+                        Some(core) => core.resume_engine(&resumed, engine, status, body),
                         None => Reply {
                             status: 503,
                             body: "{}".to_owned(),
@@ -1021,11 +1060,13 @@ impl CellActor {
                 })
                 .await?;
         }
-        Ok(Settled::Reply(reply))
+        Ok(Settled::Reply(Box::new(reply)))
     }
 
     /// After a commit, every live subscription on this actor is answered again.
     pub fn publish(self: &Arc<Self>, ctx: &Ctx<Self>) {
+        #[cfg(feature = "datafusion")]
+        self.schedule_mirror(ctx);
         if self.live.is_empty() {
             return;
         }
@@ -1138,8 +1179,8 @@ impl CellActor {
 }
 
 enum Settled {
-    Reply(Reply),
-    Stream(Response),
+    Reply(Box<Reply>),
+    Stream(StreamingResponse),
 }
 
 /// ENGINE-UPGRADE-1 on this host: what it does with a cell whose metadata

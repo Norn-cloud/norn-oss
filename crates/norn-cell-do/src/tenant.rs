@@ -19,7 +19,6 @@
 //!   receipt handles are keyed by the stage's lineage key; without one it
 //!   serves no action.
 
-use norn_cell::analytics::AnalyticalEngineId as Engine;
 use std::sync::Arc;
 
 use http::StatusCode;
@@ -43,6 +42,8 @@ use crate::questions::DerivedQuestions;
 use crate::reveal::RevealPolicy;
 use crate::seed::SeedError;
 use crate::server::{self, Request, Response};
+
+mod analytics_exchange;
 
 pub type OpenEngine<E> = Box<dyn Fn() -> Result<E, String>>;
 
@@ -653,33 +654,6 @@ impl<E: SqlEngine> Tenant<E> {
     #[must_use]
     pub fn base_sha256(&self) -> &str {
         self.base.sha256()
-    }
-
-    /// Answer questions, loads and exports on the tenant analytics
-    /// engine the host reaches; without it the cell has no analytics.
-    /// OLAP-CRED-1: `issuer` is the host's signing key; every call carries a
-    /// credential it mints for this cell's own tenant.
-    pub fn enable_analytics(&mut self, issuer: norn_api::olap_credential::Issuer, engine: Engine) {
-        let tenant = norn_cell::analytics::TenantId::of_scope(&self.scope.key());
-        let capabilities = norn_cell::analytics::EngineCapabilities::of(engine);
-        self.engine
-            .get_or_insert_with(|| crate::olap::Exchange::new(issuer, tenant, capabilities));
-    }
-
-    /// Re-enter with the engine's answer to the call the last request ended with.
-    pub fn resume_engine(&self, answer: norn_api::analytics_routes::EngineAnswer) {
-        if let Some(engine) = &self.engine {
-            engine.resume(answer);
-        }
-    }
-
-    /// The engine call the last request ended with, if any, with its
-    /// credential minted at `now_ms` (Unix milliseconds); taken once.
-    #[must_use]
-    pub fn take_engine_call(&self, now_ms: u64) -> Option<norn_api::analytics_routes::EngineCall> {
-        self.engine
-            .as_ref()
-            .and_then(|engine| engine.take_pending(now_ms))
     }
 
     /// A load or an export on a served cell with an engine, reading

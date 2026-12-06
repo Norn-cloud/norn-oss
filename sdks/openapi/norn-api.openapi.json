@@ -5236,7 +5236,7 @@
         },
         "responses": {
           "200": {
-            "description": "Canonical signed optimization receipt or derived decision-economics policy.",
+            "description": "Canonical optimization receipt with a SHA-256 digest, or derived decision-economics policy.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5304,7 +5304,7 @@
         "x-norn-tool": {
           "name": "norn_optimize",
           "title": "Solve an optimization problem",
-          "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem and return a signed canonical OptimizationReceipt or structured refusal.",
+          "description": "Solve a governed Ring-0 LP, MILP, lexicographic multi-tier, CVaR tail-risk, or asymmetric decision-economics problem. A solve returns a canonical receipt with a SHA-256 digest or a structured refusal.",
           "inputSchema": {
             "type": "object",
             "additionalProperties": false,
@@ -5963,7 +5963,59 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-tool": {
+          "name": "norn_compose_questions",
+          "title": "Compose governed question results",
+          "description": "Run read-only SQL over governed input rows pinned to one cell snapshot. Supply the SHA-256 digests from the original read receipts as provenance.",
+          "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sql",
+              "inputs"
+            ],
+            "properties": {
+              "sql": {
+                "type": "string"
+              },
+              "inputs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object"
+                }
+              },
+              "limits": {
+                "type": "object"
+              }
+            }
+          },
+          "annotations": {
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+          },
+          "offered": "always",
+          "arguments": [
+            {
+              "name": "sql",
+              "in": "body"
+            },
+            {
+              "name": "inputs",
+              "in": "body",
+              "encoding": "array"
+            },
+            {
+              "name": "limits",
+              "in": "body",
+              "encoding": "object"
+            }
+          ]
+        }
       }
     },
     "/v1/questions:evaluate": {
@@ -8858,7 +8910,8 @@
           },
           "readReceiptSha256": {
             "type": "string",
-            "description": "Lowercase hex SHA-256 digest of the underlying governed read receipt."
+            "description": "Caller-supplied digest from the governed read receipt, carried as provenance.\nThe cell checks the 64 lowercase hexadecimal characters.",
+            "pattern": "^[0-9a-f]{64}$"
           },
           "rows": {
             "type": "array",

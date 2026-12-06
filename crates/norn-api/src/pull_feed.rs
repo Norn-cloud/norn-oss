@@ -426,9 +426,13 @@ pub(crate) fn serialize_initial_watermark<S: serde::Serializer>(
 pub(crate) fn form_urlencoded_pairs(
     query: &BTreeMap<String, String>,
     tokens: &Tokens<'_>,
+    omit_empty_cursor: bool,
 ) -> String {
     let mut out = String::new();
     for (key, template) in query {
+        if omit_empty_cursor && tokens.cursor.is_null() && template == "{{cursor}}" {
+            continue;
+        }
         if !out.is_empty() {
             out.push('&');
         }

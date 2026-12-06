@@ -3,7 +3,9 @@
 //! decisions over the same `Tenant` dispatch. It lives on the actor's cell
 //! thread and never awaits; the actor ([`crate::actor`]) does every I/O.
 
+use norn_api::analytics_routes::{EngineAnswer, EngineCall};
 use norn_api::scope::CellScope;
+use norn_cell::analytics::TenantId;
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::principal::{PrincipalResolver, TokenPrincipals};
 use norn_cell_do::tenant::Tenant;
@@ -73,8 +75,8 @@ pub struct Reply {
     pub start_sync: Option<String>,
     /// A continuation token and the request to fetch for it (JSON).
     pub then: Option<(String, String)>,
-    /// An analytics engine call (an `EngineCall` as JSON) to perform first.
-    pub engine: Option<String>,
+    /// An analytics engine operation and the tenant assigned by the cell.
+    pub engine: Option<(TenantId, EngineCall)>,
     /// Why the cell does not open or serves no action, for the operator.
     pub policy_error: Option<String>,
 }
@@ -239,6 +241,34 @@ impl CellCore {
         Ok(())
     }
 
+    pub(crate) fn enable_embedded_analytics(&mut self) {
+        self.tenant
+            .enable_analytics(None, norn_cell::analytics::AnalyticalEngineId::DataFusion);
+    }
+
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn mirror_head(
+        &self,
+    ) -> Result<Option<(norn_cell::analytics::FrontierRequest, u64)>, String> {
+        self.tenant
+            .serving_host()
+            .map(norn_api::analytics_routes::mirror_head)
+            .transpose()
+            .map_err(|refusal| refusal.message)
+    }
+
+    #[cfg(feature = "datafusion")]
+    pub(crate) fn mirror_batch(
+        &self,
+        after: u64,
+    ) -> Result<norn_cell::analytics::SyncRequest, String> {
+        let host = self
+            .tenant
+            .serving_host()
+            .ok_or_else(|| "the cell is vacant".to_owned())?;
+        norn_api::analytics_routes::mirror_batch(host, after).map_err(|refusal| refusal.message)
+    }
+
     /// Configure the cell's source connections and the variables they read:
     /// only the connections of the cell's own scope and the secrets they bind
     /// (SOURCE-SCOPE-1).
@@ -314,7 +344,7 @@ impl CellCore {
         let engine = self
             .tenant
             .take_engine_call(call.now_ms)
-            .and_then(|call| serde_json::to_string(&call).ok());
+            .map(|call| (TenantId::of_scope(&self.tenant.scope().key()), call));
         Reply {
             status: response.status,
             body: response.body,
@@ -329,21 +359,16 @@ impl CellCore {
     pub fn resume_engine(
         &mut self,
         call: &Call,
-        engine_call: &str,
+        engine_call: EngineCall,
         status: u16,
-        answer: String,
+        body: String,
     ) -> Reply {
-        if let Ok(parsed) =
-            serde_json::from_str::<norn_api::analytics_routes::EngineCall>(engine_call)
-        {
-            self.tenant
-                .resume_engine(norn_api::analytics_routes::EngineAnswer {
-                    op: parsed.op,
-                    digest: parsed.digest,
-                    status,
-                    body: answer,
-                });
-        }
+        self.tenant.resume_engine(EngineAnswer {
+            op: engine_call.op,
+            digest: engine_call.digest,
+            status,
+            body,
+        });
         self.fetch(call)
     }
 
