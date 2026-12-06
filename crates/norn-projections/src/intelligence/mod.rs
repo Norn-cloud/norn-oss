@@ -12,6 +12,8 @@ pub mod causal;
 pub mod compliance;
 pub mod ocel;
 pub mod optimize_compiler;
+pub mod reconcile;
+pub mod survival;
 pub mod variance;
 
 /// Immutable ledger and Definition provenance supplied by the snapshot reader.
