@@ -553,7 +553,7 @@ pub struct DatasetLoadRequest {
 pub struct UploadRecord {
     /// The object's durable URI.
     pub uri: String,
-    /// Its SHA-256, computed by the cell.
+    /// SHA-256 verified at upload completion.
     pub sha256: String,
     /// Its declared content type.
     pub content_type: String,
@@ -655,14 +655,11 @@ impl From<&ManifestFile> for NornDatasetFile {
     }
 }
 
-/// BULK-LOAD-1: load a completed upload into the tenant's engine as the
-/// dataset `objectType`, typed by that admitted definition. The engine reads
-/// the object through a presigned URL, verifies its SHA-256, types every row,
-/// and quarantines a row it cannot type (or that misses a required value)
-/// with its reason. The load becomes the dataset's current one when its
-/// manifest commits; each row traces to `(uri, sha256, row)`. The load is
-/// reported as a run of the type's `upload` connection, as the cell's own
-/// observations (SYNC-REPORT-1).
+/// BULK-LOAD-1: the engine verifies and types a completed upload through a
+/// signed GET, quarantines invalid rows, and stores the governed landing.
+/// It reads the verified worker Parquet when one exists. The committed
+/// manifest and upload connection report name the original URI and digest,
+/// and rows retain their source offsets (SYNC-REPORT-1).
 ///
 /// MANIFEST-03: a load is decided exactly as an observation load of the
 /// same rows: `SyncSource("upload")` and the destination connection's own
@@ -740,6 +737,8 @@ pub fn load_dataset<E: SqlEngine>(
         ));
     }
     let contract = bulk_contract(host, &request.object_type, request.mapping.as_deref())?;
+    let normalized =
+        crate::uploads::normalized_dataset(host, &request.upload_id, &record.uri, &record.sha256)?;
     let landed = land_upload(
         host,
         &request.object_type,
@@ -748,28 +747,35 @@ pub fn load_dataset<E: SqlEngine>(
         uploads,
         transport,
         now_ms,
+        normalized.as_ref().map(|(file, _)| file),
     )?;
-    let (manifest, hash, receipt) =
-        match commit_manifest(host, &request.object_type, &record, &landed, keyed.as_ref()) {
-            Ok(committed) => committed,
-            Err(conflict) if conflict.code == "dataset.request_conflict" => {
-                let Some(first) = keyed
-                    .as_ref()
-                    .map(|keyed| committed_request(host, keyed))
-                    .transpose()?
-                    .flatten()
-                else {
-                    return Err(conflict);
-                };
-                return Ok(replayed(
-                    &request.object_type,
-                    connection_id,
-                    &record,
-                    first,
-                ));
-            }
-            Err(refusal) => return Err(refusal),
-        };
+    let (manifest, hash, receipt) = match commit_manifest(
+        host,
+        &request.object_type,
+        &record,
+        &landed,
+        keyed.as_ref(),
+        normalized.map(|(_, bytes)| bytes),
+    ) {
+        Ok(committed) => committed,
+        Err(conflict) if conflict.code == "dataset.request_conflict" => {
+            let Some(first) = keyed
+                .as_ref()
+                .map(|keyed| committed_request(host, keyed))
+                .transpose()?
+                .flatten()
+            else {
+                return Err(conflict);
+            };
+            return Ok(replayed(
+                &request.object_type,
+                connection_id,
+                &record,
+                first,
+            ));
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let loaded = &landed.land.load;
     crate::sources::report_upload(
         host,
@@ -793,25 +799,19 @@ pub fn load_dataset<E: SqlEngine>(
             reasons: loaded.reasons.clone(),
         },
     );
-    Ok(NornDatasetLoad {
-        object_type: request.object_type,
-        connection_id,
-        load: manifest.load.clone(),
-        manifest: hash,
-        receipt: receipt.hash,
+    let committed = CommittedManifest {
+        manifest,
+        hash,
         commit_seq: receipt.body.commit_seq,
-        uri: record.uri,
-        sha256: record.sha256,
-        data: (&manifest.data).into(),
-        held: (&manifest.held).into(),
-        rows: manifest.counts.admitted,
-        rejected: loaded.rejected,
-        reasons: loaded.reasons.clone(),
-        findings: rule_findings(&manifest.counts),
-        held_by_rules: manifest.counts.held_by_rules,
-        bytes: loaded.bytes,
-        millis: loaded.millis,
-    })
+    };
+    let mut answer = replayed(
+        &request.object_type,
+        connection_id,
+        &record,
+        (committed, receipt),
+    );
+    answer.millis = loaded.millis;
+    Ok(answer)
 }
 
 /// MANIFEST-03: what an observation load of the type would be decided by,
@@ -1254,6 +1254,7 @@ const RESIDUE_PAGE: u32 = norn_cell::analytics::RESIDUE_PAGE_ROWS;
 /// pins are carried to the commit unchanged.
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "one landing, step by step: begin, land, settle, store"
 )]
 fn land_upload<E: SqlEngine>(
@@ -1264,11 +1265,15 @@ fn land_upload<E: SqlEngine>(
     uploads: &dyn Uploads,
     transport: &dyn Transport,
     now_ms: u64,
+    normalized: Option<&crate::sources::KeptUpload>,
 ) -> Result<Landing, Refusal> {
     let table = contract.table.clone();
     let pins = contract.pins.clone();
     let checks = contract.checks.clone();
-    let format = if record.content_type.contains("parquet") || record.uri.ends_with(".parquet") {
+    let format = if normalized.is_some()
+        || record.content_type.contains("parquet")
+        || record.uri.ends_with(".parquet")
+    {
         FileFormat::Parquet
     } else {
         FileFormat::Csv
@@ -1281,8 +1286,9 @@ fn land_upload<E: SqlEngine>(
             load: String::new(),
             file: FileSource {
                 url: String::new(),
-                uri: record.uri.clone(),
-                sha256: record.sha256.clone(),
+                uri: normalized.map_or_else(|| record.uri.clone(), |file| file.uri.clone()),
+                sha256: normalized
+                    .map_or_else(|| record.sha256.clone(), |file| file.sha256.clone()),
                 format,
             },
             headers: contract.binding.clone(),
@@ -1319,7 +1325,7 @@ fn land_upload<E: SqlEngine>(
             if call.op == "land" {
                 let mut sent = request.clone();
                 sent.load.file.url = uploads
-                    .presigned_get(&record.uri, LOAD_URL_SECONDS, now_ms)
+                    .presigned_get(&request.load.file.uri, LOAD_URL_SECONDS, now_ms)
                     .ok_or_else(unconfigured)?;
                 call.body = serde_json::to_string(&sent).map_err(Refusal::host)?;
             }
@@ -1438,6 +1444,7 @@ fn commit_manifest<E: SqlEngine>(
     record: &UploadRecord,
     landing: &Landing,
     keyed: Option<&DatasetRequest>,
+    raw_bytes: Option<u64>,
 ) -> Result<(DatasetManifest, String, norn_cell::Receipt), Refusal> {
     let land = &landing.land;
     let request = &landing.request;
@@ -1461,7 +1468,7 @@ fn commit_manifest<E: SqlEngine>(
             uri: record.uri.clone(),
             sha256: record.sha256.clone(),
             format: request.load.file.format,
-            bytes: land.load.bytes,
+            bytes: raw_bytes.unwrap_or(land.load.bytes),
         },
         binding: request.load.headers.clone(),
         table: table.clone(),

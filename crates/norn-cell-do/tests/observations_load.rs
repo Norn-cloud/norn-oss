@@ -19,15 +19,17 @@ const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
 
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 
-fn connect() -> Connect {
-    let vars = json!({
+fn upload_vars() -> Value {
+    json!({
         "NORN_S3_ENDPOINT": "https://storage.example.test",
         "NORN_S3_BUCKET": "uploads-bucket",
         "NORN_S3_ACCESS_KEY_ID": "key-id",
         "NORN_S3_SECRET_ACCESS_KEY": "secret",
-    });
-    Connect::new(&seed::demo_scope(), "[]", &vars.to_string())
-        .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"))
+    })
+}
+
+fn connect() -> Connect {
+    Connect::new(&seed::demo_scope(), "[]", &upload_vars().to_string()).unwrap()
 }
 
 fn load(
@@ -348,6 +350,112 @@ fn a_load_commits_nothing_while_a_read_is_pinned() {
 }
 
 #[test]
+fn signed_worker_completion_and_batches_keep_row_lineage() {
+    use norn_api::uploads::{
+        S3Config, Store, sha256_hex,
+        worker::{self, Batch, Domain, Receipt, Sealed},
+    };
+    use norn_cell::dataset_manifest::ManifestFile;
+
+    let (host, principals) = host();
+    let mut vars = upload_vars();
+    vars["NORN_S3_UPLOAD_WORKER_URL"] = json!("https://worker.example/parse");
+    let s3 = S3Config::from_vars(
+        &serde_json::from_value(vars.clone()).unwrap(),
+        Store::Uploads,
+    )
+    .unwrap();
+    let config = vars.to_string();
+    let mut connect = Connect::new(host.scope(), "[]", &config).unwrap();
+    let post = |cell: &mut Connect, path: &str, body: &str| {
+        post_admin(cell, &host, &principals, path, body, 1000, None)
+    };
+    let csv = "name,custom_norn_ref,label,role\nSOURCE-1,demo/party/worker-1,Owner,owner\nSOURCE-2,demo/party/worker-2,Other,custodian\n";
+    let size = norn_api::uploads::MAX_OBJECT_BYTES.saturating_add(1);
+    let begin = json!({"fileName":"rows.csv","contentType":"text/csv","size":size}).to_string();
+    let (status, begun) = post(&mut connect, "/v1/uploads:begin", &begin);
+    assert_eq!(status, 200);
+    let id = begun["uploadId"].as_str().unwrap();
+    let path = format!("/v1/uploads/{id}:complete");
+    let (sha, lake_sha) = (sha256_hex(csv.as_bytes()), sha256_hex(b"parquet identity"));
+    let expected = json!({"expectedSha256":sha}).to_string();
+    let probe = http_request("POST", &path, SCOPE, ADMIN, 1, &expected);
+    let (token, planned) = connect
+        .route(Some(&host), &principals, &probe, 1000)
+        .unwrap()
+        .then
+        .unwrap();
+    assert_eq!(planned.url, "https://worker.example/parse");
+    assert_eq!(planned.method, "POST");
+    let handoff: Sealed = serde_json::from_str(&planned.body.unwrap()).unwrap();
+    let job: worker::Job = worker::open(&s3, Domain::Job, &handoff).unwrap();
+    let table = norn_api::uploads::parse_csv(csv).unwrap();
+    let key = worker::lake_key(&job.scope, &sha, &lake_sha);
+    let lake = ManifestFile::parquet(s3.uri(&key), lake_sha.clone(), 2, 1024);
+    let receipt = Receipt {
+        job,
+        sha256: sha.clone(),
+        size,
+        columns: table.columns,
+        lake: Some(lake),
+    };
+    let sign = |domain: Domain, receipt: &Receipt| worker::seal(&s3, domain, receipt).unwrap();
+    let refuse = |signed: &Sealed| {
+        worker::verify_receipt(&s3, &receipt.job, signed)
+            .unwrap_err()
+            .code
+    };
+    let mut wrong = receipt.clone();
+    wrong.sha256 = "0".repeat(64);
+    assert_eq!(refuse(&sign(Domain::Receipt, &wrong)), "upload.changed");
+    wrong.sha256 = sha.clone();
+    wrong.lake.as_mut().unwrap().uri = "s3://uploads-bucket/datasets/other/dev/swap.parquet".into();
+    assert_eq!(
+        refuse(&sign(Domain::Receipt, &wrong)),
+        "upload.worker_receipt"
+    );
+    assert_eq!(
+        refuse(&sign(Domain::Job, &receipt)),
+        "upload.worker_receipt"
+    );
+    let signed = sign(Domain::Receipt, &receipt);
+    let encoded = serde_json::to_vec(&signed).unwrap();
+    let response = connect.resume(Some(&host), &token, 200, &encoded, 1000);
+    assert_eq!(response.status, 200, "{}", response.body);
+
+    let mapping = "erpnext.three.mapping";
+    let pin = host.installed_artifact(mapping).unwrap().unwrap();
+    let digest = norn_ir::canonical::HashProfile::Norn1
+        .hash_json(pin.to_string())
+        .unwrap();
+    let mut connect = Connect::new(host.scope(), "[]", &config).unwrap();
+    let mapping = json!({"mapping":mapping,"mappingSha256":digest,"dataset":"Party"});
+    for (offset, row) in table.rows.into_iter().enumerate() {
+        let data = json!({"scope":host.scope().key(),"uploadId":id,"sha256":sha,"lakeSha256":lake_sha,"offset":offset,"rows":[row]});
+        let batch: Batch = serde_json::from_value(data).unwrap();
+        let signed = worker::seal(&s3, Domain::Batch, &batch).unwrap();
+        let body = json!({"mapping":mapping,"batch":signed}).to_string();
+        let path = format!("/v1/uploads/{id}:ingest-batch");
+        let (status, outcome) = post(&mut connect, &path, &body);
+        assert!(
+            status == 200 && outcome["landed"] == 1 && outcome["sha256"] == sha,
+            "{outcome}"
+        );
+    }
+    let path = format!("/v1/uploads/{id}:ingest");
+    let (status, replay) = post_admin(
+        &mut self::connect(),
+        &host,
+        &principals,
+        &path,
+        &mapping.to_string(),
+        1000,
+        Some(csv.as_bytes()),
+    );
+    assert!(status == 200 && replay["alreadyLanded"] == 2, "{replay}");
+}
+
+#[test]
 fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_and_quarantine() {
     const REAL_MS: u64 = 1_796_294_400_000;
     let ((host, principals), mut connect) = (host(), connect());
@@ -355,16 +463,22 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
         post_admin(&mut connect, &host, &principals, p, b, t, f)
     };
     let csv = b"name,custom_norn_ref,label,role\nUPLOAD-PARTY-1,demo/party/upload-1,Uploaded Owner,owner\nUPLOAD-PARTY-BAD,demo/party/upload-bad,,\n";
-    let b = json!({"fileName": "p.csv", "contentType": "text/csv", "size": csv.len()}).to_string();
-    let (s, begun) = call("/v1/uploads:begin", &b, REAL_MS, None);
-    let csv_id = begun["uploadId"].as_str().unwrap().to_owned();
-    let (s2, done) = call(
-        &format!("/v1/uploads/{csv_id}:complete"),
-        "{}",
-        REAL_MS,
-        Some(csv),
-    );
-    assert!(s == 200 && s2 == 200, "{begun} {done}");
+    let begin = |file_name, content_type, size| {
+        json!({"fileName":file_name,"contentType":content_type,"size":size}).to_string()
+    };
+    let complete = |call: &mut dyn FnMut(&str, &str, u64, Option<&[u8]>) -> (u16, Value),
+                    body: &str,
+                    bytes: &[u8],
+                    at| {
+        let (status, begun) = call("/v1/uploads:begin", body, at, None);
+        assert_eq!(status, 200, "{begun}");
+        let id = begun["uploadId"].as_str().unwrap();
+        let (status, done) = call(&format!("/v1/uploads/{id}:complete"), "{}", at, Some(bytes));
+        assert_eq!(status, 200, "{done}");
+        (id.to_owned(), done)
+    };
+    let b = begin("p.csv", "text/csv", csv.len());
+    let (csv_id, done) = complete(&mut call, &b, csv, REAL_MS);
     let defs_before = host.active_definitions_version().unwrap();
     let csv_sha = done["sha256"].as_str().unwrap().to_owned();
     let ip = format!("/v1/uploads/{csv_id}:ingest");
@@ -395,17 +509,8 @@ fn verified_upload_ingests_json_and_csv_into_admitted_mapping_with_real_clock_an
     assert_eq!(host.active_definitions_version().unwrap(), defs_before);
     let map_sha = res["mappingSha256"].as_str().unwrap().to_owned();
     let jb = json!({"snapshot": [{"dataset": "Party", "record": {"name": "UPLOAD-PARTY-2", "custom_norn_ref": "demo/party/upload-2", "label": "JSON Custodian", "role": "custodian"}}]}).to_string();
-    let b2 = json!({"fileName": "p.json", "contentType": "application/json", "size": jb.len()})
-        .to_string();
-    let (s, jb1) = call("/v1/uploads:begin", &b2, REAL_MS + 60_000, None);
-    let jid = jb1["uploadId"].as_str().unwrap().to_owned();
-    let (s2, jd) = call(
-        &format!("/v1/uploads/{jid}:complete"),
-        "{}",
-        REAL_MS + 60_000,
-        Some(jb.as_bytes()),
-    );
-    assert!(s == 200 && s2 == 200, "{jb1} {jd}");
+    let b2 = begin("p.json", "application/json", jb.len());
+    let (jid, jd) = complete(&mut call, &b2, jb.as_bytes(), REAL_MS + 60_000);
     let jreq = json!({"mapping": "erpnext.three.mapping", "mappingSha256": map_sha, "sha256": jd["sha256"]}).to_string();
     let (s, jr) = call(
         &format!("/v1/uploads/{jid}:ingest"),
