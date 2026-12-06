@@ -469,53 +469,84 @@ fn indexed_as_of_preserves_tie_breaks_tombstones_backfill_and_tamper_refusal() {
     ] {
         commit(&mut store, t, "s1", Some(q), at, "north");
     }
-    let c_live = (
-        CLOCK.checked_add(2).expect("c"),
-        store.verified_head().expect("h").commits,
-    );
-    let del = CommitBatch {
-        world: WORLD.into(),
-        scope: "synthetic".into(),
-        logical_time: CLOCK.checked_add(3).expect("c"),
-        writes: vec![delete_row(TYPE, "s1")],
-        ..CommitBatch::default()
+    let head = |s: &CellStore, dt| {
+        (
+            CLOCK.checked_add(dt).expect("c"),
+            s.verified_head().expect("h").commits,
+        )
     };
-    store.commit(&del).expect("tombstone");
-    let c_del = (
-        CLOCK.checked_add(3).expect("c"),
-        store.verified_head().expect("h").commits,
-    );
+    let c_live = head(&store, 2);
+    store
+        .commit(&CommitBatch {
+            world: WORLD.into(),
+            scope: "synthetic".into(),
+            logical_time: CLOCK.checked_add(3).expect("c"),
+            writes: vec![delete_row(TYPE, "s1")],
+            ..CommitBatch::default()
+        })
+        .expect("tombstone");
+    let c_del = head(&store, 3);
     for (t, q, at) in [
         (4, 30, "2026-07-21T00:00:00.000000001Z"),
         (5, 35, "2026-07-21T00:00:00.000000002Z"),
     ] {
-        commit(&mut store, t, "s1", Some(q), at, "north");
+        commit(&mut store, t, "s1", Some(q), at, "2026-07-01");
     }
     let recreated = week_map([15, 15, 35, 35, 35]);
+    let live_map = week_map([15, 15, 15, 15, 15]);
     assert_eq!(answer(&store, &plan), recreated);
-    assert_eq!(
-        eval_known_at(&store, &plan, c_live),
-        week_map([15, 15, 15, 15, 15])
-    );
+    assert_eq!(eval_known_at(&store, &plan, c_live), live_map);
     assert_eq!(eval_known_at(&store, &plan, c_del), BTreeMap::new());
     drop(store);
+    let q1 = |c: &rusqlite::Connection, sql: &str| {
+        c.query_row(sql, [], |r| r.get::<_, i64>(0)).expect("q")
+    };
     let raw = rusqlite::Connection::open(&db_path).expect("raw");
     raw.execute_batch("DROP TABLE _norn_fact_time_index; DROP TABLE _norn_fact_time_state;")
         .expect("drop");
     drop(raw);
-    let reopened = CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
+    let open_db =
+        || CellStore::open(&db_path, model.clone(), StoreOptions::default()).expect("open");
+    let mut reopened = open_db();
     crate::history::reset_proven_snapshot_count();
     assert_eq!(answer(&reopened, &plan), recreated);
     assert_eq!(crate::history::proven_snapshot_count(), 2);
-    drop(reopened);
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    assert_eq!(
+        q1(
+            &raw,
+            "SELECT COUNT(*) FROM _norn_fact_time_index WHERE property = 'region'"
+        ),
+        0
+    );
+    let wm_sql = "SELECT commit_seq FROM _norn_fact_time_state WHERE id = 1";
+    let rollback_wm = q1(&raw, wm_sql).saturating_sub(2);
+    raw.execute(
+        "UPDATE _norn_fact_time_state SET commit_seq = ?1 WHERE id = 1",
+        [rollback_wm],
+    )
+    .expect("wm");
+    commit(
+        &mut reopened,
+        6,
+        "s1",
+        Some(40),
+        "2026-07-21T00:00:00.000000002Z",
+        "north",
+    );
+    assert_eq!(q1(&raw, wm_sql), rollback_wm);
+    drop((raw, reopened));
+    let recovered = open_db();
+    assert_eq!(eval_known_at(&recovered, &plan, c_live), live_map);
+    drop(recovered);
     let raw = rusqlite::Connection::open(&db_path).expect("raw");
     raw.execute(
         "UPDATE _norn_fact_time_index SET effective_secs = effective_secs - 1 WHERE id = 's1'",
         [],
     )
-    .expect("tamper");
+    .expect("t");
     drop(raw);
-    let tampered = CellStore::open(&db_path, model, StoreOptions::default()).expect("open");
+    let tampered = open_db();
     let mut ctx = context();
     ctx.now_ms = CLOCK.checked_add(1_000_000).expect("clock");
     assert!(matches!(

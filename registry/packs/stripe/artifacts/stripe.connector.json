@@ -67,6 +67,41 @@
               "method": "GET",
               "path": "/v1/charges",
               "query": {
+                "created[gte]": "{{version}}",
+                "limit": "{{size}}",
+                "starting_after": "{{cursor}}"
+              }
+            },
+            "versionKind": "uint64",
+            "versionPath": "content:/created"
+          },
+          {
+            "dataset": "ChargeRevisit",
+            "fields": {
+              "amount": "/amount",
+              "created": "/created",
+              "currency": "/currency",
+              "customer": "/customer",
+              "id": "/id",
+              "paid": "/paid",
+              "status": "/status"
+            },
+            "idPath": "/id",
+            "initial": {
+              "id": null,
+              "version": "0"
+            },
+            "itemsPath": "/data",
+            "paging": {
+              "cursorPath": "/id",
+              "hasNextPath": "/has_more",
+              "kind": "last_item",
+              "size": 100
+            },
+            "request": {
+              "method": "GET",
+              "path": "/v1/charges",
+              "query": {
                 "limit": "{{size}}",
                 "starting_after": "{{cursor}}"
               }
@@ -75,7 +110,7 @@
             "versionPath": "content:/created"
           }
         ],
-        "pipeline": "norn-stripe-pull/2",
+        "pipeline": "norn-stripe-pull/3",
         "source": "stripe"
       }
     },

@@ -169,8 +169,8 @@ fn connector_packs_preserve_record_identity_and_cursor_progress() {
     use norn_api::pull::{Limits, Pull, PullError, observation};
     let profile = |path: &str| {
         let bytes = std::fs::read(root().join(path)).unwrap();
-        let artifact: Value = serde_json::from_slice(&bytes).unwrap();
-        PullProfile::from_connector(&artifact["payload"])
+        let art: Value = serde_json::from_slice(&bytes).unwrap();
+        PullProfile::from_connector(&art["payload"])
             .unwrap()
             .unwrap()
     };
@@ -179,58 +179,63 @@ fn connector_packs_preserve_record_identity_and_cursor_progress() {
         pull.next_request().unwrap();
         pull.accept(200, body.to_string().as_bytes()).unwrap().rows
     };
-    let messaging =
-        profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
+    let msg = profile("registry/packs/messaging-approvals/artifacts/messaging.connector.json");
     let page = br#"{"messages":[],"response_metadata":{"next_cursor":"expired"}}"#;
-    let dataset = messaging.feeds[0].dataset.clone();
-    let mut watermark = messaging.feeds[0].initial.clone();
-    watermark.version = "123".into();
-    for max_pages in [1, 3] {
-        let limits = Limits {
+    let ds = msg.feeds[0].dataset.clone();
+    let mut wm = msg.feeds[0].initial.clone();
+    wm.version = "123".into();
+    for max_pages in [1, 2, 3] {
+        let lim = Limits {
             max_pages,
             ..Limits::default()
         };
-        let known = [(dataset.clone(), watermark.clone())].into();
-        let mut pull = Pull::new(messaging.clone(), known, limits);
+        let known = [(ds.clone(), wm.clone())].into();
+        let mut pull = Pull::new(msg.clone(), known, lim);
         let start = pull.next_request().unwrap().path;
-        let result = pull.accept(200, page);
+        let res = pull.accept(200, page);
         if max_pages == 1 {
-            assert!(matches!(result, Err(PullError::Bound { .. })));
-        } else {
-            pull.confirm(&result.unwrap().advance);
-            assert!(pull.next_request().unwrap().path.contains("cursor=expired"));
-            let reset = pull.accept(200, br#"{"ok":false}"#).unwrap();
-            pull.confirm(&reset.advance);
-            assert_eq!(pull.watermarks()[&dataset], watermark);
-            assert_eq!(pull.next_request().unwrap().path, start);
+            assert!(matches!(res, Err(PullError::Bound { .. })));
+            continue;
         }
+        pull.confirm(&res.unwrap().advance);
+        assert!(pull.next_request().unwrap().path.contains("cursor=expired"));
+        let reset = pull.accept(200, br#"{"ok":false}"#);
+        if max_pages == 2 {
+            assert!(matches!(reset, Err(PullError::Bound { .. })));
+            continue;
+        }
+        pull.confirm(&reset.unwrap().advance);
+        assert_eq!(pull.watermarks()[&ds], wm);
+        assert_eq!(pull.next_request().unwrap().path, start);
     }
     let stripe = profile("registry/packs/stripe/artifacts/stripe.connector.json");
+    let sf = &stripe.feeds;
+    assert_eq!(
+        (sf.len(), sf[0].dataset.as_str(), sf[1].dataset.as_str()),
+        (2, "Charge", "ChargeRevisit")
+    );
+    assert!(sf[0].request.query.contains_key("created[gte]"));
+    assert!(!sf[1].request.query.contains_key("created[gte]"));
     let event = |customer| {
-        let page =
-            json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
-        let row = accept(stripe.clone(), page).remove(0);
+        let pg = json!({"data":[{"id":"ch_1","created":42,"customer":customer}],"has_more":false});
+        let row = accept(stripe.clone(), pg).remove(0);
         assert_eq!(row.source_id, "ch_1");
         observation(&stripe, &row, 99).unwrap().id
     };
     assert_eq!(event(None), event(None));
     assert_ne!(event(None), event(Some("cus_1")));
     let mut sheets = profile("registry/packs/google-sheets/artifacts/sheets.connector.json");
-    let feed = &mut sheets.feeds[0];
-    feed.request.path = "/v4/spreadsheets/book/values/Sheet1!A10:B11".into();
-    feed.fields.retain(|_, ptr| !ptr.starts_with("param:"));
-    let rows = accept(
-        sheets,
-        json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]}),
-    );
+    let f0 = &mut sheets.feeds[0];
+    f0.request.path = "/v4/spreadsheets/book/values/Sheet1!A10:B11".into();
+    f0.fields.retain(|_, p| !p.starts_with("param:"));
+    let sh_body = json!({"range":"Sheet1!A10:B11","values":[["dup",1],["dup",2]]});
+    let rows = accept(sheets, sh_body);
     assert!(rows[0].source_id.ends_with("book/Sheet1!10"));
     assert!(rows[1].source_id.ends_with("book/Sheet1!11"));
     for row in rows {
-        let read = |key| row.payload.get(key).and_then(RuntimeValue::as_str);
-        assert_eq!(
-            (read("id"), read("row_key")),
-            (Some(row.source_id.as_str()), Some("dup"))
-        );
+        let r = |k| row.payload.get(k).and_then(RuntimeValue::as_str);
+        assert_eq!(r("id"), Some(row.source_id.as_str()));
+        assert_eq!(r("row_key"), Some("dup"));
     }
 }
 

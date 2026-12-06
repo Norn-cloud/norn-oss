@@ -63,20 +63,20 @@ pub(super) struct LinkDecl<'a> {
 }
 
 /// What a member of a type's name space is.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MemberKind<'a> {
     Property(&'a Property),
     /// A declared link, or the override that narrows it.
     Link(LinkDecl<'a>),
-    /// The inverse role of a link that targets the type.
-    Inverse(LinkDecl<'a>),
+    /// The inverse role contributors of links that target the type.
+    Inverse(Vec<LinkDecl<'a>>),
 }
 
 /// One member of a type's name space and where it is declared.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Member<'a> {
     kind: MemberKind<'a>,
-    /// Where the member is declared (for an inverse role: its link's
+    /// Where the member is declared (for an inverse role: its first link's
     /// declaration).
     origin: Origin<'a>,
     /// Position in the declaration's `properties` or `links`.
@@ -102,17 +102,20 @@ impl<'a> Member<'a> {
 
     fn inverse(decl: LinkDecl<'a>) -> Self {
         Self {
-            kind: MemberKind::Inverse(decl),
+            kind: MemberKind::Inverse(vec![decl]),
             origin: decl.origin,
             position: decl.position,
         }
     }
 
     fn id(&self) -> &'a str {
-        match self.kind {
+        match &self.kind {
             MemberKind::Property(property) => property.id.as_str(),
             MemberKind::Link(decl) => decl.link.id.as_str(),
-            MemberKind::Inverse(decl) => decl.link.inverse.as_ref().map_or("", |id| id.as_str()),
+            MemberKind::Inverse(decls) => decls
+                .first()
+                .and_then(|decl| decl.link.inverse.as_ref())
+                .map_or("", |id| id.as_str()),
         }
     }
 
@@ -126,14 +129,19 @@ impl<'a> Member<'a> {
     }
 
     fn describe(&self) -> String {
-        match self.kind {
+        match &self.kind {
             MemberKind::Property(property) => format!("property {:?}", property.id.as_str()),
             MemberKind::Link(decl) => format!("link {:?}", decl.link.id.as_str()),
-            MemberKind::Inverse(decl) => format!(
-                "inverse role {:?} of link {:?} on {:?}",
-                self.id(),
-                decl.link.id.as_str(),
-                decl.source.as_str()
+            MemberKind::Inverse(decls) => decls.first().map_or_else(
+                || format!("inverse role {:?}", self.id()),
+                |decl| {
+                    format!(
+                        "inverse role {:?} of link {:?} on {:?}",
+                        self.id(),
+                        decl.link.id.as_str(),
+                        decl.source.as_str()
+                    )
+                },
             ),
         }
     }
@@ -167,10 +175,10 @@ impl<'a> Checker<'a, '_> {
         let table = self.link_table(name);
         let mut links = Vec::new();
         for member in table.values() {
-            let MemberKind::Link(decl) = member.kind else {
+            let MemberKind::Link(decl) = &member.kind else {
                 continue;
             };
-            let (inverse, properties) = self.inherited_link_metadata(name, decl);
+            let (inverse, properties) = self.inherited_link_metadata(name, *decl);
             let mut properties: Vec<EffectiveProperty> = properties
                 .iter()
                 .map(|property| {
@@ -210,8 +218,8 @@ impl<'a> Checker<'a, '_> {
             let inherited = self
                 .link_table(owner)
                 .get(decl.link.id.as_str())
-                .and_then(|member| match member.kind {
-                    MemberKind::Link(inherited) => Some(inherited),
+                .and_then(|member| match &member.kind {
+                    MemberKind::Link(inherited) => Some(*inherited),
                     MemberKind::Property(_) | MemberKind::Inverse(_) => None,
                 });
             if let Some(inherited) = inherited
@@ -470,11 +478,16 @@ impl<'a> Checker<'a, '_> {
         let from_extension = matches!(reported.origin, Origin::Extension { .. })
             && !matches!(reported.kind, MemberKind::Inverse(_));
         let (code, message) = if from_extension {
-            let owner = match other.kind {
-                MemberKind::Inverse(decl) => format!(
-                    "the inverse role of link {:?} on {:?}",
-                    decl.link.id.as_str(),
-                    decl.source.as_str()
+            let owner = match &other.kind {
+                MemberKind::Inverse(decls) => decls.first().map_or_else(
+                    || format!("the inverse role {:?}", other.id()),
+                    |decl| {
+                        format!(
+                            "the inverse role of link {:?} on {:?}",
+                            decl.link.id.as_str(),
+                            decl.source.as_str()
+                        )
+                    },
                 ),
                 MemberKind::Property(_) | MemberKind::Link(_) => match other.origin {
                     Origin::Type(owner) => format!("object type {:?}", owner.as_str()),
@@ -543,10 +556,10 @@ impl<'a> Checker<'a, '_> {
             let position = position.to_string();
             let at = [base, &["links", position.as_str()]].concat();
             let fresh = self.check_link_shape(&at, link, &mut ids, Origin::Type(&def.name));
-            match inherited.get(link.id.as_str()).map(|member| member.kind) {
+            match inherited.get(link.id.as_str()).map(|member| &member.kind) {
                 Some(MemberKind::Link(overridden)) => {
                     if registered {
-                        self.check_link_override(&at, def.name.as_str(), link, &overridden);
+                        self.check_link_override(&at, def.name.as_str(), link, overridden);
                     }
                 }
                 None if fresh => {
@@ -943,13 +956,13 @@ impl<'a> Checker<'a, '_> {
             None => return,
         };
         let name = interface.name.as_str();
-        if let Some(MemberKind::Inverse(decl)) = table.get(id).map(|member| member.kind) {
-            self.check_inverse_link_conformance(child_name, name, requirement, decl, at);
+        if let Some(MemberKind::Inverse(decls)) = table.get(id).map(|member| &member.kind) {
+            self.check_inverse_link_conformance(child_name, name, requirement, decls, at);
             return;
         }
         let expected =
             link_witness::format_link_contract(&requirement.target, requirement.cardinality);
-        let Some(MemberKind::Link(decl)) = table.get(id).map(|member| member.kind) else {
+        let Some(MemberKind::Link(decl)) = table.get(id).map(|member| &member.kind) else {
             let (found, actual) = table.get(id).map_or_else(
                 || {
                     (
@@ -971,7 +984,7 @@ impl<'a> Checker<'a, '_> {
             && matches!(decl.origin, Origin::Type(owner) if owner.as_str() == child_name)
         {
             inherited_table.and_then(|parent| {
-                parent.get(id).and_then(|member| match member.kind {
+                parent.get(id).and_then(|member| match &member.kind {
                     MemberKind::Link(inherited) => Some(inherited.link),
                     MemberKind::Property(_) | MemberKind::Inverse(_) => None,
                 })
@@ -1008,51 +1021,6 @@ impl<'a> Checker<'a, '_> {
                 .push(link_witness::interface_link_widens_cardinality(
                     child_name, name, id, expected, actual, at,
                 ));
-        }
-    }
-
-    fn check_inverse_link_conformance(
-        &mut self,
-        child_name: &str,
-        name: &str,
-        requirement: &InterfaceLink,
-        decl: LinkDecl<'a>,
-        at: Span,
-    ) {
-        let id = requirement.id.as_str();
-        let expected =
-            link_witness::format_link_contract(&requirement.target, requirement.cardinality);
-        let view = LinkCardinality {
-            to: decl.link.cardinality.from,
-            from: decl.link.cardinality.to,
-            required: false,
-        };
-        let actual = format!(
-            "inverse({})",
-            link_witness::format_link_contract(decl.source, view)
-        );
-        if requirement.cardinality.to != Multiplicity::Many {
-            self.out.push(link_witness::inverse_requires_forward_link(
-                child_name, name, id, expected, actual, at,
-            ));
-            return;
-        }
-        if self.target_narrows(decl.source, &requirement.target) == Some(false) {
-            self.out.push(link_witness::inverse_target_mismatch(
-                child_name,
-                name,
-                id,
-                decl.source,
-                &requirement.target,
-                expected.clone(),
-                actual.clone(),
-                at.clone(),
-            ));
-        }
-        if !cardinality_narrows(view, requirement.cardinality) {
-            self.out.push(link_witness::inverse_widens_cardinality(
-                child_name, name, id, expected, actual, at,
-            ));
         }
     }
 

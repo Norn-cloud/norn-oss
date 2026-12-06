@@ -1520,7 +1520,7 @@ fn element_read_refusal(
     ) {
         return None;
     }
-    let element = to_many_element(&field.ty)?;
+    let element = to_many_element(&field.ty).or_else(|| to_one_target(&field.ty))?;
     let Some(member) = read.first() else {
         return Some(format!(
             "LAW-LINK-MANY-1: a closure over `self.{name}` reads a source as a whole; a law reads only the collection elements' own properties (`#.amount`)"

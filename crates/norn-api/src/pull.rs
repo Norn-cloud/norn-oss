@@ -661,17 +661,19 @@ impl Pull {
                     "provider rejected the cursor again after restart".into(),
                 ));
             }
+            let next_page = self.page.saturating_add(1);
+            if next_page >= self.limits.max_pages {
+                return Err(PullError::Bound {
+                    dataset: dataset_name,
+                    reason: "page limit reached before the cursor restart could run".into(),
+                });
+            }
             self.restarted = true;
             let state = SourceCursor::Committed(self.position.clone());
             self.cursor = Value::Null;
             self.greatest = Some(self.position.version.clone());
             self.prior_pages = 0;
-            self.page = self.page.saturating_add(1);
-            if self.page >= self.limits.max_pages {
-                self.request = RequestProgress::Truncated;
-                self.feed = self.feed.saturating_add(1);
-                self.enter_feed();
-            }
+            self.page = next_page;
             return Ok(AcceptedPage {
                 dataset: dataset_name.clone(),
                 rows: Vec::new(),

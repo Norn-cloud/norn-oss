@@ -6,240 +6,30 @@
 //! winning candidate via SQLite covering indexes and cryptographically
 //! authenticate only those unique winning revisions.
 
+mod maintain;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::entity_instance::EffectiveKind;
 use norn_checker::metric::compute::contribution::{
     Contribution, as_of_buckets, instant_key, project_as_of_bucket,
 };
 use norn_checker::metric::compute::{QuestionPlan, UNSUPPORTED_ENGINE};
-use norn_ir::{PropertyType, RuntimeValue as Value};
+use norn_ir::RuntimeValue as Value;
+
+pub(crate) use maintain::{
+    DDL, FACT_TIME_INDEX, FACT_TIME_STATE, backfill_fact_time_index, record_fact_snapshot,
+};
 
 use super::{
-    CellError, FACT_VALUES, FactSnapshot, HistoryRead, KnowledgeCutoff, SqlEngine, SqlRow,
-    StoreReader, params, to_i64, to_u64, unproven_snapshot,
+    CellError, FACT_VALUES, HistoryRead, KnowledgeCutoff, SqlEngine, SqlRow, StoreReader, params,
+    to_i64, to_u64, unproven_snapshot,
 };
-use crate::codec::canonical_json;
-use crate::engine::SqlValue;
-use crate::model::Model;
 use crate::reactive::{BudgetedRead, DecodeBudget};
 use crate::read::ObjectRecord;
 
-/// Covering bitemporal candidate index over non-tombstone fact snapshots.
-pub(crate) const FACT_TIME_INDEX: &str = "_norn_fact_time_index";
-/// Single-row watermark tracking the highest `commit_seq` indexed in [`FACT_TIME_INDEX`].
-pub(crate) const FACT_TIME_STATE: &str = "_norn_fact_time_state";
+const FRONTIER_FIRST_LIMIT: usize = 512;
 
-/// Additive DDL for bitemporal as-of candidate selection and frontier lookups.
-pub(crate) const DDL: &[&str] = &[
-    r#"CREATE TABLE IF NOT EXISTS "_norn_fact_time_index" (
-  "world" TEXT NOT NULL,
-  "root_type" TEXT NOT NULL,
-  "object_type" TEXT NOT NULL,
-  "id" TEXT NOT NULL,
-  "property" TEXT NOT NULL,
-  "version" INTEGER NOT NULL,
-  "commit_seq" INTEGER NOT NULL,
-  "effective_secs" INTEGER,
-  "effective_nanos" INTEGER,
-  PRIMARY KEY ("world", "root_type", "id", "property", "version")
-)"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_time_index/root_effective"
-  ON "_norn_fact_time_index" ("world", "root_type", "id", "property", "effective_secs", "effective_nanos", "version", "commit_seq")"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_time_index/object_effective"
-  ON "_norn_fact_time_index" ("world", "object_type", "id", "property", "effective_secs", "effective_nanos", "version", "commit_seq")"#,
-    r#"CREATE TABLE IF NOT EXISTS "_norn_fact_time_state" (
-  "id" INTEGER NOT NULL PRIMARY KEY CHECK ("id" = 1),
-  "commit_seq" INTEGER NOT NULL
-)"#,
-    r#"INSERT OR IGNORE INTO "_norn_fact_time_state" ("id", "commit_seq") VALUES (1, 0)"#,
-    r#"CREATE INDEX IF NOT EXISTS "_norn_fact_values/root_id_frontier"
-  ON "_norn_fact_values" ("world", "root_type", "id", "commit_seq", "version")"#,
-];
-
-const BACKFILL_PAGE_LIMIT: i64 = 512;
-
-/// Persist one committed fact snapshot into `_norn_fact_values`, maintain
-/// `_norn_fact_time_index` and `_norn_fact_time_state` atomically in the same
-/// commit transaction, and return the snapshot's canonical Norn1 hash.
-pub(crate) fn record_fact_snapshot<E: SqlEngine>(
-    conn: &E,
-    model: &Model,
-    snapshot: &FactSnapshot,
-    commit_seq: i64,
-) -> Result<String, CellError> {
-    let hash = crate::codec::hash_json(snapshot)?;
-    let version = to_i64(snapshot.version, "fact version")?;
-    conn.execute(
-        &format!(
-            "INSERT INTO \"{FACT_VALUES}\" \
-             (\"world\", \"root_type\", \"object_type\", \"id\", \"version\", \"commit_seq\", \"snapshot\", \"hash\") \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
-        ),
-        params![
-            &snapshot.world,
-            &snapshot.root_type,
-            &snapshot.object_type,
-            &snapshot.key,
-            version,
-            commit_seq,
-            canonical_json(snapshot)?,
-            &hash
-        ],
-    )?;
-    index_fact_times(conn, model, snapshot, commit_seq)?;
-    Ok(hash)
-}
-
-/// Maintain `_norn_fact_time_index` and `_norn_fact_time_state` for one
-/// committed snapshot. Tombstones (`values == None`) are intentionally omitted.
-pub(crate) fn index_fact_times<E: SqlEngine>(
-    conn: &E,
-    model: &Model,
-    snapshot: &FactSnapshot,
-    commit_seq: i64,
-) -> Result<(), CellError> {
-    conn.execute(
-        &format!(
-            "UPDATE \"{FACT_TIME_STATE}\" SET \"commit_seq\" = ?1 WHERE \"id\" = 1 AND \"commit_seq\" < ?1"
-        ),
-        params![commit_seq],
-    )?;
-    let Some(values) = &snapshot.values else {
-        return Ok(());
-    };
-    let contract = model.query_contract(&snapshot.object_type)?;
-    let version = to_i64(snapshot.version, "fact version")?;
-    for property in &contract.properties {
-        let is_date = match property.kind {
-            EffectiveKind::Base(PropertyType::Date {}) => true,
-            EffectiveKind::Base(PropertyType::Timestamp { .. }) => false,
-            EffectiveKind::Base(_) | EffectiveKind::Registry(_) | EffectiveKind::Unresolved => {
-                continue;
-            }
-        };
-        let coord = values
-            .get(property.id.as_str())
-            .and_then(Value::as_str)
-            .and_then(|text| instant_key(text, is_date));
-        insert_time_row(
-            conn,
-            snapshot,
-            property.id.as_str(),
-            version,
-            commit_seq,
-            coord,
-        )?;
-    }
-    Ok(())
-}
-
-/// Backfill `_norn_fact_time_index` from `_norn_fact_values` on store open for
-/// pre-existing stores created before this index existed. O(1) when up to date.
-pub(crate) fn backfill_fact_time_index<E: SqlEngine>(conn: &E) -> Result<(), CellError> {
-    let indexed: i64 = conn
-        .query_optional(
-            &format!("SELECT \"commit_seq\" FROM \"{FACT_TIME_STATE}\" WHERE \"id\" = 1"),
-            params![],
-            |row| row.get(0),
-        )?
-        .unwrap_or(0);
-    let max_commit: i64 = conn
-        .query_optional(
-            &format!("SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"{FACT_VALUES}\""),
-            params![],
-            |row| row.get(0),
-        )?
-        .unwrap_or(0);
-    if indexed >= max_commit {
-        return Ok(());
-    }
-    let mut after_rowid = 0_i64;
-    loop {
-        let rows = conn.query(
-            &format!(
-                "SELECT rowid, \"commit_seq\", \"snapshot\" FROM \"{FACT_VALUES}\" \
-                 WHERE \"commit_seq\" > ?1 AND rowid > ?2 ORDER BY rowid ASC LIMIT ?3"
-            ),
-            params![indexed, after_rowid, BACKFILL_PAGE_LIMIT],
-        )?;
-        if rows.is_empty() {
-            break;
-        }
-        for raw in rows {
-            let row = SqlRow(raw);
-            after_rowid = row.get(0)?;
-            let commit_seq: i64 = row.get(1)?;
-            let encoded: String = row.get(2)?;
-            let Ok(snapshot) = serde_json::from_str::<FactSnapshot>(&encoded) else {
-                continue;
-            };
-            let Some(values) = &snapshot.values else {
-                continue;
-            };
-            let version = to_i64(snapshot.version, "fact version")?;
-            for (property, value) in values {
-                let coord = match value {
-                    Value::String(text) => parse_backfill_temporal(text).map(Some),
-                    Value::Null => Some(None),
-                    Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => None,
-                };
-                if let Some(coord) = coord {
-                    insert_time_row(conn, &snapshot, property, version, commit_seq, coord)?;
-                }
-            }
-        }
-    }
-    conn.execute(
-        &format!(
-            "UPDATE \"{FACT_TIME_STATE}\" SET \"commit_seq\" = ?1 WHERE \"id\" = 1 AND \"commit_seq\" < ?1"
-        ),
-        params![max_commit],
-    )
-}
-
-fn parse_backfill_temporal(text: &str) -> Option<(i64, u32)> {
-    let bytes = text.as_bytes();
-    if bytes.len() == 10 && bytes.get(4) == Some(&b'-') && bytes.get(7) == Some(&b'-') {
-        instant_key(text, true)
-    } else if bytes.len() >= 19 && matches!(bytes.get(10), Some(b'T' | b't' | b' ')) {
-        instant_key(text, false)
-    } else {
-        None
-    }
-}
-
-fn insert_time_row<E: SqlEngine>(
-    conn: &E,
-    snapshot: &FactSnapshot,
-    property: &str,
-    version: i64,
-    commit_seq: i64,
-    coord: Option<(i64, u32)>,
-) -> Result<(), CellError> {
-    let (secs, nanos) = match coord {
-        Some((secs, nanos)) => (SqlValue::Integer(secs), SqlValue::Integer(i64::from(nanos))),
-        None => (SqlValue::Null, SqlValue::Null),
-    };
-    conn.execute(
-        &format!(
-            "INSERT OR REPLACE INTO \"{FACT_TIME_INDEX}\" \
-             (\"world\", \"root_type\", \"object_type\", \"id\", \"property\", \"version\", \"commit_seq\", \"effective_secs\", \"effective_nanos\") \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
-        ),
-        &[
-            SqlValue::from(snapshot.world.as_str()),
-            SqlValue::from(snapshot.root_type.as_str()),
-            SqlValue::from(snapshot.object_type.as_str()),
-            SqlValue::from(snapshot.key.as_str()),
-            SqlValue::from(property),
-            SqlValue::Integer(version),
-            SqlValue::Integer(commit_seq),
-            secs,
-            nanos,
-        ],
-    )
-}
+type FrontierCandidate = (String, u64, Option<(i64, u32)>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Candidate {
@@ -429,26 +219,47 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             Err(CellError::UnknownObjectType(_)) => vec![object_type.to_owned()],
             Err(error) => return Err(error),
         };
-        self.reject_null_time_candidate(
-            world,
-            &roots,
-            object_type,
-            key,
-            &spec.time_property,
-            spec.is_date,
-            through,
-            cutoff,
-            budget,
-        )?;
-        let selected = self.select_all_bucket_candidates(
-            world,
-            &roots,
-            object_type,
-            key,
-            &spec,
-            through,
-            budget,
-        )?;
+        let selected = if cutoff.is_some()
+            && let Some(frontier_rows) = self.load_frontier_candidates(
+                world,
+                &roots,
+                object_type,
+                key,
+                &spec.time_property,
+                through,
+            )? {
+            self.select_from_frontier(
+                world,
+                object_type,
+                key,
+                &spec,
+                cutoff,
+                frontier_rows,
+                budget,
+            )?
+        } else {
+            self.reject_null_time_candidate(
+                world,
+                &roots,
+                object_type,
+                key,
+                &spec.time_property,
+                spec.is_date,
+                through,
+                cutoff,
+                budget,
+            )?;
+            self.select_all_bucket_candidates(
+                world,
+                &roots,
+                object_type,
+                key,
+                &spec,
+                cutoff.is_some(),
+                through,
+                budget,
+            )?
+        };
         let authenticated = self.authenticate_winning_candidates(
             world,
             object_type,
@@ -463,6 +274,143 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     #[allow(
         clippy::too_many_arguments,
+        reason = "bounded frontier-first scan across root ancestry and concrete object type"
+    )]
+    fn load_frontier_candidates(
+        &self,
+        world: &str,
+        roots: &[String],
+        object_type: &str,
+        key: &str,
+        property: &str,
+        through: i64,
+    ) -> Result<Option<Vec<FrontierCandidate>>, CellError> {
+        let mut seen = BTreeMap::new();
+        let mut remaining = FRONTIER_FIRST_LIMIT;
+        let mut probes: Vec<(&str, &str, &str)> = roots
+            .iter()
+            .map(|r| {
+                (
+                    "_norn_fact_time_index/root_frontier",
+                    "root_type",
+                    r.as_str(),
+                )
+            })
+            .collect();
+        probes.push((
+            "_norn_fact_time_index/object_frontier",
+            "object_type",
+            object_type,
+        ));
+        for (index, type_col, type_name) in probes {
+            let limit = i64::try_from(remaining.saturating_add(1))
+                .map_err(|_range| CellError::ComputeRefused("core.compute.bound_exceeded"))?;
+            let rows = self.conn.query(
+                &format!(
+                    "SELECT \"effective_secs\", \"effective_nanos\", \"version\", \"root_type\" \
+                     FROM \"{FACT_TIME_INDEX}\" INDEXED BY \"{index}\" \
+                     WHERE \"world\" = ?1 AND \"{type_col}\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
+                       AND \"commit_seq\" <= ?5 \
+                     ORDER BY \"commit_seq\" ASC, \"version\" ASC \
+                     LIMIT ?6"
+                ),
+                params![world, type_name, key, property, through, limit],
+            )?;
+            if rows.len() > remaining {
+                return Ok(None);
+            }
+            remaining = remaining.saturating_sub(rows.len());
+            for raw in rows {
+                let row = SqlRow(raw);
+                let secs: Option<i64> = row.get(0)?;
+                let nanos: Option<i64> = row.get(1)?;
+                let version = to_u64(row.get::<i64>(2)?, "fact version")?;
+                let root_type: String = row.get(3)?;
+                let coord = match (secs, nanos) {
+                    (Some(secs), Some(nanos)) => Some((
+                        secs,
+                        u32::try_from(nanos)
+                            .map_err(|_range| CellError::OutOfRange("effective nanos"))?,
+                    )),
+                    (Some(_) | None, None) | (None, Some(_)) => None,
+                };
+                seen.insert((root_type, version), coord);
+            }
+        }
+        Ok(Some(
+            seen.into_iter()
+                .map(|((root_type, version), coord)| (root_type, version, coord))
+                .collect(),
+        ))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "projects every bucket candidate from one bounded selective-cutoff frontier"
+    )]
+    fn select_from_frontier(
+        &self,
+        world: &str,
+        object_type: &str,
+        key: &str,
+        spec: &norn_checker::metric::compute::contribution::AsOfBuckets,
+        cutoff: Option<KnowledgeCutoff>,
+        frontier_rows: Vec<FrontierCandidate>,
+        budget: &mut DecodeBudget,
+    ) -> Result<Vec<Option<Candidate>>, CellError> {
+        let mut null_candidate: Option<(u64, String)> = None;
+        let mut candidates = Vec::with_capacity(frontier_rows.len());
+        for (root_type, version, coord) in frontier_rows {
+            match coord {
+                Some((effective_secs, effective_nanos)) => candidates.push(Candidate {
+                    effective_secs,
+                    effective_nanos,
+                    version,
+                    root_type,
+                }),
+                None => {
+                    if null_candidate
+                        .as_ref()
+                        .is_none_or(|(best_ver, _)| version < *best_ver)
+                    {
+                        null_candidate = Some((version, root_type));
+                    }
+                }
+            }
+        }
+        if let Some((version, root_type)) = null_candidate {
+            self.verify_null_time_evidence(
+                world,
+                &root_type,
+                object_type,
+                key,
+                &spec.time_property,
+                spec.is_date,
+                version,
+                cutoff,
+                budget,
+            )?;
+        }
+        candidates.sort_by_key(Candidate::rank);
+        let mut selected = Vec::with_capacity(spec.buckets.len());
+        for (_, (end_secs, end_nanos)) in &spec.buckets {
+            if !budget.charge_rows(1) || !budget.charge(64) {
+                return Err(CellError::ComputeRefused("core.compute.bound_exceeded"));
+            }
+            let pos = candidates.partition_point(|c| {
+                (c.effective_secs, c.effective_nanos) < (*end_secs, *end_nanos)
+            });
+            selected.push(
+                pos.checked_sub(1)
+                    .and_then(|idx| candidates.get(idx))
+                    .cloned(),
+            );
+        }
+        Ok(selected)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
         reason = "selects one indexed candidate per output bucket across root ancestry"
     )]
     fn select_all_bucket_candidates(
@@ -472,6 +420,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         object_type: &str,
         key: &str,
         spec: &norn_checker::metric::compute::contribution::AsOfBuckets,
+        has_cutoff: bool,
         through: i64,
         budget: &mut DecodeBudget,
     ) -> Result<Vec<Option<Candidate>>, CellError> {
@@ -487,7 +436,9 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 key,
                 &spec.time_property,
                 (*end_secs, *end_nanos),
+                has_cutoff,
                 through,
+                budget,
             )?);
         }
         Ok(selected)
@@ -563,9 +514,10 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             .conn
             .query_optional(
                 &format!(
-                    "SELECT COALESCE(MAX(\"commit_seq\"), 0) FROM \"{FACT_VALUES}\" \
+                    "SELECT \"commit_seq\" FROM \"{FACT_VALUES}\" \
                      INDEXED BY \"_norn_fact_values/commit\" \
-                     WHERE \"world\" = ?1 AND \"commit_seq\" <= ?2"
+                     WHERE \"world\" = ?1 AND \"commit_seq\" <= ?2 \
+                     ORDER BY \"commit_seq\" DESC LIMIT 1"
                 ),
                 params![world, through],
                 |row| row.get(0),
@@ -600,10 +552,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             let found: Option<(String, i64)> = self.conn.query_optional(
                 &format!(
                     "SELECT \"root_type\", \"version\" FROM \"{FACT_TIME_INDEX}\" \
-                     INDEXED BY \"_norn_fact_time_index/root_effective\" \
+                     INDEXED BY \"_norn_fact_time_index/root_effective_commit\" \
                      WHERE \"world\" = ?1 AND \"root_type\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
-                       AND \"effective_secs\" IS NULL AND \"commit_seq\" <= ?5 \
-                     ORDER BY \"version\" ASC LIMIT 1"
+                       AND \"effective_secs\" IS NULL AND \"effective_nanos\" IS NULL \
+                       AND \"commit_seq\" <= ?5 \
+                     ORDER BY \"commit_seq\" ASC, \"version\" ASC LIMIT 1"
                 ),
                 params![world, root.as_str(), key, property, through],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -617,10 +570,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             let found: Option<(String, i64)> = self.conn.query_optional(
                 &format!(
                     "SELECT \"root_type\", \"version\" FROM \"{FACT_TIME_INDEX}\" \
-                     INDEXED BY \"_norn_fact_time_index/object_effective\" \
+                     INDEXED BY \"_norn_fact_time_index/object_effective_commit\" \
                      WHERE \"world\" = ?1 AND \"object_type\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
-                       AND \"effective_secs\" IS NULL AND \"commit_seq\" <= ?5 \
-                     ORDER BY \"version\" ASC LIMIT 1"
+                       AND \"effective_secs\" IS NULL AND \"effective_nanos\" IS NULL \
+                       AND \"commit_seq\" <= ?5 \
+                     ORDER BY \"commit_seq\" ASC, \"version\" ASC LIMIT 1"
                 ),
                 params![world, object_type, key, property, through],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -632,9 +586,38 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         let Some((root_type, version)) = null_candidate else {
             return Ok(());
         };
-        let Some(evidence) = self.fact_version_evidence_at_root_with_budget(
+        self.verify_null_time_evidence(
             world,
             &root_type,
+            object_type,
+            key,
+            property,
+            is_date,
+            version,
+            cutoff,
+            budget,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "authenticates one null-time revision against stored snapshot proofs"
+    )]
+    fn verify_null_time_evidence(
+        &self,
+        world: &str,
+        root_type: &str,
+        object_type: &str,
+        key: &str,
+        property: &str,
+        is_date: bool,
+        version: u64,
+        cutoff: Option<KnowledgeCutoff>,
+        budget: &mut DecodeBudget,
+    ) -> Result<(), CellError> {
+        let Some(evidence) = self.fact_version_evidence_at_root_with_budget(
+            world,
+            root_type,
             object_type,
             key,
             version,
@@ -675,19 +658,24 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         key: &str,
         property: &str,
         (end_secs, end_nanos): (i64, u32),
+        has_cutoff: bool,
         through: i64,
+        budget: &mut DecodeBudget,
     ) -> Result<Option<Candidate>, CellError> {
         let mut best: Option<Candidate> = None;
         for root in roots {
             if let Some(candidate) = self.query_index_candidate(
                 "_norn_fact_time_index/root_effective",
+                "_norn_fact_time_index/root_effective_commit",
                 "root_type",
                 world,
                 root,
                 key,
                 property,
                 (end_secs, end_nanos),
+                has_cutoff,
                 through,
+                budget,
             )? && best
                 .as_ref()
                 .is_none_or(|current| candidate.rank() > current.rank())
@@ -697,13 +685,16 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         }
         if let Some(candidate) = self.query_index_candidate(
             "_norn_fact_time_index/object_effective",
+            "_norn_fact_time_index/object_effective_commit",
             "object_type",
             world,
             object_type,
             key,
             property,
             (end_secs, end_nanos),
+            has_cutoff,
             through,
+            budget,
         )? && best
             .as_ref()
             .is_none_or(|current| candidate.rank() > current.rank())
@@ -715,9 +706,93 @@ impl<E: SqlEngine> StoreReader<'_, E> {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "one covering-index probe parameterized by index name and column"
+        reason = "covering-index probe with O(log N) same-effective-time skipping under a cutoff"
     )]
     fn query_index_candidate(
+        &self,
+        effective_index: &str,
+        commit_index: &str,
+        type_col: &str,
+        world: &str,
+        type_name: &str,
+        key: &str,
+        property: &str,
+        (end_secs, end_nanos): (i64, u32),
+        has_cutoff: bool,
+        through: i64,
+        budget: &mut DecodeBudget,
+    ) -> Result<Option<Candidate>, CellError> {
+        if !has_cutoff {
+            let row = self.query_highest_effective(
+                effective_index,
+                type_col,
+                world,
+                type_name,
+                key,
+                property,
+                (end_secs, end_nanos),
+            )?;
+            return row
+                .map(|(secs, nanos, version, root_type)| {
+                    Ok(Candidate {
+                        effective_secs: secs,
+                        effective_nanos: u32::try_from(nanos)
+                            .map_err(|_range| CellError::OutOfRange("effective nanos"))?,
+                        version: to_u64(version, "fact version")?,
+                        root_type,
+                    })
+                })
+                .transpose();
+        }
+        let mut bound = (end_secs, end_nanos);
+        loop {
+            if !budget.charge_rows(1) {
+                return Err(CellError::ComputeRefused("core.compute.bound_exceeded"));
+            }
+            let Some((cand_secs, cand_nanos)) = self.query_highest_effective_coord(
+                commit_index,
+                type_col,
+                world,
+                type_name,
+                key,
+                property,
+                bound,
+            )?
+            else {
+                return Ok(None);
+            };
+            let found: Option<(i64, String)> = self.conn.query_optional(
+                &format!(
+                    "SELECT \"version\", \"root_type\" \
+                     FROM \"{FACT_TIME_INDEX}\" INDEXED BY \"{commit_index}\" \
+                     WHERE \"world\" = ?1 AND \"{type_col}\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
+                       AND \"effective_secs\" = ?5 AND \"effective_nanos\" = ?6 \
+                       AND \"commit_seq\" <= ?7 \
+                     ORDER BY \"commit_seq\" DESC, \"version\" DESC \
+                     LIMIT 1"
+                ),
+                params![world, type_name, key, property, cand_secs, cand_nanos, through],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let nanos_u32 = u32::try_from(cand_nanos)
+                .map_err(|_range| CellError::OutOfRange("effective nanos"))?;
+            if let Some((version, root_type)) = found {
+                return Ok(Some(Candidate {
+                    effective_secs: cand_secs,
+                    effective_nanos: nanos_u32,
+                    version: to_u64(version, "fact version")?,
+                    root_type,
+                }));
+            }
+            bound = (cand_secs, nanos_u32);
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "single covering-index seek for the highest effective coordinate strictly below bound"
+    )]
+    fn query_highest_effective_coord(
         &self,
         index: &str,
         type_col: &str,
@@ -726,9 +801,61 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         key: &str,
         property: &str,
         (end_secs, end_nanos): (i64, u32),
-        through: i64,
-    ) -> Result<Option<Candidate>, CellError> {
-        let row: Option<(i64, i64, i64, String)> = if end_nanos == 0 {
+    ) -> Result<Option<(i64, i64)>, CellError> {
+        if end_nanos == 0 {
+            self.conn.query_optional(
+                &format!(
+                    "SELECT \"effective_secs\", \"effective_nanos\" \
+                     FROM \"{FACT_TIME_INDEX}\" INDEXED BY \"{index}\" \
+                     WHERE \"world\" = ?1 AND \"{type_col}\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
+                       AND \"effective_secs\" IS NOT NULL \
+                       AND \"effective_secs\" < ?5 \
+                     ORDER BY \"effective_secs\" DESC, \"effective_nanos\" DESC \
+                     LIMIT 1"
+                ),
+                params![world, type_name, key, property, end_secs],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        } else {
+            self.conn.query_optional(
+                &format!(
+                    "SELECT \"effective_secs\", \"effective_nanos\" \
+                     FROM \"{FACT_TIME_INDEX}\" INDEXED BY \"{index}\" \
+                     WHERE \"world\" = ?1 AND \"{type_col}\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
+                       AND \"effective_secs\" IS NOT NULL \
+                       AND \"effective_secs\" <= ?5 \
+                       AND (\"effective_secs\" < ?5 OR \"effective_nanos\" < ?6) \
+                     ORDER BY \"effective_secs\" DESC, \"effective_nanos\" DESC \
+                     LIMIT 1"
+                ),
+                params![
+                    world,
+                    type_name,
+                    key,
+                    property,
+                    end_secs,
+                    i64::from(end_nanos)
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "single covering-index seek for the highest effective coordinate strictly below bound"
+    )]
+    fn query_highest_effective(
+        &self,
+        index: &str,
+        type_col: &str,
+        world: &str,
+        type_name: &str,
+        key: &str,
+        property: &str,
+        (end_secs, end_nanos): (i64, u32),
+    ) -> Result<Option<(i64, i64, i64, String)>, CellError> {
+        if end_nanos == 0 {
             self.conn.query_optional(
                 &format!(
                     "SELECT \"effective_secs\", \"effective_nanos\", \"version\", \"root_type\" \
@@ -736,13 +863,12 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                      WHERE \"world\" = ?1 AND \"{type_col}\" = ?2 AND \"id\" = ?3 AND \"property\" = ?4 \
                        AND \"effective_secs\" IS NOT NULL \
                        AND \"effective_secs\" < ?5 \
-                       AND \"commit_seq\" <= ?6 \
                      ORDER BY \"effective_secs\" DESC, \"effective_nanos\" DESC, \"version\" DESC \
                      LIMIT 1"
                 ),
-                params![world, type_name, key, property, end_secs, through],
+                params![world, type_name, key, property, end_secs],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?
+            )
         } else {
             self.conn.query_optional(
                 &format!(
@@ -752,7 +878,6 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                        AND \"effective_secs\" IS NOT NULL \
                        AND \"effective_secs\" <= ?5 \
                        AND (\"effective_secs\" < ?5 OR \"effective_nanos\" < ?6) \
-                       AND \"commit_seq\" <= ?7 \
                      ORDER BY \"effective_secs\" DESC, \"effective_nanos\" DESC, \"version\" DESC \
                      LIMIT 1"
                 ),
@@ -762,22 +887,11 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                     key,
                     property,
                     end_secs,
-                    i64::from(end_nanos),
-                    through
+                    i64::from(end_nanos)
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?
-        };
-        row.map(|(secs, nanos, version, root_type)| {
-            Ok(Candidate {
-                effective_secs: secs,
-                effective_nanos: u32::try_from(nanos)
-                    .map_err(|_range| CellError::OutOfRange("effective nanos"))?,
-                version: to_u64(version, "fact version")?,
-                root_type,
-            })
-        })
-        .transpose()
+            )
+        }
     }
 }
 

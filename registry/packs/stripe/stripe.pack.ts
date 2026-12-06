@@ -240,18 +240,31 @@ export const StripeConnector = Norn.connector({
   },
   pull: {
     source: "stripe",
-    pipeline: "norn-stripe-pull/2",
-    feeds: [{
-      dataset: "Charge",
-      request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}" } },
-      itemsPath: "/data",
-      paging: { kind: "last_item", size: 100, cursorPath: "/id", hasNextPath: "/has_more" },
-      idPath: "/id",
-      versionPath: "content:/created",
-      versionKind: "uint64",
-      initial: { version: "0", id: null },
-      fields: { id: "/id", amount: "/amount", currency: "/currency", status: "/status", customer: "/customer", paid: "/paid", created: "/created" },
-    }],
+    pipeline: "norn-stripe-pull/3",
+    feeds: [
+      {
+        dataset: "Charge",
+        request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}", "created[gte]": "{{version}}" } },
+        itemsPath: "/data",
+        paging: { kind: "last_item", size: 100, cursorPath: "/id", hasNextPath: "/has_more" },
+        idPath: "/id",
+        versionPath: "content:/created",
+        versionKind: "uint64",
+        initial: { version: "0", id: null },
+        fields: { id: "/id", amount: "/amount", currency: "/currency", status: "/status", customer: "/customer", paid: "/paid", created: "/created" },
+      },
+      {
+        dataset: "ChargeRevisit",
+        request: { method: "GET", path: "/v1/charges", query: { limit: "{{size}}", starting_after: "{{cursor}}" } },
+        itemsPath: "/data",
+        paging: { kind: "last_item", size: 100, cursorPath: "/id", hasNextPath: "/has_more" },
+        idPath: "/id",
+        versionPath: "content:/created",
+        versionKind: "uint64",
+        initial: { version: "0", id: null },
+        fields: { id: "/id", amount: "/amount", currency: "/currency", status: "/status", customer: "/customer", paid: "/paid", created: "/created" },
+      },
+    ],
   },
 })
 
@@ -263,7 +276,10 @@ export const StripeSource = Norn.sourceSchema({
   observedAt: "2026-11-04T00:00:00Z",
   adapter: { name: "norn-stripe-pull", version: "1" },
   rawMetadata: { uri: "registry/packs/stripe/synthetic.json", sha256: "a76e2c8ce6dedcf7354da74e8d1648b48c822c9c866d09402234eb6e180f8fe9" },
-  datasets: [{ id: "Charge", nativeName: "charges", kind: "document" }],
+  datasets: [
+    { id: "Charge", nativeName: "charges", kind: "document" },
+    { id: "ChargeRevisit", nativeName: "charges", kind: "document" },
+  ],
   fields: [
     { dataset: "Charge", name: "id", ordinal: 0, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
     { dataset: "Charge", name: "amount", ordinal: 1, nativeType: "integer", typeCandidate: { type: "integer", origin: "declared" }, required: true },
@@ -272,8 +288,18 @@ export const StripeSource = Norn.sourceSchema({
     { dataset: "Charge", name: "customer", ordinal: 4, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: false },
     { dataset: "Charge", name: "paid", ordinal: 5, nativeType: "boolean", typeCandidate: { type: "boolean", origin: "declared" }, required: true },
     { dataset: "Charge", name: "created", ordinal: 6, nativeType: "integer", typeCandidate: { type: "integer", origin: "declared" }, required: false },
+    { dataset: "ChargeRevisit", name: "id", ordinal: 0, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
+    { dataset: "ChargeRevisit", name: "amount", ordinal: 1, nativeType: "integer", typeCandidate: { type: "integer", origin: "declared" }, required: true },
+    { dataset: "ChargeRevisit", name: "currency", ordinal: 2, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
+    { dataset: "ChargeRevisit", name: "status", ordinal: 3, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: true },
+    { dataset: "ChargeRevisit", name: "customer", ordinal: 4, nativeType: "string", typeCandidate: { type: "string", origin: "declared" }, required: false },
+    { dataset: "ChargeRevisit", name: "paid", ordinal: 5, nativeType: "boolean", typeCandidate: { type: "boolean", origin: "declared" }, required: true },
+    { dataset: "ChargeRevisit", name: "created", ordinal: 6, nativeType: "integer", typeCandidate: { type: "integer", origin: "declared" }, required: false },
   ],
-  constraints: [{ id: "charge_pk", kind: "primary_key", dataset: "Charge", fields: ["id"], origin: "declared" }],
+  constraints: [
+    { id: "charge_pk", kind: "primary_key", dataset: "Charge", fields: ["id"], origin: "declared" },
+    { id: "charge_revisit_pk", kind: "primary_key", dataset: "ChargeRevisit", fields: ["id"], origin: "declared" },
+  ],
 })
 
 export const StripeMapping = Norn.mapping({
@@ -287,6 +313,29 @@ export const StripeMapping = Norn.mapping({
     {
       id: "charge",
       source: { dataset: "Charge" },
+      target: { type: ChargeObservation, interface: ChargeRecord },
+      subject: "input.id",
+      sourceRecord: "input.id",
+      properties: [
+        { property: "observation_id", value: "input.id" },
+        { property: "source_system", value: "'stripe'" },
+        { property: "source_record", value: "input.id" },
+        { property: "charge_id", value: "input.id" },
+        { property: "amount_cents", value: "input.amount" },
+        { property: "currency", value: "input.currency" },
+        { property: "status", value: "input.status" },
+        { property: "customer_ref", value: "input.customer" },
+        { property: "paid", value: "input.paid" },
+        { property: "result_time", value: "input.created" },
+      ],
+      gaps: [
+        { member: "phenomenon_time", reason: "not_in_source", note: "Stripe charge JSON emits unix integer created rather than an interval object." },
+        { member: "knowledge_frontier", reason: "derived_elsewhere", note: "Assigned by the local cell ledger upon commit." },
+      ],
+    },
+    {
+      id: "charge_revisit",
+      source: { dataset: "ChargeRevisit" },
       target: { type: ChargeObservation, interface: ChargeRecord },
       subject: "input.id",
       sourceRecord: "input.id",

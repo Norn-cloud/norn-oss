@@ -1,12 +1,14 @@
-//! Merge declarations into an effective member namespace.
+//! Merge declarations into an effective member namespace and check shared
+//! inverse conformance across every contributor.
 use super::{
-    Checker, InterfaceName, LinkCardinality, LinkTable, Member, MemberKind, ObjectTypeName, Origin,
-    cardinality_narrows,
+    Checker, InterfaceLink, InterfaceName, LinkCardinality, LinkDecl, LinkTable, Member,
+    MemberKind, Multiplicity, ObjectTypeName, Origin, Span, cardinality_narrows, link_witness,
 };
 
 impl<'a> Checker<'a, '_> {
-    /// Add one member to a table: an override replaces what it narrows, and
-    /// a collision is reported.
+    /// Add one member to a table: an override replaces what it narrows, shared
+    /// inverse contributors are all retained for downstream interface checks,
+    /// and a collision is reported.
     pub(super) fn arrive(
         &mut self,
         table: &mut LinkTable<'a>,
@@ -14,15 +16,22 @@ impl<'a> Checker<'a, '_> {
         name: &'a ObjectTypeName,
     ) {
         let id = member.id();
-        let Some(existing) = table.get(id).copied() else {
+        let Some(existing) = table.get(id).cloned() else {
             table.insert(id, member);
             return;
         };
         let own = Origin::Type(name);
-        match (existing.kind, member.kind) {
-            (MemberKind::Inverse(first), MemberKind::Inverse(second))
-                if std::ptr::eq(first.link, second.link) => {}
-            (MemberKind::Inverse(_), MemberKind::Inverse(decl)) => {
+        match (&existing.kind, &member.kind) {
+            (MemberKind::Inverse(first_decls), MemberKind::Inverse(second_decls)) => {
+                let Some(&decl) = second_decls.first() else {
+                    return;
+                };
+                if first_decls
+                    .iter()
+                    .any(|first| std::ptr::eq(first.link, decl.link))
+                {
+                    return;
+                }
                 let env = self.expression_env.get_or_insert_with(|| {
                     super::super::expression_env(&self.model, &self.context)
                 });
@@ -34,6 +43,18 @@ impl<'a> Checker<'a, '_> {
                         })
                 });
                 if shared {
+                    if let Some(entry) = table.get_mut(id)
+                        && let MemberKind::Inverse(decls) = &mut entry.kind
+                    {
+                        decls.push(decl);
+                    }
+                    let combined = match table.get(id).map(|entry| &entry.kind) {
+                        Some(MemberKind::Inverse(decls)) => decls.clone(),
+                        Some(MemberKind::Property(_) | MemberKind::Link(_)) | None => {
+                            return;
+                        }
+                    };
+                    let sources_overlap = self.inverse_sources_overlap(&combined);
                     for interface in self.held_interfaces(name) {
                         if let Some(def) = self
                             .interfaces
@@ -41,16 +62,20 @@ impl<'a> Checker<'a, '_> {
                             .map(|i| i.def)
                         {
                             for required in def.links.iter().filter(|r| r.id.as_str() == id) {
-                                if self.target_narrows(decl.source, &required.target) != Some(true)
-                                    || !cardinality_narrows(
-                                        LinkCardinality {
-                                            to: decl.link.cardinality.from,
-                                            from: decl.link.cardinality.to,
-                                            required: false,
-                                        },
-                                        required.cardinality,
-                                    )
-                                {
+                                let mut violates = false;
+                                for &contributor in &combined {
+                                    if self.target_narrows(contributor.source, &required.target)
+                                        != Some(true)
+                                        || !cardinality_narrows(
+                                            inverse_view(contributor, sources_overlap),
+                                            required.cardinality,
+                                        )
+                                    {
+                                        violates = true;
+                                        break;
+                                    }
+                                }
+                                if violates {
                                     self.report_conflict(&existing, &member, name);
                                 }
                             }
@@ -74,5 +99,99 @@ impl<'a> Checker<'a, '_> {
             }
             _ => self.report_conflict(&existing, &member, name),
         }
+    }
+
+    pub(super) fn check_inverse_link_conformance(
+        &mut self,
+        child_name: &str,
+        name: &str,
+        requirement: &InterfaceLink,
+        decls: &[LinkDecl<'a>],
+        at: Span,
+    ) {
+        let Some(&first) = decls.first() else {
+            return;
+        };
+        let id = requirement.id.as_str();
+        let expected =
+            link_witness::format_link_contract(&requirement.target, requirement.cardinality);
+        let sources_overlap = self.inverse_sources_overlap(decls);
+        let first_view = inverse_view(first, sources_overlap);
+        let first_actual = format!(
+            "inverse({})",
+            link_witness::format_link_contract(first.source, first_view)
+        );
+        if requirement.cardinality.to != Multiplicity::Many {
+            self.out.push(link_witness::inverse_requires_forward_link(
+                child_name,
+                name,
+                id,
+                expected,
+                first_actual,
+                at,
+            ));
+            return;
+        }
+        let mut reported_widened = false;
+        for &decl in decls {
+            let view = inverse_view(decl, sources_overlap);
+            let actual = format!(
+                "inverse({})",
+                link_witness::format_link_contract(decl.source, view)
+            );
+            if self.target_narrows(decl.source, &requirement.target) == Some(false) {
+                self.out.push(link_witness::inverse_target_mismatch(
+                    child_name,
+                    name,
+                    id,
+                    decl.source,
+                    &requirement.target,
+                    expected.clone(),
+                    actual.clone(),
+                    at.clone(),
+                ));
+            }
+            if !reported_widened && !cardinality_narrows(view, requirement.cardinality) {
+                reported_widened = true;
+                self.out.push(link_witness::inverse_widens_cardinality(
+                    child_name,
+                    name,
+                    id,
+                    expected.clone(),
+                    actual,
+                    at.clone(),
+                ));
+            }
+        }
+    }
+
+    /// True when two distinct links contributing to the same inverse role have
+    /// overlapping source types (for example, a subtype inherits one link and
+    /// declares another), allowing one source instance to target multiple
+    /// objects and widening the combined inverse role's `from` to `many`.
+    fn inverse_sources_overlap(&self, decls: &[LinkDecl<'a>]) -> bool {
+        for (idx, left) in decls.iter().enumerate() {
+            for right in decls.iter().skip(idx.saturating_add(1)) {
+                if left.source == right.source
+                    || self.target_narrows(left.source, right.source) == Some(true)
+                    || self.target_narrows(right.source, left.source) == Some(true)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+const fn inverse_view(decl: LinkDecl<'_>, sources_overlap: bool) -> LinkCardinality {
+    LinkCardinality {
+        to: decl.link.cardinality.from,
+        from: if sources_overlap {
+            Multiplicity::Many
+        } else {
+            decl.link.cardinality.to
+        },
+        required: false,
     }
 }

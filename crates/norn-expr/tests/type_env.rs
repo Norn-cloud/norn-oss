@@ -96,58 +96,51 @@ fn derive(model: &Model) -> Vec<EnvError> {
 
 #[test]
 fn derivation_fails_closed() {
-    let mut model = Model::retail();
-    model.object_types[1].extends = Some(name("retail.Missing"));
-    assert!(derive(&model).contains(&EnvError::Unresolved {
+    let mut m = Model::retail();
+    m.object_types[1].extends = Some(name("retail.Missing"));
+    assert!(derive(&m).contains(&EnvError::Unresolved {
         site: "retail.BundleSku.extends".into(),
         name: "retail.Missing".into()
     }));
-
-    let mut model = Model::retail();
-    model.object_types[0].extends = Some(name("retail.BundleSku"));
+    let mut m = Model::retail();
+    m.object_types[0].extends = Some(name("retail.BundleSku"));
     assert!(
-        derive(&model)
+        derive(&m)
             .iter()
             .any(|e| matches!(e, EnvError::Cycle { .. }))
     );
-
-    let mut model = Model::retail();
-    model.property_types[2].property_type = PropertyType::Ref {
-        name: norn_ir::PropertyTypeName("commerce.short_note".into()),
+    let mut m = Model::retail();
+    m.property_types[2].property_type = PropertyType::Ref {
+        name: PropertyTypeName("commerce.short_note".into()),
         additivity: norn_ir::PropertyAdditivity::Undeclared {},
         unit_source: Vec::new(),
     };
     assert!(
-        derive(&model)
+        derive(&m)
             .iter()
             .any(|e| matches!(e, EnvError::Cycle { .. }))
     );
-
-    let mut model = Model::retail();
-    model.object_types[3].links[0].target = name("crm.Missing");
-    assert!(derive(&model).contains(&EnvError::Unresolved {
+    let mut m = Model::retail();
+    m.object_types[3].links[0].target = name("crm.Missing");
+    assert!(derive(&m).contains(&EnvError::Unresolved {
         site: "commerce.SalesOrder.customer".into(),
         name: "crm.Missing".into()
     }));
-
-    let mut model = Model::retail();
-    let duplicate = model.object_types[2].clone();
-    model.object_types.push(duplicate);
-    assert!(derive(&model).contains(&EnvError::DuplicateName {
+    let mut m = Model::retail();
+    m.object_types.push(m.object_types[2].clone());
+    assert!(derive(&m).contains(&EnvError::DuplicateName {
         name: "crm.Customer".into()
     }));
-
-    let mut model = Model::retail();
-    model.extensions[0].target = name("crm.Missing");
+    let mut m = Model::retail();
+    m.extensions[0].target = name("crm.Missing");
     assert!(
-        derive(&model)
+        derive(&m)
             .iter()
             .any(|e| matches!(e, EnvError::Unresolved { name, .. } if name == "crm.Missing"))
     );
-
-    let mut model = Model::retail();
-    model.object_types[3].links[0].inverse = Some(norn_ir::LinkId("email".into()));
-    assert!(derive(&model).contains(&EnvError::MemberCollision {
+    let mut m = Model::retail();
+    m.object_types[3].links[0].inverse = Some(norn_ir::LinkId("email".into()));
+    assert!(derive(&m).contains(&EnvError::MemberCollision {
         record: "crm.Customer".into(),
         member: "email".into()
     }));
@@ -155,11 +148,10 @@ fn derivation_fails_closed() {
 
 #[test]
 fn interface_parent_read_contracts_intersect_independently_of_parent_order() {
-    let mut model: Model = serde_json::from_value(serde_json::json!({"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},{"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]})).unwrap();
+    let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"a"},{"value":"b"}]}}]},{"name":"test.Right","properties":[{"id":"state","type":{"kind":"enum","values":[{"value":"b"},{"value":"c"}]},"constraints":{"nullable":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
     let first = model.env();
     model.interfaces[2].extends.reverse();
-    let second = model.env();
-    assert_eq!(first.record("test.Both"), second.record("test.Both"));
+    assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
     assert_eq!(
         first.record("test.Both").unwrap().fields["state"].ty,
         Type::enumeration(["b"])
@@ -168,49 +160,29 @@ fn interface_parent_read_contracts_intersect_independently_of_parent_order() {
 
 #[test]
 fn inherited_interface_link_intersections_keep_every_guaranteed_target_field() {
-    let mut model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],"objectTypes":[],
-        "interfaces":[
-            {"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},
-            {"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},
-            {"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ]
-    })).unwrap();
+    let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},{"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},{"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
     let first = model.env();
     model.interfaces[4].extends.reverse();
-    let second = model.env();
-    assert_eq!(first.record("test.Both"), second.record("test.Both"));
+    assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
     let Type::Record(target) = &first.record("test.Both").unwrap().fields["owner"].ty else {
         panic!("required reference")
     };
     let fields = &first.record(target).unwrap().fields;
-    assert_eq!(fields["alpha"].ty, Type::text());
-    assert_eq!(fields["beta"].ty, Type::Integer);
+    assert_eq!(
+        (&fields["alpha"].ty, &fields["beta"].ty),
+        (&Type::text(), &Type::Integer)
+    );
 }
 
 fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
-    serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],"objectTypes":object_types,
-        "interfaces":[
-            {"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},
-            {"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},
-            {"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},
-            {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ]
-    }))
-    .expect("inherited owner model")
+    let mut v: serde_json::Value = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},{"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},{"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).expect("parse");
+    v["objectTypes"] = object_types.clone();
+    serde_json::from_value(v).expect("inherited owner model")
 }
 
 #[test]
 fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
-    let model = inherited_owner_model(&serde_json::json!([
-        {"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA",
-            "cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}
-    ]));
-    let env = model.env();
+    let env = inherited_owner_model(&serde_json::from_str(r#"[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]"#).unwrap()).env();
     assert!(
         env.record("test.TargetA")
             .unwrap()
@@ -220,63 +192,46 @@ fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
     let Type::Record(target) = &env.record("test.Both").unwrap().fields["owner"].ty else {
         panic!("required reference")
     };
-    let fields = &env.record(target).unwrap().fields;
-    assert!(fields.contains_key("alpha") && fields.contains_key("beta"));
-    assert!(
-        fields.contains_key("sources"),
-        "every combined target satisfies test.TargetA, so its inverse role is readable: {fields:?}"
-    );
+    let f = &env.record(target).unwrap().fields;
+    assert!(f.contains_key("alpha") && f.contains_key("beta") && f.contains_key("sources"));
 }
 
 #[test]
 fn intersections_created_while_merging_inverses_get_their_own_inverse_roles() {
-    let model = inherited_owner_model(&serde_json::json!([
-            {"name":"test.SourceA","links":[{"id":"to_a","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},
-            {"name":"test.SourceB","links":[{"id":"to_b","target":"test.TargetB","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},
-            {"name":"test.Note","links":[{"id":"about","target":"test.SourceA","cardinality":{"to":"one","from":"many"},"inverse":"notes"}]}
-    ]));
-    let env = model.env();
+    let env = inherited_owner_model(&serde_json::from_str(r#"[{"name":"test.SourceA","links":[{"id":"to_a","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.SourceB","links":[{"id":"to_b","target":"test.TargetB","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]},{"name":"test.Note","links":[{"id":"about","target":"test.SourceA","cardinality":{"to":"one","from":"many"},"inverse":"notes"}]}]"#).unwrap()).env();
     let Type::Record(owner) = &env.record("test.Both").unwrap().fields["owner"].ty else {
         panic!("required reference")
     };
     let Type::List(sources) = &env.record(owner).unwrap().fields["sources"].ty else {
-        panic!("both targets expose a to-many inverse named sources")
+        panic!("expected sources")
     };
     let Type::Record(source) = &**sources else {
-        panic!("inverse elements are records")
+        panic!("record")
     };
-    let fields = &env.record(source).unwrap().fields;
-    assert!(
-        fields.contains_key("notes"),
-        "every combined source is a test.SourceA, so its inverse role is readable: {fields:?}"
-    );
+    assert!(env.record(source).unwrap().fields.contains_key("notes"));
+    let shared: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.Tracked","properties":[{"id":"tracked_at","type":{"kind":"text"}}]}],"objectTypes":[{"name":"test.Target"},{"name":"test.Base","properties":[{"id":"base_id","type":{"kind":"text"}}]},{"name":"test.SubA","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]},{"name":"test.SubB","extends":"test.Base","implements":["test.Tracked"],"links":[{"id":"t","target":"test.Target","cardinality":{"to":"one","from":"many"},"inverse":"items"}]}]}"#).unwrap();
+    let se = shared.env();
+    let Type::List(elem) = &se.record("test.Target").unwrap().fields["items"].ty else {
+        panic!("expected shared inverse list")
+    };
+    let Type::Record(en) = &**elem else {
+        panic!("record")
+    };
+    let ef = &se.record(en).unwrap().fields;
+    assert!(ef.contains_key("base_id") && ef.contains_key("tracked_at"));
 }
 
 #[test]
 fn structured_properties_inherited_from_two_parents_keep_both_parents_members() {
-    let mut model: Model = serde_json::from_value(serde_json::json!({
-        "propertyTypes":[],"extensions":[],"objectTypes":[],
-        "interfaces":[
-            {"name":"test.Left","properties":[{"id":"address","type":{"kind":"record","members":[
-                {"id":"city","type":{"kind":"text"}}]}}]},
-            {"name":"test.Right","properties":[{"id":"address","type":{"kind":"record","members":[
-                {"id":"city","type":{"kind":"text"}},{"id":"zip","type":{"kind":"text"}}]}}]},
-            {"name":"test.Both","extends":["test.Left","test.Right"]}
-        ]
-    }))
-    .unwrap();
+    let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.Left","properties":[{"id":"address","type":{"kind":"record","members":[{"id":"city","type":{"kind":"text"}}]}}]},{"name":"test.Right","properties":[{"id":"address","type":{"kind":"record","members":[{"id":"city","type":{"kind":"text"}},{"id":"zip","type":{"kind":"text"}}]}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
     let first = model.env();
     model.interfaces[2].extends.reverse();
-    let second = model.env();
-    for env in [&first, &second] {
-        let Type::Record(address) = &env.record("test.Both").unwrap().fields["address"].ty else {
-            panic!("a structured property is a record")
+    for env in [&first, &model.env()] {
+        let Type::Record(addr) = &env.record("test.Both").unwrap().fields["address"].ty else {
+            panic!("structured record")
         };
-        let members = &env.record(address).unwrap().fields;
-        assert!(
-            members.contains_key("city") && members.contains_key("zip"),
-            "both parents' members are guaranteed: {members:?}"
-        );
+        let m = &env.record(addr).unwrap().fields;
+        assert!(m.contains_key("city") && m.contains_key("zip"));
     }
 }
 

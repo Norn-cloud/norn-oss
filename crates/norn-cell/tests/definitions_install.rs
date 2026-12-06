@@ -1167,7 +1167,7 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         r#"[{"name":"app.Owner","properties":[{"id":"name","type":{"kind":"text"}}]},{"name":"gov.Norm","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"title","type":{"kind":"text"}},{"id":"norm_kind","type":{"kind":"text"},"default":"policy"}]},{"name":"app.Policy","extends":"gov.Norm","properties":[],"links":[{"id":"owner","target":"app.Owner","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
     let mut s = seeded(&orig, "ext-v1");
-    let policy = |ty, key, id, title, body| {
+    let policy = |ty: &str, key: &str, id: &str, title: &str, body: &str| {
         json_fact(ty, key, json!({ "id":id, "title":title, "body":body }))
     };
     let rows = vec![
@@ -1182,6 +1182,18 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
     assert!(
         matches!(&err, CellError::DefinitionMigrationRefused(m) if m.contains(orphan)),
         "{err}"
+    );
+    let mut big = seeded(&orig, "ext-big");
+    let row = |k: String| policy("app.Leaf", &k, &k, &k, "B");
+    let big_rows = (0..2100_u32).map(|i| row(i.to_string())).collect();
+    seed_batch(&mut big, 2, MAIN_WORLD, big_rows, vec![]);
+    let inp = install_input("ext-big-check", 3, &extended);
+    let over = big
+        .check_definitions_in_scope(&extended, &inp, Some(1), SCOPE)
+        .expect_err("preflight must refuse over-budget dependent tables");
+    assert!(
+        matches!(&over, CellError::DefinitionMigrationRefused(m) if m.contains("4,096-row")),
+        "{over}"
     );
     check_and_install(&mut s, &extended, 1, 4).expect("adding extends must migrate cleanly");
     for ty in ["app.Policy", "gov.Norm"] {

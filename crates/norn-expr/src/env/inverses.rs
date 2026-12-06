@@ -74,11 +74,7 @@ impl<'d> Derivation<'d, '_> {
                     &mut record.fields,
                     role,
                     Field {
-                        ty: multiplicity_type(
-                            first.link.cardinality.from,
-                            false,
-                            Type::Record(element.to_owned()),
-                        ),
+                        ty: multiplicity_type(first.link.cardinality.from, false, element),
                         source: FieldSource::Inverse {
                             link: format!("{}.{}", first.source, first.link.id.as_str()),
                         },
@@ -94,40 +90,59 @@ impl<'d> Derivation<'d, '_> {
         declarations: &[&DeclaredLink<'d>],
         chains: &BTreeMap<&'d str, Vec<&'d ObjectTypeDef>>,
         ancestry: &BTreeMap<&'d str, BTreeSet<&'d str>>,
-    ) -> Option<&'d str> {
+    ) -> Option<Type> {
         if declarations.len() == 1 {
-            Some(first.source)
-        } else {
-            let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
-            if sources.len() != declarations.len()
-                || declarations
-                    .iter()
-                    .any(|d| d.link.cardinality.from != Multiplicity::Many)
-            {
-                None
-            } else {
-                let common_object = chains
-                    .get(first.source)
-                    .into_iter()
-                    .flatten()
-                    .rev()
-                    .map(|d| d.name.as_str())
-                    .find(|ty| sources.iter().all(|source| self.record_narrows(source, ty)));
-                common_object.or_else(|| {
-                    let common: Vec<_> = ancestry
-                        .keys()
-                        .copied()
-                        .filter(|ty| sources.iter().all(|source| self.record_narrows(source, ty)))
-                        .collect();
-                    common.iter().copied().find(|ty| {
-                        common.iter().all(|other| {
-                            ancestry
-                                .get(ty)
-                                .is_some_and(|parents| parents.contains(other))
-                        })
-                    })
-                })
+            return Some(Type::Record(first.source.to_owned()));
+        }
+        let sources: BTreeSet<_> = declarations.iter().map(|d| d.source).collect();
+        if sources.len() != declarations.len()
+            || declarations
+                .iter()
+                .any(|d| d.link.cardinality.from != Multiplicity::Many)
+        {
+            return None;
+        }
+        let common_object = chains
+            .get(first.source)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|d| d.name.as_str())
+            .find(|ty| sources.iter().all(|source| self.record_narrows(source, ty)));
+        let common_interfaces: Vec<&'d str> = ancestry
+            .keys()
+            .copied()
+            .filter(|ty| sources.iter().all(|source| self.record_narrows(source, ty)))
+            .collect();
+        let mut superseded = BTreeSet::new();
+        for &iface in &common_interfaces {
+            if let Some(parents) = ancestry.get(iface) {
+                for &parent in parents {
+                    if parent != iface {
+                        superseded.insert(parent);
+                    }
+                }
             }
         }
+        let minimal_interfaces: Vec<&'d str> = common_interfaces
+            .iter()
+            .copied()
+            .filter(|ty| {
+                !common_object.is_some_and(|obj| self.record_narrows(obj, ty))
+                    && !BTreeSet::contains(&superseded, ty)
+            })
+            .collect();
+        let mut iter = common_object
+            .into_iter()
+            .chain(minimal_interfaces)
+            .map(str::to_owned);
+        let first_bound = iter.next()?;
+        let mut current = Type::Record(first_bound);
+        for next in iter {
+            if let Type::Record(name) = current {
+                current = self.interface_record_meet(name, next);
+            }
+        }
+        Some(current)
     }
 }

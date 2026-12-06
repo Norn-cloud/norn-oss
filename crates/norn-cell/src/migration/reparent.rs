@@ -60,6 +60,7 @@ pub(super) fn preflight_reparented_roots<E: SqlEngine>(
             .copied()
             .ok_or_else(|| refused(format!("candidate root table for `{name}` is unavailable")))?;
         check_reparent_scan_budget(engine, name, old)?;
+        check_dependent_snapshot_budget(engine, previous, candidate, name)?;
         check_version_collision(engine, name, new_root.object_type.as_str())?;
         check_reparent_columns(
             engine,
@@ -532,17 +533,17 @@ fn insert_migrated_rows<E: SqlEngine>(
     Ok(())
 }
 
-fn snapshot_dependents<E: SqlEngine>(
-    engine: &E,
+type DependentTables = (Vec<(usize, String)>, Vec<String>, Vec<String>);
+
+fn dependent_tables(
     previous: &Model,
     candidate: &Model,
     root_name: &str,
-) -> Result<(Vec<TableSnapshot>, Vec<TableSnapshot>), CellError> {
+) -> Result<DependentTables, CellError> {
     let mut subtree_types = BTreeSet::new();
     subtree_types.insert(root_name.to_owned());
     let mut descendants = Vec::new();
     let mut keys = Vec::new();
-    let mut budget = (0_i64, 0_i64);
     for table in &previous.schema().object_tables {
         let ty = table.object_type.as_str();
         if ty != root_name
@@ -550,18 +551,16 @@ fn snapshot_dependents<E: SqlEngine>(
             && candidate.schema().object_table(ty).is_some()
         {
             subtree_types.insert(ty.to_owned());
-            descendants.push((
-                previous.tables(ty)?.len(),
-                snapshot_table(engine, &table.table, &mut budget)?,
-            ));
+            descendants.push((previous.tables(ty)?.len(), table.table.clone()));
             let next = candidate.table(ty)?;
+            let retained: BTreeSet<&str> = next
+                .subtype_keys
+                .iter()
+                .map(|key| key.table.as_str())
+                .collect();
             for key in &table.subtype_keys {
-                if next
-                    .subtype_keys
-                    .iter()
-                    .any(|retained| retained.table == key.table)
-                {
-                    keys.push(snapshot_table(engine, &key.table, &mut budget)?);
+                if BTreeSet::contains(&retained, key.table.as_str()) {
+                    keys.push(key.table.clone());
                 }
             }
         }
@@ -575,37 +574,69 @@ fn snapshot_dependents<E: SqlEngine>(
         {
             continue;
         }
-        if subtree_types.contains(link.source.as_str())
-            || subtree_types.contains(link.target.as_str())
+        if BTreeSet::contains(&subtree_types, link.source.as_str())
+            || BTreeSet::contains(&subtree_types, link.target.as_str())
         {
-            links.push(snapshot_table(engine, &link.table, &mut budget)?);
+            links.push(link.table.clone());
         }
     }
     descendants.sort_by_key(|(depth, _)| *depth);
-    let descendants = descendants
-        .into_iter()
-        .map(|(_, table)| table)
-        .chain(keys)
-        .collect();
+    Ok((descendants, keys, links))
+}
+
+fn snapshot_dependents<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    candidate: &Model,
+    root_name: &str,
+) -> Result<(Vec<TableSnapshot>, Vec<TableSnapshot>), CellError> {
+    let (desc_tables, key_tables, link_tables) = dependent_tables(previous, candidate, root_name)?;
+    let mut budget = (0_i64, 0_i64);
+    let mut descendants = Vec::with_capacity(desc_tables.len().saturating_add(key_tables.len()));
+    for (_, table) in desc_tables {
+        descendants.push(snapshot_table(engine, &table, &mut budget)?);
+    }
+    for table in key_tables {
+        descendants.push(snapshot_table(engine, &table, &mut budget)?);
+    }
+    let mut links = Vec::with_capacity(link_tables.len());
+    for table in link_tables {
+        links.push(snapshot_table(engine, &table, &mut budget)?);
+    }
     Ok((descendants, links))
 }
 
-fn snapshot_table<E: SqlEngine>(
+fn check_dependent_snapshot_budget<E: SqlEngine>(
+    engine: &E,
+    previous: &Model,
+    candidate: &Model,
+    root_name: &str,
+) -> Result<(), CellError> {
+    let (desc_tables, key_tables, link_tables) = dependent_tables(previous, candidate, root_name)?;
+    let mut budget = (0_i64, 0_i64);
+    for table in desc_tables
+        .into_iter()
+        .map(|(_, table)| table)
+        .chain(key_tables)
+        .chain(link_tables)
+    {
+        let _ = table_snapshot_columns(engine, &table, &mut budget)?;
+    }
+    Ok(())
+}
+
+fn table_snapshot_columns<E: SqlEngine>(
     engine: &E,
     table: &str,
     budget: &mut (i64, i64),
-) -> Result<TableSnapshot, CellError> {
+) -> Result<(Vec<String>, Vec<String>), CellError> {
     let columns: Vec<String> = engine
         .query("SELECT \"name\" FROM pragma_table_info(?1)", params![table])?
         .into_iter()
         .map(|row| SqlRow(row).get::<String>(0))
         .collect::<Result<_, _>>()?;
     if columns.is_empty() {
-        return Ok(TableSnapshot {
-            table: table.to_owned(),
-            columns,
-            rows: Vec::new(),
-        });
+        return Ok((columns, Vec::new()));
     }
     let quoted = columns
         .iter()
@@ -615,6 +646,22 @@ fn snapshot_table<E: SqlEngine>(
     budget.0 = budget.0.saturating_add(rows);
     budget.1 = budget.1.saturating_add(bytes);
     check_snapshot_size(table, budget.0, budget.1)?;
+    Ok((columns, quoted))
+}
+
+fn snapshot_table<E: SqlEngine>(
+    engine: &E,
+    table: &str,
+    budget: &mut (i64, i64),
+) -> Result<TableSnapshot, CellError> {
+    let (columns, quoted) = table_snapshot_columns(engine, table, budget)?;
+    if columns.is_empty() {
+        return Ok(TableSnapshot {
+            table: table.to_owned(),
+            columns,
+            rows: Vec::new(),
+        });
+    }
     let quoted = quoted.join(", ");
     let rows = engine.query(
         &format!("SELECT {quoted} FROM {}", quote_identifier(table)),

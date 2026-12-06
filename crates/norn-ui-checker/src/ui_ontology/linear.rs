@@ -227,91 +227,301 @@ pub(super) fn navigated_peer_triggers<'a>(
     binding_id: Option<&str>,
     lineage: &BTreeSet<String>,
 ) -> Vec<&'a ActionRoot> {
-    if ontology.widgets.is_empty() {
-        return Vec::new();
-    }
-    let mut visited: BTreeSet<(&str, &str)> = BTreeSet::new();
-    visited.insert((owner.artifact_id.as_str(), owner.version.as_str()));
-    let mut queue: VecDeque<&'a IndexedWidget> = VecDeque::new();
-    enqueue_nav_targets(ux, ontology, lineage, binding_id, &mut visited, &mut queue);
     let mut triggers = Vec::new();
-    while let Some(peer) = queue.pop_front() {
-        for anchor in &peer.ux.semantic_anchors {
-            if let UiSemanticAnchor::ActionTrigger {
-                action_id,
-                object_type,
-                ..
-            } = anchor
-                && let Some(root) = ontology.resolve_action(&peer.envelope, &peer.ux, action_id)
-                && let Some(action_target) = ontology.action_root_target_object(root)
-                && lineage.contains(&action_target)
-            {
-                let decl_ok = object_type.as_deref().is_none_or(|raw_decl| {
-                    let decl = ontology.resolve_object_name(raw_decl);
-                    ontology.is_subtype_of(&decl, &action_target) && lineage.contains(&decl)
-                });
-                if decl_ok {
-                    triggers.push(root);
-                }
+    visit_navigated_peer_anchors(owner, ux, ontology, binding_id, lineage, |peer, anchor| {
+        if let UiSemanticAnchor::ActionTrigger {
+            action_id,
+            object_type,
+            ..
+        } = anchor
+            && let Some(root) = ontology.resolve_action(&peer.envelope, &peer.ux, action_id)
+            && let Some(action_target) = ontology.action_root_target_object(root)
+            && lineage.contains(&action_target)
+        {
+            let decl_ok = object_type.as_deref().is_none_or(|raw_decl| {
+                let decl = ontology.resolve_object_name(raw_decl);
+                ontology.is_subtype_of(&decl, &action_target) && lineage.contains(&decl)
+            });
+            if decl_ok {
+                triggers.push(root);
             }
         }
-        enqueue_nav_targets(&peer.ux, ontology, lineage, None, &mut visited, &mut queue);
-    }
+    });
     triggers
 }
 
-fn enqueue_nav_targets<'a>(
+/// Whether a navigated or composed peer exposes an `ActionTrigger` covering
+/// `lineage` for `UNBOUND_TRAIT`. Preserves declared `objectType` coverage when
+/// a resolved action has no `effectProgram`, while restricting composed peers
+/// to triggers reachable through the composition's selected `page_id`.
+pub(super) fn has_navigated_peer_action_trigger(
+    owner: &ArtifactEnvelope,
     ux: &WidgetUx,
+    ontology: &OntologyPool,
+    lineage: &BTreeSet<String>,
+) -> bool {
+    let mut covered = false;
+    visit_navigated_peer_anchors(owner, ux, ontology, None, lineage, |peer, anchor| {
+        if covered {
+            return;
+        }
+        let UiSemanticAnchor::ActionTrigger {
+            action_id,
+            object_type,
+            ..
+        } = anchor
+        else {
+            return;
+        };
+        let Some(root) = ontology.resolve_action(&peer.envelope, &peer.ux, action_id) else {
+            return;
+        };
+        if let Some(action_target) = ontology.action_root_target_object(root) {
+            if lineage.contains(&action_target)
+                && object_type.as_deref().is_none_or(|raw_decl| {
+                    let decl = ontology.resolve_object_name(raw_decl);
+                    ontology.is_subtype_of(&decl, &action_target) && lineage.contains(&decl)
+                })
+            {
+                covered = true;
+            }
+        } else if let Some(raw_decl) = object_type.as_deref()
+            && lineage.contains(&ontology.resolve_object_name(raw_decl))
+        {
+            covered = true;
+        }
+    });
+    covered
+}
+
+fn find_page<'a>(ux: &'a WidgetUx, page_id: &str) -> Option<&'a norn_ir::WidgetPage> {
+    ux.pages.iter().find(|page| page.page_id == page_id)
+}
+
+fn visit_navigated_peer_anchors<'a>(
+    owner: &'a ArtifactEnvelope,
+    ux: &WidgetUx,
+    ontology: &'a OntologyPool,
+    binding_id: Option<&str>,
+    lineage: &BTreeSet<String>,
+    mut visit: impl FnMut(&'a IndexedWidget, &'a UiSemanticAnchor),
+) {
+    if ontology.widgets.is_empty() {
+        return;
+    }
+    let mut visited: BTreeSet<(&'a str, &'a str, Option<&'a str>)> = BTreeSet::new();
+    visited.insert((owner.artifact_id.as_str(), owner.version.as_str(), None));
+    let mut queue: VecDeque<(&'a IndexedWidget, Option<&'a str>)> = VecDeque::new();
+    enqueue_nav_targets(
+        None,
+        ux,
+        None,
+        ontology,
+        lineage,
+        binding_id,
+        &mut visited,
+        &mut queue,
+    );
+    while let Some((peer, selected_page)) = queue.pop_front() {
+        if let Some(page_id) = selected_page {
+            if let Some(page) = find_page(&peer.ux, page_id) {
+                let (node_ids, action_ids) = page_trigger_handles(&peer.ux, page);
+                for anchor in &peer.ux.semantic_anchors {
+                    if let UiSemanticAnchor::ActionTrigger {
+                        slot, action_id, ..
+                    } = anchor
+                        && (BTreeSet::contains(&node_ids, slot.as_str())
+                            || BTreeSet::contains(&action_ids, action_id.as_str()))
+                    {
+                        visit(peer, anchor);
+                    }
+                }
+            }
+        } else {
+            for anchor in &peer.ux.semantic_anchors {
+                visit(peer, anchor);
+            }
+        }
+        enqueue_nav_targets(
+            Some(peer),
+            &peer.ux,
+            selected_page,
+            ontology,
+            lineage,
+            None,
+            &mut visited,
+            &mut queue,
+        );
+    }
+}
+
+fn page_trigger_handles<'a>(
+    ux: &'a WidgetUx,
+    page: &'a norn_ir::WidgetPage,
+) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
+    let mut node_ids = BTreeSet::new();
+    let mut placement_ids = BTreeSet::new();
+    let mut form_ids = BTreeSet::new();
+    let mut action_ids = BTreeSet::new();
+    if let Some(view) = &page.view
+        && let WidgetViewSubject::Action { action } = &view.subject
+    {
+        action_ids.insert(action.id.as_str());
+    }
+    let mut stack = vec![&page.root];
+    while let Some(node) = stack.pop() {
+        node_ids.insert(node.node_id.as_str());
+        if let Some(sem) = &node.semantic_id {
+            node_ids.insert(sem.as_str());
+        }
+        match &node.component {
+            WidgetComponent::Action { placement_id } => {
+                placement_ids.insert(placement_id.as_str());
+                action_ids.insert(placement_id.as_str());
+            }
+            WidgetComponent::Form { form_id } => {
+                form_ids.insert(form_id.as_str());
+            }
+            WidgetComponent::Section { .. }
+            | WidgetComponent::List { .. }
+            | WidgetComponent::Detail { .. }
+            | WidgetComponent::ChildGrid { .. }
+            | WidgetComponent::Dialog { .. }
+            | WidgetComponent::Field { .. }
+            | WidgetComponent::Navigation { .. }
+            | WidgetComponent::Catalog { .. }
+            | WidgetComponent::Control { .. }
+            | WidgetComponent::Composition { .. } => {}
+        }
+        for child in &node.children {
+            stack.push(child);
+        }
+    }
+    let mut binding_ids = BTreeSet::new();
+    for placement in &ux.action_placements {
+        if BTreeSet::contains(&placement_ids, placement.placement_id.as_str()) {
+            binding_ids.insert(placement.binding_id.as_str());
+            action_ids.insert(placement.binding_id.as_str());
+        }
+    }
+    for form in &ux.forms {
+        if BTreeSet::contains(&form_ids, form.form_id.as_str()) {
+            binding_ids.insert(form.submit_binding_id.as_str());
+            action_ids.insert(form.submit_binding_id.as_str());
+        }
+    }
+    for binding in &ux.action_bindings {
+        if BTreeSet::contains(&binding_ids, binding.binding_id.as_str()) {
+            action_ids.insert(binding.action.id.as_str());
+        }
+    }
+    (node_ids, action_ids)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "tracks current widget, optional selected page, and BFS queue state"
+)]
+fn enqueue_nav_targets<'a>(
+    current: Option<&'a IndexedWidget>,
+    ux: &WidgetUx,
+    selected_page: Option<&str>,
     ontology: &'a OntologyPool,
     lineage: &BTreeSet<String>,
     required_binding_id: Option<&str>,
-    visited: &mut BTreeSet<(&'a str, &'a str)>,
-    queue: &mut VecDeque<&'a IndexedWidget>,
+    visited: &mut BTreeSet<(&'a str, &'a str, Option<&'a str>)>,
+    queue: &mut VecDeque<(&'a IndexedWidget, Option<&'a str>)>,
 ) {
-    let has_object_nav = ux
-        .navigation_items
-        .iter()
-        .any(|item| match &item.destination {
+    let mut placed_nav_ids: Option<BTreeSet<&str>> = selected_page.map(|_| BTreeSet::new());
+    for page in &ux.pages {
+        if let Some(target_page) = selected_page
+            && page.page_id != target_page
+        {
+            continue;
+        }
+        let mut stack = vec![&page.root];
+        while let Some(node) = stack.pop() {
+            match &node.component {
+                WidgetComponent::Composition { widget, page_id } => {
+                    for peer in &ontology.widgets {
+                        if peer.envelope.artifact_id == widget.id
+                            && peer.envelope.version == widget.version
+                            && let Some(target) = find_page(&peer.ux, page_id)
+                            && visited.insert((
+                                peer.envelope.artifact_id.as_str(),
+                                peer.envelope.version.as_str(),
+                                Some(target.page_id.as_str()),
+                            ))
+                        {
+                            queue.push_back((peer, Some(target.page_id.as_str())));
+                        }
+                    }
+                }
+                WidgetComponent::Navigation { item_id } => {
+                    if let Some(ids) = placed_nav_ids.as_mut() {
+                        ids.insert(item_id.as_str());
+                    }
+                }
+                WidgetComponent::Section { .. }
+                | WidgetComponent::List { .. }
+                | WidgetComponent::Detail { .. }
+                | WidgetComponent::Form { .. }
+                | WidgetComponent::ChildGrid { .. }
+                | WidgetComponent::Action { .. }
+                | WidgetComponent::Dialog { .. }
+                | WidgetComponent::Field { .. }
+                | WidgetComponent::Catalog { .. }
+                | WidgetComponent::Control { .. } => {}
+            }
+            for child in &node.children {
+                stack.push(child);
+            }
+        }
+    }
+    let mut has_object_nav = false;
+    for item in &ux.navigation_items {
+        if let Some(ids) = placed_nav_ids.as_ref()
+            && !BTreeSet::contains(ids, item.item_id.as_str())
+        {
+            continue;
+        }
+        match &item.destination {
             WidgetNavigationDestination::Object {
                 object,
                 data_binding_id,
             } => {
                 let nav_obj = ontology.resolve_object_name(&object.id);
-                lineage.contains(&nav_obj)
+                if BTreeSet::contains(lineage, &nav_obj)
                     && required_binding_id.is_none_or(|bid| data_binding_id == bid)
+                {
+                    has_object_nav = true;
+                }
             }
-            WidgetNavigationDestination::Page { .. }
-            | WidgetNavigationDestination::NativeProjection { .. } => false,
-        });
+            WidgetNavigationDestination::Page { page_id, .. } => {
+                if let Some(peer) = current
+                    && selected_page.is_some()
+                    && let Some(target) = find_page(&peer.ux, page_id)
+                    && visited.insert((
+                        peer.envelope.artifact_id.as_str(),
+                        peer.envelope.version.as_str(),
+                        Some(target.page_id.as_str()),
+                    ))
+                {
+                    queue.push_back((peer, Some(target.page_id.as_str())));
+                }
+            }
+            WidgetNavigationDestination::NativeProjection { .. } => {}
+        }
+    }
     if has_object_nav {
         for peer in &ontology.widgets {
             let key = (
                 peer.envelope.artifact_id.as_str(),
                 peer.envelope.version.as_str(),
+                None,
             );
             if widget_handles_lineage(peer, ontology, lineage) && visited.insert(key) {
-                queue.push_back(peer);
-            }
-        }
-    }
-    for page in &ux.pages {
-        let mut stack = vec![&page.root];
-        while let Some(node) = stack.pop() {
-            if let WidgetComponent::Composition { widget, .. } = &node.component {
-                for peer in &ontology.widgets {
-                    if peer.envelope.artifact_id == widget.id
-                        && peer.envelope.version == widget.version
-                        && visited.insert((
-                            peer.envelope.artifact_id.as_str(),
-                            peer.envelope.version.as_str(),
-                        ))
-                    {
-                        queue.push_back(peer);
-                    }
-                }
-            }
-            for child in &node.children {
-                stack.push(child);
+                queue.push_back((peer, None));
             }
         }
     }
