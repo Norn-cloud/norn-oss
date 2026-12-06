@@ -298,7 +298,12 @@ fn core_physics_bilingual_views_wording_and_round_trip() {
         v.requirement.norm.law.modality = Lm::Eventually {};
         assert_eq!(v.slots(), Err("law.validation.unsupported_temporal"));
     }
+}
 
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::expect_used, reason = "fixed deontic fixtures must parse and lower")]
+fn requirement_wording_locales_validate_and_preserve_the_norm() {
     let mut r = requirement();
     r.wording.0.extend(serde_json::from_str::<RequirementWording>(include_str!("../../../fixtures/wording/french.json")).expect("fr").0);
     check_requirement(&r, &req_env()).expect("fr");
@@ -537,6 +542,12 @@ fn admission_layers_cores_repairs_installation_and_legacy() {
         let errs: Vec<_> = check_layered(e, &l, &h).into_iter().filter(norn_checker::Diagnostic::is_error).collect();
         assert!(errs.iter().all(|d| d.code.as_str() == "consistency.normative.conflict") && errs.is_empty() != re);
     }
+}
+
+#[test]
+#[rustfmt::skip]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "fixed deontic fixtures must parse and lower")]
+fn legacy_exceptions_match_explicit_rules_and_refuse_malformed_input() {
     let (legacy_entity, lower_rule, higher_rule) = adm_fix();
     let leg = |c: &str| { let mut rs = json!([lower_rule.clone(), higher_rule.clone()]); rs[0]["exceptions"] = json!([{"id":"exempt","condition":c,"source":lower_rule.source.clone()}]); rs };
     assert!(run_rules(legacy_entity.clone(), leg("true"), &[]).is_empty() && run_rules(legacy_entity.clone(), leg("false"), &[]).iter().any(norn_checker::Diagnostic::is_error));

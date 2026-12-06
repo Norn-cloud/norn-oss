@@ -744,7 +744,11 @@ fn over_every_admitted_fixture_set_the_catalog_writes_what_admission_admits() {
                     Member::Type { type_name }
                     | Member::Property { type_name, .. }
                     | Member::Transition { type_name, .. } => Some(type_name.clone()),
-                    _ => None,
+                    Member::Artifact { .. }
+                    | Member::Link { .. }
+                    | Member::State { .. }
+                    | Member::ObjectMap { .. }
+                    | Member::Law { .. } => None,
                 })
                 .collect();
             let admitted = admitted_write_types(writer);

@@ -559,21 +559,19 @@ fn invariants_rules_and_decision_links_cannot_target_out_of_scope_extensions() -
                 };
                 check(&cands, &base)
             };
-            assert_refused(
-                &run(build(global_id, &global)?),
-                global_id,
-                &format!("in_base={in_base} global {label}"),
-            );
-            assert_refused(
-                &run(build(sibling_id, sibling)?),
-                sibling_id,
-                &format!("in_base={in_base} sibling {label}"),
-            );
-            assert_admitted(
-                &run(build(own_id, own)?),
-                own_id,
-                &format!("in_base={in_base} same-scope {label}"),
-            );
+            for (id, scope, admitted) in [
+                (global_id, &global, false),
+                (sibling_id, sibling, false),
+                (own_id, own, true),
+            ] {
+                let findings = run(build(id, scope)?);
+                let context = format!("in_base={in_base} {id} {label}");
+                if admitted {
+                    assert_admitted(&findings, id, &context);
+                } else {
+                    assert_refused(&findings, id, &context);
+                }
+            }
         }
     }
     Ok(())
@@ -605,35 +603,24 @@ fn actions_cannot_read_aggregate_link_or_write_out_of_scope_extensions_across_al
                 check_set(&cands, &base)
             };
 
-            assert_refused(
-                &run(reader_action("retail.read_global", &global)?),
-                "retail.read_global",
-                &format!("dim={dim} in_base={in_base} global reader action"),
-            );
-            assert_refused(
-                &run(reader_action("retail.read_beta", &narrow_b)?),
-                "retail.read_beta",
-                &format!("dim={dim} in_base={in_base} sibling reader action"),
-            );
-            assert_admitted(
-                &run(reader_action("retail.read_alpha", &narrow_a)?),
-                "retail.read_alpha",
-                &format!("dim={dim} in_base={in_base} same-scope reader action"),
-            );
-
-            assert!(has_scope_error(
-                &run(writer_action("retail.write_global", &global)?),
-                "retail.write_global"
-            ));
-            assert!(has_scope_error(
-                &run(writer_action("retail.write_beta", &narrow_b)?),
-                "retail.write_beta"
-            ));
-            assert_admitted(
-                &run(writer_action("retail.write_alpha", &narrow_a)?),
-                "retail.write_alpha",
-                &format!("dim={dim} in_base={in_base} same-scope writer action"),
-            );
+            for (suffix, scope) in [
+                ("global", &global),
+                ("beta", &narrow_b),
+                ("alpha", &narrow_a),
+            ] {
+                let reader = format!("retail.read_{suffix}");
+                let writer = format!("retail.write_{suffix}");
+                let read = run(reader_action(&reader, scope)?);
+                let write = run(writer_action(&writer, scope)?);
+                let context = format!("dim={dim} in_base={in_base} scope={suffix}");
+                if suffix == "alpha" {
+                    assert_admitted(&read, &reader, &context);
+                    assert_admitted(&write, &writer, &context);
+                } else {
+                    assert_refused(&read, &reader, &context);
+                    assert!(has_scope_error(&write, &writer), "{context}: {write:?}");
+                }
+            }
         }
     }
     Ok(())

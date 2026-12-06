@@ -218,74 +218,88 @@ fn function_admission_refuses_every_negative_fixture() {
     }
 }
 
+macro_rules! mutation_cases {
+    ($($name:literal, $expected:expr => |$fixture:ident| $edit:block;)*) => {
+        [$(($name, $expected, |$fixture| $edit)),*]
+    };
+}
+
 #[test]
 fn function_admission_manifest_rules() {
-    let mut abi = manifest("wasm");
-    abi.abi = "norn.function-abi/0".to_owned();
-    assert_eq!(
-        found_codes(&manifest_findings(&abi)),
-        only(codes::UNSUPPORTED_ABI)
+    type Case = (
+        &'static str,
+        (&'static str, &'static str),
+        fn(&mut FunctionManifest),
     );
-
-    let mut capable = manifest("wasm");
-    capable.capabilities.push(Capability {
-        name: "net.egress".to_owned(),
-        scope: "api.example.com".to_owned(),
-    });
-    assert_eq!(
-        found_codes(&manifest_findings(&capable)),
-        only(codes::PROFILE_MISMATCH),
-        "deterministic profiles are capability-free"
-    );
-
-    let mut packaged = manifest("wasm");
-    packaged.implementation.format = ImplementationFormat::OciImage;
-    assert_eq!(
-        found_codes(&manifest_findings(&packaged)),
-        only(codes::PROFILE_MISMATCH)
-    );
-
-    let mut threaded = manifest("wasm");
-    if let DeterminismProfile::QualifiedWasm(evidence) = &mut threaded.determinism {
-        evidence.threads = Some(true);
-        evidence.import_closure = Some(vec!["wasi_snapshot_preview1.fd_write".to_owned()]);
+    let cases: &[Case] = &mutation_cases! {
+        "abi", ("wasm", codes::UNSUPPORTED_ABI) => |candidate| {
+            candidate.abi = "norn.function-abi/0".to_owned();
+        };
+        "capable", ("wasm", codes::PROFILE_MISMATCH) => |candidate| {
+            candidate.capabilities.push(Capability {
+                name: "net.egress".to_owned(),
+                scope: "api.example.com".to_owned(),
+            });
+        };
+        "packaged", ("wasm", codes::PROFILE_MISMATCH) => |candidate| {
+            candidate.implementation.format = ImplementationFormat::OciImage;
+        };
+        "threaded", ("wasm", codes::INADMISSIBLE_EVIDENCE) => |candidate| {
+            if let DeterminismProfile::QualifiedWasm(evidence) = &mut candidate.determinism {
+                evidence.threads = Some(true);
+                evidence.import_closure = Some(vec!["wasi_snapshot_preview1.fd_write".to_owned()]);
+            }
+        };
+        "cached", ("container", codes::UNCACHEABLE_PROFILE) => |candidate| {
+            candidate.cache = CachePolicy::ActionCache;
+        };
+        "conflicting", ("container", codes::CONFLICTING_GOLDEN_RUNS) => |candidate| {
+            if let DeterminismProfile::HermeticContainer(evidence) = &mut candidate.determinism {
+                evidence.golden_runs.push(GoldenRun {
+                    placement: "pool-ap-1/node-d".to_owned(),
+                    output_digest: Digest(format!("sha256:{}", "c".repeat(64))),
+                });
+            }
+        };
+        "one_placement", ("container", codes::MISSING_DETERMINISM_EVIDENCE) => |candidate| {
+            if let DeterminismProfile::HermeticContainer(evidence) = &mut candidate.determinism {
+                evidence.qualified = true;
+                evidence.golden_runs.truncate(1);
+            }
+        };
+        "networked", ("container", codes::INADMISSIBLE_EVIDENCE) => |candidate| {
+            if let DeterminismProfile::HermeticContainer(evidence) = &mut candidate.determinism {
+                evidence.network = Some(true);
+            }
+        };
+        "tampered", ("container", codes::DEPENDENCY_CLOSURE_MISMATCH) => |candidate| {
+            if let Some(closure) = &mut candidate.dependency_closure {
+                closure.entries.pop();
+            }
+        };
+        "empty_image", ("container", codes::MISSING_DEPENDENCY_CLOSURE) => |candidate| {
+            if let Some(closure) = &mut candidate.dependency_closure {
+                closure.entries.clear();
+                closure.digest = closure.computed_digest().expect("digest");
+            }
+        };
+        "zero", ("effectful", codes::UNBOUNDED_RESOURCE) => |candidate| {
+            candidate.bounds.max_cpu_millis = Some(0);
+        };
+        "steps", ("container", codes::DUPLICATE_STEP) => |candidate| {
+            let first = candidate.steps[0].clone();
+            candidate.steps.push(first);
+        };
+    };
+    for &(name, (profile, code), edit) in cases {
+        let mut candidate = manifest(profile);
+        edit(&mut candidate);
+        assert_eq!(
+            found_codes(&manifest_findings(&candidate)),
+            only(code),
+            "{name}"
+        );
     }
-    assert_eq!(
-        found_codes(&manifest_findings(&threaded)),
-        only(codes::INADMISSIBLE_EVIDENCE),
-        "threads and any unadmitted import are refused"
-    );
-
-    let mut cached = manifest("container");
-    cached.cache = CachePolicy::ActionCache;
-    assert_eq!(
-        found_codes(&manifest_findings(&cached)),
-        only(codes::UNCACHEABLE_PROFILE),
-        "an unqualified container is not cacheable"
-    );
-
-    let mut conflicting = manifest("container");
-    if let DeterminismProfile::HermeticContainer(evidence) = &mut conflicting.determinism {
-        evidence.golden_runs.push(GoldenRun {
-            placement: "pool-ap-1/node-d".to_owned(),
-            output_digest: Digest(format!("sha256:{}", "c".repeat(64))),
-        });
-    }
-    assert_eq!(
-        found_codes(&manifest_findings(&conflicting)),
-        only(codes::CONFLICTING_GOLDEN_RUNS)
-    );
-
-    let mut one_placement = manifest("container");
-    if let DeterminismProfile::HermeticContainer(evidence) = &mut one_placement.determinism {
-        evidence.qualified = true;
-        evidence.golden_runs.truncate(1);
-    }
-    assert_eq!(
-        found_codes(&manifest_findings(&one_placement)),
-        only(codes::MISSING_DETERMINISM_EVIDENCE),
-        "qualification needs repeated cross-placement golden runs"
-    );
 
     let mut qualified = manifest("container");
     if let DeterminismProfile::HermeticContainer(evidence) = &mut qualified.determinism {
@@ -293,79 +307,55 @@ fn function_admission_manifest_rules() {
     }
     qualified.cache = CachePolicy::ActionCache;
     assert_eq!(manifest_findings(&qualified), []);
-
-    let mut networked = manifest("container");
-    if let DeterminismProfile::HermeticContainer(evidence) = &mut networked.determinism {
-        evidence.network = Some(true);
-    }
-    assert_eq!(
-        found_codes(&manifest_findings(&networked)),
-        only(codes::INADMISSIBLE_EVIDENCE)
-    );
-
-    let mut tampered = manifest("container");
-    if let Some(closure) = &mut tampered.dependency_closure {
-        closure.entries.pop();
-    }
-    assert_eq!(
-        found_codes(&manifest_findings(&tampered)),
-        only(codes::DEPENDENCY_CLOSURE_MISMATCH)
-    );
-
-    let mut empty_image = manifest("container");
-    if let Some(closure) = &mut empty_image.dependency_closure {
-        closure.entries.clear();
-        closure.digest = closure.computed_digest().expect("digest");
-    }
-    assert_eq!(
-        found_codes(&manifest_findings(&empty_image)),
-        only(codes::MISSING_DEPENDENCY_CLOSURE)
-    );
-
-    let mut zero = manifest("effectful");
-    zero.bounds.max_cpu_millis = Some(0);
-    assert_eq!(
-        found_codes(&manifest_findings(&zero)),
-        only(codes::UNBOUNDED_RESOURCE)
-    );
-
-    let mut steps = manifest("container");
-    let first = steps.steps[0].clone();
-    steps.steps.push(first);
-    assert_eq!(
-        found_codes(&manifest_findings(&steps)),
-        only(codes::DUPLICATE_STEP)
-    );
 }
 
 #[test]
 fn function_admission_invocation_rules() {
+    type Case = (&'static str, &'static str, fn(&mut FunctionInvocation));
     let wasm = admitted("wasm");
     let check = |invocation: &FunctionInvocation| {
         found_codes(&check_function_invocation(invocation, &wasm))
     };
 
-    let mut fork = invocation("wasm");
-    fork.world = "fork-what-if-1".to_owned();
-    assert_eq!(check(&fork), only(codes::FORK_PERFORM));
-
-    let mut other = invocation("wasm");
-    other.manifest = Digest(format!("sha256:{}", "a".repeat(64)));
-    assert_eq!(check(&other), only(codes::MANIFEST_MISMATCH));
-
-    let mut structured = invocation("wasm");
-    structured.inputs.insert(
-        "order".to_owned(),
-        RuntimeValue::from_json_text("{\"lines\":[1,2]}").expect("value"),
-    );
-    assert_eq!(check(&structured), only(codes::NON_SCALAR_INPUT));
-
-    let mut bearer = invocation("wasm");
-    bearer.inputs.insert(
-        "header".to_owned(),
-        RuntimeValue::String("Bearer eyJhbGciOi".to_owned()),
-    );
-    assert_eq!(check(&bearer), only(codes::SECRET_INPUT));
+    let cases: &[Case] = &mutation_cases! {
+        "fork", codes::FORK_PERFORM => |candidate| {
+            candidate.world = "candidate-what-if-1".to_owned();
+        };
+        "other", codes::MANIFEST_MISMATCH => |candidate| {
+            candidate.manifest = Digest(format!("sha256:{}", "a".repeat(64)));
+        };
+        "structured", codes::NON_SCALAR_INPUT => |candidate| {
+            candidate.inputs.insert(
+                "order".to_owned(),
+                RuntimeValue::from_json_text("{\"lines\":[1,2]}").expect("value"),
+            );
+        };
+        "bearer", codes::SECRET_INPUT => |candidate| {
+            candidate.inputs.insert(
+                "header".to_owned(),
+                RuntimeValue::String("Bearer eyJhbGciOi".to_owned()),
+            );
+        };
+        "stale_token", codes::FRESHNESS_SHAPE => |candidate| {
+            candidate.dependency = norn_ir::function::RelevantStateToken::default();
+        };
+        "no_destination", codes::FRESHNESS_SHAPE => |candidate| {
+            candidate.freshness = FreshnessMode::DestinationCas;
+            candidate.destination = None;
+        };
+        "no_deadline", codes::UNBOUNDED_COMMAND => |candidate| {
+            candidate.deadline_millis = 0;
+            candidate.retry.max_cost_units = 0;
+        };
+        "blank", codes::INVOCATION_BLANK_VALUE => |candidate| {
+            candidate.tenant = " ".to_owned();
+        };
+    };
+    for &(name, expected, edit) in cases {
+        let mut candidate = invocation("wasm");
+        edit(&mut candidate);
+        assert_eq!(check(&candidate), only(expected), "{name}");
+    }
 
     let mut mentions = invocation("wasm");
     mentions.inputs.insert(
@@ -377,24 +367,6 @@ fn function_admission_invocation_rules() {
         0,
         "text that mentions a URL is data, not a mutable reference"
     );
-
-    let mut stale_token = invocation("wasm");
-    stale_token.dependency = norn_ir::function::RelevantStateToken::default();
-    assert_eq!(check(&stale_token), only(codes::FRESHNESS_SHAPE));
-
-    let mut no_destination = invocation("wasm");
-    no_destination.freshness = FreshnessMode::DestinationCas;
-    no_destination.destination = None;
-    assert_eq!(check(&no_destination), only(codes::FRESHNESS_SHAPE));
-
-    let mut no_deadline = invocation("wasm");
-    no_deadline.deadline_millis = 0;
-    no_deadline.retry.max_cost_units = 0;
-    assert_eq!(check(&no_deadline), only(codes::UNBOUNDED_COMMAND));
-
-    let mut blank = invocation("wasm");
-    blank.tenant = " ".to_owned();
-    assert_eq!(check(&blank), only(codes::INVOCATION_BLANK_VALUE));
 
     let container = admitted("container");
     let mut huge = invocation("container");
@@ -418,80 +390,59 @@ fn function_admission_invocation_rules() {
 
 #[test]
 fn function_admission_receipt_rules() {
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        fn(&mut FunctionReceipt),
+    );
     let wasm = admitted("wasm");
     let dispatched = invocation("wasm");
     let check =
         |receipt: &FunctionReceipt| found(&check_function_receipt(receipt, &dispatched, &wasm));
     let at = |code: &str, pointer: &str| (code.to_owned(), pointer.to_owned());
 
-    let mut late = receipt("wasm");
-    late.run.generation = 2;
-    assert_eq!(
-        check(&late),
-        BTreeSet::from([at(codes::DISPATCH_MISMATCH, "/run")]),
-        "a receipt of another generation is not this dispatch's"
-    );
-
-    let mut forged = receipt("wasm");
-    forged.dispatch = Digest(format!("sha256:{}", "d".repeat(64)));
-    forged.input_identity = Digest(format!("sha256:{}", "e".repeat(64)));
-    assert_eq!(
-        check(&forged),
-        BTreeSet::from([
-            at(codes::DISPATCH_MISMATCH, "/dispatch"),
-            at(codes::DISPATCH_MISMATCH, "/inputIdentity"),
-        ])
-    );
-
-    let mut runtime = receipt("wasm");
-    runtime.provenance.runtime = Digest(format!("sha256:{}", "f".repeat(64)));
-    assert_eq!(
-        check(&runtime),
-        BTreeSet::from([at(codes::DISPATCH_MISMATCH, "/provenance/runtime")])
-    );
-
-    let mut attempt = receipt("wasm");
-    attempt.attempt = 3;
-    assert_eq!(
-        check(&attempt),
-        BTreeSet::from([at(codes::ATTEMPT_OUT_OF_RANGE, "/attempt")])
-    );
-
-    let mut tampered = receipt("wasm");
-    if let FunctionOutcome::Success(success) = &mut tampered.outcome {
-        success.summary.insert(
-            "intent".to_owned(),
-            RuntimeValue::String("refund".to_owned()),
-        );
+    let cases: &[Case] = &mutation_cases! {
+        "late", &[(codes::DISPATCH_MISMATCH, "/run")] => |candidate| {
+            candidate.run.generation = 2;
+        };
+        "forged", &[(codes::DISPATCH_MISMATCH, "/dispatch"), (codes::DISPATCH_MISMATCH, "/inputIdentity")] => |candidate| {
+            candidate.dispatch = Digest(format!("sha256:{}", "d".repeat(64)));
+            candidate.input_identity = Digest(format!("sha256:{}", "e".repeat(64)));
+        };
+        "runtime", &[(codes::DISPATCH_MISMATCH, "/provenance/runtime")] => |candidate| {
+            candidate.provenance.runtime = Digest(format!("sha256:{}", "f".repeat(64)));
+        };
+        "attempt", &[(codes::ATTEMPT_OUT_OF_RANGE, "/attempt")] => |candidate| {
+            candidate.attempt = 3;
+        };
+        "tampered", &[(codes::OUTPUT_MANIFEST_MISMATCH, "/outcome/success/outputManifest")] => |candidate| {
+            if let FunctionOutcome::Success(success) = &mut candidate.outcome {
+                success.summary.insert(
+                    "intent".to_owned(),
+                    RuntimeValue::String("refund".to_owned()),
+                );
+            }
+        };
+        "oversized", &[(codes::SUMMARY_BOUND, "/outcome/success/summary")] => |candidate| {
+            if let FunctionOutcome::Success(success) = &mut candidate.outcome {
+                success.summary.insert(
+                    "transcript".to_owned(),
+                    RuntimeValue::String("x".repeat(40 * 1024)),
+                );
+                success.output_manifest =
+                    output_manifest_digest(&success.outputs, &success.summary).expect("digest");
+            }
+        };
+        "overran", &[(codes::BOUND_EXCEEDED, "/resources/cpuMillis")] => |candidate| {
+            candidate.resources.cpu_millis = 101;
+        };
+    };
+    for &(name, expected, edit) in cases {
+        let mut candidate = receipt("wasm");
+        edit(&mut candidate);
+        let expected = expected.iter().map(|&(code, ptr)| at(code, ptr)).collect();
+        assert_eq!(check(&candidate), expected, "{name}");
     }
-    assert_eq!(
-        check(&tampered),
-        BTreeSet::from([at(
-            codes::OUTPUT_MANIFEST_MISMATCH,
-            "/outcome/success/outputManifest"
-        )])
-    );
-
-    let mut oversized = receipt("wasm");
-    if let FunctionOutcome::Success(success) = &mut oversized.outcome {
-        success.summary.insert(
-            "transcript".to_owned(),
-            RuntimeValue::String("x".repeat(40 * 1024)),
-        );
-        success.output_manifest =
-            output_manifest_digest(&success.outputs, &success.summary).expect("digest");
-    }
-    assert_eq!(
-        check(&oversized),
-        BTreeSet::from([at(codes::SUMMARY_BOUND, "/outcome/success/summary")])
-    );
-
-    let mut overran = receipt("wasm");
-    overran.resources.cpu_millis = 101;
-    assert_eq!(
-        check(&overran),
-        BTreeSet::from([at(codes::BOUND_EXCEEDED, "/resources/cpuMillis")])
-    );
 
     let mut exhausted = receipt("wasm");
     exhausted.outcome = FunctionOutcome::ResourceExhausted {

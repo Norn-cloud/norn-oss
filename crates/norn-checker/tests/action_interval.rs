@@ -1,8 +1,7 @@
-use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
+use crate::{checker_fixture::check_set, ir_fixture as ir};
 
-use norn_checker::{ArtifactValidation, EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_checker::ArtifactValidation;
+use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 #[allow(clippy::expect_used, reason = "fixture decode")]
@@ -74,18 +73,10 @@ fn action(payload: &Value) -> ArtifactEnvelope {
 }
 
 fn set_findings(payload: &Value) -> Vec<String> {
-    let registry = BTreeSet::<PropertyTypeName>::new();
-    check_artifact_set(
-        &[shift_entity(), action(payload)],
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .map(|d| format!("{}: {}", d.code.as_str(), d.message))
-    .collect()
+    check_set(&[shift_entity(), action(payload)], &[])
+        .into_iter()
+        .map(|d| format!("{}: {}", d.code.as_str(), d.message))
+        .collect()
 }
 
 fn bound(input: &str, property: &str) -> Value {

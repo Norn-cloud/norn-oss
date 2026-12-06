@@ -14,12 +14,14 @@
 //! shape rule, the effective (inherited, narrowed) machines, and where
 //! string enums are admitted.
 
-use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
+use crate::{
+    checker_fixture::{check_set, code_pointers},
+    ir_fixture as ir,
+};
 
+use norn_checker::Diagnostic;
 use norn_checker::lifecycle_writes::codes;
-use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
@@ -41,33 +43,13 @@ fn envelope(value: Value) -> ArtifactEnvelope {
     serde_json::from_value(value).expect("envelope decodes")
 }
 
-fn pairs(findings: Vec<Diagnostic>) -> Vec<(String, String)> {
-    findings
-        .into_iter()
-        .map(|Diagnostic { code, span, .. }| {
-            (
-                code.as_str().to_owned(),
-                span.map_or_default(|span| span.pointer),
-            )
-        })
-        .collect()
-}
-
 fn set_findings(artifacts: Vec<Value>) -> Vec<(String, String)> {
-    pairs(set_diagnostics(artifacts))
+    code_pointers(set_diagnostics(artifacts))
 }
 
 fn set_diagnostics(artifacts: Vec<Value>) -> Vec<Diagnostic> {
     let artifacts: Vec<ArtifactEnvelope> = artifacts.into_iter().map(envelope).collect();
-    let registry = BTreeSet::<PropertyTypeName>::new();
-    check_artifact_set(
-        &artifacts,
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &[],
-            tenant: None,
-        },
-    )
+    check_set(&artifacts, &[])
 }
 
 fn entity_with_mode() -> Value {

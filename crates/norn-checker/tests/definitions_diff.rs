@@ -141,9 +141,22 @@ fn identifies_removed_stored_members_and_lifecycle_state() {
     }));
 }
 
+fn series_identity(pattern: &str, component: &str) -> Value {
+    json!({
+        "name": "primary",
+        "properties": [component],
+        "namingSeries": {
+            "pattern": pattern,
+            "timezone": "UTC",
+            "resetPolicy": "year",
+            "gapPolicy": "gapless_within_commit"
+        }
+    })
+}
+
 #[test]
 fn adding_changing_or_removing_a_series_key_fails_closed() {
-    let unnumbered = || {
+    let numbered = |identity: Value| {
         object_type_artifact(
             "commerce.entity.numbered",
             json!({
@@ -152,66 +165,36 @@ fn adding_changing_or_removing_a_series_key_fails_closed() {
                     ir::primitive_property("number", "text"),
                     ir::primitive_property("alternate", "text")
                 ],
-                "identity": [ir::object_type("primary", json!(["number"]))]
+                "identity": [identity]
             }),
         )
     };
-    let numbered = |pattern: &str, component: &str| {
-        object_type_artifact(
-            "commerce.entity.numbered",
-            json!({
-                "name": "commerce.Numbered",
-                "properties": [
-                    ir::primitive_property("number", "text"),
-                    ir::primitive_property("alternate", "text")
-                ],
-                "identity": [{
-                    "name": "primary",
-                    "properties": [component],
-                    "namingSeries": {
-                        "pattern": pattern,
-                        "timezone": "UTC",
-                        "resetPolicy": "year",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
+    let baseline = numbered(ir::object_type("primary", json!(["number"])));
+    let first = numbered(series_identity("PO-{YYYY}-{#####}", "number"));
+    let changed = numbered(series_identity("PO/{YYYY}/{#####}", "number"));
+    let component_changed = numbered(series_identity("PO-{YYYY}-{#####}", "alternate"));
+
+    for (name, previous, candidate) in [
+        ("added", &baseline, &first),
+        ("pattern changed", &first, &changed),
+        ("component changed", &first, &component_changed),
+        ("removed", &first, &baseline),
+    ] {
+        let diff = diff_definition_sets(
+            std::slice::from_ref(previous),
+            std::slice::from_ref(candidate),
+        );
+        assert!(
+            diff.narrowing.iter().any(|item| {
+                item.kind == "naming_series_contract_changed"
+                    && (name != "added"
+                        || (item.object_type.as_deref() == Some("commerce.Numbered")
+                            && item.property.as_deref() == Some("number")
+                            && item.ids == ["primary"]))
             }),
-        )
-    };
-
-    let baseline = unnumbered();
-    let first = numbered("PO-{YYYY}-{#####}", "number");
-    let added = diff_definition_sets(
-        std::slice::from_ref(&baseline),
-        std::slice::from_ref(&first),
-    );
-    assert!(added.narrowing.iter().any(|item| {
-        item.kind == "naming_series_contract_changed"
-            && item.object_type.as_deref() == Some("commerce.Numbered")
-            && item.property.as_deref() == Some("number")
-            && item.ids == vec!["primary".to_owned()]
-    }));
-
-    let changed = numbered("PO/{YYYY}/{#####}", "number");
-    assert!(
-        diff_definition_sets(std::slice::from_ref(&first), std::slice::from_ref(&changed))
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "naming_series_contract_changed")
-    );
-    let component_changed = numbered("PO-{YYYY}-{#####}", "alternate");
-    assert!(
-        diff_definition_sets(std::slice::from_ref(&first), &[component_changed])
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "naming_series_contract_changed")
-    );
-    assert!(
-        diff_definition_sets(&[first], &[baseline])
-            .narrowing
-            .iter()
-            .any(|item| item.kind == "naming_series_contract_changed")
-    );
+            "{name}: {diff:?}"
+        );
+    }
 }
 
 #[test]
@@ -222,16 +205,7 @@ fn reparenting_between_series_owners_changes_the_effective_contract() {
             json!({
                 "name": object_type,
                 "properties": [ir::primitive_property("number", "text")],
-                "identity": [{
-                    "name": "primary",
-                    "properties": ["number"],
-                    "namingSeries": {
-                        "pattern": "DOC-{YYYY}-{#####}",
-                        "timezone": "UTC",
-                        "resetPolicy": "year",
-                        "gapPolicy": "gapless_within_commit"
-                    }
-                }]
+                "identity": [series_identity("DOC-{YYYY}-{#####}", "number")]
             }),
         )
     };
@@ -360,55 +334,37 @@ fn integrity_invariant_narrowing_is_directional_and_ignores_quality() {
 
 #[test]
 fn integrity_invariants_added_to_supertypes_and_interfaces_reach_effective_types() {
-    let previous = vec![
-        interface_artifact("commerce.entity.named", json!({"name": "commerce.Named"})),
-        object_type_artifact(
-            "commerce.entity.base",
-            json!({
-                "name": "commerce.Base",
-                "implements": ["commerce.Named"]
+    let hierarchy = |with_invariants| {
+        let mut interface = json!({"name": "commerce.Named"});
+        let mut base = json!({"name": "commerce.Base", "implements": ["commerce.Named"]});
+        if with_invariants {
+            interface["invariants"] = json!([invariant("has-name", "self.name != ''", None)]);
+            base["invariants"] = json!([invariant("has-id", "self.id != ''", None)]);
+        }
+        [
+            interface_artifact("commerce.entity.named", interface),
+            object_type_artifact("commerce.entity.base", base),
+            object_type_artifact(
+                "commerce.entity.child",
+                json!({"name": "commerce.Child", "extends": "commerce.Base"}),
+            ),
+        ]
+    };
+    let diff = diff_definition_sets(&hierarchy(false), &hierarchy(true));
+    for (owner, id) in [
+        ("commerce.entity.base", "has-id"),
+        ("commerce.entity.named", "has-name"),
+    ] {
+        assert!(
+            diff.narrowing.iter().any(|item| {
+                item.kind == "integrity_invariant_narrowed"
+                    && item.artifact_id == owner
+                    && item.object_type.as_deref() == Some("commerce.Child")
+                    && item.ids == [id]
             }),
-        ),
-        object_type_artifact(
-            "commerce.entity.child",
-            json!({"name": "commerce.Child", "extends": "commerce.Base"}),
-        ),
-    ];
-    let candidate = vec![
-        interface_artifact(
-            "commerce.entity.named",
-            json!({
-                "name": "commerce.Named",
-                "invariants": [invariant("has-name", "self.name != ''", None)]
-            }),
-        ),
-        object_type_artifact(
-            "commerce.entity.base",
-            json!({
-                "name": "commerce.Base",
-                "implements": ["commerce.Named"],
-                "invariants": [invariant("has-id", "self.id != ''", None)]
-            }),
-        ),
-        object_type_artifact(
-            "commerce.entity.child",
-            json!({"name": "commerce.Child", "extends": "commerce.Base"}),
-        ),
-    ];
-
-    let diff = diff_definition_sets(&previous, &candidate);
-    assert!(diff.narrowing.iter().any(|item| {
-        item.kind == "integrity_invariant_narrowed"
-            && item.artifact_id == "commerce.entity.base"
-            && item.object_type.as_deref() == Some("commerce.Child")
-            && item.ids == vec!["has-id".to_owned()]
-    }));
-    assert!(diff.narrowing.iter().any(|item| {
-        item.kind == "integrity_invariant_narrowed"
-            && item.artifact_id == "commerce.entity.named"
-            && item.object_type.as_deref() == Some("commerce.Child")
-            && item.ids == vec!["has-name".to_owned()]
-    }));
+            "{owner}: {diff:?}"
+        );
+    }
 }
 
 #[test]

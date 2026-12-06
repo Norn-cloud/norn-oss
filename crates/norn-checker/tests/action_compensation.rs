@@ -2,11 +2,9 @@
 //! `ActionRoot.compensation` over resolved artifact sets and installed bases.
 
 use crate::ir_fixture as ir;
-use std::collections::BTreeSet;
 
 use norn_checker::action_set::codes;
 use norn_checker::artifact_set::codes as set_codes;
-use norn_checker::{EntityArtifactSetContext, check_artifact_set};
 use norn_ir::{
     ArtifactEnvelope, ArtifactLifecycle, ArtifactPayload, ArtifactProvenance, ProvenanceSource,
     SUPPORTED_IR_VERSION, ScopeRef,
@@ -201,13 +199,7 @@ fn check_with_base(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<(String, Option<String>)> {
-    let registry = BTreeSet::new();
-    let ctx = EntityArtifactSetContext {
-        registry: &registry,
-        base,
-        tenant: None,
-    };
-    check_artifact_set(artifacts, &ctx)
+    crate::checker_fixture::check_set(artifacts, base)
         .into_iter()
         .filter(norn_checker::Diagnostic::is_error)
         .map(|d| (d.code.as_str().to_owned(), d.span.map(|s| s.pointer)))
