@@ -20,7 +20,7 @@ Changes to `.github/`, `scripts/ci/`, the Moon configuration and
 `crates/norn-skeleton-guard/` need an approving review from a code owner
 (`.github/CODEOWNERS`). Workflows of pull requests from forks run on
 GitHub-hosted runners only, and only after a maintainer approves the run.
-`docs/repo-settings.md` lists the repository settings that back this.
+`docs/repo-settings.toml` lists the repository settings that back this.
 
 ## Contributor licence agreement — version 1
 

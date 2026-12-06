@@ -5,5 +5,7 @@
 /scripts/moon.yml @Norn-cloud/maintainers
 /scripts/ci/ @Norn-cloud/maintainers
 /scripts/dev/ @Norn-cloud/maintainers
+/scripts/githooks/ @Norn-cloud/maintainers
 /tools/lint/ @Norn-cloud/maintainers
 /crates/norn-skeleton-guard/ @Norn-cloud/maintainers
+/LAWS.toml @Norn-cloud/maintainers

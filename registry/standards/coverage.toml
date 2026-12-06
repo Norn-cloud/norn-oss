@@ -1,0 +1,413 @@
+# Coverage snapshot of the standards atlas. Evidence paths are repository-relative.
+# Mapped entries have a "partial" or "done" mapping with repository evidence.
+# Planned entries have a mapping design pending implementation.
+evidence = ["registry/standards/atlas.schema.json"]
+
+[total]
+domains = 35
+entries = 288
+mapped = 29
+mapped_percent = 10
+planned = 11
+licence_verified = 169
+code_reusable = 90
+
+[mapping_counts]
+"none" = 248
+"partial" = 26
+"planned" = 11
+"done" = 3
+
+[reuse_counts]
+"vocabulary-only" = 149
+"code-reusable" = 90
+"reference-only" = 49
+
+[concept_demand]
+"canon.Item" = 70
+"canon.Party" = 58
+"canon.OrderLine" = 46
+"core.EconomicEvent" = 37
+"canon.Holding" = 30
+"core.Claim" = 29
+"canon.Posting" = 28
+"canon.Delivery" = 27
+"core.Agent" = 25
+"canon.SettlementObservation" = 20
+"location.Region" = 20
+"canon.Settlement" = 19
+"core.Process" = 18
+"location.Space" = 18
+"core.Resource" = 17
+"std.value_types" = 14
+"canon.Catalog" = 12
+"core.Commitment" = 11
+"core.LedgerEffect" = 11
+"canon.PartyRole" = 10
+"core.Conversion" = 10
+"norn.ObservedLinkClaim" = 10
+"core.Entitlement" = 9
+"core.AgentRole" = 8
+"core.units" = 3
+"core.value_types" = 3
+"core.Hold" = 2
+"core.Exchange" = 1
+
+[proposed_concept_demand]
+"Invoice" = 25
+"Shipment" = 24
+"TaxCategory" = 24
+"TaxRule" = 24
+"BankAccount" = 19
+"PostalAddress" = 18
+"ProductClassification" = 16
+"PaymentInstruction" = 15
+"Capability" = 13
+"Dataset" = 13
+"LocalizedText" = 12
+"Policy" = 12
+"TradeDocument" = 12
+"TransportEquipment" = 12
+"Consent" = 11
+"ContactPoint" = 11
+"Locale" = 10
+"ProvenanceRecord" = 10
+"Calendar" = 9
+"Document" = 8
+"Holiday" = 8
+"MessageCatalog" = 8
+"TimeZone" = 8
+"BillOfMaterials" = 7
+"Device" = 7
+"EmissionRecord" = 7
+"GeoPoint" = 7
+"SecurityEvent" = 7
+"SoftwareComponent" = 7
+"WorkCenter" = 7
+"Account" = 6
+"AgentCard" = 6
+"FiscalPeriod" = 6
+"Observation" = 6
+"Record" = 6
+"Signature" = 6
+"Employment" = 5
+"LegalSource" = 5
+"ModelCard" = 5
+"Position" = 5
+"ReportingConcept" = 5
+"FinancialInstrument" = 4
+"Message" = 4
+"Skill" = 4
+"CalendarEvent" = 3
+"Case" = 3
+"Currency" = 3
+"DataContract" = 3
+"DecisionTable" = 3
+"ProcessModel" = 3
+"Endpoint" = 2
+"LawException" = 2
+"Norm" = 2
+"Provider" = 2
+"Assay" = 1
+"BankStatement" = 1
+"Contact" = 1
+"Fineness" = 1
+"IslamicContract" = 1
+"LegalEntity" = 1
+"LegalRole" = 1
+"Loan" = 1
+"Opportunity" = 1
+"PriceBook" = 1
+"PriceRule" = 1
+"Quote" = 1
+"Reconciliation" = 1
+"Return" = 1
+"SavingsAccount" = 1
+"TradeTerm" = 1
+
+[[coverage]]
+domain = "accounting-reporting"
+evidence = ["registry/standards/atlas/accounting-reporting.json"]
+counts = { entries = 6, mapped = 1, mapped_percent = 17, planned = 0, licence_verified = 6, code_reusable = 0 }
+
+[[coverage]]
+domain = "agriculture"
+evidence = ["registry/standards/atlas/agriculture.json"]
+counts = { entries = 6, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 3, code_reusable = 2 }
+
+[[coverage]]
+domain = "ai-agents"
+evidence = ["registry/standards/atlas/ai-agents.json"]
+counts = { entries = 7, mapped = 0, mapped_percent = 0, planned = 2, licence_verified = 7, code_reusable = 4 }
+
+[[coverage]]
+domain = "canon-systems"
+evidence = ["registry/standards/atlas/canon-systems.json"]
+counts = { entries = 29, mapped = 4, mapped_percent = 14, planned = 1, licence_verified = 20, code_reusable = 10 }
+
+[[coverage]]
+domain = "capabilities-routing"
+evidence = ["registry/standards/atlas/capabilities-routing.json"]
+counts = { entries = 4, mapped = 1, mapped_percent = 25, planned = 3, licence_verified = 4, code_reusable = 4 }
+
+[[coverage]]
+domain = "data-spaces"
+evidence = ["registry/standards/atlas/data-spaces.json"]
+counts = { entries = 3, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 3, code_reusable = 2 }
+
+[[coverage]]
+domain = "education"
+evidence = ["registry/standards/atlas/education.json"]
+counts = { entries = 8, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 1, code_reusable = 1 }
+
+[[coverage]]
+domain = "einvoicing-tax"
+evidence = ["registry/standards/atlas/einvoicing-tax.json"]
+counts = { entries = 24, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 10, code_reusable = 1 }
+
+[[coverage]]
+domain = "energy"
+evidence = ["registry/standards/atlas/energy.json"]
+counts = { entries = 5, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 2, code_reusable = 2 }
+
+[[coverage]]
+domain = "finance"
+evidence = ["registry/standards/atlas/finance.json"]
+counts = { entries = 4, mapped = 2, mapped_percent = 50, planned = 0, licence_verified = 2, code_reusable = 1 }
+
+[[coverage]]
+domain = "geo"
+evidence = ["registry/standards/atlas/geo.json"]
+counts = { entries = 7, mapped = 1, mapped_percent = 14, planned = 0, licence_verified = 4, code_reusable = 0 }
+
+[[coverage]]
+domain = "governance"
+evidence = ["registry/standards/atlas/governance.json"]
+counts = { entries = 13, mapped = 4, mapped_percent = 31, planned = 0, licence_verified = 8, code_reusable = 7 }
+
+[[coverage]]
+domain = "healthcare"
+evidence = ["registry/standards/atlas/healthcare.json"]
+counts = { entries = 5, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 3, code_reusable = 1 }
+
+[[coverage]]
+domain = "hr"
+evidence = ["registry/standards/atlas/hr.json"]
+counts = { entries = 4, mapped = 2, mapped_percent = 50, planned = 0, licence_verified = 2, code_reusable = 1 }
+
+[[coverage]]
+domain = "i18n"
+evidence = ["registry/standards/atlas/i18n.json"]
+counts = { entries = 13, mapped = 2, mapped_percent = 15, planned = 0, licence_verified = 9, code_reusable = 3 }
+
+[[coverage]]
+domain = "infra-it"
+evidence = ["registry/standards/atlas/infra-it.json"]
+counts = { entries = 8, mapped = 0, mapped_percent = 0, planned = 1, licence_verified = 6, code_reusable = 4 }
+
+[[coverage]]
+domain = "insurance"
+evidence = ["registry/standards/atlas/insurance.json"]
+counts = { entries = 1, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 0, code_reusable = 0 }
+
+[[coverage]]
+domain = "iot-buildings"
+evidence = ["registry/standards/atlas/iot-buildings.json"]
+counts = { entries = 6, mapped = 0, mapped_percent = 0, planned = 1, licence_verified = 4, code_reusable = 4 }
+
+[[coverage]]
+domain = "law"
+evidence = ["registry/standards/atlas/law.json"]
+counts = { entries = 5, mapped = 0, mapped_percent = 0, planned = 3, licence_verified = 3, code_reusable = 3 }
+
+[[coverage]]
+domain = "logistics"
+evidence = ["registry/standards/atlas/logistics.json"]
+counts = { entries = 13, mapped = 1, mapped_percent = 8, planned = 0, licence_verified = 5, code_reusable = 4 }
+
+[[coverage]]
+domain = "manufacturing"
+evidence = ["registry/standards/atlas/manufacturing.json"]
+counts = { entries = 8, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 4, code_reusable = 3 }
+
+[[coverage]]
+domain = "parties-identity"
+evidence = ["registry/standards/atlas/parties-identity.json"]
+counts = { entries = 12, mapped = 1, mapped_percent = 8, planned = 0, licence_verified = 12, code_reusable = 6 }
+
+[[coverage]]
+domain = "payments"
+evidence = ["registry/standards/atlas/payments.json"]
+counts = { entries = 20, mapped = 1, mapped_percent = 5, planned = 0, licence_verified = 9, code_reusable = 5 }
+
+[[coverage]]
+domain = "process-rules"
+evidence = ["registry/standards/atlas/process-rules.json"]
+counts = { entries = 3, mapped = 1, mapped_percent = 33, planned = 0, licence_verified = 3, code_reusable = 0 }
+
+[[coverage]]
+domain = "products-units"
+evidence = ["registry/standards/atlas/products-units.json"]
+counts = { entries = 16, mapped = 4, mapped_percent = 25, planned = 0, licence_verified = 7, code_reusable = 4 }
+
+[[coverage]]
+domain = "records"
+evidence = ["registry/standards/atlas/records.json"]
+counts = { entries = 6, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 2, code_reusable = 2 }
+
+[[coverage]]
+domain = "social-marketing"
+evidence = ["registry/standards/atlas/social-marketing.json"]
+counts = { entries = 2, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 0, code_reusable = 0 }
+
+[[coverage]]
+domain = "supply-chain"
+evidence = ["registry/standards/atlas/supply-chain.json"]
+counts = { entries = 12, mapped = 1, mapped_percent = 8, planned = 0, licence_verified = 5, code_reusable = 1 }
+
+[[coverage]]
+domain = "sustainability"
+evidence = ["registry/standards/atlas/sustainability.json"]
+counts = { entries = 7, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 2, code_reusable = 0 }
+
+[[coverage]]
+domain = "telecom"
+evidence = ["registry/standards/atlas/telecom.json"]
+counts = { entries = 3, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 1, code_reusable = 1 }
+
+[[coverage]]
+domain = "time"
+evidence = ["registry/standards/atlas/time.json"]
+counts = { entries = 8, mapped = 3, mapped_percent = 38, planned = 0, licence_verified = 5, code_reusable = 2 }
+
+[[coverage]]
+domain = "transport"
+evidence = ["registry/standards/atlas/transport.json"]
+counts = { entries = 3, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 3, code_reusable = 2 }
+
+[[coverage]]
+domain = "travel"
+evidence = ["registry/standards/atlas/travel.json"]
+counts = { entries = 2, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 0, code_reusable = 0 }
+
+[[coverage]]
+domain = "upper-ontology"
+evidence = ["registry/standards/atlas/upper-ontology.json"]
+counts = { entries = 7, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 6, code_reusable = 6 }
+
+[[coverage]]
+domain = "workspace"
+evidence = ["registry/standards/atlas/workspace.json"]
+counts = { entries = 8, mapped = 0, mapped_percent = 0, planned = 0, licence_verified = 8, code_reusable = 4 }
+
+# Next mappings, ranked by SAP parity priority, planned status, then ID.
+# Entries are unmapped, machine-readable and reusable.
+[[standard]]
+id = "apache-ofbiz"
+rank = 1
+domain = "canon-systems"
+sap_parity = "P0"
+mapping = "planned"
+concepts = ["canon.Party", "canon.PartyRole", "canon.Item", "canon.Catalog", "canon.Holding", "canon.OrderLine", "canon.Delivery", "canon.Posting", "canon.Settlement", "core.Commitment", "core.Hold", "core.Claim", "core.Process", "core.Conversion", "core.LedgerEffect"]
+ir_targets = ["LawIR"]
+proposed_concepts = ["Invoice", "Account", "FiscalPeriod", "PriceRule", "Return"]
+evidence = ["registry/standards/atlas/canon-systems.json"]
+
+[[standard]]
+id = "berlin-group-openfinance-ais"
+rank = 2
+domain = "payments"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Settlement", "canon.SettlementObservation", "core.EconomicEvent"]
+ir_targets = []
+proposed_concepts = ["BankAccount", "PaymentInstruction"]
+evidence = ["registry/standards/atlas/payments.json"]
+
+[[standard]]
+id = "brazil-nfe"
+rank = 3
+domain = "einvoicing-tax"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["core.Claim", "canon.Party", "canon.Item", "canon.OrderLine"]
+ir_targets = []
+proposed_concepts = ["Invoice", "TaxRule", "TaxCategory"]
+evidence = ["registry/standards/atlas/einvoicing-tax.json"]
+
+[[standard]]
+id = "cpa-2-2"
+rank = 4
+domain = "products-units"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Item", "canon.Catalog"]
+ir_targets = []
+proposed_concepts = ["ProductClassification"]
+evidence = ["registry/standards/atlas/products-units.json"]
+
+[[standard]]
+id = "cpc-2-1"
+rank = 5
+domain = "products-units"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Item", "canon.Catalog"]
+ir_targets = []
+proposed_concepts = ["ProductClassification"]
+evidence = ["registry/standards/atlas/products-units.json"]
+
+[[standard]]
+id = "cpc-3"
+rank = 6
+domain = "products-units"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Item", "canon.Catalog"]
+ir_targets = []
+proposed_concepts = ["ProductClassification"]
+evidence = ["registry/standards/atlas/products-units.json"]
+
+[[standard]]
+id = "cpv-2008"
+rank = 7
+domain = "products-units"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Item", "canon.Catalog"]
+ir_targets = []
+proposed_concepts = ["ProductClassification"]
+evidence = ["registry/standards/atlas/products-units.json"]
+
+[[standard]]
+id = "en16931-ubl-validation-1-3-17"
+rank = 8
+domain = "einvoicing-tax"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["core.Claim", "canon.Party", "canon.Item", "canon.OrderLine"]
+ir_targets = ["LawIR"]
+proposed_concepts = ["Invoice", "TaxRule", "TaxCategory"]
+evidence = ["registry/standards/atlas/einvoicing-tax.json"]
+
+[[standard]]
+id = "epc-sepa-rulebooks"
+rank = 9
+domain = "payments"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["canon.Settlement", "canon.SettlementObservation", "core.EconomicEvent"]
+ir_targets = []
+proposed_concepts = ["BankAccount", "PaymentInstruction"]
+evidence = ["registry/standards/atlas/payments.json"]
+
+[[standard]]
+id = "factur-x-zugferd"
+rank = 10
+domain = "einvoicing-tax"
+sap_parity = "P0"
+mapping = "none"
+concepts = ["core.Claim", "canon.Party", "canon.Item", "canon.OrderLine"]
+ir_targets = []
+proposed_concepts = ["Invoice", "TaxRule", "TaxCategory"]
+evidence = ["registry/standards/atlas/einvoicing-tax.json"]

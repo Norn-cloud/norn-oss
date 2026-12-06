@@ -1,0 +1,137 @@
+# A repository administrator applies these settings in GitHub and rechecks them
+# after workflow changes.
+
+[ruleset]
+name = "Protect main"
+target = "default_branch"
+branch = "main"
+bypass_actors = []
+restrict_deletions = true
+block_force_pushes = true
+require_linear_history = true
+
+[ruleset.pull_request]
+required = true
+required_approvals = 1
+dismiss_stale_approvals = true
+require_code_owner_review = true
+require_approval_of_most_recent_reviewable_push = true
+require_conversation_resolution = true
+evidence = [".github/CODEOWNERS"]
+
+[ruleset.status_checks]
+required = true
+# The merge queue checks the merged result.
+require_up_to_date = false
+
+[[ruleset.status_checks.check]]
+name = "ci"
+provider = "GitHub Actions"
+required = true
+events = ["pull_request", "merge_group"]
+evidence = [".github/workflows/ci.yml"]
+
+[[ruleset.status_checks.check]]
+name = "cla"
+provider = "GitHub Actions"
+required = true
+events = ["pull_request", "merge_group"]
+evidence = [".github/workflows/cla.yml"]
+
+[[ruleset.status_checks.check]]
+# A merge group would never receive this check. The ci check scans the whole tree.
+name = "Name gate"
+provider = "GitHub Actions"
+required = false
+events = ["pull_request"]
+evidence = [".github/workflows/name-gate.yml", ".github/workflows/ci.yml"]
+
+[ruleset.merge_queue]
+required = true
+merge_method = "squash"
+build_concurrency = 5
+min_group_size = 1
+max_group_size = 5
+min_group_wait_minutes = 5
+status_check_timeout_minutes = 180
+grouping_strategy = "all_green"
+
+[actions]
+allow_organization_actions_and_workflows = "Norn-cloud"
+allow_github_actions = true
+allowed_actions = ["oven-sh/setup-bun@*", "taiki-e/install-action@*"]
+require_full_commit_sha = true
+default_workflow_permissions = { contents = "read", packages = "read" }
+allow_create_and_approve_pull_requests = false
+required_secrets = []
+# Workflows declare empty top-level permissions and grant access per job.
+evidence = [".github/workflows/ci.yml", ".github/workflows/nightly.yml"]
+
+[actions.fork_pull_requests]
+outside_collaborator_approval = "all"
+private_repository_settings_apply = false
+send_secrets = false
+send_variables = false
+token_permissions = "read_only"
+
+[runners]
+group = "norn-oss"
+scope = "organization"
+repository_access = "this_repository_only"
+# Pull requests run their own workflow files, which a ref-pinned list would reject.
+workflow_access = "all_workflows_in_repository"
+allow_public_repositories = true
+allow_fork_pull_requests_on_self_hosted = false
+fallback_runner = "ubuntu-24.04"
+evidence = [
+  ".github/workflows/ci.yml",
+  ".github/workflows/nightly.yml",
+  "docs/ci-runners.md",
+]
+
+[runners.pull_request]
+label_variable = "NORN_PR_RUNNER"
+events = ["pull_request"]
+require_same_repository_head = true
+allowlisted_roles = ["pull_request_author", "actor", "triggering_actor"]
+allowlist_variable = "NORN_FAST_RUNNER_USERS"
+
+[runners.main]
+label_variable = "NORN_MAIN_RUNNER"
+events = ["merge_group", "push", "schedule", "workflow_dispatch"]
+push_branch = "main"
+allowlisted_roles = ["actor", "triggering_actor"]
+allowlist_variable = "NORN_FAST_RUNNER_USERS"
+allow_schedule_without_actor_allowlist = true
+
+[variables.NORN_PR_RUNNER]
+type = "runner_label"
+value = "norn-pr"
+when_unset = "github_hosted"
+
+[variables.NORN_MAIN_RUNNER]
+type = "runner_label"
+value = "norn-main"
+when_unset = "github_hosted"
+
+[variables.NORN_FAST_RUNNER_USERS]
+type = "json_list_of_logins"
+example = ["octocat", "github-merge-queue[bot]"]
+
+[variables.NORN_CLA_ALLOWLIST]
+type = "json_list_of_logins"
+purpose = "CLA exemptions for the copyright holder and bots"
+example = ["dependabot[bot]"]
+
+[branches.main]
+ruleset = "Protect main"
+
+[branches.cla-signatures]
+protected_by_main_ruleset = false
+signature_source = "pull_request_description"
+maintainers_may_edit_others_signing_lines = false
+# Resolve the signature store on this branch using the workflow's path.
+initial_document = { signedContributors = [] }
+writer_event = "push"
+writer_source_branch = "main"
+evidence = [".github/workflows/cla.yml"]
