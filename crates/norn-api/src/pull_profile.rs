@@ -240,6 +240,9 @@ fn ordering_pointer(feed: &Feed) -> &str {
 }
 
 pub(super) fn validate_pointers(feed: &Feed) -> Result<(), PullError> {
+    if feed.version_path.starts_with("content:") && feed.effective_version_kind() != norn_ir::VersionKind::Uint64 {
+        return Err(PullError::Profile(format!("{}: content revisions require uint64", feed.dataset)));
+    }
     let mut pointers = vec![feed.items_path.as_str()];
     if !(matches!(feed.paging, Paging::Snapshot { .. }) && feed.id_path == "address:") {
         pointers.push(feed.id_path.as_str());

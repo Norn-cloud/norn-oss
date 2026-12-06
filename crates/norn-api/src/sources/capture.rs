@@ -585,25 +585,32 @@ pub(super) fn capture_accepted_page<E: SqlEngine>(
     turn: &mut CaptureTurn<'_>,
 ) -> Result<(Option<ActiveCapture>, CursorAdvance), Failure> {
     let recorded_at = norn_ir::provenance::UtcTimestamp(rfc3339(turn.now_ms));
-    let batch = accepted
-        .rows
-        .iter()
-        .map(|row| {
-            observation(profile, row, turn.now_ms).map(|raw| {
-                (
-                    raw,
-                    MappingInput {
-                        mapping: config.mapping.clone(),
-                        dataset: row.dataset.clone(),
-                        connector_instance: config.instance.clone(),
-                        partition: row.dataset.clone(),
-                        recorded_at: recorded_at.clone(),
-                    },
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| fail("source.seal", e))?;
+    let mut batch = Vec::<(norn_kernel::Observed<RuntimeValue>, MappingInput)>::new();
+    let mut positions = BTreeMap::<&str, usize>::new();
+    let mutable = crate::pull_feed::content_revisions(profile, &accepted.dataset);
+    for row in &accepted.rows {
+        let retained;
+        let prior = if !mutable {
+            None
+        } else if let Some((raw, _)) = positions.get(row.source_id.as_str()).and_then(|i| batch.get(*i)) {
+            Some(&raw.input)
+        } else {
+            retained = host.cell().map_err(|e| fail("source.ingest", e.message))?
+                .store().read().latest_source_record(&config.instance, &row.dataset, &profile.source, &row.source_id)
+                .map_err(|e| fail("source.ingest", e.to_string()))?;
+            retained.as_ref()
+        };
+        let raw = crate::pull_feed::seal_observation(profile, row, turn.now_ms, prior)
+            .map_err(|e| fail("source.seal", e))?;
+        if mutable {
+            positions.insert(&row.source_id, batch.len());
+        }
+        batch.push((raw, MappingInput {
+            mapping: config.mapping.clone(), dataset: row.dataset.clone(),
+            connector_instance: config.instance.clone(), partition: row.dataset.clone(),
+            recorded_at: recorded_at.clone(),
+        }));
+    }
     let spec = cursor_advance_spec(
         config,
         turn.lease,

@@ -124,6 +124,7 @@ fn check_feed_request(
         }
         let value = field(key);
         let value = if key == "versionPath"
+            && field("versionKind") == Some("uint64")
             && matches!(
                 feed.pointer("/paging/kind")
                     .and_then(serde_json::Value::as_str),

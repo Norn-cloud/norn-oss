@@ -109,8 +109,8 @@ pub struct Feed {
     pub id_path: String,
     /// Pointer, inside an item, to the source's own version (its
     /// last-modified value); it orders the keyset and is the watermark.
-    /// For mutable records on cursor feeds, `content:/path` adds the
-    /// projected payload digest to the event identity at that version.
+    /// On mutable cursor feeds `content:/path` seeds a uint64 revision.
+    /// Capture advances it when the last observed payload changes.
     pub version_path: String,
     /// Dataset field name to its pointer inside an item.
     pub fields: BTreeMap<String, String>,
@@ -806,78 +806,7 @@ impl Pull {
     }
 }
 
-/// Seal a pulled row as the raw observation (`norn.raw_observation/v1`) the
-/// cell's mapping path takes, observed at `extracted_at_ms`. The source's own
-/// version is the event identity, so a changed record is a new observation
-/// and a re-read of the same version is the same one.
-///
-/// # Errors
-/// A payload that cannot be hashed.
-pub fn observation(
-    profile: &PullProfile,
-    row: &Row,
-    extracted_at_ms: u64,
-) -> Result<norn_kernel::Observed<RuntimeValue>, String> {
-    let digest = norn_ir::canonical::HashProfile::Norn1
-        .hash_json(serde_json::to_string(&row.payload).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let version_kind = profile.version_kind(&row.dataset);
-    let event_id = if version_kind == VersionKind::Lexicographical {
-        row.version.clone()
-    } else {
-        SourceVersion::parse(version_kind, &row.version)
-            .map_err(|e| e.to_string())?
-            .canonical_id()
-    };
-    let event_id = if profile
-        .feeds
-        .iter()
-        .any(|feed| feed.dataset == row.dataset && feed.version_path.starts_with("content:"))
-    {
-        format!("{event_id}/{digest}")
-    } else {
-        event_id
-    };
-    let mut input = norn_ir::runtime_object! {
-        "contract" => "norn.raw_observation/v1",
-        "source" => profile.source.as_str(),
-        "source_id" => row.source_id.as_str(),
-        "event_id" => event_id.as_str(),
-        "source_version" => row.version.as_str(),
-        "pipeline_version" => profile.pipeline.as_str(),
-        "kind" => "upsert",
-        "extracted_at" => extracted_at_ms,
-        "payload" => row.payload.clone(),
-        "payload_digest" => digest,
-    };
-    if let RuntimeValue::Object(map) = &mut input {
-        if profile.feed_mode(&row.dataset) == FeedMode::Patch {
-            map.insert(
-                "feed_mode".to_owned(),
-                RuntimeValue::String(FeedMode::Patch.as_str().to_owned()),
-            );
-        }
-        if version_kind != VersionKind::Lexicographical {
-            map.insert(
-                "version_kind".to_owned(),
-                RuntimeValue::String(version_kind.as_str().to_owned()),
-            );
-        }
-    }
-    Ok(norn_kernel::Observed {
-        id: norn_kernel::ObservationId(format!(
-            "{}/{}/{}@{event_id}",
-            profile.source, row.dataset, row.source_id
-        )),
-        provenance: norn_kernel::Provenance {
-            source: profile.source.clone(),
-            source_id: row.source_id.clone(),
-            mapping_version: profile.pipeline.clone(),
-            observed_at: norn_kernel::LogicalTime::from_millis(extracted_at_ms),
-        },
-        input,
-    })
-}
+pub use crate::pull_feed::observation;
 
 /// Accumulate one mapping outcome into landed / quarantined / reason counts.
 pub(crate) fn tally_outcome(
