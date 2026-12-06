@@ -105,7 +105,7 @@ fn law_changed() -> Vec<Value> {
     let expression = law["payload"]["response"]["expression"]
         .as_str()
         .unwrap()
-        .replace("<= 7", "<= 8");
+        .replace("<= 7)", "<= 7) and (self.start_hour >= 0)");
     law["payload"]["response"]["expression"] = json!(expression);
     artifacts
 }

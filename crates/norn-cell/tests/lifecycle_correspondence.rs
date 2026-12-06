@@ -173,7 +173,7 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
     declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
     if disabled {
         declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["guards"] =
-            json!(["false"]);
+            json!(["self.input_fine_g > 10"]);
     }
     if joint {
         let mut law = declarations[1].clone();
