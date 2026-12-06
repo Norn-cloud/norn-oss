@@ -102,8 +102,8 @@ fn quint(
     let bounds = proof::Bounds {
         action: field("action")?,
         identity: field("identity")?,
-        inputs: serde_json::from_value(profile["inputs"].clone()).map_err(|e| e.to_string())?,
-        seed: profile["seed"].as_u64().ok_or("missing numeric seed")?,
+        inputs: serde_json::from_value(profile.get("inputs").ok_or("missing inputs")?.clone()).map_err(|e| e.to_string())?,
+        seed: profile.get("seed").and_then(serde_json::Value::as_u64).ok_or("missing numeric seed")?,
     };
     let base = base.map(read).transpose()?.unwrap_or_else(|| "[]".into());
     let batch = proof::quint(&read(definitions)?, &base, &bounds).map_err(|e| e.to_string())?;
@@ -111,8 +111,7 @@ fn quint(
     let mut verified = !batch.goals.is_empty();
     let mut results = Vec::new();
     for (i, goal) in batch.goals.into_iter().enumerate() {
-        let kind = batch.challenge.body()["obligations"][i]["goal"]["kind"]
-            .as_str()
+        let kind = batch.challenge.body().get("obligations").and_then(|v|v.get(i)).and_then(|v|v.get("goal")).and_then(|v|v.get("kind")).and_then(serde_json::Value::as_str)
             .ok_or("missing obligation kind")?;
         let source = match goal {
             Ok(source) => source,
@@ -162,9 +161,8 @@ fn quint(
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| {
-                v["states"]
-                    .as_array()
-                    .map(|states| states.iter().any(|s| s["present"].as_bool() == Some(true)))
+                v.get("states").and_then(serde_json::Value::as_array)
+                    .map(|states| states.iter().any(|s| s.get("present").and_then(serde_json::Value::as_bool) == Some(true)))
             })
             .unwrap_or(false);
         let passed = answer.status.success() && (!observation || has_witness);

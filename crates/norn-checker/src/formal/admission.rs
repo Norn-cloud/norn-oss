@@ -108,14 +108,37 @@ impl Checks<'_> {
         }
     }
 
+    fn required_guards<'a>(&mut self, expressions: impl Iterator<Item=&'a str>, at: &str) -> String {
+        use crate::structural::{CanonicalNormalizer,RelationProver,SemanticRelation,StructuralEvidenceLevel};
+        let guards:Vec<_>=expressions.collect();
+        let combined=conjunction(guards.iter().copied());
+        let before=self.out.len();
+        self.dead(&combined,at);
+        if self.out.len()!=before || guards.len()>16 {return combined;}
+        let predicates:Vec<_>=guards.iter().filter(|g| g.len()<=4096).map(|g| CanonicalNormalizer::normalize(g)).collect();
+        for (i,p) in predicates.iter().enumerate() {
+            for q in predicates.iter().take(i) {
+                let names=p.var_map.keys().chain(q.var_map.keys());
+                let boolean=names.clone().all(|v|self.boolean_fields.contains(v));
+                let integer=names.clone().all(|v|self.integer_fields.contains(v));
+                if !boolean && !integer {continue;}
+                let proof=RelationProver::prove_aligned(p,q);
+                if proof.relation==SemanticRelation::Contradictory && ((boolean && proof.evidence==StructuralEvidenceLevel::ExhaustiveFinite)||(integer && proof.evidence==StructuralEvidenceLevel::CheckedProof)) {
+                    self.emit(DEAD,at,format!("required guards are contradictory: {} and {}",p.source,q.source));
+                    return combined;
+                }
+            }
+        }
+        combined
+    }
+
     fn declarations(&mut self, at: &str, invariants: &[Invariant], machines: &[Lifecycle]) {
-        let always = conjunction(
+        let always = self.required_guards(
             invariants
                 .iter()
                 .filter(|i| i.classification.is_integrity())
-                .map(|i| i.expression.as_str()),
+                .map(|i| i.expression.as_str()), &format!("{at}/invariants"),
         );
-        self.dead(&always, &format!("{at}/invariants"));
         for (i, machine) in machines.iter().enumerate() {
             let at = format!("{at}/lifecycles/{i}");
             if machine
@@ -149,13 +172,12 @@ impl Checks<'_> {
             }
             let mut guards = Vec::new();
             for (j, t) in machine.transitions.iter().enumerate() {
-                let guard = conjunction(
+                let guard = self.required_guards(
                     t.guards
                         .iter()
                         .map(ZenExpression::as_str)
-                        .chain((!always.is_empty()).then_some(always.as_str())),
+                        .chain((!always.is_empty()).then_some(always.as_str())),&format!("{at}/transitions/{j}/guards"),
                 );
-                self.dead(&guard, &format!("{at}/transitions/{j}/guards"));
                 guards.push(if guard.is_empty() {
                     "true".into()
                 } else {
@@ -251,14 +273,14 @@ impl Checks<'_> {
             .iter()
             .map(|e| SizeChangeGraph::new(&e.source_id, &e.target_id, &e.id, &[]))
             .collect();
-        if let TerminationVerdict::NonTerminating { witness_cycle, .. } =
-            check_size_change_termination(&edges)
-        {
-            self.emit(
+        match check_size_change_termination(&edges) {
+            TerminationVerdict::Terminating { .. }=>{},
+            TerminationVerdict::BudgetExceeded{limit}=>self.emit("verification.analysis.refused","/payload/graph/edges",format!("flow termination closure exceeds {limit} graphs")),
+            TerminationVerdict::NonTerminating { witness_cycle, .. } => self.emit(
                 ADVISORY,
                 "/payload/graph/edges",
                 format!("flow cycle has no decreasing measure: {witness_cycle:?}"),
-            );
+            ),
         }
     }
 }
@@ -365,8 +387,8 @@ pub(crate) fn check(artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
                         }
                     }
                 }
-                checks.dead(
-                    &conjunction(action.preconditions.iter().map(ZenExpression::as_str)),
+                checks.required_guards(
+                    action.preconditions.iter().map(ZenExpression::as_str),
                     "/payload/preconditions",
                 );
             }

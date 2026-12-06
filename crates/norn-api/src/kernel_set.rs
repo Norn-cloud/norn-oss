@@ -489,21 +489,22 @@ fn advisory(
 pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<RefusalDiagnostic> {
     let mut diagnostics = Vec::new();
     for report in verification {
-        let checks = &report["checks"];
-        if checks["governance"]["status"] == "invalid" {
+        let Some(checks) = report.get("checks") else { continue };
+        let scope = report.get("scope").unwrap_or(&serde_json::Value::Null);
+        if let Some(row) = checks.get("governance").filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("invalid")) {
             diagnostics.push(advisory(
                 "governance",
                 "invalid",
-                std::slice::from_ref(&checks["governance"]),
-                &report["scope"],
+                std::slice::from_ref(row),
+                scope,
             ));
         }
-        if checks["dependencyMarkings"]["status"] == "incomplete" {
+        if let Some(row) = checks.get("dependencyMarkings").filter(|row| row.get("status").and_then(serde_json::Value::as_str) == Some("incomplete")).and_then(|row|row.get("diagnostic")) {
             diagnostics.push(advisory(
                 "dependencyMarkings",
                 "incomplete",
-                std::slice::from_ref(&checks["dependencyMarkings"]["diagnostic"]),
-                &report["scope"],
+                std::slice::from_ref(row),
+                scope,
             ));
         }
         for (engine, sources) in [
@@ -511,6 +512,7 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
                 "redTeam",
                 &[
                     "scopeConfinement",
+                    "rogueBlastRadius",
                     "unauthenticatedSettlements",
                     "selfRatifiableTransitions",
                     "unconstrainedWrites",
@@ -536,34 +538,36 @@ pub(crate) fn verification_advice(verification: Vec<serde_json::Value>) -> Vec<R
             ("ontologyLint", &["findings"][..]),
         ] {
             for key in sources {
-                let Some(items) = checks[engine][*key]
-                    .as_array()
+                let Some(items) = checks.get(engine).and_then(|r| r.get(*key)).and_then(serde_json::Value::as_array)
                     .filter(|items| !items.is_empty())
                 else {
                     continue;
                 };
-                if *key == "nonTrivialDuplicates" {
+                if matches!(*key, "nonTrivialDuplicates" | "rogueBlastRadius") {
                     let active: Vec<_> = items
                         .iter()
-                        .filter(|item| item["waived"] != true)
+                        .filter(|item| {
+                            if *key == "nonTrivialDuplicates" {return item.get("waived").and_then(serde_json::Value::as_bool) != Some(true);}
+                            ["markedReadableTypes","unreviewedIrreversibleActions"].iter().any(|field| item.get(*field).and_then(serde_json::Value::as_array).is_some_and(|rows| !rows.is_empty()))
+                        })
                         .cloned()
                         .collect();
                     if !active.is_empty() {
-                        diagnostics.push(advisory(engine, key, &active, &report["scope"]));
+                        diagnostics.push(advisory(engine, key, &active, scope));
                     }
                 } else {
-                    diagnostics.push(advisory(engine, key, items, &report["scope"]));
+                    diagnostics.push(advisory(engine, key, items, scope));
                 }
             }
         }
-        if let Some(grades) = checks["derivedChecks"].as_array() {
+        if let Some(grades) = checks.get("derivedChecks").and_then(serde_json::Value::as_array) {
             for grade in grades {
-                if let Some(items) = grade["findings"].as_array().filter(|rows| !rows.is_empty()) {
+                if let Some(items) = grade.get("findings").and_then(serde_json::Value::as_array).filter(|rows| !rows.is_empty()) {
                     diagnostics.push(advisory(
                         "derivedChecks",
-                        grade["subject"].as_str().unwrap_or("findings"),
+                        grade.get("subject").and_then(serde_json::Value::as_str).unwrap_or("findings"),
                         items,
-                        &report["scope"],
+                        scope,
                     ));
                 }
             }
@@ -623,7 +627,7 @@ pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
                 };
                 if kind == "question" {
                     check(&value)?;
-                } else if let Some(tiles) = value["tiles"].as_array() {
+                } else if let Some(tiles) = value.get("tiles").and_then(serde_json::Value::as_array) {
                     for q in tiles.iter().filter_map(|t| t.get("question")) {
                         check(q)?;
                     }
