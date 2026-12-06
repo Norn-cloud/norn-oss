@@ -18,7 +18,8 @@ type SegmentKey<'a> = (&'a str, &'a str, u64);
 type SegmentValue<'a> = (&'a str, &'a str);
 type EdgeKey<'a> = (&'a str, &'a str, &'a str, &'a str);
 type EdgeValue = (bool, u64);
-const SEGMENTS: TableDefinition<'static, SegmentKey<'_>, SegmentValue<'_>> = TableDefinition::new("segment");
+const SEGMENTS: TableDefinition<'static, SegmentKey<'_>, SegmentValue<'_>> =
+    TableDefinition::new("segment");
 const EDGES: TableDefinition<'static, EdgeKey<'_>, EdgeValue> = TableDefinition::new("edge");
 const MIGRATED: &str = ":catalog.version";
 

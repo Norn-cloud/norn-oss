@@ -13,11 +13,13 @@ use norn_ir::RuntimeValue;
 
 use super::auth::{auth_headers, client_credentials};
 use super::{
-    CELL_INSTANCE, CONNECTION_TYPE, ConnectionConfig, Failure, REPORT_MAPPING, RUN_LEASE_MS,
-    Next, Run, connect_profile, drain, fail, http, report, rfc3339, watermark_text,
+    CELL_INSTANCE, CONNECTION_TYPE, ConnectionConfig, Failure, Next, REPORT_MAPPING, RUN_LEASE_MS,
+    Run, connect_profile, drain, fail, http, report, rfc3339, watermark_text,
 };
 use crate::host::{DevHost, DisputeFallbackState, SourceCapturePlan};
-use crate::pull::{AcceptedPage, CursorAdvance, Limits, Pull, PullProfile, SourceCursor, Watermark, observation};
+use crate::pull::{
+    AcceptedPage, CursorAdvance, Limits, Pull, PullProfile, SourceCursor, Watermark, observation,
+};
 use norn_cell::mapping_bundle::MappingInput;
 
 /// Generate a distinct worker lease identity per claim so concurrent `Sources`
@@ -96,7 +98,10 @@ pub(super) fn load_connector_profile<E: SqlEngine>(
         .ok_or_else(|| {
             fail(
                 "source.profile_missing",
-                format!("{} declares no executable connector feed profile", config.connector),
+                format!(
+                    "{} declares no executable connector feed profile",
+                    config.connector
+                ),
             )
         })?;
     let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_str(&active.canonical_set)
@@ -124,21 +129,38 @@ pub(super) fn load_connector_profile<E: SqlEngine>(
     Ok((profile, payload, expected_binding))
 }
 
-fn bind_parameters(profile: &mut PullProfile, parameters: &BTreeMap<String, String>) -> Result<(), Failure> {
-    let parameter = |name: &str| parameters.get(name)
-        .filter(|value| !value.is_empty() && !value.contains("{{") && !value.contains("}}"))
-        .ok_or_else(|| fail("source.parameter_missing", format!("the connection needs parameter {name:?}")));
+fn bind_parameters(
+    profile: &mut PullProfile,
+    parameters: &BTreeMap<String, String>,
+) -> Result<(), Failure> {
+    let parameter = |name: &str| {
+        parameters
+            .get(name)
+            .filter(|value| !value.is_empty() && !value.contains("{{") && !value.contains("}}"))
+            .ok_or_else(|| {
+                fail(
+                    "source.parameter_missing",
+                    format!("the connection needs parameter {name:?}"),
+                )
+            })
+    };
     for feed in &mut profile.feeds {
         let mut path = String::new();
         let mut rest = feed.request.path.as_str();
         while let Some((before, tail)) = rest.split_once("{{param:") {
             path.push_str(before);
             let (name, after) = tail.split_once("}}").ok_or_else(|| {
-                fail("source.profile_invalid", "connector path parameter is incomplete")
+                fail(
+                    "source.profile_invalid",
+                    "connector path parameter is incomplete",
+                )
             })?;
             let value = parameter(name)?;
             if matches!(value.as_str(), "." | "..") {
-                return Err(fail("source.parameter_invalid", format!("invalid path parameter {name:?}")));
+                return Err(fail(
+                    "source.parameter_invalid",
+                    format!("invalid path parameter {name:?}"),
+                ));
             }
             path.push_str(&crate::uploads::encode(value, false));
             rest = after;
@@ -146,7 +168,10 @@ fn bind_parameters(profile: &mut PullProfile, parameters: &BTreeMap<String, Stri
         path.push_str(rest);
         feed.request.path = path;
         for value in feed.request.query.values_mut() {
-            if let Some(name) = value.strip_prefix("{{param:").and_then(|value| value.strip_suffix("}}")) {
+            if let Some(name) = value
+                .strip_prefix("{{param:")
+                .and_then(|value| value.strip_suffix("}}"))
+            {
                 *value = parameter(name)?.clone();
             }
         }

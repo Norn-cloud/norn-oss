@@ -58,7 +58,8 @@ pub(super) fn compact(
             catalog::segments(tx, table, world)?,
         ))
     })?;
-    let Some((prefix, remaining)) = segments.split_at_checked(COMPACT_AFTER.saturating_add(1)) else {
+    let Some((prefix, remaining)) = segments.split_at_checked(COMPACT_AFTER.saturating_add(1))
+    else {
         return Ok(false);
     };
     let Some(last) = prefix.last().map(|segment| segment.seq) else {

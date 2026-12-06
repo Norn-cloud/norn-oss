@@ -169,7 +169,10 @@ pub(super) fn auth_headers(
             let token = value.filter(|token| !token.is_empty()).ok_or_else(|| {
                 fail("source.secret_missing", format!("the server has no {name}"))
             })?;
-            Ok(vec![("Authorization".to_owned(), format!("Bearer {token}"))])
+            Ok(vec![(
+                "Authorization".to_owned(),
+                format!("Bearer {token}"),
+            )])
         }
         Some("api_key") if field("placement") == Some("header") => {
             let reference = field("secretRef").unwrap_or_default();

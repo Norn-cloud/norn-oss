@@ -242,20 +242,30 @@ impl CellCore {
     }
 
     pub(crate) fn enable_embedded_analytics(&mut self) {
-        self.tenant.enable_analytics(None, norn_cell::analytics::AnalyticalEngineId::DataFusion);
+        self.tenant
+            .enable_analytics(None, norn_cell::analytics::AnalyticalEngineId::DataFusion);
     }
 
     #[cfg(feature = "datafusion")]
-    pub(crate) fn mirror_head(&self) -> Result<Option<(norn_cell::analytics::FrontierRequest, u64)>, String> {
-        self.tenant.serving_host()
+    pub(crate) fn mirror_head(
+        &self,
+    ) -> Result<Option<(norn_cell::analytics::FrontierRequest, u64)>, String> {
+        self.tenant
+            .serving_host()
             .map(norn_api::analytics_routes::mirror_head)
             .transpose()
             .map_err(|refusal| refusal.message)
     }
 
     #[cfg(feature = "datafusion")]
-    pub(crate) fn mirror_batch(&self, after: u64) -> Result<norn_cell::analytics::SyncRequest, String> {
-        let host = self.tenant.serving_host().ok_or_else(|| "the cell is vacant".to_owned())?;
+    pub(crate) fn mirror_batch(
+        &self,
+        after: u64,
+    ) -> Result<norn_cell::analytics::SyncRequest, String> {
+        let host = self
+            .tenant
+            .serving_host()
+            .ok_or_else(|| "the cell is vacant".to_owned())?;
         norn_api::analytics_routes::mirror_batch(host, after).map_err(|refusal| refusal.message)
     }
 

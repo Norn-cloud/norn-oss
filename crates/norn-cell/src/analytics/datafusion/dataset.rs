@@ -127,7 +127,11 @@ fn hydrate(tenant: &mut Tenant, table: &str, load: &str) -> Outcome<()> {
 }
 
 /// Hydrate (on cache miss) and verify the current schema and files for `table` at `load`.
-pub(super) fn open_files(tenant: &mut Tenant, table: &str, load: &str) -> Outcome<(TableSchema, Files)> {
+pub(super) fn open_files(
+    tenant: &mut Tenant,
+    table: &str,
+    load: &str,
+) -> Outcome<(TableSchema, Files)> {
     if tenant.catalog.meta(&format!("load:{table}"))?.as_deref() != Some(load) {
         hydrate(tenant, table, load)?;
     }

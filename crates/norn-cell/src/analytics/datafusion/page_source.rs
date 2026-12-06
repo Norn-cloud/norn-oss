@@ -30,23 +30,43 @@ enum Files {
 impl Input {
     pub(super) fn open(tenant: &mut Tenant, source: &Source, pin: Option<&str>) -> Outcome<Self> {
         match source {
-            Source::Mirror { world, table, frontier, scope, model, excluded } => {
+            Source::Mirror {
+                world,
+                table,
+                frontier,
+                scope,
+                model,
+                excluded,
+            } => {
                 let snapshot = mirror_snapshot(tenant, world, table, *frontier, pin)?;
-                let files = snapshot.segments.iter().map(|segment| {
-                    let path = catalog::confined(&segment.path, &tenant.dir)?;
-                    tenant.verify(&path, &segment.sha256)?;
-                    Ok(path)
-                }).collect::<Outcome<Vec<_>>>()?;
+                let files = snapshot
+                    .segments
+                    .iter()
+                    .map(|segment| {
+                        let path = catalog::confined(&segment.path, &tenant.dir)?;
+                        tenant.verify(&path, &segment.sha256)?;
+                        Ok(path)
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
                 Ok(Self {
                     table: snapshot.schema,
-                    files: Files::Mirror { files, frontier: *frontier, scope: scope.clone(), model: model.clone(), excluded: excluded.clone() },
+                    files: Files::Mirror {
+                        files,
+                        frontier: *frontier,
+                        scope: scope.clone(),
+                        model: model.clone(),
+                        excluded: excluded.clone(),
+                    },
                 })
             }
             Source::Dataset { table, load } => {
                 let (table, mut files) = dataset::open_files(tenant, table, load)?;
                 files.data = catalog::confined(&files.data, &tenant.dir)?;
                 files.held = catalog::confined(&files.held, &tenant.dir)?;
-                Ok(Self { table, files: Files::Dataset(files) })
+                Ok(Self {
+                    table,
+                    files: Files::Dataset(files),
+                })
             }
         }
     }
@@ -64,8 +84,23 @@ impl Input {
                          ON d.":row" = h.":row" AND h.":holds" AND h.":rule" IS NOT NULL"#,
                 ).await)
             }
-            Files::Mirror { files, frontier, scope, model, excluded } => {
-                mirror_frame(ctx, &self.table, files, *frontier, scope, model.as_deref(), excluded).await
+            Files::Mirror {
+                files,
+                frontier,
+                scope,
+                model,
+                excluded,
+            } => {
+                mirror_frame(
+                    ctx,
+                    &self.table,
+                    files,
+                    *frontier,
+                    scope,
+                    model.as_deref(),
+                    excluded,
+                )
+                .await
             }
         }
     }
@@ -102,14 +137,18 @@ async fn mirror_frame(
     excluded: &[String],
 ) -> Outcome<DataFrame> {
     if files.is_empty() {
-        df(ctx.register_batch("mirror_rows", RecordBatch::new_empty(mirror::segment_schema(table))))?;
+        df(ctx.register_batch(
+            "mirror_rows",
+            RecordBatch::new_empty(mirror::segment_schema(table)),
+        ))?;
         return df(ctx.table("mirror_rows").await);
     }
     let rows = read_files(ctx, files).await?;
     df(ctx.register_table("mirror_rows", rows.into_view()))?;
     let intervals = df(ctx.sql(MIRROR_INTERVALS).await)?;
     let population = df(intervals.filter(
-        col(":tomb").eq(lit(false))
+        col(":tomb")
+            .eq(lit(false))
             .and(col(":from").lt_eq(lit(frontier)))
             .and(col(":end").is_null().or(col(":end").gt(lit(frontier)))),
     ))?;
@@ -126,6 +165,7 @@ async fn mirror_frame(
     if excluded.is_empty() {
         Ok(population)
     } else {
-        df(population.filter(col(":id").in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true)))
+        df(population
+            .filter(col(":id").in_list(excluded.iter().map(|id| lit(id.as_str())).collect(), true)))
     }
 }

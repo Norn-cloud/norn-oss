@@ -35,7 +35,9 @@ use norn_api::scope::CellScope;
 use norn_cell::CellError;
 use norn_cell::engine_release;
 use rivetkit::action::Raw;
-use rivetkit::{Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket};
+use rivetkit::{
+    Action, Actor, ActorHttpResponse, Ctx, Handler, Request, Response, StreamingResponse, WebSocket,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
@@ -72,7 +74,9 @@ pub(crate) fn request_body_limit(path: &str, method: &http::Method) -> usize {
             Some(norn_api::definition_staging::StageRoute::Part(_, _))
         )
     {
-        norn_api::definition_staging::MAX_STAGE_PART_BYTES.saturating_mul(2)
+        norn_api::definition_staging::MAX_STAGE_PART_BYTES
+            .saturating_mul(6)
+            .saturating_add(1024)
     } else if LARGE_BODY_PATHS.contains(&path) {
         MAX_PROVISION_BODY
     } else {
@@ -360,7 +364,11 @@ impl Actor for CellActor {
         Ok(())
     }
 
-    async fn on_fetch_response(self: Arc<Self>, ctx: Ctx<Self>, req: Request) -> Result<ActorHttpResponse> {
+    async fn on_fetch_response(
+        self: Arc<Self>,
+        ctx: Ctx<Self>,
+        req: Request,
+    ) -> Result<ActorHttpResponse> {
         Ok(self.serve_http(&ctx, &req).await)
     }
 
@@ -442,7 +450,8 @@ impl CellActor {
                     "no cell scope",
                     &format!("{error:#}"),
                     false,
-                ).into();
+                )
+                .into();
             }
         };
         if scope_refused(ctx, &scope, self.config.conformance) {
@@ -453,7 +462,8 @@ impl CellActor {
                 "this cell serves another scope",
                 "the scope and the actor key differ",
                 false,
-            ).into();
+            )
+            .into();
         }
         if req.has_body_stream() {
             tracing::error!(
@@ -466,7 +476,8 @@ impl CellActor {
                 "the request body is too large",
                 "submissions are sent whole",
                 false,
-            ).into();
+            )
+            .into();
         }
         let path = req.uri().path().to_owned();
         let limit = request_body_limit(&path, req.method());
@@ -478,9 +489,13 @@ impl CellActor {
                 "the request body is too large",
                 &format!("submissions are at most {limit} bytes"),
                 false,
-            ).into();
+            )
+            .into();
         }
-        let body = if matches!(*req.method(), http::Method::POST | http::Method::PUT | http::Method::PATCH) {
+        let body = if matches!(
+            *req.method(),
+            http::Method::POST | http::Method::PUT | http::Method::PATCH
+        ) {
             match std::str::from_utf8(req.body()) {
                 Ok(text) => Some(text.to_owned()),
                 Err(_invalid) => {
@@ -491,7 +506,8 @@ impl CellActor {
                         "the request body is not valid UTF-8",
                         "send UTF-8 JSON",
                         false,
-                    ).into();
+                    )
+                    .into();
                 }
             }
         } else {
@@ -534,7 +550,8 @@ impl CellActor {
                     crate::live::PROTOCOL
                 ),
                 false,
-            ).into();
+            )
+            .into();
         }
         if let Err(error) = self.ready(ctx, &scope).await {
             tracing::error!(error = %error, "cell open refused");
@@ -936,7 +953,11 @@ impl CellActor {
         }
     }
 
-    async fn respond_inner(self: &Arc<Self>, ctx: &Ctx<Self>, call: &Call) -> Result<ActorHttpResponse> {
+    async fn respond_inner(
+        self: &Arc<Self>,
+        ctx: &Ctx<Self>,
+        call: &Call,
+    ) -> Result<ActorHttpResponse> {
         let mut reply = self.cell_fetch(call.clone()).await?;
         if reply.refresh_jwks && self.refresh_jwks().await {
             reply = self.cell_fetch(call.clone()).await?;

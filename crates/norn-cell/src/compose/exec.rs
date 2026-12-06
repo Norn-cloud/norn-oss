@@ -40,6 +40,25 @@ pub fn compose_views(
     sql: &str,
     limits: ComposeLimits,
 ) -> Result<ComposeReceipt, ComposeRefusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compose_views_sync(inputs, sql, limits)
+    }))
+    .map_err(|_panicked| worker_failed())?
+}
+
+fn worker_failed() -> ComposeRefusal {
+    ComposeRefusal::new(
+        super::COMPOSE_INTERNAL,
+        "compose worker thread terminated unexpectedly",
+        "Retry the compose request.",
+    )
+}
+
+fn compose_views_sync(
+    inputs: &[ComposeInputView],
+    sql: &str,
+    limits: ComposeLimits,
+) -> Result<ComposeReceipt, ComposeRefusal> {
     #[cfg(feature = "native")]
     {
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -47,13 +66,7 @@ pub fn compose_views(
                 scope
                     .spawn(|| compose_views_blocking(inputs, sql, limits))
                     .join()
-                    .map_err(|_panicked| {
-                        ComposeRefusal::new(
-                            super::COMPOSE_INTERNAL,
-                            "compose worker thread terminated unexpectedly",
-                            "Retry the compose request.",
-                        )
-                    })?
+                    .map_err(|_panicked| worker_failed())?
             });
         }
         compose_views_blocking(inputs, sql, limits)
@@ -292,7 +305,7 @@ fn account_arrow_input(
                         .serialize(&mut serde_json::Serializer::new(ArrowInputBudget(
                             remaining,
                         )))
-                        .map_err(|_| exceeded())?;
+                        .map_err(|_exhausted| exceeded())?;
                 }
             }
         }

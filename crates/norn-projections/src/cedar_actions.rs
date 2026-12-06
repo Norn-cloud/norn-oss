@@ -73,7 +73,8 @@ fn action_resource_kinds<'a>(
 ) -> BTreeSet<&'a str> {
     let Some(program) = &action.effect_program else {
         if action.writes.is_empty() && !action.commands.is_empty() {
-            return rules.iter()
+            return rules
+                .iter()
                 .filter(|rule| rule.actions.contains(&action.action_id))
                 .map(|rule| rule.resource_type.as_str())
                 .collect();
@@ -92,7 +93,9 @@ fn action_resource_kinds<'a>(
         let lineage = types.lineages.get(kind).cloned().unwrap_or_default();
         for collection in collections {
             let child_type = lineage.iter().find_map(|object_type| {
-                object_type.links.iter()
+                object_type
+                    .links
+                    .iter()
                     .find(|link| link.id.as_str() == collection.id.as_str())
                     .map(|link| link.target.as_str())
             });
@@ -153,4 +156,3 @@ fn report_action_losses(action: &ActionRoot, losses: &mut BTreeSet<CedarLoss>) {
         "action input and output schemas are not represented in Cedar schema",
     );
 }
-

@@ -91,4 +91,3 @@ pub(super) fn oauth_error(
         RequestTokenError::Other(_) => ConnError::Provider("token_request_failed"),
     }
 }
-

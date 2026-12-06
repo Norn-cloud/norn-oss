@@ -82,20 +82,29 @@ pub(super) enum Continuation<'a> {
 impl Paging {
     pub(super) const fn size(&self) -> u32 {
         match self {
-            Self::Keyset { size } | Self::Cursor { size, .. } | Self::LastItem { size, .. }
-            | Self::Token { size, .. } | Self::Snapshot { size } => *size,
+            Self::Keyset { size }
+            | Self::Cursor { size, .. }
+            | Self::LastItem { size, .. }
+            | Self::Token { size, .. }
+            | Self::Snapshot { size } => *size,
         }
     }
 
     pub(crate) const fn set_size(&mut self, rows: u32) {
         match self {
-            Self::Keyset { size } | Self::Cursor { size, .. } | Self::LastItem { size, .. }
-            | Self::Token { size, .. } | Self::Snapshot { size } => *size = rows,
+            Self::Keyset { size }
+            | Self::Cursor { size, .. }
+            | Self::LastItem { size, .. }
+            | Self::Token { size, .. }
+            | Self::Snapshot { size } => *size = rows,
         }
     }
 
     pub(super) const fn resumable(&self) -> bool {
-        matches!(self, Self::Cursor { .. } | Self::LastItem { .. } | Self::Token { .. })
+        matches!(
+            self,
+            Self::Cursor { .. } | Self::LastItem { .. } | Self::Token { .. }
+        )
     }
 
     pub(super) const fn omit_empty_cursor(&self) -> bool {
@@ -104,39 +113,71 @@ impl Paging {
 
     pub(super) fn pointers(&self) -> Vec<&str> {
         match self {
-            Self::Cursor { next_cursor_path, has_next_path, .. } => vec![next_cursor_path, has_next_path],
-            Self::LastItem { cursor_path, has_next_path, .. } => vec![cursor_path, has_next_path],
-            Self::Token { next_cursor_path, .. } => vec![next_cursor_path],
+            Self::Cursor {
+                next_cursor_path,
+                has_next_path,
+                ..
+            } => vec![next_cursor_path, has_next_path],
+            Self::LastItem {
+                cursor_path,
+                has_next_path,
+                ..
+            } => vec![cursor_path, has_next_path],
+            Self::Token {
+                next_cursor_path, ..
+            } => vec![next_cursor_path],
             Self::Keyset { .. } | Self::Snapshot { .. } => Vec::new(),
         }
     }
 
     pub(super) fn continuation<'a>(
-        &self, response: &'a RuntimeValue, items: &'a [RuntimeValue], dataset: &str,
+        &self,
+        response: &'a RuntimeValue,
+        items: &'a [RuntimeValue],
+        dataset: &str,
     ) -> Result<Continuation<'a>, PullError> {
-        let shape = |reason| PullError::Shape { dataset: dataset.to_owned(), reason };
+        let shape = |reason| PullError::Shape {
+            dataset: dataset.to_owned(),
+            reason,
+        };
         let has_next = |path: &str| match response.pointer(path) {
             Some(RuntimeValue::Bool(flag)) => Ok(*flag),
             _ => Err(shape(format!("expected a boolean at {path}"))),
         };
-        let required = |value: Option<&'a RuntimeValue>, path: &str| value
-            .and_then(RuntimeValue::as_str)
-            .filter(|value| !value.is_empty())
-            .map(Continuation::Next)
-            .ok_or_else(|| shape(format!("no next cursor at {path}")));
+        let required = |value: Option<&'a RuntimeValue>, path: &str| {
+            value
+                .and_then(RuntimeValue::as_str)
+                .filter(|value| !value.is_empty())
+                .map(Continuation::Next)
+                .ok_or_else(|| shape(format!("no next cursor at {path}")))
+        };
         match self {
-            Self::Cursor { next_cursor_path, has_next_path, .. } if has_next(has_next_path)? => {
+            Self::Cursor {
+                next_cursor_path,
+                has_next_path,
+                ..
+            } if has_next(has_next_path)? => {
                 required(response.pointer(next_cursor_path), next_cursor_path)
             }
-            Self::LastItem { cursor_path, has_next_path, .. } if has_next(has_next_path)? => {
-                required(items.last().and_then(|item| item.pointer(cursor_path)), cursor_path)
-            }
-            Self::Token { next_cursor_path, .. } => match response.pointer(next_cursor_path) {
+            Self::LastItem {
+                cursor_path,
+                has_next_path,
+                ..
+            } if has_next(has_next_path)? => required(
+                items.last().and_then(|item| item.pointer(cursor_path)),
+                cursor_path,
+            ),
+            Self::Token {
+                next_cursor_path, ..
+            } => match response.pointer(next_cursor_path) {
                 None => Ok(Continuation::End),
                 Some(RuntimeValue::String(value)) if value.is_empty() => Ok(Continuation::End),
                 Some(value) => required(Some(value), next_cursor_path),
             },
-            Self::Cursor { .. } | Self::LastItem { .. } | Self::Keyset { .. } | Self::Snapshot { .. } => Ok(Continuation::End),
+            Self::Cursor { .. }
+            | Self::LastItem { .. }
+            | Self::Keyset { .. }
+            | Self::Snapshot { .. } => Ok(Continuation::End),
         }
     }
 }

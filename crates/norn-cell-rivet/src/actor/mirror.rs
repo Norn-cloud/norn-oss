@@ -50,7 +50,9 @@ impl Work {
 
 impl CellActor {
     pub(super) fn schedule_mirror(self: &Arc<Self>, ctx: &Ctx<Self>) {
-        let Some(engine) = self.olap.as_ref() else { return };
+        let Some(engine) = self.olap.as_ref() else {
+            return;
+        };
         if !self.mirror.request() {
             return;
         }
@@ -72,16 +74,27 @@ impl CellActor {
     }
 
     async fn catch_up_mirror(&self, engine: &EmbeddedOlap) -> Result<()> {
-        let Some((frontier, head)) = self.cell.call(|slot| {
-            slot.core.as_ref().map(crate::core::CellCore::mirror_head).transpose().map(Option::flatten)
-        }).await?.map_err(|detail| anyhow!("{detail}"))? else {
+        let Some((frontier, head)) = self
+            .cell
+            .call(|slot| {
+                slot.core
+                    .as_ref()
+                    .map(crate::core::CellCore::mirror_head)
+                    .transpose()
+                    .map(Option::flatten)
+            })
+            .await?
+            .map_err(|detail| anyhow!("{detail}"))?
+        else {
             return Ok(());
         };
         let mut reached = engine.frontier(frontier).await?;
         while reached < head {
-            let batch = self.cell.call(move |slot| {
-                slot.core.as_ref().map(|core| core.mirror_batch(reached))
-            }).await?.context("the cell closed during mirror catch-up")?
+            let batch = self
+                .cell
+                .call(move |slot| slot.core.as_ref().map(|core| core.mirror_batch(reached)))
+                .await?
+                .context("the cell closed during mirror catch-up")?
                 .map_err(|detail| anyhow!("{detail}"))?;
             let next = engine.append(batch).await?;
             anyhow::ensure!(next > reached, "the analytics mirror made no progress");

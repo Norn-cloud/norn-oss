@@ -92,8 +92,8 @@ pub trait Transport: Send + Sync {
 }
 
 mod mirror_consumer;
-pub use mirror_consumer::{mirror_batch, mirror_head};
 use mirror_consumer::engine_failure;
+pub use mirror_consumer::{mirror_batch, mirror_head};
 
 mod answer_gate;
 mod profile_view;

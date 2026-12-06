@@ -63,7 +63,11 @@ impl Call<'_> {
         let request = serde_json::from_slice(self.body)
             .map_err(|error| refused(400, "analytics.invalid", &error.to_string()))?;
         if tenant(&request) != self.tenant {
-            return Err(refused(401, "analytics.unauthorized", "the caller is not the cell"));
+            return Err(refused(
+                401,
+                "analytics.unauthorized",
+                "the caller is not the cell",
+            ));
         }
         Ok(request)
     }
@@ -103,12 +107,19 @@ impl Call<'_> {
 }
 
 fn refused(status: u16, code: &str, detail: &str) -> Reply {
-    let refusal = EngineRefusal { code: code.to_owned(), detail: detail.to_owned() };
+    let refusal = EngineRefusal {
+        code: code.to_owned(),
+        detail: detail.to_owned(),
+    };
     Reply::Json(status, serde_json::to_string(&refusal).unwrap_or_default())
 }
 
 fn engine_refusal(error: &EngineRefusal) -> Reply {
-    refused(super::refusal_status(&error.code), &error.code, &error.detail)
+    refused(
+        super::refusal_status(&error.code),
+        &error.code,
+        &error.detail,
+    )
 }
 
 /// Dispatch one operation on behalf of the specified trusted tenant.
@@ -121,29 +132,56 @@ pub fn dispatch(
 ) -> Reply {
     let call = Call { tenant, body };
     match op {
-        "frontier" => call.json(|r: &FrontierRequest| &r.tenant, |r| engine.mirror_frontier(r)),
+        "frontier" => call.json(
+            |r: &FrontierRequest| &r.tenant,
+            |r| engine.mirror_frontier(r),
+        ),
         "sync" => call.json(|r: &SyncRequest| &r.tenant, |r| engine.mirror_sync(r)),
-        "evaluate" => call.json(|r: &EvaluateRequest| &r.tenant, |r| dispatch_evaluate(engine, r)),
-        "members" => call.json(|r: &MembersRequest| &r.tenant, |r| dispatch_members(engine, r)),
-        "profile" => call.json(|r: &ProfileRequest| &r.tenant, |r| engine.profile_objects(r)),
+        "evaluate" => call.json(
+            |r: &EvaluateRequest| &r.tenant,
+            |r| dispatch_evaluate(engine, r),
+        ),
+        "members" => call.json(
+            |r: &MembersRequest| &r.tenant,
+            |r| dispatch_members(engine, r),
+        ),
+        "profile" => call.json(
+            |r: &ProfileRequest| &r.tenant,
+            |r| engine.profile_objects(r),
+        ),
         "page" => call.json(|r: &PageRequest| &r.tenant, |r| engine.query_page(r)),
         "lineage" => call.json(|r: &LineageRequest| &r.tenant, |r| engine.query_lineage(r)),
-        "land" => call.json(|r: &LandRequest| &r.load.tenant, |r| {
-            engine.land_dataset(r, &mut |file| transfers.download(&r.load.file.url, file))
-        }),
-        "settle" => call.json(|r: &SettleRequest| &r.land.load.tenant, |r| engine.settle_dataset(r)),
-        "store" => call.json(|r: &StoreBody| &r.request().land.load.tenant, |r| {
-            let request = r.request();
-            fn digest(file: Option<&norn_cell::analytics::LandedFile>) -> &str {
-                file.map_or("", |file| file.sha256.as_str())
-            }
-            let answer = engine.store_dataset(r, &mut |data, held| {
-                transfers.upload(&request.data.url, data, digest(request.landed.data.as_ref()))?;
-                transfers.upload(&request.held.url, held, digest(request.landed.held.as_ref()))
-            });
-            transfers.stored(tenant, answer.is_ok());
-            answer
-        }),
+        "land" => call.json(
+            |r: &LandRequest| &r.load.tenant,
+            |r| engine.land_dataset(r, &mut |file| transfers.download(&r.load.file.url, file)),
+        ),
+        "settle" => call.json(
+            |r: &SettleRequest| &r.land.load.tenant,
+            |r| engine.settle_dataset(r),
+        ),
+        "store" => call.json(
+            |r: &StoreBody| &r.request().land.load.tenant,
+            |r| {
+                let request = r.request();
+                fn digest(file: Option<&norn_cell::analytics::LandedFile>) -> &str {
+                    file.map_or("", |file| file.sha256.as_str())
+                }
+                let answer = engine.store_dataset(r, &mut |data, held| {
+                    transfers.upload(
+                        &request.data.url,
+                        data,
+                        digest(request.landed.data.as_ref()),
+                    )?;
+                    transfers.upload(
+                        &request.held.url,
+                        held,
+                        digest(request.landed.held.as_ref()),
+                    )
+                });
+                transfers.stored(tenant, answer.is_ok());
+                answer
+            },
+        ),
         "export" => call.export(engine),
         _ => refused(404, "analytics.unknown", "no such operation"),
     }

@@ -177,7 +177,10 @@ impl Router {
                         "access-control-allow-headers",
                         "authorization, content-type".to_owned(),
                     ),
-                    ("access-control-allow-methods", "GET, POST, PUT, PATCH".to_owned()),
+                    (
+                        "access-control-allow-methods",
+                        "GET, POST, PUT, PATCH".to_owned(),
+                    ),
                     ("vary", "origin".to_owned()),
                 ]
             }

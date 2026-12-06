@@ -71,7 +71,9 @@ use norn_api::clock::Clock;
 use norn_api::olap_credential::{Denied, Verified};
 #[cfg(feature = "duckdb")]
 use norn_cell::analytics::engine::{Engine as DuckDbEngine, Settings as DuckDbSettings};
-use norn_cell::analytics::{AnalyticalEngine, AnalyticalEngineId, EngineOutcome, EngineRefusal, TenantId};
+use norn_cell::analytics::{
+    AnalyticalEngine, AnalyticalEngineId, EngineOutcome, EngineRefusal, TenantId,
+};
 use norn_kernel::LogicalTime;
 
 use crate::olap::dispatch::{Export, Reply, Transfers, dispatch};

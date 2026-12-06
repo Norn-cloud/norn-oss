@@ -6,8 +6,8 @@ mod actions;
 use actions::render_actions;
 
 use norn_ir::{
-    ActionRoot, Link, Multiplicity, ObjectTypeDef, ObjectTypeName, Property,
-    PropertyConstraints, PropertyType, PropertyTypeDef,
+    ActionRoot, Link, Multiplicity, ObjectTypeDef, ObjectTypeName, Property, PropertyConstraints,
+    PropertyType, PropertyTypeDef,
 };
 
 mod writer;
@@ -135,7 +135,14 @@ pub fn project_cedar_schema_with_catalog_and_principal_attributes(
     actions: &[ActionRoot],
     principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
 ) -> CedarSchemaProjection {
-    project(object_types, interfaces, property_types, actions, principal_attributes, &[])
+    project(
+        object_types,
+        interfaces,
+        property_types,
+        actions,
+        principal_attributes,
+        &[],
+    )
 }
 
 /// Project the hosted action policy, including command-only actions whose
@@ -148,7 +155,14 @@ pub fn project_action_policy_schema(
     principal_attributes: &BTreeMap<String, CedarPrincipalAttribute>,
     rules: &[norn_ir::access::AccessRule],
 ) -> CedarSchemaProjection {
-    project(object_types, interfaces, &[], actions, principal_attributes, rules)
+    project(
+        object_types,
+        interfaces,
+        &[],
+        actions,
+        principal_attributes,
+        rules,
+    )
 }
 
 fn project(

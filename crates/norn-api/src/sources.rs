@@ -813,14 +813,16 @@ fn advance<E: SqlEngine>(
             .take()
             .map(|request| http(config, &run.auth, request)));
     }
-    let accepted = pull.accept_at(status, body, now_ms).map_err(|error| match &error {
-        PullError::Status { .. } => fail("source.http_status", error.to_string()),
-        PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
-        PullError::Bound { .. } => fail("source.bound", error.to_string()),
-        PullError::Profile(_) | PullError::NotWaiting => {
-            fail("source.profile_invalid", error.to_string())
-        }
-    })?;
+    let accepted = pull
+        .accept_at(status, body, now_ms)
+        .map_err(|error| match &error {
+            PullError::Status { .. } => fail("source.http_status", error.to_string()),
+            PullError::Shape { .. } => fail("source.response_shape", error.to_string()),
+            PullError::Bound { .. } => fail("source.bound", error.to_string()),
+            PullError::Profile(_) | PullError::NotWaiting => {
+                fail("source.profile_invalid", error.to_string())
+            }
+        })?;
     let rows_len = accepted.rows.len();
     let profile = pull.profile().clone();
     let lease = run

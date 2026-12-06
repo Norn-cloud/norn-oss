@@ -54,8 +54,8 @@ pub(crate) use cursor::SourceCursor;
 mod paging;
 #[path = "pull_profile.rs"]
 mod profile;
-pub use paging::Paging;
 use paging::Continuation;
+pub use paging::Paging;
 use profile::project_page;
 
 use crate::pull_feed::{
@@ -379,7 +379,10 @@ impl PullProfile {
             if matches!(feed.paging, Paging::Snapshot { .. })
                 && (version_kind != VersionKind::Uint64 || !feed.version_path.is_empty())
             {
-                return bad(format!("{}: a snapshot uses uint64 capture time and an empty versionPath", feed.dataset));
+                return bad(format!(
+                    "{}: a snapshot uses uint64 capture time and an empty versionPath",
+                    feed.dataset
+                ));
             }
             if !version_kind.is_orderable() {
                 return bad(format!(
@@ -561,7 +564,11 @@ impl Pull {
             cursor: &self.cursor,
             size: feed.paging.size(),
         };
-        let mut query = form_urlencoded_pairs(&feed.request.query, &tokens, feed.paging.omit_empty_cursor());
+        let mut query = form_urlencoded_pairs(
+            &feed.request.query,
+            &tokens,
+            feed.paging.omit_empty_cursor(),
+        );
         let path = if query.is_empty() {
             feed.request.path.clone()
         } else {
@@ -636,8 +643,13 @@ impl Pull {
                 reason: format!("a page held more than {} items", self.limits.max_items),
             });
         }
-        let snapshot_version = self.position.version.parse::<u64>().unwrap_or_default()
-            .saturating_add(1).max(captured_at);
+        let snapshot_version = self
+            .position
+            .version
+            .parse::<u64>()
+            .unwrap_or_default()
+            .saturating_add(1)
+            .max(captured_at);
         let (rows, ids) = project_page(feed, items, snapshot_version)?;
         update_greatest_version(
             &mut self.greatest,
@@ -714,7 +726,13 @@ impl Pull {
         };
         let state = match (&feed.paging, done) {
             (Paging::Keyset { .. }, _) => SourceCursor::Committed(self.position.clone()),
-            (Paging::Cursor { .. } | Paging::LastItem { .. } | Paging::Token { .. } | Paging::Snapshot { .. }, true) => SourceCursor::Committed(Watermark {
+            (
+                Paging::Cursor { .. }
+                | Paging::LastItem { .. }
+                | Paging::Token { .. }
+                | Paging::Snapshot { .. },
+                true,
+            ) => SourceCursor::Committed(Watermark {
                 version: self
                     .greatest
                     .clone()

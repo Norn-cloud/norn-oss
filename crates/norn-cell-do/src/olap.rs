@@ -70,7 +70,8 @@ impl Exchange {
             .unwrap_or_else(PoisonError::into_inner)
             .take()?;
         if let Authority::Sidecar(issuer) = &self.authority {
-            call.credential = Some(issuer.mint(&self.tenant, &call.op, call.body.as_bytes(), now_ms));
+            call.credential =
+                Some(issuer.mint(&self.tenant, &call.op, call.body.as_bytes(), now_ms));
         }
         Some(call)
     }

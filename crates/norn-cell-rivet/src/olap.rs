@@ -47,8 +47,10 @@ fn stream_answer<E: std::fmt::Display>(
     let Some(stream) = &call.stream else {
         return unavailable();
     };
-    let mut headers: std::collections::HashMap<String, String> =
-        stream.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
+    let mut headers: std::collections::HashMap<String, String> = stream
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
     headers.insert("content-type".to_owned(), content_type);
     headers.insert("cache-control".to_owned(), "no-store".to_owned());
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
@@ -63,12 +65,27 @@ fn stream_answer<E: std::fmt::Display>(
                 chunk = chunks.next() => chunk,
             };
             let (chunk, finished) = match chunk {
-                Some(Ok(bytes)) => (ResponseChunk::Data { data: bytes.to_vec(), finish: false }, false),
+                Some(Ok(bytes)) => (
+                    ResponseChunk::Data {
+                        data: bytes.to_vec(),
+                        finish: false,
+                    },
+                    false,
+                ),
                 Some(Err(error)) => {
                     tracing::warn!(%error, "analytics export stream failed");
-                    (ResponseChunk::Error("analytics export stream failed".to_owned()), true)
+                    (
+                        ResponseChunk::Error("analytics export stream failed".to_owned()),
+                        true,
+                    )
                 }
-                None => (ResponseChunk::Data { data: Vec::new(), finish: true }, true),
+                None => (
+                    ResponseChunk::Data {
+                        data: Vec::new(),
+                        finish: true,
+                    },
+                    true,
+                ),
             };
             if sender.send(chunk).await.is_err() || finished {
                 break;
@@ -145,11 +162,13 @@ mod embedded {
     use anyhow::{Context as _, Result, anyhow};
     use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::datafusion::{Cancellation, Engine, Settings};
-    use norn_cell::analytics::{EngineOutcome, EngineRefusal, FrontierRequest, SyncRequest, TenantId};
+    use norn_cell::analytics::{
+        EngineOutcome, EngineRefusal, FrontierRequest, SyncRequest, TenantId,
+    };
     use norn_cell_do::olap::dispatch::{Reply, Transfers, dispatch};
     use sha2::{Digest as _, Sha256};
-    use tokio::sync::Semaphore;
     use tokio::io::AsyncReadExt as _;
+    use tokio::sync::Semaphore;
 
     use super::{ENGINE_TIMEOUT, EngineAnswer, stream_answer};
     use crate::config::HostConfig;
@@ -220,16 +239,32 @@ mod embedded {
             call: &EngineCall,
         ) -> EngineAnswer {
             let op = call.op.as_str();
-            let timeout = if op == "land" || op == "store" { TRANSFER_TIMEOUT } else { ENGINE_TIMEOUT };
+            let timeout = if op == "land" || op == "store" {
+                TRANSFER_TIMEOUT
+            } else {
+                ENGINE_TIMEOUT
+            };
             let http = http.clone();
             let handle = tokio::runtime::Handle::current();
             let op_owned = op.to_owned();
             let body_owned = call.body.clone();
             let scoped_tenant = tenant.clone();
-            let joined = self.run(tenant, timeout, move |engine, cancellation| {
-                let transfers = PresignedTransfers { http: &http, handle: &handle, cancellation };
-                dispatch(engine, &transfers, &scoped_tenant, &op_owned, body_owned.as_bytes())
-            }).await;
+            let joined = self
+                .run(tenant, timeout, move |engine, cancellation| {
+                    let transfers = PresignedTransfers {
+                        http: &http,
+                        handle: &handle,
+                        cancellation,
+                    };
+                    dispatch(
+                        engine,
+                        &transfers,
+                        &scoped_tenant,
+                        &op_owned,
+                        body_owned.as_bytes(),
+                    )
+                })
+                .await;
             match joined {
                 Ok(Reply::Json(status, text)) => {
                     if status != 200 {
@@ -241,35 +276,50 @@ mod embedded {
                     let content_type = export.content_type;
                     let file = match export.open() {
                         Ok(file) => file,
-                        Err(error) => return refusal_answer(503, "analytics.unavailable", &error.to_string()),
+                        Err(error) => {
+                            return refusal_answer(503, "analytics.unavailable", &error.to_string());
+                        }
                     };
-                    let chunks = futures::stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
-                        let mut bytes = vec![0_u8; UPLOAD_CHUNK_BYTES];
-                        let read = file.read(&mut bytes).await?;
-                        bytes.truncate(read);
-                        Ok::<_, std::io::Error>((read != 0).then(|| (bytes::Bytes::from(bytes), file)))
-                    });
+                    let chunks = futures::stream::try_unfold(
+                        tokio::fs::File::from_std(file),
+                        |mut file| async move {
+                            let mut bytes = vec![0_u8; UPLOAD_CHUNK_BYTES];
+                            let read = file.read(&mut bytes).await?;
+                            bytes.truncate(read);
+                            Ok::<_, std::io::Error>(
+                                (read != 0).then(|| (bytes::Bytes::from(bytes), file)),
+                            )
+                        },
+                    );
                     stream_answer(call, content_type.to_owned(), chunks)
                 }
                 Err(error) => {
                     tracing::warn!(op, %error, "embedded analytics call failed");
-                    refusal_answer(503, "analytics.busy", "the analytics engine did not finish in time")
+                    refusal_answer(
+                        503,
+                        "analytics.busy",
+                        "the analytics engine did not finish in time",
+                    )
                 }
             }
         }
 
         pub(crate) async fn frontier(&self, request: FrontierRequest) -> Result<u64> {
-            self.run(request.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| engine.frontier(&request))
-                .await?
-                .map(|answer| answer.frontier)
-                .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
+            self.run(request.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| {
+                engine.frontier(&request)
+            })
+            .await?
+            .map(|answer| answer.frontier)
+            .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
         }
 
         pub(crate) async fn append(&self, batch: SyncRequest) -> Result<u64> {
-            self.run(batch.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| engine.sync(&batch))
-                .await?
-                .map(|answer| answer.frontier)
-                .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
+            self.run(batch.tenant.clone(), ENGINE_TIMEOUT, move |engine, _| {
+                engine.sync(&batch)
+            })
+            .await?
+            .map(|answer| answer.frontier)
+            .map_err(|error| anyhow!("{}: {}", error.code, error.detail))
         }
 
         async fn run<T: Send + 'static>(
@@ -279,8 +329,12 @@ mod embedded {
             work: impl FnOnce(&Engine, &Cancellation) -> T + Send + 'static,
         ) -> Result<T> {
             let deadline = tokio::time::Instant::now() + timeout;
-            let tenant_permit = tokio::time::timeout_at(deadline, self.tenant_queue(&tenant).acquire_owned()).await??;
-            let global_permit = tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned()).await??;
+            let tenant_permit =
+                tokio::time::timeout_at(deadline, self.tenant_queue(&tenant).acquire_owned())
+                    .await??;
+            let global_permit =
+                tokio::time::timeout_at(deadline, Arc::clone(&self.permits).acquire_owned())
+                    .await??;
             let engine = Arc::clone(&self.engine);
             let cancellation = Cancellation::default();
             let _cancel_on_drop = CancelOnDrop(cancellation.clone());
@@ -343,11 +397,17 @@ mod embedded {
 
     impl Transfers for PresignedTransfers<'_> {
         fn download(&self, url: &str, file: std::fs::File) -> EngineOutcome<()> {
-            self.handle.block_on(transfer(self.cancellation, download_to_file(self.http, url, file)))
+            self.handle.block_on(transfer(
+                self.cancellation,
+                download_to_file(self.http, url, file),
+            ))
         }
 
         fn upload(&self, url: &str, path: &Path, digest: &str) -> EngineOutcome<()> {
-            self.handle.block_on(transfer(self.cancellation, upload_from_file(self.http, url, path, digest)))
+            self.handle.block_on(transfer(
+                self.cancellation,
+                upload_from_file(self.http, url, path, digest),
+            ))
         }
     }
 
@@ -512,11 +572,9 @@ pub use embedded::{EmbeddedOlap, shared};
 
 #[cfg(all(test, feature = "datafusion"))]
 mod tests {
-    use norn_api::compose_routes::COMPOSE_ENGINE_AVAILABLE;
     use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::TenantId;
     use norn_cell::analytics::datafusion::Settings;
-    use norn_cell::compose::{ComposeInputView, ComposeLimits, compose_views};
     use serde_json::{Value, json};
 
     use super::{EmbeddedOlap, EngineAnswer, execute};
@@ -528,10 +586,8 @@ mod tests {
     const PR: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region","amount"],"modelPin":"m1","cellRevision":"r1"}"#;
     const PG: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"filters":[],"sort":[],"offset":0,"limit":10,"modelPin":"m1"}"#;
     const EX: &str = r#"{"tenant":"{T}","source":{"kind":"mirror","world":"main","table":"t.Sale","frontier":1,"scope":"org_a/prod","excluded":[]},"columns":["region"],"format":"jsonl","modelPin":"m1"}"#;
-    const CV: &str = r#"[{"view_name":"f","snapshot_seq":1,"read_receipt_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","columns":[{"name":"w","additivity":"non_additive","is_key":true},{"name":"a","additivity":"additive"}],"rows":[{"w":1,"a":100}]}]"#;
-
     #[tokio::test]
-    async fn embedded_datafusion_runs_mirror_queries_and_enforces_tenant_credentials() {
+    async fn embedded_datafusion_runs_mirror_queries_and_enforces_the_actors_bound_tenant() {
         let root = std::env::temp_dir().join(format!("norn-rivet-olap-{}", uuid::Uuid::new_v4()));
         let cfg = Settings {
             root: root.clone(),
@@ -543,7 +599,13 @@ mod tests {
         let call = |t: &TenantId, bt: &TenantId, op: &'static str, tpl: &'static str| {
             let b = tpl.replace("{T}", bt.as_str());
             let stream = (op == "export").then(|| [("x-norn".to_owned(), "1".to_owned())].into());
-            let c = EngineCall { op: op.to_owned(), digest: String::new(), body: b, stream, credential: None };
+            let c = EngineCall {
+                op: op.to_owned(),
+                digest: String::new(),
+                body: b,
+                stream,
+                credential: None,
+            };
             let tenant = t.clone();
             let (hc, e, http) = (&hc, &e, &http);
             async move { execute(hc, Some(e), http, tenant, &c).await }
@@ -563,7 +625,7 @@ mod tests {
             TenantId::of_scope("org_a/prod"),
             TenantId::of_scope("org_b/prod"),
         );
-        assert!(hc.embedded_olap() && COMPOSE_ENGINE_AVAILABLE);
+        assert!(hc.embedded_olap());
         let fr = run(&t1, "frontier", FR).await;
         assert_eq!(fr, (200, json!({"frontier": 0})));
         assert_eq!(run(&t1, "sync", SY).await.0, 200);
@@ -579,20 +641,14 @@ mod tests {
         let n = pg.1.get("rows").and_then(Value::as_array).map(Vec::len);
         assert_eq!((pg.0, n), (200, Some(1)));
         let out = call(&t1, &t1, "export", EX).await;
-        let EngineAnswer::Stream(response) = out else { panic!("expected an export") };
+        let EngineAnswer::Stream(response) = out else {
+            panic!("expected an export")
+        };
         let (status, _, mut chunks) = response.into_parts();
         let ok = matches!(chunks.recv().await, Some(rivetkit::ResponseChunk::Data { data, .. })
             if status == 200 && String::from_utf8_lossy(&data).contains("\"eu\""));
         let bad = call(&t2, &t1, "frontier", FR).await;
         assert!(ok && matches!(bad, EngineAnswer::Answer(401, _)));
-        let vs: Vec<ComposeInputView> = serde_json::from_str(CV).expect("cv");
-        let sql = "SELECT w, a + 5 AS t FROM f ORDER BY w";
-        let got = std::thread::spawn(move || compose_views(&vs, sql, ComposeLimits::default()))
-            .join()
-            .expect("j")
-            .expect("c");
-        let val = got.rows.first().and_then(|r| r.get("t"));
-        assert!(got.derived_sql && val == Some(&json!(105)));
         let _cleaned = std::fs::remove_dir_all(&root);
     }
 }
