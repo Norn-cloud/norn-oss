@@ -58,7 +58,7 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-pub(super) fn tools_norn_ts_root() -> PathBuf {
+fn tools_norn_ts_root() -> PathBuf {
     repo_root().join("tools/norn-ts")
 }
 
@@ -76,7 +76,6 @@ fn compile_args(path: &Path) -> CompileArgs {
         source_path: None,
         modules: None,
         allow_empty: false,
-        include_questions: false,
         max_expansion_work: None,
     }
 }

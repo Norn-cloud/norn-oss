@@ -40,6 +40,7 @@ struct ModuleEnvelope {
     scope: BTreeMap<String, String>,
     source_path: String,
     registry_package_path: Option<String>,
+    include_questions: bool,
 }
 
 struct PackCollector {
@@ -231,6 +232,7 @@ fn mount_explicit_modules(
                 scope,
                 source_path,
                 registry_package_path,
+                include_questions: spec.include_questions,
             },
         );
     }
@@ -295,6 +297,7 @@ fn mount_directory_target(
                 scope: base_scope.clone(),
                 source_path: file,
                 registry_package_path: args.registry.clone(),
+                include_questions: false,
             },
         );
     }
@@ -363,6 +366,7 @@ fn mount_target_context(
                     scope: base_scope.clone(),
                     source_path,
                     registry_package_path: args.registry.clone(),
+                    include_questions: false,
                 },
             )]);
             let envelopes = bind_envelopes_by_vpath(&mounted, envelopes_by_rel)?;
@@ -655,6 +659,9 @@ fn collect_questions(
         let env = envelopes
             .get(vpath)
             .ok_or_else(|| AuthoringFailure::Io(format!("{vpath}: missing module envelope")))?;
+        if !env.include_questions {
+            continue;
+        }
         let outcome = compile_questions_program(ctx.checker, ctx.program, vpath, ctx.limits, true)
             .map_err(|error| AuthoringFailure::Io(error.to_string()))?;
         match outcome {
@@ -755,7 +762,7 @@ fn compile_pack_json_inner(
             .ok_or_else(|| AuthoringFailure::Io(format!("{vpath}: missing module envelope")))?;
         process_module_outcome(&ctx, vpath, env, outcome, args.allow_empty, &mut collector)?;
     }
-    if args.include_questions && collector.failures.is_empty() {
+    if collector.failures.is_empty() && envelopes.values().any(|env| env.include_questions) {
         collect_questions(
             &ctx,
             &mounted.root_vpaths,

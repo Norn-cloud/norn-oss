@@ -175,7 +175,6 @@ mod tests {
             source_path: None,
             modules: None,
             allow_empty: false,
-            include_questions: false,
             max_expansion_work: None,
         }
     }

@@ -1,4 +1,4 @@
-//! Privacy checks on a hosted cell fed through its ERPNext and Shopify mappings.
+//! Privacy checks on a hosted cell fed through its `ERPNext` and Shopify mappings.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

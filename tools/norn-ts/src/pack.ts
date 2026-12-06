@@ -191,6 +191,7 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
       scope: registryPackagePath ? {} : options.scope,
       sourcePath: options.moduleSourcePaths?.get(file) ?? posix(relative(root, file)),
       ...(registryPackagePath ? { registryPackagePath } : {}),
+      ...(options.includeQuestions ? { includeQuestions: true } : {}),
     }))
     const compiled = runNativeCompilePackJson({
       target: commonDir(modules),
@@ -198,7 +199,6 @@ export function compilePack(dir: string, options: PackOptions): PackResult {
       ...(registryPackagePath ? { registry: registryPackagePath } : { scope: options.scope }),
       forbidUnsafeZen,
       allowEmpty: false,
-      includeQuestions: options.includeQuestions ?? false,
       modules: specs,
     })
     if (!compiled.ok) {

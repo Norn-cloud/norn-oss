@@ -216,13 +216,13 @@ export interface NativeCompilePackArgs {
   readonly sourcePath?: string
   readonly forbidUnsafeZen?: boolean
   readonly allowEmpty?: boolean
-  readonly includeQuestions?: boolean
   readonly maxExpansionWork?: number
   readonly modules?: ReadonlyArray<{
     readonly path: string
     readonly scope?: Readonly<Record<string, string>>
     readonly sourcePath?: string
     readonly registryPackagePath?: string
+    readonly includeQuestions?: boolean
   }>
 }
 
@@ -240,7 +240,6 @@ export function runNativeCompilePackJson(options: NativeCompilePackArgs): Native
     if (options.sourcePath) args.push("--source-path", options.sourcePath)
     if (options.forbidUnsafeZen) args.push("--forbid-unsafe-zen")
     if (options.allowEmpty) args.push("--allow-empty")
-    if (options.includeQuestions) args.push("--include-questions")
     if (options.maxExpansionWork !== undefined) args.push("--max-expansion-work", String(options.maxExpansionWork))
     if (options.modules) {
       manifestDir = mkdtempSync(join(tmpdir(), "norn-modules-"))

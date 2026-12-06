@@ -130,9 +130,6 @@ pub(crate) struct CompileArgs {
     /// Allow modules that declare no definitions or flows.
     #[arg(long, requires = "pack_json")]
     pub(crate) allow_empty: bool,
-    /// Include standalone questions in the dev watcher's pack output.
-    #[arg(long, requires = "pack_json")]
-    pub(crate) include_questions: bool,
     /// Optional per-module expansion work limit override (clamped to compiler ceilings).
     #[arg(long, requires = "pack_json")]
     pub(crate) max_expansion_work: Option<usize>,
