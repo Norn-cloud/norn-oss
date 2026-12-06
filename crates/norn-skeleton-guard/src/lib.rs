@@ -272,6 +272,7 @@ pub const CRATES: &[CrateRule] = &[
         Ring::One,
         &["norn-authz", "norn-canonical", "norn-ir"],
     ),
+    rule("norn-workers", Ring::One, &["norn-canonical"]),
     CrateRule {
         name: "norn-testkit",
         ring: Ring::TestSupport,
