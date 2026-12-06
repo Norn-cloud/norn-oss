@@ -31,6 +31,7 @@ pub mod ci {
     pub mod yaml;
 }
 pub mod config;
+pub mod datalog_laws;
 mod dead_enum_variants;
 mod disclosure_boundary;
 mod laws;
