@@ -153,9 +153,9 @@ pub(super) struct TransitionExpectations {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReissueAuthorizations {
-    pub(super) before_prepare: Option<ReissueAuth>,
-    pub(super) before_commit: Option<ReissueAuth>,
-    pub(super) before_reissue: Option<ReissueAuth>,
+    pub(super) prepare: Option<ReissueAuth>,
+    pub(super) commit: Option<ReissueAuth>,
+    pub(super) reissue: Option<ReissueAuth>,
 }
 
 impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
@@ -172,7 +172,7 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
         let expected = state.expected.clone().unwrap_or(Expect::Nothing);
         match op {
             CellOp::Commit(commit) => {
-                authorize_reissue(&mut host, auth.before_commit.as_ref());
+                authorize_reissue(&mut host, auth.commit.as_ref());
                 apply_commit(&mut host, &commit, &expected, None);
             }
             CellOp::Perform => apply_perform(&mut host, expected, None),
@@ -209,16 +209,16 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
                 &mut host,
                 &exchange,
                 &state.chain,
-                auth.before_prepare.as_ref(),
-                auth.before_reissue.as_ref(),
+                auth.prepare.as_ref(),
+                auth.reissue.as_ref(),
             ),
             CellOp::Dispatch(dispatching) => {
                 apply_dispatching(
                     &mut host,
                     &dispatching,
                     &state.chain,
-                    auth.before_prepare.as_ref(),
-                    auth.before_reissue.as_ref(),
+                    auth.prepare.as_ref(),
+                    auth.reissue.as_ref(),
                 );
             }
             CellOp::Deliver(_) | CellOp::Lose(_) => apply_network(&mut host, &op, &expected),
@@ -227,7 +227,7 @@ impl<H: SimulatedCell> StateMachineTest for CellHostMachine<H> {
                     prepare, target, ..
                 } = *faulted;
                 if let Some(commit) = prepare {
-                    authorize_reissue(&mut host, auth.before_prepare.as_ref());
+                    authorize_reissue(&mut host, auth.prepare.as_ref());
                     let prepared = state.prepared.clone().unwrap_or(Expect::Nothing);
                     apply_commit(&mut host, &commit, &prepared, None);
                 }

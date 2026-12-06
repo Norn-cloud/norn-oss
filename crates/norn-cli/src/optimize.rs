@@ -212,12 +212,24 @@ struct WireSolverConfig {
 
 #[derive(Debug, Deserialize, Default)]
 struct WireSolverTolerances {
-    #[serde(default, alias = "feasibilityTolerance")]
-    feasibility_tolerance: Option<f64>,
-    #[serde(default, alias = "integralityTolerance")]
-    integrality_tolerance: Option<f64>,
-    #[serde(default, alias = "optimalityTolerance")]
-    optimality_tolerance: Option<f64>,
+    #[serde(
+        default,
+        rename = "feasibility_tolerance",
+        alias = "feasibilityTolerance"
+    )]
+    feasibility: Option<f64>,
+    #[serde(
+        default,
+        rename = "integrality_tolerance",
+        alias = "integralityTolerance"
+    )]
+    integrality: Option<f64>,
+    #[serde(
+        default,
+        rename = "optimality_tolerance",
+        alias = "optimalityTolerance"
+    )]
+    optimality: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,16 +439,13 @@ fn build_solver_config(wire: Option<&WireSolverConfig>) -> SolverConfig {
         cfg.max_bnb_nodes = w.max_bnb_nodes.unwrap_or(cfg.max_bnb_nodes);
         cfg.feasibility_tolerance = w
             .tolerances
-            .feasibility_tolerance
+            .feasibility
             .unwrap_or(cfg.feasibility_tolerance);
         cfg.integrality_tolerance = w
             .tolerances
-            .integrality_tolerance
+            .integrality
             .unwrap_or(cfg.integrality_tolerance);
-        cfg.optimality_tolerance = w
-            .tolerances
-            .optimality_tolerance
-            .unwrap_or(cfg.optimality_tolerance);
+        cfg.optimality_tolerance = w.tolerances.optimality.unwrap_or(cfg.optimality_tolerance);
     }
     cfg
 }

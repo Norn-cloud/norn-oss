@@ -16,8 +16,8 @@ fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
             scenarios,
             schema: false,
         },
-        pack: Default::default(),
-        scope: Default::default(),
+        pack: super::scenario::TestPack::default(),
+        scope: super::scenario::ScenarioScope::default(),
         json: true,
     }
 }

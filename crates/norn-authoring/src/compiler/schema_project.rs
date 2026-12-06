@@ -338,7 +338,7 @@ impl SchemaProjection<'_> {
     ) -> Result<DecimalType, CompileError> {
         let mut dec = DecimalType {
             scale,
-            denomination: Default::default(),
+            denomination: super::value_types::DecimalDenomination::default(),
             rounding: None,
             additivity: None,
             unit_source: Vec::new(),

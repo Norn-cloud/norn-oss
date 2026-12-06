@@ -173,7 +173,7 @@ mod tests {
                 tool_root: None,
             },
             out: None,
-            metadata: Default::default(),
+            metadata: crate::authoring::PackMetadataArgs::default(),
             modules: None,
             allow_empty: false,
             max_expansion_work: None,

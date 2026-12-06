@@ -202,7 +202,7 @@ fn verify_one_flow_golden(
         include_flow_source_map: true,
         source_root: "/".to_owned(),
         tool_root: "/tools/norn-ts".to_owned(),
-        unsafe_zen: Default::default(),
+        unsafe_zen: norn_authoring::UnsafeZenPolicy::Warn,
         limits: CompilerLimits::default(),
     };
     let outcomes = compile_flow_program(checker, program, &[vpath.as_str()], &opts)?;
@@ -255,7 +255,7 @@ fn verify_vertical_flow_golden(
         include_flow_source_map: false,
         source_root: "/".to_owned(),
         tool_root: "/tools/norn-ts".to_owned(),
-        unsafe_zen: Default::default(),
+        unsafe_zen: norn_authoring::UnsafeZenPolicy::Warn,
         limits: CompilerLimits::default(),
     };
     let vert_outcomes = compile_flow_program(checker, program, &[vert_vpath], &vert_opts)?;

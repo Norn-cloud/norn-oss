@@ -3231,7 +3231,7 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
         let expected = match op {
             CellOp::Commit(commit) => {
                 if model.clone().commit(commit).is_ok() {
-                    state.authorizations.before_commit = model.authorize_if_needed(commit);
+                    state.authorizations.commit = model.authorize_if_needed(commit);
                 }
                 Expect::Commit(model.commit(commit))
             }
@@ -3246,8 +3246,8 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
             CellOp::Dispatch(dispatching) => {
                 let plan = model.dispatching(dispatching);
                 state.transition.chain = plan.chain;
-                state.authorizations.before_prepare = plan.auth_prepare;
-                state.authorizations.before_reissue = plan.auth_reissue;
+                state.authorizations.prepare = plan.auth_prepare;
+                state.authorizations.reissue = plan.auth_reissue;
                 Expect::Nothing
             }
             CellOp::Reinject(reinjecting) => {
@@ -3257,8 +3257,8 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
             CellOp::Exchange(exchange) => {
                 let plan = model.exchanging(exchange);
                 state.transition.chain = plan.chain;
-                state.authorizations.before_prepare = plan.auth_prepare;
-                state.authorizations.before_reissue = plan.auth_reissue;
+                state.authorizations.prepare = plan.auth_prepare;
+                state.authorizations.reissue = plan.auth_reissue;
                 Expect::Nothing
             }
             CellOp::Deliver(delivery) => model.deliver(delivery),
@@ -3270,7 +3270,7 @@ impl<H: SimulatedCell> ReferenceStateMachine for CellHostMachine<H> {
             }
             CellOp::Faulted(faulted) => {
                 state.transition.prepared = faulted.prepare.as_ref().map(|commit| {
-                    state.authorizations.before_prepare = model.authorize_if_needed(commit);
+                    state.authorizations.prepare = model.authorize_if_needed(commit);
                     Expect::Commit(model.commit(commit))
                 });
                 let (expected, firing) = model.faulted(&faulted.target, faulted.plan);

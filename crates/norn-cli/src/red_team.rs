@@ -397,7 +397,7 @@ mod tests {
         tool_root: PathBuf,
     ) -> crate::CheckArgs {
         crate::CheckArgs {
-            artifact_input: Default::default(),
+            artifact_input: crate::CheckArtifactArgs::default(),
             source_input: crate::CheckSourceArgs {
                 source: Some(source),
                 forbid_unsafe_zen: false,

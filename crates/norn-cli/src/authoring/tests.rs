@@ -25,7 +25,7 @@ fn compile_args(path: &Path) -> CompileArgs {
             tool_root: Some(tools_norn_ts_root()),
         },
         out: None,
-        metadata: Default::default(),
+        metadata: crate::authoring::PackMetadataArgs::default(),
         modules: None,
         allow_empty: false,
         max_expansion_work: None,

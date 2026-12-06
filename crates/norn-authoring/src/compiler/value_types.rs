@@ -322,7 +322,7 @@ impl PropertyType {
             scale,
             denomination: DecimalDenomination {
                 unit,
-                ..Default::default()
+                ..DecimalDenomination::default()
             },
             rounding: None,
             additivity: None,

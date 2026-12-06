@@ -237,8 +237,8 @@ fn asymmetric_economics_derives_thresholds_overrides_and_refuses_defaults() -> T
 
     let missing = DecisionEconomicsInput {
         decision_id: "unpriced".into(),
-        binary_costs: Default::default(),
-        inventory_costs: Default::default(),
+        binary_costs: norn_projections::optimization::BinaryDecisionCosts::default(),
+        inventory_costs: norn_projections::optimization::InventoryDecisionCosts::default(),
         safety_floor: None,
     };
     let expected = Err(EconomicsRefusal::UndeclaredAsymmetricRisk {
