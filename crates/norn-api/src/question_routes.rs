@@ -2,7 +2,7 @@
 mod fork;
 use fork::{CheckedSnapshot, FrontierCheck, refuse_labeled_paths_on, verify_checked_snapshot};
 mod trace_query;
-pub use fork::{get_fork_answer, get_world_answer, get_world_fork_answer};
+pub use fork::{evaluate_fork_question, get_fork_answer, get_world_answer, get_world_fork_answer};
 pub use trace_query::{TraceBucket, TraceQuery, TraceReplay, TraceScope};
 
 use crate::{

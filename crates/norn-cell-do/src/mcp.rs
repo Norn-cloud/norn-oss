@@ -4,22 +4,25 @@
 //! The catalog is projected from what the cell declares, never written per
 //! screen: the route-backed tools of the server's manifest (TOOL-MANIFEST-1,
 //! [`norn_api::tool_catalog`], read by
-//! [`norn_projections::tool_manifest`]) over its object types, admitted
-//! questions and retained definitions, plus one tool per action the caller
+//! [`norn_projections::tool_manifest`]), plus one tool per action the caller
 //! may call ([`norn_api::action_catalog::callable_actions`], projected by
 //! [`norn_projections::mcp::action_tool`]). Every tool call is a loopback
 //! through [`crate::server::handle_all`] with the caller's own
 //! `Authorization` header and scope: the same routes, principal, policy and
-//! refusals a direct HTTP caller gets. Nothing here reads data, decides access
-//! or accepts SQL, table or column names. The one tool without a route
-//! is `norn_explain`, which reads only the checker's code registry.
+//! refusals a direct HTTP caller gets. `norn_explain` reads the checker's code
+//! registry directly.
 //!
 //! The protocol itself is [`norn_api::mcp::Session`]. Each POST is answered
 //! on its own over the catalog rebuilt for its caller; tools that render in a
 //! chat carry the MCP Apps `ui.resourceUri` key (and its Apps SDK alias),
 //! whose static templates the edge serves.
 
-use std::collections::BTreeMap;
+mod discovery;
+mod scenario_tools;
+
+pub use scenario_tools::needs_scenario_exchange;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use http::StatusCode;
@@ -40,6 +43,8 @@ use serde_json::json;
 
 use crate::principal::{PrincipalResolver, RequestScope};
 use crate::server::{Request, Response, handle_all};
+use discovery::{CatalogArgs, DiscoveryFilter, titled_metrics};
+use scenario_tools::{ScenarioOperation, scenario_tool};
 
 /// The MCP endpoint's path.
 pub const MCP_PATH: &str = "/v1/mcp";
@@ -134,7 +139,7 @@ norn_trace_object trace a value to its source records; norn_explain turns any re
 into guidance. Actions change state only through their own tools (or norn_call_action with an action id, for one installed during the conversation): each call is decided by the workspace's \
 laws and policy and comes back accepted with a receipt or refused with the reason; a refusal is an answer, \
 so read it, fix the input and call again rather than guessing. Decimal values travel as exact strings; \
-never round them. There is no SQL or table access.";
+never round them. Use norn_scenario to fork and compare work before proposing a change. norn_compose_questions runs read-only SQL over governed input rows pinned to their receipts.";
 
 /// Serve one MCP POST. Notifications answer 202 with no body.
 pub fn serve<E: SqlEngine>(
@@ -157,6 +162,23 @@ pub fn serve<E: SqlEngine>(
     }
 }
 
+/// Answer a caller that the tenant gate refused before touching the cell.
+pub(crate) fn outside(method: &str) -> Result<String, Refusal> {
+    if method != "POST" {
+        return Err(method_not_allowed());
+    }
+    Err(norn_api::authz::read_denied())
+}
+
+fn method_not_allowed() -> Refusal {
+    Refusal::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "route.method_not_allowed",
+        "the route does not accept this method",
+        "MCP messages are sent with POST; this server opens no event stream",
+    )
+}
+
 fn session<E: SqlEngine>(
     host: &DevHost<E>,
     principals: &dyn PrincipalResolver,
@@ -165,12 +187,7 @@ fn session<E: SqlEngine>(
     request: &Request<'_>,
 ) -> Result<Option<String>, Refusal> {
     if request.method != "POST" {
-        return Err(Refusal::new(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "route.method_not_allowed",
-            "the route does not accept this method",
-            "MCP messages are sent with POST; this server opens no event stream",
-        ));
+        return Err(method_not_allowed());
     }
     let scope = scope_query(request.query)?;
     let catalog = {
@@ -284,7 +301,6 @@ impl Catalog {
         scope: &ScopeQuery,
         actor: &str,
     ) -> Result<Self, Refusal> {
-        let object_types = host.object_type_names()?;
         let question_names = if let Some(runtime) = questions {
             runtime.question_names()
         } else {
@@ -300,16 +316,13 @@ impl Catalog {
             norn_api::authz::Operation::WriteDefinitions,
         )
         .is_ok();
-        let domains = Domains {
-            object_types: &object_types,
-            questions: &question_names,
-        };
-        let mut tools = route_tools(manifest, &domains, |offered| match offered {
+        let mut tools = route_tools(manifest, |offered| match offered {
             Offered::Always => true,
             Offered::ToDefinitionWriters => writer,
             Offered::WithQuestions => questions.is_some(),
         })?;
         tools.push(explain_tool()?);
+        tools.push(scenario_tool()?);
         if questions.is_some() {
             tools.push(call_action_tool()?);
         }
@@ -446,19 +459,21 @@ fn manifest() -> Result<&'static ToolManifest, Refusal> {
         .map_err(Refusal::host)
 }
 
-/// The manifest's tools this caller is offered, each projected over the
-/// caller's workspace and marked with the view its declaration names.
+/// The manifest's tools this caller is offered, marked with their views.
 fn route_tools(
     manifest: &ToolManifest,
-    domains: &Domains<'_>,
     offered: impl Fn(Offered) -> bool,
 ) -> Result<Vec<McpTool>, Refusal> {
+    let domains = Domains {
+        object_types: &[],
+        questions: &[],
+    };
     let mut tools = Vec::new();
     for declared in manifest.tools() {
         if !offered(declared.offered) {
             continue;
         }
-        let mut tool = route_tool(declared, domains);
+        let mut tool = route_tool(declared, &domains);
         if let Some(name) = &declared.view {
             let view = View::named(name).ok_or_else(|| {
                 Refusal::host(format!(
@@ -502,6 +517,7 @@ fn call_action_tool() -> Result<McpTool, Refusal> {
             "inputSchema": {"type": "object", "additionalProperties": false, "required": ["action", "input"], "properties": {
                 "action": {"type": "string", "description": "An action id, for example lab.batch.record."},
                 "input": {"type": "object", "description": "The action's input; decimals as exact strings."},
+                "scenarioId": {"type": "string", "description": "Run in this scenario instead of live."},
                 "trace": {
                     "type": "object",
                     "additionalProperties": false,
@@ -558,6 +574,21 @@ fn required(arguments: &RuntimeObject, name: &str) -> Result<String, Refusal> {
     text(arguments, name)?.ok_or_else(|| Refusal::invalid(format!("{name} is required")))
 }
 
+fn typed<T: serde::de::DeserializeOwned>(arguments: RuntimeObject) -> Result<T, Refusal> {
+    norn_ir::runtime::decode(&RuntimeValue::Object(arguments)).map_err(Refusal::invalid)
+}
+
+fn optional_string<'a>(
+    arguments: &'a RuntimeObject,
+    name: &str,
+) -> Result<Option<&'a str>, Refusal> {
+    match arguments.get(name) {
+        None => Ok(None),
+        Some(RuntimeValue::String(value)) => Ok(Some(value)),
+        Some(_) => Err(Refusal::invalid(format!("{name} must be a string"))),
+    }
+}
+
 fn json_text(value: &RuntimeValue) -> Result<String, Refusal> {
     String::from_utf8(value.canonical_json().map_err(Refusal::host)?).map_err(Refusal::host)
 }
@@ -581,6 +612,59 @@ fn segment(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, SEGMENT).to_string()
 }
 
+fn scenario_segment(value: &str) -> Result<&str, Refusal> {
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(Refusal::invalid("scenarioId must be a scenario identifier"));
+    }
+    Ok(value)
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordSection {
+    Links,
+    Findings,
+    Lineage,
+}
+
+impl RecordSection {
+    fn included(arguments: &RuntimeObject) -> Result<BTreeSet<Self>, Refusal> {
+        let Some(value) = arguments.get("include") else {
+            return Ok(BTreeSet::new());
+        };
+        let sections: Vec<Self> = norn_ir::runtime::decode(value)
+            .map_err(|error| Refusal::invalid(format!("invalid include: {error}")))?;
+        let count = sections.len();
+        let unique: BTreeSet<_> = sections.into_iter().collect();
+        if count != unique.len() {
+            return Err(Refusal::invalid("include sections must be unique"));
+        }
+        Ok(unique)
+    }
+
+    const fn path_leaf(self) -> &'static str {
+        match self {
+            Self::Links => "links",
+            Self::Findings => "findings",
+            Self::Lineage => "lineage",
+        }
+    }
+}
+
+fn in_scenario(mut routed: Routed, scenario: &str) -> Result<Routed, Refusal> {
+    let id = scenario_segment(scenario)?;
+    let rest = routed
+        .path
+        .strip_prefix("/v1/")
+        .ok_or_else(|| Refusal::host("expected a cell route"))?;
+    routed.path = format!("/v1/scenarios/{id}/{rest}");
+    Ok(routed)
+}
+
 fn object(fields: Vec<(&str, RuntimeValue)>) -> RuntimeValue {
     RuntimeValue::Object(
         fields
@@ -600,24 +684,24 @@ impl<E: SqlEngine> Loopback<'_, E> {
         if let Some(tool) = self.manifest.tool(name) {
             return self.bind(tool, arguments);
         }
-        let scoped = self.scope.pairs();
         if name != "norn_call_action" {
             let action = self
                 .actions
                 .get(name)
                 .ok_or_else(|| Refusal::invalid("unknown tool"))?;
-            return self.action_call(action, arguments, None, metadata, scoped);
+            return self.action_call(action, arguments, None, metadata, None);
         }
         if let Some(unknown) = arguments
             .keys()
-            .find(|key| !matches!(key.as_str(), "action" | "input" | "trace"))
+            .find(|key| !matches!(key.as_str(), "action" | "input" | "trace" | "scenarioId"))
         {
             return Err(Refusal::invalid(format!(
-                "norn_call_action does not accept unexpected argument `{unknown}`; allowed arguments are action, input, and optional trace"
+                "norn_call_action does not accept unexpected argument `{unknown}`; allowed arguments are action, input, trace, and scenarioId"
             )));
         }
         let action = required(arguments, "action")?;
-        if !self.actions.values().any(|callable| *callable == action) {
+        let scenario = optional_string(arguments, "scenarioId")?;
+        if scenario.is_none() && !self.actions.values().any(|callable| *callable == action) {
             let mut callable: Vec<&str> = self.actions.values().map(String::as_str).collect();
             callable.sort_unstable();
             return Err(Refusal::invalid(format!(
@@ -633,7 +717,7 @@ impl<E: SqlEngine> Loopback<'_, E> {
             return Err(Refusal::invalid("input must be the action's input object"));
         };
         let arg_trace = arguments.get("trace").map(parse_trace).transpose()?;
-        self.action_call(&action, input, arg_trace.as_ref(), metadata, scoped)
+        self.action_call(&action, input, arg_trace.as_ref(), metadata, scenario)
     }
 }
 
@@ -663,7 +747,7 @@ impl<E: SqlEngine> Loopback<'_, E> {
                 }
             }
         }
-        Ok(Routed {
+        let routed = Routed {
             method: tool.method.as_str(),
             path: fill(&tool.path, &segments)?,
             query,
@@ -671,7 +755,14 @@ impl<E: SqlEngine> Loopback<'_, E> {
                 ToolMethod::Get => String::new(),
                 ToolMethod::Post => json_text(&RuntimeValue::Object(body))?,
             },
-        })
+        };
+        if let Some(scenario) = optional_string(arguments, "scenarioId")? {
+            if !tool.arguments.iter().any(|arg| arg.name == "scenarioId") {
+                return Err(Refusal::invalid("this tool does not accept scenarioId"));
+            }
+            return in_scenario(routed, scenario);
+        }
+        Ok(routed)
     }
 
     /// The route of the manifest's tool `name`, called with `arguments`.
@@ -815,7 +906,7 @@ impl<E: SqlEngine> Loopback<'_, E> {
         input: &RuntimeObject,
         arg_trace: Option<&norn_ir::TraceContext>,
         metadata: &RuntimeObject,
-        mut scoped: Vec<(&'static str, String)>,
+        scenario: Option<&str>,
     ) -> Result<Routed, Refusal> {
         let meta_trace = metadata.get("norn/trace").map(parse_trace).transpose()?;
         let trace = match (arg_trace, meta_trace) {
@@ -830,9 +921,12 @@ impl<E: SqlEngine> Loopback<'_, E> {
         let key = if let Some(RuntimeValue::String(key)) = metadata.get("norn/idempotencyKey") {
             key.clone()
         } else {
-            idempotency_key(action, input, trace.as_ref())?
+            idempotency_key(action, input, trace.as_ref(), scenario)?
         };
-        scoped.push(("version", self.version.to_string()));
+        let mut scoped = self.scope.pairs();
+        if scenario.is_none() {
+            scoped.push(("version", self.version.to_string()));
+        }
         let mut fields = vec![
             ("input", RuntimeValue::Object(input.clone())),
             ("idempotencyKey", RuntimeValue::String(key)),
@@ -840,12 +934,16 @@ impl<E: SqlEngine> Loopback<'_, E> {
         if let Some(trace) = &trace {
             fields.push(("trace", trace.to_runtime_value()));
         }
-        Ok(Routed {
+        let routed = Routed {
             method: "POST",
             path: format!("/v1/actions/{}", segment(action)),
             query: scoped,
             body: json_text(&object(fields))?,
-        })
+        };
+        if let Some(id) = scenario {
+            return in_scenario(routed, id);
+        }
+        Ok(routed)
     }
 }
 
@@ -856,6 +954,7 @@ fn idempotency_key(
     action: &str,
     arguments: &RuntimeObject,
     trace: Option<&norn_ir::TraceContext>,
+    scenario: Option<&str>,
 ) -> Result<String, Refusal> {
     let mut fields = vec![
         ("action", RuntimeValue::String(action.to_owned())),
@@ -863,6 +962,9 @@ fn idempotency_key(
     ];
     if let Some(trace) = trace {
         fields.push(("trace", trace.to_runtime_value()));
+    }
+    if let Some(id) = scenario {
+        fields.push(("scenarioId", string(id)));
     }
     let content = json_text(&object(fields))?;
     let digest = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(content.as_bytes());
@@ -885,267 +987,6 @@ fn string(value: &str) -> RuntimeValue {
 
 fn field<'a>(value: &'a RuntimeValue, key: &str) -> Option<&'a str> {
     value.get(key).and_then(RuntimeValue::as_str)
-}
-
-/// The first sentence of a description, for a one-line summary.
-fn line(text: &str) -> String {
-    let trimmed = text.trim();
-    let end = trimmed
-        .char_indices()
-        .find(|&(index, c)| {
-            c == '\n'
-                || (c == '.'
-                    && trimmed
-                        .get(index.saturating_add(1)..)
-                        .is_none_or(|rest| rest.is_empty() || rest.starts_with(' ')))
-        })
-        .map_or(trimmed.len(), |(index, _)| index);
-    trimmed.get(..end).unwrap_or(trimmed).to_owned()
-}
-
-/// `stock_cost` as `stock cost`, `docs.ScannedDocument` as `ScannedDocument`.
-fn words(name: &str) -> String {
-    name.rsplit('.').next().unwrap_or(name).replace('_', " ")
-}
-
-/// A human title for a derived metric, from its declared parts (never its
-/// encoded name): `Holding stock cost, latest by observed at`.
-fn metric_title(
-    model: &str,
-    expression: &str,
-    time: &str,
-    links: &[String],
-    latest: bool,
-) -> String {
-    let path: Vec<String> = links
-        .iter()
-        .map(|link| words(link))
-        .chain([words(time)])
-        .collect();
-    let how = if latest { "latest by" } else { "by" };
-    format!(
-        "{} {}, {how} {}",
-        words(model),
-        words(expression),
-        path.join(" ")
-    )
-}
-
-/// `norn_list_metrics` and `norn_question_catalog` with a `title` on each
-/// metric: the same metrics, named for a person.
-fn titled_metrics(mut value: RuntimeValue) -> RuntimeValue {
-    let Some(RuntimeValue::Array(metrics)) = value
-        .as_object_mut()
-        .and_then(|root| root.get_mut("metrics"))
-    else {
-        return value;
-    };
-    for metric in metrics.iter_mut() {
-        let snapshot = metric.clone();
-        let Some(entry) = metric.as_object_mut() else {
-            continue;
-        };
-        if entry.contains_key("title") {
-            continue;
-        }
-        let title = if let Some(model) = field(&snapshot, "objectType") {
-            let links: Vec<String> = snapshot
-                .get("timeLinks")
-                .and_then(RuntimeValue::as_array)
-                .map_or_default(|links| {
-                    links
-                        .iter()
-                        .filter_map(|link| link.as_str().map(str::to_owned))
-                        .collect()
-                });
-            let latest = snapshot
-                .pointer("/additivity/aggregate")
-                .and_then(RuntimeValue::as_str)
-                == Some("last");
-            metric_title(
-                model,
-                field(&snapshot, "expression").unwrap_or_default(),
-                field(&snapshot, "timeProperty").unwrap_or_default(),
-                &links,
-                latest,
-            )
-        } else if let Some(params) = snapshot.pointer("/type_params/metric_aggregation_params") {
-            let links: Vec<String> = snapshot
-                .pointer("/x-norn/timeDimension/links")
-                .and_then(RuntimeValue::as_array)
-                .map_or_default(|links| {
-                    links
-                        .iter()
-                        .filter_map(|link| link.as_str().map(str::to_owned))
-                        .collect()
-                });
-            let time = snapshot
-                .pointer("/x-norn/timeDimension/property")
-                .and_then(RuntimeValue::as_str)
-                .or_else(|| field(params, "agg_time_dimension"))
-                .unwrap_or_default();
-            let latest = params
-                .get("non_additive_dimension")
-                .is_some_and(|value| !value.is_null());
-            metric_title(
-                field(params, "semantic_model").unwrap_or_default(),
-                snapshot
-                    .pointer("/type_params/expr")
-                    .and_then(RuntimeValue::as_str)
-                    .unwrap_or_default(),
-                time,
-                &links,
-                latest,
-            )
-        } else {
-            continue;
-        };
-        entry.insert("title".into(), RuntimeValue::String(title));
-    }
-    value
-}
-
-/// One declared type, one line: its name, what it is, its properties and links.
-fn type_summary(id: &str, payload: &RuntimeValue) -> Option<RuntimeValue> {
-    let declared = payload
-        .get("interface")
-        .or_else(|| payload.get("objectType"))
-        .or_else(|| payload.get("entity"))?;
-    let properties: Vec<RuntimeValue> = declared
-        .get("properties")
-        .and_then(RuntimeValue::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|property| field(property, "id").map(string))
-        .collect();
-    let links: Vec<RuntimeValue> = declared
-        .get("links")
-        .and_then(RuntimeValue::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|link| {
-            Some(string(&format!(
-                "{} -> {}",
-                field(link, "id")?,
-                field(link, "target")?
-            )))
-        })
-        .collect();
-    Some(object(vec![
-        ("name", string(field(declared, "name").unwrap_or(id))),
-        ("artifactId", string(id)),
-        (
-            "about",
-            string(&line(field(declared, "description").unwrap_or_default())),
-        ),
-        ("properties", RuntimeValue::Array(properties)),
-        ("links", RuntimeValue::Array(links)),
-    ]))
-}
-
-/// `norn_catalog`'s default answer: every declared type, law, action and
-/// question, one line each, with the version; the full artifacts stay behind
-/// `detail: full`.
-fn catalog_summary(
-    catalog: &RuntimeValue,
-    question_names: &[String],
-    tools: &BTreeMap<String, String>,
-) -> RuntimeValue {
-    let mut types = Vec::new();
-    let mut laws = Vec::new();
-    let mut actions = Vec::new();
-    let tool_of = |action_id: &str| {
-        tools
-            .iter()
-            .find(|(_, id)| id.as_str() == action_id)
-            .map(|(tool, _)| tool.clone())
-    };
-    for artifact in catalog
-        .get("artifacts")
-        .and_then(RuntimeValue::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let kind = field(artifact, "kind").unwrap_or_default();
-        let id = field(artifact, "artifactId").unwrap_or_default();
-        let payload = artifact.get("payload").cloned().unwrap_or_default();
-        match kind {
-            "entity" => types.extend(type_summary(id, &payload)),
-            "law" => laws.push(object(vec![
-                ("id", string(field(&payload, "id").unwrap_or(id))),
-                (
-                    "about",
-                    string(&line(
-                        field(&payload, "description")
-                            .or_else(|| field(&payload, "rationale"))
-                            .unwrap_or_default(),
-                    )),
-                ),
-            ])),
-            "action" => {
-                let action_id = field(&payload, "actionId").unwrap_or(id);
-                let mut entry = vec![
-                    ("id", string(action_id)),
-                    (
-                        "title",
-                        string(field(&payload, "title").unwrap_or_default()),
-                    ),
-                ];
-                if let Some(tool) = tool_of(action_id) {
-                    entry.push(("tool", RuntimeValue::String(tool)));
-                }
-                actions.push(object(entry));
-            }
-            _ => {}
-        }
-    }
-    object(vec![
-        (
-            "version",
-            catalog.get("version").cloned().unwrap_or_default(),
-        ),
-        (
-            "admitted",
-            catalog.get("admitted").cloned().unwrap_or_default(),
-        ),
-        ("types", RuntimeValue::Array(types)),
-        ("laws", RuntimeValue::Array(laws)),
-        ("actions", RuntimeValue::Array(actions)),
-        (
-            "questions",
-            RuntimeValue::Array(question_names.iter().map(|name| string(name)).collect()),
-        ),
-        (
-            "more",
-            string(
-                "Actions without a tool are not callable by you. For an artifact's full definition call norn_catalog with detail \"full\" and its names; for what can be asked, norn_question_catalog.",
-            ),
-        ),
-    ])
-}
-
-/// `norn_catalog` with `detail: full`: the route's document with only the
-/// artifacts the caller named. The host's built-in pages are not the
-/// workspace's definitions (the summary lists none of them), so none is
-/// returned, even when named.
-fn catalog_full(mut catalog: RuntimeValue, names: &[String]) -> RuntimeValue {
-    if let Some(RuntimeValue::Array(artifacts)) = catalog
-        .as_object_mut()
-        .and_then(|root| root.get_mut("artifacts"))
-    {
-        artifacts.retain(|artifact| {
-            let id = field(artifact, "artifactId").unwrap_or_default();
-            let name = field(artifact, "name").unwrap_or_default();
-            names
-                .iter()
-                .any(|wanted| id.contains(wanted.as_str()) || name.contains(wanted.as_str()))
-        });
-    }
-    if let Some(root) = catalog.as_object_mut() {
-        root.remove("receipt");
-        root.remove("builtins");
-    }
-    catalog
 }
 
 /// Guidance for runtime refusal codes, which the checker's registry does not
@@ -1289,34 +1130,30 @@ impl<E: SqlEngine> Loopback<'_, E> {
         Ok(((200..300).contains(&response.status), value))
     }
 
-    /// An answer or trace of a question the workspace does not have: named as
-    /// such when the caller may read the question catalog, else the route's
-    /// own refusal.
-    fn unknown_question(&self, arguments: &RuntimeObject) -> Result<Option<Refusal>, Refusal> {
-        let Some(question) = text(arguments, "question")? else {
-            return Ok(None);
-        };
-        if self.question_names.contains(&question) {
-            return Ok(None);
+    fn investigate(
+        &self,
+        arguments: &RuntimeObject,
+        routed: &Routed,
+    ) -> Result<CallOutput, Refusal> {
+        let sections = RecordSection::included(arguments)?;
+        let (mut ok, mut value) = self.send(routed)?;
+        if ok && let Some(record) = value.as_object_mut() {
+            for section in sections {
+                let key = section.path_leaf();
+                let (section_ok, document) = self.send(&Routed {
+                    method: "GET",
+                    path: format!("{}/{key}", routed.path),
+                    query: routed.query.clone(),
+                    body: String::new(),
+                })?;
+                ok &= section_ok;
+                record.insert(key.to_owned(), document);
+            }
         }
-        let (readable, _) =
-            self.send(&self.routed("norn_question_catalog", &RuntimeObject::new())?)?;
-        if !readable {
-            return Ok(None);
-        }
-        Ok(Some(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "question.not_found",
-            "no admitted question has this name",
-            format!(
-                "{question} is not an admitted question; the admitted ones are: {}. Ask a new one with norn_evaluate.",
-                if self.question_names.is_empty() {
-                    "none".to_owned()
-                } else {
-                    self.question_names.join(", ")
-                }
-            ),
-        )))
+        Ok(CallOutput {
+            value,
+            is_error: !ok,
+        })
     }
 
     /// The held records with a one-line summary of each one's open findings.
@@ -1419,30 +1256,18 @@ impl<E: SqlEngine> Backend for Loopback<'_, E> {
                 is_error: false,
             });
         }
-        if matches!(name, "norn_answer" | "norn_trace_answer")
-            && let Some(refusal) = self.unknown_question(&arguments)?
-        {
-            return Err(refusal);
-        }
-        let full = text(&arguments, "detail")?.as_deref() == Some("full");
-        let names: Vec<String> = match arguments.get("names") {
-            None | Some(RuntimeValue::Null) => Vec::new(),
-            Some(RuntimeValue::Array(names)) => names
-                .iter()
-                .map(|name| {
-                    name.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| Refusal::invalid("names must be strings"))
-                })
-                .collect::<Result<_, _>>()?,
-            Some(_) => return Err(Refusal::invalid("names must be an array of strings")),
-        };
-        if name == "norn_catalog" && full && names.is_empty() {
-            return Err(Refusal::invalid(
-                "detail full needs names: the artifact ids or names to return (norn_catalog without detail lists them)",
-            ));
+        if name == "norn_scenario" {
+            let routed = typed::<ScenarioOperation>(arguments)?.route(self.scope.pairs())?;
+            let (ok, value) = self.send(&routed)?;
+            return Ok(CallOutput {
+                value,
+                is_error: !ok,
+            });
         }
         let routed = self.route(name, &arguments, &metadata)?;
+        if name == "norn_get_object" {
+            return self.investigate(&arguments, &routed);
+        }
         let (ok, value) = self.send(&routed)?;
         if !ok {
             return Ok(CallOutput {
@@ -1451,9 +1276,18 @@ impl<E: SqlEngine> Backend for Loopback<'_, E> {
             });
         }
         let value = match name {
-            "norn_catalog" if full => catalog_full(value, &names),
-            "norn_catalog" => catalog_summary(&value, &self.question_names, &self.actions),
-            "norn_list_metrics" | "norn_question_catalog" => titled_metrics(value),
+            "norn_catalog" => {
+                let filter = DiscoveryFilter::from_args(&arguments)?;
+                typed::<CatalogArgs>(arguments)?.project(
+                    value,
+                    &self.question_names,
+                    &self.actions,
+                    &filter,
+                )?
+            }
+            "norn_question_catalog" => DiscoveryFilter::from_args(&arguments)?
+                .apply(titled_metrics(value), &["metrics", "objectTypes"]),
+            "norn_list_metrics" => titled_metrics(value),
             "norn_list_held" => self.held(&arguments, value)?,
             "norn_get_findings" => self.findings(&arguments, value)?,
             _ => value,

@@ -2,8 +2,11 @@ use http::StatusCode;
 use norn_api::actions::ActionCallOutcome;
 use norn_api::definition_routes::DefinitionKinds;
 use norn_api::host::DevHost;
-use norn_api::question_routes::{AdHocQuestions, QuestionRuntime};
+use norn_api::question_routes::{
+    AdHocQuestions, EvaluateRequest, QuestionRuntime, evaluate_fork_question,
+};
 use norn_api::refusal::Refusal;
+use norn_api::scenarios::paths::ObjectRead;
 use norn_api::scenarios::{
     Forwarded, diff_scenario, discard_scenario, fork_scenario, get_scenario, list_scenarios,
     propose_scenario, scenario,
@@ -43,27 +46,35 @@ fn segment(value: &str) -> bool {
     !value.is_empty() && !value.contains('/')
 }
 
-fn target(path: &str) -> Option<(Route, Target<'_>)> {
+fn lifecycle(path: &str) -> Option<(Route, Own<'_>)> {
     match path {
-        "/v1/scenarios" => return Some((Route::Scenarios, Target::Own(Own::List))),
-        "/v1/scenarios:fork" => return Some((Route::ScenarioFork, Target::Own(Own::Fork))),
+        "/v1/scenarios" => return Some((Route::Scenarios, Own::List)),
+        "/v1/scenarios:fork" => return Some((Route::ScenarioFork, Own::Fork)),
         _ => {}
     }
-    let rest = path.strip_prefix("/v1/scenarios/")?;
-    let Some((id, tail)) = rest.split_once('/') else {
-        let Some((id, verb)) = rest.split_once(':') else {
-            return named(rest).then_some((Route::Scenario, Target::Own(Own::One(rest))));
-        };
-        if !named(id) {
-            return None;
-        }
-        return match verb {
-            "diff" => Some((Route::ScenarioDiff, Target::Own(Own::Diff(id)))),
-            "propose" => Some((Route::ScenarioPropose, Target::Own(Own::Propose(id)))),
-            "discard" => Some((Route::ScenarioDiscard, Target::Own(Own::Discard(id)))),
-            _ => None,
-        };
+    let tail = path
+        .strip_prefix("/v1/scenarios/")
+        .filter(|tail| segment(tail))?;
+    let Some((id, verb)) = tail.split_once(':') else {
+        return Some((Route::Scenario, Own::One(tail)));
     };
+    if !named(id) {
+        return None;
+    }
+    match verb {
+        "diff" => Some((Route::ScenarioDiff, Own::Diff(id))),
+        "propose" => Some((Route::ScenarioPropose, Own::Propose(id))),
+        "discard" => Some((Route::ScenarioDiscard, Own::Discard(id))),
+        _ => None,
+    }
+}
+
+fn target(path: &str) -> Option<(Route, Target<'_>)> {
+    if let Some((route, own)) = lifecycle(path) {
+        return Some((route, Target::Own(own)));
+    }
+    let rest = path.strip_prefix("/v1/scenarios/")?;
+    let (id, tail) = rest.split_once('/')?;
     if !named(id) {
         return None;
     }
@@ -77,20 +88,31 @@ fn target(path: &str) -> Option<(Route, Target<'_>)> {
             },
         ))
     };
-    if tail == "actions" {
-        return inner(Route::ScenarioActionCatalog, None);
+    match tail {
+        "actions" => return inner(Route::ScenarioActionCatalog, None),
+        "questions:evaluate" => return inner(Route::QuestionsEvaluate, None),
+        "questions:compose" => return inner(Route::QuestionsCompose, None),
+        "optimize" => return inner(Route::Optimize, None),
+        _ => {}
     }
     if let Some(action) = tail.strip_prefix("actions/") {
         return segment(action)
             .then(|| inner(Route::ScenarioAction, Some(action)))
             .flatten();
     }
-    if let Some(object) = tail.strip_prefix("objects/") {
-        let route = match object.split_once('/') {
-            None => (segment(object) && named(object)).then_some(Route::ScenarioObjects),
-            Some((kind, key)) => (named(kind) && segment(key)).then_some(Route::ScenarioObject),
+    if let Some(object) = ObjectRead::parse(tail) {
+        let route = match object {
+            ObjectRead::Query => Route::ScenarioObjects,
+            ObjectRead::Get => Route::ScenarioObject,
+            ObjectRead::Profile => Route::ObjectProfile,
+            ObjectRead::Facets => Route::ObjectFacets,
+            ObjectRead::Quarantined => Route::ObjectsQuarantined,
+            ObjectRead::Links => Route::ObjectLinks,
+            ObjectRead::Findings => Route::ObjectFindings,
+            ObjectRead::History => Route::ObjectHistory,
+            ObjectRead::Lineage => Route::ObjectLineage,
         };
-        return route.and_then(|route| inner(route, None));
+        return inner(route, None);
     }
     tail.strip_prefix("questions/")
         .and_then(|rest| rest.strip_suffix("/answer"))
@@ -173,6 +195,37 @@ fn committed(body: &str) -> bool {
         .is_ok_and(|receipt| receipt.outcome == ActionCallOutcome::Committed)
 }
 
+fn evaluate<E: SqlEngine>(
+    host: &DevHost<E>,
+    principals: &dyn PrincipalResolver,
+    questions: Option<&dyn AdHocQuestions<E>>,
+    request: &Request<'_>,
+) -> Result<String, Refusal> {
+    if request.method != "POST" {
+        return Err(method_not_allowed(Route::QuestionsEvaluate));
+    }
+    let _request = RequestScope::new(principals);
+    let runtime = questions
+        .filter(|runtime| runtime.publishes_questions())
+        .ok_or_else(norn_api::authz::read_denied)?;
+    let actor = principals
+        .resolve(request.authorization, request.now)
+        .ok_or_else(norn_api::authz::read_denied)?;
+    let scope = scope_of(request.query)?;
+    let asked: EvaluateRequest = serde_json::from_str(request.body).map_err(|error| {
+        Refusal::invalid(format!(
+            "the request body is not a valid submission: {error}"
+        ))
+    })?;
+    norn_api::privacy::serialize_disclosed(&evaluate_fork_question(
+        host,
+        &scope,
+        Some(&actor),
+        &asked,
+        runtime,
+    )?)
+}
+
 fn own<E: SqlEngine>(
     host: &DevHost<E>,
     questions: Option<&dyn AdHocQuestions<E>>,
@@ -221,6 +274,10 @@ pub(crate) fn serve<E: SqlEngine>(
     kinds: &DefinitionKinds,
     request: &Request<'_>,
 ) -> Option<Response> {
+    if request.path == "/v1/questions:evaluate" && host.is_scenario() {
+        let answer = evaluate(host, principals, questions, request);
+        return Some(server::respond_at(answer, request.now));
+    }
     let (route, target) = target(request.path)?;
     let refused = |refusal| Some(server::respond_at(Err(refusal), request.now));
     if request.method != route.signature().0 {

@@ -36,7 +36,6 @@ use norn_testkit::{hegel::generators::integers, insta};
 use serde_json::{Value, json};
 
 const LINEAGE_KEY: [u8; 32] = [7; 32];
-
 const A: &str = "org_a";
 const ROLES: [&str; 4] = ["owner", "admin", "member", "viewer"];
 const ITEMS: &str = "/v1/objects/canon.Item";
@@ -143,15 +142,10 @@ struct Host {
 #[derive(Debug, PartialEq, Eq)]
 struct Answer {
     response: Response,
-
     calls: u64,
-
     engine: bool,
-
     resolves: u64,
-
     continued: bool,
-
     scheduled: bool,
 }
 
@@ -483,21 +477,18 @@ fn probes(route: Route, ids: &Ids) -> Vec<Probe> {
 }
 
 fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
-    let Ids {
-        kind,
-        object,
-        question,
-        ..
-    } = ids;
-    let action = ACTION;
+    let (kind, object, question) = (ids.kind, &ids.object, ids.question);
     let target = json!({"type": kind, "id": object});
     let trace = |q: Value| json!({"question": q, "lineageRef": object, "bucket": 0});
-    vec![
+    let mut tools = vec![
         ("norn_catalog", json!({})),
         ("norn_inbox", json!({})),
         ("norn_list_definitions", json!({})),
         ("norn_query_objects", json!({"type": kind})),
-        ("norn_get_object", target.clone()),
+        (
+            "norn_get_object",
+            json!({"type": kind, "id": object, "include": ["links", "findings", "lineage"]}),
+        ),
         ("norn_object_links", target.clone()),
         ("norn_trace_object", target.clone()),
         ("norn_profile_type", json!({"type": kind})),
@@ -526,9 +517,16 @@ fn mcp_tools(ids: &Ids) -> Vec<(&'static str, Value)> {
         ),
         (
             "norn_call_action",
-            json!({"action": action, "input": {"id": object}}),
+            json!({"action": ACTION, "input": {"id": object}}),
         ),
-    ]
+        ("norn_scenario", json!({"op": "fork", "name": "isolation"})),
+        ("norn_scenario", json!({"op": "list"})),
+    ];
+    tools.extend(
+        ["get", "diff", "propose", "discard"]
+            .map(|op| ("norn_scenario", json!({"op":op,"scenarioId":"scn-1"}))),
+    );
+    tools
 }
 
 fn mcp_probes(ids: &Ids) -> Vec<Probe> {
@@ -545,6 +543,7 @@ fn mcp_probes(ids: &Ids) -> Vec<Probe> {
             json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
         ),
         rpc("tools/list", json!({})),
+        rpc("ping", json!({})),
     ];
     for (name, arguments) in mcp_tools(ids) {
         rows.push(rpc(

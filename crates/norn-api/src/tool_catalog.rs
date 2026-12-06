@@ -12,19 +12,35 @@
 //!
 //! It is stamped onto that operation as `x-norn-tool`, so the published
 //! `OpenAPI` document carries the manifest;
-//! [`tool_operations`](crate::tool_catalog::tool_operations) returns the same
-//! operations for a host to build its MCP catalog from
+//! [`tool_operations`](crate::tool_catalog::tool_operations) projects the
+//! operations for a host to build its compact MCP catalog from
 //! (`norn_projections::tool_manifest`) without generating the whole document;
 //! and that catalog's titles are the labels Studio's Sidekick shows for each
 //! tool call. Nothing here grants anything: a call is the route's own
 //! request, decided again by its scope, policy and redaction.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
-use utoipa::Path;
 use utoipa::openapi::path::{HttpMethod, Operation, PathItem};
+use utoipa::{PartialSchema, Path, ToSchema};
 
 /// The `OpenAPI` operation extension that carries a route's tool.
 pub const TOOL_EXTENSION: &str = "x-norn-tool";
+
+/// Whether the hosted tool accepts a scenario ID for its execution world.
+#[must_use]
+pub fn supports_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "norn_call_action"
+            | "norn_query_objects"
+            | "norn_get_object"
+            | "norn_answer"
+            | "norn_evaluate"
+            | "norn_optimize"
+    )
+}
 
 /// One route and the tool declared over it.
 struct Declared {
@@ -401,9 +417,219 @@ fn stamp(operation: &mut Operation, tool: &Value) {
         .insert(TOOL_EXTENSION.to_owned(), tool.clone());
 }
 
-/// The route-backed tools as `OpenAPI` path items, `{path: {method:
-/// operation}}`, each operation as the route declares it with its tool
-/// stamped on: the input `norn_projections::tool_manifest` reads.
+fn add_argument(tool: &mut Value, name: &str, schema: Value, location: &str) {
+    if let Some(properties) = tool
+        .pointer_mut("/inputSchema/properties")
+        .and_then(Value::as_object_mut)
+    {
+        properties.insert(name.to_owned(), schema);
+    }
+    if let Some(arguments) = tool.get_mut("arguments").and_then(Value::as_array_mut) {
+        arguments.push(if location == "body" {
+            json!({"name": name, "in": location, "encoding": "number"})
+        } else {
+            json!({"name": name, "in": location})
+        });
+    }
+}
+
+fn compact_schema(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    object.remove("$schema");
+    object.remove("title");
+    if let Some(reference) = object.get_mut("$ref")
+        && let Some(name) = reference
+            .as_str()
+            .and_then(|path| path.strip_prefix("#/components/schemas/"))
+    {
+        *reference = json!(format!("#/$defs/{name}"));
+    }
+    if let Some(description) = object.get_mut("description")
+        && let Some(hint) = description.as_str()
+    {
+        *description = json!(hint.lines().next().unwrap_or_default());
+    }
+    for key in ["properties", "$defs"] {
+        if let Some(children) = object.get_mut(key).and_then(Value::as_object_mut) {
+            children.values_mut().for_each(compact_schema);
+        }
+    }
+    for key in ["additionalProperties", "items"] {
+        if let Some(child) = object.get_mut(key) {
+            compact_schema(child);
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+        if let Some(children) = object.get_mut(key).and_then(Value::as_array_mut) {
+            children.iter_mut().for_each(compact_schema);
+        }
+    }
+}
+
+fn schema_shape() -> serde_json::Error {
+    serde_json::Error::io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "invalid hosted tool declaration",
+    ))
+}
+
+fn object_at<'a>(
+    value: &'a mut Value,
+    path: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, serde_json::Error> {
+    value
+        .pointer_mut(path)
+        .and_then(Value::as_object_mut)
+        .ok_or_else(schema_shape)
+}
+
+fn question_schema(tool: &mut Value) -> Result<(), serde_json::Error> {
+    let mut schema = serde_json::to_value(norn_ir::question_ir_schema())?;
+    compact_schema(&mut schema);
+    if let Some(definitions) = schema
+        .as_object_mut()
+        .and_then(|object| object.remove("$defs"))
+    {
+        object_at(tool, "/inputSchema")?.insert("$defs".to_owned(), definitions);
+    }
+    object_at(tool, "/inputSchema/properties")?.insert("question".to_owned(), schema);
+    Ok(())
+}
+
+fn optimization_schema(tool: &mut Value) -> Result<(), serde_json::Error> {
+    use crate::optimize_routes::{self as optimize, OptimizeRequest};
+
+    let mut definitions = Vec::new();
+    OptimizeRequest::schemas(&mut definitions);
+    let mut schema = serde_json::to_value(<OptimizeRequest as PartialSchema>::schema())?;
+    let definitions = serde_json::to_value(definitions.into_iter().collect::<BTreeMap<_, _>>())?;
+    object_at(&mut schema, "")?.insert("$defs".to_owned(), definitions);
+    compact_schema(&mut schema);
+    object_at(&mut schema, "/properties/kind")?.insert(
+        "enum".to_owned(),
+        json!([
+            "lp",
+            "milp",
+            "lexicographic",
+            "lexicographic_milp",
+            "economics",
+            null
+        ]),
+    );
+    for (name, max) in [
+        ("variables", optimize::MAX_HTTP_VARIABLES),
+        ("constraints", optimize::MAX_HTTP_CONSTRAINTS),
+        ("stages", optimize::MAX_HTTP_STAGES),
+        ("cvarConstraints", optimize::MAX_HTTP_CVAR_CONSTRAINTS),
+    ] {
+        object_at(&mut schema, &format!("/properties/{name}"))?
+            .insert("maxItems".to_owned(), json!(max));
+    }
+    let arguments = tool
+        .get("arguments")
+        .and_then(Value::as_array)
+        .ok_or_else(schema_shape)?;
+    object_at(&mut schema, "/properties")?.retain(|name, _| {
+        arguments
+            .iter()
+            .any(|arg| arg.get("name").and_then(Value::as_str) == Some(name.as_str()))
+    });
+    object_at(&mut schema, "")?.insert(
+        "anyOf".to_owned(),
+        json!([
+            {"required": ["objective"]},
+            {"required": ["stages"]},
+            {"required": ["decisionEconomics"]}
+        ]),
+    );
+    object_at(tool, "")?.insert("inputSchema".to_owned(), schema);
+    Ok(())
+}
+
+fn hosted_tool(mut tool: Value) -> Result<Value, serde_json::Error> {
+    for property in object_at(&mut tool, "/inputSchema/properties")?.values_mut() {
+        *property = match property.get("x-norn-domain").and_then(Value::as_str) {
+            Some("objectType") => {
+                json!({"type": "string", "description": "Object type name from norn_catalog."})
+            }
+            Some("question") => {
+                json!({"type": "string", "description": "Admitted question name from norn_catalog."})
+            }
+            _ => continue,
+        };
+    }
+    match tool.get("name").and_then(Value::as_str).unwrap_or_default() {
+        "norn_catalog" | "norn_question_catalog" => {
+            for (field, hint) in [
+                ("search", "Case-insensitive substring in a name or ID."),
+                ("prefix", "Case-insensitive prefix of a name or ID."),
+            ] {
+                add_argument(
+                    &mut tool,
+                    field,
+                    json!({"type": "string", "description": hint}),
+                    "local",
+                );
+            }
+        }
+        "norn_get_object" => add_argument(
+            &mut tool,
+            "include",
+            json!({
+                "type": "array", "uniqueItems": true, "maxItems": 3,
+                "items": {"enum": ["links", "findings", "lineage"]},
+                "description": "Attach bounded sections from the corresponding record reads."
+            }),
+            "local",
+        ),
+        "norn_evaluate" => {
+            object_at(&mut tool, "")?.insert("description".to_owned(), json!("Admit and answer a question once. Choose metrics in norn_question_catalog. Scenario answers carry buckets under result."));
+            question_schema(&mut tool)?;
+        }
+        "norn_answer" => {
+            object_at(&mut tool, "")?.insert("description".to_owned(), json!("Answer an admitted question with its freshness. Scenario answers carry buckets under result. To trace a live answer, pass its lineageRef to norn_trace_answer."));
+        }
+        "norn_optimize" => optimization_schema(&mut tool)?,
+        _ => {}
+    }
+    let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+    let scenario = supports_scenario(name);
+    if matches!(name, "norn_trace_answer" | "norn_trace_evaluated") {
+        let location = if name == "norn_trace_answer" {
+            "query"
+        } else {
+            "body"
+        };
+        for (field, hint) in [
+            ("knownAsOf", "Answer's knowledge revision. Pair with nowMs."),
+            (
+                "nowMs",
+                "Answer's clock in milliseconds. Pair with knownAsOf.",
+            ),
+        ] {
+            add_argument(
+                &mut tool,
+                field,
+                json!({"type": "integer", "minimum": 0, "description": hint}),
+                location,
+            );
+        }
+    }
+    if scenario {
+        add_argument(
+            &mut tool,
+            "scenarioId",
+            json!({"type": "string", "description": "Run in this scenario instead of live."}),
+            "local",
+        );
+    }
+    Ok(tool)
+}
+
+/// The hosted route-backed tools as `OpenAPI` path items, projected with
+/// compact MCP inputs. The published HTTP manifest remains stable.
 ///
 /// # Errors
 /// Returns a serialization failure.
@@ -411,7 +637,7 @@ pub fn tool_operations() -> Result<Value, serde_json::Error> {
     let mut paths = serde_json::Map::new();
     for declared in declarations() {
         let mut operation = (declared.operation)();
-        stamp(&mut operation, &declared.tool);
+        stamp(&mut operation, &hosted_tool(declared.tool)?);
         let operation = serde_json::to_value(operation)?;
         let item = paths
             .entry((declared.path)())
