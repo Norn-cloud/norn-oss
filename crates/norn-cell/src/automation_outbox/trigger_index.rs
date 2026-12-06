@@ -134,7 +134,7 @@ fn parse_watched_rule<'a>(
             "action" => TriggerMatcher::Action {
                 action_id: field("actionId")?.to_owned(),
             },
-            _ => return Err(invalid("event trigger")),
+            _other => return Err(invalid("event trigger")),
         },
         "lifecycle_entered" => TriggerMatcher::LifecycleEntered {
             property: field("property")?.to_owned(),
@@ -147,7 +147,7 @@ fn parse_watched_rule<'a>(
                 .ok_or_else(|| invalid("durationMs"))?;
             return Ok(None);
         }
-        _ => return Err(invalid("trigger kind")),
+        _other => return Err(invalid("trigger kind")),
     };
     Ok(enabled.then(|| {
         (

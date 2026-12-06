@@ -454,7 +454,7 @@ fn bucket_delta(
                 c.checked_sub(b)
                     .ok_or_else(|| refused("core.compute.bound_exceeded"))?,
             ),
-            _ => None,
+            (None, Some(_) | None) | (Some(_), None) => None,
         },
         (None, Some(cand)) if cand.totals.len() == 1 => cand.value,
         (Some(base), None) if base.totals.len() == 1 => match base.value {
@@ -465,7 +465,7 @@ fn bucket_delta(
             ),
             None => None,
         },
-        _ => None,
+        (None, Some(_) | None) | (Some(_), None) => None,
     };
 
     Ok(WorldCompareDelta {

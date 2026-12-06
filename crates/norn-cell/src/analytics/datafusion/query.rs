@@ -299,7 +299,9 @@ pub(super) fn type_filters(scope: &Scope, filters: &[Filter]) -> Outcome<Vec<Typ
                         Dec::cast(text, scale)
                             .ok_or_else(|| engine_error("a literal out of range"))?,
                     ),
-                    _ => return Err(refusal(UNSUPPORTED, "a literal of another kind")),
+                    (Literal::Text(_) | Literal::Bool(_) | Literal::Number(_), _) => {
+                        return Err(refusal(UNSUPPORTED, "a literal of another kind"));
+                    }
                 },
                 Test::Instant { secs, nanos } => {
                     Typed::Instant(*secs, i32::try_from(*nanos).unwrap_or(i32::MAX))
@@ -323,12 +325,12 @@ pub(super) fn filters_hold(filters: &[TypedFilter], cells: &[Cell]) -> (bool, bo
     let and = |a: Option<bool>, b: Option<bool>| match (a, b) {
         (Some(false), _) | (_, Some(false)) => Some(false),
         (Some(true), Some(true)) => Some(true),
-        _ => None,
+        (None, None | Some(true)) | (Some(true), None) => None,
     };
     let or = |a: Option<bool>, b: Option<bool>| match (a, b) {
         (Some(true), _) | (_, Some(true)) => Some(true),
         (Some(false), Some(false)) => Some(false),
-        _ => None,
+        (None, None | Some(false)) | (Some(false), None) => None,
     };
     let mut holds = Some(true);
     let mut refuse = Some(false);
@@ -432,13 +434,24 @@ pub(super) fn check_link(tenant: &Tenant, scope: &Scope, link: &TimeLink) -> Out
     Ok(())
 }
 
-/// One row's linked time: exactly one live edge to an object current then
-/// (`one`), more than one edge (`many`), and the target's instant.
+/// One row's linked time: no live edge to a current target (`None`),
+/// exactly one live edge (`One`), or more than one live edge (`Many`).
 #[derive(Debug, Clone, Default)]
-pub(super) struct Linked {
-    pub one: bool,
-    pub many: bool,
-    pub time: Option<Cell>,
+pub(super) enum Linked {
+    #[default]
+    None,
+    One(Cell),
+    Many(Option<Cell>),
+}
+
+impl Linked {
+    pub(super) const fn time(&self) -> Option<&Cell> {
+        match self {
+            Self::None => None,
+            Self::One(cell) => Some(cell),
+            Self::Many(cell) => cell.as_ref(),
+        }
+    }
 }
 
 /// The linked time of every source identity, from one catalog snapshot.
@@ -484,15 +497,17 @@ pub(super) fn linked_times(
     Ok(edges
         .into_iter()
         .map(|(source, (count, first))| {
-            let found = targets.get(&first);
-            (
-                source,
-                Linked {
-                    one: count == 1 && found.is_some(),
-                    many: count > 1,
-                    time: found.cloned(),
-                },
-            )
+            let found = targets.get(&first).cloned();
+            let linked = if count > 1 {
+                Linked::Many(found)
+            } else if count == 1
+                && let Some(cell) = found
+            {
+                Linked::One(cell)
+            } else {
+                Linked::None
+            };
+            (source, linked)
         })
         .collect())
 }

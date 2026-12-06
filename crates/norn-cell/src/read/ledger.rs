@@ -65,7 +65,7 @@ impl LedgerEntry {
                 "from" => self.event.get("from"),
                 "to" => self.event.get("to"),
             },
-            _ => self.event.clone(),
+            Some(_) | None => self.event.clone(),
         };
         if let Some(object) = event.as_object_mut() {
             object.remove("causality");
@@ -143,7 +143,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         self.check_ledger(after)?;
         match i64::try_from(after) {
             Ok(after) if after < MAX_SAFE_INTEGER => {}
-            _ => return Ok(Vec::new()),
+            Ok(_) | Err(_) => return Ok(Vec::new()),
         }
         self.ledger_range(after.saturating_add(1), Some(limit))
     }
@@ -1126,7 +1126,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             if receipt.body.ledger_head != prev {
                 return Err(corrupt("receipt head does not match the ledger"));
             }
-            if let Some(requests) = &receipt.body.quantity {
+            if let Some(requests) = receipt.body.quantity.as_ref() {
                 if receipt.body.event_count
                     < u64::try_from(requests.len())
                         .map_err(|_range| norn_kernel::quantity::QuantityError::Corrupt)?

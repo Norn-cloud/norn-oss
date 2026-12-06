@@ -44,8 +44,10 @@ pub(super) fn reconcile_object_columns<E: SqlEngine>(
             &context,
             &old.columns,
             &new.columns,
-            old.has_overflow,
-            new.has_overflow,
+            OverflowTransition {
+                previous: OverflowPresence::from_flag(old.has_overflow),
+                candidate: OverflowPresence::from_flag(new.has_overflow),
+            },
             mode,
         )?;
     }
@@ -79,12 +81,32 @@ pub(super) fn reconcile_link_columns<E: SqlEngine>(
             &context,
             &old.columns,
             &new.columns,
-            old.has_overflow,
-            new.has_overflow,
+            OverflowTransition {
+                previous: OverflowPresence::from_flag(old.has_overflow),
+                candidate: OverflowPresence::from_flag(new.has_overflow),
+            },
             mode,
         )?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum OverflowPresence {
+    Absent,
+    Present,
+}
+
+impl OverflowPresence {
+    const fn from_flag(present: bool) -> Self {
+        if present { Self::Present } else { Self::Absent }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OverflowTransition {
+    previous: OverflowPresence,
+    candidate: OverflowPresence,
 }
 
 #[allow(
@@ -97,8 +119,7 @@ fn reconcile_columns<E: SqlEngine>(
     context: &DefaultContext<'_>,
     previous: &[PropertyColumn],
     candidate_columns: &[PropertyColumn],
-    previous_overflow: bool,
-    candidate_overflow: bool,
+    overflow: OverflowTransition,
     mode: MigrationMode,
 ) -> Result<(), CellError> {
     let owner = context.owner;
@@ -138,7 +159,7 @@ fn reconcile_columns<E: SqlEngine>(
         .filter(|column| column.column.is_none())
         .collect();
     for column in &added_overflow {
-        if !candidate_overflow {
+        if matches!(overflow.candidate, OverflowPresence::Absent) {
             return Err(refused(format!(
                 "property `{}` cannot be migrated through a missing overflow column",
                 column.property.as_str()
@@ -164,7 +185,7 @@ fn reconcile_columns<E: SqlEngine>(
             &keys,
             &added_overflow,
             context,
-            previous_overflow || mode == MigrationMode::Apply,
+            matches!(overflow.previous, OverflowPresence::Present) || mode == MigrationMode::Apply,
             mode,
         )?;
     }

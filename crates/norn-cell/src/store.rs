@@ -13,6 +13,13 @@
 //!
 //! The store makes no durability claim; its host engine owns those guarantees.
 
+mod optional_fields;
+pub(crate) use optional_fields::is_zero;
+pub use optional_fields::{
+    AtomicBackfillSpan, OccurrenceReadOverrides, QuantityIntentPin, ReceiptQuantityRequests,
+    ReceiptQuantityResults,
+};
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -835,7 +842,9 @@ fn layout_fields_match(
             }
             true
         }
-        _ => extracted == installed || previous.is_some_and(|value| value == installed),
+        (_extracted, _installed) => {
+            extracted == installed || previous.is_some_and(|value| value == installed)
+        }
     }
 }
 
@@ -879,7 +888,7 @@ fn layout_field_mode(path: &[String]) -> Option<LayoutFieldMode> {
         {
             Some(LayoutFieldMode::Exact)
         }
-        _ => None,
+        (_len, _member) => None,
     }
 }
 
@@ -902,7 +911,7 @@ fn settings_field_matches(extracted: &Value, previous: Option<&Value>, installed
                 installed_value,
             )
         }),
-        _ => false,
+        (None, _, _) | (Some(_), _, None) => false,
     }
 }
 
@@ -1429,8 +1438,8 @@ pub struct CommitBatch {
     pub quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
     /// Store-generated input fingerprint retained in committed batches.
     /// Caller-supplied values are ignored when deriving retry identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quantity_intent: Option<String>,
+    #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")]
+    pub quantity_intent: QuantityIntentPin,
     /// Whole-object writes, in order.
     #[serde(default)]
     pub writes: Vec<FactWriteRow>,
@@ -1467,8 +1476,8 @@ pub struct CommitBatch {
     pub marking_value_reads: Vec<norn_kernel::FactExpectation>,
     /// Additional occurrence inputs. Unauthenticated overrides are additive:
     /// every complete `marking_reads` entry remains in occurrence lineage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub marking_occurrence_reads: Option<Vec<norn_kernel::FactExpectation>>,
+    #[serde(default, skip_serializing_if = "OccurrenceReadOverrides::is_default")]
+    pub marking_occurrence_reads: OccurrenceReadOverrides,
     /// Immutable ledger inputs evaluated by this turn, separate from live
     /// optimistic reads. Zero denotes unresolved event attribution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1642,15 +1651,15 @@ pub struct ReceiptBody {
     pub request_hash: String,
     /// Typed quantity provenance, bound into the receipt hash. Legacy ordinary
     /// receipts omit this field regardless of their event type names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+    #[serde(default, skip_serializing_if = "ReceiptQuantityRequests::is_none")]
+    pub quantity: ReceiptQuantityRequests,
     /// Exact quantity result, derived under the transaction and hash bound.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quantity_result: Option<QuantityBatch<norn_kernel::quantity::QuantityResult>>,
+    #[serde(default, skip_serializing_if = "ReceiptQuantityResults::is_none")]
+    pub quantity_result: ReceiptQuantityResults,
     /// Store-computed fingerprint of complete original inputs and the pinned
     /// definitions version, before materialization.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quantity_intent: Option<String>,
+    #[serde(default, skip_serializing_if = "QuantityIntentPin::is_none")]
+    pub quantity_intent: QuantityIntentPin,
     /// The delivery consumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumed: Option<Consumption>,
@@ -1675,16 +1684,8 @@ pub struct ReceiptBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_pin: Option<crate::fork::ForkPin>,
     /// Inclusive closing `commit_seq` of an atomic install + backfill span.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub atomic_through: Option<u64>,
-}
-
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if requires a reference predicate"
-)]
-pub(crate) const fn is_zero(value: &u64) -> bool {
-    *value == 0
+    #[serde(default, skip_serializing_if = "AtomicBackfillSpan::is_none_ref")]
+    pub atomic_through: AtomicBackfillSpan,
 }
 
 /// A commit receipt: its body and the body's Norn1 hash.
@@ -2362,7 +2363,7 @@ impl<E: SqlEngine> CellStore<E> {
                     }
                 }
             }
-            _ => Err(CellError::LedgerCorrupt {
+            (true, false) | (false, true) => Err(CellError::LedgerCorrupt {
                 seq: 0,
                 reason: "definitions system tables are incomplete".to_owned(),
             }),
@@ -3326,7 +3327,7 @@ impl<E: SqlEngine> CellStore<E> {
             if let Some(input) = &quantity_input {
                 let pinned_version = prior_receipt.as_ref()
                     .map_or(version, |prior| prior.body.definitions_version);
-                reconciled.quantity_intent = Some(crate::quantity::retry_identity(input, pinned_version)?);
+                reconciled.quantity_intent = QuantityIntentPin::Pinned(crate::quantity::retry_identity(input, pinned_version)?);
             }
             if let Some(prior) = &prior_receipt && reconciled.quantity.is_some() {
                 reconciled.logical_time = prior.body.logical_time;
@@ -3509,11 +3510,14 @@ impl<E: SqlEngine> CellStore<E> {
             )?;
             let quantity_result = writer.apply_quantity()?;
             probe(CommitPoint::FactsApplied)?;
-            let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(
-                matches!(origin, CommitOrigin::Retained(_)),
-                matches!(origin, CommitOrigin::Host(_)),
-                mapping_proof,
-            ))?;
+            let guard_origin = match origin {
+                CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
+                CommitOrigin::Host(_) => crate::link_guard::CommitGuardOrigin::Host,
+                CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
+                    crate::link_guard::CommitGuardOrigin::DirectStore
+                }
+            };
+            let linked = writer.apply_links(crate::link_guard::LinkGuardMode::from_origin(guard_origin, mapping_proof))?;
             probe(CommitPoint::LinksApplied)?;
             crate::install_backfill::run_candidate_validator(
                 self.candidate_validator.get(), &writer, &self.mapping_plans,
@@ -3538,8 +3542,8 @@ impl<E: SqlEngine> CellStore<E> {
                 logical_time: effective_batch.logical_time,
                 idempotency_key: effective_batch.idempotency_key.clone(),
                 request_hash,
-                quantity: effective_batch.quantity.clone(),
-                quantity_result,
+                quantity: ReceiptQuantityRequests::from_option(effective_batch.quantity.clone()),
+                quantity_result: ReceiptQuantityResults::from_option(quantity_result),
                 quantity_intent: effective_batch.quantity_intent.clone(),
                 consumed: effective_batch.consumes.clone(),
                 written,
@@ -3575,9 +3579,9 @@ impl<E: SqlEngine> CellStore<E> {
                     })
                     .collect(),
                 fork_pin: self.fork.clone(),
-                atomic_through: if let CommitOrigin::Retained(r) = origin { r.receipt.body.atomic_through } else { None },
+                atomic_through: if let CommitOrigin::Retained(r) = origin { r.receipt.body.atomic_through } else { AtomicBackfillSpan::None },
             };
-            if let (Some(requests), Some(results)) = (&body.quantity, &body.quantity_result) {
+            if let (Some(requests), Some(results)) = (body.quantity.as_ref(), body.quantity_result.as_ref()) {
                 for (request, result) in requests.iter().zip(results.iter()) {
                     if let Some((id, reservation)) = &result.reservation
                         && reservation.status.is_open() {
@@ -3587,7 +3591,7 @@ impl<E: SqlEngine> CellStore<E> {
             }
             let receipt = writer.write_receipt(body)?;
             let record_storage_version = match origin {
-                CommitOrigin::Retained(record) => record.storage_version,
+                CommitOrigin::Retained(record) => record.storage_version.as_option(),
                 CommitOrigin::Host(_) | CommitOrigin::Current | CommitOrigin::Provisioning(..) => Some(crate::engine_release::STORAGE_VERSION),
             };
             let allow_dispute = matches!(origin, CommitOrigin::Retained(_)) || mapping_proof.is_some_and(crate::link_guard::VerifiedMappingProof::allows_dispute_resolution);

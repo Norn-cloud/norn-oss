@@ -51,7 +51,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                     cut.parse::<u64>()
                         .map_err(|error| format!("--through {cut}: {error}"))?,
                 ),
-                _ => return Err(USAGE.to_owned()),
+                _other => return Err(USAGE.to_owned()),
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -77,7 +77,7 @@ fn run(args: &[String]) -> Result<Value, String> {
                 },
             }))
         }
-        _ => Err(USAGE.to_owned()),
+        _other => Err(USAGE.to_owned()),
     }
 }
 

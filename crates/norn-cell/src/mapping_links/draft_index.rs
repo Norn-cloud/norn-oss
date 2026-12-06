@@ -3,6 +3,28 @@ use super::MappingCommit;
 use norn_kernel::{CommitModel, FactExpectation, FactKey};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimOrigin {
+    Retained,
+    Fresh,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DisputeState {
+    Clear,
+    Disputed,
+}
+
+impl DisputeState {
+    pub(super) const fn from_disputed(disputed: bool) -> Self {
+        if disputed {
+            Self::Disputed
+        } else {
+            Self::Clear
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DraftIndex {
     pub(super) writes: HashSet<FactKey>,

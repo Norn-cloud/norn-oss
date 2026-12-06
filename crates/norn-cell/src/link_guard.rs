@@ -66,21 +66,30 @@ pub(crate) enum LinkGuardMode {
     RetainedReplay,
 }
 
+/// Origin category of a commit transaction when selecting [`LinkGuardMode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitGuardOrigin {
+    /// Verified history replay (`restore`).
+    Retained,
+    /// Governed `CellHost` commit.
+    Host,
+    /// Direct low-level `CellStore` commit.
+    DirectStore,
+}
+
 impl LinkGuardMode {
     /// Select the link guard mode for a commit transaction.
     pub(crate) const fn from_origin(
-        is_retained: bool,
-        is_host: bool,
+        origin: CommitGuardOrigin,
         mapping_proof: Option<VerifiedMappingProof>,
     ) -> Self {
-        if is_retained {
-            Self::RetainedReplay
-        } else if !is_host {
-            Self::UncheckedStore
-        } else if let Some(proof) = mapping_proof {
-            Self::VerifiedMapping(proof)
-        } else {
-            Self::Host
+        match origin {
+            CommitGuardOrigin::Retained => Self::RetainedReplay,
+            CommitGuardOrigin::DirectStore => Self::UncheckedStore,
+            CommitGuardOrigin::Host => match mapping_proof {
+                Some(proof) => Self::VerifiedMapping(proof),
+                None => Self::Host,
+            },
         }
     }
 
@@ -115,7 +124,7 @@ pub(crate) fn verify_links<E: 'static, C, I, S: SqlEngine>(
         match event.get("op").and_then(norn_ir::RuntimeValue::as_str) {
             Some("dispute_resolved") => dispute_events.push(event),
             Some("observed_delete_superseded") => delete_audits = delete_audits.saturating_add(1),
-            _ => {}
+            Some(_) | None => {}
         }
     }
     let prepared_audits = commit
@@ -206,7 +215,7 @@ fn verify_dispute_resolution_links<E: 'static, C, I, S: SqlEngine>(
     let consumes_ok = match &commit.consumes {
         Some(norn_kernel::Consumed::Observation { id }) => is_pending && id.0 == dispute_id,
         None => !is_pending,
-        _ => false,
+        Some(norn_kernel::Consumed::Timer { .. } | norn_kernel::Consumed::Result { .. }) => false,
     };
     let mismatch = || CommitError::Host(CellError::MappingBundleMismatch);
     let [event] = dispute_events else {

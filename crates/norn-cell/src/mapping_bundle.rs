@@ -100,7 +100,7 @@ fn derivations_of(version: u32) -> Result<&'static [Derivation], CellError> {
     match version {
         1 => Ok(&[Derivation::V1DecimalText, Derivation::V1]),
         2 | crate::mapping_delete::DELETE_DERIVATION => Ok(&[Derivation::V2]),
-        _ => Err(mismatch()),
+        _other => Err(mismatch()),
     }
 }
 

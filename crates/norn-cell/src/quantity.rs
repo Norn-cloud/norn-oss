@@ -137,7 +137,7 @@ pub(crate) fn admission_boundary<S: SqlEngine>(
                     commit_seq: to_u64(row.get(1)?, "quantity boundary commit")?,
                 })
             }
-            _ => return Err(QuantityError::Corrupt.into()),
+            [_, _, ..] => return Err(QuantityError::Corrupt.into()),
         }
     };
     validate_boundary(engine, boundary)?;
@@ -266,7 +266,7 @@ fn check_expiry_timer_effects(batch: &CommitBatch) -> Result<(), CellError> {
 pub(crate) fn retry_input(batch: &CommitBatch) -> Result<norn_ir::RuntimeValue, CellError> {
     let mut input = batch.clone();
     input.logical_time = 0;
-    input.quantity_intent = None;
+    input.quantity_intent = crate::store::QuantityIntentPin::None;
     norn_ir::runtime::encode(&input).map_err(CellError::Encoding)
 }
 
@@ -696,7 +696,7 @@ fn verified_reversed<S: SqlEngine>(
             )?;
             Ok(true)
         }
-        _ => Err(QuantityError::Corrupt.into()),
+        [] | [_, _, ..] => Err(QuantityError::Corrupt.into()),
     }
 }
 

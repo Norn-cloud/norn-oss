@@ -64,21 +64,33 @@ struct Op {
     filters: Vec<TypedFilter>,
 }
 
+/// Whether a plan's window comes from the row itself or a time-link edge.
+#[derive(Clone, Copy)]
+enum TimeLinkMode {
+    Direct,
+    Linked,
+}
+
+/// Whether the question evaluates over a time range or an as-of snapshot.
+#[derive(Clone, Copy)]
+enum WindowEvaluation {
+    Range { start: (i64, u32), end: (i64, u32) },
+    AsOf,
+}
+
 /// A lowered question typed against its scope.
 struct Plan {
     filters: Vec<TypedFilter>,
     /// The window's column (`None`: the linked time).
     window: Option<usize>,
-    start: (i64, u32),
-    end: (i64, u32),
     dims: Vec<Dim>,
     ops: Vec<Op>,
-    linked: bool,
-    as_of: bool,
+    time_link: TimeLinkMode,
+    window_eval: WindowEvaluation,
 }
 
-fn instant_or_link(scope: &Scope, column: &str, linked: bool) -> Outcome<Option<usize>> {
-    if linked && column == TIME_LINK_COLUMN {
+fn instant_or_link(scope: &Scope, column: &str, mode: TimeLinkMode) -> Outcome<Option<usize>> {
+    if matches!(mode, TimeLinkMode::Linked) && column == TIME_LINK_COLUMN {
         return Ok(None);
     }
     let (index, found) = scope.column(column)?;
@@ -91,15 +103,19 @@ fn instant_or_link(scope: &Scope, column: &str, linked: bool) -> Outcome<Option<
 
 impl Plan {
     fn build(query: &Lowered, scope: &Scope) -> Outcome<Self> {
-        let linked = query.time_link.is_some();
-        let window = instant_or_link(scope, &query.window.column, linked)?;
+        let time_link = if query.time_link.is_some() {
+            TimeLinkMode::Linked
+        } else {
+            TimeLinkMode::Direct
+        };
+        let window = instant_or_link(scope, &query.window.column, time_link)?;
         let filters = query::type_filters(scope, &query.filters)?;
         let mut dims = Vec::new();
         for dimension in &query.dimensions {
             dims.push(match dimension {
                 Dimension::Period { .. } if query.as_of.is_some() => Dim::Label,
                 Dimension::Period { column, grain } => Dim::Period {
-                    index: instant_or_link(scope, column, linked).map_err(|_e| {
+                    index: instant_or_link(scope, column, time_link).map_err(|_e| {
                         refusal(UNSUPPORTED, "a period of a value that is not an instant")
                     })?,
                     grain: *grain,
@@ -130,17 +146,31 @@ impl Plan {
             }
             ops.push(Op { index, filters });
         }
+        let window_eval = if query.as_of.is_some() {
+            WindowEvaluation::AsOf
+        } else {
+            WindowEvaluation::Range {
+                start: query.window.start,
+                end: query.window.end,
+            }
+        };
         Ok(Self {
             filters,
             window,
-            start: query.window.start,
-            end: query.window.end,
             dims,
             ops,
-            linked,
-            as_of: query.as_of.is_some(),
+            time_link,
+            window_eval,
         })
     }
+}
+
+/// Exact-engine outcome for one projected row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectedStatus {
+    Accepted,
+    Unlinked,
+    Refused,
 }
 
 /// One projected row.
@@ -151,8 +181,7 @@ struct Projected {
     keys: Vec<GroupKey>,
     amounts: Vec<Option<i64>>,
     nulls: Vec<bool>,
-    refuse: bool,
-    unlinked: bool,
+    status: ProjectedStatus,
 }
 
 impl Projected {
@@ -176,70 +205,86 @@ fn at_or_after(key: Option<(i64, i32)>, (secs, nanos): (i64, u32), after: bool) 
     })
 }
 
+fn project_dim(
+    dim: &Dim,
+    row: &Row,
+    label: Option<&String>,
+    link: &Linked,
+    reach: bool,
+    refuse: &mut bool,
+) -> (Group, GroupKey) {
+    match dim {
+        Dim::Label => label.map_or((Group::Null, GroupKey::Null), |label| {
+            (Group::Text(label.clone()), GroupKey::Text(label.clone()))
+        }),
+        Dim::Period { index, grain } => {
+            let cell = index.map_or_else(
+                || link.time().cloned().unwrap_or(Cell::Null),
+                |index| row.cells.get(index).cloned().unwrap_or(Cell::Null),
+            );
+            *refuse |= reach && !cell.is_present();
+            cell.instant()
+                .map_or((Group::Null, GroupKey::Null), |(t, _)| {
+                    let day = period_start(t, *grain);
+                    (Group::Day(day), GroupKey::Period { grain: *grain, day })
+                })
+        }
+        Dim::Text { index, normalized } => row.cells.get(*index).and_then(Cell::as_str).map_or(
+            (Group::Null, GroupKey::Null),
+            |text| {
+                let normal = nfc(text);
+                let shown = if *normalized {
+                    normal.clone()
+                } else {
+                    text.to_owned()
+                };
+                (Group::Text(normal), GroupKey::Text(shown))
+            },
+        ),
+        Dim::Number(index) => match row.cells.get(*index) {
+            Some(Cell::Dec(value)) => (Group::Number(*value), GroupKey::Number(value.canonical())),
+            None | Some(Cell::Null | Cell::Text(_) | Cell::Bool(_) | Cell::Instant { .. }) => {
+                (Group::Null, GroupKey::Null)
+            }
+        },
+        Dim::Bool(index) => match row.cells.get(*index) {
+            Some(Cell::Bool(flag)) => (Group::Bool(*flag), GroupKey::Bool(*flag)),
+            None | Some(Cell::Null | Cell::Text(_) | Cell::Dec(_) | Cell::Instant { .. }) => {
+                (Group::Null, GroupKey::Null)
+            }
+        },
+    }
+}
+
 /// Project one base row (with its period label and linked time).
 fn project(plan: &Plan, row: &Row, label: Option<&String>, link: &Linked) -> Projected {
     let (q, question_refuses) = query::filters_hold(&plan.filters, &row.cells);
     let time = match plan.window {
         Some(index) => row.cells.get(index).cloned().unwrap_or(Cell::Null),
-        None => link.time.clone().unwrap_or(Cell::Null),
+        None => link.time().cloned().unwrap_or(Cell::Null),
     };
-    let reach = if plan.as_of {
-        q
-    } else {
-        q && time.is_present()
-            && at_or_after(time.instant(), plan.start, true)
-            && at_or_after(time.instant(), plan.end, false)
+    let (reach, mut refuse) = match plan.window_eval {
+        WindowEvaluation::AsOf => (q, question_refuses),
+        WindowEvaluation::Range { start, end } => {
+            let reach = q
+                && time.is_present()
+                && at_or_after(time.instant(), start, true)
+                && at_or_after(time.instant(), end, false);
+            let window_refuses = match plan.time_link {
+                TimeLinkMode::Linked => match link {
+                    Linked::One(_) => q && !time.is_present(),
+                    Linked::Many(_) => true,
+                    Linked::None => false,
+                },
+                TimeLinkMode::Direct => q && !time.is_present(),
+            };
+            (reach, question_refuses || window_refuses)
+        }
     };
-    let mut refuse = question_refuses;
-    if !plan.as_of {
-        refuse |= if plan.linked {
-            (q && link.one && !time.is_present()) || link.many
-        } else {
-            q && !time.is_present()
-        };
-    }
     let mut groups = Vec::new();
     let mut keys = Vec::new();
     for dim in &plan.dims {
-        let (group, key) = match dim {
-            Dim::Label => label.map_or((Group::Null, GroupKey::Null), |label| {
-                (Group::Text(label.clone()), GroupKey::Text(label.clone()))
-            }),
-            Dim::Period { index, grain } => {
-                let cell = index.map_or_else(
-                    || link.time.clone().unwrap_or(Cell::Null),
-                    |index| row.cells.get(index).cloned().unwrap_or(Cell::Null),
-                );
-                refuse |= reach && !cell.is_present();
-                cell.instant()
-                    .map_or((Group::Null, GroupKey::Null), |(t, _)| {
-                        let day = period_start(t, *grain);
-                        (Group::Day(day), GroupKey::Period { grain: *grain, day })
-                    })
-            }
-            Dim::Text { index, normalized } => row.cells.get(*index).and_then(Cell::as_str).map_or(
-                (Group::Null, GroupKey::Null),
-                |text| {
-                    let normal = nfc(text);
-                    let shown = if *normalized {
-                        normal.clone()
-                    } else {
-                        text.to_owned()
-                    };
-                    (Group::Text(normal), GroupKey::Text(shown))
-                },
-            ),
-            Dim::Number(index) => match row.cells.get(*index) {
-                Some(Cell::Dec(value)) => {
-                    (Group::Number(*value), GroupKey::Number(value.canonical()))
-                }
-                _ => (Group::Null, GroupKey::Null),
-            },
-            Dim::Bool(index) => match row.cells.get(*index) {
-                Some(Cell::Bool(flag)) => (Group::Bool(*flag), GroupKey::Bool(*flag)),
-                _ => (Group::Null, GroupKey::Null),
-            },
-        };
+        let (group, key) = project_dim(dim, row, label, link, reach, &mut refuse);
         groups.push(group);
         keys.push(key);
     }
@@ -248,8 +293,8 @@ fn project(plan: &Plan, row: &Row, label: Option<&String>, link: &Linked) -> Pro
     let mut unlinked = false;
     for op in &plan.ops {
         let (own, own_refuses) = query::filters_hold(&op.filters, &row.cells);
-        if plan.linked {
-            let none = q && !link.one && !link.many;
+        if matches!(plan.time_link, TimeLinkMode::Linked) {
+            let none = q && matches!(link, Linked::None);
             refuse |= none && own_refuses;
             unlinked |= none && own;
         }
@@ -264,6 +309,13 @@ fn project(plan: &Plan, row: &Row, label: Option<&String>, link: &Linked) -> Pro
         amounts.push(if pass { coefficient } else { None });
         nulls.push(pass && !cell.is_present());
     }
+    let status = if refuse {
+        ProjectedStatus::Refused
+    } else if unlinked {
+        ProjectedStatus::Unlinked
+    } else {
+        ProjectedStatus::Accepted
+    };
     Projected {
         id: row.id.clone(),
         v: row.v,
@@ -271,8 +323,7 @@ fn project(plan: &Plan, row: &Row, label: Option<&String>, link: &Linked) -> Pro
         keys,
         amounts,
         nulls,
-        refuse,
-        unlinked,
+        status,
     }
 }
 
@@ -311,7 +362,10 @@ fn projection(
             .map(|row| project(&plan, row, None, links.get(&row.id).unwrap_or(&none)))
             .collect()
     };
-    if rows.iter().any(|row| row.refuse) {
+    if rows
+        .iter()
+        .any(|row| row.status == ProjectedStatus::Refused)
+    {
         return Err(refusal(UNSUPPORTED, "a row is outside the bounded profile"));
     }
     Ok((rows, plan.dims.len()))
@@ -411,8 +465,12 @@ pub(super) fn evaluate(
     scope.verify_rows(&request.source, true)?;
     let excluded = scope.excluded_present();
     let (rows, _dims) = projection(engine, tenant, &scope, &request.query)?;
-    let unlinked =
-        u64::try_from(rows.iter().filter(|row| row.unlinked).count()).unwrap_or(u64::MAX);
+    let unlinked = u64::try_from(
+        rows.iter()
+            .filter(|row| row.status == ProjectedStatus::Unlinked)
+            .count(),
+    )
+    .unwrap_or(u64::MAX);
     let buckets = buckets(
         rows,
         request.query.operands.len(),
@@ -437,11 +495,20 @@ enum CompiledKey {
 }
 
 fn compile_group(group: &GroupKey, dims: usize) -> Outcome<Vec<CompiledKey>> {
-    let raw: &[GroupKey] = match (group, dims) {
-        (_, 0) => &[],
-        (GroupKey::Tuple(members), n) if n > 1 && members.len() == n => members.as_slice(),
-        (one, 1) => std::slice::from_ref(one),
-        _ => return Err(refusal(UNSUPPORTED, "a bucket of another shape")),
+    let raw: &[GroupKey] = match dims {
+        0 => &[],
+        1 => std::slice::from_ref(group),
+        n => match group {
+            GroupKey::Tuple(members) if members.len() == n => members.as_slice(),
+            GroupKey::Tuple(_)
+            | GroupKey::Null
+            | GroupKey::Bool(_)
+            | GroupKey::Number(_)
+            | GroupKey::Text(_)
+            | GroupKey::Period { .. } => {
+                return Err(refusal(UNSUPPORTED, "a bucket of another shape"));
+            }
+        },
     };
     raw.iter()
         .map(|key| match key {
@@ -478,7 +545,12 @@ fn matches_bucket(row: &Projected, wanted: &[CompiledKey]) -> Outcome<bool> {
                 | CompiledKey::Period(_),
                 Group::Null,
             ) => false,
-            _ => return Err(refusal(UNSUPPORTED, "a bucket of another kind")),
+            (CompiledKey::Bool(_), Group::Number(_) | Group::Text(_) | Group::Day(_))
+            | (CompiledKey::Number(_), Group::Bool(_) | Group::Text(_) | Group::Day(_))
+            | (CompiledKey::Text(_), Group::Bool(_) | Group::Number(_) | Group::Day(_))
+            | (CompiledKey::Period(_), Group::Bool(_) | Group::Number(_) | Group::Text(_)) => {
+                return Err(refusal(UNSUPPORTED, "a bucket of another kind"));
+            }
         };
     }
     Ok(matches)

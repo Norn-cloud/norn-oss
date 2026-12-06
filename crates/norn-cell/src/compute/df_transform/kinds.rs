@@ -69,7 +69,7 @@ pub(super) fn kind(ty: &Type) -> Result<Kind, CellError> {
     } else if let Type::Decimal { scale, .. } = ty {
         match u32::try_from(*scale) {
             Ok(scale) if scale <= MAX_SCALE => Ok(Kind::Decimal(scale)),
-            _ => unsupported(),
+            Ok(_) | Err(_) => unsupported(),
         }
     } else {
         unsupported()

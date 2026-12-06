@@ -82,7 +82,7 @@ impl ForkState {
             "discarded" => Ok(Self::Discarded),
             "expired" => Ok(Self::Expired),
             "promoted" => Ok(Self::Promoted),
-            _ => Err(CellError::Encoding(format!("invalid fork state `{raw}`"))),
+            _other => Err(CellError::Encoding(format!("invalid fork state `{raw}`"))),
         }
     }
 }
@@ -222,7 +222,7 @@ pub(crate) fn read_pin_unvalidated_state<E: SqlEngine>(
             PARENT_KEY => parent = Some(value),
             BASE_KEY => base = Some(value),
             HORIZON_KEY => main_horizon = Some(value),
-            _ => {}
+            _other => {}
         }
     }
     let (Some(world), Some(parent), Some(base), Some(main_horizon)) =

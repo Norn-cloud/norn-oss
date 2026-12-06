@@ -136,7 +136,7 @@ impl<R: Read> Thrift<R> {
             12 => self.walk(depth, &mut |thrift, _, kind, depth| {
                 thrift.skip_value(kind, depth)
             }),
-            _ => Err(malformed()),
+            _other => Err(malformed()),
         }
     }
 
@@ -226,12 +226,12 @@ impl<R: Read> Thrift<R> {
                     }
                 })
             }
-            _ => thrift.skip_value(kind, depth),
+            _other => thrift.skip_value(kind, depth),
         })?;
         header.rows = match header.kind {
             DATA_PAGE => v1_rows,
             DATA_PAGE_V2 => v2_rows,
-            _ => None,
+            _other => None,
         };
         if header.uncompressed < 0 || header.compressed < 0 || header.rows.is_some_and(|r| r < 0) {
             return Err(malformed());
@@ -300,7 +300,7 @@ fn chunk_pages(
                 }
             }
             INDEX_PAGE => {}
-            _ => return Err(malformed()),
+            _other => return Err(malformed()),
         }
         thrift.skip(u64::try_from(header.compressed).map_err(|_e| malformed())?)?;
     }

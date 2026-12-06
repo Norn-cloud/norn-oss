@@ -643,7 +643,7 @@ fn assemble_row(
         [n, d] => Some(decimal(
             math::ratio(*n, *d).ok_or_else(|| refused("core.compute.bound_exceeded"))?,
         )?),
-        _ => return Err(refused(UNSUPPORTED_ENGINE)),
+        [] | [_, _, _, ..] => return Err(refused(UNSUPPORTED_ENGINE)),
     };
     let null_counts = if bucket.nulls.iter().any(|n| *n > 0) {
         bucket.nulls.clone()

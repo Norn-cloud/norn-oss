@@ -160,7 +160,7 @@ pub(super) fn link_candidate_page_sql(
                     table_greater,
                     format!("{same_table} AND \"{column}\" > {second}"),
                 ],
-                _ => {
+                (LinkDirection::Out | LinkDirection::In, None) | (LinkDirection::Both, _) => {
                     return Err(CellError::OutOfRange(
                         "link locator endpoint order is required",
                     ));
@@ -296,7 +296,7 @@ pub(super) fn link_locator_endpoint_order<E: SqlEngine>(
         -1 => Ok(Ordering::Less),
         0 => Ok(Ordering::Equal),
         1 => Ok(Ordering::Greater),
-        _ => Err(CellError::OutOfRange("link candidate order")),
+        _other => Err(CellError::OutOfRange("link candidate order")),
     }
 }
 
@@ -661,7 +661,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             }
             let current = match self.link_version_row(world, &table.table, source, target)? {
                 Some((current, written)) if self.canonical_type(&written) == target_root => current,
-                _ => 0,
+                Some(_) | None => 0,
             };
             version = Some(version.map_or(current, |known: u64| known.max(current)));
         }
@@ -1082,8 +1082,8 @@ impl<E: SqlEngine> StoreReader<'_, E> {
         mut budget: Option<&mut DecodeBudget>,
     ) -> Result<Vec<u64>, CellError> {
         self.check_live()?;
-        let mut recorded = Vec::with_capacity(links.len());
-        let mut versions = Vec::new();
+        let (mut recorded, mut versions) = (Vec::with_capacity(links.len()), Vec::new());
+        let unavailable = || CellError::OutOfRange("link creation unavailable");
         for link in links {
             if let Some(budget) = budget.as_deref_mut() {
                 if budget.rows == 0 || !budget.charge(64) {
@@ -1104,12 +1104,12 @@ impl<E: SqlEngine> StoreReader<'_, E> {
                 }
                 Some((None, Some(1))) | None => {
                     if evidence.is_none() && link.version != 1 {
-                        return Err(CellError::OutOfRange("link creation unavailable"));
+                        return Err(unavailable());
                     }
                     recorded.push(None);
                     versions.push((link, 1));
                 }
-                _ => return Err(CellError::OutOfRange("link creation unavailable")),
+                Some((None, Some(_) | None)) => return Err(unavailable()),
             }
         }
         let commits = self.link_creation_commit_map(world, &versions, budget)?;
@@ -1119,7 +1119,7 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             .map(|(link, recorded)| {
                 recorded
                     .or_else(|| commits.get(&link_receipt_identity(link, 1)).copied())
-                    .ok_or(CellError::OutOfRange("link creation unavailable"))
+                    .ok_or_else(unavailable)
             })
             .collect()
     }

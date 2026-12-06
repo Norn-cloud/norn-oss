@@ -179,9 +179,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             .apply_quantity()
             .map_err(CellError::into_commit_error)?;
         let linked = writer
-            .apply_links(crate::link_guard::LinkGuardMode::from_origin(
-                false, true, None,
-            ))
+            .apply_links(crate::link_guard::LinkGuardMode::Host)
             .map_err(CellError::into_commit_error)?;
         run_candidate_validator(
             self.candidate_validator,
@@ -244,8 +242,8 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             logical_time: batch.logical_time,
             idempotency_key: batch.idempotency_key.clone(),
             request_hash,
-            quantity: batch.quantity.clone(),
-            quantity_result,
+            quantity: crate::store::ReceiptQuantityRequests::from_option(batch.quantity.clone()),
+            quantity_result: crate::store::ReceiptQuantityResults::from_option(quantity_result),
             quantity_intent: batch.quantity_intent.clone(),
             consumed: None,
             written,
@@ -256,7 +254,7 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
             enqueued: Vec::new(),
             scheduled: Vec::new(),
             fork_pin: self.fork.cloned(),
-            atomic_through: self.atomic_through,
+            atomic_through: crate::store::AtomicBackfillSpan::from_option(self.atomic_through),
         })
     }
 }

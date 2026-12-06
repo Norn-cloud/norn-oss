@@ -1273,7 +1273,7 @@ fn request_hash(body: &DecideRequest) -> Result<String, Refusal> {
 
 /// Who resolved, in the caller's words.
 fn by(row: &DecisionRow, actor: &str) -> Option<String> {
-    row.resolved.decided_by.as_deref().map(|decider| {
+    row.resolved.decided_by().map(|decider| {
         if decider == actor {
             "you".to_owned()
         } else {
@@ -1538,9 +1538,11 @@ fn decided_resolution(
         resolution: Resolution::Decided,
         choice: Some(body.choice.clone()),
         note: body.note.clone(),
-        decided_by: Some(actor.to_owned()),
-        idempotency_key: Some(body.idempotency_key.clone()),
-        request_hash: Some(request_hash(body)?),
+        attribution: Some(norn_cell::decision_ledger::DecisionAttribution {
+            decided_by: Some(actor.to_owned()),
+            idempotency_key: Some(body.idempotency_key.clone()),
+            request_hash: Some(request_hash(body)?),
+        }),
     })
 }
 
@@ -1554,9 +1556,7 @@ fn expired_resolution(decision: &OpenDecision, run_id: String) -> DecisionResolv
         resolution: Resolution::Expired,
         choice: None,
         note: None,
-        decided_by: None,
-        idempotency_key: None,
-        request_hash: None,
+        attribution: None,
     }
 }
 
@@ -1746,9 +1746,9 @@ fn resolved_answer<E: SqlEngine>(
     else {
         return Err(Box::from(not_found()));
     };
-    let own = row.resolved.decided_by.as_deref() == Some(reader.actor);
-    if own && row.resolved.idempotency_key.as_deref() == Some(body.idempotency_key.as_str()) {
-        return if row.resolved.request_hash.as_deref() == Some(request_hash(body)?.as_str()) {
+    let own = row.resolved.decided_by() == Some(reader.actor);
+    if own && row.resolved.idempotency_key() == Some(body.idempotency_key.as_str()) {
+        return if row.resolved.request_hash() == Some(request_hash(body)?.as_str()) {
             let approved = (row.resolved.choice.as_deref() == Some(crate::approvals::APPROVE)
                 && row
                     .resolved

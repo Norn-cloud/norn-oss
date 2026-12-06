@@ -457,7 +457,7 @@ async fn storage_v6_v7_v8_and_export_version_contracts() -> Result<(), Box<dyn s
         if s == 4 {
             assert_eq!(r.storage_version, Some(STORAGE_VERSION));
         }
-        r.storage_version = Some(STORAGE_VERSION + 1);
+        r.storage_version = norn_cell::export::ExportStorageVersion::Version(STORAGE_VERSION + 1);
         r.previous = prev;
         prev = r.hash()?;
         nexp.append(&r).await?;

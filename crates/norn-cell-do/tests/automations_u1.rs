@@ -590,7 +590,7 @@ mod cases {
         );
         let audited = checked(automation_triggers_for_commit(host, trigger_commit_seq))?;
         assert_eq!(audited.len(), 1, "{audited:?}");
-        assert_eq!(audited[0].voided_commit_seq, Some(retired_seq));
+        assert_eq!(audited[0].voided_commit_seq(), Some(retired_seq));
 
         let second_write = shared.call(
             "POST",

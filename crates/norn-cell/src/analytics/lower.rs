@@ -158,7 +158,15 @@ fn filter(plan: &QuestionPlan, filter: &MetricFilter) -> Result<Filter, CellErro
         {
             Test::Equals(Literal::Number(number.canonical()))
         }
-        _ => Test::NeverPresent,
+        (
+            ColumnKind::Text
+            | ColumnKind::Integer
+            | ColumnKind::Decimal { .. }
+            | ColumnKind::Boolean
+            | ColumnKind::Date
+            | ColumnKind::Opaque,
+            _,
+        ) => Test::NeverPresent,
     };
     Ok(Filter {
         column: column.to_owned(),
@@ -198,7 +206,7 @@ fn as_of(plan: &QuestionPlan, window: &Window) -> Result<AsOf, CellError> {
             norn_checker::metric::compute::contribution::periods(window.start, window.end, grain)
                 .map_err(|_bound| refused())?
         }
-        _ => return Err(refused()),
+        [_] | [_, _, ..] => return Err(refused()),
     };
     Ok(AsOf {
         column: window.column.clone(),
@@ -270,7 +278,7 @@ pub fn lower(plan: &QuestionPlan) -> Result<Lowered, CellError> {
                         column: TIME_LINK_COLUMN.to_owned(),
                         grain: grain_of(grain),
                     }),
-                    _ => Err(refused()),
+                    (false, _) | (true, None) => Err(refused()),
                 };
             }
             let column = dimension.path.property.as_str();

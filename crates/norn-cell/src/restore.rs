@@ -111,7 +111,7 @@ impl CellStore<NativeEngine> {
             let record = spool.read(seq)?;
             crate::fork_evidence::verify_main_export_record(&record)?;
             crate::engine_release::admit_export(
-                record.storage_version,
+                record.storage_version.as_option(),
                 crate::engine_release::THIS_ENGINE,
             )?;
         }

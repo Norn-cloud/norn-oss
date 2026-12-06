@@ -26,7 +26,12 @@ fn check_restatement_markings<E: SqlEngine>(
     slices: &[(QuestionPlan, String)],
 ) -> Result<(), CellError> {
     for (plan, world) in slices {
-        if let Some(marked) = reader.check_question_markings(plan, world, true, false)? {
+        if let Some(marked) = reader.check_question_markings(
+            plan,
+            world,
+            crate::read::QuestionMarkingScope::Historical,
+            crate::read::MarkingCatalogHint::Unknown,
+        )? {
             return Err(match marked {
                 crate::MarkedQuestionPath::History { .. } => refused("question.marked_history"),
                 crate::MarkedQuestionPath::Live { .. } => refused("question.refused"),
@@ -89,24 +94,183 @@ pub struct RestatementSlice<'a> {
     /// Inclusive authenticated knowledge coordinate.
     pub cutoff: KnowledgeCutoff,
 }
-/// Exact dry-run difference; numeric membership stays separate from enrichment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RestatementDelta {
-    /// Previous interpretation, mapping and source frontier, when present.
-    pub previous_query: Option<String>,
+/// Previous slice interpretation, pins, and frontier carried by a [`RestatementDelta`].
+///
+/// All five coordinates appear together whenever a prior generation existed,
+/// keeping half-populated prior slice references unrepresentable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousRestatementSlice {
+    /// Previous interpretation, mapping and source frontier.
+    pub query: String,
     /// Previous admitted definition pin.
-    pub previous_definition: Option<String>,
+    pub definition: String,
     /// Previous mapping pin.
-    pub previous_mapping: Option<String>,
+    pub mapping: String,
     /// Inclusive old source frontier.
-    pub previous_frontier: Option<u64>,
+    pub frontier: u64,
     /// Inclusive previous knowledge clock, paired with the source frontier.
-    pub previous_knowledge_time_ms: Option<u64>,
+    pub knowledge_time_ms: u64,
+}
+
+/// Exact dry-run difference; numeric membership stays separate from enrichment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestatementDelta {
+    /// Previous slice pins and frontier, when a prior generation existed.
+    pub previous: Option<PreviousRestatementSlice>,
     /// Exact old buckets, including versioned numeric contributions to retract.
     pub retract: BTreeMap<String, QueryRow>,
     /// Exact replacement buckets; unchanged contributions retain their identities.
     pub replace: BTreeMap<String, QueryRow>,
+}
+
+impl Serialize for RestatementDelta {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut state = serializer.serialize_struct("RestatementDelta", 7)?;
+        state.serialize_field(
+            "previousQuery",
+            &self.previous.as_ref().map(|prev| prev.query.as_str()),
+        )?;
+        state.serialize_field(
+            "previousDefinition",
+            &self.previous.as_ref().map(|prev| prev.definition.as_str()),
+        )?;
+        state.serialize_field(
+            "previousMapping",
+            &self.previous.as_ref().map(|prev| prev.mapping.as_str()),
+        )?;
+        state.serialize_field(
+            "previousFrontier",
+            &self.previous.as_ref().map(|prev| prev.frontier),
+        )?;
+        state.serialize_field(
+            "previousKnowledgeTimeMs",
+            &self.previous.as_ref().map(|prev| prev.knowledge_time_ms),
+        )?;
+        state.serialize_field("retract", &self.retract)?;
+        state.serialize_field("replace", &self.replace)?;
+        state.end()
+    }
+}
+
+const DELTA_FIELDS: &[&str] = &[
+    "previousQuery",
+    "previousDefinition",
+    "previousMapping",
+    "previousFrontier",
+    "previousKnowledgeTimeMs",
+    "retract",
+    "replace",
+];
+
+fn set_unique_delta<T, E: serde::de::Error>(
+    slot: &mut Option<T>,
+    field: &'static str,
+    value: T,
+) -> Result<(), E> {
+    if slot.replace(value).is_some() {
+        return Err(serde::de::Error::duplicate_field(field));
+    }
+    Ok(())
+}
+
+struct DeltaVisitor;
+
+impl<'de> serde::de::Visitor<'de> for DeltaVisitor {
+    type Value = RestatementDelta;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("struct RestatementDelta")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        use serde::de;
+        let mut previous_query: Option<Option<String>> = None;
+        let mut previous_definition: Option<Option<String>> = None;
+        let mut previous_mapping: Option<Option<String>> = None;
+        let mut previous_frontier: Option<Option<u64>> = None;
+        let mut previous_knowledge_time_ms: Option<Option<u64>> = None;
+        let mut retract = None;
+        let mut replace = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "previousQuery" => {
+                    set_unique_delta(&mut previous_query, "previousQuery", map.next_value()?)?;
+                }
+                "previousDefinition" => set_unique_delta(
+                    &mut previous_definition,
+                    "previousDefinition",
+                    map.next_value()?,
+                )?,
+                "previousMapping" => {
+                    set_unique_delta(&mut previous_mapping, "previousMapping", map.next_value()?)?;
+                }
+                "previousFrontier" => set_unique_delta(
+                    &mut previous_frontier,
+                    "previousFrontier",
+                    map.next_value()?,
+                )?,
+                "previousKnowledgeTimeMs" => set_unique_delta(
+                    &mut previous_knowledge_time_ms,
+                    "previousKnowledgeTimeMs",
+                    map.next_value()?,
+                )?,
+                "retract" => set_unique_delta(&mut retract, "retract", map.next_value()?)?,
+                "replace" => set_unique_delta(&mut replace, "replace", map.next_value()?)?,
+                other => return Err(de::Error::unknown_field(other, DELTA_FIELDS)),
+            }
+        }
+        let previous_query =
+            previous_query.ok_or_else(|| de::Error::missing_field("previousQuery"))?;
+        let previous_definition =
+            previous_definition.ok_or_else(|| de::Error::missing_field("previousDefinition"))?;
+        let previous_mapping =
+            previous_mapping.ok_or_else(|| de::Error::missing_field("previousMapping"))?;
+        let previous_frontier =
+            previous_frontier.ok_or_else(|| de::Error::missing_field("previousFrontier"))?;
+        let previous_knowledge_time_ms = previous_knowledge_time_ms
+            .ok_or_else(|| de::Error::missing_field("previousKnowledgeTimeMs"))?;
+        let retract = retract.ok_or_else(|| de::Error::missing_field("retract"))?;
+        let replace = replace.ok_or_else(|| de::Error::missing_field("replace"))?;
+        let previous = match (
+            previous_query,
+            previous_definition,
+            previous_mapping,
+            previous_frontier,
+            previous_knowledge_time_ms,
+        ) {
+            (
+                Some(query),
+                Some(definition),
+                Some(mapping),
+                Some(frontier),
+                Some(knowledge_time_ms),
+            ) => Some(PreviousRestatementSlice {
+                query,
+                definition,
+                mapping,
+                frontier,
+                knowledge_time_ms,
+            }),
+            (None, None, None, None, None) => None,
+            (_q, _d, _m, _f, _t) => {
+                return Err(de::Error::custom(
+                    "partial previous restatement slice coordinates are invalid",
+                ));
+            }
+        };
+        Ok(RestatementDelta {
+            previous,
+            retract,
+            replace,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RestatementDelta {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_struct("RestatementDelta", DELTA_FIELDS, DeltaVisitor)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -201,13 +365,13 @@ fn decode(encoded: &str, digest: &str) -> Result<Option<Generation>, CellError> 
     Ok(Some(generation))
 }
 fn selected(values: &BTreeMap<String, RuntimeValue>) -> Result<(&str, &str), CellError> {
-    use super::restatement_state::{Phase, Selection, select};
+    use super::restatement_state::{Phase, Selection, SlotPresence, select};
     let phase = match text(values, "status")? {
         "building" => Phase::Building,
         "ready" => Phase::Ready,
         "approved" => Phase::Approved,
         "active" => Phase::Active,
-        _ => return Err(refused(INVALID)),
+        _other => return Err(refused(INVALID)),
     };
     let old = (text(values, "active")?, text(values, "active_digest")?);
     let new = (
@@ -216,8 +380,8 @@ fn selected(values: &BTreeMap<String, RuntimeValue>) -> Result<(&str, &str), Cel
     );
     match select(
         phase,
-        !old.0.is_empty() && !old.1.is_empty(),
-        !new.0.is_empty() && !new.1.is_empty(),
+        SlotPresence::from_populated(!old.0.is_empty() && !old.1.is_empty()),
+        SlotPresence::from_populated(!new.0.is_empty() && !new.1.is_empty()),
     ) {
         Some(Selection::Previous) => Ok(old),
         Some(Selection::Candidate) => Ok(new),
@@ -411,11 +575,13 @@ impl<E: SqlEngine> CellStore<E> {
             generation.deltas.insert(
                 slice.id.into(),
                 RestatementDelta {
-                    previous_query: old.map(|a| a.result.query_pin.clone()),
-                    previous_definition: old.map(|a| a.result.definition_pin.clone()),
-                    previous_mapping: old.map(|a| a.result.context.mapping_pin.clone()),
-                    previous_knowledge_time_ms: old.map(|a| a.knowledge_time_ms),
-                    previous_frontier: old.map(|a| a.result.known_as_of),
+                    previous: old.map(|a| PreviousRestatementSlice {
+                        query: a.result.query_pin.clone(),
+                        definition: a.result.definition_pin.clone(),
+                        mapping: a.result.context.mapping_pin.clone(),
+                        frontier: a.result.known_as_of,
+                        knowledge_time_ms: a.knowledge_time_ms,
+                    }),
                     retract: old.map_or_else(BTreeMap::new, |a| a.result.rows.clone()),
                     replace: answer.result.rows.clone(),
                 },

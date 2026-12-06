@@ -71,7 +71,7 @@ impl DisputeDecision {
             "accept-first" => Some(Self::AcceptFirst),
             "accept-second-as-correction" => Some(Self::AcceptSecondAsCorrection),
             "reject" => Some(Self::Reject),
-            _ => None,
+            _other => None,
         }
     }
 }
@@ -847,7 +847,10 @@ impl<S: SqlEngine> SqliteCell<ObservationEvent, RuntimeObject, RuntimeObject, S>
             .commit_admitted(
                 commit,
                 crate::host::CommitOptions {
-                    authorization: Some(&authorization),
+                    proofs: crate::host::CommitProofs {
+                        authorization: Some(&authorization),
+                        ..Default::default()
+                    },
                     references: &references,
                     dispute_resolve: Some(proof),
                     ..Default::default()

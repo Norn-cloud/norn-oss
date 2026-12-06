@@ -542,9 +542,14 @@ impl<E: SqlEngine> CellStore<E> {
         context: QueryContext,
         visible: VisibilityGate<'_, '_>,
     ) -> Result<Snapshot, CellError> {
-        self.question_snapshot_inner(plan, context, None, false, true, visible, |snapshot, _| {
-            Ok(snapshot)
-        })
+        self.question_snapshot_inner(
+            plan,
+            context,
+            None,
+            restatement_state::SnapshotAccess::Fork,
+            visible,
+            |s, _| Ok(s),
+        )
     }
     fn question_snapshot_at(
         &self,
@@ -553,9 +558,7 @@ impl<E: SqlEngine> CellStore<E> {
         cutoff: Option<crate::KnowledgeCutoff>,
         visible: VisibilityGate<'_, '_>,
     ) -> Result<Snapshot, CellError> {
-        self.question_snapshot_at_with(plan, context, cutoff, false, visible, |snapshot, _| {
-            Ok(snapshot)
-        })
+        self.question_snapshot_at_with(plan, context, cutoff, false, visible, |s, _| Ok(s))
     }
     /// The question's snapshot, read live or as of `cutoff`. An `answered`
     /// read is a live answer recomputed from the commit it was given at: its
@@ -575,7 +578,8 @@ impl<E: SqlEngine> CellStore<E> {
         visible: VisibilityGate<'_, '_>,
         consume: impl FnOnce(Snapshot, &mut DecodeBudget) -> Result<T, CellError>,
     ) -> Result<T, CellError> {
-        self.question_snapshot_inner(plan, context, cutoff, answered, false, visible, consume)
+        let access = restatement_state::SnapshotAccess::for_main(answered);
+        self.question_snapshot_inner(plan, context, cutoff, access, visible, consume)
     }
     #[allow(
         clippy::too_many_arguments,
@@ -587,12 +591,13 @@ impl<E: SqlEngine> CellStore<E> {
         plan: &QuestionPlan,
         context: QueryContext,
         cutoff: Option<crate::KnowledgeCutoff>,
-        answered: bool,
-        allow_fork: bool,
+        access: restatement_state::SnapshotAccess,
         visible: VisibilityGate<'_, '_>,
         consume: impl FnOnce(Snapshot, &mut DecodeBudget) -> Result<T, CellError>,
     ) -> Result<T, CellError> {
-        if !allow_fork && self.fork_pin().is_some() {
+        use restatement_state::SnapshotAccess;
+        let answered = matches!(access, SnapshotAccess::MainRecomputed);
+        if !matches!(access, SnapshotAccess::Fork) && self.fork_pin().is_some() {
             return Err(CellError::ForkInvalidWorld);
         }
         self.conn.transaction(|| {
@@ -836,7 +841,7 @@ pub(crate) fn subject_contributions<E: SqlEngine>(
                 BudgetedRead::Missing => None,
                 BudgetedRead::Exhausted => return Err(refused("core.compute.bound_exceeded")),
             },
-            _ => return Err(refused(UNSUPPORTED_ENGINE)),
+            [_, _, ..] => return Err(refused(UNSUPPORTED_ENGINE)),
         };
         let projected = project_linked(plan, &record.values, linked.as_ref().map(|l| &l.values))
             .map_err(refused)?;
@@ -949,7 +954,7 @@ pub(crate) fn finish(
                 [n, d] => Some(decimal(
                     math::ratio(*n, *d).ok_or_else(|| refused("core.compute.bound_exceeded"))?,
                 )?),
-                _ => return Err(refused(UNSUPPORTED_ENGINE)),
+                [] | [_, _, _, ..] => return Err(refused(UNSUPPORTED_ENGINE)),
             };
             let null_counts = null_counts(totals_in.1.get(&key));
             Ok((

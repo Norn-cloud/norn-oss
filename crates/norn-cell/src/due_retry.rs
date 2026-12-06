@@ -224,7 +224,7 @@ impl<E: SqlEngine> CellStore<E> {
                 Some((seen, attempts)) if seen == incarnation_sql => {
                     u32::try_from(attempts).unwrap_or(u32::MAX).saturating_add(1)
                 }
-                _ => 1,
+                Some(_) | None => 1,
             };
             let retry = DueRetry {
                 incarnation,

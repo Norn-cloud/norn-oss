@@ -986,7 +986,7 @@ mod tests {
         let input = crate::InstalledDefinitionInput {
             canonical_set,
             registry: Vec::new(),
-            receipt_sha256: "a".repeat(64),
+            receipt_sha256: "e".repeat(64),
             admission_receipt: None,
             readmission: None,
             installed_at: 1,

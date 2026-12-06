@@ -210,11 +210,11 @@ fn explain(reasons: &[norn_cell::QuarantineReason]) -> String {
     reasons
         .iter()
         .map(|reason| {
-            let field = reason.field.as_ref().map_or_else(String::new, |field| {
+            let field = reason.field().map_or_else(String::new, |field| {
                 format!(
                     ", field {field} = {}, expected {}",
-                    reason.value.as_deref().unwrap_or("(absent)"),
-                    reason.expected.as_deref().unwrap_or("?")
+                    reason.value().unwrap_or("(absent)"),
+                    reason.expected().unwrap_or("?")
                 )
             });
             let map = reason

@@ -95,7 +95,7 @@ pub(crate) const fn select_known_version(
     if recorded_at <= cutoff {
         match selected {
             Some(prior) if prior >= version => Some(prior),
-            _ => Some(version),
+            Some(_) | None => Some(version),
         }
     } else {
         selected

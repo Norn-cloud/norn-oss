@@ -1,5 +1,7 @@
 //! The writes of one commit, inside its transaction.
 
+mod replay_compat;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{FactChange, ObjectTypeName, RuntimeValue as Value};
@@ -213,10 +215,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     /// model is derived on first use, so a catalog per write re-derived it.
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
     link_read_markings: BTreeSet<String>,
-    /// True only when replaying an already-committed pre-v11 export record.
-    legacy_outbox: bool,
-    /// True only when replaying an already-committed pre-v13 export record.
-    legacy_dispute_resolution: bool,
+    /// Legacy export-record replay compatibility flags (pre-v11 outbox / pre-v13 disputes).
+    replay_compat: replay_compat::ReplayCompat,
     pub(crate) mapping_plans:
         Option<&'a std::cell::RefCell<crate::mapping_bundle::MappingPlanCache>>,
 }
@@ -238,19 +238,18 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             pending_snapshot_digests: BTreeMap::new(),
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
-            legacy_outbox: false,
-            legacy_dispute_resolution: false,
+            replay_compat: replay_compat::ReplayCompat::default(),
             mapping_plans: None,
         }
     }
 
     pub(crate) const fn with_legacy_outbox(mut self, legacy_outbox: bool) -> Self {
-        self.legacy_outbox = legacy_outbox;
+        self.replay_compat.set_legacy_outbox(legacy_outbox);
         self
     }
 
     pub(crate) const fn with_legacy_dispute_resolution(mut self, legacy: bool) -> Self {
-        self.legacy_dispute_resolution = legacy;
+        self.replay_compat.set_legacy_dispute_resolution(legacy);
         self
     }
 
@@ -768,7 +767,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     )?;
                 }
                 if observation_id.starts_with("mapping-conflict:")
-                    && !self.legacy_dispute_resolution
+                    && !self.replay_compat.is_legacy_dispute_resolution()
                 {
                     crate::link_claim_frontier::consume_superseded_conflict_bundle(
                         self.conn,
@@ -1326,7 +1325,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 });
             match (entry.as_mut(), labels) {
                 (Some(held), Some(labels)) => held.extend(labels),
-                _ => *entry = None,
+                (None, Some(_) | None) | (Some(_), None) => *entry = None,
             }
         }
         mapped
@@ -1676,7 +1675,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         inherited: &BTreeSet<String>,
     ) -> Result<BTreeSet<String>, CellError> {
         let mut labels = inherited.clone();
-        if let Some(reads) = &self.batch.marking_occurrence_reads {
+        if let Some(reads) = self.batch.marking_occurrence_reads.as_deref() {
             labels.extend(self.read_lineage_markings(reads)?);
         }
         Ok(labels)
@@ -1822,7 +1821,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 Some(entry) if entry.world == self.world => {
                     self.reader().fact_event_markings(&entry)?
                 }
-                _ => None,
+                Some(_) | None => None,
             };
             inherited.extend(labels.unwrap_or_else(unknown_lineage));
         }
@@ -2391,7 +2390,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 | "norn.ScimResource"
                 | "norn.SweepCursor"
                 | "norn.PendingLinks" => unknown_lineage(),
-                _ => BTreeSet::new(),
+                _other => BTreeSet::new(),
             };
             let version = record.version;
             for property in record.values.keys() {
@@ -3278,7 +3277,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             command,
             queue,
             self.commit_seq,
-            self.legacy_outbox,
+            self.replay_compat.is_legacy_outbox(),
         )?;
         let position = match action {
             crate::outbox_ledger::EnqueueAction::Noop => return Ok(()),

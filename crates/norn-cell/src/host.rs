@@ -27,6 +27,9 @@ mod claim;
 mod commit_links;
 mod committed_reads;
 mod definitions_fence;
+mod options;
+
+pub(crate) use options::{CommitAttachments, CommitOptions, CommitProofs};
 
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -83,24 +86,6 @@ pub enum Settlement<I> {
     /// with `NotPending` when the command is not parked and pending at that
     /// generation, or already has a result: a parked command completes once.
     Record(I),
-}
-
-/// Explicit per-commit admission options beyond the kernel [`CellCommit`].
-#[derive(Default)]
-pub(crate) struct CommitOptions<'a> {
-    pub(crate) authorization: Option<&'a ObservationAuthorization>,
-    pub(crate) owned_rows: Option<OwnedRowsCommitProof>,
-    pub(crate) quantity: Option<(&'a [norn_ir::quantity_ledger::QuantityRequest], &'a str)>,
-    pub(crate) derived: &'a [(FactKey, Vec<String>)],
-    pub(crate) references: &'a [norn_kernel::FactExpectation],
-    pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
-    pub(crate) mapped: &'a [crate::mapping_bundle::MappingBundle],
-    pub(crate) bookkeeping: Option<norn_ir::RuntimeValue>,
-    pub(crate) mode: crate::function_receipt::ReceiptCommitMode,
-    pub(crate) stamp: Option<norn_kernel::CreatorStampProof>,
-    pub(crate) settling: Option<crate::store::ParkedSettlement>,
-    pub(crate) source_fence: crate::source_cursor::SourceReportFence<'a>,
-    pub(crate) dispute_resolve: Option<crate::mapping_dispute_resolve::DisputeResolveProof<'a>>,
 }
 
 /// The simulated outside world: maps a performed command to the kernel input
@@ -1051,7 +1036,7 @@ where
             marking_predicate_reads,
             marking_historical_reads,
             marking_value_reads,
-            marking_occurrence_reads: None,
+            marking_occurrence_reads: crate::store::OccurrenceReadOverrides::Default,
             marking_events,
             marking_declassifications: Vec::new(),
             facts: Vec::new(),
@@ -1381,10 +1366,7 @@ where
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         self.commit_admitted(
             commit,
-            CommitOptions {
-                quantity: Some((requests, idempotency_key)),
-                ..Default::default()
-            },
+            CommitOptions::default().with_quantity(requests, idempotency_key),
         )
     }
 
@@ -1425,13 +1407,7 @@ where
         start: &crate::flow_run::RunStart,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         let event = start.event().map_err(CommitError::Host)?;
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                bookkeeping: Some(event),
-                ..Default::default()
-            },
-        )
+        self.commit_admitted(commit, CommitOptions::default().with_bookkeeping(event))
     }
 
     /// Commit a kernel-prepared turn that consumes a parked decision's
@@ -1453,11 +1429,9 @@ where
         let settling = build_settlement(&commit, settlement)?;
         self.commit_admitted(
             commit,
-            CommitOptions {
-                bookkeeping: Some(event),
-                settling,
-                ..Default::default()
-            },
+            CommitOptions::default()
+                .with_bookkeeping(event)
+                .with_settling(settling),
         )
     }
 
@@ -1475,13 +1449,7 @@ where
         settlement: Settlement<I>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         let settling = build_settlement(&commit, settlement)?;
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                settling,
-                ..Default::default()
-            },
-        )
+        self.commit_admitted(commit, CommitOptions::default().with_settling(settling))
     }
 
     /// S6c, S5a: run `act` with `events`, bookkeeping events, attached to
@@ -1513,10 +1481,7 @@ where
         let event = refused.event().map_err(CommitError::Host)?;
         self.commit_admitted(
             CellCommit::empty(),
-            CommitOptions {
-                bookkeeping: Some(event),
-                ..Default::default()
-            },
+            CommitOptions::default().with_bookkeeping(event),
         )
     }
 
@@ -1555,12 +1520,12 @@ where
         self.commit_admitted(
             commit,
             CommitOptions {
-                authorization: Some(authorization),
                 references: &references,
                 mapped,
                 source_fence,
                 ..Default::default()
-            },
+            }
+            .with_authorization(authorization),
         )
     }
 
@@ -1576,17 +1541,23 @@ where
         options: CommitOptions<'_>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         let CommitOptions {
-            authorization,
-            owned_rows,
-            quantity,
+            proofs:
+                CommitProofs {
+                    authorization,
+                    owned_rows,
+                    stamp,
+                },
+            attachments:
+                CommitAttachments {
+                    quantity,
+                    bookkeeping,
+                    settling,
+                },
             derived,
             references,
             property_reads,
             mapped,
-            bookkeeping,
             mode,
-            stamp,
-            settling,
             source_fence,
             dispute_resolve,
         } = options;
@@ -1789,8 +1760,14 @@ where
             return Err(CommitError::ObservationAuthorization);
         }
         let mut opts = CommitOptions {
-            quantity: quantity.map(|(r, k)| (std::slice::from_ref(r), k)),
-            stamp,
+            proofs: CommitProofs {
+                stamp,
+                ..Default::default()
+            },
+            attachments: CommitAttachments {
+                quantity: quantity.map(|(r, k)| (std::slice::from_ref(r), k)),
+                ..Default::default()
+            },
             ..Default::default()
         };
         if let Some(p) =
@@ -2107,10 +2084,16 @@ where
         self.commit_admitted(
             commit,
             CommitOptions {
-                owned_rows: Some(proof),
-                quantity: quantity
-                    .as_ref()
-                    .map(|(request, key)| (std::slice::from_ref(request), key.as_str())),
+                proofs: CommitProofs {
+                    owned_rows: Some(proof),
+                    ..Default::default()
+                },
+                attachments: CommitAttachments {
+                    quantity: quantity
+                        .as_ref()
+                        .map(|(request, key)| (std::slice::from_ref(request), key.as_str())),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )

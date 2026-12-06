@@ -148,10 +148,22 @@ impl RowsUndo {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LedgerPresence {
+    Existed,
+    Created,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefinitionChange {
+    Unchanged,
+    Changed,
+}
+
 struct LedgerUndo {
-    existed: bool,
+    presence: LedgerPresence,
     previous: QuantityState,
-    definition_changed: bool,
+    definition: DefinitionChange,
     defined_at: i64,
     balances: MapUndo<QuantityKey, QuantityBalance>,
     reservations: MapUndo<String, (QuantityReservation, i64)>,
@@ -187,9 +199,13 @@ impl LedgerUndo {
             identity_exists: std::mem::take(identity_exists),
         };
         Self {
-            existed,
+            presence: if existed {
+                LedgerPresence::Existed
+            } else {
+                LedgerPresence::Created
+            },
             previous,
-            definition_changed: false,
+            definition: DefinitionChange::Unchanged,
             defined_at: *defined_at,
             balances: MapUndo::default(),
             reservations: MapUndo::default(),
@@ -213,7 +229,7 @@ impl LedgerUndo {
             reversed.remove(&original);
         }
         std::mem::swap(&mut state.balances, &mut self.previous.balances);
-        if !self.definition_changed {
+        if self.definition == DefinitionChange::Unchanged {
             std::mem::swap(&mut state.pack, &mut self.previous.pack);
             std::mem::swap(
                 &mut state.unrestricted_accounts,
@@ -263,12 +279,15 @@ impl Drop for ReplayWake<'_> {
             floor: previous_floor,
         } = &mut self.undo;
         while let Some((key, mut undo)) = ledger_undo.pop() {
-            if undo.existed {
-                if let Some(ledger) = ledgers.get_mut(&key) {
-                    undo.restore(ledger);
+            match undo.presence {
+                LedgerPresence::Existed => {
+                    if let Some(ledger) = ledgers.get_mut(&key) {
+                        undo.restore(ledger);
+                    }
                 }
-            } else {
-                ledgers.remove(&key);
+                LedgerPresence::Created => {
+                    ledgers.remove(&key);
+                }
             }
         }
         head_undo.restore(heads);
@@ -410,7 +429,7 @@ impl ReplayWake<'_> {
             ..
         } = &request.operation
         {
-            undo.definition_changed = true;
+            undo.definition = DefinitionChange::Changed;
             undo.previous.pack = state.pack.replace(pack.clone());
             undo.previous.unrestricted_accounts = std::mem::replace(
                 &mut state.unrestricted_accounts,
@@ -531,7 +550,7 @@ impl ReplayWake<'_> {
             return Err(QuantityError::Corrupt.into());
         }
         self.replay.floor = body.logical_time;
-        let Some(requests) = &body.quantity else {
+        let Some(requests) = body.quantity.as_ref() else {
             return Ok(());
         };
         let results = body
@@ -616,7 +635,7 @@ fn key_precedes(previous: &[SqlValue], next: &[SqlValue]) -> bool {
         let compare = match (previous, next) {
             (SqlValue::Integer(previous), SqlValue::Integer(next)) => previous.cmp(next),
             (SqlValue::Text(previous), SqlValue::Text(next)) => previous.cmp(next),
-            _ => return false,
+            (_previous, _next) => return false,
         };
         match compare {
             Ordering::Less => return true,
