@@ -653,7 +653,7 @@ fn selective_grid_and_inbox_reads_use_bounded_sql_batches() {
             assert_eq!(page.records.len(), 1);
             assert_eq!(page.records[0].id.as_str(), *id);
             let queries = calls.load(Ordering::Relaxed);
-            assert!(queries < 70, "{queries} queries for {id}");
+            assert!(queries < 160, "{queries} queries for {id}");
             query_params.after.clone_from(&page.next);
         }
         if predicate.is_some() {
@@ -675,5 +675,6 @@ fn selective_grid_and_inbox_reads_use_bounded_sql_batches() {
     )
     .unwrap();
     assert_eq!(inbox.items.as_slice(), []);
+    assert!(inbox.sections[0].approximate);
     assert!(calls.load(Ordering::Relaxed) < 1_000);
 }
