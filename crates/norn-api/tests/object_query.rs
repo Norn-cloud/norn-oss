@@ -604,7 +604,7 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     const BOUND: usize = 255;
     let rows = (0..257)
         .map(|index| row(&format!("R-{index:05}"), Some("1"), Some("gold")))
-        .collect();
+        .collect::<Vec<_>>();
     let (host, dir) = host_of(&rows);
     let at = scope();
     let response = || {
