@@ -1,7 +1,10 @@
 //! Shared inventory for workspace checks that do not need a Rust syntax tree.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
+
+use serde::Deserialize;
 
 use crate::baseline_shrink::git;
 use crate::production_ast::ModuleGraph;
@@ -11,6 +14,77 @@ use crate::{Violation, violation};
 pub(crate) struct Entry {
     pub(crate) path: String,
     pub(crate) index_mode: Option<String>,
+}
+
+pub(crate) const NON_TOML_ALLOWLIST: &str = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+
+pub(crate) fn non_toml_paths(text: &str) -> Result<BTreeSet<String>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Allowlist {
+        paths: BTreeSet<String>,
+    }
+
+    toml::from_str::<Allowlist>(text)
+        .map(|allowlist| allowlist.paths)
+        .map_err(|err| format!("{NON_TOML_ALLOWLIST}: {err}"))
+}
+
+pub(crate) fn requires_toml(path: &str) -> bool {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let Some((stem, ext @ ("json" | "yml" | "yaml"))) = name.rsplit_once('.') else {
+        return false;
+    };
+    if matches!(
+        name,
+        "package.json" | "tsconfig.json" | "biome.json" | "moon.yml"
+    ) || [".schema.json", ".baseline.json", ".widget.json"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        || (stem.starts_with("tsconfig.") && ext == "json")
+    {
+        return false;
+    }
+    ![
+        "vendor/",
+        "third_party/",
+        ".github/workflows/",
+        ".moon/",
+        "crates/norn-builtins/src/schemas/",
+        "crates/norn-checker-wasm/tests/parity/",
+        "crates/norn-skeleton-guard/",
+        "registry/",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+        && !parent.split('/').any(|dir| {
+            matches!(
+                dir,
+                "node_modules"
+                    | "fixtures"
+                    | "conformance"
+                    | "traces"
+                    | "corpus"
+                    | "schema"
+                    | "packs"
+            )
+        })
+}
+
+pub(crate) fn toml_first(root: &Path, entries: &[Entry]) -> Result<Vec<Violation>, String> {
+    let allowed = non_toml_paths(&read(&root.join(NON_TOML_ALLOWLIST))?)?;
+    let mut findings = Vec::new();
+    for entry in entries {
+        let path = &entry.path;
+        if requires_toml(path) && !allowed.contains(path) {
+            match root.join(path).symlink_metadata() {
+                Ok(_) => findings.push(violation("toml-first", format!("{path}: use TOML"))),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("{path}: {err}")),
+            }
+        }
+    }
+    Ok(findings)
 }
 
 pub(crate) fn list(root: &Path) -> Result<Vec<Entry>, String> {

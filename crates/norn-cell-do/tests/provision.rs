@@ -214,8 +214,7 @@ fn assert_outsider_responses_match(
 }
 
 fn problem(response: &Response, status: u16, error: &str) -> Value {
-    assert_eq!(response.status, status, "{}", response.body);
-    let doc = json_of(response);
+    let doc = crate::hosted::expect_document(response, status);
     assert_eq!(doc["code"], error);
     doc
 }
@@ -374,12 +373,17 @@ fn only_the_scoped_owner_can_provision_a_valid_submission() {
         assert!(!cell.t.is_provisioned());
     }
     let extra = format!("{query}&force=1");
-    assert_eq!(cell.get(PROVISION_PATH, Some(&owner)).status, 405);
-    assert_eq!(
-        cell.call("POST", PROVISION_PATH, &extra, Some(&owner), &body)
-            .status,
-        400
-    );
+    for (method, query, payload, expected) in [
+        ("GET", query.as_str(), "", 405),
+        ("POST", &extra, &body, 400),
+    ] {
+        assert_eq!(
+            cell.call(method, PROVISION_PATH, query, Some(&owner), payload)
+                .status,
+            expected,
+            "{method} {query}"
+        );
+    }
     drop(cell);
 
     let mut cell = open(&path, &sc);

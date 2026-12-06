@@ -80,6 +80,56 @@ pub(crate) fn key() -> ScopeKey {
     }
 }
 
+pub(crate) fn melt_pdp<E: SqlEngine>(
+    store: &CellStore<E>,
+    policy_id: &str,
+    subjects: &[&str],
+) -> Pdp {
+    let types: Vec<_> = store
+        .model()
+        .object_types()
+        .filter(|object_type| object_type.name.as_str() == MELT)
+        .cloned()
+        .collect();
+    let interfaces: Vec<_> = store.model().interfaces().cloned().collect();
+    let action: norn_ir::ActionRoot = serde_json::from_value(
+        serde_json::from_str::<Value>(include_str!(
+            "../../../norn-cell/tests/fixtures/constitution.json"
+        ))
+        .unwrap()["withLoss"][2]["payload"]
+            .clone(),
+    )
+    .unwrap();
+    let projection =
+        norn_projections::project_cedar_schema(&types, &interfaces, std::slice::from_ref(&action));
+    let host = norn_projections::project_host_access_schema(&types);
+    let schema =
+        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).unwrap();
+    let access: norn_ir::access::AccessIr = serde_json::from_value(json!({
+        "accessVersion": "0.1",
+        "policyId": policy_id,
+        "rules": [
+            {"ruleId": "convert", "actions": [MELT_ACTION], "resourceType": MELT,
+             "scope": {"dimensions": ["org", "environment"]}, "allOf": []},
+            {"ruleId": "read_melt", "actions": ["norn.read"], "resourceType": MELT,
+             "scope": {"dimensions": ["org", "environment"]}, "allOf": []}
+        ]
+    }))
+    .unwrap();
+    let grants: Vec<CapabilityGrant> = subjects
+        .iter()
+        .map(|subject| CapabilityGrant {
+            subject_id: (*subject).into(),
+            actor_kind: ActorKind::User,
+            agent_session_id: None,
+            scope: Some(key()),
+            capabilities: vec![MELT_ACTION.into(), "norn.read".into()],
+            binding: None,
+        })
+        .collect();
+    Pdp::new(authz::compile(&schema, &access).unwrap(), &grants).unwrap()
+}
+
 /// Decides every action for the cell's current verified caller (the slot),
 /// through the kernel's Cedar PDP granting only [`CONVERTERS`]; reads are
 /// open, definitions are written by the operator, runs are started by any
@@ -92,55 +142,9 @@ struct StepPolicy {
 
 impl StepPolicy {
     fn compile<E: SqlEngine>(store: &CellStore<E>, caller: Arc<CallerSlot>) -> Self {
-        let types: Vec<_> = store
-            .model()
-            .object_types()
-            .filter(|object_type| object_type.name.as_str() == MELT)
-            .cloned()
-            .collect();
-        let interfaces: Vec<_> = store.model().interfaces().cloned().collect();
-        let action: norn_ir::ActionRoot = serde_json::from_value(
-            serde_json::from_str::<Value>(include_str!(
-                "../../../norn-cell/tests/fixtures/constitution.json"
-            ))
-            .unwrap()["withLoss"][2]["payload"]
-                .clone(),
-        )
-        .unwrap();
-        let projection = norn_projections::project_cedar_schema(
-            &types,
-            &interfaces,
-            std::slice::from_ref(&action),
-        );
-        let host = norn_projections::project_host_access_schema(&types);
-        let schema =
-            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host])
-                .unwrap();
-        let access: norn_ir::access::AccessIr = serde_json::from_value(json!({
-            "accessVersion": "0.1",
-            "policyId": "test.melt.steps",
-            "rules": [
-                {"ruleId": "convert", "actions": [MELT_ACTION], "resourceType": MELT,
-                 "scope": {"dimensions": ["org", "environment"]}, "allOf": []},
-                {"ruleId": "read_melt", "actions": ["norn.read"], "resourceType": MELT,
-                 "scope": {"dimensions": ["org", "environment"]}, "allOf": []}
-            ]
-        }))
-        .unwrap();
-        let grants: Vec<CapabilityGrant> = CONVERTERS
-            .iter()
-            .map(|subject| CapabilityGrant {
-                subject_id: (*subject).into(),
-                actor_kind: ActorKind::User,
-                agent_session_id: None,
-                scope: Some(key()),
-                capabilities: vec![MELT_ACTION.into(), "norn.read".into()],
-                binding: None,
-            })
-            .collect();
         Self {
             deny_approver_definition_reads: false,
-            pdp: Pdp::new(authz::compile(&schema, &access).unwrap(), &grants).unwrap(),
+            pdp: melt_pdp(store, "test.melt.steps", &CONVERTERS),
             caller,
         }
     }
@@ -293,6 +297,7 @@ impl Authorizer for StepPolicy {
 }
 
 /// The cell's disclosure runtime: its handle key only.
+#[derive(Default)]
 pub(crate) struct Handles(EffectiveCatalog);
 
 impl<E: SqlEngine> QuestionRuntime<E> for Handles {
@@ -412,7 +417,7 @@ fn serve<E: SqlEngine>(store: CellStore<E>, deny_approver_definition_reads: bool
         host,
         principals: FixturePrincipals::new(NAMES, Arc::clone(&caller)),
         caller,
-        handles: Handles(EffectiveCatalog::default()),
+        handles: Handles::default(),
         kinds: DefinitionKinds::default()
             .with_roles(["viewer", "member", "admin", "owner"])
             .with_restater(norn_api::definition_routes::checker_restatement)
@@ -441,6 +446,20 @@ pub(crate) fn call_with<E: SqlEngine>(
     body: &str,
 ) -> (u16, Value) {
     call_at(cell, (method, path, query), auth, body, NOW)
+}
+
+pub(crate) fn call_melt<E: SqlEngine>(
+    cell: &Cell<E>,
+    auth: Option<&str>,
+    body: &str,
+) -> (u16, Value) {
+    call(
+        cell,
+        "POST",
+        "/v1/actions/constitution.melt.convert",
+        auth,
+        body,
+    )
 }
 
 /// [`call_with`] at `now` (Unix seconds).
@@ -541,23 +560,8 @@ pub(crate) fn install<E: SqlEngine>(cell: &Cell<E>) {
             artifact
         })
         .collect();
-    let mut body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
+    let body = json!({ "kind": "flow", "id": FLOW_ID, "payload": {
         "flow": { "id": FLOW_ID, "version": "1.0.0", "title": "Approve a melt" },
         "artifacts": artifacts } });
-    let (_, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    admit_and_install(cell, body, None);
 }

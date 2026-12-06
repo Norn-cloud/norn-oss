@@ -96,26 +96,17 @@ fn non_test_loc_excludes_cfg_test_items_and_test_files_accurately() {
     }
 
     let dir = tempfile::tempdir().expect("tempdir");
-    write_file(
-        dir.path(),
-        "crates/demo/src/lib.rs",
-        "#[cfg(test)]\nmod helper_tests;\npub fn ok() {}\n",
-    );
-    write_file(
-        dir.path(),
-        "crates/demo/src/helper_tests.rs",
-        &repeat_lines(1_500),
-    );
-    write_file(
-        dir.path(),
-        "crates/demo/tests/integration.rs",
-        &repeat_lines(2_000),
-    );
-    let counts = loc_counts(dir.path()).expect("scan");
-    assert_eq!(
-        counts,
-        BTreeMap::from([("crates/demo/src/lib.rs".into(), 1)])
-    );
+    let root = dir.path();
+    let lib = "#[cfg(test)]\nmod helper_tests;\npub fn ok() {}\n";
+    for (file, source) in [
+        ("src/lib.rs", lib.to_owned()),
+        ("src/helper_tests.rs", repeat_lines(1_500)),
+        ("tests/integration.rs", repeat_lines(2_000)),
+    ] {
+        write_file(root, &format!("crates/demo/{file}"), &source);
+    }
+    let expected = BTreeMap::from([("crates/demo/src/lib.rs".into(), 1)]);
+    assert_eq!(loc_counts(dir.path()).expect("scan"), expected);
 }
 
 #[test]
@@ -138,15 +129,8 @@ fn malformed_loc_baselines_are_refused() {
 )]
 fn run_shrink_gate(repo: &Path) -> (bool, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_norn-guard"))
-        .args([
-            "check",
-            "--only",
-            "baseline-shrink-only",
-            "--base",
-            "HEAD",
-            "--top",
-            "0",
-        ])
+        .args(["check", "--only", "baseline-shrink-only"])
+        .args(["--base", "HEAD", "--top", "0"])
         .current_dir(repo)
         .output()
         .expect("run baseline-shrink-only");
@@ -186,20 +170,28 @@ const QUALITY: &str = "crates/norn-skeleton-guard/quality-baseline.json";
 const STRICT_DOC: &str = "docs/spec.md";
 const EDITABLE_DOC: &str = "README.md";
 
+#[test]
+fn first_toml_allowlist_only_grandfathers_paths_from_the_base() {
+    let allowlist = "crates/norn-skeleton-guard/non-toml-allowlist.toml";
+    let dir = init_shrink_repo(&[("legacy.yml", "{}")]);
+    for (paths, expected) in [(r#"["legacy.yml"]"#, true), (r#"["new.json"]"#, false)] {
+        write_file(dir.path(), allowlist, &format!("paths = {paths}"));
+        let (ok, out) = run_shrink_gate(dir.path());
+        assert_eq!(ok, expected, "{out}");
+    }
+}
+
 fn loc_fixtures() -> [(&'static str, String); 2] {
+    let skeleton = json!({
+        "norn_edges": [], "third_party": [], "norn_ir_validators": [],
+        "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
+        "ratchets": {
+            "ignore-without-issue": {}, "test-sleep": {}, "test-without-assertion": {},
+            "too-many-lines-allow": { "crates/a/src/lib.rs": 2 }, "inner-allow": {}
+        }
+    });
     [
-        (
-            BASELINE,
-            json!({
-                "norn_edges": [], "third_party": [], "norn_ir_validators": [],
-                "ring0_ui_modules": ["crates/norn-checker/src/ui_view.rs"],
-                "ratchets": {
-                    "ignore-without-issue": {}, "test-sleep": {}, "test-without-assertion": {},
-                    "too-many-lines-allow": { "crates/a/src/lib.rs": 2 }, "inner-allow": {}
-                }
-            })
-            .to_string(),
-        ),
+        (BASELINE, skeleton.to_string()),
         (LOC, loc_fixture(&json!({ "crates/a/src/lib.rs": 1_200 }))),
     ]
 }
@@ -249,15 +241,16 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
     let cell = "pub mod direct {} pub mod named { pub struct Named; } pub mod glob { pub struct ViaGlob; } pub mod unused {} pub mod test_only { pub fn run() {} } #[cfg(test)] pub mod ignored {} pub use self::named::{Named as Alias}; pub use glob::*; pub use norn_projections::cross as handoff;";
     let runtime = "use norn_cell::{direct as alias, Alias, ViaGlob}; fn entry() { norn_cell::handoff::run(); } #[cfg(kani)] mod test_only; fn check() { #[cfg(kani)] { norn_cell::test_only::run(); } } #[test] fn helper() { norn_cell::test_only::run(); }";
     let test_only = "use norn_cell::test_only;";
-    write_file(root, "crates/norn-cell/src/lib.rs", cell);
-    write_file(
-        root,
-        "crates/norn-projections/src/lib.rs",
-        "pub mod cross { pub fn run() {} }",
-    );
-    write_file(root, "crates/norn-api/src/lib.rs", runtime);
-    write_file(root, "crates/norn-api/src/test_only.rs", test_only);
-    write_file(root, "crates/norn-api/src/tests/mod.rs", test_only);
+    let cross = "pub mod cross { pub fn run() {} }";
+    for (file, source) in [
+        ("norn-cell/src/lib.rs", cell),
+        ("norn-projections/src/lib.rs", cross),
+        ("norn-api/src/lib.rs", runtime),
+        ("norn-api/src/test_only.rs", test_only),
+        ("norn-api/src/tests/mod.rs", test_only),
+    ] {
+        write_file(root, &format!("crates/{file}"), source);
+    }
     let only = &["runtime-reachability"];
     let opts = Options {
         only,
@@ -271,15 +264,13 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
         .iter()
         .map(|v| (v.rule, v.message.split_whitespace().next()))
         .collect();
-    assert_eq!(
-        findings,
-        [
-            ("shelfware-stale", Some("norn-cell::direct")),
-            ("shelfware-stale", Some("norn-cell::removed")),
-            ("shelfware-unwired", Some("norn-cell::test_only")),
-            ("shelfware-unwired", Some("norn-cell::unused")),
-        ]
-    );
+    let expected = [
+        ("shelfware-stale", Some("norn-cell::direct")),
+        ("shelfware-stale", Some("norn-cell::removed")),
+        ("shelfware-unwired", Some("norn-cell::test_only")),
+        ("shelfware-unwired", Some("norn-cell::unused")),
+    ];
+    assert_eq!(findings, expected);
     write_file(root, SHELFWARE, "[]");
     let (ok, out) = run_shrink_gate(root);
     assert!(ok, "{out}");
@@ -293,7 +284,7 @@ fn runtime_reachability_checks_callers_and_shelfware_baseline() -> Result<(), St
 }
 
 #[test]
-fn rejects_proof_and_deploy_escapes_on_cache_hits() -> Result<(), String> {
+fn workspace_file_checks_see_violations_on_cache_hits() -> Result<(), String> {
     let verus = "verus! { proof fn sample() { assume(false); } }";
     let lean = "-- axiom ignored\n/- /- sorry -/ admit -/\naxiom missing : True";
     let archived = "theorem retired : True := sorry";
@@ -304,22 +295,26 @@ fn rejects_proof_and_deploy_escapes_on_cache_hits() -> Result<(), String> {
         ("verification/archive/Old.lean", archived),
         ("app/wrangler.jsonc", "{}"),
         ("package.json", package),
+        (
+            "crates/norn-skeleton-guard/non-toml-allowlist.toml",
+            "paths = []",
+        ),
+        ("fixtures/allowed.yaml", "{}"),
     ]);
     let root = dir.path();
     let cache = root.join(".git/scan");
     let opts = Options {
-        only: &["proof-hygiene", "alchemy-only-iac"],
+        only: &["proof-hygiene", "alchemy-only-iac", "toml-first"],
         cache: Some(&cache),
         ..Options::default()
     };
+    write_file(root, "new.json", "{}");
     for hits in [0, 1] {
         let report = run(root, &Config::default(), &opts)?;
-        assert!(
-            report
-                .checks
-                .iter()
-                .all(|check| check.violations.len() == 2)
-        );
+        for check in &report.checks {
+            let expected = if check.name == "toml-first" { 1 } else { 2 };
+            assert_eq!(check.violations.len(), expected, "{}", check.name);
+        }
         assert_eq!(report.scan.cache_hits, hits);
     }
     Ok(())

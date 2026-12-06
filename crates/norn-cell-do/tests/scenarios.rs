@@ -96,25 +96,7 @@ fn fork(cell: &Cell, auth: Option<&str>, name: &str) -> String {
     reason = "scenario dispatch correspondence"
 )]
 fn gate(cell: &Cell) {
-    let mut body = json!({ "kind": "approval", "id": "ops.melt_approval", "payload": {
-        "action": MELT_ACTION, "decider": { "roles": ["admin"] }, "expiresInMs": 60_000,
-        "question": "Convert this melt?", "risk": "high" } });
-    let (_, admitted) = call(
-        cell,
-        "POST",
-        "/v1/definitions:admit",
-        OPERATOR,
-        &body.to_string(),
-    );
-    body["signoff"] = json!({ "restatementSha256": admitted["restatementSha256"] });
-    let (status, installed) = call(
-        cell,
-        "POST",
-        "/v1/definitions:install",
-        OPERATOR,
-        &body.to_string(),
-    );
-    assert_eq!(status, 200, "{installed}");
+    super::approvals::gate(cell, Some(60_000));
 }
 
 fn melt(cell: &Cell, prefix: &str, auth: Option<&str>, body: &str) -> (u16, Value) {

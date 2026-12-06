@@ -14,6 +14,7 @@
 )]
 
 use super::step_cell;
+use super::step_cell::call_melt as convert;
 use super::step_cell::{
     APPROVER, Cell, MELT_ACTION, MEMBER, NOW, OPERATOR, SCOPE, call, call_at, call_with, cell,
     melt_body, not_executed,
@@ -73,16 +74,6 @@ pub(super) fn assert_approval_waiting(response: (u16, Value)) -> Value {
 
 fn melt7(key: &str) -> String {
     melt_body("melt-7", "12", "10", key)
-}
-
-fn convert<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>, body: &str) -> (u16, Value) {
-    call(
-        cell,
-        "POST",
-        &format!("/v1/actions/{MELT_ACTION}"),
-        auth,
-        body,
-    )
 }
 
 pub(super) fn pending<E: SqlEngine>(cell: &Cell<E>, auth: Option<&str>) -> Value {

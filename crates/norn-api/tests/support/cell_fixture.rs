@@ -1,3 +1,6 @@
+use norn_api::scope::ScopeQuery;
+use norn_cell::engine::SqlEngine;
+use norn_cell::{CellError, CellStore, Model};
 use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, MAIN_WORLD};
 
 /// A test-only retained set with a synthetic receipt pin.
@@ -33,4 +36,41 @@ pub(crate) fn writes(scope: String, logical_time: u64, writes: Vec<FactWriteRow>
         writes,
         ..main_batch(scope, logical_time)
     }
+}
+
+pub(crate) use super::rest::cell_scope as demo_scope;
+
+pub(crate) fn demo_query() -> ScopeQuery {
+    let scope = demo_scope();
+    ScopeQuery {
+        org_id: Some(scope.org_id),
+        environment_id: Some(scope.environment_id),
+    }
+}
+
+pub(crate) fn install_fixture<E: SqlEngine>(
+    store: &mut CellStore<E>,
+    model: &Model,
+    scope: &str,
+    canonical_set: String,
+    receipt: &str,
+    clock: u64,
+) -> Result<(), CellError> {
+    store.install_definitions(
+        model.clone(),
+        retained(canonical_set, receipt, clock),
+        Some(0),
+        scope,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn conversion_entity(object: &norn_ir::ObjectTypeDef) -> serde_json::Value {
+    serde_json::json!({
+        "irVersion": "0.1", "artifactId": "demo.Conversion.entity", "kind": "entity",
+        "namespace": "demo", "name": "Conversion", "version": "0.1.0", "lifecycle": "draft",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": [],
+        "provenance": {"source": "authoring_sdk"},
+        "payload": {"entityVersion": "2.0", "objectType": object}
+    })
 }

@@ -57,13 +57,7 @@ fn gate<E: SqlEngine>(cell: &Cell<E>) -> Checked {
 /// The operator's melt call under `key`.
 fn melt<E: SqlEngine>(cell: &Cell<E>, key: &str) -> (u16, Value) {
     let body = melt_body("melt-7", "12", "10", key);
-    call(
-        cell,
-        "POST",
-        &format!("/v1/actions/{MELT_ACTION}"),
-        OPERATOR,
-        &body,
-    )
+    crate::step_cell::call_melt(cell, OPERATOR, &body)
 }
 
 fn decision_id(parked: &Value) -> Result<String, Box<dyn Error>> {

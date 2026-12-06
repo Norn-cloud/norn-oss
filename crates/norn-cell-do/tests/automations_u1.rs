@@ -26,8 +26,8 @@ mod cases {
     use serde_json::{Value, json};
 
     use super::super::action_steps::step_cell::{
-        APPROVER, Cell, MELT, MELT_ACTION, OPERATOR, SCOPE, call, call_with, cell, cell_on,
-        cell_with_definition_blind_approver, melt_body,
+        APPROVER, Cell, MELT, MELT_ACTION, OPERATOR, SCOPE, call, call_melt, call_with, cell,
+        cell_on, cell_with_definition_blind_approver, melt_body,
     };
 
     type TestResult<T = ()> = Result<T, Box<dyn Error>>;
@@ -178,8 +178,11 @@ mod cases {
         Ok(())
     }
 
-    fn install_automation<E: SqlEngine>(cell: &Cell<E>, id: &str, payload: &Value) -> TestResult {
-        let mut body = json!({ "kind": "automation", "id": id, "payload": payload });
+    fn install_definition<E: SqlEngine>(
+        cell: &Cell<E>,
+        mut body: Value,
+        assert_admitted: bool,
+    ) -> TestResult<Value> {
         let (status, admitted) = call(
             cell,
             "POST",
@@ -188,11 +191,15 @@ mod cases {
             &body.to_string(),
         );
         assert_eq!(status, 200, "{admitted}");
-        assert_eq!(
-            admitted.get("admitted").and_then(Value::as_bool),
-            Some(true),
-            "{admitted}"
-        );
+        if assert_admitted {
+            assert_eq!(
+                admitted
+                    .get("admitted")
+                    .and_then(serde_json::Value::as_bool),
+                Some(true),
+                "{admitted}"
+            );
+        }
         add_signoff(&mut body, &admitted)?;
         let (status, installed) = call(
             cell,
@@ -202,6 +209,12 @@ mod cases {
             &body.to_string(),
         );
         assert_eq!(status, 200, "{installed}");
+        Ok(installed)
+    }
+
+    fn install_automation<E: SqlEngine>(cell: &Cell<E>, id: &str, payload: &Value) -> TestResult {
+        let body = json!({ "kind": "automation", "id": id, "payload": payload });
+        let installed = install_definition(cell, body, true)?;
         assert_eq!(
             installed.get("installed").and_then(Value::as_bool),
             Some(true),
@@ -211,7 +224,7 @@ mod cases {
     }
 
     fn install_approval<E: SqlEngine>(cell: &Cell<E>) -> TestResult {
-        let mut body = json!({
+        let body = json!({
             "kind": "approval",
             "id": "ops.melt_approval",
             "payload": {
@@ -221,23 +234,7 @@ mod cases {
                 "risk": "high"
             }
         });
-        let (status, admitted) = call(
-            cell,
-            "POST",
-            "/v1/definitions:admit",
-            OPERATOR,
-            &body.to_string(),
-        );
-        assert_eq!(status, 200, "{admitted}");
-        add_signoff(&mut body, &admitted)?;
-        let (status, installed) = call(
-            cell,
-            "POST",
-            "/v1/definitions:install",
-            OPERATOR,
-            &body.to_string(),
-        );
-        assert_eq!(status, 200, "{installed}");
+        install_definition(cell, body, false)?;
         Ok(())
     }
 
@@ -271,13 +268,7 @@ mod cases {
         )?;
 
         let body = melt_body("melt-1", "12", "10", "k-direct-1");
-        let (status, committed) = call(
-            &cell,
-            "POST",
-            &format!("/v1/actions/{MELT_ACTION}"),
-            OPERATOR,
-            &body,
-        );
+        let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
         assert_eq!(committed["outcome"], json!("committed"), "{committed}");
         let commit_seq = committed["receipt"]["commitSeq"]
@@ -306,13 +297,7 @@ mod cases {
             );
         }
 
-        let (status, replayed) = call(
-            &cell,
-            "POST",
-            &format!("/v1/actions/{MELT_ACTION}"),
-            OPERATOR,
-            &body,
-        );
+        let (status, replayed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{replayed}");
         assert_eq!(replayed["outcome"], json!("replayed"), "{replayed}");
         assert_eq!(replayed["receipt"], committed["receipt"], "{replayed}");
@@ -343,23 +328,16 @@ mod cases {
                 ),
             )?;
 
-            let (bad_status, bad_body) = call(
+            let (bad_status, bad_body) = call_melt(
                 &cell,
-                "POST",
-                &format!("/v1/actions/{MELT_ACTION}"),
                 OPERATOR,
                 &melt_body("melt-bad", "10", "12", "k-bad-1"),
             );
             assert_ne!(bad_status, 200, "{bad_body}");
             assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
 
-            let (ok_status, committed) = call(
-                &cell,
-                "POST",
-                &format!("/v1/actions/{MELT_ACTION}"),
-                OPERATOR,
-                &melt_body("melt-ok", "20", "17", "k-ok-1"),
-            );
+            let (ok_status, committed) =
+                call_melt(&cell, OPERATOR, &melt_body("melt-ok", "20", "17", "k-ok-1"));
             assert_eq!(ok_status, 200, "{committed}");
             committed["receipt"]["commitSeq"]
                 .as_u64()
@@ -394,13 +372,7 @@ mod cases {
         )?;
 
         let body = melt_body("melt-7", "12", "10", "k-approved-1");
-        let (status, parked) = call(
-            &cell,
-            "POST",
-            &format!("/v1/actions/{MELT_ACTION}"),
-            OPERATOR,
-            &body,
-        );
+        let (status, parked) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 202, "{parked}");
         assert_eq!(checked(pending_automation_trigger_count(&cell.host))?, 0);
 
@@ -423,13 +395,7 @@ mod cases {
             "approving before commit must not record a candidate"
         );
 
-        let (status, committed) = call(
-            &cell,
-            "POST",
-            &format!("/v1/actions/{MELT_ACTION}"),
-            OPERATOR,
-            &body,
-        );
+        let (status, committed) = call_melt(&cell, OPERATOR, &body);
         assert_eq!(status, 200, "{committed}");
         assert_eq!(committed["outcome"], json!("committed"), "{committed}");
         let commit_seq = committed["receipt"]["commitSeq"]
@@ -802,10 +768,8 @@ mod cases {
             run_key.as_str(),
             approved_key.as_str(),
         ] {
-            let (status, refusal) = call(
+            let (status, refusal) = call_melt(
                 cell,
-                "POST",
-                &format!("/v1/actions/{MELT_ACTION}"),
                 OPERATOR,
                 &melt_body("melt-reserved", "12", "10", reserved),
             );
