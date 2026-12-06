@@ -277,15 +277,14 @@ pub(crate) struct ExportRecordRef<'a> {
     pub(crate) consumed_input: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) definition_install: Option<&'a DefinitionInstallRecord>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) initial_model: Option<&'a crate::model::ModelDefinitionSnapshot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) storage_version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) automation_continuation:
-        Option<&'a crate::automation_outbox::AutomationOutboxContinuation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) automation_inline: Option<&'a crate::automation_outbox::AutomationInlineEvidence>,
+    #[serde(skip_serializing_if = "crate::export::ExportInitialModelRef::is_none")]
+    pub(crate) initial_model: crate::export::ExportInitialModelRef<'a>,
+    #[serde(skip_serializing_if = "crate::export::is_legacy_storage_version")]
+    pub(crate) storage_version: crate::export::ExportStorageVersion,
+    #[serde(skip_serializing_if = "crate::export::ExportAutomationContinuationRef::is_none")]
+    pub(crate) automation_continuation: crate::export::ExportAutomationContinuationRef<'a>,
+    #[serde(skip_serializing_if = "crate::export::ExportAutomationInlineRef::is_none")]
+    pub(crate) automation_inline: crate::export::ExportAutomationInlineRef<'a>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     pub(crate) source_evidence: &'a [SourceEvidenceEntry],
     #[serde(skip_serializing_if = "slice_is_empty")]
@@ -384,10 +383,14 @@ pub(crate) fn record<E: SqlEngine>(
         entries,
         consumed_input,
         definition_install,
-        initial_model: initial_model.as_ref(),
-        storage_version,
-        automation_continuation: automation.continuation.as_ref(),
-        automation_inline: automation.inline.as_ref(),
+        initial_model: crate::export::ExportInitialModelRef::from_option(initial_model.as_ref()),
+        storage_version: crate::export::ExportStorageVersion::from_option(storage_version),
+        automation_continuation: crate::export::ExportAutomationContinuationRef::from_option(
+            automation.continuation.as_ref(),
+        ),
+        automation_inline: crate::export::ExportAutomationInlineRef::from_option(
+            automation.inline.as_ref(),
+        ),
         source_evidence: &source_evidence,
         pending_observations: &pending_observations,
     };

@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use norn_ir::RuntimeValue as Value;
 
+use super::anchor::{AnchorContext, AnchorState, advance_anchor};
 use super::durable_event::DurableEventCursor;
 use super::support::DefInstallCursor;
 use super::{RowBudget, VerifiedPins, defect};
 use crate::cell_identity::CellId;
-use crate::codec::hash_json;
 use crate::engine::SqlEngine;
 use crate::history::IndexedReceipt;
 use crate::open_checkpoint::verify::DefinitionWalk;
@@ -22,7 +22,6 @@ use crate::payload_storage::ExportDecodeCursor;
 use crate::quantity::FormatBoundary;
 use crate::read::{LedgerEntry, StoreReader};
 use crate::store::InstalledDefinitionSet;
-use crate::system::GENESIS_HASH;
 use crate::{CellError, CellStore, LedgerHead, Receipt};
 
 /// Shared per-wake row budget for `Phase::History` and `Seed` definition folding,
@@ -34,42 +33,31 @@ pub(super) const WAKE_ROW_BUDGET: usize = 256;
 pub(super) const LEDGER_ENTRY_MAX_ROWS: usize = 4;
 const RECEIPT_PAGE_CAP: usize = 16;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
-enum AnchorStage {
-    #[default]
-    Ledger,
-    ExportPin,
-    DefPinInit,
-    DefPinRunning,
-    Done,
-}
-
-#[derive(Clone, Default)]
-#[cfg_attr(test, derive(Debug))]
-struct AnchorState {
-    stage: AnchorStage,
-    anchor_receipt: Option<Arc<IndexedReceipt>>,
-    anchor_durable: Option<DurableEventCursor>,
-    export_pin_cursor: Option<ExportDecodeCursor>,
-    def_install: Option<DefInstallCursor>,
+enum ActiveCommitStage {
+    Events {
+        next_event_seq: u64,
+        end_event_seq: u64,
+        pending_events: VecDeque<Arc<LedgerEntry>>,
+        durable: Option<DurableEventCursor>,
+    },
+    Written {
+        written_index: usize,
+    },
+    Definition {
+        install: Option<DefInstallCursor>,
+    },
 }
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
 struct ActiveCommit {
     receipt: Arc<IndexedReceipt>,
-    next_event_seq: u64,
     last_event_seq: u64,
-    end_event_seq: u64,
     prev_hash: String,
     boundary: Option<FormatBoundary>,
-    pending_events: VecDeque<Arc<LedgerEntry>>,
-    durable: Option<DurableEventCursor>,
-    events_head_checked: bool,
-    written_index: usize,
-    definition_checked: bool,
-    def_install: Option<DefInstallCursor>,
+    stage: ActiveCommitStage,
 }
 
 #[derive(Clone, Default)]
@@ -98,11 +86,16 @@ pub(super) struct HistoryCursor {
 
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug))]
+enum HistoryInit {
+    LoadVersions { after: u64 },
+    VerifyAnchor(AnchorState),
+    Ready,
+}
+
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug))]
 struct HistoryProgress {
-    versions_loaded: bool,
-    versions_after: u64,
-    anchor_checked: bool,
-    anchor: AnchorState,
+    init: HistoryInit,
     ledger: LedgerHead,
     boundary: Option<FormatBoundary>,
     time_floor: u64,
@@ -137,10 +130,7 @@ impl HistoryCursor {
         Self {
             versions: Vec::new(),
             progress: HistoryProgress {
-                versions_loaded: false,
-                versions_after: 0,
-                anchor_checked: false,
-                anchor: AnchorState::default(),
+                init: HistoryInit::LoadVersions { after: 0 },
                 ledger,
                 boundary: start.and_then(|cp| cp.boundary),
                 time_floor: 0,
@@ -197,10 +187,12 @@ impl HistoryWake<'_> {
         quantity_scrub: &mut crate::quantity::QuantityWake<'_>,
     ) -> Result<HistoryStep, CellError> {
         let mut budget = RowBudget::new(WAKE_ROW_BUDGET);
-        if !self.staged.versions_loaded && !self.step_load_versions(reader, &mut budget)? {
+        if matches!(self.staged.init, HistoryInit::LoadVersions { .. })
+            && !self.step_load_versions(reader, &mut budget)?
+        {
             return Ok(HistoryStep::Continue);
         }
-        if !self.staged.anchor_checked
+        if matches!(self.staged.init, HistoryInit::VerifyAnchor(_))
             && !self.step_verify_anchor(store, reader, start, target.commits, &mut budget)?
         {
             return Ok(HistoryStep::Continue);
@@ -242,22 +234,21 @@ impl HistoryWake<'_> {
         reader: &StoreReader<'_, E>,
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
+        let HistoryInit::LoadVersions { after } = &mut self.staged.init else {
+            return Ok(true);
+        };
         if budget.remaining() < 7 {
             return Ok(false);
         }
         let cap = budget.remaining().saturating_sub(3) / 4;
-        let page = reader.installed_definition_versions_after(
-            self.staged.versions_after,
-            cap.max(1),
-            budget,
-        )?;
+        let page = reader.installed_definition_versions_after(*after, cap.max(1), budget)?;
         let read = page.len();
         if let Some(last) = page.last() {
-            self.staged.versions_after = last.version;
+            *after = last.version;
         }
         self.versions.extend(page);
         if read < cap.max(1) {
-            self.staged.versions_loaded = true;
+            self.staged.init = HistoryInit::VerifyAnchor(AnchorState::default());
             return Ok(true);
         }
         Ok(false)
@@ -271,248 +262,39 @@ impl HistoryWake<'_> {
         target_commits: u64,
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
-        if !self.step_anchor_ledger_and_receipt(reader, budget)? {
-            return Ok(false);
-        }
-        if let Some(start_cp) = start {
-            if !self.step_anchor_export_pin(&store.conn, start_cp, budget)? {
-                return Ok(false);
-            }
-            if !self.step_anchor_definitions(store, reader, start_cp, budget)? {
-                return Ok(false);
-            }
-        } else if target_commits == 0 && self.staged.anchor.stage != AnchorStage::Done {
-            if budget.exhausted() {
-                return Ok(false);
-            }
-            let stray = reader.receipts_page_from(0, 1)?;
-            budget.charge(stray.len());
-            if let Some(receipt) = stray.first() {
-                return Err(CellError::LedgerCorrupt {
-                    seq: receipt.body.commit_seq,
-                    reason: "unexpected receipt in empty history".to_owned(),
-                });
-            }
-            self.staged.anchor.stage = AnchorStage::Done;
-        }
-        self.staged.anchor_checked = true;
-        Ok(true)
-    }
-
-    fn step_anchor_ledger_and_receipt<E: SqlEngine>(
-        &mut self,
-        reader: &StoreReader<'_, E>,
-        budget: &mut RowBudget,
-    ) -> Result<bool, CellError> {
-        if let Some(durable) = self.staged.anchor.anchor_durable.as_mut() {
-            if !durable.step(reader, self.versions, budget)? {
-                return Ok(false);
-            }
-            self.staged.anchor.anchor_durable = None;
-            self.staged.anchor.stage = AnchorStage::ExportPin;
-            return Ok(true);
-        }
-        if self.staged.anchor.stage != AnchorStage::Ledger {
-            return Ok(true);
-        }
-        let base = self.staged.ledger.seq;
-        let anchor_corrupt = || CellError::LedgerCorrupt {
-            seq: base,
-            reason: "the verified checkpoint no longer anchors the ledger".to_owned(),
-        };
-        if self.staged.ledger.commits > 0 && self.staged.anchor.anchor_receipt.is_none() {
-            if budget.exhausted() {
-                return Ok(false);
-            }
-            let anchor = reader.receipts_after(self.staged.ledger.commits.saturating_sub(1), 1)?;
-            budget.charge(anchor.len());
-            let receipt = anchor.into_iter().next().ok_or_else(anchor_corrupt)?;
-            if receipt.body.commit_seq != self.staged.ledger.commits
-                || receipt.body.ledger_head != self.staged.ledger.hash
-                || receipt
-                    .body
-                    .first_event_seq
-                    .checked_add(receipt.body.event_count)
-                    != base.checked_add(1)
-                || hash_json(&receipt.body)? != receipt.hash
-            {
-                return Err(anchor_corrupt());
-            }
-            self.staged.time_floor = receipt.body.logical_time;
-            self.staged.anchor.anchor_receipt =
-                Some(Arc::new(IndexedReceipt::for_scrub(Arc::new(receipt))));
-        } else if self.staged.ledger.commits == 0 && base != 0 {
-            return Err(anchor_corrupt());
-        }
-        if base == 0 {
-            if self.staged.ledger.hash != GENESIS_HASH {
-                return Err(anchor_corrupt());
-            }
-            self.staged.anchor.stage = AnchorStage::ExportPin;
-            return Ok(true);
-        }
-        if budget.remaining() < LEDGER_ENTRY_MAX_ROWS {
-            return Ok(false);
-        }
-        let expected_pin = self
-            .staged
-            .anchor
-            .anchor_receipt
-            .as_ref()
-            .and_then(|receipt| receipt.receipt().body.fork_pin.as_ref());
-        let entries = reader.scrub_ledger_page(base, 1, expected_pin, budget)?;
-        let entry = entries
-            .into_iter()
-            .next()
-            .filter(|entry| entry.seq == base && entry.hash == self.staged.ledger.hash)
-            .ok_or_else(anchor_corrupt)?;
-        if crate::history::durable_event_is_proven(&entry.event)
-            && let Some(receipt) = self.staged.anchor.anchor_receipt.as_ref()
-            && let Some(mut durable) =
-                DurableEventCursor::new(&entry.world, entry.commit_seq, receipt, &entry.event)?
-            && !durable.step(reader, self.versions, budget)?
-        {
-            self.staged.anchor.anchor_durable = Some(durable);
-            return Ok(false);
-        }
-        self.staged.anchor.stage = AnchorStage::ExportPin;
-        Ok(true)
-    }
-
-    fn step_anchor_export_pin(
-        &mut self,
-        engine: &impl SqlEngine,
-        start_cp: &OpenCheckpoint,
-        budget: &mut RowBudget,
-    ) -> Result<bool, CellError> {
-        if self.staged.anchor.stage != AnchorStage::ExportPin {
-            return Ok(true);
-        }
-        if self.staged.anchor.export_pin_cursor.is_none() {
-            if budget.remaining() < 2 {
-                return Ok(false);
-            }
-            let last = crate::cell_identity::last_record_through(engine, start_cp.head.commits)?;
-            budget.charge(usize::from(last.is_some()));
-            if last != start_cp.export {
-                return Err(open_checkpoint::corrupt(
-                    start_cp.head.commits,
-                    "the last export record it covers is not the one it pinned",
-                ));
-            }
-            let Some(pin) = &start_cp.export else {
-                self.staged.anchor.stage = AnchorStage::DefPinInit;
+        let mut anchor = match std::mem::replace(&mut self.staged.init, HistoryInit::Ready) {
+            HistoryInit::VerifyAnchor(anchor) => anchor,
+            other @ (HistoryInit::LoadVersions { .. } | HistoryInit::Ready) => {
+                self.staged.init = other;
                 return Ok(true);
-            };
-            self.staged.anchor.export_pin_cursor = Some(
-                ExportDecodeCursor::open(engine, pin.seq, budget)?.ok_or_else(|| {
-                    CellError::LedgerCorrupt {
-                        seq: pin.seq,
-                        reason: "retained journal record disappeared during admission".to_owned(),
-                    }
-                })?,
-            );
-        }
-        let Some(cursor) = self.staged.anchor.export_pin_cursor.as_mut() else {
-            return Err(CellError::OutOfRange("anchor export cursor"));
+            }
         };
-        let Some(record) = cursor.step(engine, budget)? else {
-            return Ok(false);
+        let mut ctx = AnchorContext {
+            versions: self.versions,
+            ledger: &self.staged.ledger,
+            time_floor: &mut self.staged.time_floor,
+            walk: &mut self.staged.walk,
         };
-        if budget.remaining() < 2 {
-            self.staged.anchor.export_pin_cursor = Some(ExportDecodeCursor::ready(record));
-            return Ok(false);
+        let done = advance_anchor(
+            &mut anchor,
+            &mut ctx,
+            store,
+            reader,
+            start,
+            target_commits,
+            budget,
+        );
+        match done {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                self.staged.init = HistoryInit::VerifyAnchor(anchor);
+                Ok(false)
+            }
+            Err(err) => {
+                self.staged.init = HistoryInit::VerifyAnchor(anchor);
+                Err(err)
+            }
         }
-        let current = crate::cell_identity::read(engine)?;
-        budget.charge(2);
-        crate::cell_identity::check_export_record_identity(&record, current.as_ref())?;
-        self.staged.anchor.export_pin_cursor = None;
-        self.staged.anchor.stage = AnchorStage::DefPinInit;
-        Ok(true)
-    }
-
-    fn step_anchor_definitions<E: SqlEngine>(
-        &mut self,
-        store: &CellStore<E>,
-        reader: &StoreReader<'_, E>,
-        start_cp: &OpenCheckpoint,
-        budget: &mut RowBudget,
-    ) -> Result<bool, CellError> {
-        let commits = start_cp.head.commits;
-        if self.staged.anchor.stage == AnchorStage::DefPinInit {
-            if open_checkpoint::definitions_digest(self.versions, commits)? != start_cp.definitions
-            {
-                return Err(open_checkpoint::corrupt(
-                    commits,
-                    "the retained definition versions it covers changed",
-                ));
-            }
-            let mut walk = DefinitionWalk::default();
-            for version in self
-                .versions
-                .iter()
-                .take_while(|version| version.commit_seq <= commits)
-            {
-                if version.version != walk.next_version
-                    || version.commit_seq <= walk.previous_install_seq
-                {
-                    return Err(CellError::LedgerCorrupt {
-                        seq: version.commit_seq,
-                        reason: "definition history version or receipt order is inconsistent"
-                            .to_owned(),
-                    });
-                }
-                walk.installed(version)?;
-            }
-            if commits > 0
-                && self
-                    .staged
-                    .anchor
-                    .anchor_receipt
-                    .as_ref()
-                    .is_none_or(|receipt| {
-                        receipt.receipt().body.definitions_version != walk.active_version
-                    })
-            {
-                return Err(CellError::LedgerCorrupt {
-                    seq: commits,
-                    reason:
-                        "the open checkpoint's receipt names a definitions version not in force"
-                            .to_owned(),
-                });
-            }
-            if let Some(index) = walk.version_index.checked_sub(1) {
-                if budget.exhausted() {
-                    return Ok(false);
-                }
-                let version = self
-                    .versions
-                    .get(index)
-                    .ok_or(CellError::OutOfRange("definition history index"))?;
-                let receipt = reader
-                    .receipt_at(version.commit_seq)?
-                    .filter(|receipt| receipt.body.definitions_version == version.version)
-                    .ok_or_else(|| CellError::LedgerCorrupt {
-                        seq: version.commit_seq,
-                        reason: "the active definitions have no installing receipt".to_owned(),
-                    })?;
-                budget.charge(1);
-                self.staged.anchor.def_install = Some(DefInstallCursor::new(
-                    index,
-                    Arc::new(IndexedReceipt::for_scrub(Arc::new(receipt))),
-                ));
-            }
-            self.staged.walk = walk;
-            self.staged.anchor.stage = AnchorStage::DefPinRunning;
-        }
-        if let Some(install) = self.staged.anchor.def_install.as_mut() {
-            if !install.step(store, reader, self.versions, budget)? {
-                return Ok(false);
-            }
-            self.staged.anchor.def_install = None;
-        }
-        self.staged.anchor.stage = AnchorStage::Done;
-        Ok(true)
     }
 
     fn step_commits<E: SqlEngine>(
@@ -628,17 +410,15 @@ impl HistoryWake<'_> {
             .checked_add(body.event_count)
             .ok_or_else(|| corrupt("event span out of range"))?;
         Ok(ActiveCommit {
-            next_event_seq: body.first_event_seq,
             last_event_seq: self.staged.ledger.seq,
-            end_event_seq,
             prev_hash: self.staged.ledger.hash.clone(),
             boundary: self.staged.boundary,
-            pending_events: VecDeque::new(),
-            durable: None,
-            events_head_checked: false,
-            written_index: 0,
-            definition_checked: false,
-            def_install: None,
+            stage: ActiveCommitStage::Events {
+                next_event_seq: body.first_event_seq,
+                end_event_seq,
+                pending_events: VecDeque::new(),
+                durable: None,
+            },
             receipt: Arc::new(IndexedReceipt::for_scrub(receipt)),
         })
     }
@@ -650,10 +430,10 @@ impl HistoryWake<'_> {
         active: &mut ActiveCommit,
         budget: &mut RowBudget,
     ) -> Result<bool, CellError> {
-        if active.definition_checked {
+        let ActiveCommitStage::Definition { install } = &mut active.stage else {
             return Ok(true);
-        }
-        if active.def_install.is_none() {
+        };
+        if install.is_none() {
             if let Some(version) = self.versions.get(self.staged.walk.version_index)
                 && version.commit_seq == active.receipt.receipt().body.commit_seq
             {
@@ -667,7 +447,7 @@ impl HistoryWake<'_> {
                             .to_owned(),
                     });
                 }
-                active.def_install = Some(DefInstallCursor::new(
+                *install = Some(DefInstallCursor::new(
                     self.staged.walk.version_index,
                     Arc::clone(&active.receipt),
                 ));
@@ -679,12 +459,11 @@ impl HistoryWake<'_> {
                     reason: "receipt names a definitions version not in force".to_owned(),
                 });
             } else {
-                active.definition_checked = true;
                 return Ok(true);
             }
         }
-        if let Some(install) = active.def_install.as_mut() {
-            if !install.step(store, reader, self.versions, budget)? {
+        if let Some(cursor) = install.as_mut() {
+            if !cursor.step(store, reader, self.versions, budget)? {
                 return Ok(false);
             }
             let version = self
@@ -692,9 +471,8 @@ impl HistoryWake<'_> {
                 .get(self.staged.walk.version_index)
                 .ok_or(CellError::OutOfRange("definition history index"))?;
             self.staged.walk.installed(version)?;
-            active.def_install = None;
+            *install = None;
         }
-        active.definition_checked = true;
         Ok(true)
     }
 
@@ -823,7 +601,7 @@ fn validate_quantity_receipt_header(receipt: &Receipt) -> Result<(), CellError> 
             reason: "quantity receipt provenance is incomplete".to_owned(),
         });
     }
-    if let Some(requests) = &body.quantity
+    if let Some(requests) = body.quantity.as_ref()
         && body.event_count
             < u64::try_from(requests.len())
                 .map_err(|_range| norn_kernel::quantity::QuantityError::Corrupt)?
@@ -840,28 +618,41 @@ fn step_commit_events<E: SqlEngine>(
     from_genesis: bool,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
-    if active.events_head_checked {
+    let ActiveCommitStage::Events {
+        next_event_seq,
+        end_event_seq,
+        pending_events,
+        durable,
+    } = &mut active.stage
+    else {
         return Ok(true);
-    }
+    };
     let commit_seq = active.receipt.receipt().body.commit_seq;
     let corrupt = |reason: &str| CellError::LedgerCorrupt {
         seq: commit_seq,
         reason: reason.to_owned(),
     };
     loop {
-        if let Some(durable) = active.durable.as_mut() {
-            if !durable.step(reader, versions, budget)? {
+        if let Some(cursor) = durable.as_mut() {
+            if !cursor.step(reader, versions, budget)? {
                 return Ok(false);
             }
-            active.durable = None;
+            *durable = None;
         }
-        if let Some(entry) = active.pending_events.pop_front() {
-            verify_event_entry(active, &entry)?;
+        if let Some(entry) = pending_events.pop_front() {
+            verify_event_entry(
+                &active.receipt,
+                &active.prev_hash,
+                &mut active.boundary,
+                *next_event_seq,
+                *end_event_seq,
+                &entry,
+            )?;
             active.prev_hash.clone_from(&entry.hash);
             active.last_event_seq = entry.seq;
-            active.next_event_seq = next_seq(entry.seq, "seq")?;
+            *next_event_seq = next_seq(entry.seq, "seq")?;
             if crate::history::durable_event_is_proven(&entry.event) {
-                active.durable = DurableEventCursor::new(
+                *durable = DurableEventCursor::new(
                     &entry.world,
                     entry.commit_seq,
                     &active.receipt,
@@ -870,20 +661,20 @@ fn step_commit_events<E: SqlEngine>(
             }
             continue;
         }
-        if active.next_event_seq >= active.end_event_seq {
+        if *next_event_seq >= *end_event_seq {
             break;
         }
         let cap = budget.remaining() / LEDGER_ENTRY_MAX_ROWS;
         if cap == 0 {
             return Ok(false);
         }
-        let want = usize::try_from(active.end_event_seq.saturating_sub(active.next_event_seq))
+        let want = usize::try_from(end_event_seq.saturating_sub(*next_event_seq))
             .unwrap_or(usize::MAX)
             .min(cap);
         let from = if from_genesis && active.last_event_seq == 0 {
             0
         } else {
-            active.next_event_seq
+            *next_event_seq
         };
         let entries = reader.scrub_ledger_page(
             from,
@@ -894,29 +685,34 @@ fn step_commit_events<E: SqlEngine>(
         if entries.len() < want {
             return Err(corrupt("receipt names events past the ledger head"));
         }
-        active
-            .pending_events
-            .extend(entries.into_iter().map(Arc::new));
+        pending_events.extend(entries.into_iter().map(Arc::new));
     }
     if active.receipt.receipt().body.ledger_head != active.prev_hash {
         return Err(corrupt("receipt head does not match the ledger"));
     }
-    active.events_head_checked = true;
+    active.stage = ActiveCommitStage::Written { written_index: 0 };
     Ok(true)
 }
 
-fn verify_event_entry(active: &mut ActiveCommit, entry: &LedgerEntry) -> Result<(), CellError> {
+fn verify_event_entry(
+    receipt: &IndexedReceipt,
+    prev_hash: &str,
+    boundary: &mut Option<FormatBoundary>,
+    next_event_seq: u64,
+    end_event_seq: u64,
+    entry: &LedgerEntry,
+) -> Result<(), CellError> {
     let event_corrupt = |reason: &str| CellError::LedgerCorrupt {
         seq: entry.seq,
         reason: reason.to_owned(),
     };
-    if entry.seq != active.next_event_seq {
+    if entry.seq != next_event_seq {
         return Err(event_corrupt("sequence gap"));
     }
-    if entry.prev_hash != active.prev_hash {
+    if entry.prev_hash != prev_hash {
         return Err(event_corrupt("previous hash does not chain"));
     }
-    let body = &active.receipt.receipt().body;
+    let body = &receipt.receipt().body;
     if entry.commit_seq != body.commit_seq
         || entry.world != body.world
         || entry.fork_pin != body.fork_pin
@@ -926,14 +722,13 @@ fn verify_event_entry(active: &mut ActiveCommit, entry: &LedgerEntry) -> Result<
             reason: "an event does not belong to its receipt".to_owned(),
         });
     }
-    if let Some(requests) = &body.quantity {
+    if let Some(requests) = body.quantity.as_ref() {
         if let Some(marker) = crate::quantity::boundary_marker(entry, body)?
-            && active.boundary.replace(marker).is_some()
+            && boundary.replace(marker).is_some()
         {
             return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
         }
-        let start = active
-            .end_event_seq
+        let start = end_event_seq
             .checked_sub(
                 u64::try_from(requests.len())
                     .map_err(|_range| norn_kernel::quantity::QuantityError::Corrupt)?,
@@ -946,9 +741,7 @@ fn verify_event_entry(active: &mut ActiveCommit, entry: &LedgerEntry) -> Result<
                         .map_err(|_range| norn_kernel::quantity::QuantityError::Corrupt)?,
                 )
                 .ok_or(norn_kernel::quantity::QuantityError::Corrupt)?;
-            if active
-                .boundary
-                .is_none_or(|boundary| body.first_event_seq < boundary.seq)
+            if boundary.is_none_or(|b| body.first_event_seq < b.seq)
                 || entry.event != crate::quantity::transition_event(request)?
             {
                 return Err(norn_kernel::quantity::QuantityError::Corrupt.into());
@@ -965,18 +758,22 @@ fn step_commit_written<E: SqlEngine>(
     active: &mut ActiveCommit,
     budget: &mut RowBudget,
 ) -> Result<bool, CellError> {
+    let ActiveCommitStage::Written { written_index } = &mut active.stage else {
+        return Ok(true);
+    };
     let body = &active.receipt.receipt().body;
-    while active.written_index < body.written.len() {
+    while *written_index < body.written.len() {
         if budget.exhausted() {
             return Ok(false);
         }
         let row = body
             .written
-            .get(active.written_index)
+            .get(*written_index)
             .ok_or_else(|| defect(body.commit_seq, "written snapshot index out of bounds"))?;
         reader.verify_written_snapshot(&body.world, body.commit_seq, row)?;
         budget.charge(1);
-        active.written_index = active.written_index.saturating_add(1);
+        *written_index = written_index.saturating_add(1);
     }
+    active.stage = ActiveCommitStage::Definition { install: None };
     Ok(true)
 }

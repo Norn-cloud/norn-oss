@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use norn_cell::cell_identity::CellId;
-use norn_cell::decision_ledger::{DecisionResolved, Resolution};
+use norn_cell::decision_ledger::{DecisionAttribution, DecisionResolved, Resolution};
 use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
@@ -190,9 +190,11 @@ fn park_and_approve(store: CellStore<NativeEngine>) -> CellStore<NativeEngine> {
         resolution: Resolution::Decided,
         choice: Some("approve".to_owned()),
         note: None,
-        decided_by: Some("approver".to_owned()),
-        idempotency_key: Some("approve-fixture-call".to_owned()),
-        request_hash: None,
+        attribution: Some(DecisionAttribution {
+            decided_by: Some("approver".to_owned()),
+            idempotency_key: Some("approve-fixture-call".to_owned()),
+            request_hash: None,
+        }),
     };
     cell.commit_decision_resolution(
         CellCommit::empty().consuming(Consumed::Result {

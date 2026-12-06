@@ -230,7 +230,7 @@ impl<E: SqlEngine> CellStore<E> {
                     seen_ids.insert(identity);
                     *run_bytes = run_bytes.saturating_add(row_bytes);
                 }
-                _ => runs.push((
+                Some(_) | None => runs.push((
                     vec![id],
                     keys,
                     BTreeSet::from([identity]),

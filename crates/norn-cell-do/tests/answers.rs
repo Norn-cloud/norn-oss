@@ -87,13 +87,8 @@ fn ungranted_foreign_and_anonymous_reads_share_one_denial() {
     assert!(!anonymous.body.contains("analytics"));
 }
 
-/// The hosted path: `wasm.rs` serves the analytics scope as a seeded
-/// tenant. A caller who is not a verified member of the organization is
-/// answered exactly as a scope with no cell, decided before any question is
-/// looked up, so the published question never shows: its
-/// answer, its trace and an unknown question's answer refuse alike, and
-/// identically to a vacant scope (the base's 404 `question.not_found`).
-/// A member is still answered.
+/// A hosted member can query a verified historical frontier. Outsiders
+/// receive the same answer a vacant Cell gives, without a question lookup.
 #[test]
 fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenant() {
     let scope = analytics::analytics_scope();
@@ -125,8 +120,13 @@ fn an_outsiders_question_is_answered_as_a_scope_with_no_cell_on_the_hosted_tenan
             .handle_analytics(principals, None, &request)
             .unwrap_or_else(|| tenant.handle(principals, &request))
     };
-    let member = ask(&mut seeded, &seeded_principals, &answer_path(), VIEWER);
+    let head = seeded.serving_host().unwrap().verified_head().unwrap();
+    let question = crate::hosted::analytics_question("adhoc.yield_by_week", Some("gold")).unwrap();
+    let body = serde_json::json!({"question": question, "knownAsOf": head.commits}).to_string();
+    let request = http_request("POST", "/v1/questions:evaluate", SCOPE, VIEWER, 0, &body);
+    let member = seeded.handle(&seeded_principals, &request);
     assert_eq!(member.status, 200, "{}", member.body);
+    assert_eq!(json(&member)["result"]["knownAsOf"], head.commits);
     for path in [
         answer_path(),
         format!("/v1/questions/{QUESTION}/trace"),

@@ -12,7 +12,9 @@
 //! `/v1/uploads:begin`. With `NORN_S3_UPLOAD_WORKER_URL` configured,
 //! `:complete` asks the worker to read and normalize the object, then
 //! records the sealed completion. For long-running jobs, request
-//! `{"prepare":true}` and submit the result as `workerReceipt`.
+//! `{"prepare":true}` at `:complete` to receive `workerJob`. POST the job
+//! object itself to the worker's `/v1/process` endpoint, then send its signed
+//! response to the Cell's `:complete` as `{"workerReceipt": ...}`.
 //! `/v1/datasets:load` lands the verified Parquet through the governed
 //! analytics pipeline, and `:ingest-batch` captures bounded signed rows
 //! through an admitted pinned mapping.
@@ -162,9 +164,7 @@ enum Route<'a> {
     Observations,
 }
 
-/// Whether `path` is one of the source and upload routes [`Connect::route`]
-/// serves (TENANT-ISOLATION-1: the membership gate answers an outsider there
-/// as these routes do).
+/// Whether this path belongs to [`Connect::route`] (TENANT-ISOLATION-1).
 pub(crate) fn serves(path: &str) -> bool {
     route_of(path).is_some()
 }
@@ -287,9 +287,7 @@ impl Connect {
         self.sources.configured_bindings()
     }
 
-    /// The upload `id` names, when its object lies under a prefix the cell
-    /// serving `scope_key` writes: as remembered, or, after a restart, rebuilt
-    /// from the id itself once its seal checks (UPLOAD-ID-1).
+    /// Resolve a scope-readable upload from the cache or its sealed id.
     fn resolve(&self, id: &str, scope_key: &str) -> Option<Upload> {
         let upload = if let Some(upload) = self.uploads.get(id) {
             upload.clone()
@@ -306,11 +304,14 @@ impl Connect {
                 }
                 _ => name,
             };
+            let s3 = self.store(store)?;
+            let (file_name, content_type) = uploads::upload_metadata(id, s3)
+                .unwrap_or_else(|| (file_name.to_owned(), String::new()));
             Upload {
                 store,
-                file_name: file_name.to_owned(),
-                content_type: String::new(),
-                uri: self.store(store)?.uri(&key),
+                file_name,
+                content_type,
+                uri: s3.uri(&key),
                 key,
                 completed: None,
                 columns: Vec::new(),
@@ -319,20 +320,15 @@ impl Connect {
         readable(&upload.key, scope_key).then_some(upload)
     }
 
-    /// Whether `id` is an upload id this host issued (sealed, UPLOAD-ID-1),
-    /// readable from the cell serving `scope_key`, for the object at exactly
-    /// `uri`: what a loader checks a kept record against before it signs
-    /// anything, since a record names a URI but only the seal is the
-    /// host's.
+    /// Whether this host issued `id` for exactly `uri` and the Cell may read it
+    /// (UPLOAD-ID-1).
     #[must_use]
     pub fn issued_upload(&self, id: &str, scope_key: &str, uri: &str) -> bool {
         self.resolve(id, scope_key)
             .is_some_and(|upload| upload.uri == uri)
     }
 
-    /// The upload `id` names in the cell `host` serves: [`Self::resolve`], its
-    /// completion read back from the cell's kept record (UPLOAD-RECORD-1)
-    /// when this instance never saw it complete (a restarted host).
+    /// Resolve the upload and recover any completion kept before a restart.
     fn resolve_kept<E: SqlEngine>(
         &self,
         host: &DevHost<E>,
@@ -353,7 +349,6 @@ impl Connect {
         Ok(Some(upload))
     }
 
-    /// The completed upload `id`, as recorded; `None` before `:complete`.
     #[must_use]
     pub fn upload_record(&self, id: &str) -> Option<UploadRecord> {
         let upload = self.uploads.get(id)?;
@@ -519,7 +514,7 @@ impl Connect {
             Route::IngestBatch(id) => {
                 Routed::reply(self.ingest_batch(host, id, &actor, request.body, now_ms))
             }
-            Route::Define(_) | Route::Load(_) | Route::Ingest(_) if self.worker_url.is_some() => {
+            Route::Define(_) | Route::Load(_) if self.worker_url.is_some() => {
                 Routed::reply(refused(
                     422,
                     "upload.worker_required",
@@ -533,20 +528,7 @@ impl Connect {
                 now_ms,
                 matches!(route, Route::Load(_)),
             ),
-            Route::Ingest(id) => match serde_json::from_str::<PinnedIngestRequest>(request.body) {
-                Ok(ingest) => {
-                    let actor = actor.clone();
-                    self.fetch_object((id, &host.scope().key()), now_ms, |upload| {
-                        Waiting::Ingest {
-                            upload,
-                            request: ingest,
-                            actor,
-                            started_ms: now_ms,
-                        }
-                    })
-                }
-                Err(e) => Routed::reply(refused(400, "upload.invalid_request", &e.to_string())),
-            },
+            Route::Ingest(id) => self.start_ingest(host, id, request.body, actor, now_ms),
             Route::Read => Routed::reply(self.read(&host.scope().key(), request.body, now_ms)),
             Route::Observations => Routed::reply(ingest::load_observations(
                 host,
@@ -554,6 +536,45 @@ impl Connect {
                 &ingest::HOSTED_LOAD,
             )),
         })
+    }
+
+    fn start_ingest<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        id: &str,
+        body: &str,
+        actor: String,
+        now_ms: u64,
+    ) -> Routed {
+        let plan = || {
+            if self.worker_url.is_some() {
+                let (_, size, _) = self
+                    .resolve_kept(host, id)
+                    .map_err(Refusal::host)?
+                    .and_then(|upload| upload.completed)
+                    .ok_or_else(|| Refusal::invalid("complete the upload before ingest"))?;
+                uploads::check_upload_size(size)?;
+            }
+            serde_json::from_str::<PinnedIngestRequest>(body).map_err(|error| {
+                Refusal::new(
+                    http::StatusCode::BAD_REQUEST,
+                    "upload.invalid_request",
+                    error.to_string(),
+                    "submit a pinned mapping request",
+                )
+            })
+        };
+        match plan() {
+            Ok(request) => self.fetch_object((id, &host.scope().key()), now_ms, |upload| {
+                Waiting::Ingest {
+                    upload,
+                    request,
+                    actor,
+                    started_ms: now_ms,
+                }
+            }),
+            Err(error) => Routed::reply(crate::incident::respond(error)),
+        }
     }
 
     fn begin(&mut self, scope_key: &str, body: &str, now_ms: u64) -> Response {
@@ -569,28 +590,19 @@ impl Connect {
             Ok(begun) => begun,
             Err(error) => return crate::incident::respond(error),
         };
-        let uploads::Begun {
-            id,
-            key,
-            uri,
-            store,
-            file_name,
-            content_type,
-            response,
-        } = begun;
         self.uploads.insert(
-            id,
+            begun.id,
             Upload {
-                store,
-                key,
-                file_name,
-                content_type,
+                store: begun.store,
+                key: begun.key,
+                file_name: begun.file_name,
+                content_type: begun.content_type,
                 columns: Vec::new(),
-                uri,
+                uri: begun.uri,
                 completed: None,
             },
         );
-        json_response(200, &response)
+        json_response(200, &begun.response)
     }
 
     fn start_completion<E: SqlEngine>(
@@ -728,9 +740,7 @@ impl Connect {
         }
     }
 
-    /// A signed `GET` for an object this cell recorded, by upload id, or by
-    /// URI under the prefix this cell writes (`uploads/<scope>/`) or of a
-    /// host fixture (`fixtures/`).
+    /// Sign a scope-owned upload or a shared fixture for reading.
     fn read(&self, scope_key: &str, body: &str, now_ms: u64) -> Response {
         let not_found = || refused(404, "upload.not_found", "no such upload");
         let request: Value = serde_json::from_str(body).unwrap_or_default();
@@ -762,7 +772,7 @@ impl Connect {
         )
     }
 
-    /// Continue the request whose fetch `token` the host just performed.
+    /// Resume the host's planned fetch.
     pub fn resume<E: SqlEngine>(
         &mut self,
         host: Option<&DevHost<E>>,

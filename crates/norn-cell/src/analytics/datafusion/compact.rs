@@ -26,7 +26,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReader;
 use super::super::TableSchema;
 use super::catalog::{self, Segment};
 use super::columnar::Sink;
-use super::mirror::{self, SegmentRow, Version};
+use super::mirror::{self, SegmentRow, SegmentRowKind, Version};
 use super::{EXHAUSTED, Engine, Outcome, Tenant, engine_error, refusal};
 
 /// The most segments a table keeps before they are compacted.
@@ -261,8 +261,7 @@ pub(super) fn merge(
 fn resolved(version: Version, ord: u64) -> SegmentRow {
     SegmentRow {
         ord,
-        tomb: false,
-        resolved: true,
+        kind: SegmentRowKind::Resolved,
         version,
     }
 }

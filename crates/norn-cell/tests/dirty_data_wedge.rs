@@ -382,7 +382,7 @@ fn quarantine(outcome: MappingOutcome, code: &str, field: Option<&str>) {
     };
     assert_eq!(reasons[0].code, code, "{reasons:?}");
     if field.is_some() {
-        assert_eq!(reasons[0].field.as_deref(), field);
+        assert_eq!(reasons[0].field(), field);
     }
 }
 

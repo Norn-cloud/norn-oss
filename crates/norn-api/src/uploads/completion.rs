@@ -1,5 +1,6 @@
 //! Shared upload identity and completion for hosted and scenario storage.
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
 
@@ -41,6 +42,7 @@ pub fn unseal<'a>(
     store_of: impl Fn(Store) -> Option<&'a S3Config>,
 ) -> Option<(Store, String)> {
     let (head, seal) = id.split_once('.')?;
+    let seal = seal.split_once('.').map_or(seal, |(legacy, _)| legacy);
     let mut chars = head.chars();
     let store = match chars.next()? {
         'u' => Store::Uploads,
@@ -60,9 +62,24 @@ pub fn unseal<'a>(
         .collect::<Option<_>>()?;
     let key = String::from_utf8(bytes).ok()?;
     let s3 = store_of(store)?;
+    if id.matches('.').count() != 1 {
+        upload_metadata(id, s3)?;
+    }
     let expected = upload_id(store, &key, s3);
     let expected = expected.rsplit_once('.').map_or("", |(_, seal)| seal);
     (same(expected.as_bytes(), seal.as_bytes()) && !key.contains("..")).then_some((store, key))
+}
+
+/// Recover the authenticated file name and content type from a current upload id.
+#[must_use]
+pub fn upload_metadata(id: &str, s3: &S3Config) -> Option<(String, String)> {
+    let (metadata, seal) = id.rsplit_once('.')?;
+    let (legacy, encoded) = metadata.rsplit_once('.')?;
+    let expected = s3.seal(&format!("upload-metadata/{metadata}"));
+    if !legacy.contains('.') || !same(expected.as_bytes(), seal.as_bytes()) {
+        return None;
+    }
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).ok()?).ok()
 }
 
 /// Whether `a` equals `b`, in time that depends only on their lengths.
@@ -169,6 +186,12 @@ pub fn begin_upload<'a>(
         }
     };
     let id = upload_id(store, &key, s3);
+    let metadata = norn_ir::canonical::canonical_json_of(&(&begin.file_name, &begin.content_type))
+        .map_err(Refusal::host)?;
+    let encoded = URL_SAFE_NO_PAD.encode(metadata);
+    let id = format!("{id}.{encoded}");
+    let seal = s3.seal(&format!("upload-metadata/{id}"));
+    let id = format!("{id}.{seal}");
     let uri = s3.uri(&key);
     let put_url = s3.presign_put(&key, begin.size, now_ms, super::URL_SECONDS);
     let response = json!({
@@ -295,7 +318,10 @@ pub fn complete_worker_upload<E: SqlEngine>(
         || job.uri != object.uri
         || job.upload_id != object.id
         || job.documents != (object.store == Store::Documents)
-        || now_ms > job.expires_ms
+        || now_ms
+            > job
+                .expires_ms
+                .saturating_add(super::worker::COMPLETION_GRACE_MS)
     {
         return Err(invalid_receipt());
     }
@@ -313,6 +339,19 @@ pub fn complete_worker_upload<E: SqlEngine>(
         owner: object.owner.to_owned(),
         completed_at: rfc3339(now_ms),
     };
+    let prior = crate::sources::kept_upload(host, object.id).map_err(Refusal::host)?;
+    if let Some(prior) = &prior
+        && prior.sha256 != kept.sha256
+    {
+        let completed = prior
+            .completed_at
+            .parse::<jiff::Timestamp>()
+            .map_err(Refusal::host)?;
+        let issued_ms = job.expires_ms.saturating_sub(worker_expiry(0));
+        if u64::try_from(completed.as_millisecond()).map_err(Refusal::host)? >= issued_ms {
+            return Err(super::worker::changed());
+        }
+    }
     if let Some(lake) = &receipt.lake {
         let normalized = KeptUpload {
             upload_id: normalized_id(object.id, &receipt.sha256),
@@ -323,9 +362,23 @@ pub fn complete_worker_upload<E: SqlEngine>(
             csv: false,
             ..kept.clone()
         };
-        record(host, &normalized, now_ms)?;
+        let existing =
+            crate::sources::kept_upload(host, &normalized.upload_id).map_err(Refusal::host)?;
+        if let Some(existing) = existing {
+            if existing.sha256 != normalized.sha256
+                || existing.uri != normalized.uri
+                || existing.size != normalized.size
+                || existing.columns != normalized.columns
+            {
+                return Err(super::worker::changed());
+            }
+        } else {
+            record(host, &normalized, now_ms)?;
+        }
     }
-    record(host, &kept, now_ms)?;
+    if prior.is_none_or(|prior| prior.sha256 != kept.sha256) {
+        record(host, &kept, now_ms)?;
+    }
     Ok(receipt)
 }
 

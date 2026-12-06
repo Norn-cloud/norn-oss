@@ -36,6 +36,7 @@ pub(crate) use batch::RECORD_READ_EVIDENCE_BYTES;
 pub(crate) use batch::{
     EVIDENCE_ROW_BYTES, answered_prefix, batch_binding, evidence_budget_binding, read_batched,
 };
+pub use definitions::{MarkingCatalogHint, QuestionMarkingScope};
 pub(crate) use definitions::{
     active_definition_version, definition_by_version, refuse_stale_model,
     validate_active_definition_pointer,
@@ -397,6 +398,19 @@ impl<'a, T> ScopedCache<'a, T> {
     }
 }
 
+/// Live fence and fork handles attached to a served [`StoreReader`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReaderLiveness<'a> {
+    /// S12: live scrub reference so even an already-acquired served reader
+    /// observes local and sibling durable fences via `data_version`.
+    pub(crate) scrub: Option<&'a std::cell::RefCell<crate::scrub::Scrub>>,
+    /// FORK-LIFE-1: live fork pin and state so reads on a closed fork fail closed.
+    pub(crate) fork: Option<(
+        &'a crate::fork::ForkPin,
+        &'a std::cell::Cell<Option<crate::fork::ForkState>>,
+    )>,
+}
+
 /// Committed-state reads over one engine, including its active commit
 /// transaction when called during a commit.
 #[derive(Debug, Clone, Copy)]
@@ -414,14 +428,7 @@ pub struct StoreReader<'a, E: SqlEngine = DefaultEngine> {
     /// OPEN-CHECKPOINT-1: which history reads wait for the
     /// cell's scrub. Open on every reader but the store's served one.
     pub(crate) history_gate: crate::scrub::Gate,
-    /// S12: live scrub reference so even an already-acquired
-    /// served reader observes local and sibling durable fences via `data_version`.
-    pub(crate) live_scrub: Option<&'a std::cell::RefCell<crate::scrub::Scrub>>,
-    /// FORK-LIFE-1: live fork pin and state so reads on a closed fork fail closed.
-    pub(crate) live_fork: Option<(
-        &'a crate::fork::ForkPin,
-        &'a std::cell::Cell<Option<crate::fork::ForkState>>,
-    )>,
+    pub(crate) liveness: ReaderLiveness<'a>,
 }
 
 impl<'a, E: SqlEngine> StoreReader<'a, E> {
@@ -435,8 +442,10 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
             mapping_plans: None,
             verified_receipts: ScopedCache::None,
             history_gate: crate::scrub::Gate::OPEN,
-            live_scrub: None,
-            live_fork: None,
+            liveness: ReaderLiveness {
+                scrub: None,
+                fork: None,
+            },
         }
     }
 
@@ -453,7 +462,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         mut self,
         scrub: &'a std::cell::RefCell<crate::scrub::Scrub>,
     ) -> Self {
-        self.live_scrub = Some(scrub);
+        self.liveness.scrub = Some(scrub);
         self
     }
 
@@ -464,7 +473,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         pin: Option<&'a crate::fork::ForkPin>,
         state: &'a std::cell::Cell<Option<crate::fork::ForkState>>,
     ) -> Self {
-        self.live_fork = match pin {
+        self.liveness.fork = match pin {
             Some(pin) => Some((pin, state)),
             None => None,
         };
@@ -475,7 +484,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
     /// durable fence, or on a closed fork.
     pub(crate) fn check_live(&self) -> Result<(), CellError> {
         self.history_gate.refuse_fenced()?;
-        if let Some(scrub) = self.live_scrub {
+        if let Some(scrub) = self.liveness.scrub {
             scrub.borrow().refuse_fenced()?;
             if self.conn.read_isolation() != crate::engine::ReadIsolation::ExclusiveSynchronous {
                 match self.conn.external_data_version() {
@@ -499,7 +508,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
                 }
             }
         }
-        if let Some((pin, state_cell)) = self.live_fork {
+        if let Some((pin, state_cell)) = self.liveness.fork {
             if let Some(state) = state_cell.get()
                 && !state.is_open()
             {
@@ -533,7 +542,7 @@ impl<'a, E: SqlEngine> StoreReader<'a, E> {
         if self.conn.read_isolation() == crate::engine::ReadIsolation::ExclusiveSynchronous {
             return Ok(false);
         }
-        let Some(scrub) = self.live_scrub else {
+        let Some(scrub) = self.liveness.scrub else {
             return Ok(true);
         };
         let baseline = scrub.borrow().baseline_dv();

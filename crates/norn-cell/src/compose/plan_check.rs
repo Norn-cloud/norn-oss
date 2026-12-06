@@ -12,13 +12,38 @@ use super::expr_check::{
 };
 use super::{COMPOSE_SQL_NOT_READ_ONLY, ComposeAdditivity, ComposeColumnMeta, ComposeRefusal};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ColumnGrain {
+    Key,
+    #[default]
+    Attribute,
+    FannedOut,
+}
+
+impl ColumnGrain {
+    pub(super) const fn is_key(self) -> bool {
+        matches!(self, Self::Key)
+    }
+
+    pub(super) const fn is_fanned_out(self) -> bool {
+        matches!(self, Self::FannedOut)
+    }
+
+    pub(super) const fn combine_non_key(self, other: Self) -> Self {
+        if self.is_fanned_out() || other.is_fanned_out() {
+            Self::FannedOut
+        } else {
+            Self::Attribute
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ColumnSem {
     pub(super) currency: Option<String>,
     pub(super) unit: Option<String>,
     pub(super) additivity: ComposeAdditivity,
-    pub(super) is_key: bool,
-    pub(super) fanned_out: bool,
+    pub(super) grain: ColumnGrain,
 }
 
 impl Default for ColumnSem {
@@ -27,8 +52,7 @@ impl Default for ColumnSem {
             currency: None,
             unit: None,
             additivity: ComposeAdditivity::NonAdditive,
-            is_key: false,
-            fanned_out: false,
+            grain: ColumnGrain::Attribute,
         }
     }
 }
@@ -39,8 +63,11 @@ impl ColumnSem {
             currency: meta.currency.clone(),
             unit: meta.unit.clone(),
             additivity: meta.additivity,
-            is_key: meta.is_key,
-            fanned_out: false,
+            grain: if meta.is_key {
+                ColumnGrain::Key
+            } else {
+                ColumnGrain::Attribute
+            },
         }
     }
 }
@@ -88,7 +115,7 @@ impl RelationSem {
     fn key_columns(&self) -> BTreeSet<String> {
         self.schema_cols
             .iter()
-            .filter(|(_, _, sem)| sem.is_key)
+            .filter(|(_, _, sem)| sem.grain.is_key())
             .map(|(_, name, _)| name.clone())
             .collect()
     }
@@ -179,7 +206,7 @@ pub(super) fn analyze_plan(
             "non-read-only or administrative SQL plan node is forbidden in governed compose",
             "Submit a single read-only SELECT or WITH ... SELECT query over the declared input views.",
         )),
-        _ => Err(ComposeRefusal::new(
+        _other => Err(ComposeRefusal::new(
             COMPOSE_SQL_NOT_READ_ONLY,
             "unsupported SQL plan operator in governed compose",
             "Restrict the query to read-only SELECT, JOIN, WHERE, GROUP BY, WINDOW, CTE, UNION, ORDER BY, and LIMIT clauses.",
@@ -272,15 +299,16 @@ fn analyze_aggregate(
     let mut schema_iter = agg.schema.iter();
     for expr in &agg.group_expr {
         let mut sem = check_expr(expr, &input, catalog)?;
-        sem.is_key = true;
-        sem.fanned_out = false;
+        sem.grain = ColumnGrain::Key;
         if let Some((qual, field)) = schema_iter.next() {
             out.insert(qual.map(|q| q.table().to_owned()), field.name(), sem);
         }
     }
     for expr in &agg.aggr_expr {
         let mut sem = check_expr(expr, &input, catalog)?;
-        sem.fanned_out = false;
+        if sem.grain.is_fanned_out() {
+            sem.grain = ColumnGrain::Attribute;
+        }
         if let Some((qual, field)) = schema_iter.next() {
             out.insert(qual.map(|q| q.table().to_owned()), field.name(), sem);
         }
@@ -334,9 +362,8 @@ fn analyze_join(
             .get(src_idx)
             .map_or_default(|(_, _, s)| s.clone());
         let fanned = if is_left { left_fanned } else { right_fanned };
-        sem.fanned_out = sem.fanned_out || fanned;
         if fanned {
-            sem.is_key = false;
+            sem.grain = ColumnGrain::FannedOut;
         }
         out.insert(qual.map(|q| q.table().to_owned()), field.name(), sem);
     }
@@ -419,8 +446,7 @@ fn analyze_union(
             if let Some((_, _, o_sem)) = other.schema_cols.get(idx) {
                 ensure_compatible_units(&merged, o_sem, "UNION")?;
                 merged.additivity = merge_additivity(merged.additivity, o_sem.additivity);
-                merged.fanned_out = merged.fanned_out || o_sem.fanned_out;
-                merged.is_key = false;
+                merged.grain = merged.grain.combine_non_key(o_sem.grain);
             }
         }
         out.insert(qual.map(|q| q.table().to_owned()), field.name(), merged);

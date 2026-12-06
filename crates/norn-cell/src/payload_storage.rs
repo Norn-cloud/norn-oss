@@ -538,7 +538,7 @@ fn target<'a>(value: &'a mut Value, path: &[PathPart]) -> Result<&'a mut Value, 
             (PathPart::Index(index), Value::Array(array)) => {
                 array.get_mut(*index).ok_or_else(corrupt)?
             }
-            _ => return Err(corrupt()),
+            (_part, _value) => return Err(corrupt()),
         };
     }
     Ok(value)
@@ -703,7 +703,7 @@ fn span_at(text: &str, bytes: &[u8], start: usize, depth: usize) -> Option<(Span
             let word = match first {
                 b'n' => "null",
                 b't' => "true",
-                _ => "false",
+                _other => "false",
             };
             let end = start.checked_add(word.len())?;
             (text.get(start..end)? == word).then_some(())?;
@@ -743,13 +743,13 @@ fn span_at(text: &str, bytes: &[u8], start: usize, depth: usize) -> Option<(Span
                             at = end;
                             break;
                         }
-                        _ => return None,
+                        _other => return None,
                     }
                 }
             }
             node(next(at)?, children)
         }
-        _ => None,
+        _other => None,
     }
 }
 
@@ -764,7 +764,7 @@ fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
         match bytes.get(at)? {
             b'"' => return at.checked_add(1),
             b'\\' => at = at.checked_add(2)?,
-            _ => at = at.checked_add(1)?,
+            _other => at = at.checked_add(1)?,
         }
     }
 }

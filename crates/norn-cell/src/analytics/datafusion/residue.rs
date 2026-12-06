@@ -90,7 +90,7 @@ pub(super) fn page(
         Some((row, residue)) if residue.bytes.saturating_add(2) > RESIDUE_PAGE_BYTES => {
             Err(too_wide(**row))
         }
-        _ => Ok(out),
+        Some(_) | None => Ok(out),
     }
 }
 
@@ -136,7 +136,7 @@ pub(super) fn settle(
     for finding in &request.findings {
         let Some(check) = by_rule
             .get(finding.rule.as_str())
-            .filter(|check| check.label == finding.label && check.holds == finding.holds)
+            .filter(|check| check.label == finding.label && check.holds() == finding.holds)
         else {
             return Err(refusal(
                 "bulk.invalid_finding",

@@ -52,7 +52,7 @@ fn profile_order(a: &Cell, b: &Cell) -> Ordering {
         }
         (Cell::Instant { text: x, .. }, Cell::Text(y))
         | (Cell::Text(x), Cell::Instant { text: y, .. }) => x.as_bytes().cmp(y.as_bytes()),
-        _ => a.order(b),
+        (left, right) => left.order(right),
     }
 }
 
@@ -77,9 +77,11 @@ fn column(scope: &Scope, population: &[&Row], id: &str, rows: u64) -> Outcome<Co
     } else {
         let transitions = present
             .windows(2)
-            .filter(|pair| match pair {
-                [(_, a), (_, b)] => !profile_order(a, b).is_eq(),
-                _ => false,
+            .filter(|pair| {
+                let [(_, a), (_, b)] = pair else {
+                    return false;
+                };
+                !profile_order(a, b).is_eq()
             })
             .count();
         u64::try_from(transitions)
@@ -153,9 +155,11 @@ fn outliers(
     ranks: &BTreeMap<u64, Value>,
     count: u64,
 ) -> Option<OutlierSummary> {
-    let quartile = |percent| match ranks.get(&nearest_rank(percent, count)) {
-        Some(Value::Number(text)) => norn_ir::Decimal::parse(text).ok(),
-        _ => None,
+    let quartile = |percent| {
+        let Some(Value::Number(text)) = ranks.get(&nearest_rank(percent, count)) else {
+            return None;
+        };
+        norn_ir::Decimal::parse(text).ok()
     };
     let (q1, q3) = (quartile(25)?, quartile(75)?);
     let iqr = q3.checked_sub(q1)?;

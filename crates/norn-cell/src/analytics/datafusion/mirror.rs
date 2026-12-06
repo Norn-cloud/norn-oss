@@ -132,12 +132,30 @@ fn system_fields() -> Vec<Field> {
     ]
 }
 
+/// Whether a segment row is an unresolved staged version, a staged tombstone,
+/// or a compacted resolved version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SegmentRowKind {
+    Staged,
+    Tombstone,
+    Resolved,
+}
+
+impl SegmentRowKind {
+    pub(super) const fn is_tomb(self) -> bool {
+        matches!(self, Self::Tombstone)
+    }
+
+    pub(super) const fn is_resolved(self) -> bool {
+        matches!(self, Self::Resolved)
+    }
+}
+
 /// One row of a segment: a staged version (or tombstone) of a sync batch,
 /// or a resolved version of a compacted segment.
 pub(super) struct SegmentRow {
     pub ord: u64,
-    pub tomb: bool,
-    pub resolved: bool,
+    pub kind: SegmentRowKind,
     pub version: Version,
 }
 
@@ -199,7 +217,9 @@ pub(super) fn segment_batch(
             rows.iter().map(|r| r.version.to).collect::<Vec<_>>(),
         )),
         Arc::new(BooleanArray::from(
-            rows.iter().map(|r| r.resolved).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|r| r.kind.is_resolved())
+                .collect::<Vec<_>>(),
         )),
         texts(|r| r.version.scope.as_str()),
         texts(|r| r.version.kind.as_str()),
@@ -207,7 +227,7 @@ pub(super) fn segment_batch(
             rows.iter().map(|r| r.version.bad).collect::<Vec<_>>(),
         )),
         Arc::new(BooleanArray::from(
-            rows.iter().map(|r| r.tomb).collect::<Vec<_>>(),
+            rows.iter().map(|r| r.kind.is_tomb()).collect::<Vec<_>>(),
         )),
         texts(|r| r.version.model.as_str()),
     ];
@@ -240,8 +260,11 @@ fn staged_rows(table: &TableSchema, rows: &[&MirrorRow]) -> Outcome<Vec<SegmentR
             };
             Ok(SegmentRow {
                 ord: u64::try_from(ord).unwrap_or(u64::MAX),
-                tomb: row.values.is_none(),
-                resolved: false,
+                kind: if row.values.is_none() {
+                    SegmentRowKind::Tombstone
+                } else {
+                    SegmentRowKind::Staged
+                },
                 version: Version {
                     id: row.id.clone(),
                     kind: row.object_type.clone(),
@@ -437,8 +460,11 @@ pub(super) fn read_rows(
                 at(&seg)?,
                 SegmentRow {
                     ord: at(&ord)?,
-                    tomb: flag(&tomb)?,
-                    resolved: flag(&resolved)?,
+                    kind: match (flag(&tomb)?, flag(&resolved)?) {
+                        (true, true | false) => SegmentRowKind::Tombstone,
+                        (false, true) => SegmentRowKind::Resolved,
+                        (false, false) => SegmentRowKind::Staged,
+                    },
                     version: Version {
                         id: text(&id)?,
                         kind: text(&kind)?,
@@ -491,15 +517,17 @@ pub(super) fn intervals(mut staged: Vec<(u64, SegmentRow)>) -> Vec<Version> {
             version.to = Some(from);
         }
         for (offset, (_, row)) in group.iter().enumerate() {
-            if row.tomb {
-                continue;
-            }
-            let mut version = row.version.clone();
-            if !row.resolved {
-                version.to = group
-                    .get(offset.saturating_add(1))
-                    .map(|(_, next)| next.version.from);
-            }
+            let version = match row.kind {
+                SegmentRowKind::Tombstone => continue,
+                SegmentRowKind::Resolved => row.version.clone(),
+                SegmentRowKind::Staged => {
+                    let mut version = row.version.clone();
+                    version.to = group
+                        .get(offset.saturating_add(1))
+                        .map(|(_, next)| next.version.from);
+                    version
+                }
+            };
             if version.to.is_none() {
                 open.insert(version.id.clone(), kept.len());
             }

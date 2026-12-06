@@ -232,7 +232,7 @@ mod fixture {
         let mut head = String::new();
         for rec in &mut records {
             if !head.is_empty() { rec.previous.clone_from(&head); }
-            if seqs.contains(&rec.receipt.body.commit_seq) { rec.storage_version = Some(12); if consume.len() == 1 { rec.pending_observations.clear(); } }
+            if seqs.contains(&rec.receipt.body.commit_seq) { rec.storage_version = norn_cell::export::ExportStorageVersion::Version(12); if consume.len() == 1 { rec.pending_observations.clear(); } }
             head = rec.hash().expect("export hash");
         }
         let upgraded = path.with_extension("upgraded.sqlite"); let destination = NativeEngine::open(&upgraded, StoreOptions::default()).expect("replay database");

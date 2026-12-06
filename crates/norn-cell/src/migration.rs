@@ -129,7 +129,7 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
                 (0, 0) if present.is_empty() => continue,
                 (0, all) if all == renames.len() => continue,
                 (all, 0) if all == renames.len() => {}
-                _ => {
+                (_raw, _generated) => {
                     return Err(CellError::SchemaMismatch {
                         expected: format!(
                             "{table}: all {} property columns raw or all `{PROPERTY_COLUMN_PREFIX}`",
@@ -312,7 +312,7 @@ fn law_input_changed(
             candidate.governing_laws(name),
         ) {
             (Ok(before), Ok(after)) => before != after,
-            _ => true,
+            (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => true,
         },
     )
 }
@@ -1528,10 +1528,10 @@ fn check_tightened_link_targets<E: SqlEngine>(
                         candidate_catalog.target_types(candidate.target.as_str()),
                     ) {
                         (Some(installed), Some(candidate)) => !candidate.is_superset(&installed),
-                        _ => true,
+                        (None, Some(_) | None) | (Some(_), None) => true,
                     }
                 }
-                _ => true,
+                (None, Some(_) | None) | (Some(_), None) => true,
             };
             if narrowed {
                 target_set_narrowed = true;

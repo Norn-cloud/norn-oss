@@ -16,9 +16,9 @@ use crate::error::CellError;
 use crate::store::CellStore;
 
 use super::{
-    CellCutSnapshot, CellViewInput, CombinedViewKind, CombinedViewReport, CoverageTransformGate,
-    ExpectedGrainGate, FrontierReader, ReconciliationComparison, ReconciliationGate,
-    RowAccessDecider, TransformAuthorizer, evaluate_cell_cut,
+    CellCutSnapshot, CellViewInput, CombinedViewKind, CombinedViewPosture, CombinedViewReport,
+    CoverageTransformGate, ExpectedGrainGate, FrontierReader, ReconciliationComparison,
+    ReconciliationGate, RowAccessDecider, TransformAuthorizer, evaluate_cell_cut,
 };
 
 /// Serializable declarative spec for one [`CoverageTransformGate`].
@@ -391,8 +391,7 @@ pub fn evaluate_combined_management_view_from_spec<E: SqlEngine>(
     }
     Ok(CombinedViewReport {
         view_kind: CombinedViewKind::CombinedManagementView,
-        is_consolidated_financial_statement: false,
-        read_only: true,
+        posture: CombinedViewPosture::NonConsolidatedReadOnly,
         cells,
     })
 }

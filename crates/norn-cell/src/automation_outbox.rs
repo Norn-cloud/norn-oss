@@ -69,6 +69,7 @@
 //!   retry gated as-of reads without advancing the cursor. Retain the required
 //!   history until expansion completes.
 
+mod candidate_codec;
 mod capture;
 mod continuation;
 mod evidence;
@@ -198,10 +199,53 @@ pub struct AutomationTriggerKey {
     pub object_version: u64,
 }
 
+/// Lifecycle state of one durable [`AutomationTriggerCandidate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutomationTriggerStatus {
+    /// Waiting to be drained or voided.
+    Pending,
+    /// Drained by this commit sequence.
+    Consumed(u64),
+    /// Voided before drain by a `:retire` commit at this sequence.
+    Voided(u64),
+}
+
+impl AutomationTriggerStatus {
+    /// Build from mutually exclusive optional consumed / voided commit sequences.
+    pub(crate) fn from_commits(
+        consumed: Option<u64>,
+        voided: Option<u64>,
+    ) -> Result<Self, &'static str> {
+        match (consumed, voided) {
+            (None, None) => Ok(Self::Pending),
+            (Some(seq), None) => Ok(Self::Consumed(seq)),
+            (None, Some(seq)) => Ok(Self::Voided(seq)),
+            (Some(_), Some(_)) => Err("automation trigger cannot be both consumed and voided"),
+        }
+    }
+
+    /// Commit sequence that drained this candidate, or `None` unless consumed.
+    #[must_use]
+    pub const fn consumed_commit_seq(self) -> Option<u64> {
+        match self {
+            Self::Consumed(seq) => Some(seq),
+            Self::Pending | Self::Voided(_) => None,
+        }
+    }
+
+    /// Commit sequence that voided this candidate, or `None` unless voided.
+    #[must_use]
+    pub const fn voided_commit_seq(self) -> Option<u64> {
+        match self {
+            Self::Voided(seq) => Some(seq),
+            Self::Pending | Self::Consumed(_) => None,
+        }
+    }
+}
+
 /// One durable automation trigger candidate recorded inside the triggering
 /// commit transaction.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AutomationTriggerCandidate {
     /// World in which the triggering write committed.
     pub world: String,
@@ -211,25 +255,31 @@ pub struct AutomationTriggerCandidate {
     /// or `lifecycle_entered`).
     pub trigger_kind: String,
     /// Triggering action id when the commit carried an `ActionCall` for this target.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
     /// Exact pre-commit stored property values filtered against the rule's
     /// watched type (`None` on create, sibling replacement, or absent target).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_values: Option<BTreeMap<String, Value>>,
     /// Exact post-commit stored property values filtered against the rule's
     /// watched type (`None` when the target was deleted or absent).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_values: Option<BTreeMap<String, Value>>,
     /// Logical time (ms) of the triggering commit.
     pub recorded_at_ms: u64,
-    /// Commit sequence that drained this candidate, or `None` while pending.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consumed_commit_seq: Option<u64>,
-    /// Commit sequence of the `:retire` commit that voided this candidate
-    /// before drain, or `None` while pending or consumed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub voided_commit_seq: Option<u64>,
+    /// Whether this candidate is pending, consumed, or voided.
+    pub status: AutomationTriggerStatus,
+}
+
+impl AutomationTriggerCandidate {
+    /// Commit sequence that drained this candidate, or `None` while pending or voided.
+    #[must_use]
+    pub const fn consumed_commit_seq(&self) -> Option<u64> {
+        self.status.consumed_commit_seq()
+    }
+
+    /// Commit sequence of the `:retire` commit that voided this candidate, or `None`.
+    #[must_use]
+    pub const fn voided_commit_seq(&self) -> Option<u64> {
+        self.status.voided_commit_seq()
+    }
 }
 
 fn row_rule_matches(
@@ -435,7 +485,8 @@ pub(crate) fn record<E: SqlEngine>(
                         reason: "automation continuation does not match replay".to_owned(),
                     });
                 }
-                let same_partition = match (row.matcher_version, &export.automation_inline) {
+                let same_partition = match (row.matcher_version, export.automation_inline.as_ref())
+                {
                     (1, None) => !commit_has_nfc_ambiguous_target(batch, written),
                     (1, Some(_)) | (_, None) => false,
                     (_, Some(evidence)) => inline.as_ref() == Some(evidence),
@@ -448,7 +499,7 @@ pub(crate) fn record<E: SqlEngine>(
                 }
                 RecordedAutomation {
                     continuation: Some(row.clone()),
-                    inline: export.automation_inline.clone(),
+                    inline: export.automation_inline.to_option(),
                 }
             }
             (Some(_), None) => {
@@ -1208,7 +1259,7 @@ mod tests {
         assert_eq!(pending[0].key.object_id, "t-1");
         assert_eq!(pending[0].key.object_version, 1);
         assert_eq!(pending[0].before_values, None);
-        assert_eq!(pending[0].voided_commit_seq, None);
+        assert_eq!(pending[0].voided_commit_seq(), None);
         assert_eq!(
             pending[0]
                 .after_values
@@ -1345,7 +1396,7 @@ mod tests {
         let [audited] = audited.as_slice() else {
             return Err("expected one automation trigger".into());
         };
-        assert!(audited.voided_commit_seq.is_some());
+        assert!(audited.voided_commit_seq().is_some());
 
         let stall_batch = ticket_batch("stall-t1", 200, "stalled");
         let CommitOutcome::Committed(receipt) = store.commit(&stall_batch)? else {
@@ -1614,7 +1665,7 @@ mod tests {
 
         let mut original = cont;
         original.engine_version.push_str("-other-build");
-        let evidence = record.automation_inline.clone();
+        let evidence = record.automation_inline.to_option();
         assert_eq!(
             evidence.as_ref().map(|evidence| evidence.candidate_count),
             Some(u64::try_from(MAX_CANDIDATES_PER_COMMIT)?)
@@ -1629,8 +1680,9 @@ mod tests {
         .enumerate()
         {
             original.matcher_version = matcher_version;
-            record.automation_continuation = Some(original.clone());
-            record.automation_inline.clone_from(&inline);
+            record.automation_continuation =
+                crate::export::ExportAutomationContinuation::Paused(original.clone());
+            record.automation_inline = crate::export::ExportAutomationInline::from_option(inline);
             let mut exporter = crate::export::Exporter::new(std::sync::Arc::new(
                 object_store::memory::InMemory::new(),
             ));
@@ -1649,7 +1701,7 @@ mod tests {
                 StoreOptions::default(),
             )
             .await;
-            if matcher_version == AUTOMATION_MATCHER_VERSION && inline.is_none() {
+            if matcher_version == AUTOMATION_MATCHER_VERSION && record.automation_inline.is_none() {
                 assert!(matches!(
                     result,
                     Err(crate::RestoreError::Cell(CellError::AutomationMatcherUnreplayable {
@@ -1928,8 +1980,8 @@ mod tests {
             Some(0)
         );
         let mut pre_1704 = record;
-        pre_1704.automation_continuation = None;
-        pre_1704.automation_inline = None;
+        pre_1704.automation_continuation = crate::export::ExportAutomationContinuation::None;
+        pre_1704.automation_inline = crate::export::ExportAutomationInline::None;
         let v1_target = dir.path().join("restored-v1.sqlite");
         restore_with_last(&store, &model, &pre_1704, &v1_target).await??;
         let restored = CellStore::open(&v1_target, model.clone(), StoreOptions::default())?;

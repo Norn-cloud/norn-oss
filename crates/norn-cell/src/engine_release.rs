@@ -356,7 +356,7 @@ fn migrate_to<E: SqlEngine>(engine: &E, to: u32) -> Result<(), CellError> {
         10 => migrate_v10_outbox_queue(engine),
         11 => crate::outbox_ledger_migrate::migrate_v11_outbox_ledger(engine),
         13 => crate::link_claim_frontier::migrate_v13_link_claim_frontier(engine),
-        _ => Err(CellError::EngineUpgradeUnsupported {
+        _other => Err(CellError::EngineUpgradeUnsupported {
             cell: to.saturating_sub(1),
             engine: STORAGE_VERSION,
             reason: format!("no migration to storage version {to}"),

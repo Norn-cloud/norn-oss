@@ -178,7 +178,7 @@ pub(super) fn action_calls_in_batch(batch: &CommitBatch) -> BTreeMap<&str, Actio
                     match property.as_str() {
                         "actionId" => fields.action_id = Some(value),
                         "object" => fields.object = Some(value),
-                        _ => {}
+                        _other => {}
                     }
                 }
             }

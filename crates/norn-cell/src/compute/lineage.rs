@@ -34,6 +34,63 @@ pub enum ContributionSource {
     Unavailable,
 }
 
+/// Disclosed or bucket-withheld operand amounts on a [`NumericContribution`].
+///
+/// Serializes identically to `Option<Vec<Option<Decimal>>>` (`null` when
+/// withheld under DATA-VALUES-1, JSON array otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContributionAmounts {
+    /// Withheld because at least one member of the bucket is restricted.
+    Withheld,
+    /// Disclosed sum operand (or numerator then denominator).
+    Disclosed(Vec<Option<Decimal>>),
+}
+
+impl ContributionAmounts {
+    /// Wrap an optional operand vector.
+    #[must_use]
+    pub fn from_option(amounts: Option<Vec<Option<Decimal>>>) -> Self {
+        match amounts {
+            Some(values) => Self::Disclosed(values),
+            None => Self::Withheld,
+        }
+    }
+
+    /// Borrow the disclosed operand slice, if not withheld.
+    #[must_use]
+    pub fn as_slice(&self) -> Option<&[Option<Decimal>]> {
+        match self {
+            Self::Withheld => None,
+            Self::Disclosed(values) => Some(values.as_slice()),
+        }
+    }
+
+    /// Whether the operand amounts are withheld.
+    #[must_use]
+    pub const fn is_withheld(&self) -> bool {
+        matches!(self, Self::Withheld)
+    }
+}
+
+impl PartialEq<Option<Vec<Option<Decimal>>>> for ContributionAmounts {
+    fn eq(&self, other: &Option<Vec<Option<Decimal>>>) -> bool {
+        match (self, other) {
+            (Self::Withheld, None) => true,
+            (Self::Disclosed(left), Some(right)) => left == right,
+            (Self::Withheld, Some(_)) | (Self::Disclosed(_), None) => false,
+        }
+    }
+}
+
+impl Serialize for ContributionAmounts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Withheld => serializer.serialize_none(),
+            Self::Disclosed(values) => serializer.serialize_some(values),
+        }
+    }
+}
+
 /// One numeric contribution and its canonical fact incarnation.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,9 +98,10 @@ pub struct NumericContribution {
     /// Stable versioned fact identity; never a catalog-enrichment edge.
     pub fact: FactRef,
     /// Sum operand, or numerator then denominator; no ratio attribution is invented.
-    /// `None` when any member of the bucket is restricted (DATA-VALUES-1):
-    /// amounts are row values, and one withheld amount would follow from the totals.
-    pub amounts: Option<Vec<Option<Decimal>>>,
+    /// [`ContributionAmounts::Withheld`] when any member of the bucket is restricted
+    /// (DATA-VALUES-1): amounts are row values, and one withheld amount would follow
+    /// from the totals.
+    pub amounts: ContributionAmounts,
     /// Emitting receipt identity; a reference, not an independently verifiable proof.
     /// `None` when any member of the bucket is restricted (DATA-VALUES-1): the
     /// receipt hash commits to the commit's values, so it would confirm a guess.
@@ -313,7 +371,7 @@ impl<E: SqlEngine> CellStore<E> {
                         fact,
                         fact_digest: allowed.then(|| evidence.snapshot_sha256().to_owned()),
                         source,
-                        amounts: member.amounts.clone(),
+                        amounts: ContributionAmounts::from_option(member.amounts.clone()),
                         receipt_hash: Some(receipt.hash.clone()),
                         commit_seq: receipt.body.commit_seq,
                         recorded_at_ms: receipt.body.logical_time,
@@ -401,7 +459,7 @@ fn withhold_restricted_bucket(contributions: &mut [NumericContribution]) {
         return;
     }
     for contribution in contributions {
-        contribution.amounts = None;
+        contribution.amounts = ContributionAmounts::Withheld;
         contribution.values = None;
         contribution.fact_digest = None;
         contribution.receipt_hash = None;
