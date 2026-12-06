@@ -712,6 +712,8 @@ fn route<E: SqlEngine>(
         )
     }) {
         Err(without_engine(route, method))
+    } else if route_of == Some(Route::Mcp) {
+        crate::mcp::outside(method)
     } else if let Some(route) = crate::scenarios::route_of(path) {
         crate::scenarios::outside(route, method)
     } else if route_of == Some(Route::Provision) {

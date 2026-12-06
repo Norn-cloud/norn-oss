@@ -162,6 +162,23 @@ pub fn serve<E: SqlEngine>(
     }
 }
 
+/// Answer a caller that the tenant gate refused before touching the cell.
+pub(crate) fn outside(method: &str) -> Result<String, Refusal> {
+    if method != "POST" {
+        return Err(method_not_allowed());
+    }
+    Err(norn_api::authz::read_denied())
+}
+
+fn method_not_allowed() -> Refusal {
+    Refusal::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "route.method_not_allowed",
+        "the route does not accept this method",
+        "MCP messages are sent with POST; this server opens no event stream",
+    )
+}
+
 fn session<E: SqlEngine>(
     host: &DevHost<E>,
     principals: &dyn PrincipalResolver,
@@ -170,12 +187,7 @@ fn session<E: SqlEngine>(
     request: &Request<'_>,
 ) -> Result<Option<String>, Refusal> {
     if request.method != "POST" {
-        return Err(Refusal::new(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "route.method_not_allowed",
-            "the route does not accept this method",
-            "MCP messages are sent with POST; this server opens no event stream",
-        ));
+        return Err(method_not_allowed());
     }
     let scope = scope_query(request.query)?;
     let catalog = {
