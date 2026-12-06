@@ -942,6 +942,218 @@
         ]
       }
     },
+    "/v1/datasets/{type}:iceberg": {
+      "get": {
+        "tags": [
+          "crate::lake_routes"
+        ],
+        "summary": "Export a committed [`norn_cell::dataset_manifest::DatasetManifest`] for\n`object_type` as an Apache Iceberg v2 `metadata.json` bundle under the\ncell's uniform read gate and sealed export disclosure check.",
+        "description": "# Errors\nRefuses unauthorized callers (403), missing dataset manifests (404), or\ninvalid export locations (400).",
+        "operationId": "export_iceberg",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "Admitted object type with a committed dataset manifest.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "description": "Optional table base URI override for the exported Iceberg v2 metadata.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deterministic Apache Iceberg v2 metadata bundle and DCAT interop context.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornIcebergExport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused as invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No committed dataset manifest exists for this object type.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/datasets:import-iceberg": {
+      "post": {
+        "tags": [
+          "crate::lake_routes"
+        ],
+        "summary": "Validate an external Apache Iceberg v2 `metadata.json` snapshot against an\nadmitted Norn object type's schema, producing a deterministic\n[`NornIcebergImportPlan`] and optionally committing a single-file\n`DatasetManifest`.",
+        "description": "# Errors\nRefuses unauthorized callers (403), unknown object types (404), schema drift\nor malformed Iceberg v2 metadata (400), or duplicate/conflicting request keys (409).",
+        "operationId": "import_iceberg",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IcebergImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Validated Iceberg v2 import plan (and committed manifest hash when commit=true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornIcebergImportPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Iceberg schema drift or invalid metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request was refused: scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target object type does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting request key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
     "/v1/datasets:load": {
       "post": {
         "tags": [
@@ -4738,7 +4950,7 @@
           {
             "name": "format",
             "in": "query",
-            "description": "`parquet` (the default) or `jsonl`.",
+            "description": "`parquet` (the default), `vortex`, or `jsonl`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -8455,6 +8667,289 @@
           }
         ]
       }
+    },
+    "/v1/transparency/checkpoint": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read the cell's current unsigned RFC 6962 transparency tree checkpoint.",
+        "description": "# Errors\nRefuses unauthorized callers (403), scenario forks (409), or host failures.",
+        "operationId": "get_checkpoint",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current RFC 6962 receipt-stream checkpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyCheckpoint"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/transparency/consistency": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read an RFC 6962 Merkle consistency proof from `query.old_size` to the\ncell's current transparency checkpoint.",
+        "description": "# Errors\nRefuses unauthorized callers (403), invalid `oldSize` (`0` or greater than\ncurrent tree size, 400), scenario forks (409), or host failures.",
+        "operationId": "get_consistency",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oldSize",
+            "in": "query",
+            "description": "Previously retained nonempty tree size (`0 < oldSize <= treeSize`).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RFC 6962 consistency proof extending oldSize to the current checkpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyConsistency"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid oldSize parameter (must satisfy 0 < oldSize <= treeSize).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
+    },
+    "/v1/transparency/inclusion": {
+      "get": {
+        "tags": [
+          "crate::transparency_routes"
+        ],
+        "summary": "Read an RFC 6962 Merkle inclusion proof for the committed receipt at\n`query.index`.",
+        "description": "# Errors\nRefuses unauthorized callers (403), out-of-range indices (404), scenario\nforks (409), or host failures.",
+        "operationId": "get_inclusion",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment scope.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "query",
+            "description": "Zero-based receipt index in the cell's Merkle transparency tree.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RFC 6962 inclusion proof for the requested receipt index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NornTransparencyInclusion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid index parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No receipt exists at the requested index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Unavailable in a scenario fork.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -10045,6 +10540,51 @@
           "visibility": {
             "$ref": "#/components/schemas/ScenarioVisibility",
             "description": "Who may read the scenario; `private` when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "IcebergImportRequest": {
+        "type": "object",
+        "description": "Request body for `POST /v1/datasets:import-iceberg`.",
+        "required": [
+          "objectType",
+          "metadata",
+          "dataFiles"
+        ],
+        "properties": {
+          "commit": {
+            "type": "boolean",
+            "description": "When `true`, commit the single-file dataset manifest into the cell ledger."
+          },
+          "dataFiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergDataFile"
+            },
+            "description": "Content-addressed Parquet or Vortex data files belonging to the snapshot."
+          },
+          "metadata": {
+            "description": "External Apache Iceberg v2 `metadata.json` object."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Target admitted object type to validate against and optionally bind."
+          },
+          "pinnedSnapshotId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Optional Iceberg snapshot ID to pin (defaults to `current-snapshot-id`)."
+          },
+          "requestKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional idempotency key when `commit` is `true`."
           }
         },
         "additionalProperties": false
@@ -11690,6 +12230,235 @@
           }
         },
         "additionalProperties": false
+      },
+      "NornIcebergDataFile": {
+        "type": "object",
+        "description": "One Iceberg v2 manifest data-file entry in wire JSON.",
+        "required": [
+          "filePath",
+          "fileFormat",
+          "recordCount",
+          "fileSizeInBytes",
+          "sha256"
+        ],
+        "properties": {
+          "content": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Iceberg manifest content code (`0` = DATA).",
+            "minimum": 0
+          },
+          "fileFormat": {
+            "type": "string",
+            "description": "Columnar format name (`PARQUET` or `VORTEX`)."
+          },
+          "filePath": {
+            "type": "string",
+            "description": "Immutable object-store URI or path."
+          },
+          "fileSizeInBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Byte length of this file.",
+            "minimum": 0
+          },
+          "recordCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Row count in this file.",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "description": "64-character lowercase hex SHA-256 content digest."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NornIcebergExport": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/datasets/{type}:iceberg`.",
+        "required": [
+          "format",
+          "objectType",
+          "snapshot",
+          "cellExportFormat",
+          "interopResourceId",
+          "metadataSha256",
+          "metadata",
+          "manifestEntries"
+        ],
+        "properties": {
+          "cellExportFormat": {
+            "type": "string",
+            "description": "Cell commit-export contract version (`norn.cell.export/5`)."
+          },
+          "dcatCatalog": {
+            "description": "Optional W3C DCAT-AP JSON-LD catalog projection."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "interopResourceId": {
+            "type": "string",
+            "description": "Scoped opaque interop resource identifier (`norn-projections::interop`)."
+          },
+          "manifestEntries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergDataFile"
+            },
+            "description": "Immutable Parquet/Vortex manifest data-file entries."
+          },
+          "metadata": {
+            "description": "Apache Iceberg v2 `metadata.json` document."
+          },
+          "metadataSha256": {
+            "type": "string",
+            "description": "SHA-256 digest of the canonical Iceberg v2 `metadata.json`."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Admitted object type whose committed dataset manifest was exported."
+          },
+          "snapshot": {
+            "type": "string",
+            "description": "Snapshot token authorized by sealed export disclosure (`c<commit>` or `l<load>`)."
+          }
+        }
+      },
+      "NornIcebergImportPlan": {
+        "type": "object",
+        "description": "Wire response for `POST /v1/datasets:import-iceberg`.",
+        "required": [
+          "format",
+          "objectType",
+          "interopResourceId",
+          "planSha256",
+          "tableUuid",
+          "location",
+          "snapshotId",
+          "sequenceNumber",
+          "schemaId",
+          "tablePin",
+          "totalRows",
+          "totalBytes",
+          "files",
+          "committed"
+        ],
+        "properties": {
+          "committed": {
+            "type": "boolean",
+            "description": "Whether the plan was committed as a live `DatasetManifest`."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NornIcebergPlannedFile"
+            },
+            "description": "Validated data files ready for admission."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "interopResourceId": {
+            "type": "string",
+            "description": "Scoped opaque interop resource identifier."
+          },
+          "location": {
+            "type": "string",
+            "description": "External Iceberg table base location."
+          },
+          "manifestHash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Committed manifest hash when `committed` is `true`."
+          },
+          "objectType": {
+            "type": "string",
+            "description": "Target admitted object type."
+          },
+          "planSha256": {
+            "type": "string",
+            "description": "Deterministic SHA-256 digest of the import plan."
+          },
+          "schemaId": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Validated Iceberg schema ID."
+          },
+          "sequenceNumber": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Iceberg v2 sequence number."
+          },
+          "snapshotId": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Resolved Iceberg snapshot ID."
+          },
+          "tablePin": {
+            "type": "string",
+            "description": "Target Norn table pin digest."
+          },
+          "tableUuid": {
+            "type": "string",
+            "description": "External Iceberg table UUID."
+          },
+          "totalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total bytes across planned data files.",
+            "minimum": 0
+          },
+          "totalRows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total rows across planned data files.",
+            "minimum": 0
+          }
+        }
+      },
+      "NornIcebergPlannedFile": {
+        "type": "object",
+        "description": "One validated planned file in [`NornIcebergImportPlan`].",
+        "required": [
+          "uri",
+          "format",
+          "sha256",
+          "rows",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Byte length.",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "Normalized columnar format (`parquet` or `vortex`)."
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Row count.",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "description": "64-character lowercase hex SHA-256 digest."
+          },
+          "uri": {
+            "type": "string",
+            "description": "Immutable URI or object-store path."
+          }
+        }
       },
       "NornInbox": {
         "type": "object",
@@ -16996,6 +17765,127 @@
             "type": "object",
             "description": "Every column value by column name; decimals are exact JSON number tokens.",
             "additionalProperties": true
+          }
+        }
+      },
+      "NornTransparencyCheckpoint": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/checkpoint`.",
+        "required": [
+          "format",
+          "treeSize",
+          "sha256RootHash",
+          "sthJson",
+          "cellExportFormat"
+        ],
+        "properties": {
+          "cellExportFormat": {
+            "type": "string",
+            "description": "Cell commit-export contract version."
+          },
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 RFC 6962 Merkle root digest."
+          },
+          "sthJson": {
+            "type": "string",
+            "description": "Deterministic RFC 6962 `get-sth` JSON string."
+          },
+          "treeSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of committed receipt leaves in the tree.",
+            "minimum": 0
+          }
+        }
+      },
+      "NornTransparencyConsistency": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/consistency`.",
+        "required": [
+          "format",
+          "oldSize",
+          "newSize",
+          "sha256RootHash",
+          "proofBase64",
+          "hashesCount"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "hashesCount": {
+            "type": "integer",
+            "description": "Number of 32-byte hashes in the consistency proof.",
+            "minimum": 0
+          },
+          "newSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current tree size extending `oldSize`.",
+            "minimum": 0
+          },
+          "oldSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Previously retained nonempty tree size.",
+            "minimum": 0
+          },
+          "proofBase64": {
+            "type": "string",
+            "description": "Base64-encoded concatenated 32-byte RFC 6962 consistency hashes."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 Merkle root digest of the current checkpoint."
+          }
+        }
+      },
+      "NornTransparencyInclusion": {
+        "type": "object",
+        "description": "Wire response for `GET /v1/transparency/inclusion`.",
+        "required": [
+          "format",
+          "index",
+          "treeSize",
+          "sha256RootHash",
+          "proofBase64",
+          "hashesCount"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "Stable response contract format tag."
+          },
+          "hashesCount": {
+            "type": "integer",
+            "description": "Number of 32-byte sibling hashes in the audit path.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Zero-based receipt index proved by this audit path.",
+            "minimum": 0
+          },
+          "proofBase64": {
+            "type": "string",
+            "description": "Base64-encoded concatenated 32-byte RFC 6962 audit-path hashes."
+          },
+          "sha256RootHash": {
+            "type": "string",
+            "description": "Base64-encoded SHA-256 Merkle root digest of the checkpoint."
+          },
+          "treeSize": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tree size of the checkpoint this inclusion proof targets.",
+            "minimum": 0
           }
         }
       },

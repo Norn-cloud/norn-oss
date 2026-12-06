@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use norn_cell::engine::{NativeEngine, SqlEngine};
 use norn_cell::engine_release::{STAMP_FORMAT, STAMP_KEY};
 use norn_cell::export::Exporter;
-use norn_cell::outbox_ledger::outcome_digest;
+use norn_cell::outbox_outcome_digest as outcome_digest;
 use norn_cell::{CellError, CellStore, ClaimOutcome, JournalMode, StoreOptions};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox::{OutboxState, Queue};

@@ -8,11 +8,18 @@ use super::{CellActor, now_ms};
 use crate::core::{Call, Reply};
 use crate::fork::{Child, Create, Operation, RPC_LIMIT, RivetWorlds, rpc};
 
-pub(super) fn may_forward(path: &str) -> bool {
-    path == "/v1/scenarios:fork"
-        || path.strip_prefix("/v1/scenarios/").is_some_and(|tail| {
-            tail.contains('/') || tail.ends_with(":diff") || tail.ends_with(":discard")
-        })
+pub(super) fn may_forward(call: &Call) -> bool {
+    match norn_api::route_table::scenario_exchange(&call.method, &call.path) {
+        norn_api::route_table::ScenarioExchange::Always => true,
+        norn_api::route_table::ScenarioExchange::McpBody => {
+            call.authorization.is_some()
+                && call
+                    .body
+                    .as_deref()
+                    .is_some_and(norn_cell_do::mcp::needs_scenario_exchange)
+        }
+        norn_api::route_table::ScenarioExchange::None => false,
+    }
 }
 
 impl CellActor {

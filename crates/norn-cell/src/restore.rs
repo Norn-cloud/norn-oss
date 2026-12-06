@@ -403,6 +403,57 @@ impl CellStore<NativeEngine> {
         .await?;
         Ok(PrefixRestore { diagnosis, report })
     }
+
+    /// Synchronously export a cell's proven commit journal into a content-addressed,
+    /// fsynced local backup directory (`manifest.json` + `commits/<hash>.json`).
+    ///
+    /// # Errors
+    /// [`RestoreError`] if the cell cannot be read, has no proven commits, or
+    /// export publication/verification fails.
+    pub fn backup_proven_prefix_sync(
+        source: &Path,
+        out_dir: &Path,
+    ) -> Result<(HistoryDiagnosis, ExportManifest), RestoreError> {
+        let engine = NativeEngine::open_read_only(source)?;
+        let (diagnosis, records) = diagnose(&engine)?;
+        drop(engine);
+        if diagnosis.proven_through == 0 {
+            return Err(RestoreError::EmptyExport);
+        }
+        let prefix = records
+            .get(..usize::try_from(diagnosis.proven_through).unwrap_or(usize::MAX))
+            .ok_or(RestoreError::EmptyExport)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let manifest = runtime.block_on(async {
+            let mut exporter = Exporter::local(out_dir)?;
+            for record in prefix {
+                exporter.append(record).await?;
+            }
+            exporter.verify().await
+        })?;
+        Ok((diagnosis, manifest))
+    }
+
+    /// Synchronous wrapper around [`Self::restore_proven_prefix`] for CLI callers.
+    ///
+    /// # Errors
+    /// As [`Self::restore_proven_prefix`].
+    pub fn restore_proven_prefix_sync(
+        source: &Path,
+        target: &Path,
+        staging: &Path,
+        through: Option<u64>,
+        options: StoreOptions,
+    ) -> Result<PrefixRestore, RestoreError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(Self::restore_proven_prefix(
+            source, target, staging, through, options,
+        ))
+    }
 }
 
 /// The diagnosis of an engine opened read-only, and its journal records, read

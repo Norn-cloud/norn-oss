@@ -32,6 +32,8 @@ pub mod optimize_routes;
 pub mod principal_member;
 /// Stable host refusal wire contract.
 pub mod refusal;
+/// Single static route metadata table shared across transports.
+pub mod route_table;
 /// Explicit cell and request scope perimeter.
 pub mod scope;
 /// TOOL-MANIFEST-1: the tools the server offers over its own routes.
@@ -45,6 +47,11 @@ pub mod binding_definitions;
 pub mod builtin_pages;
 /// HOST-INSTALL-1: plan and apply a running cell's kernel definitions.
 pub mod cell_definitions;
+/// Native operator backup, restore, diagnosis, and transparency proof verification.
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub mod cell_restore;
+/// Governed cell classification and read-only multi-cell combined management views.
+pub mod cell_views;
 /// Retained (non-kernel) definitions: admit, install, retire, list, get.
 pub mod definition_routes;
 /// Governed multi-part artifact staging and atomic activation.
@@ -64,6 +71,8 @@ pub mod inbox;
 pub mod jcs;
 /// Admission of a cell's full kernel artifact set.
 pub mod kernel_set;
+/// Governed Lake & Apache Iceberg v2 federation routes.
+pub mod lake_routes;
 /// UI-LIVE-1: the typed frames of the live-read protocol (`norn.live.v1`).
 pub mod live;
 /// Embedded native local cell runtime for CLI scenario testing and local dev serving.
@@ -112,6 +121,8 @@ pub mod timers;
 pub mod trace_contract;
 /// Typed transform reads (`ViewIR` v1): rows, row lineage and the admitted plan.
 pub mod transform_routes;
+/// RFC 6962 receipt-stream transparency proof routes.
+pub mod transparency_routes;
 /// File uploads: signed storage URLs, CSV profiling, generated definitions and row loads.
 pub mod uploads;
 /// The `view` retained-definition kind (VIEW-DEF-1).

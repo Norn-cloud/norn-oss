@@ -60,6 +60,17 @@ impl Slot {
             engine
         }
     }
+
+    /// A `Send + Sync` opener over this actor's database for `/v1/connections/*`
+    /// vault storage (without live-change tracking).
+    pub fn connections_engine(
+        &self,
+    ) -> impl Fn() -> Result<RivetEngine, String> + Send + Sync + 'static {
+        let db = self.db.clone();
+        let runtime = self.runtime.clone();
+        let checkpoint_key = self.checkpoint_key;
+        move || Ok(RivetEngine::new(db.clone(), runtime.clone()).with_checkpoint_key(checkpoint_key))
+    }
 }
 
 const WORKERS: usize = 8;

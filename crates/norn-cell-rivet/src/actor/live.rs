@@ -66,7 +66,7 @@ impl CellActor {
         mut call: Call,
         batch: Arc<LiveBatch>,
     ) -> Result<Option<Arc<LiveReply>>, CellGone> {
-        if scenarios::may_forward(&call.path) {
+        if scenarios::may_forward(&call) {
             let Some(authorization) = call.authorization.clone() else {
                 return Ok(None);
             };

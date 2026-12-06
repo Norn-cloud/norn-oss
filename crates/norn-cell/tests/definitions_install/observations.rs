@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use hegel::generators as gs;
+use norn_cell::MappingConflict;
 use norn_cell::mapping_bundle::{MappingBundle, MappingInput};
-use norn_cell::mapping_conflict::MappingConflict;
 use norn_cell::{Consumption, SqliteCell};
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use norn_ir::provenance::UtcTimestamp;

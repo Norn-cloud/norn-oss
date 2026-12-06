@@ -161,6 +161,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/datasets/{type}:iceberg": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export a committed [`norn_cell::dataset_manifest::DatasetManifest`] for
+         *     `object_type` as an Apache Iceberg v2 `metadata.json` bundle under the
+         *     cell's uniform read gate and sealed export disclosure check.
+         * @description # Errors
+         *     Refuses unauthorized callers (403), missing dataset manifests (404), or
+         *     invalid export locations (400).
+         */
+        get: operations["export_iceberg"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/datasets:import-iceberg": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate an external Apache Iceberg v2 `metadata.json` snapshot against an
+         *     admitted Norn object type's schema, producing a deterministic
+         *     [`NornIcebergImportPlan`] and optionally committing a single-file
+         *     `DatasetManifest`.
+         * @description # Errors
+         *     Refuses unauthorized callers (403), unknown object types (404), schema drift
+         *     or malformed Iceberg v2 metadata (400), or duplicate/conflicting request keys (409).
+         */
+        post: operations["import_iceberg"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/datasets:load": {
         parameters: {
             query?: never;
@@ -1417,6 +1466,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transparency/checkpoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the cell's current unsigned RFC 6962 transparency tree checkpoint.
+         * @description # Errors
+         *     Refuses unauthorized callers (403), scenario forks (409), or host failures.
+         */
+        get: operations["get_checkpoint"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transparency/consistency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an RFC 6962 Merkle consistency proof from `query.old_size` to the
+         *     cell's current transparency checkpoint.
+         * @description # Errors
+         *     Refuses unauthorized callers (403), invalid `oldSize` (`0` or greater than
+         *     current tree size, 400), scenario forks (409), or host failures.
+         */
+        get: operations["get_consistency"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transparency/inclusion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an RFC 6962 Merkle inclusion proof for the committed receipt at
+         *     `query.index`.
+         * @description # Errors
+         *     Refuses unauthorized callers (403), out-of-range indices (404), scenario
+         *     forks (409), or host failures.
+         */
+        get: operations["get_inclusion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2123,6 +2239,24 @@ export interface components {
             name: string;
             /** @description Who may read the scenario; `private` when absent. */
             visibility?: components["schemas"]["ScenarioVisibility"];
+        };
+        /** @description Request body for `POST /v1/datasets:import-iceberg`. */
+        IcebergImportRequest: {
+            /** @description When `true`, commit the single-file dataset manifest into the cell ledger. */
+            commit?: boolean;
+            /** @description Content-addressed Parquet or Vortex data files belonging to the snapshot. */
+            dataFiles: components["schemas"]["NornIcebergDataFile"][];
+            /** @description External Apache Iceberg v2 `metadata.json` object. */
+            metadata: unknown;
+            /** @description Target admitted object type to validate against and optionally bind. */
+            objectType: string;
+            /**
+             * Format: int64
+             * @description Optional Iceberg snapshot ID to pin (defaults to `current-snapshot-id`).
+             */
+            pinnedSnapshotId?: number | null;
+            /** @description Optional idempotency key when `commit` is `true`. */
+            requestKey?: string | null;
         };
         /** @description `POST /v1/definitions:install`. */
         InstallDefinitionRequest: {
@@ -2865,6 +2999,118 @@ export interface components {
             result: components["schemas"]["NornQueryResult"];
             /** @description Historical commit authority; source world and scope remain in the result. */
             world: components["schemas"]["NornWorld"];
+        };
+        /** @description One Iceberg v2 manifest data-file entry in wire JSON. */
+        NornIcebergDataFile: {
+            /**
+             * Format: int32
+             * @description Iceberg manifest content code (`0` = DATA).
+             */
+            content?: number;
+            /** @description Columnar format name (`PARQUET` or `VORTEX`). */
+            fileFormat: string;
+            /** @description Immutable object-store URI or path. */
+            filePath: string;
+            /**
+             * Format: int64
+             * @description Byte length of this file.
+             */
+            fileSizeInBytes: number;
+            /**
+             * Format: int64
+             * @description Row count in this file.
+             */
+            recordCount: number;
+            /** @description 64-character lowercase hex SHA-256 content digest. */
+            sha256: string;
+        };
+        /** @description Wire response for `GET /v1/datasets/{type}:iceberg`. */
+        NornIcebergExport: {
+            /** @description Cell commit-export contract version (`norn.cell.export/5`). */
+            cellExportFormat: string;
+            /** @description Optional W3C DCAT-AP JSON-LD catalog projection. */
+            dcatCatalog?: unknown;
+            /** @description Stable response contract format tag. */
+            format: string;
+            /** @description Scoped opaque interop resource identifier (`norn-projections::interop`). */
+            interopResourceId: string;
+            /** @description Immutable Parquet/Vortex manifest data-file entries. */
+            manifestEntries: components["schemas"]["NornIcebergDataFile"][];
+            /** @description Apache Iceberg v2 `metadata.json` document. */
+            metadata: unknown;
+            /** @description SHA-256 digest of the canonical Iceberg v2 `metadata.json`. */
+            metadataSha256: string;
+            /** @description Admitted object type whose committed dataset manifest was exported. */
+            objectType: string;
+            /** @description Snapshot token authorized by sealed export disclosure (`c<commit>` or `l<load>`). */
+            snapshot: string;
+        };
+        /** @description Wire response for `POST /v1/datasets:import-iceberg`. */
+        NornIcebergImportPlan: {
+            /** @description Whether the plan was committed as a live `DatasetManifest`. */
+            committed: boolean;
+            /** @description Validated data files ready for admission. */
+            files: components["schemas"]["NornIcebergPlannedFile"][];
+            /** @description Stable response contract format tag. */
+            format: string;
+            /** @description Scoped opaque interop resource identifier. */
+            interopResourceId: string;
+            /** @description External Iceberg table base location. */
+            location: string;
+            /** @description Committed manifest hash when `committed` is `true`. */
+            manifestHash?: string | null;
+            /** @description Target admitted object type. */
+            objectType: string;
+            /** @description Deterministic SHA-256 digest of the import plan. */
+            planSha256: string;
+            /**
+             * Format: int32
+             * @description Validated Iceberg schema ID.
+             */
+            schemaId: number;
+            /**
+             * Format: int64
+             * @description Iceberg v2 sequence number.
+             */
+            sequenceNumber: number;
+            /**
+             * Format: int64
+             * @description Resolved Iceberg snapshot ID.
+             */
+            snapshotId: number;
+            /** @description Target Norn table pin digest. */
+            tablePin: string;
+            /** @description External Iceberg table UUID. */
+            tableUuid: string;
+            /**
+             * Format: int64
+             * @description Total bytes across planned data files.
+             */
+            totalBytes: number;
+            /**
+             * Format: int64
+             * @description Total rows across planned data files.
+             */
+            totalRows: number;
+        };
+        /** @description One validated planned file in [`NornIcebergImportPlan`]. */
+        NornIcebergPlannedFile: {
+            /**
+             * Format: int64
+             * @description Byte length.
+             */
+            bytes: number;
+            /** @description Normalized columnar format (`parquet` or `vortex`). */
+            format: string;
+            /**
+             * Format: int64
+             * @description Row count.
+             */
+            rows: number;
+            /** @description 64-character lowercase hex SHA-256 digest. */
+            sha256: string;
+            /** @description Immutable URI or object-store path. */
+            uri: string;
         };
         /** @description `GET /v1/inbox`: what needs the caller's attention. */
         NornInbox: {
@@ -5017,6 +5263,64 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** @description Wire response for `GET /v1/transparency/checkpoint`. */
+        NornTransparencyCheckpoint: {
+            /** @description Cell commit-export contract version. */
+            cellExportFormat: string;
+            /** @description Stable response contract format tag. */
+            format: string;
+            /** @description Base64-encoded SHA-256 RFC 6962 Merkle root digest. */
+            sha256RootHash: string;
+            /** @description Deterministic RFC 6962 `get-sth` JSON string. */
+            sthJson: string;
+            /**
+             * Format: int64
+             * @description Number of committed receipt leaves in the tree.
+             */
+            treeSize: number;
+        };
+        /** @description Wire response for `GET /v1/transparency/consistency`. */
+        NornTransparencyConsistency: {
+            /** @description Stable response contract format tag. */
+            format: string;
+            /** @description Number of 32-byte hashes in the consistency proof. */
+            hashesCount: number;
+            /**
+             * Format: int64
+             * @description Current tree size extending `oldSize`.
+             */
+            newSize: number;
+            /**
+             * Format: int64
+             * @description Previously retained nonempty tree size.
+             */
+            oldSize: number;
+            /** @description Base64-encoded concatenated 32-byte RFC 6962 consistency hashes. */
+            proofBase64: string;
+            /** @description Base64-encoded SHA-256 Merkle root digest of the current checkpoint. */
+            sha256RootHash: string;
+        };
+        /** @description Wire response for `GET /v1/transparency/inclusion`. */
+        NornTransparencyInclusion: {
+            /** @description Stable response contract format tag. */
+            format: string;
+            /** @description Number of 32-byte sibling hashes in the audit path. */
+            hashesCount: number;
+            /**
+             * Format: int64
+             * @description Zero-based receipt index proved by this audit path.
+             */
+            index: number;
+            /** @description Base64-encoded concatenated 32-byte RFC 6962 audit-path hashes. */
+            proofBase64: string;
+            /** @description Base64-encoded SHA-256 Merkle root digest of the checkpoint. */
+            sha256RootHash: string;
+            /**
+             * Format: int64
+             * @description Tree size of the checkpoint this inclusion proof targets.
+             */
+            treeSize: number;
+        };
         /** @description What wrote one version. */
         NornVersionWriter: {
             /** @enum {string} */
@@ -6504,6 +6808,146 @@ export interface operations {
                 };
             };
             /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    export_iceberg: {
+        parameters: {
+            query?: {
+                /** @description Organization scope. */
+                orgId?: string;
+                /** @description Environment scope. */
+                environmentId?: string;
+                /** @description Optional table base URI override for the exported Iceberg v2 metadata. */
+                location?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Admitted object type with a committed dataset manifest. */
+                type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deterministic Apache Iceberg v2 metadata bundle and DCAT interop context. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornIcebergExport"];
+                };
+            };
+            /** @description The request was refused as invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No committed dataset manifest exists for this object type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    import_iceberg: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IcebergImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Validated Iceberg v2 import plan (and committed manifest hash when commit=true). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornIcebergImportPlan"];
+                };
+            };
+            /** @description Iceberg schema drift or invalid metadata. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The request was refused: scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Target object type does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflicting request key. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Host failure. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -8691,7 +9135,7 @@ export interface operations {
                  *     its own `id` and `version`, so no property of those names is exported.
                  */
                 columns: string;
-                /** @description `parquet` (the default) or `jsonl`. */
+                /** @description `parquet` (the default), `vortex`, or `jsonl`. */
                 format?: string;
             };
             header?: never;
@@ -10894,6 +11338,193 @@ export interface operations {
                 };
             };
             /** @description The request was refused: host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_checkpoint: {
+        parameters: {
+            query: {
+                /** @description Organization (required). */
+                orgId: string;
+                /** @description Environment (required). */
+                environmentId: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current RFC 6962 receipt-stream checkpoint. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornTransparencyCheckpoint"];
+                };
+            };
+            /** @description Scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Unavailable in a scenario fork. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_consistency: {
+        parameters: {
+            query: {
+                /** @description Organization scope. */
+                orgId?: string;
+                /** @description Environment scope. */
+                environmentId?: string;
+                /** @description Previously retained nonempty tree size (`0 < oldSize <= treeSize`). */
+                oldSize: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description RFC 6962 consistency proof extending oldSize to the current checkpoint. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornTransparencyConsistency"];
+                };
+            };
+            /** @description Invalid oldSize parameter (must satisfy 0 < oldSize <= treeSize). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Unavailable in a scenario fork. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Host failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_inclusion: {
+        parameters: {
+            query: {
+                /** @description Organization scope. */
+                orgId?: string;
+                /** @description Environment scope. */
+                environmentId?: string;
+                /** @description Zero-based receipt index in the cell's Merkle transparency tree. */
+                index: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description RFC 6962 inclusion proof for the requested receipt index. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NornTransparencyInclusion"];
+                };
+            };
+            /** @description Invalid index parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Scope or authority denied. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No receipt exists at the requested index. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Unavailable in a scenario fork. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Host failure. */
             500: {
                 headers: {
                     [name: string]: unknown;

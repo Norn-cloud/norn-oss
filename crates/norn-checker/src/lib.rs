@@ -111,6 +111,7 @@ pub mod red_team;
 pub mod ripple;
 pub mod rule_bindings;
 pub mod sealing;
+mod slice_access;
 mod source_commands;
 pub mod source_schema;
 pub mod tool_ports;

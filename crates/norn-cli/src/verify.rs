@@ -11,11 +11,11 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Args)]
 pub(crate) struct VerifyArgs {
     #[command(subcommand)]
-    backend: Backend,
+    pub(crate) backend: Backend,
 }
 
 #[derive(Debug, Subcommand)]
-enum Backend {
+pub(crate) enum Backend {
     /// Verify generated translation preservation and non-vacuity obligations with Z3.
     Smt {
         /// Candidate artifact array.

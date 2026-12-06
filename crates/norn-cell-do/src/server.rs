@@ -13,6 +13,7 @@
 //! the host's [`norn_api::authz::Authorizer`]. No SQL, schema or table name is
 //! ever accepted or returned.
 
+mod lake_transparency;
 mod trace_query;
 use trace_query::trace_query;
 
@@ -210,9 +211,19 @@ routes! {
     TransformPlan => ("GET", "/v1/transforms/{transform}/plan"),
     ObjectExport => ("GET", "/v1/objects/{type}:export"),
     DatasetLoad => ("POST", "/v1/datasets:load"),
+    /// `GET /v1/datasets/{type}:iceberg` (Apache Iceberg v2 federation export).
+    DatasetIceberg => ("GET", "/v1/datasets/{type}:iceberg"),
+    /// `POST /v1/datasets:import-iceberg` (Apache Iceberg v2 federation import).
+    DatasetImportIceberg => ("POST", "/v1/datasets:import-iceberg"),
     /// `GET /v1/datasets/{type}/rows/{row}:lineage`, served by [`analytics`]
     /// on a host with an analytics engine (MANIFEST-LINEAGE-1).
     DatasetLineage => ("GET", "/v1/datasets/{type}/rows/{row}:lineage"),
+    /// `GET /v1/transparency/checkpoint` (RFC 6962 tree head).
+    TransparencyCheckpoint => ("GET", "/v1/transparency/checkpoint"),
+    /// `GET /v1/transparency/inclusion` (RFC 6962 inclusion proof).
+    TransparencyInclusion => ("GET", "/v1/transparency/inclusion"),
+    /// `GET /v1/transparency/consistency` (RFC 6962 consistency proof).
+    TransparencyConsistency => ("GET", "/v1/transparency/consistency"),
     TransformsCompile => ("POST", "/v1/transforms:compile"),
     TransformRefresh => ("POST", "/v1/transforms/{transform}:refresh"),
     Inbox => ("GET", "/v1/inbox"),
@@ -276,6 +287,10 @@ impl Route {
             "/v1/decisions" => return Some(Self::Decisions),
             "/v1/decisions:requested" => return Some(Self::DecisionsRequested),
             "/v1/datasets:load" => return Some(Self::DatasetLoad),
+            "/v1/datasets:import-iceberg" => return Some(Self::DatasetImportIceberg),
+            "/v1/transparency/checkpoint" => return Some(Self::TransparencyCheckpoint),
+            "/v1/transparency/inclusion" => return Some(Self::TransparencyInclusion),
+            "/v1/transparency/consistency" => return Some(Self::TransparencyConsistency),
             "/v1/transforms:compile" => return Some(Self::TransformsCompile),
             "/v1/guard:prompt" => return Some(Self::GuardPrompt),
             "/v1/inbox" => return Some(Self::Inbox),
@@ -360,6 +375,9 @@ impl Route {
                 "define" if !id.is_empty() && !id.contains('/') => Some(Self::UploadDefine),
                 _ => None,
             };
+        }
+        if lake_transparency::dataset_iceberg_type(path).is_some() {
+            return Some(Self::DatasetIceberg);
         }
         if dataset_lineage_path(path).is_some() {
             return Some(Self::DatasetLineage);
@@ -746,6 +764,8 @@ fn route<E: SqlEngine>(
         route_of.filter(|route| matches!(route, Route::Optimize | Route::QuestionsCompose))
     {
         crate::optimize_compose::dispatch(host, actor, route, method, query, body)
+    } else if let Some(target) = route_of.and_then(lake_transparency::target) {
+        lake_transparency::dispatch(host, actor, target, request)
     } else if route_of == Some(Route::Inbox) {
         inbox(
             cell(host)?,

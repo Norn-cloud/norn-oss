@@ -82,7 +82,7 @@ struct ReplayedEpoch {
 /// # Errors
 ///
 /// Canonical encoding or digest derivation failures.
-pub fn operation_key_for_cell(
+pub(crate) fn operation_key_for_cell(
     cell_id: Option<&CellId>,
     command_id: &str,
 ) -> Result<OperationKey, CellError> {
@@ -137,7 +137,7 @@ pub fn outcome_digest(outcome: &Value) -> Result<OutboxDigest, CellError> {
 ///
 /// [`CellError::Encoding`] if top-level `dedupContract` is present and not a
 /// recognized contract string.
-pub fn dedup_contract(command: &Value) -> Result<ProviderDedupContract, CellError> {
+pub(crate) fn dedup_contract(command: &Value) -> Result<ProviderDedupContract, CellError> {
     if let Some(top) = command.get("dedupContract") {
         return parse_dedup_contract(top, true);
     }
@@ -176,7 +176,7 @@ fn parse_dedup_contract(value: &Value, strict: bool) -> Result<ProviderDedupCont
 /// Classify whether a recorded outcome value represents success (`true`) or
 /// failure (`false`).
 #[must_use]
-pub fn outcome_is_ok(outcome: &Value) -> bool {
+pub(crate) fn outcome_is_ok(outcome: &Value) -> bool {
     if let Some(ok) = outcome.get("ok").and_then(Value::as_bool) {
         return ok;
     }

@@ -2,6 +2,7 @@
 use std::io::{BufRead as _, Read as _, Write as _};
 mod authoring;
 mod cell;
+mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
@@ -399,8 +400,36 @@ fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::Comman
     }
 }
 
-pub(crate) fn run(command: Command) -> authoring::CommandOutput {
+fn command_wants_json(command: &Command) -> bool {
     match command {
+        Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
+        Command::Cell(args) => args.wants_json(),
+        Command::Optimize(args) => args.json,
+        Command::Test(args) => args.json,
+        Command::Perform(_) => true,
+        Command::Version { json } => *json,
+        Command::Explain(_)
+        | Command::Mcp(_)
+        | Command::Remote(_)
+        | Command::Source(_)
+        | Command::Compile(_)
+        | Command::Fmt(_)
+        | Command::Profile(_)
+        | Command::Question(_)
+        | Command::Dashboard(_)
+        | Command::Pack(_)
+        | Command::Dev(_)
+        | Command::Capabilities { .. }
+        | Command::Eval { .. }
+        | Command::Openapi
+        | Command::SourceDigest { .. }
+        | Command::Verify(_) => false,
+    }
+}
+
+pub(crate) fn run(command: Command) -> authoring::CommandOutput {
+    let wants_json = command_wants_json(&command);
+    let output = match command {
         Command::Explain(args) => legacy_to_output(explain::execute(&args)),
         Command::Mcp(args) => legacy_to_output(mcp::serve(args.explore)),
         Command::Capabilities { cursor } => legacy_to_output(mcp::capabilities(cursor.as_deref())),
@@ -444,6 +473,11 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
             run_check_args_with_boundary(&args, None),
             args.output_format(),
         ),
+    };
+    if wants_json {
+        output.with_json_error_envelope()
+    } else {
+        output
     }
 }
 

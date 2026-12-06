@@ -24,8 +24,16 @@ pub(crate) use summary::Detail;
 use summary::{summarize_check, summarize_compile, summarize_explain};
 
 /// Read-only human CLI subcommands exposed through `norn mcp`.
-pub(crate) const PLATFORM_TOOLS: &[&str] =
-    &["capabilities", "check", "compile", "explain", "fmt", "test"];
+pub(crate) const PLATFORM_TOOLS: &[&str] = &[
+    "capabilities",
+    "check",
+    "compile",
+    "explain",
+    "fmt",
+    "optimize",
+    "test",
+    "verify",
+];
 
 /// Plain-language guidance returned by `initialize`.
 pub(crate) const MCP_INSTRUCTIONS: &str = "Norn authoring loop: norn.check a source, norn.test its scenarios, norn.explain any diagnostic code.\nOutputs default to detail \"summary\"; pass detail \"full\" for receipts or raw IR.";
@@ -51,6 +59,7 @@ pub(crate) struct ParamSpec {
 #[derive(Debug)]
 pub(crate) struct ToolSpec {
     pub(crate) op: &'static str,
+    pub(crate) subcommand: Option<&'static str>,
     description: &'static str,
     pub(crate) params: &'static [ParamSpec],
     required: &'static [&'static str],
@@ -69,6 +78,7 @@ const BASE: ParamSpec = param("base", ParamKind::TextList, "Base pack paths.");
 pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         op: "capabilities",
+        subcommand: None,
         description: "List these Norn tools and their input schemas.",
         params: &[param(
             "cursor",
@@ -81,6 +91,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "check",
+        subcommand: None,
         description: "Check Norn authoring source, or compiled artifacts, without installing anything.",
         params: &[
             param(
@@ -104,6 +115,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "compile",
+        subcommand: None,
         description: "Compile TS authoring source to Norn IR artifacts.",
         params: &[
             param("path", ParamKind::Text, "TS file or directory."),
@@ -116,6 +128,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "explain",
+        subcommand: None,
         description: "Explain an action, law, concept or diagnostic code.",
         params: &[
             param(
@@ -139,6 +152,7 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     },
     ToolSpec {
         op: "fmt",
+        subcommand: None,
         description: "List TS files that need formatting (read-only).",
         params: &[param("path", ParamKind::Text, "File or directory.")],
         required: &["path"],
@@ -146,7 +160,28 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
         example: r#"{"path":"src"}"#,
     },
     ToolSpec {
+        op: "optimize",
+        subcommand: None,
+        description: "Solve a governed LP, MILP, lexicographic, CVaR, or decision-economics JSON file.",
+        params: &[
+            param(
+                "problem",
+                ParamKind::Text,
+                "Optimization problem JSON file.",
+            ),
+            param(
+                "economics",
+                ParamKind::Text,
+                "Decision-economics JSON file.",
+            ),
+        ],
+        required: &[],
+        detail: false,
+        example: r#"{"problem":"opt/problem.json"}"#,
+    },
+    ToolSpec {
         op: "test",
+        subcommand: None,
         description: "Run norn test scenario files on an isolated in-memory cell.",
         params: &[
             param(
@@ -176,6 +211,26 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
         required: &[],
         detail: false,
         example: r#"{"scenarios":["tests/scenarios"]}"#,
+    },
+    ToolSpec {
+        op: "verify",
+        subcommand: Some("smt"),
+        description: "Verify generated SMT translation preservation and non-vacuity obligations with Z3.",
+        params: &[
+            param(
+                "definitions",
+                ParamKind::Text,
+                "Candidate artifact array JSON file.",
+            ),
+            param(
+                "base",
+                ParamKind::Text,
+                "Optional retained base artifact array JSON file.",
+            ),
+        ],
+        required: &["definitions"],
+        detail: false,
+        example: r#"{"definitions":"artifacts.json"}"#,
     },
 ];
 
@@ -416,10 +471,18 @@ pub(crate) fn build_argv(operation: &str, arguments: RuntimeObject) -> Result<Mc
     let spec = tool_spec(operation).ok_or_else(|| Refusal::invalid("backend unavailable"))?;
     let mut root = Cli::command();
     root.build();
-    let subcmd = root
+    let top_subcmd = root
         .find_subcommand(operation)
         .ok_or_else(|| Refusal::invalid("unknown command"))?;
     let mut argv = vec!["norn".to_owned(), operation.to_owned()];
+    let subcmd = if let Some(sub) = spec.subcommand {
+        argv.push(sub.to_owned());
+        top_subcmd
+            .find_subcommand(sub)
+            .ok_or_else(|| Refusal::invalid("unknown subcommand"))?
+    } else {
+        top_subcmd
+    };
     let mut positionals: Vec<(usize, String)> = Vec::new();
     let mut detail = Detail::Summary;
     for required in spec.required {
@@ -649,6 +712,37 @@ fn run_mcp_test(
     from_command_output(&output, None)
 }
 
+fn run_mcp_optimize(
+    mut optimize_args: crate::optimize::OptimizeArgs,
+    workspace_root: &Path,
+) -> Result<CallOutput, Refusal> {
+    confine_opt_path(&mut optimize_args.problem, workspace_root)?;
+    confine_opt_path(&mut optimize_args.economics, workspace_root)?;
+    optimize_args.json = true;
+    let output = crate::optimize::execute_with_boundary(&optimize_args, workspace_root);
+    from_command_output(&output, None)
+}
+
+fn run_mcp_verify(
+    mut verify_args: crate::verify::VerifyArgs,
+    workspace_root: &Path,
+) -> Result<CallOutput, Refusal> {
+    match &mut verify_args.backend {
+        crate::verify::Backend::Smt { definitions, base } => {
+            *definitions = confine_path(definitions, workspace_root)?;
+            confine_opt_path(base, workspace_root)?;
+        }
+        crate::verify::Backend::Quint { .. } => {
+            return Err(Refusal::invalid(
+                "MCP norn.verify supports read-only SMT verification only",
+            ));
+        }
+    }
+    let (text, verified) = crate::verify::execute(&verify_args)
+        .map_err(|error| Refusal::invalid(format!("norn verify failed: {error}")))?;
+    Ok(json_object_output(&text, !verified, None))
+}
+
 /// Executes an MCP tool call confined strictly to `workspace_root`.
 pub(crate) fn call_tool(
     name: &str,
@@ -673,7 +767,9 @@ pub(crate) fn call_tool(
         Command::Compile(compile_args) => run_mcp_compile(compile_args, workspace_root, detail),
         Command::Explain(explain_args) => run_mcp_explain(explain_args, workspace_root, detail),
         Command::Fmt(fmt_args) => run_mcp_fmt(fmt_args, workspace_root),
+        Command::Optimize(optimize_args) => run_mcp_optimize(optimize_args, workspace_root),
         Command::Test(test_args) => run_mcp_test(test_args, workspace_root),
+        Command::Verify(verify_args) => run_mcp_verify(verify_args, workspace_root),
         Command::Mcp(_)
         | Command::Remote(_)
         | Command::Cell(_)
@@ -687,9 +783,7 @@ pub(crate) fn call_tool(
         | Command::Version { .. }
         | Command::Dev(_)
         | Command::Perform(_)
-        | Command::Pack(_)
-        | Command::Verify(_)
-        | Command::Optimize(_) => Err(Refusal::invalid("backend unavailable")),
+        | Command::Pack(_) => Err(Refusal::invalid("backend unavailable")),
     }
 }
 

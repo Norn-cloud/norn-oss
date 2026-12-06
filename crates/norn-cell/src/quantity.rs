@@ -470,7 +470,7 @@ fn decode<T: DeserializeOwned>(text: &str) -> Result<T, CellError> {
 ///
 /// # Errors
 /// SQL errors or corrupt exact text.
-pub fn balance<S: SqlEngine>(
+pub(crate) fn balance<S: SqlEngine>(
     engine: &S,
     world: &str,
     ledger: &str,
@@ -487,7 +487,7 @@ pub fn balance<S: SqlEngine>(
 ///
 /// # Errors
 /// SQL, decoding or record budget errors.
-pub fn reservation<S: SqlEngine>(
+pub(crate) fn reservation<S: SqlEngine>(
     engine: &S,
     world: &str,
     ledger: &str,
@@ -503,7 +503,7 @@ pub fn reservation<S: SqlEngine>(
 ///
 /// # Errors
 /// SQL, decoding or record budget errors.
-pub fn posting<S: SqlEngine>(
+pub(crate) fn posting<S: SqlEngine>(
     engine: &S,
     world: &str,
     ledger: &str,
@@ -704,8 +704,8 @@ fn verified_reversed<S: SqlEngine>(
 ///
 /// # Errors
 /// SQL or integer range errors.
-pub fn version<S: SqlEngine>(engine: &S, world: &str, ledger: &str) -> Result<u64, CellError> {
-    let found = engine.query_optional(
+pub(crate) fn version<S: SqlEngine>(db: &S, world: &str, ledger: &str) -> Result<u64, CellError> {
+    let found = db.query_optional(
         r#"SELECT "version" FROM "_norn_quantity_ledger" WHERE "world"=?1 AND "ledger"=?2"#,
         params![world, ledger],
         |row| row.get::<i64>(0),
@@ -718,7 +718,7 @@ pub fn version<S: SqlEngine>(engine: &S, world: &str, ledger: &str) -> Result<u6
 ///
 /// # Errors
 /// Missing definitions or records, invalid vectors, or storage errors.
-pub fn balance_versions<S: SqlEngine>(
+pub(crate) fn balance_versions<S: SqlEngine>(
     engine: &S,
     world: &str,
     request: &QuantityRequest,

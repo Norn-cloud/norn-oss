@@ -23,7 +23,7 @@ use norn_cell::analytics::{
     FileFormat, FileSource, LandRequest, LandResponse, LoadRequest, ResidueRow, SettleRequest,
     StoreRequest, StoredObject, TenantId,
 };
-use norn_cell::dataset_laws::rule_key;
+use norn_cell::dataset_law_rule_key as rule_key;
 use norn_ir::RuntimeValue as Value;
 use norn_kernel::{LogicalTime, ObservationId, Observed, Provenance};
 use norn_testkit::hegel::{Hegel, Settings as HegelSettings, generators as gs};

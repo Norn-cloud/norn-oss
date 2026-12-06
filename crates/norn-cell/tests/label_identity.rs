@@ -18,7 +18,7 @@
     missing_docs,
     reason = "property test over the retained three-systems set"
 )]
-use norn_cell::catalog::CatalogSnapshot;
+use norn_cell::CatalogSnapshot;
 use norn_cell::{CellStore, InstalledDefinitionInput, Model};
 use norn_checker::{
     EntityArtifactSetContext,
