@@ -42,10 +42,10 @@ pub(super) fn check(
         return;
     };
     for key in ["source", "pipeline"] {
-        if !profile
+        if profile
             .get(key)
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_none_or(|s| s.trim().is_empty())
         {
             diagnostics.push(invalid(
                 &format!(".{key}"),
@@ -117,8 +117,18 @@ pub(super) fn check(
                 "a feed needs a relative request path, a read method and field pointers",
             ));
         }
-        let initial = feed.get("initial");
-        let kind = match feed.get("versionKind") {
+        if feed.get("mode").filter(|mode|!mode.is_null()).is_some_and(|mode|mode.as_str().and_then(norn_ir::feed::FeedMode::parse_wire).is_none()) {
+            diagnostics.push(invalid(&format!("{at}.mode"),"unknown feed delivery mode"));
+        }
+        if !valid_watermark(feed) {
+            diagnostics.push(invalid(&format!("{at}.initial"), "an initial watermark requires an orderable version and exactly one id or exact idDecimal"));
+        }
+    }
+}
+
+fn valid_watermark(feed: &serde_json::Value) -> bool {
+    let initial = feed.get("initial");
+        let kind = match feed.get("versionKind").filter(|v|!v.is_null()) {
             None => Some(VersionKind::Lexicographical),
             Some(v) => v.as_str().and_then(VersionKind::parse_wire),
         };
@@ -131,16 +141,17 @@ pub(super) fn check(
         });
         let decimal = initial.and_then(|v| v.get("idDecimal"));
         let valid_id = match (initial.and_then(|v| v.get("id")), decimal) {
-            (Some(_), None) => true,
+            (Some(id), None) => norn_ir::RuntimeValue::from_json_text(&id.to_string()).is_ok_and(|value| {
+                if let norn_ir::RuntimeValue::Number(decimal)=value {
+                    serde_json::from_str::<norn_ir::JsonValue>(&decimal.canonical()).ok().and_then(|ir| serde_json::to_string(&ir).ok()).and_then(|wire|norn_ir::RuntimeValue::from_json_text(&wire).ok()) == Some(norn_ir::RuntimeValue::Number(decimal))
+                } else { true }
+            }),
             (None, Some(v)) => v
                 .as_str()
                 .is_some_and(|s| s.parse::<norn_ir::Decimal>().is_ok()),
             _ => false,
         };
-        if !valid_id || !valid_version {
-            diagnostics.push(invalid(&format!("{at}.initial"), "an initial watermark requires an orderable version and exactly one id or exact idDecimal"));
-        }
-    }
+    valid_id && valid_version
 }
 
 pub(super) fn validate_connector_poll_profile(
