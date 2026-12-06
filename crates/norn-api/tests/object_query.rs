@@ -18,15 +18,23 @@ use super::query_support::{CLOCK, TYPE, object_type};
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
-use norn_api::object_routes::{ObjectAccess, get_object_query, get_queried_object};
+use norn_api::object_routes::{
+    ObjectAccess, get_object_query, get_object_query_within, get_queried_object,
+};
+use norn_api::privacy::DisclosedObjectQueryPage as Page;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_cell::engine::NativeEngine;
-use norn_cell::{CellStore, FactWriteRow, ObjectRecord};
+use norn_api::{object_facets as facets, object_profile as profile};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
+use norn_cell::{BindingIndexSpec, CellError, CellStore, FactWriteRow, ObjectRecord, StoreOptions};
 use norn_ir::{Decimal, RuntimeValue as V};
 use norn_kernel::authz::AccessRequest as PdpRequest;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 /// Rows `pop` holds Population on but not Values.
 const WITHHELD: [&str; 2] = ["R-03", "R-06"];
@@ -109,16 +117,69 @@ fn nullable_type() -> norn_ir::ObjectTypeDef {
     serde_json::from_value(encoded).unwrap()
 }
 
-fn host_of(rows: Vec<FactWriteRow>) -> (DevHost<NativeEngine>, tempfile::TempDir) {
+fn query_model() -> norn_cell::Model {
+    norn_cell::Model::from_definitions_with_binding_indexes(
+        &[nullable_type()],
+        &[],
+        &[],
+        &[BindingIndexSpec {
+            object_type: TYPE.into(),
+            property_id: "metal".into(),
+            sort: true,
+            filter: true,
+        }],
+    )
+    .unwrap()
+}
+
+struct CountedEngine(NativeEngine, Arc<AtomicUsize>);
+type Host = DevHost<CountedEngine>;
+
+impl SqlEngine for CountedEngine {
+    fn execute(&self, sql: &str, values: &[SqlValue]) -> Result<(), CellError> {
+        self.0.execute(sql, values)
+    }
+
+    fn query(&self, sql: &str, values: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.query(sql, values)
+    }
+
+    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
+        self.0.execute_batch(sql)
+    }
+
+    fn transaction<T, X: From<CellError>>(
+        &self,
+        read: impl FnOnce() -> Result<T, X>,
+    ) -> Result<T, X> {
+        self.0.transaction(read)
+    }
+
+    norn_cell::forward_sql_read_isolation!(0);
+
+    fn external_data_version(&self) -> Result<Option<u64>, CellError> {
+        self.0.external_data_version()
+    }
+
+    fn read_cache_revision(&self) -> Result<Option<(u64, u64)>, CellError> {
+        self.0.read_cache_revision()
+    }
+}
+
+fn host_of(rows: &[FactWriteRow]) -> (Host, tempfile::TempDir) {
+    counted_host(rows, Arc::default())
+}
+
+fn counted_host(rows: &[FactWriteRow], calls: Arc<AtomicUsize>) -> (Host, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cell.sqlite");
     let object = nullable_type();
-    let model = norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap();
+    let model = query_model();
     let artifact = json!({"irVersion":"0.1","artifactId":"demo.Conversion.entity","kind":"entity","namespace":"demo","name":"Conversion","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":object}});
     let key = physical().key();
     {
-        let mut store =
-            CellStore::open(&path, model.clone(), norn_cell::StoreOptions::default()).unwrap();
+        let mut store = CellStore::open(&path, model.clone(), StoreOptions::default()).unwrap();
         store
             .install_definitions(
                 model.clone(),
@@ -131,11 +192,17 @@ fn host_of(rows: Vec<FactWriteRow>) -> (DevHost<NativeEngine>, tempfile::TempDir
                 &key,
             )
             .unwrap();
-        store
-            .commit(&crate::cell_fixture::writes(key, CLOCK, rows))
-            .unwrap();
+        for (index, writes) in rows.chunks(48).enumerate() {
+            let at = CLOCK + u64::try_from(index).unwrap();
+            let batch = crate::cell_fixture::writes(key.clone(), at, writes.to_vec());
+            store.commit(&batch).unwrap();
+        }
     }
-    let store = CellStore::open(&path, model, norn_cell::StoreOptions::default()).unwrap();
+    let engine = CountedEngine(
+        NativeEngine::open_unsynced(&path, StoreOptions::default()).unwrap(),
+        calls,
+    );
+    let store = CellStore::from_engine(engine, model).unwrap();
     let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
@@ -151,20 +218,11 @@ fn params(limit: Option<&str>, sort: Option<&str>, filter: Option<&str>) -> Obje
     }
 }
 
-fn query(
-    host: &DevHost<NativeEngine>,
-    actor: &str,
-    params: &ObjectQueryParams,
-) -> Result<norn_api::privacy::DisclosedObjectQueryPage, Refusal> {
+fn query(host: &Host, actor: &str, params: &ObjectQueryParams) -> Result<Page, Refusal> {
     get_object_query(host, &scope(), Some(actor), TYPE, params, &Mapping)
 }
 
-/// Every page of `params`, following `next`.
-fn pages(
-    host: &DevHost<NativeEngine>,
-    actor: &str,
-    params: &ObjectQueryParams,
-) -> Vec<norn_api::privacy::DisclosedObjectQueryPage> {
+fn pages(host: &Host, actor: &str, params: &ObjectQueryParams) -> Vec<Page> {
     let mut all = Vec::new();
     let mut params = params.clone();
     loop {
@@ -177,7 +235,7 @@ fn pages(
     }
 }
 
-fn ids(pages: &[norn_api::privacy::DisclosedObjectQueryPage]) -> Vec<String> {
+fn ids(pages: &[Page]) -> Vec<String> {
     pages
         .iter()
         .flat_map(|page| page.records.iter().map(|record| record.id.clone()))
@@ -196,6 +254,14 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
         params(None, Some("input:desc"), None),
         params(Some("3"), Some("input:asc"), None),
         params(None, Some("metal:asc,input:desc"), None),
+        params(Some("1"), Some("metal:desc"), None),
+        params(
+            Some("1"),
+            Some("metal:asc"),
+            Some(&filter(&json!([
+                {"property":"metal","op":"eq","value":"gold"}
+            ]))),
+        ),
     ];
     for clause in [
         json!({"property":"input","op":"gt","value":"50"}),
@@ -209,12 +275,9 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
         json!({"property":"metal","op":"present"}),
         json!({"property":"input","op":"empty"}),
     ] {
-        queries.push(params(None, None, Some(&filter(&json!([clause])))));
-        queries.push(params(
-            Some("2"),
-            Some("input:desc"),
-            Some(&filter(&json!([clause]))),
-        ));
+        let filter = filter(&json!([clause]));
+        queries.push(params(None, None, Some(&filter)));
+        queries.push(params(Some("2"), Some("input:desc"), Some(&filter)));
     }
     queries
 }
@@ -223,8 +286,11 @@ fn grid_queries() -> Vec<ObjectQueryParams> {
 /// Population-only caller byte-identical responses, page by page.
 #[test]
 fn withheld_values_never_change_a_population_only_response() {
-    let (low, _low) = host_of(writes([(Some("1"), Some("gold")), (None, None)]));
-    let (high, _high) = host_of(writes([(Some("5000"), None), (Some("60"), Some("silver"))]));
+    let (low, _low) = host_of(&writes([(Some("1"), Some("gold")), (None, None)]));
+    let (high, _high) = host_of(&writes([
+        (Some("5000"), None),
+        (Some("60"), Some("silver")),
+    ]));
     for params in grid_queries() {
         let one = serde_json::to_string(&pages(&low, "pop", &params)).unwrap();
         let other = serde_json::to_string(&pages(&high, "pop", &params)).unwrap();
@@ -237,33 +303,25 @@ fn withheld_values_never_change_a_population_only_response() {
 /// readable rows' alone.
 #[test]
 fn a_filter_never_matches_a_withheld_row() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
-    for threshold in ["0", "8", "256", "511", "512", "513", "100000"] {
-        for op in ["lt", "lte", "gt", "gte", "eq", "ne"] {
-            let clause = json!([{"property":"input","op":op,"value":threshold}]);
-            let all = pages(&host, "pop", &params(None, None, Some(&filter(&clause))));
-            let seen = ids(&all);
-            assert!(
-                WITHHELD.iter().all(|id| !seen.contains(&(*id).to_owned())),
-                "{op} {threshold}: {seen:?}"
-            );
-            assert_eq!(
-                all[0].total.as_ref().map(|total| total.count),
-                Some(u64::try_from(seen.len()).unwrap()),
-                "{op} {threshold}"
-            );
-        }
-    }
-    for op in ["empty", "present"] {
-        let clause = json!([{"property":"metal","op":op}]);
-        let seen = ids(&pages(
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let numeric = ["0", "8", "256", "511", "512", "513", "100000"]
+        .into_iter()
+        .flat_map(|value| {
+            ["lt", "lte", "gt", "gte", "eq", "ne"]
+                .map(|op| json!({"property":"input","op":op,"value":value}))
+        });
+    let missing = ["empty", "present"].map(|op| json!({"property":"metal","op":op}));
+    for clause in numeric.chain(missing) {
+        let all = pages(
             &host,
             "pop",
-            &params(None, None, Some(&filter(&clause))),
-        ));
-        assert!(
-            WITHHELD.iter().all(|id| !seen.contains(&(*id).to_owned())),
-            "{op}"
+            &params(None, None, Some(&filter(&json!([clause])))),
+        );
+        let seen = ids(&all);
+        assert!(seen.iter().all(|id| !WITHHELD.contains(&id.as_str())));
+        assert_eq!(
+            all[0].total.as_ref().unwrap().count,
+            u64::try_from(seen.len()).unwrap()
         );
     }
 }
@@ -271,55 +329,44 @@ fn a_filter_never_matches_a_withheld_row() {
 /// A withheld record carries its id and existence only.
 #[test]
 fn a_withheld_record_shows_no_values() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let page = query(&host, "pop", &params(None, None, None)).unwrap();
-    let wire = serde_json::to_value(&page).unwrap();
-    let withheld: Vec<_> = wire["records"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|record| record["withheld"] == json!(true))
-        .collect();
-    assert_eq!(withheld.len(), 2);
-    for record in withheld {
-        assert_eq!(record["values"], json!(null));
-        assert_eq!(record["version"], json!(null));
-        assert_eq!(record["withheldProperties"], json!([]));
+    let rows = &page.records;
+    let no_withheld: &[String] = &[];
+    let withheld = rows.iter().filter(|row| row.withheld);
+    assert_eq!(withheld.clone().count(), 2);
+    for row in withheld {
+        assert_eq!((&row.values, row.version), (&None, None));
+        assert_eq!(row.withheld_properties.as_slice(), no_withheld);
     }
-    let readable = &wire["records"][0];
-    assert_eq!(readable["withheld"], json!(false));
-    assert_eq!(readable["withheldProperties"], json!([]));
-    let one = get_queried_object(&host, &scope(), Some("pop"), TYPE, "R-03", &Mapping).unwrap();
-    assert!(one.withheld && one.values.is_none() && one.version.is_none());
-    let full = get_queried_object(&host, &scope(), Some("full"), TYPE, "R-03", &Mapping).unwrap();
-    assert!(!full.withheld && full.values.is_some());
+    assert!(!rows[0].withheld);
+    assert_eq!(rows[0].withheld_properties.as_slice(), no_withheld);
+    let point = |actor| {
+        get_queried_object(&host, &scope(), Some(actor), TYPE, WITHHELD[0], &Mapping).unwrap()
+    };
+    let row = point("pop");
+    assert!(row.withheld && row.values.is_none() && row.version.is_none());
+    let row = point("full");
+    assert!(!row.withheld && row.values.is_some());
 }
 
 /// Missing and withheld values sort last in both directions, as one tail in
 /// id order; decimals compare exactly and `id` breaks ties.
 #[test]
 fn a_sort_puts_missing_and_withheld_values_last_in_id_order() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
-    let order =
-        |actor, sort, limit| ids(&pages(&host, actor, &params(Some(limit), Some(sort), None)));
-    assert_eq!(
-        order("pop", "input:desc", "3"),
-        [
-            "R-08", "R-01", "R-05", "R-02", "R-07", "R-03", "R-04", "R-06"
-        ]
-    );
-    assert_eq!(
-        order("pop", "input:asc", "2"),
-        [
-            "R-07", "R-02", "R-01", "R-05", "R-08", "R-03", "R-04", "R-06"
-        ]
-    );
-    assert_eq!(
-        order("full", "input:asc", "50"),
-        [
-            "R-07", "R-06", "R-02", "R-01", "R-05", "R-03", "R-08", "R-04"
-        ]
-    );
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    for (actor, sort, limit, expected) in [
+        ("pop", "desc", "3", "08 01 05 02 07 03 04 06"),
+        ("pop", "asc", "2", "07 02 01 05 08 03 04 06"),
+        ("full", "asc", "50", "07 06 02 01 05 03 08 04"),
+    ] {
+        let p = params(Some(limit), Some(&format!("input:{sort}")), None);
+        let expected = expected
+            .split_whitespace()
+            .map(|id| format!("R-{id}"))
+            .collect::<Vec<_>>();
+        assert_eq!(ids(&pages(&host, actor, &p)), expected);
+    }
     let page = query(&host, "pop", &params(None, Some("input:desc"), None)).unwrap();
     assert_eq!(page.query.sort[0].property, "input");
     assert_eq!(page.query.sort[0].direction.as_str(), "desc");
@@ -330,32 +377,19 @@ fn a_sort_puts_missing_and_withheld_values_last_in_id_order() {
 /// Every violation is reported at once, each at its pointer.
 #[test]
 fn an_invalid_query_lists_every_violation() {
-    let (host, _dir) = host_of(writes([(None, None), (None, None)]));
+    let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
     let bad = filter(&json!([
         {"property":"ghost","op":"eq","value":"x"},
         {"property":"input","op":"contains","value":"1"},
         {"property":"input","op":"gt","value":"1,5"},
         {"property":"metal","op":"in","value":[]},
     ]));
-    let refused = query(
-        &host,
-        "full",
-        &params(
-            Some("0"),
-            Some("input:up,ghost:asc,metal:asc,input:desc"),
-            Some(&bad),
-        ),
-    )
-    .unwrap_err();
+    let invalid = "input:up,ghost:asc,metal:asc,input:desc";
+    let refused = query(&host, "full", &params(Some("0"), Some(invalid), Some(&bad))).unwrap_err();
     assert_eq!(
         (refused.status, refused.code.as_str()),
         (400, "query.invalid")
     );
-    let found: Vec<(String, String)> = refused
-        .diagnostics
-        .iter()
-        .map(|d| (d.code.clone(), d.span.as_ref().unwrap().pointer.clone()))
-        .collect();
     let expected = [
         ("query.limit_invalid", "/limit"),
         ("query.too_many", "/sort"),
@@ -368,8 +402,12 @@ fn an_invalid_query_lists_every_violation() {
     ];
     for (code, pointer) in expected {
         assert!(
-            found.contains(&(code.to_owned(), pointer.to_owned())),
-            "{code} at {pointer}: {found:?}"
+            refused.diagnostics.iter().any(|diag| diag.code == code
+                && diag
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| span.pointer == pointer)),
+            "{code} at {pointer}: {refused:?}"
         );
     }
     for limit in ["201", "-1", "1.0", ""] {
@@ -386,7 +424,7 @@ fn an_invalid_query_lists_every_violation() {
 /// snapshot: anything else is 400 at `/after`, and a commit since is 409.
 #[test]
 fn a_cursor_binds_its_query_caller_and_snapshot() {
-    let (host, dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let sorted = params(Some("2"), Some("input:desc"), None);
     let first = query(&host, "full", &sorted).unwrap();
     let next = first.next.clone().unwrap();
@@ -394,55 +432,31 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
         after: Some(after.to_owned()),
         ..base.clone()
     };
-    let invalid = |refused: Refusal| {
-        assert_eq!(refused.status, 400);
-        assert_eq!(refused.diagnostics[0].code, "query.cursor_invalid");
-        assert_eq!(
-            refused.diagnostics[0].span.as_ref().unwrap().pointer,
-            "/after"
-        );
-    };
-    invalid(query(&host, "pop", &with(&sorted, &next)).unwrap_err());
-    invalid(
-        query(
-            &host,
-            "full",
-            &with(&params(Some("2"), Some("input:asc"), None), &next),
-        )
-        .unwrap_err(),
-    );
-    invalid(query(&host, "full", &with(&sorted, "not-a-cursor")).unwrap_err());
-    invalid(query(&host, "full", &with(&sorted, &format!("{next}x"))).unwrap_err());
-    assert!(
-        query(
-            &host,
-            "full",
-            &with(&params(Some("5"), Some("input:desc"), None), &next)
-        )
-        .is_ok()
-    );
-    let plain = query(&host, "full", &params(Some("2"), None, None)).unwrap();
-    let plain_next = plain.next.clone().unwrap();
-    let object = nullable_type();
-    let model = norn_cell::Model::from_definitions(std::slice::from_ref(&object), &[]).unwrap();
-    let mut store = CellStore::open(
-        &dir.path().join("cell.sqlite"),
-        model,
-        norn_cell::StoreOptions::default(),
-    )
-    .unwrap();
-    store
-        .commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK + 1_000,
-            vec![row("R-09", Some("1"), Some("gold"))],
-        ))
-        .unwrap();
-    drop(store);
-    for (base, after) in [
-        (&sorted, &next),
-        (&params(Some("2"), None, None), &plain_next),
+    let ascending = params(Some("2"), Some("input:asc"), None);
+    let corrupted = format!("{next}x");
+    for (actor, base, after) in [
+        ("pop", &sorted, next.as_str()),
+        ("full", &ascending, next.as_str()),
+        ("full", &sorted, "not-a-cursor"),
+        ("full", &sorted, &corrupted),
     ] {
+        let refused = query(&host, actor, &with(base, after)).unwrap_err();
+        let diag = &refused.diagnostics[0];
+        assert_eq!(
+            (refused.status, diag.code.as_str()),
+            (400, "query.cursor_invalid")
+        );
+        assert_eq!(diag.span.as_ref().unwrap().pointer, "/after");
+    }
+    let resized = params(Some("5"), Some("input:desc"), None);
+    assert!(query(&host, "full", &with(&resized, &next)).is_ok());
+    let plain = params(Some("2"), None, None);
+    let plain_next = query(&host, "full", &plain).unwrap().next.clone().unwrap();
+    write_elsewhere(
+        &dir.path().join("cell.sqlite"),
+        row("R-09", Some("1"), Some("gold")),
+    );
+    for (base, after) in [(&sorted, &next), (&plain, &plain_next)] {
         let moved = query(&host, "full", &with(base, after)).unwrap_err();
         assert_eq!(
             (moved.status, moved.code.as_str(), moved.retryable),
@@ -452,19 +466,13 @@ fn a_cursor_binds_its_query_caller_and_snapshot() {
     assert_eq!(ids(&pages(&host, "full", &sorted)).len(), 9);
 }
 
-/// Pages of a plain listing stream by id and together list every row once.
 #[test]
 fn plain_pages_stream_every_row_once() {
-    let (host, _dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, _dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     for limit in ["1", "3", "8", "50"] {
         let all = pages(&host, "pop", &params(Some(limit), None, None));
-        assert_eq!(
-            ids(&all),
-            [
-                "R-01", "R-02", "R-03", "R-04", "R-05", "R-06", "R-07", "R-08"
-            ],
-            "{limit}"
-        );
+        let expected = (1..=8).map(|id| format!("R-{id:02}")).collect::<Vec<_>>();
+        assert_eq!(ids(&all), expected, "{limit}");
         let total = all[0].total.as_ref().unwrap();
         assert_eq!((total.count, total.approximate), (8, false), "{limit}");
         assert!(
@@ -474,30 +482,19 @@ fn plain_pages_stream_every_row_once() {
     }
 }
 
-/// An undeclared type is 404 and an anonymous caller the shared denial.
 #[test]
 fn the_collection_gate_comes_first() {
-    let (host, _dir) = host_of(writes([(None, None), (None, None)]));
-    let anonymous = get_object_query(
-        &host,
-        &scope(),
-        None,
-        TYPE,
-        &params(None, None, None),
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(anonymous.status, 403);
-    let undeclared = get_object_query(
-        &host,
-        &scope(),
-        Some("full"),
-        "demo.Ghost",
-        &params(None, None, None),
-        &Mapping,
-    )
-    .unwrap_err();
-    assert_eq!(undeclared.status, 404);
+    let (host, _dir) = host_of(&writes([(None, None), (None, None)]));
+    let at = scope();
+    let query = ObjectQueryParams::default();
+    for (actor, ty, status) in [(None, TYPE, 403), (Some("full"), "demo.Ghost", 404)] {
+        assert_eq!(
+            get_object_query(&host, &at, actor, ty, &query, &Mapping)
+                .unwrap_err()
+                .status,
+            status
+        );
+    }
 }
 
 /// The scan bound counts only rows the caller may see: rows hidden from it
@@ -509,18 +506,11 @@ fn rows_hidden_from_the_caller_never_count_toward_the_scan_bound() {
     rows.extend(
         (0..BOUND + 50).map(|index| row(&format!("H-{index:05}"), Some("1"), Some("gold"))),
     );
-    let (host, _dir) = host_of(rows);
+    let (host, _dir) = host_of(&rows);
     let sorted = params(None, Some("input:desc"), None);
-    let within = |actor| {
-        norn_api::object_routes::get_object_query_within(
-            &host,
-            (&scope(), Some(actor)),
-            TYPE,
-            &sorted,
-            &Mapping,
-            BOUND,
-        )
-    };
+    let at = scope();
+    let within =
+        |actor| get_object_query_within(&host, (&at, Some(actor)), TYPE, &sorted, &Mapping, BOUND);
     let page = within("few").unwrap();
     assert_eq!(page.records.len(), 8);
     let total = page.total.unwrap();
@@ -540,7 +530,7 @@ fn a_4000_byte_id_pages_through_plain_and_sorted() {
     let long = format!("L-{}", "\"\\é".repeat(1_000));
     let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
     rows.push(row(&long, Some("300"), Some("gold")));
-    let (host, _dir) = host_of(rows);
+    let (host, _dir) = host_of(&rows);
     for base in [
         params(Some("1"), None, None),
         params(Some("1"), Some("input:desc"), None),
@@ -549,11 +539,11 @@ fn a_4000_byte_id_pages_through_plain_and_sorted() {
         let seen = ids(&all);
         assert_eq!(seen.len(), 9, "{base:?}");
         assert_eq!(seen.iter().filter(|id| **id == long).count(), 1, "{base:?}");
+        let cursors = all.iter().filter_map(|page| page.next.as_ref());
         assert!(
-            all.iter()
-                .filter_map(|page| page.next.as_ref())
-                .all(|next| next.len() <= norn_api::object_query::MAX_CURSOR_BYTES),
-            "{base:?}"
+            cursors
+                .map(String::len)
+                .all(|len| len <= norn_api::object_query::MAX_CURSOR_BYTES)
         );
     }
 }
@@ -571,31 +561,24 @@ impl ObjectAccess for CommitsOnRowAccess {
         actor: &str,
         capability: ReadCapability,
         object_type: &str,
-        row: Option<&ObjectRecord>,
+        candidate: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        if row.is_some()
+        if candidate.is_some()
             && !self
                 .committed
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            commit_elsewhere(&self.path);
+            write_elsewhere(&self.path, row("R-99", Some("1"), Some("gold")));
         }
-        Mapping.access(scope, actor, capability, object_type, row)
+        Mapping.access(scope, actor, capability, object_type, candidate)
     }
 }
 
 /// Commit one row through a second connection to the cell at `path`.
-fn commit_elsewhere(path: &std::path::Path) {
-    let model =
-        norn_cell::Model::from_definitions(std::slice::from_ref(&nullable_type()), &[]).unwrap();
-    let mut store = CellStore::open(path, model, norn_cell::StoreOptions::default()).unwrap();
-    store
-        .commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK + 5_000,
-            vec![row("R-99", Some("1"), Some("gold"))],
-        ))
-        .unwrap();
+fn write_elsewhere(path: &std::path::Path, write: FactWriteRow) {
+    let mut store = CellStore::open(path, query_model(), StoreOptions::default()).unwrap();
+    let batch = crate::cell_fixture::writes(physical().key(), CLOCK + 5_000, vec![write]);
+    store.commit(&batch).unwrap();
 }
 
 /// A Population-only read of one object detects a commit made while the row
@@ -603,7 +586,7 @@ fn commit_elsewhere(path: &std::path::Path) {
 /// snapshot.
 #[test]
 fn a_withheld_object_read_detects_a_commit_during_authorization() {
-    let (host, dir) = host_of(writes([(Some("512"), Some("gold")), (Some("8"), None)]));
+    let (host, dir) = host_of(&writes([(Some("512"), Some("gold")), (Some("8"), None)]));
     let commits = CommitsOnRowAccess {
         path: dir.path().join("cell.sqlite"),
         committed: std::sync::atomic::AtomicBool::new(false),
@@ -621,61 +604,77 @@ fn one_denied_row_before_the_batch_cutoff_does_not_change_visible_summaries() {
     const BOUND: usize = 255;
     let rows = (0..257)
         .map(|index| row(&format!("R-{index:05}"), Some("1"), Some("gold")))
-        .collect();
-    let (host, dir) = host_of(rows);
+        .collect::<Vec<_>>();
+    let (host, dir) = host_of(&rows);
+    let at = scope();
     let response = || {
-        let page = norn_api::object_routes::get_object_query_within(
-            &host,
-            (&scope(), Some("few")),
-            TYPE,
-            &ObjectQueryParams::default(),
-            &Mapping,
-            BOUND,
-        )
-        .unwrap();
-        let mut page = serde_json::to_value(page).unwrap();
-        page.as_object_mut().unwrap().remove("next");
-        let facets = norn_api::object_facets::get_object_facets_within(
-            &host,
-            (&scope(), Some("few")),
-            TYPE,
-            &norn_api::object_facets::ObjectFacetParams::default(),
-            &Mapping,
-            BOUND,
-        )
-        .unwrap();
-        let profile = norn_api::object_profile::get_object_profile_within(
-            &host,
-            &scope(),
-            Some("few"),
-            TYPE,
-            &Mapping,
-            BOUND,
-        )
-        .unwrap();
-        (
-            page,
-            serde_json::to_value(facets).unwrap(),
-            serde_json::to_value(profile).unwrap(),
-        )
+        let actor = Some("few");
+        let p = ObjectQueryParams::default();
+        let grid = get_object_query_within(&host, (&at, actor), TYPE, &p, &Mapping, BOUND).unwrap();
+        let f = facets::ObjectFacetParams::default();
+        let facets =
+            facets::get_object_facets_within(&host, (&at, actor), TYPE, &f, &Mapping, BOUND)
+                .unwrap();
+        let profile =
+            profile::get_object_profile_within(&host, &at, actor, TYPE, &Mapping, BOUND).unwrap();
+        let mut wire = json!([grid, facets, profile]);
+        wire[0].as_object_mut().unwrap().remove("next");
+        wire
     };
     let before = response();
     assert_eq!(
-        before.0["total"],
+        before[0]["total"],
         json!({"count": 256, "approximate": true})
     );
-    let mut store = CellStore::open(
+    write_elsewhere(
         &dir.path().join("cell.sqlite"),
-        norn_cell::Model::from_definitions(&[nullable_type()], &[]).unwrap(),
-        norn_cell::StoreOptions::default(),
+        row("H-before-cutoff", Some("999"), Some("silver")),
+    );
+    assert_eq!(before, response());
+}
+
+#[test]
+fn selective_grid_and_inbox_reads_use_bounded_sql_batches() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut rows = writes([(Some("512"), Some("gold")), (Some("8"), None)]);
+    rows.extend((0..10_010).map(|index| row(&format!("Z-{index:05}"), Some("1"), Some("copper"))));
+    let (host, _dir) = counted_host(&rows, Arc::clone(&calls));
+    let gold = filter(&json!([{"property":"metal","op":"eq","value":"gold"}]));
+    let filtered = ["R-01", "R-04", "R-08"];
+    let sorted = ["R-02", "R-01", "R-04", "R-08", "R-07", "Z-00000"];
+    for (predicate, expected) in [
+        (Some(gold.as_str()), filtered.as_slice()),
+        (None, sorted.as_slice()),
+    ] {
+        let mut query_params = params(Some("1"), Some("metal:desc"), predicate);
+        for id in expected {
+            calls.store(0, Ordering::Relaxed);
+            let page = query(&host, "pop", &query_params).unwrap();
+            assert_eq!(page.records.len(), 1);
+            assert_eq!(page.records[0].id.as_str(), *id);
+            let queries = calls.load(Ordering::Relaxed);
+            assert!(queries < 160, "{queries} queries for {id}");
+            query_params.after.clone_from(&page.next);
+        }
+        if predicate.is_some() {
+            assert_eq!(query_params.after, None);
+        }
+    }
+
+    calls.store(0, Ordering::Relaxed);
+    let at = scope();
+    let inbox = norn_api::inbox::get_inbox(
+        &host,
+        &norn_api::inbox::InboxQuery {
+            org_id: at.org_id,
+            environment_id: at.environment_id,
+        },
+        Some("full"),
+        &Mapping,
+        (false, norn_kernel::LogicalTime::from_millis(CLOCK)),
     )
     .unwrap();
-    store
-        .commit(&crate::cell_fixture::writes(
-            physical().key(),
-            CLOCK + 1,
-            vec![row("H-before-cutoff", Some("999"), Some("silver"))],
-        ))
-        .unwrap();
-    assert_eq!(before, response());
+    assert_eq!(inbox.items.as_slice(), []);
+    assert!(inbox.sections[0].approximate);
+    assert!(calls.load(Ordering::Relaxed) < 1_000);
 }

@@ -49,8 +49,7 @@ use norn_cell::{
 };
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, DataQualityFinding,
-    DataQualityFindingStatus, DataQualityRuleRef, Decimal, LawIR, LawResponse, PropertyType,
-    RuntimeValue,
+    DataQualityRuleRef, Decimal, LawIR, LawResponse, PropertyType, RuntimeValue,
 };
 use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use utoipa::openapi::Ref;
@@ -477,34 +476,34 @@ fn scan_type<E: SqlEngine>(
         }
         let want = SCAN_BATCH.min(*budget);
         let ((batch, scanned), last, done) = locked(host, access, start, |reader| {
-            let rows = reader
-                .list_after(MAIN_WORLD, object_type, after.as_deref(), want)
+            let mut rows = reader
+                .governed_objects_after(MAIN_WORLD, object_type, after.as_deref(), want)
                 .map_err(Refusal::host)?;
             let (done, scanned) = (rows.len() < want, rows.len());
             let last = rows.last().map(|row| row.id.clone());
-            let mut batch = Vec::new();
-            for row in rows {
-                if row.object_type != object_type
-                    || !reader
-                        .observation_is_quarantined(MAIN_WORLD, &row)
-                        .map_err(Refusal::host)?
-                {
-                    continue;
-                }
-                let open: Vec<DataQualityFinding> = reader
-                    .observation_findings(MAIN_WORLD, &row.object_type, &row.id)
-                    .map_err(Refusal::host)?
-                    .into_iter()
-                    .filter(|finding| finding.status == DataQualityFindingStatus::Open)
-                    .collect();
-                if !open.is_empty() {
-                    let sources = reader
-                        .run_question_source_types(MAIN_WORLD, &row.object_type, &row.id)
-                        .map_err(Refusal::host)?;
+            rows.retain(|row| row.object_type == object_type);
+            let open = reader
+                .inbox_findings_batch(&rows.iter().collect::<Vec<_>>())
+                .map_err(Refusal::host)?;
+            let held: Vec<_> = rows
+                .into_iter()
+                .zip(open)
+                .filter(|(_, open)| !open.is_empty())
+                .collect();
+            let sources = reader
+                .run_question_sources_batch(
+                    MAIN_WORLD,
+                    &held.iter().map(|(row, _)| row).collect::<Vec<_>>(),
+                )
+                .map_err(Refusal::host)?;
+            let batch = held
+                .into_iter()
+                .zip(sources)
+                .map(|((row, open), sources)| {
                     let open = gate_findings(reader, open).map_err(Refusal::host)?;
-                    batch.push((row, sources, open));
-                }
-            }
+                    Ok((row, sources, open))
+                })
+                .collect::<Result<Vec<_>, Refusal>>()?;
             Ok(((batch, scanned), last, done))
         })?;
         *budget = budget.saturating_sub(scanned);
