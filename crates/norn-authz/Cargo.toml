@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 norn-ir = { path = "../norn-ir" }
-norn-projections = { path = "../norn-projections" }
+norn-projections = { path = "../norn-projections", default-features = false }
 # Cedar's policy language, schema, and validator (`Validator`). Default
 # features (the `ipaddr`/`decimal`/`datetime` extensions) are off: AccessIR
 # compiles to the core language only, and fewer features keep the wasm32 tree

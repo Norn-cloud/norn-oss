@@ -23,16 +23,15 @@ use std::fmt;
 
 use norn_ir::JsonValue;
 
-mod bnb;
 mod bridge;
 /// Stochastic SAA and exact linear Rockafellar-Uryasev `CVaR` constraints.
 pub mod cvar;
 /// Asymmetric decision economics (Bayes `p*`, Newsvendor `q*`, safety floors).
 pub mod economics;
 mod json;
+mod microlp_backend;
 /// Governed canonical optimization execution receipts.
 pub mod receipt;
-mod simplex;
 /// Pure-Rust deterministic LP, MILP, and lexicographic multi-objective solver.
 pub mod solver;
 

@@ -1,15 +1,12 @@
 //! Production-grade Arabic and multilingual text normalization, exact string
-//! comparators (Jaro-Winkler, normalized Levenshtein, token Jaccard), and
-//! deterministic prefix/phonetic blocking keys (`#27`).
+//! comparators (Jaro-Winkler, normalized Levenshtein, token Jaccard via
+//! `rapidfuzz`), and deterministic prefix/phonetic blocking keys (`#27`, `#207`).
 //!
-//! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
+//! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::collections::BTreeSet;
 
 use super::{normalize_float, usize_to_f64};
-
-const WINKLER_PREFIX_SCALE: f64 = 0.1;
-const WINKLER_MAX_PREFIX: usize = 4;
 
 /// Deterministic blocking key strategy for candidate pair generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,59 +104,44 @@ pub fn tokenize_normalized(input: &str) -> Vec<String> {
 }
 
 /// Compute exact character-level Levenshtein edit distance over Unicode scalar
-/// values using linear `O(min(m, n))` auxiliary memory.
+/// values using `rapidfuzz`.
 #[must_use]
 pub fn levenshtein_distance(left: &str, right: &str) -> usize {
-    let a: Vec<char> = left.chars().collect();
-    let b: Vec<char> = right.chars().collect();
-    levenshtein_chars(&a, &b)
+    rapidfuzz::distance::levenshtein::distance(left.chars(), right.chars())
 }
 
 /// Compute normalized Levenshtein similarity in `[0.0, 1.0]` after applying
-/// [`normalize_text`] to both inputs.
+/// [`normalize_text`] to both inputs using `rapidfuzz`.
 #[must_use]
 pub fn normalized_levenshtein_similarity(left: &str, right: &str) -> f64 {
     let norm_left = normalize_text(left);
     let norm_right = normalize_text(right);
-    let chars_left: Vec<char> = norm_left.chars().collect();
-    let chars_right: Vec<char> = norm_right.chars().collect();
-    let max_len = chars_left.len().max(chars_right.len());
-    if max_len == 0 {
-        return 1.0;
-    }
-    let dist = levenshtein_chars(&chars_left, &chars_right);
-    let ratio = usize_to_f64(dist) / usize_to_f64(max_len);
-    normalize_float((1.0 - ratio).clamp(0.0, 1.0))
+    let sim = rapidfuzz::distance::levenshtein::normalized_similarity(
+        norm_left.chars(),
+        norm_right.chars(),
+    );
+    normalize_float(sim.clamp(0.0, 1.0))
 }
 
 /// Compute Jaro similarity in `[0.0, 1.0]` after applying [`normalize_text`]
-/// to both inputs.
+/// to both inputs using `rapidfuzz`.
 #[must_use]
 pub fn jaro_similarity(left: &str, right: &str) -> f64 {
     let norm_left = normalize_text(left);
     let norm_right = normalize_text(right);
-    let a: Vec<char> = norm_left.chars().collect();
-    let b: Vec<char> = norm_right.chars().collect();
-    jaro_chars(&a, &b)
+    let sim = rapidfuzz::distance::jaro::similarity(norm_left.chars(), norm_right.chars());
+    normalize_float(sim.clamp(0.0, 1.0))
 }
 
 /// Compute Jaro-Winkler similarity in `[0.0, 1.0]` (scaling factor `0.1`,
-/// maximum prefix length `4`) after applying [`normalize_text`] to both inputs.
+/// maximum prefix length `4`) after applying [`normalize_text`] to both inputs
+/// using `rapidfuzz`.
 #[must_use]
 pub fn jaro_winkler_similarity(left: &str, right: &str) -> f64 {
     let norm_left = normalize_text(left);
     let norm_right = normalize_text(right);
-    let a: Vec<char> = norm_left.chars().collect();
-    let b: Vec<char> = norm_right.chars().collect();
-    let jaro = jaro_chars(&a, &b);
-    let prefix = a
-        .iter()
-        .zip(b.iter())
-        .take(WINKLER_MAX_PREFIX)
-        .take_while(|(ca, cb)| ca == cb)
-        .count();
-    let boost = usize_to_f64(prefix) * WINKLER_PREFIX_SCALE * (1.0 - jaro);
-    normalize_float((jaro + boost).clamp(0.0, 1.0))
+    let sim = rapidfuzz::distance::jaro_winkler::similarity(norm_left.chars(), norm_right.chars());
+    normalize_float(sim.clamp(0.0, 1.0))
 }
 
 /// Compute token-set Jaccard similarity in `[0.0, 1.0]` after normalizing and
@@ -256,114 +238,6 @@ pub fn compute_blocking_keys(input: &str, spec: BlockingKeySpec) -> Vec<String> 
         }
     }
     keys.into_iter().collect()
-}
-
-fn levenshtein_chars(left: &[char], right: &[char]) -> usize {
-    if left.is_empty() {
-        return right.len();
-    }
-    if right.is_empty() {
-        return left.len();
-    }
-    let (short, long) = if left.len() <= right.len() {
-        (left, right)
-    } else {
-        (right, left)
-    };
-
-    let width = short.len().saturating_add(1);
-    let mut prev: Vec<usize> = (0..width).collect();
-    let mut curr = vec![0_usize; width];
-
-    for (i, &ch_long) in long.iter().enumerate() {
-        if let Some(slot) = curr.first_mut() {
-            *slot = i.saturating_add(1);
-        }
-        for (j, &ch_short) in short.iter().enumerate() {
-            let cost = usize::from(ch_long != ch_short);
-            let deletion = prev
-                .get(j.saturating_add(1))
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
-            let insertion = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
-            let substitution = prev
-                .get(j)
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(cost);
-            if let Some(slot) = curr.get_mut(j.saturating_add(1)) {
-                *slot = deletion.min(insertion).min(substitution);
-            }
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-
-    prev.last().copied().unwrap_or(long.len())
-}
-
-fn jaro_chars(a: &[char], b: &[char]) -> f64 {
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-
-    let match_distance = a
-        .len()
-        .max(b.len())
-        .checked_div(2)
-        .unwrap_or(0)
-        .saturating_sub(1);
-    let mut a_matched = vec![false; a.len()];
-    let mut b_matched = vec![false; b.len()];
-    let mut matches = 0_usize;
-
-    for (i, &ca) in a.iter().enumerate() {
-        let start = i.saturating_sub(match_distance);
-        let end = i
-            .saturating_add(match_distance)
-            .saturating_add(1)
-            .min(b.len());
-        for j in start..end {
-            let already = b_matched.get(j).copied().unwrap_or(true);
-            if !already && b.get(j).copied() == Some(ca) {
-                if let Some(flag) = a_matched.get_mut(i) {
-                    *flag = true;
-                }
-                if let Some(flag) = b_matched.get_mut(j) {
-                    *flag = true;
-                }
-                matches = matches.saturating_add(1);
-                break;
-            }
-        }
-    }
-
-    if matches == 0 {
-        return 0.0;
-    }
-
-    let mut transpositions = 0_usize;
-    let mut b_idx = 0_usize;
-    for (i, &is_match) in a_matched.iter().enumerate() {
-        if !is_match {
-            continue;
-        }
-        while b_idx < b.len() && !b_matched.get(b_idx).copied().unwrap_or(false) {
-            b_idx = b_idx.saturating_add(1);
-        }
-        if a.get(i) != b.get(b_idx) {
-            transpositions = transpositions.saturating_add(1);
-        }
-        b_idx = b_idx.saturating_add(1);
-    }
-
-    let m = usize_to_f64(matches);
-    let half_t = usize_to_f64(transpositions) / 2.0;
-    let score = (m / usize_to_f64(a.len()) + m / usize_to_f64(b.len()) + (m - half_t) / m) / 3.0;
-    normalize_float(score.clamp(0.0, 1.0))
 }
 
 fn phonetic_token_key(token: &str) -> String {

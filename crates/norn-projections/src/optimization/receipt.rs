@@ -12,14 +12,14 @@ use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
 use super::PriorityTier;
 use super::cvar::CvarCertificate;
 use super::economics::DecisionEconomicsPolicy;
-use super::simplex::normalize_float;
+use super::solver::normalize_float;
 use super::solver::{
     LexicographicOutcome, LexicographicProblem, LinearProgram, MilpProblem, SolveError,
     SolveOutcome, SolveStatus,
 };
 
 /// Embedded solver engine identifier stamped on every [`OptimizationReceipt`].
-pub const SOLVER_VERSION: &str = "norn-embedded-simplex-bnb/0.1.0";
+pub const SOLVER_VERSION: &str = "norn-microlp/0.9.0";
 
 const RECEIPT_HASH_DOMAIN: &[u8] = b"norn.optimization-receipt.v1\0";
 

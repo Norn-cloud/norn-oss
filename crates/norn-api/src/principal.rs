@@ -10,11 +10,14 @@
 //! approving role. Every failure is the same indistinguishable denial, before
 //! any data access; authorization itself stays with the kernel PDP.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use http::StatusCode;
+use jwt_compact::{Algorithm, AlgorithmExt as _, AlgorithmSignature, UntrustedToken};
 use norn_kernel::authz::ActorKind;
 use serde::Deserialize;
 
@@ -88,10 +91,53 @@ pub struct TokenVerifier {
     roles: &'static RoleTable,
 }
 
-#[derive(Deserialize)]
-struct Header {
-    alg: String,
-    kid: String,
+/// Strict RFC 8032 Ed25519 `jwt-compact` algorithm pinned to `"EdDSA"`.
+struct EdDsaStrict;
+
+/// 64-byte Ed25519 signature wrapper implementing [`AlgorithmSignature`].
+struct Ed25519Signature(Signature);
+
+impl AlgorithmSignature for Ed25519Signature {
+    const LENGTH: Option<NonZeroUsize> = NonZeroUsize::new(64);
+
+    fn try_from_slice(slice: &[u8]) -> anyhow::Result<Self> {
+        Signature::from_slice(slice)
+            .map(Self)
+            .map_err(|error| anyhow::anyhow!("invalid Ed25519 signature: {error}"))
+    }
+
+    fn as_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(self.0.to_bytes().to_vec())
+    }
+}
+
+impl Algorithm for EdDsaStrict {
+    type SigningKey = SigningKey;
+    type VerifyingKey = VerifyingKey;
+    type Signature = Ed25519Signature;
+
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("EdDSA")
+    }
+
+    fn sign(&self, signing_key: &Self::SigningKey, message: &[u8]) -> Self::Signature {
+        Ed25519Signature(signing_key.sign(message))
+    }
+
+    fn verify_signature(
+        &self,
+        signature: &Self::Signature,
+        verifying_key: &Self::VerifyingKey,
+        message: &[u8],
+    ) -> bool {
+        verifying_key.verify_strict(message, &signature.0).is_ok()
+    }
+}
+
+/// Extract the unverified `kid` header from a compact JWT without trusting it.
+#[must_use]
+pub fn unverified_token_kid(token: &str) -> Option<String> {
+    UntrustedToken::new(token).ok()?.header().key_id.clone()
 }
 
 #[derive(Deserialize)]
@@ -102,13 +148,10 @@ enum Audience {
 }
 
 #[derive(Deserialize)]
-struct Claims {
+struct CustomClaims {
     iss: String,
     aud: Audience,
     sub: String,
-    exp: u64,
-    iat: u64,
-    nbf: Option<u64>,
     norn: NornClaims,
 }
 
@@ -189,32 +232,34 @@ impl TokenVerifier {
     }
 
     fn verify(&self, token: &str, cell: &CellScope, now: u64) -> Option<Principal> {
-        let (signed, signature) = token.rsplit_once('.')?;
-        let (header, payload) = signed.split_once('.')?;
-        if payload.contains('.') {
-            return None;
-        }
-        let head: Header = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
-        if head.alg != "EdDSA" {
-            return None;
-        }
-        let key = self.keys.get(&head.kid)?;
-        let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
-        key.verify_strict(signed.as_bytes(), &signature).ok()?;
-        let claims: Claims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
-        let audience_ok = match &claims.aud {
+        let untrusted = UntrustedToken::new(token).ok()?;
+        let kid = untrusted.header().key_id.as_deref()?;
+        let key = self.keys.get(kid)?;
+        let verified = EdDsaStrict
+            .validator::<CustomClaims>(key)
+            .validate(&untrusted)
+            .ok()?;
+        let claims = verified.claims();
+        let exp = u64::try_from(claims.expiration?.timestamp()).ok()?;
+        let iat = u64::try_from(claims.issued_at?.timestamp()).ok()?;
+        let nbf = match claims.not_before {
+            Some(ts) => Some(u64::try_from(ts.timestamp()).ok()?),
+            None => None,
+        };
+        let custom = &claims.custom;
+        let audience_ok = match &custom.aud {
             Audience::One(aud) => *aud == self.audience,
             Audience::Many(auds) => auds.contains(&self.audience),
         };
         let late = now.saturating_add(LEEWAY_SECONDS);
-        let fresh = claims.exp.saturating_add(LEEWAY_SECONDS) > now
-            && claims.iat <= late
-            && claims.nbf.is_none_or(|nbf| nbf <= late)
-            && claims.exp.saturating_sub(claims.iat) <= MAX_LIFETIME_SECONDS;
-        if claims.iss != self.issuer || !audience_ok || !fresh || claims.sub.trim().is_empty() {
+        let fresh = exp.saturating_add(LEEWAY_SECONDS) > now
+            && iat <= late
+            && nbf.is_none_or(|nbf| nbf <= late)
+            && exp.saturating_sub(iat) <= MAX_LIFETIME_SECONDS;
+        if custom.iss != self.issuer || !audience_ok || !fresh || custom.sub.trim().is_empty() {
             return None;
         }
-        let norn = claims.norn;
+        let norn = &custom.norn;
         if norn.org != cell.org_id {
             return None;
         }
@@ -244,28 +289,28 @@ impl TokenVerifier {
             return None;
         }
         let mut roles: Vec<String> = base_roles.iter().map(|role| (*role).to_owned()).collect();
-        for domain_role in norn.domain_roles {
-            if !self.valid_domain_role(&domain_role) {
+        for domain_role in &norn.domain_roles {
+            if !self.valid_domain_role(domain_role) {
                 return None;
             }
-            if !roles.contains(&domain_role) {
-                roles.push(domain_role);
+            if !roles.contains(domain_role) {
+                roles.push(domain_role.clone());
             }
         }
-        let subject_id = format!("{prefix}:{}", claims.sub);
-        let accountable_person = match norn.accountable_person {
+        let subject_id = format!("{prefix}:{}", custom.sub);
+        let accountable_person = match norn.accountable_person.as_deref() {
             Some(_) if actor_kind == ActorKind::Service => return None,
             Some(person) => {
-                Some(norn_kernel::validate_accountable_person(Some(&person))?.to_owned())
+                Some(norn_kernel::validate_accountable_person(Some(person))?.to_owned())
             }
             None => None,
         };
         Some(Principal {
             subject_id,
             actor_kind,
-            org_id: norn.org,
+            org_id: norn.org.clone(),
             roles,
-            auth_method: norn.amr,
+            auth_method: norn.amr.clone(),
             role_table: self.roles.version,
             accountable_person,
         })

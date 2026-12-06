@@ -15,6 +15,7 @@
 
 #[path = "cedar.rs"]
 mod cedar;
+#[cfg(feature = "data-science")]
 #[path = "data_science.rs"]
 mod data_science;
 #[path = "entity_resolution.rs"]

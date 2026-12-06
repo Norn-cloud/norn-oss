@@ -16,8 +16,9 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use norn_api::principal::{Principal, RoleTable, STUDIO_ROLES, TokenVerifier};
+use norn_api::principal::{
+    Principal, RoleTable, STUDIO_ROLES, TokenVerifier, unverified_token_kid,
+};
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 
@@ -178,9 +179,7 @@ fn kids(jwks: &str) -> BTreeSet<String> {
 
 /// The `kid` a token's header names, without verifying anything.
 fn token_kid(token: &str) -> Option<String> {
-    let header = URL_SAFE_NO_PAD.decode(token.split('.').next()?).ok()?;
-    let header: serde_json::Value = serde_json::from_slice(&header).ok()?;
-    header.get("kid")?.as_str().map(str::to_owned)
+    unverified_token_kid(token)
 }
 
 impl IssuerKeys {

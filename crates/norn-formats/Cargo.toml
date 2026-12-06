@@ -15,6 +15,9 @@ name = "suites"
 path = "tests/suites.rs"
 
 [dependencies]
+# RDF 1.1 N-Triples streaming parser for the OWL reader.
+oxrdf = { version = "0.3.5", default-features = false }
+oxttl = { version = "0.2.5", default-features = false }
 # Namespace-aware streaming XML reader for the XSD reader; DTDs are rejected.
 quick-xml = "=0.42.0"
 # Type tables are RuleIR v2 decision tables evaluated in the pinned Norn ZEN

@@ -19,13 +19,17 @@ datafusion = ["norn-cell/datafusion"]
 scenario-harness = ["native"]
 
 [dependencies]
+anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+csv = "1.4.0"
 # `zeroize`: 3.0 wipes a `SigningKey` (the OLAP credential issuer's seed) on drop
 # only with this feature; 2.2 got it through `std`.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 # RFC 3339 times of source sync reports and SigV4 stamps, from the host-supplied
 # millisecond clock (never jiff's own clock: clippy.toml bans it).
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+# Compact JWT parsing and pinned EdDSA verification envelope (clock disabled).
+jwt-compact = { version = "0.8.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.1", features = ["derive"] }
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-checker = { path = "../norn-checker" }

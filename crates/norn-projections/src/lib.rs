@@ -1,6 +1,7 @@
 pub mod cedar;
 /// Ontology-native Ring-0 data science primitives (censoring/survival,
 /// bitemporal forecasting + `MinT`, conformal calibration, statistical checker).
+#[cfg(feature = "data-science")]
 pub mod data_science;
 /// Pure-Rust Ring-0 Fellegi-Sunter Entity Resolution with Arabic/multilingual
 /// normalization, governed lineage clustering, and deterministic vector ANN.
@@ -20,6 +21,7 @@ pub use cedar::{
     project_cedar_schema_with_catalog_and_principal_attributes,
     project_cedar_schema_with_principal_attributes, project_host_access_schema,
 };
+#[cfg(feature = "data-science")]
 pub use data_science::{
     AciStepOutcome, AdaptiveConformalState, AnalysisReceipt, AnalysisVerdict,
     BitemporalSeriesPoint, CensoredObservation, CensoringError, CheckerError, ConformalError,

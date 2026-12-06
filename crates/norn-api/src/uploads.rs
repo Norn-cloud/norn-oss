@@ -438,60 +438,57 @@ pub fn parse_csv(text: &str) -> Result<Table, String> {
     Ok(Table { columns, rows })
 }
 
-/// The records of RFC 4180 text, header included.
+/// The records of RFC 4180 text, header included, parsed via the `csv` crate.
 fn records(text: &str) -> Result<Vec<Vec<String>>, String> {
-    let (mut records, mut record, mut cell) = (Vec::new(), Vec::new(), String::new());
-    let (mut quoted, mut in_quotes, mut pending) = (false, false, false);
+    check_closed_quotes(text)?;
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let mut records = Vec::new();
+    for result in reader.records() {
+        let record = result.map_err(|error| format!("invalid CSV record: {error}"))?;
+        if record.len() > MAX_COLUMNS {
+            return Err(format!("more than {MAX_COLUMNS} columns"));
+        }
+        records.push(record.iter().map(str::to_owned).collect());
+        if records.len() > MAX_ROWS {
+            return Err(format!("more than {MAX_ROWS} rows"));
+        }
+    }
+    Ok(records)
+}
+
+/// Fail closed when a quoted RFC 4180 field is left open at end of input.
+fn check_closed_quotes(text: &str) -> Result<(), String> {
+    let mut in_quotes = false;
+    let mut at_field_start = true;
     let mut chars = text.chars().peekable();
-    let finish_row =
-        |records: &mut Vec<Vec<String>>, record: &mut Vec<String>, cell: &mut String| {
-            record.push(std::mem::take(cell));
-            if record.len() > MAX_COLUMNS {
-                return Err(format!("more than {MAX_COLUMNS} columns"));
-            }
-            records.push(std::mem::take(record));
-            if records.len() > MAX_ROWS {
-                return Err(format!("more than {MAX_ROWS} rows"));
-            }
-            Ok(())
-        };
-    while let Some(c) = chars.next() {
-        pending = true;
+    while let Some(ch) = chars.next() {
         if in_quotes {
-            if c == '"' && chars.peek() == Some(&'"') {
-                cell.push('"');
-                chars.next();
-            } else if c == '"' {
-                in_quotes = false;
-            } else {
-                cell.push(c);
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
             }
             continue;
         }
-        match c {
-            '"' if cell.is_empty() && !quoted => (in_quotes, quoted) = (true, true),
-            ',' => {
-                record.push(std::mem::take(&mut cell));
-                if record.len() > MAX_COLUMNS {
-                    return Err(format!("more than {MAX_COLUMNS} columns"));
-                }
-                quoted = false;
+        match ch {
+            '"' if at_field_start => {
+                in_quotes = true;
+                at_field_start = false;
             }
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' => {
-                finish_row(&mut records, &mut record, &mut cell)?;
-                (quoted, pending) = (false, false);
-            }
-            other => cell.push(other),
+            ',' | '\n' => at_field_start = true,
+            '\r' => {}
+            _ => at_field_start = false,
         }
     }
     if in_quotes {
         return Err("a quoted cell is not closed".into());
     }
-    if pending {
-        finish_row(&mut records, &mut record, &mut cell)?;
-    }
-    Ok(records)
+    Ok(())
 }
 
 /// A plain JSON number: optional sign, digits, at most one point, no exponent.

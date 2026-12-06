@@ -16,7 +16,7 @@ use std::fmt;
 use norn_ir::JsonValue;
 
 use super::PriorityTier;
-use super::simplex::normalize_float;
+use super::solver::normalize_float;
 
 /// Non-compensatory lexicographic safety floor overriding expected-cost optima.
 #[derive(Debug, Clone, PartialEq)]
@@ -249,8 +249,7 @@ impl DecisionEconomicsPolicy {
         validate_positive_cost("false_positive_cost", false_positive_cost)?;
         validate_positive_cost("false_negative_cost", false_negative_cost)?;
 
-        let p_star =
-            normalize_float(false_positive_cost / (false_positive_cost + false_negative_cost));
+        let p_star = normalized_ratio(false_positive_cost, false_negative_cost);
 
         if let Some(floor) = safety_floor {
             validate_safety_floor(&floor)?;
@@ -295,7 +294,7 @@ impl DecisionEconomicsPolicy {
         validate_positive_cost("underage_cost", underage_cost)?;
         validate_positive_cost("overage_cost", overage_cost)?;
 
-        let q_star = normalize_float(underage_cost / (underage_cost + overage_cost));
+        let q_star = normalized_ratio(underage_cost, overage_cost);
 
         if let Some(floor) = safety_floor {
             validate_safety_floor(&floor)?;
@@ -406,6 +405,20 @@ impl DecisionEconomicsPolicy {
         }
         JsonValue::Object(obj)
     }
+}
+
+/// Compute `numerator / (numerator + other)`, scaling by `max(numerator, other)`
+/// when the sum overflows `f64` (such as `1e308`) while preserving exact IEEE
+/// ratios for finite sums.
+fn normalized_ratio(numerator: f64, other: f64) -> f64 {
+    let sum = numerator + other;
+    if sum.is_finite() {
+        return normalize_float(numerator / sum);
+    }
+    let scale = numerator.max(other);
+    let a = numerator / scale;
+    let b = other / scale;
+    normalize_float(a / (a + b))
 }
 
 fn validate_positive_cost(field: &'static str, value: f64) -> Result<(), EconomicsRefusal> {

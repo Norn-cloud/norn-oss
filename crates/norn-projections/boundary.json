@@ -5,5 +5,14 @@
     "norn-ir"
   ],
   "dev_only_norn": [],
-  "third_party": []
+  "third_party": [
+    "anofox-forecast",
+    "microlp",
+    "nalgebra",
+    "ndarray",
+    "rapidfuzz",
+    "statrs",
+    "survival",
+    "vpsearch"
+  ]
 }

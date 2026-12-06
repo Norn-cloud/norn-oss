@@ -1,16 +1,23 @@
 //! Bitemporal auto-tournament forecasting and hierarchical `MinT` coherent
-//! reconciliation (#20).
+//! reconciliation (#20, #207).
 //!
 //! Enforces `ASOF-KNOWLEDGE-1` temporal-leakage refusal before fitting,
 //! benchmarks deterministic statistical models (`SeasonalNaive` floor,
 //! Croston/SBA intermittent demand, and Damped Holt-Winters / Exponential
-//! Smoothing) across rolling origins, and re-exports hierarchical `MinT` /
-//! WLS-Shrinkage coherent reconciliation (`METRIC-ADDITIVITY-1`).
+//! Smoothing via `anofox-forecast`) across rolling origins, and re-exports
+//! hierarchical `MinT` / WLS-Shrinkage coherent reconciliation
+//! (`METRIC-ADDITIVITY-1`).
 //!
-//! Ring 0 — pure, deterministic, zero IO, zero third-party dependencies.
+//! Ring 0 — pure, deterministic, zero IO, `wasm32-unknown-unknown` compatible.
 
 use std::collections::BTreeMap;
 use std::fmt;
+
+use anofox_forecast::core::{Frequency, TimeSeries, generate_future_timestamps};
+use anofox_forecast::models::Forecaster as _;
+use anofox_forecast::models::baseline::SeasonalNaive;
+use anofox_forecast::models::exponential::{ETS, ETSSpec};
+use anofox_forecast::models::intermittent::Croston;
 
 pub use super::reconcile::{
     HierarchySpec, ReconciledHierarchy, ReconciliationMethod, reconcile_hierarchy,
@@ -479,69 +486,54 @@ fn fit_and_forecast(
     }
 }
 
+fn default_origin<T: Default>() -> T {
+    T::default()
+}
+
+fn build_time_series(train: &[BitemporalSeriesPoint]) -> Option<TimeSeries> {
+    let values: Vec<f64> = train.iter().map(|pt| pt.value).collect();
+    let origin = default_origin();
+    let timestamps = generate_future_timestamps(&origin, &Frequency::Months(1), values.len());
+    TimeSeries::univariate(timestamps, values).ok()
+}
+
 fn forecast_seasonal_naive(
     train: &[BitemporalSeriesPoint],
     horizon: usize,
     season_length: usize,
 ) -> Vec<f64> {
-    let n = train.len();
-    let m = season_length.max(1);
-    let mut out = Vec::with_capacity(horizon);
-    for h in 0..horizon {
-        let val = if n >= m {
-            let offset = h.checked_rem(m).unwrap_or(0);
-            let idx = n.saturating_sub(m).saturating_add(offset);
-            train.get(idx).map_or(0.0, |p| p.value)
-        } else {
-            train.last().map_or(0.0, |p| p.value)
-        };
-        out.push(val);
+    let period = season_length.max(1);
+    if let Some(ts) = build_time_series(train) {
+        let mut model = SeasonalNaive::new(period);
+        if model.fit(&ts).is_ok()
+            && let Ok(fc) = model.predict(horizon)
+        {
+            let preds = fc.primary();
+            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
+                return preds.to_vec();
+            }
+        }
     }
-    out
+    let last = train.last().map_or(0.0, |p| p.value);
+    vec![last; horizon]
 }
 
 fn forecast_croston_sba(train: &[BitemporalSeriesPoint], horizon: usize) -> Vec<f64> {
-    const ALPHAS: [f64; 3] = [0.1, 0.2, 0.3];
-    let Some(start) = train.iter().position(|p| p.value > 1e-12) else {
+    if !train.iter().any(|p| p.value > 1e-12) {
         return vec![0.0; horizon];
-    };
-
-    let mut best_sse = f64::INFINITY;
-    let mut best_rate = 0.0_f64;
-
-    for &alpha in &ALPHAS {
-        let mut z = train.get(start).map_or(0.0, |p| p.value);
-        let mut p = usize_to_f64(start.saturating_add(1));
-        let mut interval = 1_usize;
-        let mut sse = 0.0_f64;
-
-        for pt in train.iter().skip(start.saturating_add(1)) {
-            let pred = (1.0 - 0.5 * alpha) * (z / p.max(1.0));
-            let eff = if pt.censored && pt.value < pred {
-                pred
-            } else {
-                pt.value
-            };
-            let err = pt.value - pred;
-            sse += err * err;
-
-            if eff > 1e-12 {
-                z = alpha * eff + (1.0 - alpha) * z;
-                p = alpha * usize_to_f64(interval) + (1.0 - alpha) * p;
-                interval = 1;
-            } else {
-                interval = interval.saturating_add(1);
+    }
+    if let Some(ts) = build_time_series(train) {
+        let mut model = Croston::new().sba_optimized();
+        if model.fit(&ts).is_ok()
+            && let Ok(fc) = model.predict(horizon)
+        {
+            let preds = fc.primary();
+            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
+                return preds.iter().map(|&v| v.max(0.0)).collect();
             }
         }
-
-        let rate = (1.0 - 0.5 * alpha) * (z / p.max(1.0));
-        if sse < best_sse {
-            best_sse = sse;
-            best_rate = rate.max(0.0);
-        }
     }
-
-    vec![best_rate; horizon]
+    vec![0.0; horizon]
 }
 
 fn forecast_damped_holt_winters(
@@ -549,137 +541,21 @@ fn forecast_damped_holt_winters(
     horizon: usize,
     season_length: usize,
 ) -> Vec<f64> {
-    let n = train.len();
-    let use_seasonal = season_length > 1 && n >= season_length.saturating_mul(2);
-    let alphas = [0.2_f64, 0.4, 0.6];
-    let betas = [0.05_f64, 0.2];
-    let phis = [0.85_f64, 0.95, 0.99];
-    let gammas: &[f64] = if use_seasonal { &[0.1, 0.3] } else { &[0.0] };
-
-    let mut best_sse = f64::INFINITY;
-    let mut best_forecast = forecast_seasonal_naive(train, horizon, season_length);
-
-    for &alpha in &alphas {
-        for &beta in &betas {
-            for &phi in &phis {
-                for &gamma in gammas {
-                    let (sse, fc) = if use_seasonal {
-                        run_damped_seasonal_ets(
-                            train,
-                            horizon,
-                            season_length,
-                            alpha,
-                            beta,
-                            gamma,
-                            phi,
-                        )
-                    } else {
-                        run_damped_holt(train, horizon, alpha, beta, phi)
-                    };
-                    if sse.is_finite() && sse < best_sse {
-                        best_sse = sse;
-                        best_forecast = fc;
-                    }
-                }
+    let use_seasonal = season_length > 1 && train.len() >= season_length.saturating_mul(2);
+    if let Some(ts) = build_time_series(train) {
+        let mut model = if use_seasonal {
+            ETS::new(ETSSpec::aada(), season_length)
+        } else {
+            ETS::new(ETSSpec::aadn(), 1)
+        };
+        if model.fit(&ts).is_ok()
+            && let Ok(fc) = model.predict(horizon)
+        {
+            let preds = fc.primary();
+            if preds.len() == horizon && preds.iter().all(|v| v.is_finite()) {
+                return preds.to_vec();
             }
         }
     }
-    best_forecast
-}
-
-fn run_damped_holt(
-    train: &[BitemporalSeriesPoint],
-    horizon: usize,
-    alpha: f64,
-    beta: f64,
-    phi: f64,
-) -> (f64, Vec<f64>) {
-    let l0 = train.first().map_or(0.0, |p| p.value);
-    let b0 = train.get(1).map_or(0.0, |p| p.value - l0);
-    let mut level = l0;
-    let mut trend = b0;
-    let mut sse = 0.0_f64;
-
-    for pt in train.iter().skip(1) {
-        let pred = level + phi * trend;
-        let obs = if pt.censored && pt.value < pred {
-            pred
-        } else {
-            pt.value
-        };
-        let err = pt.value - pred;
-        sse += err * err;
-
-        let next_level = alpha * obs + (1.0 - alpha) * pred;
-        trend = beta * (next_level - level) + (1.0 - beta) * phi * trend;
-        level = next_level;
-    }
-
-    let mut out = Vec::with_capacity(horizon);
-    let mut phi_sum = 0.0_f64;
-    let mut phi_pow = phi;
-    for _ in 0..horizon {
-        phi_sum += phi_pow;
-        out.push(level + phi_sum * trend);
-        phi_pow *= phi;
-    }
-    (sse, out)
-}
-
-fn run_damped_seasonal_ets(
-    train: &[BitemporalSeriesPoint],
-    horizon: usize,
-    m: usize,
-    alpha: f64,
-    beta: f64,
-    gamma: f64,
-    phi: f64,
-) -> (f64, Vec<f64>) {
-    let m_f = usize_to_f64(m);
-    let first_cycle_mean: f64 = train.iter().take(m).map(|p| p.value).sum::<f64>() / m_f;
-    let second_cycle_mean: f64 = train.iter().skip(m).take(m).map(|p| p.value).sum::<f64>() / m_f;
-
-    let mut level = first_cycle_mean;
-    let mut trend = (second_cycle_mean - first_cycle_mean) / m_f;
-    let mut seasonals: Vec<f64> = train
-        .iter()
-        .take(m)
-        .map(|p| p.value - first_cycle_mean)
-        .collect();
-    let mut sse = 0.0_f64;
-
-    for (idx, pt) in train.iter().enumerate().skip(m) {
-        let s_idx = idx.checked_rem(m).unwrap_or(0);
-        let s_prev = seasonals.get(s_idx).copied().unwrap_or(0.0);
-        let pred = level + phi * trend + s_prev;
-        let obs = if pt.censored && pt.value < pred {
-            pred
-        } else {
-            pt.value
-        };
-        let err = pt.value - pred;
-        sse += err * err;
-
-        let next_level = alpha * (obs - s_prev) + (1.0 - alpha) * (level + phi * trend);
-        let next_trend = beta * (next_level - level) + (1.0 - beta) * phi * trend;
-        let next_season = gamma * (obs - next_level) + (1.0 - gamma) * s_prev;
-        level = next_level;
-        trend = next_trend;
-        if let Some(slot) = seasonals.get_mut(s_idx) {
-            *slot = next_season;
-        }
-    }
-
-    let n = train.len();
-    let mut out = Vec::with_capacity(horizon);
-    let mut phi_sum = 0.0_f64;
-    let mut phi_pow = phi;
-    for h in 0..horizon {
-        phi_sum += phi_pow;
-        let s_idx = n.saturating_add(h).checked_rem(m).unwrap_or(0);
-        let s_val = seasonals.get(s_idx).copied().unwrap_or(0.0);
-        out.push(level + phi_sum * trend + s_val);
-        phi_pow *= phi;
-    }
-    (sse, out)
+    forecast_seasonal_naive(train, horizon, season_length)
 }
