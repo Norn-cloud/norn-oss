@@ -106,8 +106,13 @@ fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
         ["goals.Constraint", {"id":"c.band","name":"Band","goal":"g.res","predicate_expr":"cashflow.reserve >= 100 and cashflow.reserve <= 500","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"USD","rationale":"law.cashflow.band"}],
     ]));
     let c = &band.hard_constraints[0];
+    let bounds = &c.bounds;
     assert_eq!(
-        (c.metric_expr.as_deref(), c.lower_bound, c.upper_bound),
+        (
+            c.metric_expr.as_deref(),
+            bounds.lower_bound,
+            bounds.upper_bound
+        ),
         (Some("cashflow.reserve"), Some(100), Some(500))
     );
     assert_eq!(

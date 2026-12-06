@@ -281,9 +281,9 @@ fn run_step(
         ScenarioStep::ListObjects(list) => {
             let scope = step_scope_query(scenario, &list.scope);
             let query = ObjectQueryParams {
-                limit: list.limit,
-                sort: list.sort,
-                filter: list.filter,
+                limit: list.query.limit,
+                sort: list.query.sort,
+                filter: list.query.filter,
                 after: None,
             };
             let page =

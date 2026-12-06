@@ -334,12 +334,12 @@ impl Catalog {
                 );
                 with_view(meta, View::Receipt);
                 tool.name.clone_from(&name);
-                if tool
-                    .description
-                    .as_ref()
+                let description = &mut tool.display.description;
+                if description
+                    .as_deref()
                     .is_none_or(|text| text.trim().is_empty())
                 {
-                    tool.description = Some(format!(
+                    *description = Some(format!(
                         "Call the governed action {}. The workspace's laws and policy decide it: \
                          the answer is a receipt or a refusal with its reason.",
                         action.action_id

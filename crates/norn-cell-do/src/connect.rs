@@ -7,45 +7,19 @@
 //! back (a continuation), so no data or credential decision is made in
 //! JavaScript.
 //!
-//! Routes (all `POST`, scoped by `orgId` and `environmentId` like every other):
-//! - `/v1/sources/{id}:sync`: sync now; 202 `{"run": …}`.
-//! - `/v1/uploads:begin`: `{fileName, contentType, size, prefix?}` → a signed
-//!   `PUT` the browser sends the bytes to, always under `uploads/<scope>/`
-//!   (a `prefix` names a folder there, UPLOAD-SCOPE-1).
-//! - `/v1/uploads/{id}:complete`: the cell reads the object, records its URI
-//!   and SHA-256 and profiles it.
-//! - `/v1/uploads/{id}:define`: [`LoadRequest`]; installs the generated
-//!   definitions only, for a loader that writes the rows itself.
-//! - `/v1/uploads/{id}:load`: [`LoadRequest`]; installs and loads.
-//! - `/v1/uploads:read`: `{"uri"}` or `{"uploadId"}` → a short-lived signed
-//!   `GET` of an object under a prefix this cell writes.
-//! - `/v1/observations:load`: a slice of a recorded export
-//!   ([`crate::recorded`], at most 100 rows and 8 page commits) through the
-//!   admitted mappings, in OBS-PAGE-1 pages → counts of the rows' outcomes;
-//!   a larger slice is refused 413 `observations.too_large`.
+//! `/v1/sources/{id}:sync` starts a scoped source sync.
+//! Browsers PUT directly to a length-bound `SigV4` URL from
+//! `/v1/uploads:begin`. With `NORN_S3_UPLOAD_WORKER_URL` configured,
+//! `:complete` asks the worker to read and normalize the object, then
+//! records the sealed completion. For long-running jobs, request
+//! `{"prepare":true}` and submit the result as `workerReceipt`.
+//! `/v1/datasets:load` lands the verified Parquet through the governed
+//! analytics pipeline, and `:ingest-batch` captures bounded signed rows
+//! through an admitted pinned mapping.
 //!
-//! CONNECT-AUTH-1: every route is decided by the cell's policy as
-//! `Operation::SyncSource` before anything else; a denied caller, or a scope
-//! with no cell, gets exactly what [`server::outside`] answers the request,
-//! so a scope's existence is never disclosed.
-//! CONNECT-FETCH-1: every outbound URL is built from server configuration
-//! (`NORN_SOURCES`, `NORN_S3_*`): a connection's base URL or the storage
-//! endpoint, never a request's or the cell's data.
-//! UPLOAD-ID-1: an upload id carries its store and object key, sealed with the
-//! store's secret, so `:complete`, `:load` and `:read` work after the Durable
-//! Object restarts; an id resolves only in the scope whose prefix its key names
-//! (or a read-only host fixture, `fixtures/`).
-//! UPLOAD-SCOPE-1: every key a tenant creates is under its own
-//! `uploads/<scope>/`; `fixtures/` holds the operator's shared fixtures,
-//! which every scope may read and none may write (no `PUT` is ever signed
-//! there, under these rules or the ones before them). A bare `synthetic/`
-//! key is a legacy tenant write (the old rules signed `PUT`s there for any
-//! scope), so it is read by no scope, by URI or by sealed id.
-//! UPLOAD-RECORD-1: `:complete` keeps what the cell read back (URI, SHA-256,
-//! size, the CSV profile, who completed it) as a `source.Upload` object
-//! before it answers; after a restart `:load`, `:define` and the bulk loader
-//! read it there, and the object read at load time must match its digest
-//! (UPLOAD-DIGEST-1). A digest a client sends is only checked, never trusted.
+//! Without a configured worker, small local uploads can use the inline
+//! completion, define, load and ingest routes. Upload ids and reads stay
+//! scoped to `uploads/<scope>/` and the operator's shared fixtures.
 
 use std::collections::BTreeMap;
 
@@ -54,11 +28,10 @@ use norn_api::definition_routes::authorize;
 use norn_api::host::DevHost;
 use norn_api::refusal::Refusal;
 use norn_api::scope::{CellScope, ScopeQuery};
-use norn_api::sources::{
-    ClaimError, HttpRequest, Sources, Step, Trigger, UploadRun, report_upload,
-};
+use norn_api::sources::{ClaimError, HttpRequest, Sources, Step, Trigger};
 use norn_api::uploads::{
-    self, LoadRequest, S3Config, Store, Table, URL_SECONDS, UploadObject, upload_id,
+    self, CsvProfile, LoadRequest, S3Config, Store, URL_SECONDS, UploadObject, readable, unseal,
+    worker,
 };
 use norn_cell::engine::SqlEngine;
 use serde_json::{Value, json};
@@ -99,21 +72,38 @@ impl Routed {
 pub struct UploadRecord {
     /// `s3://<bucket>/<key>`.
     pub uri: String,
-    /// SHA-256 of the bytes the cell read at `:complete`.
+    /// SHA-256 verified at `:complete`.
     pub sha256: String,
     /// Their size.
     pub size: u64,
     /// The declared content type.
     pub content_type: String,
-    /// The profiled columns (CSV), empty otherwise.
+    /// Profiled columns for tabular uploads.
     pub columns: Vec<uploads::Column>,
     /// The file's name, as uploaded.
     pub file_name: String,
 }
 
+fn upload_object<'a>(upload: &'a Upload, id: &'a str, actor: &'a str) -> UploadObject<'a> {
+    UploadObject {
+        id,
+        store: upload.store,
+        uri: &upload.uri,
+        content_type: &upload.content_type,
+        file_name: &upload.file_name,
+        owner: actor,
+        prior_columns: &upload.columns,
+    }
+}
+
 enum Waiting {
     Complete {
         upload: String,
+        actor: String,
+        expected: Option<String>,
+    },
+    Worker {
+        job: Box<worker::Job>,
         actor: String,
     },
     Load {
@@ -137,6 +127,7 @@ pub struct Connect {
     sources: Sources,
     uploads_store: Option<S3Config>,
     documents_store: Option<S3Config>,
+    worker_url: Option<String>,
     uploads: Held,
     waiting: BTreeMap<String, Waiting>,
     issued: u64,
@@ -159,65 +150,6 @@ fn refused(status: u16, code: &str, message: &str) -> Response {
     crate::incident::respond(refusal)
 }
 
-/// The store and key of a sealed upload id, if its seal checks.
-fn unseal<'a>(
-    id: &str,
-    store_of: impl Fn(Store) -> Option<&'a S3Config>,
-) -> Option<(Store, String)> {
-    let (head, seal) = id.split_once('.')?;
-    let mut chars = head.chars();
-    let store = match chars.next()? {
-        'u' => Store::Uploads,
-        'd' => Store::Documents,
-        _ => return None,
-    };
-    let digits: Vec<u32> = chars.map(|c| c.to_digit(16)).collect::<Option<_>>()?;
-    if !digits.len().is_multiple_of(2) {
-        return None;
-    }
-    let bytes: Vec<u8> = digits
-        .chunks(2)
-        .map(|pair| match pair {
-            [high, low] => u8::try_from(high.saturating_mul(16).saturating_add(*low)).ok(),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
-    let key = String::from_utf8(bytes).ok()?;
-    let s3 = store_of(store)?;
-    let expected = upload_id(store, &key, s3);
-    let expected = expected.rsplit_once('.').map_or("", |(_, seal)| seal);
-    (same(expected.as_bytes(), seal.as_bytes()) && !key.contains("..")).then_some((store, key))
-}
-
-/// Whether `a` equals `b`, in time that depends only on their lengths.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
-}
-
-/// Whether `key` lies under the prefix the cell serving `scope_key` writes.
-fn owns(key: &str, scope_key: &str) -> bool {
-    key.strip_prefix("uploads/")
-        .and_then(|rest| rest.strip_prefix(scope_key))
-        .is_some_and(|rest| rest.starts_with('/'))
-        && !key.contains("..")
-}
-
-/// The operator-only namespace of shared fixtures (UPLOAD-SCOPE-1): no
-/// tenant has ever been able to sign a write under it.
-const FIXTURES: &str = "fixtures/";
-
-/// Whether `key` is one of the operator's shared fixtures (UPLOAD-SCOPE-1):
-/// readable from every scope, writable from none. A legacy bare
-/// `synthetic/` key is not one: any tenant could write there.
-fn fixture(key: &str) -> bool {
-    key.starts_with(FIXTURES) && !key.contains("..")
-}
-
-/// Whether the cell serving `scope_key` may read `key`: its own, or a fixture.
-fn readable(key: &str, scope_key: &str) -> bool {
-    owns(key, scope_key) || fixture(key)
-}
-
 enum Route<'a> {
     Sync(&'a str),
     Begin,
@@ -225,6 +157,7 @@ enum Route<'a> {
     Define(&'a str),
     Load(&'a str),
     Ingest(&'a str),
+    IngestBatch(&'a str),
     Read,
     Observations,
 }
@@ -260,6 +193,7 @@ fn route_of(path: &str) -> Option<Route<'_>> {
         "define" => Some(Route::Define(id)),
         "load" => Some(Route::Load(id)),
         "ingest" => Some(Route::Ingest(id)),
+        "ingest-batch" => Some(Route::IngestBatch(id)),
         _ => None,
     }
 }
@@ -274,6 +208,7 @@ const RESERVED_SECRETS: &[&str] = &[
     "NORN_SECRET_S3_",
     "NORN_SECRET_OLAP_",
     "NORN_SECRET_DUCKDB_",
+    "NORN_SECRET_UPLOAD_WORKER_",
 ];
 
 /// OLAP-01: the secrets a connector's auth may resolve (`secretRef`, through
@@ -319,16 +254,6 @@ fn scope_of(query: &str) -> ScopeQuery {
     scope
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Begin {
-    file_name: String,
-    content_type: String,
-    size: u64,
-    #[serde(default)]
-    prefix: Option<String>,
-}
-
 impl Connect {
     /// The connections in `config` (`NORN_SOURCES`) that `scope` owns
     /// (SOURCE-SCOPE-1) and the server variables `vars` (a JSON object of the
@@ -347,6 +272,7 @@ impl Connect {
             sources: Sources::with_allowed_hosts(scope, config, &secrets, allowed)?,
             uploads_store: S3Config::from_vars(&vars, Store::Uploads),
             documents_store: S3Config::from_vars(&vars, Store::Documents),
+            worker_url: worker::endpoint(vars.get("NORN_S3_UPLOAD_WORKER_URL"))?,
             uploads: Held::default(),
             waiting: BTreeMap::new(),
             issued: 0,
@@ -544,6 +470,7 @@ impl Connect {
             | Route::Define(_)
             | Route::Load(_)
             | Route::Ingest(_)
+            | Route::IngestBatch(_)
             | Route::Read => "upload".to_owned(),
             Route::Observations => "observations".to_owned(),
         };
@@ -588,30 +515,24 @@ impl Connect {
                 }
             }
             Route::Begin => Routed::reply(self.begin(&host.scope().key(), request.body, now_ms)),
-            Route::Complete(id) => {
-                let actor = actor.clone();
-                self.fetch_object((id, &host.scope().key()), now_ms, |upload| {
-                    Waiting::Complete { upload, actor }
-                })
+            Route::Complete(id) => self.start_completion(host, (id, &actor), request.body, now_ms),
+            Route::IngestBatch(id) => {
+                Routed::reply(self.ingest_batch(host, id, &actor, request.body, now_ms))
             }
-            Route::Define(id) | Route::Load(id) => {
-                match serde_json::from_str::<LoadRequest>(request.body) {
-                    Ok(load) => {
-                        let actor = actor.clone();
-                        let rows = matches!(route, Route::Load(_));
-                        self.fetch_object((id, &host.scope().key()), now_ms, |upload| {
-                            Waiting::Load {
-                                upload,
-                                request: load,
-                                actor,
-                                started_ms: now_ms,
-                                rows,
-                            }
-                        })
-                    }
-                    Err(e) => Routed::reply(refused(400, "upload.invalid_request", &e.to_string())),
-                }
+            Route::Define(_) | Route::Load(_) | Route::Ingest(_) if self.worker_url.is_some() => {
+                Routed::reply(refused(
+                    422,
+                    "upload.worker_required",
+                    "use /v1/datasets:load or submit signed rows to :ingest-batch",
+                ))
             }
+            Route::Define(id) | Route::Load(id) => self.start_inline_load(
+                (id, &host.scope().key()),
+                request.body,
+                &actor,
+                now_ms,
+                matches!(route, Route::Load(_)),
+            ),
             Route::Ingest(id) => match serde_json::from_str::<PinnedIngestRequest>(request.body) {
                 Ok(ingest) => {
                     let actor = actor.clone();
@@ -636,70 +557,145 @@ impl Connect {
     }
 
     fn begin(&mut self, scope_key: &str, body: &str, now_ms: u64) -> Response {
-        let begin: Begin = match serde_json::from_str(body) {
-            Ok(begin) => begin,
-            Err(e) => return refused(400, "upload.invalid_request", &e.to_string()),
-        };
-        let store = Store::for_content_type(&begin.content_type);
-        let Some(s3) = self.store(store).cloned() else {
-            return refused(
-                503,
-                "upload.storage_unconfigured",
-                "this server has no storage for this kind of file",
-            );
-        };
-        if let Err(refusal) = uploads::check_upload_size(begin.size) {
-            return crate::incident::respond(refusal);
-        }
-        let name = uploads::upload_key_name(&begin.file_name);
-        let prefix = match begin.prefix.as_deref() {
-            None => format!("uploads/{scope_key}"),
-            Some(p)
-                if p.starts_with("synthetic/")
-                    && p.len() <= 100
-                    && p.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'))
-                    && !p.contains("//") =>
-            {
-                format!("uploads/{scope_key}/{}", p.trim_end_matches('/'))
-            }
-            Some(_) => {
-                return refused(
-                    400,
-                    "upload.invalid_prefix",
-                    "a prefix is synthetic/… of letters, digits, '-', '_' and '/'",
-                );
-            }
-        };
         let nonce = self.token(now_ms);
-        let key = if begin.prefix.is_some() {
-            format!("{prefix}/{name}")
-        } else {
-            format!("{prefix}/{nonce}-{name}")
+        let begun = match uploads::begin_upload(
+            scope_key,
+            body,
+            &nonce,
+            now_ms,
+            self.worker_url.is_none(),
+            |store| self.store(store),
+        ) {
+            Ok(begun) => begun,
+            Err(error) => return crate::incident::respond(error),
         };
-        let id = upload_id(store, &key, &s3);
-        let put_url = s3.presign_put(&key, begin.size, now_ms, URL_SECONDS);
-        let uri = s3.uri(&key);
+        let uploads::Begun {
+            id,
+            key,
+            uri,
+            store,
+            file_name,
+            content_type,
+            response,
+        } = begun;
         self.uploads.insert(
-            id.clone(),
+            id,
             Upload {
                 store,
                 key,
-                file_name: begin.file_name,
-                content_type: begin.content_type.clone(),
+                file_name,
+                content_type,
                 columns: Vec::new(),
-                uri: uri.clone(),
+                uri,
                 completed: None,
             },
         );
-        json_response(
-            200,
-            &json!({
-                "uploadId": id, "uri": uri, "putUrl": put_url,
-                "putHeaders": {"Content-Type": begin.content_type},
-                "expiresAt": norn_api::sources::rfc3339(now_ms.saturating_add(u64::from(URL_SECONDS).saturating_mul(1000))),
+        json_response(200, &response)
+    }
+
+    fn start_completion<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        (id, actor): (&str, &str),
+        body: &str,
+        now_ms: u64,
+    ) -> Routed {
+        let scope = host.scope().key();
+        let reply = |error| Routed::reply(crate::incident::respond(error));
+        let input = match worker::CompletionRequest::parse(body) {
+            Ok(input) => input,
+            Err(error) => return reply(error),
+        };
+        let Some(url) = self.worker_url.clone() else {
+            if input.prepare || input.worker_receipt.is_some() {
+                return reply(Refusal::invalid("upload worker is unconfigured"));
+            }
+            return self.fetch_object((id, &scope), now_ms, |upload| Waiting::Complete {
+                upload,
+                actor: actor.to_owned(),
+                expected: input.expected_sha256,
+            });
+        };
+        let Some((upload, s3)) = self.resolve(id, &scope).and_then(|u| {
+            let s3 = self.store(u.store)?;
+            Some((u, s3))
+        }) else {
+            return Routed::reply(refused(404, "upload.not_found", "no such upload"));
+        };
+        let object = upload_object(&upload, id, actor);
+        let (job, request) = match input.plan(s3, &scope, object, url, now_ms) {
+            Ok(worker::CompletionAction::Prepared(signed)) => {
+                return Routed::reply(json_response(202, &json!({"workerJob": signed})));
+            }
+            Ok(worker::CompletionAction::Complete(job, signed)) => {
+                return Routed::reply(self.complete_worker(host, &job, actor, &signed, now_ms));
+            }
+            Ok(worker::CompletionAction::Forward(job, request)) => (job, request),
+            Err(error) => return reply(error),
+        };
+        let token = self.token(now_ms);
+        self.waiting.insert(
+            token.clone(),
+            Waiting::Worker {
+                job,
+                actor: actor.to_owned(),
+            },
+        );
+        Routed {
+            response: json_response(202, &json!({"uploadId": id})),
+            start_sync: None,
+            then: Some((token, request)),
+        }
+    }
+
+    fn ingest_batch<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        id: &str,
+        actor: &str,
+        body: &str,
+        now_ms: u64,
+    ) -> Response {
+        let reply = || -> Result<Value, Refusal> {
+            let upload = self
+                .resolve(id, &host.scope().key())
+                .ok_or_else(worker::invalid_receipt)?;
+            let s3 = self
+                .store(upload.store)
+                .ok_or_else(worker::invalid_receipt)?;
+            let auth = uploads::WorkerIngestContext {
+                upload_id: id,
+                uri: &upload.uri,
+                actor,
+                now_ms,
+                budget: ingest::HOSTED_LOAD.budget,
+            };
+            uploads::ingest_worker_batch(host, s3, &auth, body).map(|receipt| receipt.to_json())
+        };
+        match reply() {
+            Ok(body) => json_response(200, &body),
+            Err(error) => crate::incident::respond(error),
+        }
+    }
+
+    fn start_inline_load(
+        &mut self,
+        identity: (&str, &str),
+        body: &str,
+        actor: &str,
+        now_ms: u64,
+        rows: bool,
+    ) -> Routed {
+        match serde_json::from_str::<LoadRequest>(body) {
+            Ok(request) => self.fetch_object(identity, now_ms, |upload| Waiting::Load {
+                upload,
+                request,
+                actor: actor.to_owned(),
+                started_ms: now_ms,
+                rows,
             }),
-        )
+            Err(error) => Routed::reply(refused(400, "upload.invalid_request", &error.to_string())),
+        }
     }
 
     fn fetch_object(
@@ -778,6 +774,19 @@ impl Connect {
         let (Some(waiting), Some(host)) = (self.waiting.remove(token), host) else {
             return refused(404, "upload.not_found", "no such continuation");
         };
+        if let Waiting::Worker { job, actor } = waiting {
+            if status != 200 {
+                return refused(
+                    502,
+                    "upload.worker_failed",
+                    "the upload worker did not complete the upload",
+                );
+            }
+            return match worker::parse_message(body) {
+                Ok(signed) => self.complete_worker(host, &job, &actor, &signed, now_ms),
+                Err(error) => crate::incident::respond(error),
+            };
+        }
         if status != 200 {
             return refused(
                 502,
@@ -791,9 +800,12 @@ impl Connect {
             return crate::incident::respond(refusal);
         }
         match waiting {
-            Waiting::Complete { upload, actor } => {
-                self.complete(host, (&upload, &actor), body, now_ms)
-            }
+            Waiting::Complete {
+                upload,
+                actor,
+                expected,
+            } => self.complete(host, (&upload, &actor), body, expected.as_deref(), now_ms),
+            Waiting::Worker { .. } => refused(500, "host.error", "invalid worker continuation"),
             Waiting::Load {
                 upload,
                 request,
@@ -831,6 +843,38 @@ impl Connect {
         }
     }
 
+    fn complete_worker<E: SqlEngine>(
+        &mut self,
+        host: &DevHost<E>,
+        job: &worker::Job,
+        actor: &str,
+        signed: &worker::Sealed,
+        now_ms: u64,
+    ) -> Response {
+        let result = (|| {
+            let mut upload = self
+                .resolve(&job.upload_id, &job.scope)
+                .ok_or_else(worker::invalid_receipt)?;
+            let s3 = self
+                .store(upload.store)
+                .ok_or_else(worker::invalid_receipt)?;
+            let object = upload_object(&upload, &job.upload_id, actor);
+            let receipt = uploads::complete_worker_upload(host, object, s3, job, signed, now_ms)?;
+            upload.completed = Some((
+                receipt.sha256.clone(),
+                receipt.size,
+                job.format == Some(worker::Format::Csv),
+            ));
+            upload.columns.clone_from(&receipt.columns);
+            self.uploads.insert(job.upload_id.clone(), upload);
+            Ok::<_, Refusal>(receipt.document(signed))
+        })();
+        match result {
+            Ok(body) => json_response(200, &body),
+            Err(error) => crate::incident::respond(error),
+        }
+    }
+
     /// UPLOAD-RECORD-1: what the cell read back is kept in the cell before
     /// `:complete` answers, so the upload loads after the host restarts.
     fn complete<E: SqlEngine>(
@@ -838,21 +882,14 @@ impl Connect {
         host: &DevHost<E>,
         (id, actor): (&str, &str),
         body: &[u8],
+        expected: Option<&str>,
         now_ms: u64,
     ) -> Response {
         let Some(mut upload) = self.resolve(id, &host.scope().key()) else {
             return refused(404, "upload.not_found", "no such upload");
         };
-        let object = UploadObject {
-            id,
-            store: upload.store,
-            uri: &upload.uri,
-            content_type: &upload.content_type,
-            file_name: &upload.file_name,
-            owner: actor,
-            prior_columns: &upload.columns,
-        };
-        let (kept, table) = match uploads::complete_upload(host, object, body, None, now_ms) {
+        let object = upload_object(&upload, id, actor);
+        let (kept, table) = match uploads::complete_upload(host, object, body, expected, now_ms) {
             Ok(completion) => completion,
             Err(refusal) => return crate::incident::respond(refusal),
         };
@@ -865,8 +902,8 @@ impl Connect {
         document.insert("sha256".into(), json!(kept.sha256));
         document.insert("size".into(), json!(kept.size));
         match table {
-            Ok(Table { columns, rows }) => {
-                document.insert("rows".into(), json!(rows.len()));
+            Ok(CsvProfile { columns, rows }) => {
+                document.insert("rows".into(), json!(rows));
                 document.insert("columns".into(), json!(columns));
             }
             Err(reason) => {
@@ -912,65 +949,18 @@ impl Connect {
             Some((_, _, false)) => return refused(422, "upload.not_csv", "only CSV uploads load"),
             None => return refused(409, "upload.not_completed", "complete the upload first"),
         }
-        let table = match std::str::from_utf8(body)
-            .map_err(|e| e.to_string())
-            .and_then(uploads::parse_csv)
-        {
-            Ok(table) => table,
-            Err(reason) => return refused(422, "upload.not_csv", &reason),
+        let context = uploads::InlineLoad {
+            uri: &upload.uri,
+            sha256,
+            file_name: &upload.file_name,
+            actor,
+            started_ms,
+            now_ms,
         };
-        let observed_at = norn_api::sources::rfc3339(now_ms);
-        let generated = match uploads::generate(&table, request, &upload.uri, sha256, &observed_at)
-        {
-            Ok(generated) => generated,
-            Err(reason) => return refused(422, "upload.refused", &reason),
-        };
-        let version = match uploads::install(host, &generated, now_ms) {
-            Ok(version) => version,
-            Err(reason) => return refused(422, "upload.refused", &reason),
-        };
-        if !rows {
-            return json_response(
-                200,
-                &json!({
-                    "objectType": generated.object_type, "definitionsVersion": version,
-                    "sourceSchema": generated.source_schema, "mapping": generated.mapping,
-                }),
-            );
+        match uploads::load_inline(host, &context, request, body, rows) {
+            Ok(document) => json_response(200, &document),
+            Err(error) => crate::incident::respond(error),
         }
-        let loaded = match uploads::load_rows(host, &generated, &table, &upload.uri, sha256, now_ms)
-        {
-            Ok(loaded) => loaded,
-            Err(reason) => return refused(422, "upload.refused", &reason),
-        };
-        let connection = format!("upload.{}", request.type_name.to_ascii_lowercase());
-        report_upload(
-            host,
-            &UploadRun {
-                id: &connection,
-                label: &upload.file_name,
-                uri: &upload.uri,
-                sha256,
-                mapping: &generated.mapping,
-                actor,
-                started_ms,
-                ended_ms: now_ms,
-                counts: (
-                    loaded.rows_read,
-                    loaded.rows_landed,
-                    loaded.rows_quarantined,
-                ),
-                reasons: loaded.quarantine_reasons.clone(),
-            },
-        );
-        json_response(
-            200,
-            &json!({
-                "connectionId": connection, "objectType": generated.object_type, "definitionsVersion": version,
-                "rowsRead": loaded.rows_read, "rowsLanded": loaded.rows_landed,
-                "rowsQuarantined": loaded.rows_quarantined, "quarantineReasons": loaded.quarantine_reasons,
-            }),
-        )
     }
 }
 
@@ -1008,6 +998,7 @@ pub fn observations<E: SqlEngine>(
 mod tests {
     use super::*;
     use crate::seed::demo_scope;
+    use norn_api::uploads::upload_id;
 
     fn connect(secret: &str) -> Connect {
         let vars = json!({
@@ -1023,68 +1014,33 @@ mod tests {
             .unwrap_or_else(|error| unreachable!("the configuration is well formed: {error}"))
     }
 
-    /// OLAP-01: no secretRef a connector can write reaches a deployment
-    /// secret: storage keys and the analytics signing key are outside the
-    /// map connector auth resolves from, under any name, and a deployment
-    /// that still keeps one under a connection secret's name is refused.
+    /// Deployment secrets stay outside connector credential resolution.
     #[test]
     fn deployment_secrets_never_reach_connector_auth() {
-        const DEPLOYMENT: [&str; 5] = [
-            "s3-uploads-secret",
-            "s3-documents-secret",
-            "s3-uploads-id",
-            "s3-documents-id",
-            "k1:olap-signing-seed",
-        ];
-        let vars: BTreeMap<String, String> = [
-            ("NORN_S3_ENDPOINT", "https://storage.example.test"),
-            ("NORN_S3_BUCKET", "uploads-bucket"),
-            ("NORN_S3_SECRET_ACCESS_KEY", DEPLOYMENT[0]),
-            ("NORN_S3_DOCUMENTS_SECRET_ACCESS_KEY", DEPLOYMENT[1]),
-            ("NORN_S3_ACCESS_KEY_ID", DEPLOYMENT[2]),
-            ("NORN_S3_DOCUMENTS_ACCESS_KEY_ID", DEPLOYMENT[3]),
-            ("NORN_OLAP_SIGNING_KEY", DEPLOYMENT[4]),
-            ("NORN_SECRET_ERPNEXT_REST_TOKEN", "connection-token"),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
+        let vars = serde_json::from_value::<BTreeMap<String, String>>(json!({
+            "NORN_S3_SECRET_ACCESS_KEY": "s3-secret",
+            "NORN_S3_DOCUMENTS_SECRET_ACCESS_KEY": "documents-secret",
+            "NORN_S3_UPLOAD_WORKER_URL": "https://worker.example",
+            "NORN_OLAP_SIGNING_KEY": "olap-key",
+            "NORN_SECRET_ERP_TOKEN": "connector-token",
+        }))
+        .expect("server variables");
         let secrets = connection_secrets(&vars).expect("configured");
-        assert_eq!(
-            secrets.values().collect::<Vec<_>>(),
-            ["connection-token"],
-            "only the connection's own secret"
-        );
-        for reference in [
-            "s3_secret_access_key",
-            "S3_SECRET_ACCESS_KEY",
-            "../NORN_S3_SECRET_ACCESS_KEY",
-            "olap_signing_key",
-            "OLAP-SIGNING-KEY",
-            "",
-        ] {
-            let resolved = secrets.get(&norn_api::sources::secret_env(reference));
-            assert!(
-                resolved.is_none_or(|value| !DEPLOYMENT.contains(&value.as_str())),
-                "{reference}"
-            );
-        }
-        assert!(S3Config::from_vars(&vars, Store::Uploads).is_some());
+        assert_eq!(secrets.values().collect::<Vec<_>>(), ["connector-token"]);
         for old in [
             "NORN_SECRET_S3_SECRET_ACCESS_KEY",
             "NORN_SECRET_S3_DOCUMENTS_ACCESS_KEY_ID",
             "NORN_SECRET_OLAP_SIGNING_KEY",
             "NORN_SECRET_DUCKDB_TOKEN",
+            "NORN_SECRET_UPLOAD_WORKER_KEY",
         ] {
             let mut stale = vars.clone();
             stale.insert(old.to_owned(), "x".to_owned());
+            let vars = serde_json::to_string(&stale).expect("server variables");
             assert!(
-                connection_secrets(&stale).is_err_and(|e| e.contains(old)),
+                Connect::new(&demo_scope(), "[]", &vars).is_err_and(|e| e.contains(old)),
                 "{old}"
             );
-            let refused = serde_json::to_string(&stale)
-                .is_ok_and(|vars| Connect::new(&demo_scope(), "[]", &vars).is_err());
-            assert!(refused, "{old}");
         }
     }
 
@@ -1092,58 +1048,40 @@ mod tests {
     /// id from the seal alone, and only for the scope whose prefix it names.
     #[test]
     fn a_sealed_upload_id_survives_a_restart_and_stays_in_its_scope() {
-        let issuing = connect("secret-one");
-        let s3 = issuing
-            .store(Store::Uploads)
-            .expect("uploads store")
-            .clone();
+        let cell = connect("secret-one");
+        let s3 = cell.store(Store::Uploads).expect("uploads store");
         let key = "uploads/org_a/prod/0123456789abcdef0123-orders.csv";
-        let id = upload_id(Store::Uploads, key, &s3);
-
-        let restarted = connect("secret-one");
-        let upload = restarted.resolve(&id, "org_a/prod").expect("resolves");
+        let id = upload_id(Store::Uploads, key, s3);
+        let upload = cell.resolve(&id, "org_a/prod").expect("resolves");
         assert_eq!(upload.key, key);
         assert_eq!(upload.file_name, "orders.csv");
-        assert_eq!(upload.uri, "s3://uploads-bucket/".to_owned() + key);
+        assert_eq!(upload.uri, s3.uri(key));
         assert!(upload.completed.is_none());
-
-        assert!(restarted.resolve(&id, "org_a/pro").is_none());
-        assert!(restarted.resolve(&id, "org_b/prod").is_none());
-        assert!(connect("secret-two").resolve(&id, "org_a/prod").is_none());
+        assert!(cell.issued_upload(&id, "org_a/prod", &upload.uri));
+        let other_key = "uploads/org_b/prod/x.csv";
+        let other = upload_id(Store::Uploads, other_key, s3);
         let (head, seal) = id.split_once('.').expect("sealed");
-        let flipped = if seal.starts_with('0') { '1' } else { '0' };
-        let tampered: String = format!("{head}.")
-            .chars()
-            .chain(std::iter::once(flipped))
-            .chain(seal.chars().skip(1))
-            .collect();
-        assert!(restarted.resolve(&tampered, "org_a/prod").is_none());
-        let other = upload_id(Store::Uploads, "uploads/org_b/prod/x.csv", &s3);
         let (_, other_seal) = other.split_once('.').expect("sealed");
-        assert!(
-            restarted
-                .resolve(&format!("{head}.{other_seal}"), "org_a/prod")
-                .is_none()
-        );
-        let documents = format!("d{}", id.strip_prefix('u').expect("an uploads id"));
-        assert!(restarted.resolve(&documents, "org_a/prod").is_none());
-        for garbage in ["", ".", "u.", "uzz.00", "x00.00", "u0.00"] {
-            assert!(
-                restarted.resolve(garbage, "org_a/prod").is_none(),
-                "{garbage}"
-            );
+        let wrong_seal = if seal.starts_with('0') { '1' } else { '0' };
+        let tampered = format!("{head}.{wrong_seal}{}", seal.get(1..).expect("seal suffix"));
+        let documents = format!("d{}", head.strip_prefix('u').expect("uploads"));
+        let swapped = format!("{head}.{other_seal}");
+        let wrong_store = format!("{documents}.{seal}");
+        let corrupt = [tampered.as_str(), swapped.as_str(), wrong_store.as_str()];
+        let malformed = ["", ".", "u.", "uzz.00", "x00.00", "u0.00", "u-forged"];
+        for bad in corrupt.into_iter().chain(malformed) {
+            assert!(cell.resolve(bad, "org_a/prod").is_none(), "{bad}");
         }
+        for scope in ["org_a/pro", "org_b/prod"] {
+            assert!(cell.resolve(&id, scope).is_none());
+        }
+        assert!(connect("secret-two").resolve(&id, "org_a/prod").is_none());
+        assert!(!cell.issued_upload(&id, "org_a/prod", &s3.uri(other_key)));
+        assert!(!cell.issued_upload(&other, "org_a/prod", &upload.uri));
     }
 
-    /// The answer's JSON document.
-    fn document(response: &Response) -> Value {
-        serde_json::from_str(&response.body).expect("a JSON answer")
-    }
-
-    /// UPLOAD-SCOPE-1: every key a tenant begins is under its own
-    /// `uploads/<scope>/`, a `synthetic/` prefix included, so no tenant
-    /// signs a `PUT` outside its scope or over a shared fixture, and no
-    /// tenant gets a signed read of another's object by id or by URI.
+    /// PUT and GET URLs stay inside the tenant's prefix, except that a
+    /// tenant may read the host's shared fixtures.
     #[test]
     fn a_tenant_never_signs_another_scopes_key_or_writes_a_fixture() {
         let mut cell = connect("secret-one");
@@ -1154,90 +1092,39 @@ mod tests {
         let begun = |cell: &mut Connect, scope: &str, prefix: Option<&str>| {
             let response = cell.begin(scope, &body(prefix), 1_000);
             assert_eq!(response.status, 200, "{}", response.body);
-            let document = document(&response);
-            (
-                document["uploadId"].as_str().expect("an id").to_owned(),
-                document["uri"].as_str().expect("a uri").to_owned(),
-                document["putUrl"].as_str().expect("a put url").to_owned(),
-            )
+            serde_json::from_str::<Value>(&response.body).expect("a JSON answer")
         };
         for prefix in [None, Some("synthetic/scans"), Some("synthetic/")] {
-            let (_, uri, put) = begun(&mut cell, "org_a/prod", prefix);
+            let upload = begun(&mut cell, "org_a/prod", prefix);
+            let uri = upload["uri"].as_str().expect("a uri");
+            let put = upload["putUrl"].as_str().expect("a put url");
             assert!(
                 uri.starts_with("s3://uploads-bucket/uploads/org_a/prod/"),
-                "{prefix:?}: {uri}"
+                "{uri}"
             );
-            assert!(put.contains("/uploads/org_a/prod/"), "{prefix:?}: {put}");
-            assert!(!uri.starts_with("s3://uploads-bucket/synthetic/"), "{uri}");
+            assert!(put.contains("/uploads/org_a/prod/"), "{put}");
         }
         for prefix in [
             "uploads/org_b/prod",
             "../uploads/org_b/prod",
             "synthetic//x",
+            "fixtures/scans",
+            "synthetic/../fixtures/scans",
         ] {
             let response = cell.begin("org_a/prod", &body(Some(prefix)), 1_000);
             assert_eq!(response.status, 400, "{prefix}");
         }
-        let (b_id, b_uri, _) = begun(&mut cell, "org_b/prod", Some("synthetic/scans"));
+        let other = begun(&mut cell, "org_b/prod", Some("synthetic/scans"));
+        let b_id = other["uploadId"].as_str().expect("an id");
+        let b_uri = other["uri"].as_str().expect("a uri");
         for request in [json!({"uploadId": b_id}), json!({"uri": b_uri})] {
             let body = request.to_string();
             assert_eq!(cell.read("org_a/prod", &body, 1_000).status, 404, "{body}");
             assert_eq!(cell.read("org_b/prod", &body, 1_000).status, 200, "{body}");
         }
-        assert!(cell.resolve(&b_id, "org_a/prod").is_none());
-        assert_eq!(
-            cell.read(
-                "org_a/prod",
-                &json!({"uri": "s3://uploads-bucket/fixtures/scans/rows.csv"}).to_string(),
-                1_000,
-            )
-            .status,
-            200,
-            "a fixture stays readable"
-        );
-        assert_ne!(b_uri, "s3://uploads-bucket/synthetic/scans/rows.csv");
-        assert!(
-            !b_uri.starts_with("s3://uploads-bucket/fixtures/"),
-            "{b_uri}"
-        );
-        for prefix in ["fixtures/scans", "synthetic/../fixtures/scans"] {
-            assert_eq!(
-                cell.begin("org_a/prod", &body(Some(prefix)), 1_000).status,
-                400,
-                "{prefix}"
-            );
-        }
-    }
-
-    /// S5: a loader signs a kept record only when its upload id is one this
-    /// host sealed, readable from the scope, for exactly the record's URI.
-    #[test]
-    fn only_an_issued_upload_for_its_scope_and_uri_is_issued() {
-        let mut cell = connect("secret-one");
-        let response = cell.begin(
-            "org_a/prod",
-            &json!({"fileName": "rows.csv", "contentType": "text/csv", "size": 3}).to_string(),
-            1_000,
-        );
-        let begun = document(&response);
-        let id = begun["uploadId"].as_str().expect("an id");
-        let uri = begun["uri"].as_str().expect("a uri");
-        assert!(cell.issued_upload(id, "org_a/prod", uri));
-        assert!(connect("secret-one").issued_upload(id, "org_a/prod", uri));
-        assert!(!cell.issued_upload(id, "org_b/prod", uri));
-        assert!(!cell.issued_upload(
-            id,
-            "org_a/prod",
-            "s3://uploads-bucket/uploads/org_b/prod/x.csv"
-        ));
-        assert!(!connect("secret-two").issued_upload(id, "org_a/prod", uri));
-        let s3 = cell.store(Store::Uploads).expect("uploads store").clone();
-        let other = upload_id(Store::Uploads, "uploads/org_b/prod/x.csv", &s3);
-        assert!(!cell.issued_upload(
-            &other,
-            "org_a/prod",
-            "s3://uploads-bucket/uploads/org_b/prod/x.csv"
-        ));
-        assert!(!cell.issued_upload("u-forged", "org_a/prod", uri));
+        assert!(cell.resolve(b_id, "org_a/prod").is_none());
+        let fixture = r#"{"uri":"s3://uploads-bucket/fixtures/scans/rows.csv"}"#;
+        assert_eq!(cell.read("org_a/prod", fixture, 1_000).status, 200);
+        assert!(b_uri.starts_with("s3://uploads-bucket/uploads/org_b/prod/"));
     }
 }

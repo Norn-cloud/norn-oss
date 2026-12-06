@@ -8,36 +8,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceBounds {
-    /// Execution resource ceilings.
-    #[serde(flatten)]
-    pub execution: ExecutionBounds,
-    /// Input, working data, and output byte ceilings.
-    #[serde(flatten)]
-    pub data: DataBounds,
-}
-
-/// Input, working data, and output byte ceilings.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct DataBounds {
-    /// Staged input bytes (canonical scalar inputs plus blobs).
-    pub max_input_bytes: Option<u64>,
-    /// Decoded working size (for example a decoded image), in bytes.
-    pub max_decoded_bytes: Option<u64>,
-    /// Output bytes (every output object together).
-    pub max_output_bytes: Option<u64>,
-}
-
-/// Execution resource ceilings.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionBounds {
     /// CPU time, in milliseconds.
     pub max_cpu_millis: Option<u64>,
     /// Wall time, in milliseconds.
     pub max_wall_millis: Option<u64>,
     /// Memory, in bytes.
     pub max_memory_bytes: Option<u64>,
+    /// Staged input bytes (canonical scalar inputs plus blobs).
+    pub max_input_bytes: Option<u64>,
+    /// Decoded working size (for example a decoded image), in bytes.
+    pub max_decoded_bytes: Option<u64>,
+    /// Output bytes (every output object together).
+    pub max_output_bytes: Option<u64>,
 }
 
 /// Deterministic instruction, stack, and module ceilings.

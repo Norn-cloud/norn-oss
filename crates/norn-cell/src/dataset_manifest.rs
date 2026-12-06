@@ -87,9 +87,10 @@ const BINDING_DOMAIN: &[u8] = b"norn.dataset-manifest.binding.v1\0";
 pub struct ManifestSource {
     /// The upload's durable URI.
     pub uri: String,
-    /// Its SHA-256, as the cell recorded it and the engine verified it.
+    /// The original upload SHA-256, verified at completion.
     pub sha256: String,
-    /// Its format.
+    /// The format the analytical engine read. A worker may normalize the
+    /// original upload into Parquet before the analytical landing.
     pub format: FileFormat,
     /// Its size in bytes.
     pub bytes: u64,

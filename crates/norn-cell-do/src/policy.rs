@@ -877,7 +877,7 @@ impl Authorizer for ReadPolicy {
             .read()
             .ok()
             .and_then(|slot| slot.clone())
-            .is_some_and(|policy| policy.reveals(&caller, marking_id))
+            .is_some_and(|policy| self.caller.reveals(policy, &caller, marking_id))
     }
 
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {

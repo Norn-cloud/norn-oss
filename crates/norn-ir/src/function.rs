@@ -50,9 +50,7 @@ use serde::{Deserialize, Serialize};
 use crate::runtime::{RuntimeObject, RuntimeValue};
 
 mod resources;
-pub use resources::{
-    DataBounds, ExecutionBounds, ResourceBounds, WasmExecutionEvidence, WasmResourceEvidence,
-};
+pub use resources::{ResourceBounds, WasmExecutionEvidence, WasmResourceEvidence};
 
 /// The Function ABI/contract version every v1 manifest declares.
 pub const FUNCTION_ABI_V1: &str = "norn.function-abi/1";
@@ -350,7 +348,8 @@ pub struct HermeticIsolation {
     /// Guest credentials present (must be `false`).
     pub credentials: Option<bool>,
     /// Isolated scratch storage.
-    pub isolated_scratch: Option<bool>,
+    #[serde(rename = "isolatedScratch")]
+    pub scratch: Option<bool>,
 }
 
 /// The policy of an effectful or unqualified producer (§2 profile 3).

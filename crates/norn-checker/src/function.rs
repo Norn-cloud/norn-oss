@@ -624,11 +624,10 @@ fn check_wasm_evidence(evidence: &WasmQualification, out: &mut Vec<Diagnostic>) 
 
 fn check_hermetic_evidence(evidence: &HermeticEvidence, out: &mut Vec<Diagnostic>) {
     const P: &str = "hermetic_container";
-    let isolation = &evidence.isolation;
     for (value, member, refused) in [
-        (isolation.network, "network", true),
-        (isolation.credentials, "credentials", true),
-        (isolation.isolated_scratch, "isolatedScratch", false),
+        (evidence.isolation.network, "network", true),
+        (evidence.isolation.credentials, "credentials", true),
+        (evidence.isolation.scratch, "isolatedScratch", false),
     ] {
         match value {
             None => missing_evidence(P, member, out),
@@ -706,12 +705,12 @@ fn check_hermetic_evidence(evidence: &HermeticEvidence, out: &mut Vec<Diagnostic
 
 fn check_bounds(bounds: &ResourceBounds, out: &mut Vec<Diagnostic>) {
     for (value, member) in [
-        (bounds.execution.max_cpu_millis, "maxCpuMillis"),
-        (bounds.execution.max_wall_millis, "maxWallMillis"),
-        (bounds.execution.max_memory_bytes, "maxMemoryBytes"),
-        (bounds.data.max_input_bytes, "maxInputBytes"),
-        (bounds.data.max_decoded_bytes, "maxDecodedBytes"),
-        (bounds.data.max_output_bytes, "maxOutputBytes"),
+        (bounds.max_cpu_millis, "maxCpuMillis"),
+        (bounds.max_wall_millis, "maxWallMillis"),
+        (bounds.max_memory_bytes, "maxMemoryBytes"),
+        (bounds.max_input_bytes, "maxInputBytes"),
+        (bounds.max_decoded_bytes, "maxDecodedBytes"),
+        (bounds.max_output_bytes, "maxOutputBytes"),
     ] {
         if value.is_none_or(|bound| bound == 0) {
             out.push(error(
@@ -972,7 +971,7 @@ fn check_input_bound(
     manifest: &FunctionManifest,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(bound) = manifest.bounds.data.max_input_bytes else {
+    let Some(bound) = manifest.bounds.max_input_bytes else {
         return;
     };
     let scalar_bytes = match norn_ir::canonical::canonical_json_of(&invocation.inputs) {
@@ -1262,8 +1261,11 @@ fn check_outcome(
                 .outputs
                 .iter()
                 .fold(0_u64, |sum, output| sum.saturating_add(output.size_bytes));
-            let output_limit = manifest.bounds.data.max_output_bytes;
-            if output_limit.is_some_and(|bound| written > bound) {
+            if manifest
+                .bounds
+                .max_output_bytes
+                .is_some_and(|bound| written > bound)
+            {
                 out.push(error(
                     codes::BOUND_EXCEEDED,
                     format!("the outputs hold {written} bytes, beyond the manifest's output bound"),
@@ -1305,17 +1307,16 @@ fn check_completed_use(
     out: &mut Vec<Diagnostic>,
 ) {
     let used = &receipt.resources;
-    let execution = &manifest.bounds.execution;
-    let data = &manifest.bounds.data;
+    let bounds = &manifest.bounds;
     for (value, bound, member) in [
-        (used.cpu_millis, execution.max_cpu_millis, "cpuMillis"),
-        (used.wall_millis, execution.max_wall_millis, "wallMillis"),
+        (used.cpu_millis, bounds.max_cpu_millis, "cpuMillis"),
+        (used.wall_millis, bounds.max_wall_millis, "wallMillis"),
         (
             used.peak_memory_bytes,
-            execution.max_memory_bytes,
+            bounds.max_memory_bytes,
             "peakMemoryBytes",
         ),
-        (used.output_bytes, data.max_output_bytes, "outputBytes"),
+        (used.output_bytes, bounds.max_output_bytes, "outputBytes"),
     ] {
         if bound.is_some_and(|bound| value > bound) {
             out.push(error(

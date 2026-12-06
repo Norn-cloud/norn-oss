@@ -972,7 +972,8 @@ fn visit_policy(
                     .any(|rule| graph.matches_type(model, rule.resource_type.as_str()))
         }
         PolicyRoot::Obligations(ob) => {
-            ob.applies_to
+            ob.approval
+                .applies_to
                 .as_deref()
                 .is_some_and(|target| graph.matches_type(model, target))
                 || ob

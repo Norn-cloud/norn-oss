@@ -298,6 +298,12 @@ pub(crate) struct PerformStep {
     pub(crate) source: PerformSource,
 }
 
+impl PerformStep {
+    pub(crate) fn at(&self) -> Option<&SourceLocation> {
+        self.source.at.as_ref()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PerformSource {
     /// Optional display label.

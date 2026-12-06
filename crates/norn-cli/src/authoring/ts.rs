@@ -624,7 +624,7 @@ fn run_ts_program_compilation_into(
 ) -> Result<(), AuthoringFailure> {
     for source_path in mounted.source_paths.values_mut() {
         *source_path =
-            super::compile_scope::provenance_source_path(source_path, opts.sources.provenance_root);
+            super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
     }
     let root_slices: Vec<&str> = mounted.root_vpaths.iter().map(String::as_str).collect();
     let checker = ProfileChecker::new(mounted.profile.clone());

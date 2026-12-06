@@ -192,16 +192,12 @@ fn host_manifest(function: &HostFunction) -> Result<FunctionManifest, RegistryEr
             provider_idempotency: true,
         }),
         bounds: ResourceBounds {
-            execution: norn_ir::function::ExecutionBounds {
-                max_cpu_millis: None,
-                max_wall_millis: None,
-                max_memory_bytes: None,
-            },
-            data: norn_ir::function::DataBounds {
-                max_input_bytes: Some(function.max_input_bytes),
-                max_decoded_bytes: None,
-                max_output_bytes: Some(norn_ir::function::MAX_RECEIPT_SUMMARY_BYTES),
-            },
+            max_cpu_millis: None,
+            max_wall_millis: None,
+            max_memory_bytes: None,
+            max_input_bytes: Some(function.max_input_bytes),
+            max_decoded_bytes: None,
+            max_output_bytes: Some(norn_ir::function::MAX_RECEIPT_SUMMARY_BYTES),
         },
         cache: norn_ir::function::CachePolicy::None,
         retention: RetentionClass::Ledger,

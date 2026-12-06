@@ -14,7 +14,7 @@ use norn_kernel::Observed;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{parse_csv, sha256_hex};
+use super::{Column, Profile, csv_reader, normalized_upload, sha256_hex, visit_csv, worker};
 use crate::host::{DevHost, Ingested, WorkBudget};
 use crate::pull::{PullProfile, Row, observation};
 use crate::refusal::{Refusal, codes as refusal_codes};
@@ -366,85 +366,128 @@ fn coerce_csv_cell(cell: Option<&str>, kind: Option<NormalizedType>) -> RuntimeV
     }
 }
 
+struct TabularRows<'a> {
+    dataset: &'a str,
+    id_index: Option<usize>,
+    fields: Vec<(&'a str, Option<NormalizedType>)>,
+}
+
+impl<'a> TabularRows<'a> {
+    fn new(
+        columns: &'a [Column],
+        request: &'a PinnedIngestRequest,
+        target: &PinnedTarget,
+    ) -> Result<Self, String> {
+        let dataset = request
+            .dataset
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .ok_or(
+                "tabular ingest requires \"dataset\" matching the admitted mapping's source schema",
+            )?;
+        let find = |name| columns.iter().position(|c| c.name == name || c.id == name);
+        let id_index = match request.id_column.as_deref() {
+            Some(wanted) => {
+                Some(find(wanted).ok_or_else(|| format!("no column {wanted} in the upload"))?)
+            }
+            None => find("id").or_else(|| find("name")),
+        };
+        let mut fields = Vec::with_capacity(columns.len());
+        let mut seen = BTreeSet::new();
+        for col in columns {
+            let field = |name: &str| {
+                target
+                    .field_types
+                    .get(&(dataset.to_owned(), name.to_owned()))
+                    .copied()
+            };
+            let (name, kind) = field(&col.name).map_or_else(
+                || (col.id.as_str(), field(&col.id)),
+                |kind| (col.name.as_str(), Some(kind)),
+            );
+            if !seen.insert(name) {
+                return Err(format!(
+                    "duplicate upload column resolving to field `{name}`"
+                ));
+            }
+            fields.push((name, kind));
+        }
+        Ok(Self {
+            dataset,
+            id_index,
+            fields,
+        })
+    }
+
+    fn row(&self, uri: &str, version: &str, row_num: u64, cells: Vec<Option<String>>) -> Row {
+        let source_id = self
+            .id_index
+            .and_then(|i| cells.get(i))
+            .and_then(Option::as_ref)
+            .cloned()
+            .unwrap_or_else(|| format!("{uri}#row={row_num}"));
+        let payload = self
+            .fields
+            .iter()
+            .zip(cells)
+            .map(|(&(name, kind), cell)| (name.to_owned(), coerce_csv_cell(cell.as_deref(), kind)))
+            .collect();
+        Row {
+            dataset: self.dataset.to_owned(),
+            source_id,
+            version: version.to_owned(),
+            payload: RuntimeValue::Object(payload),
+        }
+    }
+}
+
 fn decode_csv_rows(
     text: &str,
     request: &PinnedIngestRequest,
     target: &PinnedTarget,
     uri: &str,
     default_version: &str,
-) -> Result<Vec<Row>, String> {
-    let dataset = request
-        .dataset
-        .as_deref()
-        .filter(|d| !d.trim().is_empty())
-        .ok_or("CSV ingest requires \"dataset\" matching the admitted mapping's source schema")?;
-    let table = parse_csv(text)?;
-    let id_index = match request.id_column.as_deref() {
-        Some(wanted) => Some(
-            table
-                .columns
-                .iter()
-                .position(|c| c.name == wanted || c.id == wanted)
-                .ok_or_else(|| format!("no column {wanted} in CSV header"))?,
-        ),
-        None => table
-            .columns
-            .iter()
-            .position(|c| c.name == "id" || c.id == "id")
-            .or_else(|| {
-                table
-                    .columns
-                    .iter()
-                    .position(|c| c.name == "name" || c.id == "name")
-            }),
-    };
-    let mut resolved_cols = Vec::with_capacity(table.columns.len());
-    let mut seen_fields = BTreeSet::new();
-    for col in &table.columns {
-        let field_name = if target
-            .field_types
-            .contains_key(&(dataset.to_owned(), col.name.clone()))
-        {
-            &col.name
-        } else {
-            &col.id
-        };
-        if !seen_fields.insert(field_name.as_str()) {
-            return Err(format!(
-                "duplicate CSV column resolving to field `{field_name}`"
-            ));
+    max_rows: usize,
+) -> Result<Vec<Row>, Refusal> {
+    let mut reader = csv_reader(text.as_bytes());
+    let mut header = csv::StringRecord::new();
+    reader.read_record(&mut header).map_err(invalid_payload)?;
+    let profile = Profile::new(header.iter()).map_err(invalid_payload)?;
+    let plan = TabularRows::new(&profile.columns, request, target).map_err(invalid_payload)?;
+    let mut rows = Vec::new();
+    let mut too_many = false;
+    let result = visit_csv(text, super::MAX_ROWS, |row| {
+        if rows.len() == max_rows {
+            too_many = true;
+            return Err("upload exceeds row limit".to_owned());
         }
-        let kind = target
-            .field_types
-            .get(&(dataset.to_owned(), field_name.clone()))
-            .copied();
-        resolved_cols.push((field_name.as_str(), kind));
+        let number = u64::try_from(rows.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        rows.push(plan.row(uri, default_version, number, row));
+        Ok(())
+    });
+    if too_many {
+        return Err(too_large(max_rows));
     }
-    let mut rows = Vec::with_capacity(table.rows.len());
-    for (idx, cells) in table.rows.iter().enumerate() {
-        let row_num = idx.saturating_add(1);
-        let fallback_id = format!("{uri}#row={row_num}");
-        let source_id = id_index
-            .and_then(|i| cells.get(i))
-            .and_then(Option::as_ref)
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or(fallback_id);
-        let mut payload = BTreeMap::new();
-        for (&(field_name, kind), cell) in resolved_cols.iter().zip(cells.iter()) {
-            payload.insert(
-                field_name.to_owned(),
-                coerce_csv_cell(cell.as_deref(), kind),
-            );
-        }
-        rows.push(Row {
-            dataset: dataset.to_owned(),
-            source_id,
-            version: default_version.to_owned(),
-            payload: RuntimeValue::Object(payload),
-        });
-    }
+    result.map_err(invalid_payload)?;
     Ok(rows)
+}
+
+fn invalid_payload(reason: impl std::fmt::Display) -> Refusal {
+    upload_refusal(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "upload.invalid_payload",
+        &reason.to_string(),
+    )
+}
+
+fn too_large(max_rows: usize) -> Refusal {
+    upload_refusal(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "observations.too_large",
+        &format!("an upload ingest carries at most {max_rows} rows; split into smaller exports"),
+    )
 }
 
 fn decode_json_record(
@@ -459,8 +502,7 @@ fn decode_json_record(
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty())
         .map_or(fallback_id, str::to_owned);
-    let payload =
-        RuntimeValue::from_json_text(record.to_string()).map_err(|error| error.to_string())?;
+    let payload = RuntimeValue::from_json(record.clone()).map_err(|error| error.to_string())?;
     Ok(Row {
         dataset,
         source_id,
@@ -616,17 +658,10 @@ fn decode_upload_rows(
         .unwrap_or_else(|| format!("sha256:{sha256}"));
     let trimmed = text.trim_start();
     let decoded_rows = if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        decode_json_rows(trimmed, request, uri, &default_version)
+        decode_json_rows(trimmed, request, uri, &default_version).map_err(invalid_payload)?
     } else {
-        decode_csv_rows(text, request, target, uri, &default_version)
-    }
-    .map_err(|reason| {
-        upload_refusal(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "upload.invalid_payload",
-            &reason,
-        )
-    })?;
+        decode_csv_rows(text, request, target, uri, &default_version, max_rows)?
+    };
     if decoded_rows.is_empty() {
         return Err(upload_refusal(
             StatusCode::BAD_REQUEST,
@@ -635,14 +670,7 @@ fn decode_upload_rows(
         ));
     }
     if decoded_rows.len() > max_rows {
-        return Err(upload_refusal(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "observations.too_large",
-            &format!(
-                "an upload ingest carries at most {max_rows} rows (this one: {}); split into smaller exports",
-                decoded_rows.len()
-            ),
-        ));
+        return Err(too_large(max_rows));
     }
     Ok(decoded_rows)
 }
@@ -672,6 +700,120 @@ pub fn ingest_pinned_upload<E: SqlEngine>(
     let target = resolve_pinned_target(host, request)?;
     let decoded_rows = decode_upload_rows(body, request, &target, ctx.uri, sha256, ctx.max_rows)?;
 
+    ingest_rows(host, ctx, target, decoded_rows)
+}
+
+/// Host context for a worker's signed operational page.
+pub struct WorkerIngestContext<'a> {
+    pub upload_id: &'a str,
+    pub uri: &'a str,
+    pub actor: &'a str,
+    pub now_ms: u64,
+    pub budget: Option<WorkBudget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkerIngest {
+    mapping: PinnedIngestRequest,
+    batch: worker::Sealed,
+}
+
+/// Verify a bounded page and run the same mapping and lineage as inline CSV.
+pub fn ingest_worker_batch<E: SqlEngine>(
+    host: &DevHost<E>,
+    s3: &super::S3Config,
+    context: &WorkerIngestContext<'_>,
+    body: &str,
+) -> Result<PinnedIngestReceipt, Refusal> {
+    let refuse = worker::invalid_receipt;
+    if body.len() > worker::MAX_MESSAGE_BYTES {
+        return Err(too_large(worker::BATCH_ROWS));
+    }
+    let input: WorkerIngest = serde_json::from_str(body).map_err(invalid_payload)?;
+    let batch: worker::Batch = worker::open(s3, worker::Domain::Batch, &input.batch)?;
+    if batch.scope != host.scope().key()
+        || batch.upload_id != context.upload_id
+        || batch.rows.is_empty()
+        || batch.rows.len() > worker::BATCH_ROWS
+    {
+        return Err(refuse());
+    }
+    let kept = crate::sources::kept_upload(host, context.upload_id)
+        .map_err(Refusal::host)?
+        .filter(|kept| kept.uri == context.uri)
+        .ok_or_else(refuse)?;
+    if kept.sha256 != batch.sha256
+        || input
+            .mapping
+            .sha256
+            .as_ref()
+            .is_some_and(|sha| *sha != batch.sha256)
+    {
+        return Err(worker::changed());
+    }
+    let lake = normalized_upload(host, context.upload_id, context.uri, &kept.sha256)?
+        .filter(|lake| lake.sha256 == batch.lake_sha256)
+        .ok_or_else(refuse)?;
+    let count = u64::try_from(batch.rows.len()).map_err(Refusal::host)?;
+    batch
+        .offset
+        .checked_add(count)
+        .and_then(|end| usize::try_from(end).ok())
+        .ok_or_else(refuse)?;
+    let offset = usize::try_from(batch.offset).map_err(Refusal::host)?;
+    if batch.rows.iter().any(|row| {
+        row.len() != lake.columns.len() || row.iter().flatten().any(|value| value.trim().is_empty())
+    }) {
+        return Err(refuse());
+    }
+    if input.mapping.mapping_sha256.is_none() {
+        return Err(Refusal::invalid("worker ingest requires mappingSha256"));
+    }
+    let target = resolve_pinned_target(host, &input.mapping)?;
+    let plan = TabularRows::new(&lake.columns, &input.mapping, &target).map_err(invalid_payload)?;
+    let version = input
+        .mapping
+        .source_version
+        .clone()
+        .unwrap_or_else(|| format!("sha256:{}", kept.sha256));
+    let ctx = PinnedUploadContext {
+        upload_id: context.upload_id,
+        uri: context.uri,
+        file_name: &kept.file_name,
+        recorded_sha256: &kept.sha256,
+        actor: context.actor,
+        started_ms: context.now_ms,
+        now_ms: context.now_ms,
+        max_rows: worker::BATCH_ROWS,
+        budget: context.budget,
+    };
+    let rows = batch
+        .rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, cells)| {
+            let number = batch
+                .offset
+                .saturating_add(u64::try_from(index).unwrap_or(u64::MAX))
+                .saturating_add(1);
+            plan.row(ctx.uri, &version, number, cells)
+        })
+        .collect();
+    let mut receipt = ingest_rows(host, &ctx, target, rows)?;
+    if let Some(next) = &mut receipt.next {
+        *next = next.saturating_add(offset);
+    }
+    Ok(receipt)
+}
+
+fn ingest_rows<E: SqlEngine>(
+    host: &DevHost<E>,
+    ctx: &PinnedUploadContext<'_>,
+    target: PinnedTarget,
+    decoded_rows: Vec<Row>,
+) -> Result<PinnedIngestReceipt, Refusal> {
+    let sha256 = ctx.recorded_sha256;
     let profile = PullProfile {
         source: target.source_system.clone(),
         pipeline: format!(
@@ -685,8 +827,8 @@ pub fn ingest_pinned_upload<E: SqlEngine>(
     let recorded_at = norn_ir::provenance::UtcTimestamp(captured_at.clone());
     let mut batch: Vec<(Observed<RuntimeValue>, MappingInput)> =
         Vec::with_capacity(decoded_rows.len());
-    for row in &decoded_rows {
-        let raw = observation(&profile, row, ctx.now_ms).map_err(|reason| {
+    for row in decoded_rows {
+        let raw = observation(&profile, &row, ctx.now_ms).map_err(|reason| {
             upload_refusal(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "upload.invalid_payload",
@@ -697,7 +839,7 @@ pub fn ingest_pinned_upload<E: SqlEngine>(
             raw,
             MappingInput {
                 mapping: target.mapping_id.clone(),
-                dataset: row.dataset.clone(),
+                dataset: row.dataset,
                 connector_instance: target.connector_instance.clone(),
                 partition: ctx.uri.to_owned(),
                 recorded_at: recorded_at.clone(),

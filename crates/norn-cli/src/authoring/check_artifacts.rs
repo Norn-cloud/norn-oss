@@ -25,7 +25,7 @@ pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) artifacts: &'a Path,
     pub(crate) context: Option<&'a Path>,
     pub(crate) base: &'a [PathBuf],
-    pub(crate) scope: ExplicitScope<'a>,
+    pub(crate) scope: super::ExplicitScope<'a>,
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
@@ -299,7 +299,7 @@ mod tests {
             artifacts,
             context: None,
             base: &[],
-            scope: ExplicitScope { org, env },
+            scope: crate::authoring::ExplicitScope { org, env },
             boundary_root: None,
         }
     }

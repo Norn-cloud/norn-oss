@@ -1,7 +1,9 @@
 //! The principal a cell's policy decides for: the one the current request
 //! verified, or a recorded principal acting in its place.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::reveal::{RequestReveals, RevealPolicy};
 
 /// The principal a resolver verified for the current request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,7 @@ struct Held {
     thread: Option<std::thread::ThreadId>,
     caller: Caller,
     acting: bool,
+    reveals: OnceLock<Arc<Mutex<RequestReveals>>>,
 }
 
 /// Where the resolver records the current request's verified principal for
@@ -62,6 +65,7 @@ impl CallerSlot {
                 thread,
                 caller,
                 acting,
+                reveals: OnceLock::new(),
             });
         }
         previous.map_or((None, false), |held| (Some(held.caller), held.acting))
@@ -75,6 +79,25 @@ impl CallerSlot {
             slot.iter()
                 .find(|held| held.thread == me)
                 .map(|held| held.caller.clone())
+        })
+    }
+
+    pub(crate) fn reveals(
+        &self,
+        policy: Arc<RevealPolicy>,
+        caller: &Caller,
+        marking: &str,
+    ) -> bool {
+        let me = this_thread();
+        let cache = self.0.lock().ok().and_then(|slot| {
+            slot.iter()
+                .find(|held| held.thread == me && held.caller == *caller)
+                .map(|held| Arc::clone(held.reveals.get_or_init(Arc::default)))
+        });
+        cache.is_some_and(|cache| {
+            cache
+                .lock()
+                .is_ok_and(|mut reveals| reveals.reveals(policy, caller, marking))
         })
     }
 

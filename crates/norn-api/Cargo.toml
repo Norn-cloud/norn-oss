@@ -15,6 +15,7 @@ path = "tests/suites.rs"
 default = []
 native = ["norn-cell/native"]
 datafusion = ["norn-cell/datafusion"]
+upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:ureq"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
 scenario-harness = ["native"]
 
@@ -43,6 +44,15 @@ serde_json = { version = "1.0.150", features = ["raw_value"] }
 sha2 = "0.10.9"
 url = { version = "2.5.8", default-features = false, features = ["std"] }
 utoipa = "6.0.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arrow-array = { version = "=59.3.3", optional = true }
+arrow-cast = { version = "=59.3.3", optional = true }
+arrow-schema = { version = "=59.3.3", optional = true }
+calamine = { version = "=0.39.0", default-features = false, optional = true }
+parquet = { version = "=59.3.3", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-rust_backend", "brotli"], optional = true }
+tempfile = { version = "3.27.0", optional = true }
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"], optional = true }
 
 # Native SQLite for this crate's own tests only: a host links the cell engine
 # it brings (NativeEngine, the Durable Object's, or Rivet's).

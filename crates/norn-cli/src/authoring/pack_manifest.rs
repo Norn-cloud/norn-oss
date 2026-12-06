@@ -16,6 +16,7 @@ pub(super) struct ModuleSpec {
     pub(super) scope: Option<BTreeMap<String, String>>,
     pub(super) source_path: Option<String>,
     pub(super) registry_package_path: Option<String>,
+    pub(super) include_questions: bool,
 }
 
 pub(super) fn normalize_abs(path: &Path) -> PathBuf {
@@ -106,7 +107,7 @@ pub(super) fn parse_module_specs(raw: &str) -> Result<Vec<ModuleSpec>, Authoring
         for key in obj.keys() {
             if !matches!(
                 key.as_str(),
-                "path" | "scope" | "sourcePath" | "registryPackagePath"
+                "path" | "scope" | "sourcePath" | "registryPackagePath" | "includeQuestions"
             ) {
                 return Err(AuthoringFailure::Io(format!(
                     "invalid --modules manifest: unknown field `{key}`"
@@ -143,11 +144,24 @@ pub(super) fn parse_module_specs(raw: &str) -> Result<Vec<ModuleSpec>, Authoring
                 ));
             }
         };
+        let include_questions = obj
+            .get("includeQuestions")
+            .map(|value| {
+                value.as_bool().ok_or_else(|| {
+                    AuthoringFailure::Io(
+                        "invalid --modules manifest: `includeQuestions` must be a boolean"
+                            .to_owned(),
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
         specs.push(ModuleSpec {
             path: PathBuf::from(path_str),
             scope,
             source_path: parse_optional_string(obj, "sourcePath")?,
             registry_package_path: parse_optional_string(obj, "registryPackagePath")?,
+            include_questions,
         });
     }
     Ok(specs)

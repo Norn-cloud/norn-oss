@@ -611,11 +611,11 @@ fn derive_economics(
 
     DecisionEconomicsPolicy::derive(&DecisionEconomicsInput {
         decision_id: wire.decision_id.clone(),
-        binary_costs: norn_projections::optimization::BinaryDecisionCosts {
+        binary_costs: norn_checker_wasm::optimization::BinaryDecisionCosts {
             false_positive_cost: wire.binary.false_positive_cost,
             false_negative_cost: wire.binary.false_negative_cost,
         },
-        inventory_costs: norn_projections::optimization::InventoryDecisionCosts {
+        inventory_costs: norn_checker_wasm::optimization::InventoryDecisionCosts {
             underage_cost: wire.inventory.underage_cost,
             overage_cost: wire.inventory.overage_cost,
         },

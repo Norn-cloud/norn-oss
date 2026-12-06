@@ -27,7 +27,7 @@ use super::{
 
 /// Scope and tool options used when compiling `.ts` base packs.
 pub(crate) struct BasePackScope<'a> {
-    pub(crate) scope: ExplicitScope<'a>,
+    pub(crate) scope: super::ExplicitScope<'a>,
     pub(crate) forbid_unsafe_zen: bool,
     pub(crate) tool_root: Option<&'a Path>,
     pub(crate) boundary_root: Option<&'a Path>,
