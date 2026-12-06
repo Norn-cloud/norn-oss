@@ -44,6 +44,12 @@ class RunnableStatusTests(unittest.TestCase):
                 run = self.run_check(environment=environment)
                 self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_full_workspace_report_can_include_the_same_test_in_another_package(self):
+        suite = ElementTree.SubElement(self.report, "testsuite", name="norn-api")
+        ElementTree.SubElement(suite, "testcase", name=self.case.get("name"))
+        run = self.run_check()
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_same_test_under_wrong_target_is_missing(self):
         self.suite.remove(self.case)
         wrong_suite = ElementTree.SubElement(self.report, "testsuite", name="norn-cell::suites")

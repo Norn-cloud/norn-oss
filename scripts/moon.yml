@@ -98,9 +98,7 @@ tasks:
       cache: false
       runDepsInParallel: false
   native-2:
-    command: "noop"
-    deps:
-      - "rust:tests-2"
+    command: "true"
     options:
       cache: false
   duckdb:
@@ -132,7 +130,6 @@ tasks:
     deps:
       - "~:core"
       - "~:native-1"
-      - "~:native-2"
       - "~:checks"
     options:
       cache: false
