@@ -908,10 +908,17 @@ fn a_question_cannot_aggregate_or_window_a_marked_field() {
             &json!({"kind":"redacted"}),
         );
         let (metrics, candidate) = ([decode(&metric)], catalog(&ontology));
-        let findings = norn_checker::metric::retained_question_markings(&metrics,&decode(&question),&candidate);
+        let findings = norn_checker::metric::retained_question_markings(
+            &metrics,
+            &decode(&question),
+            &candidate,
+        );
         assert!(at(&findings, codes::MARKED_FIELD, pointer), "{findings:?}");
-        let declarations=norn_checker::metric::retained_metric_markings(&metrics,&candidate);
-        assert_code(&declarations,codes::MARKED_FIELD);
-        assert_code(&run(&[&metric], &[&question], &ontology), codes::MARKED_FIELD);
+        let declarations = norn_checker::metric::retained_metric_markings(&metrics, &candidate);
+        assert_code(&declarations, codes::MARKED_FIELD);
+        assert_code(
+            &run(&[&metric], &[&question], &ontology),
+            codes::MARKED_FIELD,
+        );
     }
 }

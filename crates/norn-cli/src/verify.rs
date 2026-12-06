@@ -58,7 +58,8 @@ fn z3(query: &str, model: bool) -> Result<String, String> {
         .ok_or("missing z3 input pipe")
         .and_then(|mut pipe| {
             let suffix = if model { "(get-model)" } else { "" };
-            writeln!(pipe, "{query}\n(check-sat)\n{suffix}").map_err(|_io| "could not write z3 query")
+            writeln!(pipe, "{query}\n(check-sat)\n{suffix}")
+                .map_err(|_io| "could not write z3 query")
         });
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     input?;
@@ -72,9 +73,7 @@ fn answer(query: &str) -> proof::Answer {
     match z3(query, false).as_deref().map(str::trim) {
         Ok("unsat") => proof::Answer::Unsat,
         Ok("sat") => match z3(query, true) {
-            Ok(raw)
-                if raw.lines().next() == Some("sat") && raw.lines().nth(1).is_some() =>
-            {
+            Ok(raw) if raw.lines().next() == Some("sat") && raw.lines().nth(1).is_some() => {
                 proof::Answer::Sat(raw)
             }
             Ok(_) => proof::Answer::Unknown("no model for satisfiable query".into()),

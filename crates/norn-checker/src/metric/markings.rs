@@ -7,24 +7,53 @@ use crate::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn checker(catalog: &EffectiveCatalog) -> Checker<'_> {
-    Checker {catalog,metrics:BTreeMap::new(),signatures:BTreeMap::new(),active:BTreeSet::new(),out:Vec::new()}
+    Checker {
+        catalog,
+        metrics: BTreeMap::new(),
+        signatures: BTreeMap::new(),
+        active: BTreeSet::new(),
+        out: Vec::new(),
+    }
 }
 
 /// Check a hosted metric's measure, time dimension and default filters against
 /// the markings in the proposed catalogue, even before a question selects it.
 #[must_use]
-pub fn retained_metric_markings(metrics: &[norn_ir::MetricDefinition], catalog: &EffectiveCatalog) -> Vec<Diagnostic> {
-    let mut checker=checker(catalog);
-    for (i,definition) in metrics.iter().enumerate() {
-        let Ok(metric) = super::bind_metric(definition) else {continue};
-        if let super::BoundMeasure::Property{object_type,property,..}=&metric.measure {
-            let at=format!("/metrics/{i}");
-            checker.check_measure_markings(object_type.as_str(),property.as_ref(),&metric.time_dimension,&at);
-            for (j,filter) in metric.default_filters.iter().enumerate() {
-                checker.unmarked(object_type.as_str(),&filter.path,&format!("{at}/filters/{j}"));
+pub fn retained_metric_markings(
+    metrics: &[norn_ir::MetricDefinition],
+    catalog: &EffectiveCatalog,
+) -> Vec<Diagnostic> {
+    let mut checker = checker(catalog);
+    for (i, definition) in metrics.iter().enumerate() {
+        let Ok(metric) = super::bind_metric(definition) else {
+            continue;
+        };
+        if let super::BoundMeasure::Property {
+            object_type,
+            property,
+            ..
+        } = &metric.measure
+        {
+            let at = format!("/metrics/{i}");
+            checker.check_measure_markings(
+                object_type.as_str(),
+                property.as_ref(),
+                &metric.time_dimension,
+                &at,
+            );
+            for (j, filter) in metric.default_filters.iter().enumerate() {
+                checker.unmarked(
+                    object_type.as_str(),
+                    &filter.path,
+                    &format!("{at}/filters/{j}"),
+                );
             }
-            for (j,path) in metric.snapshot_groupings.iter().enumerate() {
-                checker.unmarked(object_type.as_str(),path,&format!("{at}/window/groupBy/{j}"));
+            for (j, path) in metric.snapshot_groupings.iter().enumerate() {
+                checker.unmarked(
+                    object_type.as_str(),
+                    path,
+                    &format!("{at}/window/groupBy/{j}"),
+                );
             }
         }
     }
@@ -39,7 +68,8 @@ pub fn retained_question_markings(
     question: &QuestionIR,
     catalog: &EffectiveCatalog,
 ) -> Vec<Diagnostic> {
-    let mut findings = check_metrics_and_questions(metrics, std::slice::from_ref(question), catalog);
+    let mut findings =
+        check_metrics_and_questions(metrics, std::slice::from_ref(question), catalog);
     findings.retain(|d| {
         matches!(
             d.code.as_str(),

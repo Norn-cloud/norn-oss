@@ -582,9 +582,9 @@ pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
     let Some(catalog) = catalog else {
         return Ok(());
     };
-    let marked=norn_checker::metric::retained_metric_markings(metrics,catalog);
+    let marked = norn_checker::metric::retained_metric_markings(metrics, catalog);
     if !marked.is_empty() {
-        return Err(refused(RefusalDiagnostic::from_checker(&marked,"")));
+        return Err(refused(RefusalDiagnostic::from_checker(&marked, "")));
     }
     let reader = store.read();
     let mut bytes = 16_usize * 1024 * 1024;
@@ -608,8 +608,9 @@ pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
                     serde_json::from_str(&def.payload).map_err(Refusal::host)?;
                 let check = |doc: &serde_json::Value| -> Result<(), Refusal> {
                     let question = serde_json::from_value(doc.clone()).map_err(Refusal::host)?;
-                    let findings =
-                        norn_checker::metric::retained_question_markings(metrics, &question, catalog);
+                    let findings = norn_checker::metric::retained_question_markings(
+                        metrics, &question, catalog,
+                    );
                     if findings.is_empty() {
                         return Ok(());
                     }
@@ -636,4 +637,3 @@ pub(crate) fn check_retained_disclosure<E: norn_cell::engine::SqlEngine>(
     }
     Ok(())
 }
-

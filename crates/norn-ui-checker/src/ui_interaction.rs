@@ -645,7 +645,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
     };
     let mut findings = Vec::new();
     for element in result.ids("unnamed") {
-            findings.push(Finding {
+        findings.push(Finding {
                 code: UNNAMED_CONTROL,
                 pointer: pointer_of(&facts.node_pointer, element),
                 message: format!(
@@ -656,7 +656,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
     }
     for dialog in &facts.dialog {
         let pointer = pointer_of(&facts.node_pointer, dialog);
-        if result.contains("pointer_only",dialog) {
+        if result.contains("pointer_only", dialog) {
             findings.push(Finding {
                 code: DIALOG_NO_KEYBOARD_CLOSE,
                 pointer: pointer.clone(),
@@ -666,7 +666,7 @@ fn derive(facts: &Facts) -> Vec<Finding> {
                 ),
             });
         }
-        if result.contains("no_restore",dialog) {
+        if result.contains("no_restore", dialog) {
             findings.push(Finding {
                 code: DIALOG_NO_RESTORE_TARGET,
                 pointer: pointer.clone(),
@@ -689,83 +689,83 @@ fn derive(facts: &Facts) -> Vec<Finding> {
     }
     for field in result.ids("no_clear") {
         let forced = facts.always_required.contains(field);
-            let why = if forced {
-                "its requiredWhen is always true, so a cleared value could never be submitted"
-            } else {
-                "its control has no clear affordance"
-            };
-            findings.push(Finding {
-                code: NULLABLE_WITHOUT_CLEAR,
-                pointer: pointer_of(&facts.node_pointer, field),
-                message: format!(
-                    "field {:?} is bound to a nullable input but cannot be cleared to null: {why}",
-                    show(field),
-                ),
-            });
+        let why = if forced {
+            "its requiredWhen is always true, so a cleared value could never be submitted"
+        } else {
+            "its control has no clear affordance"
+        };
+        findings.push(Finding {
+            code: NULLABLE_WITHOUT_CLEAR,
+            pointer: pointer_of(&facts.node_pointer, field),
+            message: format!(
+                "field {:?} is bound to a nullable input but cannot be cleared to null: {why}",
+                show(field),
+            ),
+        });
     }
     for page in result.ids("stranded_page") {
-                findings.push(Finding {
-                    code: UNREACHABLE_PAGE,
-                    pointer: pointer_of(&facts.page_pointer, page),
-                    message: format!(
-                        "page {page:?} has no control or route that reaches it from the app entry page"
-                    ),
-                });
+        findings.push(Finding {
+            code: UNREACHABLE_PAGE,
+            pointer: pointer_of(&facts.page_pointer, page),
+            message: format!(
+                "page {page:?} has no control or route that reaches it from the app entry page"
+            ),
+        });
     }
     for item in result.ids("missing_control") {
-            findings.push(Finding {
-                code: CONTROL_MISSING,
-                pointer: pointer_of(&facts.item_pointer, item),
-                message: format!(
-                    "navigation item {item:?} is declared but no visible control renders it"
-                ),
-            });
+        findings.push(Finding {
+            code: CONTROL_MISSING,
+            pointer: pointer_of(&facts.item_pointer, item),
+            message: format!(
+                "navigation item {item:?} is declared but no visible control renders it"
+            ),
+        });
     }
     for binding in result.ids("unused_binding") {
-            findings.push(Finding {
-                code: CONTROL_MISSING,
-                pointer: pointer_of(&facts.binding_pointer, binding),
-                message: format!(
-                    "action binding {binding:?} is declared but no placement, form or dialog uses it"
-                ),
-            });
+        findings.push(Finding {
+            code: CONTROL_MISSING,
+            pointer: pointer_of(&facts.binding_pointer, binding),
+            message: format!(
+                "action binding {binding:?} is declared but no placement, form or dialog uses it"
+            ),
+        });
     }
     if facts.app_present {
         for node in result.ids("illegal_control") {
-                findings.push(Finding {
-                    code: CONTROL_ILLEGAL,
-                    pointer: pointer_of(&facts.node_pointer, node),
-                    message: format!(
-                        "navigation control {:?} leads to a page the app does not declare",
-                        show(node),
-                    ),
-                });
+            findings.push(Finding {
+                code: CONTROL_ILLEGAL,
+                pointer: pointer_of(&facts.node_pointer, node),
+                message: format!(
+                    "navigation control {:?} leads to a page the app does not declare",
+                    show(node),
+                ),
+            });
         }
         for item in result.ids("illegal_shell") {
-                findings.push(Finding {
-                    code: CONTROL_ILLEGAL,
-                    pointer: pointer_of(&facts.item_pointer, item),
-                    message: format!(
-                        "shell navigation item {item:?} leads to a page the app does not declare"
-                    ),
-                });
+            findings.push(Finding {
+                code: CONTROL_ILLEGAL,
+                pointer: pointer_of(&facts.item_pointer, item),
+                message: format!(
+                    "shell navigation item {item:?} leads to a page the app does not declare"
+                ),
+            });
         }
     }
     for element in result.ids("keyboard_unreachable") {
-        let trapped = result.contains("trapped",element);
-            let cause = if trapped {
-                "sits inside a dialog with no keyboard dismissal"
-            } else {
-                "is on a page no control or route reaches"
-            };
-            findings.push(Finding {
-                code: KEYBOARD_UNREACHABLE,
-                pointer: pointer_of(&facts.node_pointer, element),
-                message: format!(
-                    "control {:?} is not keyboard reachable: it {cause}",
-                    show(element)
-                ),
-            });
+        let trapped = result.contains("trapped", element);
+        let cause = if trapped {
+            "sits inside a dialog with no keyboard dismissal"
+        } else {
+            "is on a page no control or route reaches"
+        };
+        findings.push(Finding {
+            code: KEYBOARD_UNREACHABLE,
+            pointer: pointer_of(&facts.node_pointer, element),
+            message: format!(
+                "control {:?} is not keyboard reachable: it {cause}",
+                show(element)
+            ),
+        });
     }
     findings
 }
