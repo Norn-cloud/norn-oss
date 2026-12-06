@@ -1,4 +1,4 @@
-//! Records pages and exports projected, filtered and ordered by DataFusion.
+//! Records pages and exports projected, filtered and ordered by `DataFusion`.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -110,8 +110,11 @@ fn comparison(column: &Column, operand: &PageOperand) -> Outcome<Comparison> {
         }
         (ColumnKind::Timestamp | ColumnKind::Date, PageOperand::Instant { secs, nanos }) => {
             let time = scalar_comparison(col(&format!("{}:t", column.id)), lit(*secs));
-            let nanos = i32::try_from(*nanos).map_err(|_unrepresentable| invalid(column))?;
-            let nanos = scalar_comparison(col(&format!("{}:n", column.id)), lit(nanos));
+            let column_nanos = Expr::Cast(Cast::new(
+                Box::new(col(&format!("{}:n", column.id))),
+                DataType::Int64,
+            ));
+            let nanos = scalar_comparison(column_nanos, lit(i64::from(*nanos)));
             Comparison {
                 eq: time.eq.clone().and(nanos.eq),
                 lt: time.lt.or(time.eq.clone().and(nanos.lt)),

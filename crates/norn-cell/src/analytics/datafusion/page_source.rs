@@ -1,4 +1,4 @@
-//! DataFusion input plans for visible records at one pinned source snapshot.
+//! `DataFusion` input plans for visible records at one pinned source snapshot.
 
 use std::path::PathBuf;
 
