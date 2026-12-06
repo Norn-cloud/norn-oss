@@ -249,7 +249,7 @@ impl DefinitionCompiler<'_> {
         Ok(Some(eff))
     }
 
-    fn apply_action_input_ui(
+    pub(super) fn apply_action_input_ui(
         &self,
         checker: &mut Checker,
         members: &Members,
@@ -279,7 +279,7 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    fn collect_action_deps_and_sync_rule(
+    pub(super) fn collect_action_deps_and_sync_rule(
         &self,
         checker: &mut Checker,
         members: &Members,

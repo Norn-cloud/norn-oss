@@ -579,51 +579,53 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     let explicit = std::fs::read_to_string(dir.join("explicit.ts"))?;
     let cases = object_parity_cases(&concise, explicit);
     vfs.add_file("/concise.ts", concise)?;
-    let workflow = vfs.add_file(
-        "/workflow.ts",
-        std::fs::read_to_string(dir.join("workflow.ts"))?,
-    )?;
-    let example = vfs.add_file(
-        "/example.ts",
-        std::fs::read_to_string(dir.join("example.ts"))?,
-    )?;
-    let imports = vfs.add_file(
-        "/imports.ts",
-        r#"import { Money } from "@norn/units"
-import { defineTrait } from "@norn/traits"
-export const Amount = Money"#,
-    )?;
+    let load = |f| std::fs::read_to_string(dir.join(f));
+    let (workflow, example, governed) = (
+        vfs.add_file("/workflow.ts", load("workflow.ts")?)?,
+        vfs.add_file("/example.ts", load("example.ts")?)?,
+        vfs.add_file("/governed.ts", load("governed.ts")?)?,
+    );
+    let imports = vfs.add_file("/imports.ts", "import { Money } from \"@norn/units\"\nimport { defineTrait } from \"@norn/traits\"\nexport const Amount = Money")?;
     let checker = ProfileChecker::new(profile.clone());
-    let paths = cases
-        .into_iter()
-        .enumerate()
-        .map(|(i, src)| vfs.add_file(&format!("/case{i}.ts"), src))
-        .collect::<Result<Vec<_>, _>>()?;
-    let refs = paths.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for (i, s) in cases.into_iter().enumerate() {
+        paths.push(vfs.add_file(&format!("/case{i}.ts"), s)?);
+    }
+    let refs: Vec<_> = paths.iter().map(String::as_str).collect();
     let mut roots = refs.clone();
-    roots.extend([workflow.as_str(), example.as_str(), imports.as_str()]);
+    roots.extend([&*workflow, &*example, &*governed, &*imports]);
     let program = AuthoringProgram::new(vfs, &roots, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-    let flow = compile_flow_program(
-        &checker,
-        &program,
-        &[&workflow],
-        &FlowCompileOptions::default(),
-    )?;
+    let flow = compile_flow_program(&checker, &program, &[&workflow], &Default::default())?;
     let [FlowCompileOutcome::Ok(output)] = flow.as_slice() else {
         return Err(format!("{flow:?}").into());
     };
     assert!(canonical_json(&Value::Array(output.artifacts.clone()))?.contains("demo.item.approve"));
-    let probe = compile_definitions_program(&checker, &program, &[&example, &imports], |_| {
-        DefinitionsCompileOptions::default()
-    })?;
+    let probe =
+        compile_definitions_program(&checker, &program, &[&example, &governed, &imports], |_| {
+            DefinitionsCompileOptions::default()
+        })?;
     let [
         DefinitionsCompileOutcome::Ok(example),
+        DefinitionsCompileOutcome::Ok(gov),
         DefinitionsCompileOutcome::Ok(imports),
     ] = probe.as_slice()
     else {
         return Err(format!("{probe:?}").into());
     };
+    let gov_json = canonical_json(&Value::Array(gov.artifacts.clone()))?;
+    for needle in [
+        r#""default":"0""#,
+        r#""extends":"demo.Parent""#,
+        r#""implements":["demo.Anchor"]"#,
+        r#""consumption":"affine""#,
+        r#""fromCaller":["createdBy"]"#,
+        r#""independentOf":["createdBy"]"#,
+        r#""setFields":{"reviewer":"input.reviewer"}"#,
+        r#""artifactId":"demo.Sub.entity""#,
+    ] {
+        assert!(gov_json.contains(needle), "missing {needle}");
+    }
     assert_eq!(example.examples[0].given["id"], "demo.item.approve");
     assert_eq!(imports.artifacts.len(), 0);
     let outcomes = compile_definitions_program(&checker, &program, &refs, |_| {

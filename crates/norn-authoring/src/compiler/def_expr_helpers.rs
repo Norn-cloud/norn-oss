@@ -638,7 +638,7 @@ impl DefinitionCompiler<'_> {
         };
         for parent in parents {
             let e = self.deref(checker, parent)?;
-            if is_string_literal_like(e) {
+            if is_string_literal_like(e) || self.is_trait_handle(checker, parent)? {
                 continue;
             }
             let (p_call, p_members) =

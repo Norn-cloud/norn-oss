@@ -40,24 +40,62 @@ impl DefinitionCompiler<'_> {
             &[
                 "title",
                 "version",
+                "description",
+                "role",
+                "consumption",
                 "fields",
+                "properties",
+                "extends",
                 "implements",
+                "traits",
+                "distinctFrom",
+                "links",
+                "ownedCollections",
+                "accountingLeg",
+                "identity",
+                "defaults",
                 "states",
+                "lifecycles",
+                "markings",
+                "propertyMarkings",
+                "dependencies",
+                "pathEquations",
+                "protected",
+                "origins",
+                "immutableAfterCreate",
+                "immutable",
                 "laws",
                 "actions",
                 "security",
                 "label",
                 "localizedDescription",
                 "needsReview",
+                "propertyLabels",
+                "valueLabels",
             ],
-            &["title", "fields"],
+            &["title"],
         )?;
+        if raw.has("fields") && raw.has("properties") {
+            return Err(field_error(
+                "declare either fields or properties, not both",
+                call,
+            ));
+        }
+        if !raw.has("fields") && !raw.has("properties") && !raw.has("extends") {
+            return Err(field_error(
+                "an object needs fields unless it extends another object",
+                call,
+            ));
+        }
+        if raw.has("states") && raw.has("lifecycles") {
+            return Err(field_error(
+                "declare either states or lifecycles, not both",
+                call,
+            ));
+        }
         let mut members = Members::default();
         for (key, value) in raw.iter() {
-            members.insert(
-                if key == "implements" { "traits" } else { key }.to_owned(),
-                value,
-            );
+            members.insert(key.to_owned(), value);
         }
         members.insert("name".to_owned(), *name);
         Ok(members)
@@ -164,15 +202,26 @@ impl DefinitionCompiler<'_> {
         members: &Members,
         call: P<Node>,
     ) -> Result<Vec<ProjectedProperty>, CompileError> {
+        if members.has("fields") && members.has("properties") {
+            return Err(field_error(
+                "declare either fields or properties, not both",
+                call,
+            ));
+        }
         if let Some(fields) = members.get("fields") {
             return Ok(self
                 .object_fields(checker, expansion, fields)?
                 .projected
                 .clone());
         }
-        let props = Self::member(members, "properties", call)?;
-        let schema = self.schemas.read(checker, props)?;
-        self.schemas.properties(&schema, expansion)
+        if let Some(props) = members.get("properties") {
+            let schema = self.schemas.read(checker, props)?;
+            return self.schemas.properties(&schema, expansion);
+        }
+        if members.has("extends") {
+            return Ok(Vec::new());
+        }
+        Err(field_error("expected fields or properties", call))
     }
 
     pub(super) fn nested_members(
@@ -279,6 +328,44 @@ impl DefinitionCompiler<'_> {
         Ok(id)
     }
 
+    pub(super) fn is_trait_handle(
+        &self,
+        checker: &mut Checker,
+        node: P<Node>,
+    ) -> Result<bool, CompileError> {
+        let call = self.deref(checker, node)?;
+        Ok(call.kind() == Kind::CallExpression
+            && self.call_id(checker, call).as_deref() == Some(TRAIT))
+    }
+
+    pub(super) fn apply_object_states(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        obj_type: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), CompileError> {
+        let Some(states) = members.get("states") else {
+            return Ok(());
+        };
+        let states = if self.deref(checker, states)?.kind() == Kind::ArrayLiteralExpression {
+            self.list(checker, states)?
+        } else {
+            vec![states]
+        };
+        let lifecycles = states
+            .into_iter()
+            .map(|state| self.compile_lifecycle(checker, expansion, state))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !lifecycles.is_empty() {
+            obj_type.insert(
+                "lifecycles".to_owned(),
+                serde_json::Value::Array(lifecycles),
+            );
+        }
+        Ok(())
+    }
+
     fn trait_spec(
         &self,
         checker: &mut Checker,
@@ -337,9 +424,20 @@ impl DefinitionCompiler<'_> {
         actions: &Members,
         call: P<Node>,
     ) -> Result<(), CompileError> {
-        let Some(traits) = members.get("traits") else {
+        let mut trait_handles = Vec::new();
+        if let Some(traits) = members.get("traits") {
+            trait_handles.extend(self.list(checker, traits)?);
+        }
+        if let Some(impls) = members.get("implements") {
+            for handle in self.list(checker, impls)? {
+                if self.is_trait_handle(checker, handle)? {
+                    trait_handles.push(handle);
+                }
+            }
+        }
+        if trait_handles.is_empty() {
             return Ok(());
-        };
+        }
         let actual =
             self.object_fields(checker, expansion, Self::member(members, "fields", call)?)?;
         let actual_types: std::collections::BTreeMap<_, _> = actual
@@ -352,7 +450,7 @@ impl DefinitionCompiler<'_> {
             .iter()
             .filter_map(|l| Some((l.get("id")?.as_str()?, l)))
             .collect();
-        for handle in self.list(checker, traits)? {
+        for handle in trait_handles {
             let contract = self.trait_spec(checker, handle)?.members;
             let required = self.object_fields(
                 checker,
@@ -464,4 +562,63 @@ fn selected_member(node: P<Node>, group: &str) -> Option<(P<Node>, String)> {
     }
     let slot = access.as_property_access_expression();
     (slot.name().text() == group).then(|| (slot.expression(), member.name().text().to_owned()))
+}
+
+pub(super) fn merge_field_extras(
+    fields: &super::def_fields::ObjectFields,
+    defaults: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    prop_markings: &mut std::collections::BTreeMap<String, Vec<String>>,
+    call: P<Node>,
+) -> Result<(), CompileError> {
+    for (key, value) in &fields.defaults {
+        if defaults.insert(key.clone(), value.clone()).is_some() {
+            return Err(field_error("duplicate default for field", call));
+        }
+    }
+    for (key, marks) in &fields.marks {
+        let merged: BTreeSet<String> = prop_markings
+            .get(key)
+            .into_iter()
+            .flatten()
+            .chain(marks.iter())
+            .cloned()
+            .collect();
+        prop_markings.insert(key.clone(), merged.into_iter().collect());
+    }
+    Ok(())
+}
+
+pub(super) fn merge_field_links(
+    fields: &super::def_fields::ObjectFields,
+    obj_type: &mut serde_json::Map<String, serde_json::Value>,
+    call: P<Node>,
+) -> Result<(), CompileError> {
+    if fields.links.is_empty() {
+        return Ok(());
+    }
+    let mut merged = match obj_type.remove("links") {
+        Some(serde_json::Value::Array(existing)) => existing,
+        _ => Vec::new(),
+    };
+    let mut seen: BTreeSet<String> = merged
+        .iter()
+        .filter_map(|link| {
+            link.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    for link in &fields.links {
+        if let Some(id) = link.get("id").and_then(serde_json::Value::as_str)
+            && !seen.insert(id.to_owned())
+        {
+            return Err(field_error(
+                "duplicate link id declared in both fields and links",
+                call,
+            ));
+        }
+        merged.push(link.clone());
+    }
+    obj_type.insert("links".to_owned(), serde_json::Value::Array(merged));
+    Ok(())
 }
