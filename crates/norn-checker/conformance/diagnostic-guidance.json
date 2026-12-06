@@ -108,6 +108,10 @@
     "fix": "Compose L2 gov.Approval, gov.Inspection, core.Commitment, or agree.Agreement via extends/implements instead of duplicating an approval or review status lifecycle in a bespoke wrapper object."
   },
   {
+    "code": "artifact_set.access.subtype_read_intersection",
+    "fix": "Review the listed roles on the governing types. Grant the intended direct or slice read there, or narrow the subtype grant to match."
+  },
+  {
     "code": "artifact_set.action.compensation_cycle",
     "fix": "Break the compensation cycle so each action compensates through an acyclic compensating action."
   },

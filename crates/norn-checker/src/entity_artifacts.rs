@@ -232,8 +232,7 @@ pub(crate) fn check_entity_layer_set_findings(
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
     let path_findings = scoped_path_equation_findings(artifacts, context.base, context.registry);
-    let slice_access_findings =
-        crate::slice_access::check_slice_read_admission(artifacts, context.base);
+    let slice_access_findings = crate::slice_access::check_slice_read_admission(artifacts, context);
     check_artifact_set_entity_model(artifacts, context)
         .into_iter()
         .chain(crate::markings::check_references(artifacts, context.base))

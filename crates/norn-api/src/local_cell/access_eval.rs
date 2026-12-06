@@ -120,6 +120,7 @@ pub(super) struct PolicySnapshot {
     pub(super) identity: Option<(u64, String)>,
     /// The foreign-write revision at which the retained receipt was verified.
     pub(super) foreign_revision: Option<u64>,
+    reference_actions: BTreeSet<String>,
     relation_roles: BTreeMap<String, BTreeSet<String>>,
     /// Every admitted object type and the names it is (itself, transitive
     /// supertypes and interfaces). A row is governed by the declared read
@@ -197,8 +198,8 @@ impl PolicySnapshot {
         }
         let (reads, slice_reads) = index_reads(&policies);
         let mut governed = BTreeMap::new();
-        for action in actions {
-            let Some(access_ref) = action.access else {
+        for action in &actions {
+            let Some(access_ref) = &action.access else {
                 continue;
             };
             let rules = policies.get(access_ref.artifact_id.as_str()).map_or_else(
@@ -211,7 +212,7 @@ impl PolicySnapshot {
                         .collect()
                 },
             );
-            governed.insert(action.action_id, rules);
+            governed.insert(action.action_id.clone(), rules);
         }
         let relation_roles = reads
             .iter()
@@ -232,14 +233,21 @@ impl PolicySnapshot {
                 (kind.clone(), roles)
             })
             .collect();
+        let safe_types = row_independent_types(&ancestry, &reads, &slice_reads);
+        let reference_actions = reference_actions(&actions, &governed, &safe_types);
         Ok(Self {
             governed,
             reads,
             slice_reads,
+            reference_actions,
             relation_roles,
             ancestry,
             ..Self::default()
         })
+    }
+
+    pub(super) fn supports_reference_lineage(&self, action: &ActionRoot) -> bool {
+        self.identity().is_some() && self.reference_actions.contains(&action.action_id)
     }
 
     fn has_read_policy(&self, object_type: &str) -> bool {
@@ -499,6 +507,73 @@ impl PolicySnapshot {
 }
 
 type RulesByType = BTreeMap<String, Vec<PolicyRule>>;
+
+fn reference_actions(
+    actions: &[ActionRoot],
+    governed: &RulesByType,
+    safe_types: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let safe_type = |name: &str| safe_types.contains(name);
+    actions
+        .iter()
+        .filter(|action| {
+            let Some(norn_ir::ActionEffectProgram::UpsertInputObject { object_kind, .. }) =
+                &action.effect_program
+            else {
+                return false;
+            };
+            (action.access.is_none()
+                || governed
+                    .get(&action.action_id)
+                    .is_some_and(|rules| !rules.is_empty() && rules.iter().all(role_only)))
+                && safe_type(object_kind)
+                && action
+                    .slice
+                    .iter()
+                    .all(|entry| safe_type(entry.object_type.as_str()))
+                && action
+                    .aggregates
+                    .iter()
+                    .all(|entry| safe_type(entry.object_type.as_str()))
+                && action
+                    .create_links
+                    .iter()
+                    .all(|entry| safe_type(entry.target_type.as_str()))
+        })
+        .map(|action| action.action_id.clone())
+        .collect()
+}
+
+fn role_only(rule: &PolicyRule) -> bool {
+    rule.all_of
+        .iter()
+        .all(|condition| matches!(condition, AccessCondition::Role(_)))
+}
+
+/// A read of any ancestor may return a concrete row governed by every policy
+/// in that row's lineage, including policies declared on implemented interfaces.
+fn row_independent_types(
+    ancestry: &BTreeMap<String, BTreeSet<String>>,
+    reads: &RulesByType,
+    slice_reads: &RulesByType,
+) -> BTreeSet<String> {
+    let conditional: BTreeSet<_> = reads
+        .iter()
+        .chain(slice_reads)
+        .filter(|(_, rules)| !rules.iter().all(role_only))
+        .map(|(ty, _)| ty.clone())
+        .collect();
+    let mut safe: BTreeSet<_> = ancestry.values().flatten().cloned().collect();
+    for lineage in ancestry
+        .values()
+        .filter(|lineage| !lineage.is_disjoint(&conditional))
+    {
+        for ty in lineage {
+            safe.remove(ty);
+        }
+    }
+    safe
+}
 
 fn index_reads(policies: &BTreeMap<&str, Vec<PolicyRule>>) -> (RulesByType, RulesByType) {
     let mut reads: BTreeMap<String, Vec<PolicyRule>> = BTreeMap::new();

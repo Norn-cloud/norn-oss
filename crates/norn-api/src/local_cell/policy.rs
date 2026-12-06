@@ -163,18 +163,21 @@ impl LocalPolicy {
     /// The snapshot bound for this cell's current operation, else the cell's
     /// cached snapshot. A poisoned cache fails closed.
     fn snapshot(&self) -> Arc<PolicySnapshot> {
-        let bound = ACTIVE_AUTHORITY.with(|active| {
+        self.bound_snapshot().unwrap_or_else(|| {
+            self.policies.read().map_or_else(
+                |_poisoned| Arc::new(PolicySnapshot::fail_closed()),
+                |cached| Arc::clone(&cached),
+            )
+        })
+    }
+
+    fn bound_snapshot(&self) -> Option<Arc<PolicySnapshot>> {
+        ACTIVE_AUTHORITY.with(|active| {
             active
                 .borrow()
                 .as_ref()
                 .filter(|bound| Arc::ptr_eq(&bound.slot, &self.policies))
                 .map(|bound| Arc::clone(&bound.snapshot))
-        });
-        bound.unwrap_or_else(|| {
-            self.policies.read().map_or_else(
-                |_poisoned| Arc::new(PolicySnapshot::fail_closed()),
-                |cached| Arc::clone(&cached),
-            )
         })
     }
 
@@ -195,6 +198,11 @@ impl LocalPolicy {
 }
 
 impl Authorizer for LocalPolicy {
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        self.bound_snapshot()
+            .is_some_and(|snapshot| snapshot.supports_reference_lineage(action))
+    }
+
     fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
         if request.scope != &self.scope {
             #[cfg(feature = "scenario-harness")]

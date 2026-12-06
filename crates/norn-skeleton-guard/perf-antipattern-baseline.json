@@ -436,7 +436,7 @@
   "crates/norn-kernel/src/action_commit/post_slice.rs:loop-linear-scan": 1,
   "crates/norn-kernel/src/action_commit/predicate.rs:loop-linear-scan": 2,
   "crates/norn-kernel/src/action_commit/receipt.rs:loop-linear-scan": 11,
-  "crates/norn-kernel/src/action_commit/slice.rs:loop-linear-scan": 4,
+  "crates/norn-kernel/src/action_commit/slice.rs:loop-linear-scan": 3,
   "crates/norn-kernel/src/action_commit/transition.rs:loop-linear-scan": 1,
   "crates/norn-kernel/src/action_commit/upsert.rs:loop-linear-scan": 2,
   "crates/norn-kernel/src/agent_capability.rs:loop-linear-scan": 1,

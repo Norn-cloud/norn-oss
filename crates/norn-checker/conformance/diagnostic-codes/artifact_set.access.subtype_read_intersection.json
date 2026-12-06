@@ -1,0 +1,7 @@
+{
+  "code": "artifact_set.access.subtype_read_intersection",
+  "message": "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

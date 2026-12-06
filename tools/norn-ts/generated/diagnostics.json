@@ -217,6 +217,14 @@
       "no_fix": null
     },
     {
+      "code": "artifact_set.access.subtype_read_intersection",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "Read access granted on `{subtype}` also requires a grant on each governing type. Missing roles: {conflicts}",
+      "fix": "Review the listed roles on the governing types. Grant the intended direct or slice read there, or narrow the subtype grant to match.",
+      "no_fix": null
+    },
+    {
       "code": "artifact_set.action.compensation_cycle",
       "tier": "T3",
       "severity": "error",

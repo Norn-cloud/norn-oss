@@ -643,6 +643,9 @@ pub enum CommitError<X> {
     /// ID-STABLE-1: only an authenticated observation can lift this deletion.
     #[error("{message}", message = norn_checker::IDENTITY_REUSE_MESSAGE)]
     IdentityReuse,
+    /// A visible link mutation would disclose classified decision inputs.
+    #[error("link mutation requires unclassified decision inputs")]
+    ClassifiedLinkMutation,
     /// ID-UNIQUE-1: a normalized business key is occupied in this root/scope/world.
     #[error("{code}: normalized key {owner}/{key} collides", code = norn_checker::IDENTITY_COLLISION)]
     IdentityCollision {
@@ -1071,8 +1074,7 @@ impl<'c, E, C, T> Checked<'c, E, C, T> {
         &self.versions
     }
 
-    /// The versions the commit assigns, for a host that stores the commit
-    /// it checked.
+    /// Assigned versions for a host storing the checked commit.
     #[must_use]
     pub fn into_versions(self) -> CommitVersions {
         self.versions
@@ -1129,8 +1131,7 @@ pub trait CellHost {
     type Event;
     /// Outbound command payload.
     type Command;
-    /// Kernel input: what timers carry and what results and observations map
-    /// to.
+    /// Kernel input carried by timers, results, and observations.
     type Input;
     /// Host failure.
     type Error: std::error::Error;
@@ -1291,8 +1292,7 @@ pub trait CellHost {
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
         Err(CommitError::ObservationAuthorization)
     }
-    /// Commit an action whose kernel proof distinguishes reference existence
-    /// from classified values.
+    /// Commit an action with kernel-proved identity and property dependencies.
     ///
     /// # Errors
     /// A commit refusal; nothing was applied.

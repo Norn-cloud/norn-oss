@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{
-    ActionEffectProgram, ActionRoot, FactChange, ObjectTypeName, RuntimeValue, SliceDeclaration,
-    SliceKey, UpsertWriteMode,
-};
+use norn_ir::{ActionRoot, FactChange, ObjectTypeName, RuntimeValue, SliceDeclaration, SliceKey};
 
 use crate::cell_host::{
     CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactWrite, JsonObject,
@@ -12,6 +9,7 @@ use crate::cell_host::{
 
 use super::host_failure;
 use super::types::ActionRefusal;
+use crate::decision_commit::TypeCatalog;
 
 /// The property changes and delivery a receipt-accepting transition commits.
 pub(super) struct ReceiptEffect {
@@ -205,7 +203,8 @@ pub(super) fn precondition_read_refusal<X>(
             .iter()
             .find(|read| crate::snapshot_observe::tombstone_key(read) == *key)
             .cloned(),
-        CommitError::IdentityReuse
+        CommitError::ClassifiedLinkMutation
+        | CommitError::IdentityReuse
         | CommitError::IdentityCollision { .. }
         | CommitError::AtomicBoundary { .. }
         | CommitError::AtomicDeliveryBoundary { .. }
@@ -248,7 +247,8 @@ pub(super) fn precondition_read_refusal<X>(
         | CommitError::UnsupportedLinkRead { source_key, link } => {
             Some((source_key.clone(), link.clone()))
         }
-        CommitError::IdentityReuse
+        CommitError::ClassifiedLinkMutation
+        | CommitError::IdentityReuse
         | CommitError::IdentityCollision { .. }
         | CommitError::AtomicBoundary { .. }
         | CommitError::AtomicDeliveryBoundary { .. }
@@ -508,7 +508,7 @@ fn collect_create_law_property_reads<'a>(
 
 /// Exact non-computed point-slice property operands read ONLY by `action.preconditions`,
 /// keyed by slice alias. Predicate slice entries remain under full whole-object lineage.
-fn create_precondition_alias_reads<'a>(
+pub(super) fn precondition_alias_reads<'a>(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     action: &'a ActionRoot,
 ) -> Option<BTreeMap<&'a str, BTreeSet<String>>> {
@@ -543,9 +543,6 @@ fn create_precondition_alias_reads<'a>(
             | SliceKey::TriggerAfter
             | SliceKey::TriggerChanges => return None,
         }
-    }
-    if entries.is_empty() {
-        return None;
     }
     for expression in &action.preconditions {
         if norn_expr::expression_reads(&expression.0, "slice")
@@ -590,7 +587,10 @@ pub(super) fn create_slice_property_reads(
     action: &ActionRoot,
     target: &FactKey,
 ) -> Option<BTreeMap<String, Vec<String>>> {
-    let mut alias_properties = create_precondition_alias_reads(catalog, action)?;
+    let mut alias_properties = precondition_alias_reads(catalog, action)?;
+    if alias_properties.is_empty() {
+        return None;
+    }
     collect_create_law_property_reads(catalog, action, target, &mut alias_properties)?;
     Some(
         alias_properties
@@ -598,6 +598,78 @@ pub(super) fn create_slice_property_reads(
             .map(|(alias, props)| (alias.to_owned(), props.into_iter().collect()))
             .collect(),
     )
+}
+
+/// Stored target operands that determine patch admission. External dependencies
+/// and computed values require whole-record lineage.
+pub(super) fn patch_read_properties(
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    target: &FactKey,
+) -> Option<Vec<String>> {
+    let effective = catalog.effective_type(&target.object_type)?;
+    let mut properties: BTreeSet<_> = precondition_alias_reads(catalog, action)?
+        .into_values()
+        .flatten()
+        .collect();
+    let index = crate::governing_laws::shared_link_law_index(catalog).ok()?;
+    if index
+        .forward
+        .iter()
+        .any(|(_, _, ty)| crate::governing_laws::reaches(catalog, &target.object_type, ty))
+        || index
+            .inverse
+            .iter()
+            .any(|(_, ty, _)| crate::governing_laws::reaches(catalog, &target.object_type, ty))
+        || effective
+            .properties
+            .iter()
+            .any(norn_checker::EffectiveProperty::is_computed)
+    {
+        return None;
+    }
+    let mut collect = |expression: &str| {
+        for path in norn_expr::expression_read_paths(expression, "self").ok()? {
+            let [property] = path.as_slice() else {
+                return None;
+            };
+            effective.property(property)?;
+            properties.insert(property.clone());
+        }
+        Some(())
+    };
+    for invariant in catalog.invariants(&target.object_type).ok()? {
+        collect(invariant.invariant.expression.as_str())?;
+    }
+    for artifact in catalog.governing_laws(&target.object_type).ok()? {
+        let law = crate::governing_laws::decode(catalog, artifact).ok()?;
+        if !matches!(
+            law.response,
+            norn_ir::verification::LawResponse::Predicate { .. }
+                | norn_ir::verification::LawResponse::Invariant { .. }
+        ) || !crate::governing_laws::law_link_reads(catalog, &target.object_type, law)
+            .ok()?
+            .is_empty()
+        {
+            return None;
+        }
+        for expression in crate::governing_laws::law_expressions(law) {
+            collect(expression)?;
+        }
+    }
+    for property in &effective.properties {
+        if !property.is_computed()
+            && matches!(
+                &property.kind,
+                norn_checker::EffectiveKind::Base(
+                    norn_ir::PropertyType::Date {} | norn_ir::PropertyType::Timestamp { .. }
+                )
+            )
+        {
+            properties.insert(property.id.as_str().to_owned());
+        }
+    }
+    Some(properties.into_iter().collect())
 }
 
 /// Host read strategy for one action slice fact.
@@ -630,11 +702,11 @@ impl SliceReadMode<'_> {
     }
 }
 
-/// Precomputed per-entry slice read plan for a closed `CreateOnly` action.
+/// Precomputed per-entry read plan for a proved reference or patch action.
 /// `None` entries (such as predicate slices) stay on full bounded reads.
-pub(super) struct CreateSlicePlan(Option<Vec<Option<Vec<String>>>>);
+pub(super) struct SliceReadPlan(Option<Vec<Option<Vec<String>>>>);
 
-impl CreateSlicePlan {
+impl SliceReadPlan {
     pub(super) fn mode_for(&self, index: usize) -> SliceReadMode<'_> {
         let Some(plan) = &self.0 else {
             return SliceReadMode::Full;
@@ -647,31 +719,24 @@ impl CreateSlicePlan {
     }
 }
 
-/// Plan per-entry `CreateOnly` slice reads before loading any slice facts,
+/// Plan per-entry slice reads before loading any slice facts,
 /// downgrading `reference_only` to `false` whenever any entry cannot be
 /// projected safely without metering unread classified fields.
-pub(super) fn prepare_create_slice_plan<H: CellHost + ?Sized>(
+pub(super) fn prepare_slice_plan<H: CellHost + ?Sized>(
     host: &H,
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     action: &ActionRoot,
     effective_input: &JsonObject,
     reference_only: &mut bool,
-) -> CreateSlicePlan {
-    let create_only = matches!(
-        action.effect_program,
-        Some(ActionEffectProgram::UpsertInputObject {
-            write_mode: UpsertWriteMode::CreateOnly,
-            ..
-        })
-    );
-    if !(*reference_only && create_only) {
-        return CreateSlicePlan(None);
+) -> SliceReadPlan {
+    if !*reference_only {
+        return SliceReadPlan(None);
     }
-    let planned = plan_create_projected_slice(host, catalog, action, effective_input);
+    let planned = plan_projected_slice(host, catalog, action, effective_input);
     if planned.is_none() {
         *reference_only = false;
     }
-    CreateSlicePlan(planned)
+    SliceReadPlan(planned)
 }
 
 /// Whether `ty` shares an inheritance family with any predicate-slice or
@@ -698,13 +763,13 @@ pub(super) fn overlaps_predicate_or_aggregate_type(
 /// Plan the projected precondition properties per slice entry (merged by
 /// canonical key across duplicate aliases) and confirm `host` can project every
 /// non-empty property set without metering unread classified columns.
-fn plan_create_projected_slice<H: CellHost + ?Sized>(
+fn plan_projected_slice<H: CellHost + ?Sized>(
     host: &H,
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     action: &ActionRoot,
     effective_input: &JsonObject,
 ) -> Option<Vec<Option<Vec<String>>>> {
-    let by_alias = create_precondition_alias_reads(catalog, action)?;
+    let by_alias = precondition_alias_reads(catalog, action)?;
     let model = crate::CommitModel::new(catalog);
     let mut by_canonical: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
     let mut entry_canonicals: Vec<Option<(&SliceDeclaration, FactKey)>> =

@@ -683,25 +683,14 @@ mod tests {
             .into_iter()
             .filter(|e| e.event.get("type").and_then(V::as_str) == Some("marking.revealed"))
             .map(|e| {
-                let actor = e
-                    .event
-                    .get("actor")
-                    .and_then(V::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let object = e
-                    .event
-                    .get("key")
-                    .and_then(V::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let property = e
-                    .event
-                    .get("property")
-                    .and_then(V::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                (actor, object, property)
+                let field = |key| {
+                    e.event
+                        .get(key)
+                        .and_then(V::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                (field("actor"), field("key"), field("property"))
             })
             .collect()
     }
@@ -992,11 +981,9 @@ mod tests {
         assert!(
             matches!(
                 *err,
-                ActionRefusal::Decision(DecisionRefusal::Host(
-                    CellError::MarkingDeclassificationInvalid(_)
-                ))
+                ActionRefusal::Decision(DecisionRefusal::ClassifiedLinkMutation)
             ),
-            "expected MarkingDeclassificationInvalid, got {err:?}"
+            "expected classified link refusal, got {err:?}"
         );
         assert_eq!(cell.store().read().dump().expect("dump after"), before);
     }

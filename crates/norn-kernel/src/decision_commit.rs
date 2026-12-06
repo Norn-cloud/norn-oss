@@ -1915,6 +1915,9 @@ pub enum DecisionRefusal<X> {
     /// ID-STABLE-1: a deleted identity needs explicit governed restoration.
     #[error("{message}", message = norn_checker::IDENTITY_REUSE_MESSAGE)]
     IdentityReuse,
+    /// A visible link mutation would disclose classified decision inputs.
+    #[error("link mutation requires unclassified decision inputs")]
+    ClassifiedLinkMutation,
     /// ID-UNIQUE-1: commit refused a normalized business-key collision.
     #[error("{code}: normalized key {owner}/{key} collides", code = norn_checker::IDENTITY_COLLISION)]
     IdentityCollision {
@@ -2212,6 +2215,7 @@ impl<X> DecisionRefusal<X> {
             Self::SourceOwnedTarget { .. } => "decision.source_owned_target",
             Self::ObjectMissing { .. } => "decision.object_missing",
             Self::ObjectExists { .. } => "decision.object_exists",
+            Self::ClassifiedLinkMutation => "commit.classified_link_mutation",
             Self::IdentityReuse => norn_checker::IDENTITY_REUSE,
             Self::IdentityCollision { .. } => norn_checker::IDENTITY_COLLISION,
             Self::LifecyclePropertySet { .. } => lifecycle_codes::DIRECT_WRITE,
@@ -2267,7 +2271,8 @@ impl<X> DecisionRefusal<X> {
             Self::InvariantViolation { key, .. }
             | Self::NotFromState { key, .. }
             | Self::GuardError { key, .. } => Some(key.as_ref()),
-            Self::IdentityReuse
+            Self::ClassifiedLinkMutation
+            | Self::IdentityReuse
             | Self::IdentityCollision { .. }
             | Self::AtomicDeliveryBoundary { .. }
             | Self::ReadOnlyWorld
@@ -2290,6 +2295,7 @@ impl<X> DecisionRefusal<X> {
             return Self::InvalidOutput { reason };
         }
         match error {
+            CommitError::ClassifiedLinkMutation => Self::ClassifiedLinkMutation,
             CommitError::IdentityReuse => Self::IdentityReuse,
             CommitError::AtomicBoundary { key } => Self::AtomicBoundary { key },
             AtomicDeliveryBoundary { consumed } => Self::AtomicDeliveryBoundary { consumed },
@@ -2307,7 +2313,11 @@ impl<X> DecisionRefusal<X> {
                 field,
                 actual_bytes,
                 max_bytes,
-            } => Self::commit_identifier_refusal(field, actual_bytes, max_bytes),
+            } => Self::IdentifierTooLong {
+                field,
+                actual_bytes,
+                max_bytes,
+            },
             CommitError::ImmutableObject { key } => Self::InvalidOutput {
                 reason: format!("{key} is immutable"),
             },
@@ -2429,7 +2439,8 @@ impl<X> DecisionRefusal<X> {
             CommitError::LinkRequired { parent, link } => {
                 Some(format!("{parent} has no required link {link}"))
             }
-            CommitError::IdentityReuse
+            CommitError::ClassifiedLinkMutation
+            | CommitError::IdentityReuse
             | CommitError::AtomicBoundary { .. }
             | CommitError::AtomicDeliveryBoundary { .. }
             | CommitError::Law { .. }
@@ -2465,18 +2476,6 @@ impl<X> DecisionRefusal<X> {
         format!(
             "link targets for {source_key} -{link}-> exceed the {max} item/byte limit ({actual})"
         )
-    }
-
-    fn commit_identifier_refusal(
-        field: &'static str,
-        actual_bytes: usize,
-        max_bytes: usize,
-    ) -> Self {
-        Self::IdentifierTooLong {
-            field,
-            actual_bytes,
-            max_bytes,
-        }
     }
 
     fn commit_invariant_refusal(

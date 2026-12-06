@@ -13,7 +13,7 @@ use crate::decision_commit::{FactSlice, TypeCatalog};
 use crate::limits::SliceMeter;
 
 use super::host_failure;
-use super::receipt::SliceReadMode;
+use super::receipt::{SliceReadMode, patch_read_properties};
 use super::types::{
     ActionAuthorizer, ActionCall, ActionParameterPin, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, ActionReferenceReads, ActionRefusal,
@@ -34,17 +34,20 @@ fn reference_action(
     else {
         return false;
     };
-    let patch = matches!(write_mode, UpsertWriteMode::Upsert);
+    let patch = matches!(
+        write_mode,
+        UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly
+    );
     authorizer.supports_action_reference_lineage(action)
         && matches!(
             write_mode,
-            UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert
+            UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly
         )
         && action.commands.is_empty()
         && action.synchronous_rule.is_none()
         && (!patch || action.aggregates.is_empty())
         && norn_expr::schema::first_slice_derivation_index(action).is_none()
-        && !action.slice.is_empty()
+        && (patch || !action.slice.is_empty())
         && (!patch
             || (action.create_links.is_empty()
                 && action.quantity_effect.is_none()
@@ -75,52 +78,6 @@ fn reference_action(
         })
 }
 
-fn patch_read_properties(
-    catalog: &TypeCatalog<'_>,
-    action: &ActionRoot,
-    target: &FactKey,
-) -> Option<Vec<String>> {
-    let effective = catalog.effective_type(&target.object_type)?;
-    let mut properties = BTreeSet::new();
-    for expression in &action.preconditions {
-        for path in norn_expr::expression_read_paths(&expression.0, "slice").ok()? {
-            let [alias, property] = path.as_slice() else {
-                return None;
-            };
-            if !action.slice.iter().any(|entry| entry.name == *alias) {
-                return None;
-            }
-            effective.property(property)?;
-            properties.insert(property.clone());
-        }
-    }
-    for invariant in catalog.invariants(&target.object_type).ok()? {
-        for path in
-            norn_expr::expression_read_paths(invariant.invariant.expression.as_str(), "self")
-                .ok()?
-        {
-            let [property] = path.as_slice() else {
-                return None;
-            };
-            effective.property(property)?;
-            properties.insert(property.clone());
-        }
-    }
-    for property in &effective.properties {
-        if !property.is_computed()
-            && matches!(
-                &property.kind,
-                norn_checker::EffectiveKind::Base(
-                    norn_ir::PropertyType::Date {} | norn_ir::PropertyType::Timestamp { .. }
-                )
-            )
-        {
-            properties.insert(property.id.as_str().to_owned());
-        }
-    }
-    Some(properties.into_iter().collect())
-}
-
 pub(super) fn reference_read_proof<E, C, I>(
     catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
@@ -143,11 +100,21 @@ pub(super) fn reference_read_proof<E, C, I>(
     let patch = matches!(
         action.effect_program,
         Some(ActionEffectProgram::UpsertInputObject {
-            write_mode: UpsertWriteMode::Upsert,
+            write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
             ..
         })
     );
-    if patch && !commit.predicate_reads.is_empty() {
+    if patch
+        && (!commit.predicate_reads.is_empty()
+            || commit
+                .reads
+                .iter()
+                .any(|r| r.expected.0 != 0 && r.key != *target)
+            || !commit
+                .writes
+                .iter()
+                .any(|w| w.key == *target && w.expected.0 != 0))
+    {
         return None;
     }
     let model = crate::CommitModel::new(catalog);
@@ -678,7 +645,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
     let reserved_bytes = meter.bytes();
     let mut reference_only = context.host.supports_reference_reads()
         && reference_action(catalog, call.action, context.authorizer, action_target);
-    let read_plan = super::receipt::prepare_create_slice_plan(
+    let read_plan = super::receipt::prepare_slice_plan(
         context.host,
         catalog,
         call.action,
@@ -730,6 +697,9 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         limits,
         ..
     } = state;
+    if reference_only {
+        restore_projected_patch_target(call.action, &mut facts, action_target, target_state)?;
+    }
     reconcile_action_target_snapshot::<H::Error>(catalog, &mut facts, action_target, target_state)?;
 
     let actual_bytes = norn_ir::canonical::canonical_json_of(&values)
@@ -809,6 +779,41 @@ fn load_action_aggregates<H: CellHost + ?Sized>(
         values.insert(aggregate.name.clone(), value);
     }
     Ok(values)
+}
+
+/// Replace a projected expression operand with the complete authorized row
+/// used to construct the write, after verifying the slice observed the same version.
+fn restore_projected_patch_target<X>(
+    action: &ActionRoot,
+    facts: &mut FactSlice,
+    action_target: &FactKey,
+    target_state: &FactState,
+) -> Result<(), ActionRefusal<X>> {
+    if matches!(
+        action.effect_program,
+        Some(ActionEffectProgram::UpsertInputObject {
+            write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
+            ..
+        })
+    ) && let Some(observed) = facts.get_mut(action_target)
+    {
+        if observed.version != target_state.version
+            || !observed
+                .values
+                .as_ref()
+                .zip(target_state.values.as_ref())
+                .is_some_and(|(projected, full)| {
+                    projected.iter().all(|(k, v)| full.get(k) == Some(v))
+                })
+        {
+            return Err(ActionRefusal::StalePreconditionRead {
+                key: action_target.clone(),
+                link: None,
+            });
+        }
+        observed.clone_from(target_state);
+    }
+    Ok(())
 }
 
 /// Reconciles a declared slice read of the action target with the separately

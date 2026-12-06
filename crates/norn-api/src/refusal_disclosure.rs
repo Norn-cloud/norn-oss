@@ -34,6 +34,9 @@ where
     fn read(&self, request: &crate::authz::ReadRequest<'_>) -> Result<(), Refusal> {
         self.inner.read(request)
     }
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        self.inner.supports_action_reference_lineage(action)
+    }
     fn action(
         &self,
         request: &norn_kernel::ActionAuthzRequest<'_>,

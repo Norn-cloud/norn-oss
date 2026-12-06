@@ -349,7 +349,8 @@ impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
                 self.recorder.record_law_violation(id.as_str());
             }
             Err(
-                CommitError::IdentityReuse
+                CommitError::ClassifiedLinkMutation
+                | CommitError::IdentityReuse
                 | CommitError::IdentityCollision { .. }
                 | CommitError::AtomicBoundary { .. }
                 | CommitError::AtomicDeliveryBoundary { .. }

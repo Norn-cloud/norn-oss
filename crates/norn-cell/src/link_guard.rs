@@ -934,24 +934,10 @@ pub(crate) fn check_link_read_markings(
     links: &[LinkChange],
     read_markings: &BTreeSet<String>,
 ) -> Result<(), CellError> {
-    let Some(first) = links.first() else {
-        return Ok(());
-    };
-    if read_markings.is_empty() {
-        return Ok(());
+    if !links.is_empty() && !read_markings.is_empty() {
+        return Err(CellError::ClassifiedLinkMutation);
     }
-    if read_markings.contains("norn.unknown-lineage") {
-        return Err(CellError::MarkingDeclassificationInvalid(
-            "link mutation refused: decision read inputs have unknown classification lineage"
-                .to_owned(),
-        ));
-    }
-    let link_name = match first {
-        LinkChange::Add { link, .. } | LinkChange::Remove { link, .. } => link.as_str(),
-    };
-    Err(CellError::MarkingDeclassificationInvalid(format!(
-        "link `{link_name}` cannot materialize under classified read inputs without per-link classification disclosure gating"
-    )))
+    Ok(())
 }
 
 /// Run an action-authorized predicate read so EVERY matched row in the bounded
