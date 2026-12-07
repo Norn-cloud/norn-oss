@@ -3,13 +3,14 @@
 //! its canonical text and receipt, and the projected model. Cell
 //! provisioning and flow installs run this one path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::refusal::RefusalDiagnostic;
-use norn_cell::Model;
+use norn_cell::{Model, model::ModelDefinitionSnapshot};
 use norn_checker::{EntityArtifactSetContext, ReceiptSources};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, ResourceLimitProfile, RuntimeValue};
 use norn_ui_checker::check_artifact_set_with_receipt;
+use serde::Deserialize as _;
 
 pub use norn_checker::admission_analysis::scope_reports;
 
@@ -169,10 +170,24 @@ fn encode_artifact_value(artifact: &ArtifactEnvelope) -> Result<RuntimeValue, Ke
         })
 }
 
-fn admit_with(
+/// Validate the submitted artifacts and issue a receipt pinning them as base.
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+pub(crate) fn admit_initial_base(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<AdmittedSet, KernelRefusal> {
+    if artifacts
+        .iter()
+        .any(|artifact| !is_reserved(&artifact.artifact_id))
+    {
+        check_partition(artifacts, |_, artifact| is_reserved(&artifact.artifact_id))?;
+    }
+    admit_with(artifacts, |_, _| true)
+}
+
+fn check_partition(
     artifacts: &[ArtifactEnvelope],
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
-) -> Result<AdmittedSet, KernelRefusal> {
+) -> Result<(norn_checker::receipt::CheckedArtifactSet, Vec<RuntimeValue>), KernelRefusal> {
     let mut base = Vec::new();
     let mut base_values = Vec::new();
     let mut candidate_values = Vec::new();
@@ -201,6 +216,14 @@ fn admit_with(
     if !checked.receipt.admitted {
         return Err(KernelRefusal::Refused(checked.diagnostics));
     }
+    Ok((checked, all_values))
+}
+
+fn admit_with(
+    artifacts: &[ArtifactEnvelope],
+    is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
+) -> Result<AdmittedSet, KernelRefusal> {
+    let (checked, all_values) = check_partition(artifacts, is_base)?;
     let model = kernel_model(artifacts)?;
     check_principal_catalog(artifacts, &model)?;
     let receipt = checked
@@ -293,21 +316,46 @@ pub fn check_principal_catalog(
 /// An entity root outside the supported profile, or a model that does not
 /// project.
 pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefusal> {
+    Model::from_snapshot(&kernel_snapshot(artifacts)?).map_err(|e| invalid("model")(&e))
+}
+
+fn kernel_snapshot(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<ModelDefinitionSnapshot, KernelRefusal> {
     let scope_findings = norn_checker::entity_scopes::check_entity_reference_scopes_all(artifacts);
     if !scope_findings.is_empty() {
         return Err(KernelRefusal::Refused(scope_findings));
     }
     let (mut objects, mut interfaces, mut properties) = (Vec::new(), Vec::new(), Vec::new());
     let mut extensions = Vec::new();
+    let mut path_equations = BTreeMap::new();
     for artifact in artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
     {
-        let root: EntityRoot = serde_json::to_value(artifact.payload.to_json_value())
-            .and_then(serde_json::from_value)
+        let payload = serde_json::to_value(artifact.payload.to_json_value())
             .map_err(|e| invalid(&artifact.artifact_id)(&e))?;
+        let root =
+            EntityRoot::deserialize(&payload).map_err(|e| invalid(&artifact.artifact_id)(&e))?;
         match root {
-            EntityRoot::V2(root) => objects.push(root.object_type),
+            EntityRoot::V2(root) => {
+                if let Some(equations) = payload
+                    .get("extensions")
+                    .and_then(|extensions| extensions.get(norn_ir::entity::PATH_EQUATIONS_SLOT))
+                {
+                    let equations =
+                        Vec::deserialize(equations).map_err(|e| invalid("path equations")(&e))?;
+                    if path_equations
+                        .insert(root.object_type.name.clone(), equations)
+                        .is_some()
+                    {
+                        return Err(KernelRefusal::Invalid(
+                            "duplicate path equation owner".into(),
+                        ));
+                    }
+                }
+                objects.push(root.object_type);
+            }
             EntityRoot::V2Interface(root) => interfaces.push(root.interface),
             EntityRoot::V2PropertyTypes(root) => properties.extend(root.property_types),
             EntityRoot::V2Markings(_) => {}
@@ -321,10 +369,18 @@ pub fn kernel_model(artifacts: &[ArtifactEnvelope]) -> Result<Model, KernelRefus
         }
     }
     Model::apply_extensions(&mut objects, extensions).map_err(|e| invalid("extensions")(&e))?;
-    Model::from_definitions_with_interfaces(&objects, &properties, &interfaces)
-        .map_err(|e| invalid("model")(&e))?
-        .with_governing_laws(artifacts)
-        .map_err(|e| invalid("governing laws")(&e))
+    Ok(ModelDefinitionSnapshot {
+        object_types: objects,
+        property_types: properties,
+        interfaces,
+        binding_indexes: Vec::new(),
+        law_artifacts: artifacts
+            .iter()
+            .filter(|artifact| artifact.kind() == ArtifactKind::Law)
+            .cloned()
+            .collect(),
+        path_equations,
+    })
 }
 
 /// HOST-REOPEN-1: the model a host serves `artifacts` under, as provisioning

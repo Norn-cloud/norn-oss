@@ -276,6 +276,8 @@ pub(crate) struct RetainedActions {
     pub(crate) guards: Vec<norn_kernel::TransitionGuard>,
     /// APPROVAL-REVISION-1: each action's definition digest, by action id.
     digests: BTreeMap<String, String>,
+    /// Effective contracts also bind the serving model, including its laws.
+    effective_digests: std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
 }
 /// The expression profile and type environment the retained admission
 /// receipt pins, which every retained writer is admitted under.
@@ -388,6 +390,7 @@ impl RetainedActions {
             actions,
             rules,
             digests,
+            effective_digests: std::sync::Mutex::default(),
         })
     }
 
@@ -486,6 +489,28 @@ pub(crate) fn effective_digest(
     model: &norn_cell::Model,
     catalog: &norn_kernel::TypeCatalog<'_>,
 ) -> Result<String, Refusal> {
+    let mut cached = admitted.effective_digests.lock().map_err(Refusal::host)?;
+    let model_hash = model.model_hash();
+    if let Some(digest) = cached
+        .get(model_hash)
+        .and_then(|actions| actions.get(&action.action_id))
+    {
+        return Ok(digest.clone());
+    }
+    let digest = hash_effective_contract(admitted, action, model, catalog)?;
+    cached
+        .entry(model_hash.to_owned())
+        .or_default()
+        .insert(action.action_id.clone(), digest.clone());
+    Ok(digest)
+}
+
+fn hash_effective_contract(
+    admitted: &RetainedActions,
+    action: &ActionRoot,
+    model: &norn_cell::Model,
+    catalog: &norn_kernel::TypeCatalog<'_>,
+) -> Result<String, Refusal> {
     let definition = admitted
         .digest(&action.action_id)
         .ok_or_else(|| Refusal::host("a retained action has no digest"))?;
@@ -503,15 +528,16 @@ pub(crate) fn effective_digest(
             )
         }))
         .collect();
+    let types: BTreeMap<_, _> = model
+        .object_types()
+        .map(|ty| (ty.name.as_str(), ty))
+        .collect();
     if every {
-        written.extend(model.object_types().map(|t| t.name.as_str().to_owned()));
+        written.extend(types.keys().copied().map(str::to_owned));
     }
     let mut pending: Vec<String> = written.iter().cloned().collect();
     while let Some(name) = pending.pop() {
-        if let Some(parent) = model
-            .object_types()
-            .find(|t| t.name.as_str() == name)
-            .and_then(|t| t.extends.as_ref())
+        if let Some(parent) = types.get(name.as_str()).and_then(|t| t.extends.as_ref())
             && written.insert(parent.as_str().to_owned())
         {
             pending.push(parent.as_str().to_owned());
@@ -520,7 +546,7 @@ pub(crate) fn effective_digest(
     let mut declarations = Vec::new();
     let mut laws = Vec::new();
     for name in &written {
-        let declaration = model.object_types().find(|t| t.name.as_str() == name);
+        let declaration = types.get(name.as_str()).copied();
         declarations.push((name, declaration));
         if declaration.is_some() {
             let governing = catalog

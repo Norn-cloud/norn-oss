@@ -782,10 +782,17 @@ pub fn fork_scenario<E: SqlEngine>(
                     .scenarios
                     .reserve(bytes)
                     .ok_or_else(fork_budget_exhausted)?;
-                let store = (forker.fork)(cell.store(), &id, &head).map_err(stale)?;
-                (forker.cap)(&store, bytes).map_err(Refusal::from_compute)?;
+                let host = host.scenario_host(
+                    &cell.store().read(),
+                    || {
+                        let store = (forker.fork)(cell.store(), &id, &head).map_err(stale)?;
+                        (forker.cap)(&store, bytes).map_err(Refusal::from_compute)?;
+                        Ok(store)
+                    },
+                    |command| command.payload.clone(),
+                )?;
                 World::Local {
-                    host: Box::new(host.scenario_host(store)?),
+                    host: Box::new(host),
                     _bytes: reservation,
                 }
             }

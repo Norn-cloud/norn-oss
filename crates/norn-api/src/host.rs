@@ -1,9 +1,11 @@
 //! One already-opened tenant cell shared by authorized transport adapters.
+mod definition_cache;
 mod dispute_resolve;
+use definition_cache::{CachedCatalog, CachedRetained};
 mod install_backfill;
 mod source_capture;
 use crate::{
-    action_admission::{RetainedActions, Serving},
+    action_admission::Serving,
     authz::{Authorizer, DenyAll, ReadCapability, ReadRequest, bind_result_authz, read_denied},
     refusal::Refusal,
     scope::{CellScope, ScopeQuery},
@@ -31,31 +33,14 @@ pub struct DevHost<E: SqlEngine> {
     waiting: std::sync::atomic::AtomicUsize,
     reads: RwLock<()>,
     pseudonyms: Option<crate::privacy::PseudonymKey>,
-    /// The marking catalog of the active definitions, keyed as
-    /// [`Self::retained`] is: by definitions identity and foreign-write
-    /// revision.
+    /// Catalog of declared markings, keyed by receipt and foreign-write revision.
     markings: Mutex<Option<CachedCatalog>>,
-    /// ADMIT-CACHE-1: the active definitions' verified retained
-    /// actions, keyed by their version and admission receipt digest and by
-    /// the store's foreign-write revision when they were verified. Filled
-    /// only by a verification this process ran ([`RetainedActions::load`]);
-    /// any other identity or revision misses and verifies again, and an
-    /// install clears it.
-    ///
-    /// [`RetainedActions::load`]: crate::action_admission::RetainedActions::load
+    /// ADMIT-CACHE-1: verified actions for the active receipt and foreign-write
+    /// revision. A model install clears the cache.
     retained: Mutex<Option<CachedRetained>>,
     pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
 }
-
-/// The definitions identity and its verified retained actions.
-type Retained = ((u64, String), Arc<RetainedActions>);
-/// A retained set paired with the foreign-write revision when it was verified.
-type CachedRetained = (u64, Retained);
-
-/// One marking catalog ([`DevHost::marking_catalog`]): the definitions
-/// identity and foreign-write revision it was read at, and the catalog.
-type CachedCatalog = (Option<(u64, String)>, u64, crate::privacy::MarkingCatalog);
 
 /// A read in progress ([`DevHost::reading`]): no load commits until it ends.
 pub struct Reading<'a> {
@@ -224,24 +209,6 @@ impl<E: SqlEngine> DevHost<E> {
         self.scenario
     }
 
-    pub(crate) fn scenario_host(&self, store: CellStore<E>) -> Result<Self, Refusal> {
-        let mut cell = ActionCell::new(store, self.scope.key(), |command| command.payload.clone())
-            .map_err(Refusal::host)?;
-        bind_result_authz(&mut cell, &self.scope, &self.authorizer);
-        Ok(Self {
-            scope: self.scope.clone(),
-            authorizer: Arc::clone(&self.authorizer),
-            definitions: RwLock::new(()),
-            cell: Mutex::new(Some(cell)),
-            waiting: std::sync::atomic::AtomicUsize::new(0),
-            reads: RwLock::new(()),
-            pseudonyms: self.pseudonyms.clone(),
-            markings: Mutex::new(None),
-            retained: Mutex::new(None),
-            scenarios: crate::scenarios::Registry::new(),
-            scenario: true,
-        })
-    }
     /// Supply the trusted server policy before sharing this host.
     #[must_use]
     pub fn with_authorizer(mut self, authorizer: impl Authorizer + 'static) -> Self {
@@ -273,111 +240,6 @@ impl<E: SqlEngine> DevHost<E> {
     /// PRIVACY-2: the trusted policy's `norn.reveal` decision.
     pub(crate) fn reveals(&self, actor: &str, marking_id: &str) -> bool {
         self.authorizer.reveal(actor, marking_id)
-    }
-    /// The marking catalog of the active definitions `reader` sees, with the
-    /// kernel's own markings, reused under the same definitions identity and
-    /// foreign-write revision as [`Self::retained`].
-    ///
-    /// Empty only when nothing needs projecting: the definitions declare no
-    /// marking and no object version, current or past, holds a label (one
-    /// bounded probe of each partial index). A cell that declares none but
-    /// holds labels (a `norn.RuleRun`'s kernel label, a declassified field's
-    /// earlier versions) gets the kernel's markings, so every read projects
-    /// and a label the catalog does not resolve withholds its field instead
-    /// of refusing the read (S2, S3).
-    ///
-    /// # Errors
-    /// A store failure.
-    pub(crate) fn marking_catalog(
-        &self,
-        reader: &norn_cell::StoreReader<'_, E>,
-    ) -> Result<crate::privacy::MarkingCatalog, Refusal> {
-        let foreign = reader
-            .database_revision()
-            .map_err(Refusal::host)?
-            .map(|(_local, foreign)| foreign);
-        let identity = reader
-            .active_definitions_identity()
-            .map_err(Refusal::host)?;
-        let catalog = {
-            let mut cached = self.markings.lock().map_err(Refusal::host)?;
-            match (foreign, cached.as_ref()) {
-                (Some(foreign), Some((at, seen, catalog)))
-                    if *at == identity && *seen == foreign =>
-                {
-                    std::sync::Arc::clone(catalog)
-                }
-                _ => {
-                    *cached = None;
-                    let (_version, catalog) = crate::privacy::catalog_of(reader)?;
-                    if let Some(foreign) = foreign {
-                        *cached = Some((identity, foreign, std::sync::Arc::clone(&catalog)));
-                    }
-                    catalog
-                }
-            }
-        };
-        if catalog.is_empty() && reader.stores_markings().map_err(Refusal::host)? {
-            return Ok(crate::privacy::built_in_catalog());
-        }
-        Ok(catalog)
-    }
-    /// ADMIT-CACHE-1: the verified retained actions of the active
-    /// definitions `reader` sees, with their identity, or `None` with nothing
-    /// installed. The receipt is verified against the retained set once per
-    /// definitions identity (version and receipt digest) and foreign-write
-    /// revision in this process; a call under the same identity and revision
-    /// reuses that verification, and a refused verification is never kept,
-    /// so the next call verifies again.
-    ///
-    /// The revision is the engine's count of commits by any other connection
-    /// or process (`PRAGMA data_version` on native SQLite; constant on an
-    /// engine that is its database's only writer), read before anything it
-    /// covers. This connection writes the retained tables only by an install,
-    /// which clears the cache ([`Self::model_changed`]). So an in-place edit
-    /// of the retained set or its receipt, with the digest column held
-    /// constant, misses here and is verified, and refused, exactly as a fresh
-    /// host would. An engine that offers no revision (inside a transaction)
-    /// verifies on every call and keeps nothing.
-    /// # Errors
-    /// The retained set does not verify, or a store failure.
-    pub(crate) fn retained(
-        &self,
-        reader: &norn_cell::StoreReader<'_, E>,
-    ) -> Result<Option<Retained>, Refusal> {
-        let foreign = reader
-            .database_revision()
-            .map_err(Refusal::host)?
-            .map(|(_local, foreign)| foreign);
-        let Some(identity) = reader
-            .active_definitions_identity()
-            .map_err(Refusal::host)?
-        else {
-            return Ok(None);
-        };
-        let mut cached = self.retained.lock().map_err(Refusal::host)?;
-        if let (Some(foreign), Some((seen, (at, actions)))) = (foreign, cached.as_ref())
-            && *at == identity
-            && *seen == foreign
-        {
-            return Ok(Some((identity, Arc::clone(actions))));
-        }
-        *cached = None;
-        let installed = reader
-            .installed_definitions(Some(identity.0))
-            .map_err(Refusal::host)?
-            .ok_or_else(|| Refusal::host("the active definitions are not retained"))?;
-        if installed.version != identity.0 || installed.receipt_sha256 != identity.1 {
-            return Err(Refusal::host("the active definitions changed while read"));
-        }
-        let retained = (
-            identity,
-            Arc::new(RetainedActions::load(&installed, self.scope())?),
-        );
-        if let Some(foreign) = foreign {
-            *cached = Some((foreign, retained.clone()));
-        }
-        Ok(Some(retained))
     }
     /// Physical scope, never taken from client claims.
     #[must_use]
@@ -1036,16 +898,48 @@ impl<E: SqlEngine> DevHost<E> {
         check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
         riding: &[norn_cell::retained::RetainedDefinitionChange],
     ) -> Result<InstalledDefinitionSet, Refusal> {
+        self.install_with_model(
+            input,
+            expected_version,
+            check,
+            riding,
+            |canonical, serving| {
+                if let Some(model) = candidate_model {
+                    check_reopens(&model, canonical, serving)?;
+                    Ok(model)
+                } else {
+                    reopen_model(canonical, serving)
+                }
+            },
+        )
+    }
+
+    /// Install a model already rebuilt from these canonical bytes during preflight.
+    pub(crate) fn install_reopened_definitions(
+        &self,
+        model: Model,
+        input: InstalledDefinitionInput,
+        expected_version: u64,
+        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        riding: &[norn_cell::retained::RetainedDefinitionChange],
+    ) -> Result<InstalledDefinitionSet, Refusal> {
+        self.install_with_model(input, Some(expected_version), check, riding, |_, _| {
+            Ok(model)
+        })
+    }
+
+    fn install_with_model(
+        &self,
+        input: InstalledDefinitionInput,
+        expected_version: Option<u64>,
+        check: impl FnOnce(&CellStore<E>) -> Result<(), Refusal>,
+        riding: &[norn_cell::retained::RetainedDefinitionChange],
+        model: impl FnOnce(&str, Serving) -> Result<Model, Refusal>,
+    ) -> Result<InstalledDefinitionSet, Refusal> {
         let _epoch = self.definition_write()?;
         let mut cell = self.cell()?;
         check(cell.store())?;
-        let serving = serves_actions(cell.store().model());
-        let candidate_model = if let Some(model) = candidate_model {
-            check_reopens(&model, &input.canonical_set, serving)?;
-            model
-        } else {
-            reopen_model(&input.canonical_set, serving)?
-        };
+        let candidate_model = model(&input.canonical_set, serves_actions(cell.store().model()))?;
         let installed = if riding.is_empty() {
             cell.install_definitions(candidate_model, input, expected_version)
         } else {
@@ -1060,6 +954,10 @@ impl<E: SqlEngine> DevHost<E> {
     /// caller holds, with the cell it just installed into.
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
         match self.retained.lock() {
+            Ok(mut cached) => *cached = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
+        match self.markings.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,
         }

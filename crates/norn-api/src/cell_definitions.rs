@@ -28,6 +28,8 @@
 //!   restarted host rebuilds from the retained set (HOST-REOPEN-1). A set
 //!   that is already the active one installs nothing (`unchanged`).
 
+mod disclosure;
+
 use std::collections::BTreeMap;
 
 use http::StatusCode;
@@ -377,38 +379,11 @@ fn admission_diagnostics(
     diagnostics
 }
 
-fn disclosure_catalog(
-    scope: &norn_ir::ScopeRef,
-    tenant: &[ArtifactEnvelope],
-    after_artifacts: &[ArtifactEnvelope],
-    same: &[String],
-) -> Option<norn_checker::EffectiveCatalog> {
-    tenant
-        .iter()
-        .any(|a| {
-            matches!(
-                a.kind(),
-                norn_ir::ArtifactKind::Entity
-                    | norn_ir::ArtifactKind::Derived
-                    | norn_ir::ArtifactKind::Mapping
-                    | norn_ir::ArtifactKind::SourceSchema
-            ) && !same.contains(&a.artifact_id)
-        })
-        .then(|| {
-            norn_checker::entity_scopes::ScopedView::bound(
-                scope,
-                after_artifacts,
-                &[],
-                &std::collections::BTreeSet::new(),
-            )
-            .into_catalog()
-        })
-}
-
 fn candidate<E: SqlEngine>(
     host: &DevHost<E>,
     body: &str,
     metrics: &[norn_ir::MetricDefinition],
+    include_advisory: bool,
 ) -> Result<(Candidate, Option<u64>, Approvals), Refusal> {
     let (mut request, tenant) = submission(host, body)?;
     let approvals = std::mem::take(&mut request.approvals);
@@ -432,23 +407,26 @@ fn candidate<E: SqlEngine>(
         kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
     let after_artifacts =
         kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
-    let diagnostics = admission_diagnostics(&tenant, &after_artifacts, &admitted);
     let (added, changed, same) = diff(&tenant, &before_artifacts)?;
-    let ripples = Some(crate::plan_ripples::compute(
-        &before_artifacts,
-        &after_artifacts,
-        &added,
-        &changed,
-    ));
-    let disclosure_catalog = disclosure_catalog(
-        &host.scope().as_scope_ref(),
-        &tenant,
-        &after_artifacts,
-        &same,
-    );
-    let (model, unchanged, new_object_types, next_version, checked_objects) = {
+    let diagnostics = if include_advisory {
+        admission_diagnostics(&tenant, &after_artifacts, &admitted)
+    } else {
+        Vec::new()
+    };
+    let ripples = include_advisory.then(|| {
+        crate::plan_ripples::compute(&before_artifacts, &after_artifacts, &added, &changed)
+    });
+    let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.store();
+        let disclosure_catalog = disclosure::disclosure_catalog(
+            store,
+            &host.scope().as_scope_ref(),
+            &tenant,
+            &after_artifacts,
+            &same,
+            metrics,
+        )?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics)?;
         let serving = serves_actions(store.model());
         let model = reopen_model(&admitted.canonical_set, serving)
@@ -479,7 +457,14 @@ fn candidate<E: SqlEngine>(
             .filter(|name| !served.contains(name))
             .map(str::to_owned)
             .collect();
-        (model, unchanged, new_object_types, next_version, checked)
+        (
+            model,
+            unchanged,
+            new_object_types,
+            next_version,
+            checked,
+            disclosure_catalog,
+        )
     };
     let upgrade = norn_checker::formal::check_upgrade(
         &before_artifacts,
@@ -553,7 +538,6 @@ fn riding<E: SqlEngine>(
     approvals: &Approvals,
     signed_at: Option<u64>,
 ) -> Result<Vec<crate::definition_routes::RidingApproval>, Refusal> {
-    let actions = set_action_specs(&candidate.admitted.canonical_set)?;
     let mut ids = std::collections::BTreeSet::new();
     let mut gated = std::collections::BTreeSet::new();
     for (index, request) in approvals.iter().enumerate() {
@@ -570,6 +554,10 @@ fn riding<E: SqlEngine>(
     }
     let retained_gated =
         crate::approval_definitions::gated_except(host, &|other| ids.contains(other))?;
+    if approvals.is_empty() && retained_gated.is_empty() {
+        return Ok(Vec::new());
+    }
+    let actions = set_action_specs(&candidate.admitted.canonical_set)?;
     for action_id in &retained_gated {
         if actions.get(action_id).copied().unwrap_or(false) {
             return Err(refused(vec![RefusalDiagnostic::error(
@@ -742,7 +730,7 @@ pub fn plan_definitions_with_metrics<E: SqlEngine>(
     body: &str,
 ) -> Result<DefinitionsPlan, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, _expected, approvals) = candidate(host, body, metrics)?;
+    let (candidate, _expected, approvals) = candidate(host, body, metrics, true)?;
     let approvals = riding(host, actor, kinds, &candidate, &approvals, None)?;
     let mut plan = candidate.plan;
     with_approvals(&mut plan, &approvals);
@@ -908,8 +896,25 @@ pub fn apply_definitions_with_metrics<E: SqlEngine>(
     body: &str,
     now_ms: u64,
 ) -> Result<DefinitionsApplied, Refusal> {
+    apply_definitions_internal(host, scope, actor, kinds, metrics, body, now_ms, true)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the apply route and its advisory mode"
+)]
+pub(crate) fn apply_definitions_internal<E: SqlEngine>(
+    host: &DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+    kinds: &DefinitionKinds,
+    metrics: &[norn_ir::MetricDefinition],
+    body: &str,
+    now_ms: u64,
+    include_advisory: bool,
+) -> Result<DefinitionsApplied, Refusal> {
     crate::definition_routes::authorize(host, scope, actor, Operation::WriteDefinitions)?;
-    let (candidate, expected, approvals) = candidate(host, body, metrics)?;
+    let (candidate, expected, approvals) = candidate(host, body, metrics, include_advisory)?;
     let input = install_input(&candidate.admitted, &candidate.active, now_ms);
     let approvals = riding(
         host,
@@ -950,10 +955,10 @@ pub fn apply_definitions_with_metrics<E: SqlEngine>(
             plan,
         });
     }
-    let installed = host.install_definitions_with(
-        Some(model),
+    let installed = host.install_reopened_definitions(
+        model,
         input,
-        Some(expected),
+        expected,
         |store| kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref(), metrics),
         &changes,
     )?;
