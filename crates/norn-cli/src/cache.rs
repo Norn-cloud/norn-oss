@@ -309,3 +309,73 @@ where
     }
     Ok(report)
 }
+
+static SNAPSHOT_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) struct SnapshotEntry {
+    meta: Entry,
+    sqlite_path: PathBuf,
+}
+
+impl SnapshotEntry {
+    pub(crate) fn new(stage: &'static str, inputs: impl Serialize) -> Option<Self> {
+        let meta = Entry::new(stage, inputs)?;
+        let sqlite_path = meta.path.with_extension("sqlite");
+        Some(Self { meta, sqlite_path })
+    }
+
+    pub(crate) fn try_open<T>(&self, open: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+        let opened = self.verified_path().and_then(open);
+        stats(self.meta.stage, |stats| {
+            if opened.is_some() {
+                stats.hits = stats.hits.saturating_add(1);
+            } else {
+                stats.misses = stats.misses.saturating_add(1);
+            }
+        });
+        opened
+    }
+
+    fn verified_path(&self) -> Option<&Path> {
+        let expected_sha: String = self.meta.read_checked()?;
+        let meta = fs::symlink_metadata(&self.sqlite_path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_ENTRY_BYTES {
+            return None;
+        }
+        let bytes = fs::read(&self.sqlite_path).ok()?;
+        (sha256_hex(&bytes) == expected_sha).then_some(self.sqlite_path.as_path())
+    }
+
+    pub(crate) fn save(&self, write_snapshot: impl FnOnce(&Path) -> Result<(), ()>) {
+        let Some(parent) = self.sqlite_path.parent() else {
+            return;
+        };
+        if create_private_dir(parent).is_err() {
+            return;
+        }
+        let Some(name) = self.sqlite_path.file_name().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let seq = SNAPSHOT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        let saved = write_snapshot(&tmp_path).is_ok();
+        if !saved {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        }
+        let Ok(bytes) = fs::read(&tmp_path) else {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        };
+        if u64::try_from(bytes.len()).is_err_or(|len| len > MAX_ENTRY_BYTES) {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        }
+        let digest = sha256_hex(&bytes);
+        if fs::rename(&tmp_path, &self.sqlite_path).is_ok() {
+            self.meta.write(&digest);
+        } else {
+            drop(fs::remove_file(&tmp_path));
+        }
+    }
+}

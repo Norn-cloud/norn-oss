@@ -242,6 +242,34 @@ impl LocalCell {
         Self::open_engine(engine, scope, clock_ms, packs, responder)
     }
 
+    #[cfg(feature = "scenario-harness")]
+    fn reopen_in_memory_answering(
+        src: &Path,
+        scope: CellScope,
+        clock_ms: u64,
+        responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
+    ) -> Result<Self, Refusal> {
+        Self::validate_scope(&scope)?;
+        let engine = NativeEngine::open_in_memory_from_file(src).map_err(Refusal::host)?;
+        let Some(active) = CellStore::read_active_definitions(&engine).map_err(Refusal::host)?
+        else {
+            return Err(Refusal::host(
+                "cached scenario snapshot has no active definitions",
+            ));
+        };
+        let retained =
+            kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+        let model = kernel_set::serving_model_installed(&retained, &active.model_hash)
+            .map_err(Refusal::host)?;
+        let store = CellStore::from_engine(engine, model).map_err(Refusal::host)?;
+        let host = DevHost::from_store(store, scope, responder)?;
+        Self::from_host(host, clock_ms)
+    }
+
+    fn validate_scope(scope: &CellScope) -> Result<(), Refusal> {
+        scope.admit(Some(&scope.org_id), Some(&scope.environment_id))
+    }
+
     /// Boot or reopen a file-backed `SQLite` local cell at `db_path` for `scope`.
     ///
     /// # Errors
@@ -264,7 +292,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
-        scope.admit(Some(&scope.org_id), Some(&scope.environment_id))?;
+        Self::validate_scope(&scope)?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
         let host = DevHost::from_store(store, scope.clone(), responder)?;

@@ -482,7 +482,7 @@ impl SqlEngine for NoEngine {
 #[cfg(feature = "native")]
 #[derive(Debug)]
 pub struct NativeEngine {
-    conn: rusqlite::Connection,
+    pub(crate) conn: rusqlite::Connection,
     user_sql: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set only inside [`SqlEngine::definition_writes`]: the retained
     /// definitions are writable while it is.
@@ -559,7 +559,7 @@ impl NativeEngine {
         Self::configured(conn)
     }
 
-    fn configured(mut conn: rusqlite::Connection) -> Result<Self, CellError> {
+    pub(crate) fn configured(mut conn: rusqlite::Connection) -> Result<Self, CellError> {
         use rusqlite::config::DbConfig;
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         use std::sync::Arc;

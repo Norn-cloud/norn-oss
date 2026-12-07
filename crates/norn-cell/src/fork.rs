@@ -358,6 +358,17 @@ impl<E: ForkEngine> CellStore<E> {
     }
 }
 
+#[cfg(feature = "native")]
+impl CellStore<crate::NativeEngine> {
+    /// Copy this committed store to a standalone SQLite snapshot file at `dest`.
+    ///
+    /// # Errors
+    /// Refuses while a transaction is open, or on SQLite backup failure.
+    pub fn backup_to_file(&self, dest: &std::path::Path) -> Result<(), CellError> {
+        self.conn.backup_to_file(dest)
+    }
+}
+
 impl<E: SqlEngine> CellStore<E> {
     pub fn fork_pin_for(&self, world: &str, base: &LedgerHead) -> Result<ForkPin, CellError> {
         self.persist_pending_fence();

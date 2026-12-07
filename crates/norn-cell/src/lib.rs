@@ -50,6 +50,8 @@ mod definition_scope;
 pub mod due_retry;
 pub mod engine;
 pub mod engine_release;
+#[cfg(feature = "native")]
+mod engine_snapshot;
 pub mod error;
 pub mod export;
 mod export_evidence;

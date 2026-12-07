@@ -101,13 +101,17 @@ impl CheckPolicy {
 /// obligation analysis so invalid envelopes and zero-CI refusals keep their
 /// exact shape.
 fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(String, bool), String> {
-    let report = norn_checker_wasm::check_artifact_set_json(artifacts_json, context_json)
-        .map_err(|error| error.to_string())?;
+    let report = {
+        let _stage = crate::cache::stage("checker_admit");
+        norn_checker_wasm::check_artifact_set_json(artifacts_json, context_json)
+            .map_err(|error| error.to_string())?
+    };
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(Value::as_bool) == Some(true);
     if !admitted {
         return Ok((report, false));
     }
+    let _advisory = crate::cache::stage("checker_advisory");
     let artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: Value = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
@@ -125,22 +129,41 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
         .transpose()
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
-    let obligations =
-        match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json).and_then(
-            |json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()),
-        ) {
-            Ok(summary) => summary,
-            Err(error) => serde_json::json!({
-                "format": norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT,
-                "status": "unavailable",
-                "reason": error,
-                "totalGoals": 0,
-                "byKind": {},
-                "goals": [],
-                "truncated": false,
-            }),
-        };
+    let (verification, obligations, red_team) = std::thread::scope(|scope| {
+        let obligations_task = scope.spawn(|| {
+            match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json)
+                .and_then(|json| {
+                    serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
+                }) {
+                Ok(summary) => summary,
+                Err(error) => serde_json::json!({
+                    "format": norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT,
+                    "status": "unavailable",
+                    "reason": error,
+                    "totalGoals": 0,
+                    "byKind": {},
+                    "goals": [],
+                    "truncated": false,
+                }),
+            }
+        });
+        let red_team_task = scope.spawn(|| {
+            norn_checker_wasm::analyze_red_team_json(artifacts_json)
+                .map_err(|error| error.to_string())
+                .and_then(|json| {
+                    serde_json::from_str::<Value>(&json).map_err(|error| error.to_string())
+                })
+        });
+        let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
+        let obligations = obligations_task
+            .join()
+            .unwrap_or_else(|_| Value::Null);
+        let red_team = red_team_task
+            .join()
+            .unwrap_or_else(|_| Err("red-team analysis worker panicked".to_owned()));
+        (verification, obligations, red_team)
+    });
+    let red_team = red_team?;
     if let Some(object) = value.as_object_mut() {
         let single_scope_checks = match verification.as_slice() {
             [only] => only.get("checks").and_then(Value::as_object),
@@ -153,36 +176,43 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
                 }
             }
         } else {
+            let (structural, anchoring, ontology_lint) = std::thread::scope(|scope| {
+                let anchoring = scope.spawn(|| {
+                    norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
+                        .map_err(|e| e.to_string())
+                });
+                let ontology_lint = scope.spawn(|| {
+                    norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
+                        .map_err(|e| e.to_string())
+                });
+                let structural = norn_checker_wasm::analyze_structural_with_context_json(
+                    artifacts_json,
+                    context_json,
+                )
+                .map_err(|e| e.to_string());
+                (
+                    structural,
+                    anchoring
+                        .join()
+                        .unwrap_or_else(|_| Err("anchoring analysis worker panicked".to_owned())),
+                    ontology_lint.join().unwrap_or_else(|_| {
+                        Err("ontology-lint analysis worker panicked".to_owned())
+                    }),
+                )
+            });
             for (name, report) in [
-                (
-                    "structural",
-                    norn_checker_wasm::analyze_structural_with_context_json(
-                        artifacts_json,
-                        context_json,
-                    ),
-                ),
-                (
-                    "anchoring",
-                    norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json),
-                ),
-                (
-                    "ontologyLint",
-                    norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json),
-                ),
+                ("structural", structural),
+                ("anchoring", anchoring),
+                ("ontologyLint", ontology_lint),
             ] {
-                let report = report.map_err(|e| e.to_string())?;
+                let report = report?;
                 object.insert(
                     name.into(),
                     serde_json::from_str(&report).map_err(|e| e.to_string())?,
                 );
             }
         }
-        let red_team = norn_checker_wasm::analyze_red_team_json(artifacts_json)
-            .map_err(|error| error.to_string())?;
-        object.insert(
-            "redTeam".into(),
-            serde_json::from_str(&red_team).map_err(|error| error.to_string())?,
-        );
+        object.insert("redTeam".into(), red_team);
         object.insert("obligations".into(), obligations);
         object.insert("verification".into(), Value::Array(verification));
     }
