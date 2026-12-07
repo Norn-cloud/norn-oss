@@ -528,9 +528,8 @@ pub fn get_object<E: SqlEngine>(
     }
     let catalog = host.marking_catalog(&reader)?;
     let markings = privacy::row_markings(&reader, &catalog, &row)?;
-    if markings.is_some()
-        && !object_disclosed(host, cell.store(), &actor, &catalog, (&row.object_type, &row.id))
-    {
+    let key = (&row.object_type, &row.id);
+    if markings.is_some() && !object_disclosed(host, cell.store(), &actor, &catalog, key) {
         return Err(not_found());
     }
     Ok(project_object(

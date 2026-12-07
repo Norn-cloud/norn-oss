@@ -592,7 +592,10 @@ fn collect_module_artifacts(
             failures.push(json!({ "file": source_path, "diagnostics": diagnostics }));
         }
         DefinitionsCompileOutcome::Ok(out) => {
-            let check_q = out.warnings.iter().any(|w| w.message.contains("Norn.question"));
+            let check_q = out
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("Norn.question"));
             let has_retained = collect_retained_questions(
                 cfg.checker,
                 cfg.program,

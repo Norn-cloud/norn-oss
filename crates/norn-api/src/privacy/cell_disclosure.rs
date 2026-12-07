@@ -68,7 +68,10 @@ pub(crate) fn object_disclosed<E: SqlEngine>(
         DisclosureRole::Read,
         actor_clearance(host, actor, catalog),
     );
-    matches!(store.governed(&authority).object(object_type, id), Ok(Some(_)))
+    matches!(
+        store.governed(&authority).object(object_type, id),
+        Ok(Some(_))
+    )
 }
 
 /// Check that every live cell-stored row of `object_type` passes the Cell-owned

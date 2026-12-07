@@ -38,7 +38,8 @@ type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 type Dump = std::collections::BTreeMap<String, Vec<String>>;
 const WORLD: &str = "main";
 const SCOPE: &str = "tenant/dev";
-const MODEL_DEF: &str = r#"{"name":"fixture.Marker","properties":[{"id":"label","type":{"kind":"text"}}]}"#;
+const MODEL_DEF: &str =
+    r#"{"name":"fixture.Marker","properties":[{"id":"label","type":{"kind":"text"}}]}"#;
 
 fn model() -> Model {
     let def = serde_json::from_str(MODEL_DEF).expect("definition");
@@ -180,10 +181,7 @@ fn two_lots(shared: bool) -> Request {
         pack.accounts.push(a);
     }
     let dst = if shared { "transit" } else { "transit2" };
-    let specs = [
-        (0, "fund2", "issuance", "lot2"),
-        (1, "ship2", "lot2", dst),
-    ];
+    let specs = [(0, "fund2", "issuance", "lot2"), (1, "ship2", "lot2", dst)];
     for (index, id, source, target) in specs {
         let mut t = pack.templates.get(index).expect("base template").clone();
         t.template_id = id.into();
@@ -226,7 +224,10 @@ fn verify_expiry(cell: &mut Host, due: u64) -> Result {
     assert!(cell.expire_quantity_due()?);
     assert!(!cell.expire_quantity_due()?);
     let last = cell.store().read().receipts()?.pop().expect("expiry");
-    assert!(matches!(last.body.consumed, Some(norn_cell::Consumption::Timer { .. })));
+    assert!(matches!(
+        last.body.consumed,
+        Some(norn_cell::Consumption::Timer { .. })
+    ));
     assert_eq!(last.body.logical_time, due);
     Ok(())
 }
@@ -310,7 +311,8 @@ fn reservation_history(tc: &TestCase) -> Result {
     Ok(())
 }
 
-const BAD_POST_RES: &str = r#"{"kind":"post_reservation","reservation_id":"hold","posting_id":"bad"}"#;
+const BAD_POST_RES: &str =
+    r#"{"kind":"post_reservation","reservation_id":"hold","posting_id":"bad"}"#;
 
 #[test]
 fn admission_boundaries_and_posting_history() -> Result {
@@ -327,7 +329,11 @@ fn admission_boundaries_and_posting_history() -> Result {
         refusals.push(reason(reject(&mut cell, req, id)?));
     }
     commit(&mut cell, settle("hold", Some("ship"), None), "ship")?;
-    refusals.push(reason(reject(&mut cell, settle("hold", None, None), "terminal")?));
+    refusals.push(reason(reject(
+        &mut cell,
+        settle("hold", None, None),
+        "terminal",
+    )?));
     commit(&mut cell, post(0, "receive", "receive", 65), "received")?;
     commit(&mut cell, post(0, "loss", "loss", 5), "loss")?;
     let mut balances = Vec::new();
@@ -339,7 +345,10 @@ fn admission_boundaries_and_posting_history() -> Result {
     let original = posting(&cell, "receive")?;
     commit(&mut cell, reverse("receive", "undo"), "undo")?;
     assert_eq!(posting(&cell, "receive")?, original);
-    assert_eq!(posting(&cell, "undo")?.expect("row").reverses.as_deref(), Some("receive"));
+    assert_eq!(
+        posting(&cell, "undo")?.expect("row").reverses.as_deref(),
+        Some("receive")
+    );
     for id in ["receive", "undo"] {
         refusals.push(reason(reject(&mut cell, reverse(id, "again"), "again")?));
     }
@@ -349,7 +358,11 @@ fn admission_boundaries_and_posting_history() -> Result {
     commit(&mut cell, settle("void", None, None), "release")?;
     cell.advance_to(LogicalTime::from_millis(10));
     for action in [Some("late"), None] {
-        refusals.push(reason(reject(&mut cell, settle("expire", action, None), "late")?));
+        refusals.push(reason(reject(
+            &mut cell,
+            settle("expire", action, None),
+            "late",
+        )?));
     }
     commit(&mut cell, expire("expire"), "expired")?;
     assert_eq!(balance(&cell, "lot")?, (30, 0));
@@ -445,7 +458,11 @@ fn projection_damage_refuses_without_repairing_the_file() -> Result {
         let engine = NativeEngine::open(&copy, StoreOptions::default())?;
         engine.execute_batch(damage)?;
         let snapshot = || -> Vec<_> {
-            let read = |t| engine.query(&format!("SELECT * FROM _norn_{t}"), &[]).expect(t);
+            let read = |t| {
+                engine
+                    .query(&format!("SELECT * FROM _norn_{t}"), &[])
+                    .expect(t)
+            };
             SNAP_TABLES.split('|').map(read).collect()
         };
         let before = snapshot();
@@ -458,7 +475,10 @@ fn projection_damage_refuses_without_repairing_the_file() -> Result {
             formats.push(name);
         } else {
             assert!(
-                matches!(err, CellError::Quantity(Refusal::Corrupt) | CellError::Json(_)),
+                matches!(
+                    err,
+                    CellError::Quantity(Refusal::Corrupt) | CellError::Json(_)
+                ),
                 "{name}: {err:?}"
             );
         }
@@ -494,7 +514,10 @@ fn verify_live_refusals(cell: &mut Host, name: &str, outcomes: [&CommitOutcome; 
             (original(reservation).clone(), "reserve"),
         ],
         "hold status object" => {
-            let raw = cell.store().read().quantity_reservation(WORLD, "stock", "r");
+            let raw = cell
+                .store()
+                .read()
+                .quantity_reservation(WORLD, "stock", "r");
             assert!(matches!(raw, Err(CellError::Json(_))));
             Vec::new()
         }
@@ -602,7 +625,11 @@ fn interrupted_commit(store: &mut CellStore, batch: &CommitBatch) -> Result {
             }
         });
         assert!(result.is_err(), "{point:?}");
-        assert_eq!(before == store.read().dump()?, point != Committed, "{point:?}");
+        assert_eq!(
+            before == store.read().dump()?,
+            point != Committed,
+            "{point:?}"
+        );
         store.read().verify_ledger()?;
     }
     Ok(())
@@ -623,7 +650,10 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
         json!({"type": "norn.cell.store/6"}),
         json!({"type": "norn.cell.store/6", "quantityBoundary": {"seq": 1, "commitSeq": 1}}),
     ];
-    let originals: Vec<_> = events.iter().map(|e| append_pre_pr_event(&path, e)).collect();
+    let originals: Vec<_> = events
+        .iter()
+        .map(|e| append_pre_pr_event(&path, e))
+        .collect();
     let mut store = open(&path)?;
     let mut legacy_handle = open(&path)?;
     let definition = batch("define", define());
@@ -631,7 +661,10 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
     let expected = store.read().dump()?;
     drop(store);
     let mut store = open(&path)?;
-    assert!(matches!(store.commit(&definition)?, CommitOutcome::Replayed(_)));
+    assert!(matches!(
+        store.commit(&definition)?,
+        CommitOutcome::Replayed(_)
+    ));
     assert_eq!(store.read().dump()?, expected);
     drop(store);
     let funding = fenced(&legacy_handle, post(0, "fund", "fund", 20));
@@ -641,13 +674,19 @@ fn quantity_upgrade_preserves_legacy_receipts_at_all_commit_seams() -> Result {
     let suffix = append_pre_pr_event(&path, &json!({"type": "quantity.transition"}));
     let mut cell = host(open(&path)?)?;
     for r in originals.iter().chain([&suffix]) {
-        assert_eq!(cell.store().read().receipt_at(r.body.commit_seq)?.as_ref(), Some(r));
+        assert_eq!(
+            cell.store().read().receipt_at(r.body.commit_seq)?.as_ref(),
+            Some(r)
+        );
     }
     assert_eq!(cell.store().read().quantity_version(WORLD, "stock")?, 2);
     let before = cell.store().read().dump()?;
     let event = json!({"type": "quantity.transition"});
     let refused = cell.commit_host_events_idempotently("reserved", vec![event]);
-    assert!(matches!(refused, Err(CellError::Quantity(Refusal::InvalidContract))));
+    assert!(matches!(
+        refused,
+        Err(CellError::Quantity(Refusal::InvalidContract))
+    ));
     assert_eq!(cell.store().read().dump()?, before);
     Ok(())
 }
@@ -675,12 +714,22 @@ fn same_vector_netting_requires_both_accounts_to_opt_in() -> Result {
         commit(&mut cell, def, "define")?;
         let before = cell.store().read().dump()?;
         if let Err(error) = commit(&mut cell, hold("circle", "circle", 10, 100), "circle") {
-            assert!(matches!(reason(error), Refusal::InsufficientAvailable { .. }));
+            assert!(matches!(
+                reason(error),
+                Refusal::InsufficientAvailable { .. }
+            ));
             assert_eq!(cell.store().read().dump()?, before);
             outcomes.push("short");
         } else {
-            assert_eq!([balance(&cell, "lot")?, balance(&cell, "transit")?], [(0, 0); 2]);
-            let err = reject(&mut cell, settle("circle", None, Some(10)), "unfunded remainder")?;
+            assert_eq!(
+                [balance(&cell, "lot")?, balance(&cell, "transit")?],
+                [(0, 0); 2]
+            );
+            let err = reject(
+                &mut cell,
+                settle("circle", None, Some(10)),
+                "unfunded remainder",
+            )?;
             assert!(matches!(reason(err), Refusal::InsufficientAvailable { .. }));
             commit(&mut cell, settle("circle", Some("finish"), None), "finish")?;
             cell.store().read().verify_ledger()?;
@@ -700,7 +749,11 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
     let mut other = pack.templates.last().expect("ship2").clone();
     other.legs.last_mut().expect("incoming").account_id = "transit2".into();
     for (template, parameter, suffix) in [(&mut sparse, "q1", ""), (&mut other, "q2", "2")] {
-        template.parameters.first_mut().expect("parameter").parameter_id = parameter.into();
+        template
+            .parameters
+            .first_mut()
+            .expect("parameter")
+            .parameter_id = parameter.into();
         for leg in &mut template.legs {
             leg.leg_id.push_str(suffix);
             leg.amount.terms.first_mut().expect("term").parameter_id = parameter.into();
@@ -720,9 +773,16 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
         replay(&mut cell, id, &outcome)?;
     }
     let rd = cell.store().read();
-    assert_eq!(rd.quantity_balance(WORLD, "stock", &key("transit"))?.version, 0);
+    assert_eq!(
+        rd.quantity_balance(WORLD, "stock", &key("transit"))?
+            .version,
+        0
+    );
     let pending = reject(&mut cell, hold("pending", "receive", 10, 100), "pending")?;
-    assert!(matches!(reason(pending), Refusal::InsufficientAvailable { .. }));
+    assert!(matches!(
+        reason(pending),
+        Refusal::InsufficientAvailable { .. }
+    ));
     let postings = [("one", 10, 0), ("two", 0, 10)].map(|(id, a, b)| {
         let mut req = post(0, id, "sparse", 10);
         let Op::Post { parameters, .. } = &mut req.operation else {
@@ -741,7 +801,10 @@ fn sparse_vectors_and_pending_incoming_preserve_disjoint_fences() -> Result {
         assert_eq!(req.balance_versions.len(), 2);
         commit(&mut cell, req, id)?;
     }
-    assert_eq!([balance(&cell, "lot")?, balance(&cell, "lot2")?], [(90, 20); 2]);
+    assert_eq!(
+        [balance(&cell, "lot")?, balance(&cell, "lot2")?],
+        [(90, 20); 2]
+    );
     assert!(serde_json::from_value::<LedgerFundingPolicy>(json!("implicit")).is_err());
     Ok(())
 }
@@ -766,7 +829,10 @@ fn declaration_limits_are_atomic_and_diagnostics_are_bounded() -> Result {
         *account_limit = n;
     };
     set_lim(&mut def, 99);
-    assert_eq!(reason(reject(&mut cell, def.clone(), "define")?), Refusal::InvalidContract);
+    assert_eq!(
+        reason(reject(&mut cell, def.clone(), "define")?),
+        Refusal::InvalidContract
+    );
     set_lim(&mut def, 100);
     let mut malformed = define();
     pack(&mut malformed).pack_id = "x".repeat(131_072);
@@ -778,13 +844,22 @@ fn declaration_limits_are_atomic_and_diagnostics_are_bounded() -> Result {
     assert_eq!(*code, diagnostic_codes::TOO_MANY_DIAGNOSTICS);
     assert!(serde_json::to_vec(&diags.diagnostics)?.len() <= MAX_LEDGER_DIAGNOSTIC_BYTES);
     assert!(norn_ir::canonical::canonical_json_of(&malformed)?.len() < 256 * 1024);
-    assert_eq!(reason(reject(&mut cell, malformed, "define")?), Refusal::InvalidContract);
+    assert_eq!(
+        reason(reject(&mut cell, malformed, "define")?),
+        Refusal::InvalidContract
+    );
     fund(&mut cell, def, 10)?;
     let canonical = partition("é", define());
     let noncanon = partition("e\u{301}", define());
-    assert_eq!(reason(reject(&mut cell, noncanon.clone(), "unicode")?), Refusal::InvalidContract);
+    assert_eq!(
+        reason(reject(&mut cell, noncanon.clone(), "unicode")?),
+        Refusal::InvalidContract
+    );
     let identity = commit(&mut cell, canonical, "unicode")?;
-    assert_eq!(reason(reject(&mut cell, noncanon, "unicode")?), Refusal::InvalidContract);
+    assert_eq!(
+        reason(reject(&mut cell, noncanon, "unicode")?),
+        Refusal::InvalidContract
+    );
     replay(&mut cell, "unicode", &identity)?;
     commit(&mut cell, partition("é", post(0, "new", "fund", 20)), "new")?;
     Ok(())
@@ -802,7 +877,11 @@ fn group(req: Request) -> QuantityBatch<Request> {
 }
 
 fn marker(id: &str) -> FactWrite {
-    let values = [("label".into(), norn_ir::RuntimeValue::String("atomic".into()))].into();
+    let values = [(
+        "label".into(),
+        norn_ir::RuntimeValue::String("atomic".into()),
+    )]
+    .into();
     FactWrite {
         key: FactKey::new("fixture.Marker", id),
         expected: FactVersion::ABSENT,
@@ -811,7 +890,8 @@ fn marker(id: &str) -> FactWrite {
 }
 
 const EFFECTS_JSON: &str = r#"[{"perform":{"id":"notify","generation":0,"idempotency_key":"notify","freshness":"append_only","deadline":null,"payload":"notify"}},{"schedule":{"id":"alarm","due":10,"payload":"alarm"}}]"#;
-const BEFORE_WRITE: &str = r#"[{"put":{"objectType":"fixture.Marker","key":"a","values":{"label":"before"}}}]"#;
+const BEFORE_WRITE: &str =
+    r#"[{"put":{"objectType":"fixture.Marker","key":"a","values":{"label":"before"}}}]"#;
 
 fn proposal() -> CellCommit<Value, String, String> {
     let mut commit = CellCommit::empty();
@@ -855,7 +935,10 @@ fn caller_intent_cannot_mask_changed_wire_fields() -> Result {
         let err = rejected_batch(&mut store, &batch)?;
         assert!(matches!(err, CellError::IdempotencyConflict(_)), "{field}");
     }
-    assert_eq!(store.commit(&input)?, CommitOutcome::Replayed(first.receipt().clone()));
+    assert_eq!(
+        store.commit(&input)?,
+        CommitOutcome::Replayed(first.receipt().clone())
+    );
     Ok(())
 }
 
@@ -865,19 +948,31 @@ fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
     let pair = group(define());
     let scalar = serde_json::to_string(&define())?;
     assert_eq!(serde_json::to_string(&single)?, scalar);
-    assert_eq!(serde_json::from_str::<QuantityBatch<Request>>(&scalar)?, single);
+    assert_eq!(
+        serde_json::from_str::<QuantityBatch<Request>>(&scalar)?,
+        single
+    );
     let pair_s = serde_json::to_string(&pair)?;
-    assert_eq!(serde_json::from_str::<QuantityBatch<Request>>(&pair_s)?, pair);
+    assert_eq!(
+        serde_json::from_str::<QuantityBatch<Request>>(&pair_s)?,
+        pair
+    );
     let definition = batch("define", pair);
     let foreign = CommitBatch {
         scope: "another/dev".into(),
         ..definition.clone()
     };
-    assert_eq!(reason(rejected_batch(store, &foreign)?), Refusal::InvalidContract);
+    assert_eq!(
+        reason(rejected_batch(store, &foreign)?),
+        Refusal::InvalidContract
+    );
     store.commit(&definition)?;
     let duplicate = batch("duplicate", QuantityBatch(vec![define(); 2]));
     for changed in [&foreign, &duplicate] {
-        assert_eq!(reason(rejected_batch(store, changed)?), Refusal::InvalidContract);
+        assert_eq!(
+            reason(rejected_batch(store, changed)?),
+            Refusal::InvalidContract
+        );
     }
     let complete = |store: &CellStore, group: QuantityBatch<Request>| {
         QuantityBatch(group.0.into_iter().map(|req| fenced(store, req)).collect())
@@ -891,7 +986,10 @@ fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
     let held = store.commit(&reserve)?;
     assert!(matches!(held, CommitOutcome::Replayed(_)));
     funding.logical_time = 6;
-    assert!(matches!(store.commit(&funding)?, CommitOutcome::Replayed(_)));
+    assert!(matches!(
+        store.commit(&funding)?,
+        CommitOutcome::Replayed(_)
+    ));
     let reqs = funding.quantity.as_mut().expect("quantity");
     reqs.0.first_mut().expect("first").operation = post(0, "fund", "fund", 11).operation;
     let err = rejected_batch(store, &funding)?;
@@ -902,14 +1000,19 @@ fn prepare_group(store: &mut CellStore) -> Result<CommitOutcome> {
 async fn export(store: &CellStore, path: &Path) -> Result<norn_cell::export::Exporter> {
     let mut exporter = norn_cell::export::Exporter::local(path)?;
     for seq in 1..=store.export_commit_count()? {
-        exporter.append(&store.export_record(seq)?.expect("record")).await?;
+        exporter
+            .append(&store.export_record(seq)?.expect("record"))
+            .await?;
     }
     Ok(exporter)
 }
 
 fn restore_dump(store: &CellStore, restored: bool) -> Result<Dump> {
     let mut dump = store.read().dump()?;
-    assert_eq!(store.perform_fence_generation("notify")?, restored.then_some(0));
+    assert_eq!(
+        store.perform_fence_generation("notify")?,
+        restored.then_some(0)
+    );
     if restored {
         for (table, marker) in [
             ("_norn_meta", r#"["restore:perform_fence:notify","0"]"#),
@@ -952,7 +1055,10 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
     assert!(matches!(stale, Err(CommitError::Conflict { key, .. }) if key == absence.key));
     proposal.reads.clear();
     let short = cell.commit_action_quantity(proposal.clone(), &postings, "ship");
-    assert!(matches!(short, Err(HostErr(CellError::Quantity(Short { .. })))));
+    assert!(matches!(
+        short,
+        Err(HostErr(CellError::Quantity(Short { .. })))
+    ));
     assert_eq!(cell.store().read().dump()?, before);
     let [a, b] = postings.as_mut_slice() else {
         unreachable!("two partitions")
@@ -960,14 +1066,20 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
     b.operation = a.operation.clone();
     let first = cell.commit_action_quantity(proposal.clone(), &postings, "ship")?;
     let committed = cell.store().read().dump()?;
-    assert_eq!(cell.commit_action_quantity(proposal.clone(), &postings, "ship")?, first);
+    assert_eq!(
+        cell.commit_action_quantity(proposal.clone(), &postings, "ship")?,
+        first
+    );
     assert_eq!(first.written.len(), 1);
     assert_eq!(cell.pending_commands()?.len(), 1);
     assert_eq!(cell.pending_timers()?.len(), 1);
     let mut altered = postings.clone();
     altered.reverse();
     let reordered = cell.commit_action_quantity(proposal.clone(), &altered, "ship");
-    assert!(matches!(reordered, Err(HostErr(CellError::IdempotencyConflict(_)))));
+    assert!(matches!(
+        reordered,
+        Err(HostErr(CellError::IdempotencyConflict(_)))
+    ));
     for req in &mut altered {
         req.operation = post(0, "competing", "ship", 6).operation;
     }
@@ -995,10 +1107,16 @@ async fn atomic_groups_fence_absences_and_replay_through_restore() -> Result {
         assert_eq!(store.read().next_timer_due()?, Some(10));
         assert!(store.read().due_quantity_timer(9)?.is_none());
         let older = batch("older", partition("other", define()));
-        assert_eq!(reason(rejected_batch(&mut store, &older)?), Refusal::ClockRegression);
+        assert_eq!(
+            reason(rejected_batch(&mut store, &older)?),
+            Refusal::ClockRegression
+        );
         let mut cell = host(store)?;
         assert_eq!(cell.now().as_millis(), 5);
-        assert_eq!(cell.commit_action_quantity(proposal.clone(), &postings, "ship")?, first);
+        assert_eq!(
+            cell.commit_action_quantity(proposal.clone(), &postings, "ship")?,
+            first
+        );
         replay(&mut cell, "pending", &reservation)?;
         cell.advance_to(LogicalTime::from_millis(10));
         verify_expiry(&mut cell, 10)?;

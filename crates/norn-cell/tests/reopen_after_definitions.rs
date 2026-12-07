@@ -12,112 +12,82 @@
 
 use super::builders::{install_input, put_row};
 use norn_cell::test_door::{
-    BatchBudgets, BatchFallbacks, BatchStatements, RECORD_READ_EVIDENCE_BYTES, TestCommit as _,
-    with_batch_budgets, with_batch_budgets_charged,
+    BatchBudgets, BatchFallbacks, BatchStatements, EVIDENCE_ROW_BYTES,
+    RECORD_READ_EVIDENCE_BYTES, TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
 };
-use std::{collections::BTreeMap, path::Path};
-
 use norn_cell::{
-    CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD, Model, RestoreError,
-    StoreOptions,
+    CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD as W, Model,
+    ObjectRecord as Row, RestoreError, StoreOptions, StoreReader as Rd,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue as Value};
 use norn_testkit::hegel::{Hegel, Settings, generators as gs};
-use serde_json::json;
+use serde_json::{Value as J, json};
+use std::{collections::BTreeMap, path::Path};
 
 const ITEM: &str = "install.Item";
 const SCOPE: &str = "org_demo/dev";
+const ITEM_PROPS: &str = r#"[{"id":"code","type":{"kind":"text"}},{"id":"note","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"tier","type":{"kind":"text"},"default":"standard"}]"#;
+const EMPTY_DIFF: &str = r#"{"added":[],"removed":[],"changed":[],"narrowing":[]}"#;
 
+fn j(s: &str) -> J {
+    serde_json::from_str(s).expect("json")
+}
 fn open(path: &Path, model: Model) -> CellStore {
     CellStore::open(path, model, StoreOptions::default()).expect("store")
 }
-
-fn install(store: &mut CellStore, model: &Model, set: &str, at: u64, previous: u64) {
+fn install(store: &mut CellStore, model: &Model, set: &str, at: u64, prev: u64) {
     store
-        .install_definitions(model.clone(), input(set, at), Some(previous), SCOPE)
+        .install_definitions(model.clone(), input(set, at), Some(prev), SCOPE)
         .expect("install definitions");
 }
-
 fn seeded(path: &Path, model: &Model, set: &str, at: u64) -> CellStore {
     let mut store = open(path, model.clone());
     store.bind("scope", SCOPE).expect("bind");
     install(&mut store, model, set, at, 0);
     store
 }
-
-fn item_row(read: &norn_cell::StoreReader<'_>, key: &str) -> norn_cell::ObjectRecord {
-    read.object(MAIN_WORLD, ITEM, key)
-        .expect("read")
-        .expect("row")
+fn item_row(read: &Rd<'_>, key: &str) -> Row {
+    read.object(W, ITEM, key).expect("read").expect("row")
 }
-
-fn assert_unproven<T: std::fmt::Debug>(result: Result<T, CellError>, label: &str, read: &str) {
+fn assert_unproven<T: std::fmt::Debug>(res: Result<T, CellError>, label: &str, read: &str) {
     assert!(
-        result.is_err_and(|err| matches!(err, CellError::UnprovenCorrection)),
+        res.is_err_and(|e| matches!(e, CellError::UnprovenCorrection)),
         "{label}: {read}"
     );
 }
-
-fn assert_unproven_item(
-    read: &norn_cell::StoreReader<'_>,
-    row: &norn_cell::ObjectRecord,
-    label: &str,
-) {
-    let key = &row.id;
-    assert_unproven(
-        read.observation_findings(MAIN_WORLD, ITEM, key),
-        label,
-        "findings",
-    );
-    assert_unproven(
-        read.observation_is_quarantined(MAIN_WORLD, row),
-        label,
-        "quarantine",
-    );
-    assert_unproven(
-        read.authoritative_object(MAIN_WORLD, ITEM, key),
-        label,
-        "authoritative object",
-    );
+fn assert_unproven_item(read: &Rd<'_>, row: &Row, label: &str) {
+    let k = &row.id;
+    assert_unproven(read.observation_findings(W, ITEM, k), label, "findings");
+    assert_unproven(read.observation_is_quarantined(W, row), label, "quarantine");
+    assert_unproven(read.authoritative_object(W, ITEM, k), label, "auth");
 }
 
-fn item(extra: &[serde_json::Value]) -> serde_json::Value {
-    let mut properties = vec![
-        json!({ "id": "code", "type": { "kind": "text" } }),
-        json!({ "id": "note", "type": { "kind": "text" }, "constraints": { "nullable": true } }),
-        json!({ "id": "tier", "type": { "kind": "text" }, "default": "standard" }),
-    ];
-    properties.extend(extra.iter().cloned());
-    json!({ "name": "install.Item", "properties": properties })
+fn item(extra: &[J]) -> J {
+    let mut props: Vec<J> = serde_json::from_str(ITEM_PROPS).expect("props");
+    props.extend(extra.iter().cloned());
+    json!({ "name": ITEM, "properties": props })
 }
-
-fn entity(definition: &serde_json::Value) -> serde_json::Value {
-    json!({
-        "irVersion": "0.1", "artifactId": "install.Item.entity", "kind": "entity", "namespace": "install", "name": "Item", "version": "0.1.0", "lifecycle": "draft",
-        "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
-        "provenance": { "source": "authoring_sdk", "sourcePath": "test" },
-        "payload": { "entityVersion": "2.0", "objectType": definition }
-    })
+fn entity(def: &J) -> J {
+    let mut e = j(
+        r#"{"irVersion":"0.1","artifactId":"install.Item.entity","kind":"entity","namespace":"install","name":"Item","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"test"},"payload":{"entityVersion":"2.0"}}"#,
+    );
+    e["payload"]["objectType"] = def.clone();
+    e
 }
-
-fn definitions(definition: &serde_json::Value) -> (Model, String) {
-    let typed: ObjectTypeDef = serde_json::from_value(definition.clone()).expect("typed");
+fn definitions(def: &J) -> (Model, String) {
+    let typed: ObjectTypeDef = serde_json::from_value(def.clone()).expect("typed");
     let model = Model::from_definitions(&[typed], &[]).expect("model");
-    let artifacts = json!([entity(definition)]);
-    let canonical = Value::from_json(artifacts)
+    let c = Value::from_json(json!([entity(def)]))
         .expect("exact")
         .canonical_json()
         .expect("canonical");
-    (model, String::from_utf8(canonical).expect("utf8"))
+    (model, String::from_utf8(c).expect("utf8"))
 }
-
 fn input(canonical_set: &str, at: u64) -> InstalledDefinitionInput {
-    install_input(
-        canonical_set.to_owned(),
-        "a".repeat(64),
-        json!({ "added": [], "removed": [], "changed": [], "narrowing": [] }),
-        at,
-    )
+    install_input(canonical_set.to_owned(), "a".repeat(64), j(EMPTY_DIFF), at)
+}
+fn event(value: &J) -> Value {
+    Value::from_json(value.clone()).expect("event")
 }
 
 /// The writer fills omitted members, so the stored snapshot differs from the payload.
@@ -126,18 +96,14 @@ fn creation(key: &str, at: u64, note: Option<&str>) -> CommitBatch {
     if let Some(note) = note {
         fields.insert("note".into(), json!(note));
     }
-    let values = fields
-        .iter()
-        .map(|(key, value)| (key.clone(), event(value)))
-        .collect();
+    let vals = fields.iter().map(|(k, v)| (k.clone(), event(v))).collect();
+    let ev = json!({"op":"created","key":{"objectType":ITEM,"key":key},"values":fields});
     CommitBatch {
-        world: MAIN_WORLD.to_owned(),
+        world: W.to_owned(),
         scope: SCOPE.to_owned(),
         logical_time: at,
-        events: vec![event(&json!({
-            "op": "created", "key": {"objectType": ITEM, "key": key}, "values": fields
-        }))],
-        writes: vec![put_row(ITEM, key, values)],
+        events: vec![event(&ev)],
+        writes: vec![put_row(ITEM, key, vals)],
         ..CommitBatch::default()
     }
 }
@@ -145,29 +111,23 @@ fn creation(key: &str, at: u64, note: Option<&str>) -> CommitBatch {
 /// Edit every stored item row outside the cell: `set` is a SQL assignment.
 fn edit_rows(path: &Path, set: &str) {
     use norn_cell::engine::{NativeEngine, SqlEngine as _};
-    let engine = NativeEngine::open(path, StoreOptions::default()).expect("engine");
-    let table: String = engine
-        .query_row(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%\"p:code\"%'",
-            &[],
-            |row| row.get(0),
-        )
-        .expect("the item table");
-    engine
-        .execute_batch(&format!("UPDATE \"{table}\" SET {set}"))
+    let eng = NativeEngine::open(path, StoreOptions::default()).expect("engine");
+    let q = "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%\"p:code\"%'";
+    let table: String = eng.query_row(q, &[], |r| r.get(0)).expect("item table");
+    eng.execute_batch(&format!("UPDATE \"{table}\" SET {set}"))
         .expect("edited");
 }
 
-fn nullable(id: &str, default: Option<&str>) -> serde_json::Value {
-    let mut field = json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}});
-    if let Some(value) = default {
-        field["default"] = json!(value);
+fn nullable(id: &str, default: Option<&str>) -> J {
+    let mut f = json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}});
+    if let Some(v) = default {
+        f["default"] = json!(v);
     }
-    field
+    f
 }
 
 /// Defaults materialize on rows that predate the install.
-fn defaulted(grade: &str) -> [serde_json::Value; 2] {
+fn defaulted(grade: &str) -> [J; 2] {
     [
         json!({ "id": "grade", "type": { "kind": "text" }, "default": grade }),
         json!({ "id": "weight", "type": { "kind": "integer" }, "default": "3" }),
@@ -176,33 +136,33 @@ fn defaulted(grade: &str) -> [serde_json::Value; 2] {
 
 #[test]
 fn migrated_rows_remain_proven_under_their_writing_contract() {
-    let profiles = [
-        vec![json!({ "id":"started_on", "type":{"kind":"text"}, "default":"1970-01-01" })],
-        vec![json!({ "id":"remark", "type":{"kind":"text"}, "constraints":{"nullable":true} })],
-        defaulted("standard").to_vec(),
+    let cases = [
+        (
+            vec![j(r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#)],
+            vec![("started_on", Value::from("1970-01-01"))],
+        ),
+        (
+            vec![j(r#"{"id":"remark","type":{"kind":"text"},"constraints":{"nullable":true}}"#)],
+            vec![("remark", Value::Null)],
+        ),
+        (
+            defaulted("standard").to_vec(),
+            vec![
+                ("grade", Value::from("standard")),
+                ("weight", Value::from(3_i64)),
+            ],
+        ),
     ];
-    let expected = [
-        vec![("started_on", Value::from("1970-01-01"))],
-        vec![("remark", Value::Null)],
-        vec![
-            ("grade", Value::from("standard")),
-            ("weight", Value::from(3_i64)),
-        ],
-    ];
-    for (profile, values) in profiles.into_iter().zip(expected) {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
+    for (profile, values) in cases {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
         let (first, first_set) = definitions(&item(&[]));
         let (second, second_set) = definitions(&item(&profile));
         assert_ne!(first.model_hash(), second.model_hash());
         let mut store = seeded(&path, &first, &first_set, 10);
-        store
-            .commit(&creation("a", 15, None))
-            .expect("create under initial definitions");
+        store.commit(&creation("a", 15, None)).expect("create a");
         install(&mut store, &second, &second_set, 20, 1);
-        store
-            .commit(&creation("b", 25, None))
-            .expect("create under expanded definitions");
+        store.commit(&creation("b", 25, None)).expect("create b");
         assert_proven_migrated_rows(&store, &values);
         let mut active = second;
         if values.iter().any(|(id, _)| *id == "grade") {
@@ -212,8 +172,7 @@ fn migrated_rows_remain_proven_under_their_writing_contract() {
             active = next;
         }
         drop(store);
-        let reopened = open(&path, active);
-        assert_proven_migrated_rows(&reopened, &values);
+        assert_proven_migrated_rows(&open(&path, active), &values);
     }
 }
 
@@ -221,117 +180,57 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
     let read = store.read();
     for key in ["a", "b"] {
         let row = item_row(&read, key);
-        for (property, expected) in values {
-            assert_eq!(
-                row.values.get(*property),
-                Some(expected),
-                "{key}.{property}"
-            );
+        for (prop, exp) in values {
+            assert_eq!(row.values.get(*prop), Some(exp), "{key}.{prop}");
         }
-        assert_eq!(
-            read.observation_findings(MAIN_WORLD, ITEM, key)
-                .expect("proven row"),
-            []
-        );
-        assert!(
-            !read
-                .observation_is_quarantined(MAIN_WORLD, &row)
-                .expect("quarantine")
-        );
-        assert!(
-            read.authoritative_object(MAIN_WORLD, ITEM, key)
-                .expect("authoritative read")
-                .is_some()
-        );
+        assert_eq!(read.observation_findings(W, ITEM, key).expect("f"), []);
+        assert!(!read.observation_is_quarantined(W, &row).expect("q"));
+        assert!(read.authoritative_object(W, ITEM, key).expect("a").is_some());
     }
-    let creates = read
+    let creates: Vec<_> = read
         .ledger(0)
         .expect("ledger")
         .into_iter()
-        .filter(|entry| entry.event.get("op").and_then(Value::as_str) == Some("created"))
-        .collect::<Vec<_>>();
+        .filter(|e| e.event.get("op").and_then(Value::as_str) == Some("created"))
+        .collect();
     assert_eq!(creates.len(), 2);
-    for entry in creates {
-        assert!(
-            read.verified_history_event(&entry)
-                .expect("proof")
-                .is_some()
-        );
+    for e in creates {
+        assert!(read.verified_history_event(&e).expect("proof").is_some());
     }
 }
 
-/// Build a model + canonical artifact set carrying `definition` and one
-/// always-enforced integrity law over `install.Item`.
-fn definitions_with_law(
-    definition: &serde_json::Value,
-    law_id: &str,
-    expression: &str,
-) -> (Model, String) {
-    let typed: ObjectTypeDef = serde_json::from_value(definition.clone()).expect("typed");
-    let artifact_id = format!("install.{law_id}.law");
-    let law_payload = json!({
-        "lawVersion": "0.1",
-        "id": law_id,
-        "owner": "install.controls",
-        "severity": "error",
-        "rationale": "Observation integrity law",
-        "provenance": { "source": "authoring_sdk" },
-        "subject": "install.Item",
-        "scope": {
-            "root": { "kind": "entity", "id": "install.Item" },
-            "objectTypes": ["install.Item"]
-        },
-        "modality": { "kind": "always" },
-        "response": { "kind": "predicate", "expression": expression }
-    });
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> = serde_json::from_value(json!([
-        entity(definition),
-        {
-            "irVersion": "0.1",
-            "artifactId": artifact_id,
-            "kind": "law",
-            "namespace": "install",
-            "name": law_id,
-            "version": "0.1.0",
-            "lifecycle": "draft",
-            "scope": { "orgId": "org_demo", "environmentId": "dev" },
-            "dependencies": [
-                { "artifactId": "install.Item.entity", "kind": "entity", "version": "0.1.0", "required": true }
-            ],
-            "provenance": { "source": "authoring_sdk" },
-            "payload": law_payload
-        }
-    ]))
-    .expect("artifacts");
+fn definitions_with_law(def: &J, law_id: &str, expr: &str) -> (Model, String) {
+    let typed: ObjectTypeDef = serde_json::from_value(def.clone()).expect("typed");
+    let mut law = j(
+        r#"{"irVersion":"0.1","kind":"law","namespace":"install","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"install.Item.entity","kind":"entity","version":"0.1.0","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"lawVersion":"0.1","owner":"install.controls","severity":"error","rationale":"Observation integrity law","provenance":{"source":"authoring_sdk"},"subject":"install.Item","scope":{"root":{"kind":"entity","id":"install.Item"},"objectTypes":["install.Item"]},"modality":{"kind":"always"},"response":{"kind":"predicate"}}}"#,
+    );
+    law["artifactId"] = json!(format!("install.{law_id}.law"));
+    law["name"] = json!(law_id);
+    law["payload"]["id"] = json!(law_id);
+    law["payload"]["response"]["expression"] = json!(expr);
+    let arts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_value(json!([entity(def), law])).expect("artifacts");
     let model = Model::from_definitions(&[typed], &[])
         .expect("model")
-        .with_governing_laws(&artifacts)
-        .expect("governing laws");
-    let canonical = String::from_utf8(
-        norn_ir::canonical::canonical_json_of(&artifacts).expect("canonical set"),
-    )
-    .expect("utf8");
-    (model, canonical)
+        .with_governing_laws(&arts)
+        .expect("laws");
+    let c = norn_ir::canonical::canonical_json_of(&arts).expect("canonical");
+    (model, String::from_utf8(c).expect("utf8"))
 }
 
-/// Capture one real observed `install.Item` through `SqliteCell` +
-/// `commit_observed_snapshot`, emitting an authentic quarantining finding when
-/// the observation breaks the active governing law.
 fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &str) {
     use norn_kernel::snapshot_observe::{ObservedSnapshot, commit_observed_snapshot};
     use norn_kernel::{
         CellHost as _, DecisionTurn, FactKey, ObservationId, Observed, Provenance, TypeCatalog,
         World, load_slice,
     };
-    let values = BTreeMap::from([("code".to_owned(), Value::from(code))]);
-    let provenance: norn_ir::InstanceProvenance = serde_json::from_value(json!({
-        "source": { "system": "synthetic-source", "record": format!("Item/{key}") },
-        "mappingVersion": "synthetic.items@1",
-        "recordedAt": "2026-11-01T10:01:00Z",
-        "sourceFields": ["code"]
-    }))
-    .expect("source provenance");
-    let observed = Observed {
+    let vals = BTreeMap::from([("code".to_owned(), Value::from(code))]);
+    let mut p = j(
+        r#"{"source":{"system":"synthetic-source"},"mappingVersion":"synthetic.items@1","recordedAt":"2026-11-01T10:01:00Z","sourceFields":["code"]}"#,
+    );
+    p["source"]["record"] = json!(format!("Item/{key}"));
+    let prov: norn_ir::InstanceProvenance = serde_json::from_value(p).expect("prov");
+    let obs = Observed {
         id: ObservationId(delivery.to_owned()),
         provenance: Provenance {
             source: "synthetic-source".into(),
@@ -340,39 +239,35 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
             mapping_version: "synthetic.items@1".into(),
         },
         input: BTreeMap::from([
-            ("values".into(), Value::Object(values.clone())),
-            (
-                "provenance".into(),
-                norn_ir::runtime::encode(&provenance).expect("provenance"),
-            ),
+            ("values".into(), Value::Object(vals.clone())),
+            ("provenance".into(), norn_ir::runtime::encode(&prov).expect("enc")),
         ]),
     };
-    assert!(cell.inject(&observed).expect("capture"));
+    assert!(cell.inject(&obs).expect("capture"));
     let pending = cell.observe().expect("observe").expect("pending");
     let model = cell.store().model().clone();
-    let catalog = TypeCatalog::new(model.object_types()).with_governing_laws(model.law_artifacts());
-    let fact_key = FactKey::new("install.Item", key);
-    let slice = load_slice(cell, [fact_key.clone()]).expect("slice");
+    let cat = TypeCatalog::new(model.object_types()).with_governing_laws(model.law_artifacts());
+    let fk = FactKey::new(ITEM, key);
+    let slice = load_slice(cell, [fk.clone()]).expect("slice");
     let turn = DecisionTurn {
         id: delivery.into(),
         now: cell.now(),
         world: World::Main,
         consumes: Some(pending.consumed()),
     };
-    let snapshot = ObservedSnapshot {
-        key: &fact_key,
-        values: &values,
+    let snap = ObservedSnapshot {
+        key: &fk,
+        values: &vals,
         lifecycles: &[],
-        provenance: &provenance,
+        provenance: &prov,
     };
-    commit_observed_snapshot(cell, &catalog, &slice, &turn, snapshot)
-        .expect("observed snapshot captured with finding");
+    commit_observed_snapshot(cell, &cat, &slice, &turn, snap).expect("captured");
 }
 
 /// Edits to migrated columns cannot clear quarantine.
 #[test]
 fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits() {
-    let cases: [(&str, serde_json::Value, Option<serde_json::Value>, &str); 3] = [
+    let cases: [(&str, J, Option<J>, &str); 3] = [
         (
             "v2 default tampered to v3 default",
             item(&defaulted("standard")),
@@ -392,209 +287,151 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
             "\"p:remark\" = 'premium'",
         ),
     ];
-
     for (label, v2_def, v3_def, tamper_sql) in cases {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
-        let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
-        let (second, second_set) = definitions_with_law(&v2_def, "code_ok", "self.code == \"ok\"");
-
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
+        let law = "self.code == \"ok\"";
+        let (first, first_set) = definitions_with_law(&item(&[]), "code_ok", law);
+        let (second, second_set) = definitions_with_law(&v2_def, "code_ok", law);
         let store = seeded(&path, &first, &first_set, 10);
-        let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
+        let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
         capture_observed_item(&mut cell, "obs-1", "a", "bad");
-
         assert!(
-            cell.store()
-                .read()
-                .authoritative_object(MAIN_WORLD, ITEM, "a")
-                .expect("authoritative")
-                .is_none(),
+            cell.store().read().authoritative_object(W, ITEM, "a").expect("a").is_none(),
             "{label}: v1 observation should be quarantined"
         );
-
         cell.install_definitions(second.clone(), input(&second_set, 20), Some(1))
-            .expect("v2 installs over quarantined v1 observation");
-
-        let served = if let Some(v3_def) = v3_def {
-            let (third, third_set) =
-                definitions_with_law(&v3_def, "code_ok", "self.code == \"ok\"");
+            .expect("v2 install");
+        let served = if let Some(v3) = v3_def {
+            let (third, third_set) = definitions_with_law(&v3, "code_ok", law);
             cell.install_definitions(third.clone(), input(&third_set, 30), Some(2))
-                .expect("v3 installs over quarantined v1 observation");
+                .expect("v3 install");
             third
         } else {
             second
         };
-
         {
             let read = cell.store().read();
             let row = item_row(&read, "a");
             assert_eq!(
-                read.observations_quarantined_batch(MAIN_WORLD, &[&row])
-                    .expect("batch quarantine before tamper"),
+                read.observations_quarantined_batch(W, &[&row]).expect("batch"),
                 vec![true],
-                "{label}: the batch must evaluate the retained ancestor finding"
+                "{label}: batch retains finding"
             );
-            let findings = read
-                .observation_findings(MAIN_WORLD, ITEM, "a")
-                .expect("findings before tamper");
+            let findings = read.observation_findings(W, ITEM, "a").expect("f");
             assert_eq!(findings.len(), 1, "{label}: {findings:?}");
             assert_eq!(
-                findings.first().expect("finding").status,
+                findings[0].status,
                 norn_ir::DataQualityFindingStatus::Open
             );
-            assert!(
-                read.observation_is_quarantined(MAIN_WORLD, &row)
-                    .expect("quarantined before tamper"),
-                "{label}: row should be quarantined before tamper"
-            );
-            assert!(
-                read.authoritative_object(MAIN_WORLD, ITEM, "a")
-                    .expect("authoritative")
-                    .is_none(),
-                "{label}: quarantined row must be excluded from authoritative reads"
-            );
+            assert!(read.observation_is_quarantined(W, &row).expect("q"), "{label}");
+            assert!(read.authoritative_object(W, ITEM, "a").expect("a").is_none(), "{label}");
         }
         drop(cell);
-
         edit_rows(&path, tamper_sql);
         let reopened = open(&path, served);
         let read = reopened.read();
         let row = item_row(&read, "a");
-        assert_unproven(
-            read.observations_quarantined_batch(MAIN_WORLD, &[&row]),
-            label,
-            "batch",
-        );
+        assert_unproven(read.observations_quarantined_batch(W, &[&row]), label, "batch");
         assert_unproven_item(&read, &row, label);
     }
 }
 
 #[derive(Debug, Clone)]
 enum Step {
-    /// Create `key`, its payload naming only `code` or every member.
     Create { key: u8, partial: bool },
-    /// Change `code` of `key`; its payload is the record as read.
     Modify { key: u8 },
-    /// Install the next model: one more member with a default.
     Install,
-    /// Drop the store and open the file again.
     Reopen,
 }
 
-/// The model after `installs` migrations: `extra1`..`extraN`, each defaulted.
 fn migrated(installs: usize) -> (Model, String) {
-    let extra = (1..=installs)
-        .map(|n| json!({ "id": format!("extra{n}"), "type": { "kind": "text" }, "default": format!("d{n}") }))
-        .collect::<Vec<_>>();
+    let extra: Vec<J> = (1..=installs)
+        .map(|n| json!({"id":format!("extra{n}"),"type":{"kind":"text"},"default":format!("d{n}")}))
+        .collect();
     definitions(&item(&extra))
-}
-
-fn event(value: &serde_json::Value) -> Value {
-    Value::from_json(value.clone()).expect("event")
 }
 
 /// Every admitted history remains provable under the model that wrote each event.
 #[test]
 fn interleaved_writes_and_installs_remain_provable_across_reopen() {
-    let choices = (0..4)
+    let choices: Vec<_> = (0..4)
         .flat_map(|key| {
             [
-                Step::Create {
-                    key,
-                    partial: false,
-                },
+                Step::Create { key, partial: false },
                 Step::Create { key, partial: true },
                 Step::Modify { key },
             ]
         })
         .chain([Step::Install, Step::Reopen])
-        .collect::<Vec<_>>();
+        .collect();
     Hegel::new(|tc| {
-        let steps = tc.draw(
-            gs::vecs(gs::sampled_from(choices.as_slice()))
-                .min_size(1)
-                .max_size(23),
-        );
+        let steps = tc.draw(gs::vecs(gs::sampled_from(choices.as_slice())).min_size(1).max_size(23));
         assert_interleaved_history(steps);
     })
-    .settings(
-        Settings::new()
-            .test_cases(48)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(Settings::new().test_cases(48).derandomize(true).database(None))
     .run();
 }
 
 fn assert_interleaved_history(steps: Vec<Step>) {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
-    let mut installs = 1_usize;
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
+    let (mut installs, mut clock) = (1_usize, 10_u64);
     let (model, set) = migrated(0);
     let mut store = seeded(&path, &model, &set, 1);
-    let mut clock = 10_u64;
     for step in steps {
         clock += 10;
         match step {
             Step::Create { key, partial } => {
-                let key = format!("k{key}");
-                if store
-                    .read()
-                    .object(MAIN_WORLD, ITEM, &key)
-                    .expect("read")
-                    .is_some()
-                {
+                let k = format!("k{key}");
+                if store.read().object(W, ITEM, &k).expect("r").is_some() {
                     continue;
                 }
-                let mut values = serde_json::Map::from_iter([("code".to_owned(), json!(key))]);
+                let mut vals = serde_json::Map::from_iter([("code".to_owned(), json!(k))]);
                 if !partial {
-                    values.insert("note".to_owned(), serde_json::Value::Null);
-                    values.insert("tier".to_owned(), json!("standard"));
+                    vals.insert("note".to_owned(), J::Null);
+                    vals.insert("tier".to_owned(), json!("standard"));
                     for n in 1..installs {
-                        values.insert(format!("extra{n}"), json!(format!("d{n}")));
+                        vals.insert(format!("extra{n}"), json!(format!("d{n}")));
                     }
                 }
-                let mut batch = creation(&key, clock, None);
-                batch.events = vec![event(&json!({ "op": "created",
-                    "key": { "objectType": "install.Item", "key": key }, "values": values }))];
-                store.commit(&batch).expect("an admitted creation");
+                let mut b = creation(&k, clock, None);
+                let ev = json!({"op":"created","key":{"objectType":ITEM,"key":k},"values":vals});
+                b.events = vec![event(&ev)];
+                store.commit(&b).expect("created");
             }
             Step::Modify { key } => {
-                let key = format!("k{key}");
-                let Some(record) = store.read().object(MAIN_WORLD, ITEM, &key).expect("read")
-                else {
+                let k = format!("k{key}");
+                let Some(rec) = store.read().object(W, ITEM, &k).expect("r") else {
                     continue;
                 };
-                let code = format!("{key}-{clock}");
-                let before = record.values.clone();
+                let code = format!("{k}-{clock}");
+                let before = rec.values.clone();
                 let mut after = before.clone();
                 after.insert("code".to_owned(), Value::from(code.as_str()));
-                let mut batch = creation(&key, clock, None);
-                batch.writes = vec![put_row(
-                    "install.Item",
-                    key.clone(),
+                let mut b = creation(&k, clock, None);
+                b.writes = vec![put_row(
+                    ITEM,
+                    k.clone(),
                     BTreeMap::from([("code".to_owned(), Value::from(code.as_str()))]),
                 )];
-                let mut modified = event(&json!({ "op": "modified",
-                    "key": { "objectType": "install.Item", "key": key },
-                    "beforeVersion": record.version, "afterVersion": record.version + 1,
-                    "changedProperties": ["code"] }));
-                let fields = modified.as_object_mut().expect("event object");
-                fields.insert("before".to_owned(), Value::Object(before));
-                fields.insert("after".to_owned(), Value::Object(after));
-                batch.events = vec![modified];
-                store.commit(&batch).expect("an admitted modification");
+                let mut m = event(&json!({
+                    "op":"modified","key":{"objectType":ITEM,"key":k},
+                    "beforeVersion":rec.version,"afterVersion":rec.version+1,
+                    "changedProperties":["code"]
+                }));
+                let f = m.as_object_mut().expect("obj");
+                f.insert("before".to_owned(), Value::Object(before));
+                f.insert("after".to_owned(), Value::Object(after));
+                b.events = vec![m];
+                store.commit(&b).expect("modified");
             }
             Step::Install => {
-                let (model, set) = migrated(installs);
+                let (m, s) = migrated(installs);
+                let prev = u64::try_from(installs).expect("small");
                 store
-                    .install_definitions(
-                        model,
-                        input(&set, clock),
-                        Some(u64::try_from(installs).expect("small")),
-                        SCOPE,
-                    )
-                    .expect("an admitted install");
+                    .install_definitions(m, input(&s, clock), Some(prev), SCOPE)
+                    .expect("install");
                 installs += 1;
             }
             Step::Reopen => {
@@ -606,18 +443,9 @@ fn assert_interleaved_history(steps: Vec<Step>) {
     drop(store);
     let store = open(&path, migrated(installs - 1).0);
     let read = store.read();
-    for entry in read.ledger(0).expect("ledger") {
-        if matches!(
-            entry.event.get("op").and_then(Value::as_str),
-            Some("created" | "modified")
-        ) {
-            assert!(
-                read.verified_history_event(&entry)
-                    .expect("proof")
-                    .is_some(),
-                "{:?}",
-                entry.event
-            );
+    for e in read.ledger(0).expect("ledger") {
+        if matches!(e.event.get("op").and_then(Value::as_str), Some("created" | "modified")) {
+            assert!(read.verified_history_event(&e).expect("p").is_some(), "{:?}", e.event);
         }
     }
 }
@@ -625,241 +453,119 @@ fn assert_interleaved_history(steps: Vec<Step>) {
 /// Diagnosis and restore preserve the proven prefix across corruption and truncated logs.
 #[tokio::test]
 async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
-    for (damage, statement, journal_commits, unproven) in [
-        (
-            "snapshot",
-            "UPDATE _norn_fact_values SET hash = printf('%064d', 0) WHERE commit_seq = 4",
-            4,
-            true,
-        ),
-        (
-            "journal",
-            "DELETE FROM _norn_export_journal WHERE commit_seq = 4",
-            3,
-            false,
-        ),
-        (
-            "receipt",
-            "DELETE FROM _norn_receipt WHERE commit_seq = 4",
-            3,
-            true,
-        ),
-        (
-            "altered-receipt",
-            r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#,
-            3,
-            true,
-        ),
-        (
-            "ledger-tail",
-            "DELETE FROM _norn_ledger WHERE commit_seq = 4",
-            3,
-            false,
-        ),
-        (
-            "altered-event",
-            r#"UPDATE _norn_ledger SET event = replace(event, '"c"', '"z"') WHERE commit_seq = 4"#,
-            3,
-            true,
-        ),
-        (
-            "all-logs",
-            "DELETE FROM _norn_receipt WHERE commit_seq = 4;
-                      DELETE FROM _norn_ledger WHERE commit_seq = 4;
-                      DELETE FROM _norn_export_journal WHERE commit_seq = 4",
-            3,
-            false,
-        ),
-    ] {
-        refused_cell_restores(damage, statement, journal_commits, unproven).await;
+    let cases = [
+        ("snapshot", "UPDATE _norn_fact_values SET hash = printf('%064d', 0) WHERE commit_seq = 4", 4, true),
+        ("journal", "DELETE FROM _norn_export_journal WHERE commit_seq = 4", 3, false),
+        ("receipt", "DELETE FROM _norn_receipt WHERE commit_seq = 4", 3, true),
+        ("altered-receipt", r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#, 3, true),
+        ("ledger-tail", "DELETE FROM _norn_ledger WHERE commit_seq = 4", 3, false),
+        ("altered-event", r#"UPDATE _norn_ledger SET event = replace(event, '"c"', '"z"') WHERE commit_seq = 4"#, 3, true),
+        ("all-logs", "DELETE FROM _norn_receipt WHERE commit_seq = 4; DELETE FROM _norn_ledger WHERE commit_seq = 4; DELETE FROM _norn_export_journal WHERE commit_seq = 4", 3, false),
+    ];
+    for (damage, stmt, journal_commits, unproven) in cases {
+        refused_cell_restores(damage, stmt, journal_commits, unproven).await;
     }
 }
 
-async fn refused_cell_restores(
-    damage: &str,
-    statement: &str,
-    journal_commits: u64,
-    unproven: bool,
-) {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
+async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, unproven: bool) {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
     let (model, set) = migrated(0);
     let mut store = seeded(&path, &model, &set, 10);
     for (n, key) in ["a", "b", "c"].into_iter().enumerate() {
-        store
-            .commit(&creation(key, 20 + u64::try_from(n).expect("small"), None))
-            .expect("created");
+        let at = 20 + u64::try_from(n).expect("small");
+        store.commit(&creation(key, at, None)).expect("created");
     }
     drop(store);
-    let raw = rusqlite::Connection::open(&path).expect("operator seam");
-    let residue: String = raw
-        .query_row(
-            "SELECT record FROM _norn_export_journal WHERE commit_seq = 4",
-            [],
-            |row| row.get(0),
-        )
-        .expect("journal row");
+    let raw = rusqlite::Connection::open(&path).expect("seam");
+    let q = "SELECT record FROM _norn_export_journal WHERE commit_seq = 4";
+    let residue: String = raw.query_row(q, [], |r| r.get(0)).expect("journal");
     assert!(residue.starts_with("norn.cell.export-residue/1:"));
-    raw.execute_batch(statement)
-        .expect("damage retained history");
+    raw.execute_batch(stmt).expect("damage");
     drop(raw);
     if damage == "snapshot" {
         assert!(CellStore::open(&path, model.clone(), StoreOptions::default()).is_err());
     }
     let before = std::fs::read(&path).expect("source bytes");
-
-    let diagnosis = CellStore::diagnose_history(&path).expect("diagnosis");
-    assert_eq!(diagnosis.head_commit, 4, "{damage}");
-    assert_eq!(diagnosis.proven_through, 3, "{damage}");
-    assert_eq!(diagnosis.journal_commits, journal_commits, "{damage}");
+    let diag = CellStore::diagnose_history(&path).expect("diagnosis");
+    assert_eq!(diag.head_commit, 4, "{damage}");
+    assert_eq!(diag.proven_through, 3, "{damage}");
+    assert_eq!(diag.journal_commits, journal_commits, "{damage}");
     assert_eq!(
-        diagnosis
-            .first_unproven
-            .as_ref()
-            .map(|entry| (entry.commit_seq, entry.op.as_deref())),
+        diag.first_unproven.as_ref().map(|e| (e.commit_seq, e.op.as_deref())),
         unproven.then_some((4, Some("created"))),
         "{damage}"
     );
-
-    let target = directory.path().join("restored.sqlite");
-    let staging = directory.path().join("staging");
+    let (target, staging) = (dir.path().join("restored.sqlite"), dir.path().join("staging"));
     for through in [None, Some(4), Some(2)] {
-        let refused = CellStore::restore_proven_prefix(
-            &path,
-            &target,
-            &staging,
-            through,
-            StoreOptions::default(),
-        )
-        .await;
+        let r = CellStore::restore_proven_prefix(&path, &target, &staging, through, StoreOptions::default()).await;
         assert!(
-            matches!(
-                refused,
-                Err(RestoreError::PrefixNotAcknowledged {
-                    proven_through: 3,
-                    head_commit: 4
-                })
-            ),
-            "{through:?}: {refused:?}"
+            matches!(r, Err(RestoreError::PrefixNotAcknowledged { proven_through: 3, head_commit: 4 })),
+            "{through:?}: {r:?}"
         );
     }
     assert!(!target.exists() && !staging.exists(), "{damage}");
-    let restored = CellStore::restore_proven_prefix(
-        &path,
-        &target,
-        &staging,
-        Some(3),
-        StoreOptions::default(),
-    )
-    .await
-    .expect("restore");
-    assert_eq!(restored.diagnosis, diagnosis);
+    let restored =
+        CellStore::restore_proven_prefix(&path, &target, &staging, Some(3), StoreOptions::default())
+            .await
+            .expect("restore");
+    assert_eq!(restored.diagnosis, diag);
     assert_eq!(restored.report.ledger_head.commits, 3);
-    assert_eq!(
-        std::fs::read(&path).expect("source bytes"),
-        before,
-        "the source is only read"
-    );
-
-    let reopened = open(&target, model);
-    let read = reopened.read();
+    assert_eq!(std::fs::read(&path).expect("bytes"), before, "source is only read");
+    let read = open(&target, model).read();
     for (key, present) in [("a", true), ("b", true), ("c", false)] {
-        assert_eq!(
-            read.object(MAIN_WORLD, ITEM, key).expect("read").is_some(),
-            present,
-            "{key}"
-        );
+        assert_eq!(read.object(W, ITEM, key).expect("r").is_some(), present, "{key}");
     }
 }
 
-type ItemCell = norn_cell::SqliteCell<
-    norn_kernel::ObservationEvent,
-    BTreeMap<String, Value>,
-    BTreeMap<String, Value>,
->;
+type ItemCell =
+    norn_cell::SqliteCell<norn_kernel::ObservationEvent, BTreeMap<String, Value>, BTreeMap<String, Value>>;
 
-/// Six observed items under `self.code == "ok"`: clean small ones, a small
-/// quarantined one and quarantined ones whose snapshots are several KiB, each
-/// written by its own commit and receipt.
 fn quarantine_mix(path: &Path) -> ItemCell {
     let (model, set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
     let store = seeded(path, &model, &set, 10);
     let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
-    let large = "x".repeat(4096);
-    let larger = "y".repeat(8192);
-    for (n, code) in ["ok", "bad", &large, "ok", &larger, "ok"]
-        .into_iter()
-        .enumerate()
-    {
+    let (large, larger) = ("x".repeat(4096), "y".repeat(8192));
+    for (n, code) in ["ok", "bad", &large, "ok", &larger, "ok"].into_iter().enumerate() {
         capture_observed_item(&mut cell, &format!("obs-{n}"), &format!("k{n}"), code);
     }
     cell
 }
 
-/// The bytes a batched quarantine statement charges for a receipt row: every
-/// returned column plus a row.
 fn receipt_row_bytes() -> String {
     format!(
-        "({} + octet_length(r.commit_seq) + octet_length(r.receipt)
-        + octet_length(r.receipt_hash) + COALESCE(octet_length(r.world), 0)
-        + COALESCE(octet_length(r.idempotency_key), 0)
-        + COALESCE(octet_length(r.request_hash), 0))",
-        norn_cell::test_door::EVIDENCE_ROW_BYTES
+        "({EVIDENCE_ROW_BYTES} + octet_length(r.commit_seq) + octet_length(r.receipt) + octet_length(r.receipt_hash) + COALESCE(octet_length(r.world), 0) + COALESCE(octet_length(r.idempotency_key), 0) + COALESCE(octet_length(r.request_hash), 0))"
     )
 }
-
-/// The bytes a batched quarantine statement charges for a fact row at a
-/// one-digit position: every returned column (position, snapshot, hash, commit
-/// seq and the one-byte findings flag) plus a row.
 fn fact_row_bytes() -> String {
     format!(
-        "({} + 1 + 1 + octet_length(f.snapshot) + octet_length(f.hash)
-        + octet_length(f.commit_seq))",
-        norn_cell::test_door::EVIDENCE_ROW_BYTES
+        "({EVIDENCE_ROW_BYTES} + 2 + octet_length(f.snapshot) + octet_length(f.hash) + octet_length(f.commit_seq))"
     )
 }
 
-/// The distinct charged sizes of (fact row + its receipt row) per fact
-/// version, and of receipt rows: every threshold at which a batch read changes
-/// its plan.
 fn evidence_sizes(path: &Path) -> (Vec<usize>, Vec<usize>) {
     let raw = rusqlite::Connection::open(path).expect("size probe");
     let sizes = |sql: &str| -> Vec<usize> {
-        let mut statement = raw.prepare(sql).expect("size query");
-        statement
-            .query_map([MAIN_WORLD], |row| row.get::<_, i64>(0))
+        let mut st = raw.prepare(sql).expect("query");
+        st.query_map([W], |r| r.get::<_, i64>(0))
             .expect("sizes")
-            .map(|size| usize::try_from(size.expect("size")).expect("non-negative"))
+            .map(|s| usize::try_from(s.expect("s")).expect("u"))
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
     };
-    (
-        sizes(&format!(
-            "SELECT {} + {} FROM _norn_fact_values AS f JOIN _norn_receipt AS r USING (commit_seq)
-             WHERE f.world = ?1",
-            fact_row_bytes(),
-            receipt_row_bytes()
-        )),
-        sizes(&format!(
-            "SELECT {} FROM _norn_receipt AS r WHERE r.world = ?1",
-            receipt_row_bytes()
-        )),
-    )
+    let (fb, rb) = (fact_row_bytes(), receipt_row_bytes());
+    let q1 = format!("SELECT {fb} + {rb} FROM _norn_fact_values AS f JOIN _norn_receipt AS r USING (commit_seq) WHERE f.world = ?1");
+    let q2 = format!("SELECT {rb} FROM _norn_receipt AS r WHERE r.world = ?1");
+    (sizes(&q1), sizes(&q2))
 }
 
 fn quarantine_batch(
-    read: &norn_cell::StoreReader<'_>,
-    rows: &[&norn_cell::ObjectRecord],
+    read: &Rd<'_>,
+    rows: &[&Row],
     budgets: BatchBudgets,
-) -> (
-    Result<Vec<bool>, CellError>,
-    BatchFallbacks,
-    BatchStatements,
-) {
-    with_batch_budgets_charged(budgets, || {
-        read.observations_quarantined_batch(MAIN_WORLD, rows)
-    })
+) -> (Result<Vec<bool>, CellError>, BatchFallbacks, BatchStatements) {
+    with_batch_budgets_charged(budgets, || read.observations_quarantined_batch(W, rows))
 }
 
 fn evidence_budget(evidence_bytes: Option<usize>) -> BatchBudgets {
@@ -872,138 +578,85 @@ fn evidence_budget(evidence_bytes: Option<usize>) -> BatchBudgets {
 /// Batch results match point reads across every evidence and receipt budget threshold.
 #[test]
 fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() {
-    let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("cell.sqlite");
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("cell.sqlite");
     let cell = quarantine_mix(&path);
     let read = cell.store().read();
-    let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
+    let listed = read.list(W, ITEM, 16).expect("rows");
     assert_eq!(listed.len(), 6);
     let rows: Vec<_> = listed.iter().chain(listed.iter().rev()).collect();
     let point: Vec<bool> = rows
         .iter()
-        .map(|row| {
-            read.observation_is_quarantined(MAIN_WORLD, row)
-                .expect("point read")
-        })
+        .map(|r| read.observation_is_quarantined(W, r).expect("point"))
         .collect();
-    assert_eq!(point.iter().filter(|held| **held).count(), 6, "{point:?}");
+    assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
     let (evidence, receipts) = evidence_sizes(&path);
     let mut taken = BatchFallbacks::default();
-    for evidence_bytes in [Some(0)]
-        .into_iter()
-        .chain(evidence.into_iter().map(Some))
-        .chain([None])
-    {
-        for receipt_prefetch_bytes in [Some(0)]
-            .into_iter()
-            .chain(receipts.iter().copied().map(Some))
-            .chain([None])
-        {
-            let budgets = BatchBudgets {
-                evidence_bytes,
-                receipt_prefetch_bytes,
-            };
-            let (batch, fallbacks, statements) = quarantine_batch(&read, &rows, budgets);
-            assert_eq!(batch.expect("batch read"), point, "{budgets:?}");
-            let budget = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
-            assert!(
-                statements.max_bytes <= budget,
-                "{budgets:?}: {statements:?}"
-            );
+    let ev_b: Vec<_> = [Some(0)].into_iter().chain(evidence.into_iter().map(Some)).chain([None]).collect();
+    let rc_b: Vec<_> = [Some(0)].into_iter().chain(receipts.into_iter().map(Some)).chain([None]).collect();
+    for &evidence_bytes in &ev_b {
+        for &receipt_prefetch_bytes in &rc_b {
+            let budgets = BatchBudgets { evidence_bytes, receipt_prefetch_bytes };
+            let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
+            assert_eq!(batch.expect("batch"), point, "{budgets:?}");
+            let b = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
+            assert!(st.max_bytes <= b, "{budgets:?}: {st:?}");
             if evidence_bytes.is_none() && receipt_prefetch_bytes.is_none() {
-                assert_eq!(fallbacks, BatchFallbacks::default(), "production budgets");
+                assert_eq!(fb, BatchFallbacks::default(), "production budgets");
             }
-            taken.deferred_records += fallbacks.deferred_records;
-            taken.budget_point_reads += fallbacks.budget_point_reads;
-            taken.receipt_point_reads += fallbacks.receipt_point_reads;
+            taken.deferred_records += fb.deferred_records;
+            taken.budget_point_reads += fb.budget_point_reads;
+            taken.receipt_point_reads += fb.receipt_point_reads;
         }
     }
-    assert!(
-        taken.deferred_records > 0,
-        "some budget must defer records: {taken:?}"
-    );
-    assert!(
-        taken.budget_point_reads > 0,
-        "some budget must point-read: {taken:?}"
-    );
-    assert!(
-        taken.receipt_point_reads > 0,
-        "some budget must skip a receipt: {taken:?}"
-    );
+    assert!(taken.deferred_records > 0, "defer: {taken:?}");
+    assert!(taken.budget_point_reads > 0, "point: {taken:?}");
+    assert!(taken.receipt_point_reads > 0, "receipt: {taken:?}");
 }
 
 /// A missing or altered emitting receipt fails closed on every batch path.
 #[test]
 fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
-    let skipped = BatchFallbacks {
-        receipt_point_reads: 1,
-        ..BatchFallbacks::default()
+    let skipped = BatchFallbacks { receipt_point_reads: 1, ..BatchFallbacks::default() };
+    let lone = BatchFallbacks { budget_point_reads: 1, ..BatchFallbacks::default() };
+    let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
+    let corrupt: fn(&CellError) -> bool = |e| {
+        matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"))
     };
-    let lone = BatchFallbacks {
-        budget_point_reads: 1,
-        ..BatchFallbacks::default()
-    };
-    let unproven: fn(&CellError) -> bool =
-        |error| matches!(error, CellError::HistoricalValueUnproven(_));
-    let corrupt: fn(&CellError) -> bool = |error| matches!(error, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
     let damages = [
+        ("DELETE FROM _norn_receipt WHERE commit_seq = ?1", skipped, unproven),
         (
-            "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
-            skipped,
-            unproven,
-        ),
-        (
-            "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1')
-             WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0",
+            "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0",
             BatchFallbacks::default(),
             corrupt,
         ),
     ];
     for (damage, production, refusal) in damages {
-        let directory = tempfile::tempdir().expect("directory");
-        let path = directory.path().join("cell.sqlite");
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("cell.sqlite");
         let cell = quarantine_mix(&path);
-        let raw = rusqlite::Connection::open(&path).expect("operator seam");
-        let commit: i64 = raw
-            .query_row(
-                "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'",
-                [MAIN_WORLD],
-                |row| row.get(0),
-            )
-            .expect("k0 commit");
-        assert_eq!(
-            raw.execute(damage, [commit]).expect("tamper"),
-            1,
-            "{damage}"
-        );
+        let raw = rusqlite::Connection::open(&path).expect("seam");
+        let q = "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'";
+        let commit: i64 = raw.query_row(q, [W], |r| r.get(0)).expect("k0");
+        assert_eq!(raw.execute(damage, [commit]).expect("tamper"), 1, "{damage}");
         drop(raw);
         let read = cell.store().read();
-        let listed = read.list(MAIN_WORLD, ITEM, 16).expect("rows");
+        let listed = read.list(W, ITEM, 16).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
-        assert_eq!(rows.first().expect("k0 row").id, "k0");
-        let refused = read
-            .observation_is_quarantined(MAIN_WORLD, rows.first().expect("k0 row"))
-            .expect_err("the point read refuses");
+        assert_eq!(rows[0].id, "k0");
+        let refused = read.observation_is_quarantined(W, rows[0]).expect_err("refuse");
         assert!(refusal(&refused), "{damage}: {refused:?}");
-        for (budgets, path) in [
+        let skip_b = BatchBudgets { evidence_bytes: None, receipt_prefetch_bytes: Some(0) };
+        for (budgets, expected) in [
             (BatchBudgets::default(), production),
-            (
-                BatchBudgets {
-                    evidence_bytes: None,
-                    receipt_prefetch_bytes: Some(0),
-                },
-                skipped,
-            ),
+            (skip_b, skipped),
             (evidence_budget(Some(0)), lone),
         ] {
-            let (batch, fallbacks) = with_batch_budgets(budgets, || {
-                read.observations_quarantined_batch(MAIN_WORLD, &rows)
+            let (batch, fb) = with_batch_budgets(budgets, || {
+                read.observations_quarantined_batch(W, &rows)
             });
-            assert_eq!(fallbacks, path, "{damage} {budgets:?}");
-            assert!(
-                batch.as_ref().is_err_and(refusal),
-                "{damage} {budgets:?}: {batch:?}"
-            );
+            assert_eq!(fb, expected, "{damage} {budgets:?}");
+            assert!(batch.as_ref().is_err_and(refusal), "{damage} {budgets:?}: {batch:?}");
         }
     }
 }

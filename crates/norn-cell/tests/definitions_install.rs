@@ -135,7 +135,11 @@ fn invariant(id: &str, expression: &str, message: &str) -> Json {
     json!([{"id": id, "expression": expression, "message": message}])
 }
 fn non_negative_total() -> Json {
-    invariant("non_negative_total", "self.total >= 0", "total must be non-negative")
+    invariant(
+        "non_negative_total",
+        "self.total >= 0",
+        "total must be non-negative",
+    )
 }
 
 fn total_invariant_model(include_total: bool, default_total: Option<i64>, with_inv: bool) -> Model {
@@ -291,11 +295,17 @@ fn check_and_install<E: SqlEngine>(s: &mut CellStore<E>, c: &Model, v: u64, at: 
     let (head, active) = (s.ledger_ok(), s.defs(None));
     let inp = install_input("candidate", at, c);
     let checked = s.check_definitions_in_scope(c, &inp, Some(v), SCOPE);
-    assert_eq!((s.ledger_ok(), s.defs(None)), (head.clone(), active.clone()));
+    assert_eq!(
+        (s.ledger_ok(), s.defs(None)),
+        (head.clone(), active.clone())
+    );
     let installed = s.install_definitions(c.clone(), inp, Some(v), SCOPE);
     match (&checked, &installed) {
         (Ok(p), Ok(a)) => {
-            let (nv, nc) = (v.checked_add(1).expect("v"), head.commits.checked_add(1).expect("c"));
+            let (nv, nc) = (
+                v.checked_add(1).expect("v"),
+                head.commits.checked_add(1).expect("c"),
+            );
             assert_eq!((p, a.version, s.ledger_ok().commits), (a, nv, nc));
             assert_eq!(s.defs(None).as_ref(), Some(a));
         }
@@ -392,8 +402,14 @@ impl InstallHistory {
             let pv = Value::from_json(json!(prev)).expect("p");
             let iv = Value::from_json(json!(inst.version)).expect("v");
             assert_eq!(proof.get("previousVersion"), Some(&pv));
-            assert_eq!((ev.event.get("version"), proof.get("version")), (Some(&iv), Some(&iv)));
-            assert_eq!(ev.event.get("type").and_then(Value::as_str), Some("definitions.installed"));
+            assert_eq!(
+                (ev.event.get("version"), proof.get("version")),
+                (Some(&iv), Some(&iv))
+            );
+            assert_eq!(
+                ev.event.get("type").and_then(Value::as_str),
+                Some("definitions.installed")
+            );
             let rc = Value::from(inst.receipt_sha256.as_str());
             assert_eq!(proof.get("receiptSha256"), Some(&rc));
             assert!(ev.event.get("diff").is_some() && proof.get("diff").is_none());
@@ -417,8 +433,14 @@ impl InstallHistory {
         let row = store.obj(MAIN_WORLD, ITEM, "item-1");
         assert_eq!(row.is_some(), self.item.is_some());
         if let (Some(r), Some((name, note))) = (row, &self.item) {
-            assert_eq!(r.values.get("name").and_then(Value::as_str), Some(name.as_str()));
-            assert_eq!(r.values.get("note").and_then(Value::as_str), note.as_deref());
+            assert_eq!(
+                r.values.get("name").and_then(Value::as_str),
+                Some(name.as_str())
+            );
+            assert_eq!(
+                r.values.get("note").and_then(Value::as_str),
+                note.as_deref()
+            );
         }
     }
 
@@ -498,7 +520,10 @@ impl InstallHistory {
         let nc = self.head.commits.checked_add(1).expect("c");
         let exp = (nv, nc, self.layout_revision);
         assert_eq!((inst.version, inst.commit_seq, inst.layout_revision), exp);
-        assert_eq!((inst.receipt_sha256.as_str(), &inst.layout), (rcpt.as_str(), &self.layout));
+        assert_eq!(
+            (inst.receipt_sha256.as_str(), &inst.layout),
+            (rcpt.as_str(), &self.layout)
+        );
         self.versions.push(inst);
         self.with_note = note;
     }
@@ -558,7 +583,8 @@ const PARENT_TY: &str = r#"{"name":"defs.Parent","properties":[{"id":"title","ty
 const OWNED_COLL: &str = r#"[{"id":"lines","childType":"defs.Line","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":10}]"#;
 const LINE_TY: &str = r#"{"name":"defs.Line","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"label","type":{"kind":"text"}}]}"#;
 const LINE_FACT: &str = r#"{"row_id":"line-1","idx":1,"label":"line"}"#;
-const MANIFEST_FACT: &str = r#"{"parentType":"defs.Parent","parentKey":"parent-1","collectionId":"lines","rowIds":[]}"#;
+const MANIFEST_FACT: &str =
+    r#"{"parentType":"defs.Parent","parentKey":"parent-1","collectionId":"lines","rowIds":[]}"#;
 
 #[test]
 fn live_owned_collections_allow_only_bound_widening() {
@@ -595,7 +621,13 @@ fn live_owned_collections_allow_only_bound_widening() {
     for with_rows in [false, true] {
         let mut s = seeded(&owned, "owned");
         let links = if with_rows {
-            vec![typed_link("defs.Parent", "lines", "parent-1", "line-1", "defs.Line")]
+            vec![typed_link(
+                "defs.Parent",
+                "lines",
+                "parent-1",
+                "line-1",
+                "defs.Line",
+            )]
         } else {
             vec![]
         };
@@ -632,14 +664,20 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
         let mut s = seeded(&base, "old");
         s.put_at(total_fact(ITEM, "known-bad", -1), 2);
         let cand = Model::from_definitions(&objs, &[]).expect("m");
-        assert_eq!(check_and_install(&mut s, &cand, 1, 3).expect("ok").version, 2);
+        assert_eq!(
+            check_and_install(&mut s, &cand, 1, 3).expect("ok").version,
+            2
+        );
     }
     let row = |i, v: &str| put_type(ITEM, &format!("row-{i}"), v, None);
     let named = |n: usize, v: &str| (0..n).map(|i| row(i, v)).collect::<Vec<_>>();
     let mut s = seeded(&model(false), "old");
     seed_batch(&mut s, 2, MAIN_WORLD, named(4097, "legacy"), vec![]);
     let qual = model_from_json(vec![j(QUAL_INV)]);
-    assert_eq!(check_and_install(&mut s, &qual, 1, 3).expect("q").version, 2);
+    assert_eq!(
+        check_and_install(&mut s, &qual, 1, 3).expect("q").version,
+        2
+    );
     assert!(s.obj(MAIN_WORLD, ITEM, "row-0").is_some());
 
     for (rows, len, expr) in [
@@ -652,12 +690,36 @@ fn invariant_scans_skip_unaffected_types_and_enforce_budgets() {
         seed_batch(&mut s, 2, MAIN_WORLD, named(rows, &"n".repeat(len)), vec![]);
         let mut def = item_type(vec![text_property("name")]);
         def["invariants"] = invariant("name_invariant", expr, "m");
-        match (rows, check_and_install(&mut s, &model_from_json(vec![def]), 1, 3)) {
-            (35, Err(Viol { violations, truncated: true })) => assert_eq!(violations.len(), 32),
+        match (
+            rows,
+            check_and_install(&mut s, &model_from_json(vec![def]), 1, 3),
+        ) {
+            (
+                35,
+                Err(Viol {
+                    violations,
+                    truncated: true,
+                }),
+            ) => assert_eq!(violations.len(), 32),
             (4_096, Ok(inst)) => assert_eq!(inst.version, 2),
-            (4_097, Err(Budget { resource: Rows, limit: 4_096, scanned: 4_096, object: None })) => {
-            }
-            (128, Err(Budget { resource: Fuel, limit: 1_000_000, scanned, object: Some(_) })) => {
+            (
+                4_097,
+                Err(Budget {
+                    resource: Rows,
+                    limit: 4_096,
+                    scanned: 4_096,
+                    object: None,
+                }),
+            ) => {}
+            (
+                128,
+                Err(Budget {
+                    resource: Fuel,
+                    limit: 1_000_000,
+                    scanned,
+                    object: Some(_),
+                }),
+            ) => {
                 assert!(scanned <= 128);
             }
             other => panic!("unexpected {other:?}"),
@@ -690,9 +752,16 @@ fn backfilled_values_preserve_defaults_and_rowid_aliases() {
         for (id, val) in exp {
             let cols = &tbl.columns;
             let col = cols.iter().find(|c| c.property.as_str() == id).expect("c");
-            assert_eq!((col.column.is_none(), row.values.get(id)), (extra > 0, Some(&val)));
+            assert_eq!(
+                (col.column.is_none(), row.values.get(id)),
+                (extra > 0, Some(&val))
+            );
         }
-        let upd = json_fact(ITEM, "item-1", json!({"name": "original", "enabled": false}));
+        let upd = json_fact(
+            ITEM,
+            "item-1",
+            json!({"name": "original", "enabled": false}),
+        );
         s.put_at(upd, 4);
         let got = s.obj(MAIN_WORLD, ITEM, "item-1").expect("r");
         assert_eq!(got.values.get("enabled"), Some(&Value::Bool(false)));
@@ -728,12 +797,20 @@ fn additivity_only_changes_skip_scanning_stored_values() {
         } else {
             json!({"kind": "decimal", "scale": scale, "additivity": {"kind": a}})
         };
-        snap.object_types[0].properties.push(from_v(json!({"id": "amount", "type": ty})));
+        snap.object_types[0]
+            .properties
+            .push(from_v(json!({"id": "amount", "type": ty})));
         Model::from_snapshot(&snap).expect("m")
     };
     for (int, scale, ok) in [(true, 3, true), (false, 3, true), (false, 2, false)] {
         let mut s = seeded(&add_m(int, 3, false), "na");
-        let mk = |i| json_fact(ITEM, &format!("row-{i}"), json!({"name": "item", "amount": 1}));
+        let mk = |i| {
+            json_fact(
+                ITEM,
+                &format!("row-{i}"),
+                json!({"name": "item", "amount": 1}),
+            )
+        };
         seed_batch(&mut s, 2, MAIN_WORLD, (0..4097).map(mk).collect(), vec![]);
         let r = check_and_install(&mut s, &add_m(int, scale, true), 1, 3);
         if ok {
@@ -772,7 +849,10 @@ fn retained_law_history_rejects_substituted_models() {
                     res,
                     Err(CellError::DefinitionReceiptInvalid(_) | CellError::LegacyLawSnapshot)
                 ));
-                assert_eq!((s.ledger_ok(), s.defs(None)), (before.clone(), active.clone()));
+                assert_eq!(
+                    (s.ledger_ok(), s.defs(None)),
+                    (before.clone(), active.clone())
+                );
             }
             let inst = s
                 .install_definitions(cand, input, Some(prev), SCOPE)
@@ -794,7 +874,10 @@ fn law_scope_and_modality_are_checked_before_rows() {
     snap.object_types
         .push(from_v(json!({"name": "defs.Child", "extends": ITEM})));
     let inh = Model::from_snapshot(&snap).expect("m");
-    assert_eq!(inh.governing_laws("defs.Child").expect("c"), inh.governing_laws(ITEM).expect("i"));
+    assert_eq!(
+        inh.governing_laws("defs.Child").expect("c"),
+        inh.governing_laws(ITEM).expect("i")
+    );
     let with_law = |patch: fn(&mut Json)| {
         let mut ms = snap.clone();
         let mut l = serde_json::to_value(&ms.law_artifacts[0]).expect("l");
@@ -816,11 +899,11 @@ fn law_scope_and_modality_are_checked_before_rows() {
     ));
 
     let mut s = CellStore::open_in_memory(base.clone()).expect("s");
-    s.install_definitions(base, base_in, Some(0), SCOPE).expect("v1");
-    let patches: [fn(&mut Json); 2] = [
-        app_root,
-        |l| l["payload"]["modality"] = json!({"kind": "eventually"}),
-    ];
+    s.install_definitions(base, base_in, Some(0), SCOPE)
+        .expect("v1");
+    let patches: [fn(&mut Json); 2] = [app_root, |l| {
+        l["payload"]["modality"] = json!({"kind": "eventually"})
+    }];
     for patch in patches {
         let (cand, mut inp) = governing_law_input("self.name != 'bad'", 2);
         let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
@@ -829,7 +912,11 @@ fn law_scope_and_modality_are_checked_before_rows() {
         inp.canonical_set = canon_of(&envs);
         let m = cand.with_governing_laws(&envs).expect("m");
         match s.install_definitions(m, inp, Some(1), SCOPE) {
-            Err(CellError::DefinitionLawRefused { checked: 0, findings, .. }) => {
+            Err(CellError::DefinitionLawRefused {
+                checked: 0,
+                findings,
+                ..
+            }) => {
                 assert!(findings.iter().any(|f| f.message.contains(unsup)));
             }
             other => panic!("got {other:?}"),
@@ -909,7 +996,11 @@ fn subtype_composite_keys_track_concrete_rows() {
         model_from_json(defs)
     };
     let acc = |ty: &str, k: &str, mgr: &str, num: &str| {
-        json_fact(ty, k, json!({"account_manager": mgr, "customer_number": num}))
+        json_fact(
+            ty,
+            k,
+            json!({"account_manager": mgr, "customer_number": num}),
+        )
     };
     let mut s = CellStore::open_in_memory(sub_m(true)).expect("s");
     s.put_at(acc("test.Sub", "a", "Sam", "123"), 1);
@@ -919,7 +1010,10 @@ fn subtype_composite_keys_track_concrete_rows() {
     let set_mgr = |m: &str, t| set_fact("crm.KeyAccount", "a", "account_manager", m, t);
     s.commit(&set_mgr("Pat", 5)).expect("set");
     s.put_at(acc("test.Sub", "c", "Sam", "123"), 6);
-    for req in [set_mgr("Sam", 7), batch(acc("test.Sub", "c", "Pat", "123"), 7)] {
+    for req in [
+        set_mgr("Sam", 7),
+        batch(acc("test.Sub", "c", "Pat", "123"), 7),
+    ] {
         assert!(matches!(s.commit(&req), Err(CellError::Sqlite(_))));
     }
     s.put_at(acc("test.Sub", "c", "Lee", "123"), 8);
@@ -960,7 +1054,13 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         policy("app.Leaf", "p-1", "POL-1", "Retention", "Keep 7y"),
         policy("app.Policy", "p-2", "POL-2", "Access", "Least priv"),
     ];
-    seed_batch(&mut s, 2, MAIN_WORLD, rows, vec![add_link("app.Policy", "owner", "p-1", "o-1")]);
+    seed_batch(
+        &mut s,
+        2,
+        MAIN_WORLD,
+        rows,
+        vec![add_link("app.Policy", "owner", "p-1", "o-1")],
+    );
     let orphan = "removing property `app.Policy.body` would orphan stored values";
     assert_mig_msg(check_and_install(&mut s, &removed, 1, 3), orphan);
     let mut big = seeded(&orig, "ext-big");
@@ -968,7 +1068,13 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         let k = i.to_string();
         policy("app.Leaf", &k, &k, &k, "B")
     };
-    seed_batch(&mut big, 2, MAIN_WORLD, (0..2100).map(row).collect(), vec![]);
+    seed_batch(
+        &mut big,
+        2,
+        MAIN_WORLD,
+        (0..2100).map(row).collect(),
+        vec![],
+    );
     let inp = install_input("ext-big-check", 3, &extended);
     let over = big.check_definitions_in_scope(&extended, &inp, Some(1), SCOPE);
     assert_mig_msg(over, "4,096-row");
@@ -980,16 +1086,28 @@ fn adding_extends_preserves_live_rows_links_and_still_refuses_removed_properties
         let got = [g("id"), g("title"), g("body"), g("norm_kind")];
         assert_eq!(got, ["POL-1", "Retention", "Keep 7y", "policy"].map(Some));
     }
-    let link = s.read().link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
+    let link = s
+        .read()
+        .link(MAIN_WORLD, "app.Policy", "owner", "p-1", "o-1");
     assert!(link.expect("link").is_some());
     for ty in ["app.Policy", "app.Rule", "app.Leaf"] {
         let rd = s.read();
-        assert_eq!(rd.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"), 1);
-        let v = rd.object_at_version(MAIN_WORLD, ty, "p-1", 1).expect("read");
+        assert_eq!(
+            rd.version_as_of(MAIN_WORLD, ty, "p-1", 2).expect("as of"),
+            1
+        );
+        let v = rd
+            .object_at_version(MAIN_WORLD, ty, "p-1", 1)
+            .expect("read");
         assert_eq!(v.expect("retained").object_type.as_str(), "app.Leaf");
     }
-    assert_sqlite_err(&mut s, policy("app.Leaf", "p-3", "POL-3", "Retention", "dup"), 5);
-    s.commit(&set_fact("app.Policy", "p-1", "body", "Keep 10y", 5)).expect("update");
+    assert_sqlite_err(
+        &mut s,
+        policy("app.Leaf", "p-3", "POL-3", "Retention", "dup"),
+        5,
+    );
+    s.commit(&set_fact("app.Policy", "p-1", "body", "Keep 10y", 5))
+        .expect("update");
     let updated = s.obj(MAIN_WORLD, "app.Policy", "p-1").expect("updated");
     assert_eq!(updated.version, 2);
     s.put_at(delete_row("app.Policy", "p-2"), 6);

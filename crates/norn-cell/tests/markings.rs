@@ -65,12 +65,16 @@ fn contact_model(field: &str, marks: &[&str]) -> Model {
 
 #[track_caller]
 fn write(store: &mut CellStore, time: u64, writes: Vec<FactWriteRow>) {
-    store.commit(&batch(time, writes)).expect("write fixture facts");
+    store
+        .commit(&batch(time, writes))
+        .expect("write fixture facts");
 }
 
 #[track_caller]
 fn remove_marking(store: &mut CellStore, time: u64, changes: Vec<MarkingDeclassification>) {
-    store.commit(&declassify(time, changes)).expect("declassify");
+    store
+        .commit(&declassify(time, changes))
+        .expect("declassify");
 }
 
 fn contact(id: &str, email: &str) -> FactWriteRow {
@@ -136,7 +140,9 @@ fn labels(store: &CellStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -
     eff(store, ty, id, ver)[prop].clone()
 }
 fn occ(s: &CellStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
-    let res = s.read().fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver));
+    let res = s
+        .read()
+        .fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver));
     res.expect("occ").expect("complete").into_iter().collect()
 }
 
@@ -258,7 +264,12 @@ const SUB_SEED: &str = r"DROP INDEX _norn_marking_current_nonempty; INSERT INTO 
 #[test]
 fn malformed_marking_slots_refuse_without_rewriting_storage() {
     let m = contact_model("value", &[CONTACT]);
-    let defects = ["nullable_world", "wrong_primary_key", "version_text", "invalid_markings"];
+    let defects = [
+        "nullable_world",
+        "wrong_primary_key",
+        "version_text",
+        "invalid_markings",
+    ];
     for legacy in [true, false] {
         for table in ["_norn_marking_current", "_norn_marking_version"] {
             for defect in defects {
@@ -281,13 +292,11 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                         (_, "_norn_marking_version") => ", property, version",
                         _ => ", property",
                     };
-                    let cols = format!(
-                        concat!(
-                            "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, ",
-                            "\"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, ",
-                            "\"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
-                        )
-                    );
+                    let cols = format!(concat!(
+                        "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, ",
+                        "\"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, ",
+                        "\"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
+                    ));
                     let pk = format!("PRIMARY KEY (world, object_type, {id_col}{suffix})");
                     let ddl = format!("DROP TABLE {slot}; CREATE TABLE {slot} ({cols}, {pk});");
                     eng.execute_batch(&ddl).expect("ddl");
@@ -304,9 +313,8 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                     let bad_m = fault == "invalid_markings";
                     let labels = if bad_m { "[" } else { r#"["pii.contact"]"# };
                     let cols = format!("world, object_type, {id_col}, property, version, markings");
-                    let ins = format!(
-                        "INSERT INTO {slot} ({cols}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-                    );
+                    let ins =
+                        format!("INSERT INTO {slot} ({cols}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
                     let params = [
                         world,
                         SqlValue::from(CONTACT_TYPE),
@@ -353,7 +361,11 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
             b.world = w.into();
             s.commit(&b).expect("c");
         }
-        remove_marking(&mut s, 2, vec![declass("marking.One", &key, "value", 1, &[CONTACT])]);
+        remove_marking(
+            &mut s,
+            2,
+            vec![declass("marking.One", &key, "value", 1, &[CONTACT])],
+        );
         let rd = s.read();
         for (i, (w, ty, k, val, lbl)) in subs.into_iter().enumerate() {
             let obj = rd.object(w, ty, k).expect("r").expect("o");
@@ -382,7 +394,11 @@ async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
     s.bind("scope", SCOPE).expect("bind");
     let priv_str = "private contact ".repeat(24_000);
     let src_row = |amt| {
-        let fs = [("id", "source"), ("contact", priv_str.as_str()), ("amount", amt)];
+        let fs = [
+            ("id", "source"),
+            ("contact", priv_str.as_str()),
+            ("amount", amt),
+        ];
         put(SOURCE, "source", &fs)
     };
     write(
@@ -390,7 +406,11 @@ async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
         1,
         vec![
             src_row("10"),
-            put(PRIV_REF, "private", &[("id", "private"), ("contact", "secret")]),
+            put(
+                PRIV_REF,
+                "private",
+                &[("id", "private"), ("contact", "secret")],
+            ),
             put(PRIV_ID, "secret", &[("contact", "secret")]),
             put("marking.Keyless", "keyless", &[("contact", "secret")]),
         ],
@@ -515,7 +535,10 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
             }
         }
         for v in [1, 2, 3] {
-            assert_eq!(labels(&s, OUTPUT, "derived", Some(v), "preserved"), UNMARKED);
+            assert_eq!(
+                labels(&s, OUTPUT, "derived", Some(v), "preserved"),
+                UNMARKED
+            );
         }
         assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
         let mut mreads = vec![];
@@ -546,7 +569,10 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
         assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
         let mut rule_exp = vec![UNKNOWN];
         rule_exp.extend(exp);
-        assert_eq!(labels(&s, "norn.RuleRun", "protocol", Some(2), "value"), rule_exp);
+        assert_eq!(
+            labels(&s, "norn.RuleRun", "protocol", Some(2), "value"),
+            rule_exp
+        );
     }
 }
 
@@ -556,7 +582,9 @@ fn retained_source_lineage_refuses_classification_edits() {
         let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
         let mut inp = install_input(tag, at, m);
         let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-        let mut src = j(include_str!("../../../fixtures/ir/synthetic-contact.source_schema.json"));
+        let mut src = j(include_str!(
+            "../../../fixtures/ir/synthetic-contact.source_schema.json"
+        ));
         let fs = src["payload"]["fields"].as_array_mut().expect("f");
         let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
         f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
@@ -593,7 +621,10 @@ fn retained_source_lineage_refuses_classification_edits() {
         for v in [1, 2] {
             assert_eq!(email(&s, "existing", Some(v)), lbls);
         }
-        let cur = s.read().object(MAIN_WORLD, CONTACT_TYPE, "existing").expect("r");
+        let cur = s
+            .read()
+            .object(MAIN_WORLD, CONTACT_TYPE, "existing")
+            .expect("r");
         assert_eq!(cur.is_none(), deleted);
     }
 }
@@ -657,7 +688,13 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
     };
     let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
     install(&mut s, &cm, with_rev(&["auditor"], 1), 0);
-    assert_install_refusal(&mut s, &cm, with_rev(&["auditor", "member"], 2), 1, "reveal");
+    assert_install_refusal(
+        &mut s,
+        &cm,
+        with_rev(&["auditor", "member"], 2),
+        1,
+        "reveal",
+    );
     install(&mut s, &cm, with_rev(&[], 2), 1);
     let ev = MarkingReveal {
         object_type: CONTACT_TYPE.into(),
@@ -698,8 +735,11 @@ async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(
             ],
         );
         if late {
-            req.events
-                .push(map_ev(f_ty, key, &json!({"value": {"markings": [CONTACT]}})));
+            req.events.push(map_ev(
+                f_ty,
+                key,
+                &json!({"value": {"markings": [CONTACT]}}),
+            ));
         }
         s.commit(&req).expect("recreate");
         let exp_s: BTreeSet<String> = exp.iter().map(|x| (*x).to_owned()).collect();
@@ -718,9 +758,11 @@ async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(
             } else {
                 req.writes.push(delete_row(f_ty, key));
             }
-            assert_refusal(&mut s, &req, |e| {
-                matches!(e, CellError::ObjectMissing { object_type, .. } if object_type == f_ty)
-            });
+            assert_refusal(
+                &mut s,
+                &req,
+                |e| matches!(e, CellError::ObjectMissing { object_type, .. } if object_type == f_ty),
+            );
         }
     }
     restore(&s, dir.path(), &m).await;
@@ -747,7 +789,10 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
         let prefix = [Write, Declassify, Retry, Declassify, Reopen, Write];
         for rt in [false, true] {
             let marks: &[&str] = if rt { &[] } else { &[CONTACT] };
-            let m = model(&[object(CONTACT_TYPE, &[text("email", marks), text("name", &[])])]);
+            let m = model(&[object(
+                CONTACT_TYPE,
+                &[text("email", marks), text("name", &[])],
+            )]);
             let dir = tempfile::tempdir().expect("dir");
             let path = dir.path().join("cell.sqlite");
             let mut s = open(&path, &m);
@@ -808,9 +853,15 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                 assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
                 let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
                 assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
-                let r = rd.object(MAIN_WORLD, CONTACT_TYPE, "alice").expect("r").expect("a");
+                let r = rd
+                    .object(MAIN_WORLD, CONTACT_TYPE, "alice")
+                    .expect("r")
+                    .expect("a");
                 assert_eq!(usize::try_from(r.version).expect("v"), vers.len());
-                assert_eq!(r.values["email"].as_str(), vers.last().map(|(e, _)| e.as_str()));
+                assert_eq!(
+                    r.values["email"].as_str(),
+                    vers.last().map(|(e, _)| e.as_str())
+                );
                 for (v, (_, seq)) in (1_u64..).zip(&vers) {
                     let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
                     assert_eq!(got_v.expect("v"), v);
@@ -852,7 +903,11 @@ fn seed_marking_slots(store: &mut CellStore) {
     write(
         store,
         1,
-        vec![row(CONTACT_TYPE, "m1"), row(CONTACT_TYPE, "m2"), row("marking.Public", "u1")],
+        vec![
+            row(CONTACT_TYPE, "m1"),
+            row(CONTACT_TYPE, "m2"),
+            row("marking.Public", "u1"),
+        ],
     );
 }
 
@@ -864,7 +919,11 @@ fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
 }
 
 type BatchMarkings = Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellError>;
-type BatchRes = (BatchMarkings, BatchFallbacks, norn_cell::test_door::BatchStatements);
+type BatchRes = (
+    BatchMarkings,
+    BatchFallbacks,
+    norn_cell::test_door::BatchStatements,
+);
 type Rd<'a> = norn_cell::StoreReader<'a>;
 
 fn read_marking_batch(rd: &Rd<'_>, rows: &[&ObjectRecord], bytes: Option<usize>) -> BatchRes {
@@ -886,7 +945,10 @@ fn marking_batches_match_point_reads_under_exact_byte_budgets() {
         let (act, fb, st) = read_marking_batch(&rd, rs, bud);
         let mut pt = Vec::with_capacity(rs.len());
         for r in rs {
-            pt.push(rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None).expect("pt"));
+            pt.push(
+                rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
+                    .expect("pt"),
+            );
         }
         assert_eq!(act.expect("b"), pt);
         assert!(st.max_bytes <= bud.unwrap_or(RECORD_READ_EVIDENCE_BYTES));
@@ -916,8 +978,10 @@ fn marking_batches_match_point_reads_under_exact_byte_budgets() {
     }
 }
 
-const DMG_SNAP: &str = r"UPDATE _norn_marking_snapshot SET nonempty_slots = ?1 WHERE id = 'm1' AND is_current = 1";
-const RST_SNAP: &str = r"UPDATE _norn_marking_snapshot SET nonempty_slots = 1 WHERE id = 'm1' AND is_current = 1";
+const DMG_SNAP: &str =
+    r"UPDATE _norn_marking_snapshot SET nonempty_slots = ?1 WHERE id = 'm1' AND is_current = 1";
+const RST_SNAP: &str =
+    r"UPDATE _norn_marking_snapshot SET nonempty_slots = 1 WHERE id = 'm1' AND is_current = 1";
 const DMG_CUR: &str = r"UPDATE _norn_marking_current SET version = ?1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
 const RST_CUR: &str = r"UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
 const DMG_INC: &str = r"DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');";
@@ -937,11 +1001,16 @@ fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
     let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(4096));
     for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
         assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
-        let pt = rd.effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None).expect_err("err");
+        let pt = rd
+            .effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None)
+            .expect_err("err");
         assert!(matches!(&pt, CellError::Engine(r) if r.contains("integer")));
         for bud in [None, Some(intact.max_bytes), Some(0)] {
             let (batch_result, fb, st) = meas(bud);
-            assert_eq!(format!("{:?}", batch_result.expect_err("b")), format!("{pt:?}"));
+            assert_eq!(
+                format!("{:?}", batch_result.expect_err("b")),
+                format!("{pt:?}")
+            );
             assert_eq!(fb.budget_point_reads, usize::from(bud.is_some()));
             if let Some(b) = bud {
                 assert!(st.max_bytes <= b && st.rows == 0);
@@ -952,11 +1021,26 @@ fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
     raw.execute_batch(DMG_INC).expect("inc");
     let all = list_marking_rows(&s);
     let all_refs: Vec<_> = all.iter().collect();
-    assert_eq!(rd.effective_markings_batch(MAIN_WORLD, &all_refs).expect("b"), vec![None; 3]);
+    assert_eq!(
+        rd.effective_markings_batch(MAIN_WORLD, &all_refs)
+            .expect("b"),
+        vec![None; 3]
+    );
     for r in all {
         let (ty, id) = (&r.object_type, &r.id);
-        assert_eq!(rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"), None);
-        assert_eq!(rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None).expect("o"), None);
+        assert_eq!(
+            rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"),
+            None
+        );
+        assert_eq!(
+            rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None)
+                .expect("o"),
+            None
+        );
     }
-    assert_eq!(rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email").expect("sum"), None);
+    assert_eq!(
+        rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email")
+            .expect("sum"),
+        None
+    );
 }
