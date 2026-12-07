@@ -135,10 +135,10 @@ fn check_states(
         let path = format!("{}/lifecycles/{index}", object.path);
         for state in declared {
             if !has(&reachable, state) {
-                let detail = if !has(&incoming, state) {
-                    "has no incoming transition"
-                } else {
+                let detail = if has(&incoming, state) {
                     "is unreachable from initial states"
+                } else {
+                    "has no incoming transition"
                 };
                 diagnostics.push(warning(
                     artifact_id,
