@@ -135,10 +135,15 @@ pub enum TestMode {
 pub enum Paradigm {
     /// Property-based tests using Hegel.
     Hegel,
-    /// Snapshot tests using insta.
+    /// Property-based tests using proptest or `norn_testkit` runners.
+    Proptest,
+    /// Snapshot tests using `insta` or `expect-test`.
+    #[serde(alias = "insta", alias = "snapshot")]
     ExpectTest,
     /// Dynamic partial-order reduction tests.
     Dpor,
+    /// Model-checking tests using Stateright.
+    Stateright,
     /// Proofs using Verus.
     Verus,
     /// Tests iterating over a case table.
@@ -146,10 +151,12 @@ pub enum Paradigm {
 }
 
 impl Paradigm {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Hegel,
+        Self::Proptest,
         Self::ExpectTest,
         Self::Dpor,
+        Self::Stateright,
         Self::Verus,
         Self::Table,
     ];
@@ -286,14 +293,21 @@ mod tests {
         std::fs::write(root.path().join(CONFIG_FILE), "[limits]\nmax_file_loc = 2")?;
         std::fs::write(
             &other,
-            "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table']",
+            "[clones]\nmode = 'deny'\n[tests]\nmode = 'ratchet'\nallowed_paradigms = ['table', 'proptest', 'stateright', 'expect_test', 'insta']",
         )?;
         assert_eq!(Config::load(root.path(), None)?.limits.max_file_loc, 2);
         let explicit = Config::load(root.path(), Some(&other))?;
         assert_eq!(explicit.limits.max_file_loc, 1000);
         assert_eq!(explicit.clones.mode, CloneMode::Deny);
         assert_eq!(explicit.tests.mode, TestMode::Ratchet);
-        assert_eq!(explicit.tests.allowed_paradigms, [Paradigm::Table]);
+        let expected = [
+            Paradigm::Table,
+            Paradigm::Proptest,
+            Paradigm::Stateright,
+            Paradigm::ExpectTest,
+            Paradigm::ExpectTest,
+        ];
+        assert_eq!(explicit.tests.allowed_paradigms, expected);
         Ok(())
     }
 
