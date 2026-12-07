@@ -1,9 +1,9 @@
 //! `norn-expr`: Norn's wrapper over ZEN Expression.
 //!
-//! ZEN is Norn's general-purpose expression language, with two evaluation
-//! hosts: this crate checks and evaluates standalone expressions, and
-//! decision and flow table cells run inside `zen-engine` through
-//! `zen_expression::Isolate` (`vendor/zen/core/engine/src/nodes/decision_table/mod.rs`).
+//! ZEN is Norn's general-purpose expression language. This crate checks
+//! expressions and runs compiled bytecode through `zen_expression::Isolate`.
+//! The decision and flow table orchestration in `zen-engine` uses that same
+//! isolate for standard expressions and unary tests.
 //! The `Expr` type in `crates/norn-authoring/src/compiler/expr.rs` is only the
 //! authoring compiler's typed builder: it renders to ZEN strings for IR. The
 //! one deliberate exception is the closed, versioned ledger amount grammar

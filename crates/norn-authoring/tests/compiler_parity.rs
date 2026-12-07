@@ -178,10 +178,8 @@ fn verify_one_flow_golden(
             registry_package_path: None,
         },
         include_flow_source_map: true,
-        source_root: "/".to_owned(),
         tool_root: "/tools/norn-ts".to_owned(),
-        unsafe_zen: norn_authoring::UnsafeZenPolicy::Warn,
-        limits: CompilerLimits::default(),
+        ..FlowCompileOptions::default()
     };
     let outcomes = compile_flow_program(checker, program, &[vpath.as_str()], &opts)?;
     let Some(FlowCompileOutcome::Ok(out)) = outcomes.into_iter().next() else {
@@ -230,11 +228,8 @@ fn verify_vertical_flow_golden(
             source_path: "tools/norn-ts/fixtures/vertical/route-message.source.ts".to_owned(),
             registry_package_path: None,
         },
-        include_flow_source_map: false,
-        source_root: "/".to_owned(),
         tool_root: "/tools/norn-ts".to_owned(),
-        unsafe_zen: norn_authoring::UnsafeZenPolicy::Warn,
-        limits: CompilerLimits::default(),
+        ..FlowCompileOptions::default()
     };
     let vert_outcomes = compile_flow_program(checker, program, &[vert_vpath], &vert_opts)?;
     let Some(FlowCompileOutcome::Ok(vert_out)) = vert_outcomes.into_iter().next() else {
@@ -284,9 +279,7 @@ fn golden_definitions_and_schema_parity_matches_ts_compiler()
         ));
     }
     let mut root_files: Vec<&str> = vec![closed_vpath];
-    for (_, vpath, _, _) in &case_meta {
-        root_files.push(vpath.as_str());
-    }
+    root_files.extend(case_meta.iter().map(|(_, vpath, _, _)| vpath.as_str()));
 
     let program = AuthoringProgram::new(vfs, &root_files, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
@@ -329,10 +322,7 @@ fn golden_definitions_and_schema_parity_matches_ts_compiler()
     }
     let actual_closed = canonical_json(&Value::Object(schema_map))?;
     let expected_closed = std::fs::read_to_string(schema_dir.join("closed.schemas.json"))?;
-    assert_eq!(
-        actual_closed, expected_closed,
-        "closed.schemas.json mismatch"
-    );
+    assert_eq!(actual_closed, expected_closed);
     Ok(())
 }
 
@@ -579,54 +569,50 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     let explicit = std::fs::read_to_string(dir.join("explicit.ts"))?;
     let cases = object_parity_cases(&concise, explicit);
     vfs.add_file("/concise.ts", concise)?;
-    let load = |f| std::fs::read_to_string(dir.join(f));
-    let (workflow, example, governed) = (
-        vfs.add_file("/workflow.ts", load("workflow.ts")?)?,
-        vfs.add_file("/example.ts", load("example.ts")?)?,
-        vfs.add_file("/governed.ts", load("governed.ts")?)?,
-    );
+    for name in ["workflow.ts", "example.ts", "governed.ts"] {
+        vfs.add_file(
+            &format!("/{name}"),
+            std::fs::read_to_string(dir.join(name))?,
+        )?;
+    }
     let imports = vfs.add_file("/imports.ts", "import { Money } from \"@norn/units\"\nimport { defineTrait } from \"@norn/traits\"\nexport const Amount = Money")?;
+    let ledger = vfs.add_file("/ledger.ts", include_str!("fixtures/decimal-ledger.ts"))?;
     let checker = ProfileChecker::new(profile.clone());
     let mut paths = Vec::new();
     for (i, s) in cases.into_iter().enumerate() {
         paths.push(vfs.add_file(&format!("/case{i}.ts"), s)?);
     }
     let refs: Vec<_> = paths.iter().map(String::as_str).collect();
+    let probes = ["/example.ts", "/governed.ts", &imports, &ledger];
     let mut roots = refs.clone();
-    roots.extend([&*workflow, &*example, &*governed, &*imports]);
+    roots.push("/workflow.ts");
+    roots.extend(probes);
     let program = AuthoringProgram::new(vfs, &roots, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-    let flow_opts = FlowCompileOptions::default();
-    let flow = compile_flow_program(&checker, &program, &[&workflow], &flow_opts)?;
+    let flow = compile_flow_program(
+        &checker,
+        &program,
+        &["/workflow.ts"],
+        &FlowCompileOptions::default(),
+    )?;
     let [FlowCompileOutcome::Ok(output)] = flow.as_slice() else {
         return Err(format!("{flow:?}").into());
     };
     assert!(canonical_json(&Value::Array(output.artifacts.clone()))?.contains("demo.item.approve"));
     let def_opts = |_: &str| DefinitionsCompileOptions::default();
-    let probes = [&*example, &*governed, &*imports];
     let probe = compile_definitions_program(&checker, &program, &probes, def_opts)?;
     let [
         DefinitionsCompileOutcome::Ok(example),
         DefinitionsCompileOutcome::Ok(gov),
         DefinitionsCompileOutcome::Ok(imports),
+        DefinitionsCompileOutcome::Ok(ledger),
     ] = probe.as_slice()
     else {
         return Err(format!("{probe:?}").into());
     };
-    let gov_json = compact_canonical_json(&Value::Array(gov.artifacts.clone()))?;
-    let needles = concat!(
-        r#""default":"0"|"extends":"demo.Parent"|"implements":["demo.Anchor"]|"#,
-        r#""consumption":"affine"|"independentOf":["created_by"]|"#,
-        r#""expression":"actor.subjectId","field":"created_by","inputRequired":false|"#,
-        r#""setFields":{"reviewer":"reviewer"}|"artifactId":"demo.Sub.entity"|"#,
-        r#""artifactId":"demo.sub.open.action"|"#,
-        r#""access":{"artifactId":"demo.gov.policy","version":"1.0.0"}"#,
-    );
-    for needle in needles.split('|') {
-        assert!(gov_json.contains(needle), "missing {needle}");
-    }
     assert_eq!(example.examples[0].given["id"], "demo.item.approve");
     assert_eq!(imports.artifacts.len(), 0);
+    verify_definition_fragments([&gov.artifacts, &ledger.artifacts])?;
     let outcomes = compile_definitions_program(&checker, &program, &refs, |_| {
         DefinitionsCompileOptions::default()
     })?;
@@ -663,6 +649,19 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
         );
         let bytes = canonical_json(&Value::Array(output.artifacts))?;
         assert_eq!(expected.get_or_insert_with(|| bytes.clone()), &bytes);
+    }
+    Ok(())
+}
+
+fn verify_definition_fragments(artifacts: [&[Value]; 2]) -> Result<(), Box<dyn std::error::Error>> {
+    let (governance, ledger) = include_str!("fixtures/definition-fragments.txt")
+        .split_once("\n\n")
+        .ok_or("expected governance and ledger fragments")?;
+    for (artifacts, fragments) in artifacts.into_iter().zip([governance, ledger]) {
+        let output = compact_canonical_json(&Value::Array(artifacts.to_vec()))?;
+        for fragment in fragments.lines() {
+            assert!(output.contains(fragment), "missing {fragment}");
+        }
     }
     Ok(())
 }

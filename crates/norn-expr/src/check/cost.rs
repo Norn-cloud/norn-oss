@@ -923,6 +923,16 @@ impl<'a, 'n> Estimator<'a, 'n> {
             FunctionKind::Internal(InternalFunction::Upper) => Val::sized(first.scaled(3)),
             FunctionKind::Internal(InternalFunction::Lower) => Val::sized(first.scaled(2)),
             FunctionKind::Internal(InternalFunction::Trim) => Val::sized(first),
+            FunctionKind::Internal(InternalFunction::String) => Val::sized(Lin::constant(32)),
+            FunctionKind::Internal(InternalFunction::Extract) => {
+                cost = cost.plus(zen_expression::meter::cost::REGEX_COMPILE);
+                Val {
+                    size: Lin::constant(2),
+                    count: 2,
+                    elem: Some(Box::new(Val::sized(first))),
+                    ..Val::default()
+                }
+            }
             FunctionKind::Internal(InternalFunction::Split) => Val {
                 size: first.clone().plus(2),
                 count: self.total(&first).saturating_add(2),

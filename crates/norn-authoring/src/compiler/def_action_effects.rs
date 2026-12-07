@@ -1,6 +1,9 @@
 //! Action effects, quantity effects, commands, and aggregates split out of
 //! [`super::def_actions`].
 
+use std::collections::BTreeMap;
+
+use norn_ir::{ActionQuantityParameter, WholeNumber};
 use serde_json::{Map, Value};
 use tsrs_ast::Node;
 use tsrs_checker::Checker;
@@ -8,7 +11,7 @@ use tsrs_core::P;
 
 use super::def_helpers::{DefinitionCompiler, Members, OBJECT_TYPES};
 use super::types::CompileError;
-use super::value_schema::ExpansionBudget;
+use super::value_schema::{ExpansionBudget, ObjectSchema};
 
 impl DefinitionCompiler<'_> {
     pub(super) fn compile_action_effect(
@@ -341,6 +344,8 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
+        input_schema: &ObjectSchema,
+        payload: &mut Map<String, Value>,
     ) -> Result<Value, CompileError> {
         let node = self.deref(checker, input)?;
         if node.kind() == tsrs_ast::Kind::CallExpression
@@ -360,6 +365,17 @@ impl DefinitionCompiler<'_> {
                 "parameters",
             ];
             let m = self.closed_record(checker, *options, keys, keys)?;
+            let mut parameters = self.quantity_parameters(
+                checker,
+                expansion,
+                Self::member(&m, "parameters", node)?,
+            )?;
+            super::def_ledger_post::lower_decimal_parameters(
+                &mut parameters,
+                input_schema,
+                payload,
+                node,
+            )?;
             return Ok(serde_json::json!({
                 "ledgerId": self.string(checker, Self::member(&m, "ledgerId", node)?)?,
                 "balanceVersionsField": self.string(checker, Self::member(&m, "balanceVersionsField", node)?)?,
@@ -367,7 +383,7 @@ impl DefinitionCompiler<'_> {
                     "kind": "post",
                     "postingIdField": self.string(checker, Self::member(&m, "postingIdField", node)?)?,
                     "templateId": self.string(checker, *template)?,
-                    "parameters": self.quantity_parameters(checker, expansion, Self::member(&m, "parameters", node)?)?,
+                    "parameters": parameters,
                 }
             }));
         }
@@ -409,8 +425,8 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
-    ) -> Result<Map<String, Value>, CompileError> {
-        let mut params = Map::new();
+    ) -> Result<BTreeMap<String, ActionQuantityParameter>, CompileError> {
+        let mut params = BTreeMap::new();
         for (param_name, param_node) in self.record(checker, input)?.iter() {
             let pm = self.closed_record(
                 checker,
@@ -419,21 +435,27 @@ impl DefinitionCompiler<'_> {
                 &["field", "scale"],
             )?;
             let scale_node = Self::member(&pm, "scale", param_node)?;
-            let scale = self.json(checker, expansion, scale_node, 0)?;
-            if !scale.as_i64().is_some_and(|v| (0..=28).contains(&v)) {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "quantityEffect parameter scale must be an integer from 0 to 28",
-                    scale_node,
-                ));
-            }
-            let mut po = Map::new();
-            po.insert(
-                "field".to_owned(),
-                Value::String(self.string(checker, Self::member(&pm, "field", param_node)?)?),
+            let scale = self
+                .json(checker, expansion, scale_node, 0)?
+                .as_u64()
+                .filter(|scale| {
+                    (0..=u64::from(norn_ir::quantity_ledger::MAX_LEDGER_SCALE)).contains(scale)
+                })
+                .ok_or_else(|| {
+                    CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "quantityEffect parameter scale must be an integer from 0 to 28",
+                        scale_node,
+                    )
+                })?;
+            let field = self.string(checker, Self::member(&pm, "field", param_node)?)?;
+            params.insert(
+                param_name.to_owned(),
+                ActionQuantityParameter {
+                    field,
+                    scale: WholeNumber(scale),
+                },
             );
-            po.insert("scale".to_owned(), scale);
-            params.insert(param_name.to_owned(), Value::Object(po));
         }
         Ok(params)
     }
@@ -486,7 +508,7 @@ impl DefinitionCompiler<'_> {
             "templateId".to_owned(),
             Value::String(self.string(checker, Self::member(&rm, "templateId", op_node)?)?),
         );
-        oo.insert("parameters".to_owned(), Value::Object(params));
+        oo.insert("parameters".to_owned(), serde_json::json!(params));
         oo.insert("ttlMs".to_owned(), ttl);
         Ok(Value::Object(oo))
     }

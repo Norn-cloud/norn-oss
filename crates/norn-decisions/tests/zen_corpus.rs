@@ -18,23 +18,12 @@
     clippy::large_futures
 )]
 
-//! The zen-engine admitted-node corpus (`tests/zen_corpus/`, CI job
-//! `zen-corpus`): every node type of the Norn profile evaluated through
-//! `norn-decisions`, the checker's valid `RuleIR` v2 fixtures end to end,
-//! strict-error, budget, and output-schema refusals with zero effects, and
-//! load-time refusals of everything outside the profile.
-//!
-//! Fixture shape: `rule` (an inline payload) or `ruleFile` (a repo-relative
-//! envelope), optional `subDecisions` (key -> rule), then either
-//! `admissionError` (the expected refusal) or `cases`, each with `slice`,
-//! `event`, an optional `budget`, and either `expect` (`facts`, `commands`,
-//! `timers`) or `error`.
-
-use super::support;
+//! JDM fixture coverage for admitted nodes, strict errors, and admission
+//! refusals, plus the Lean hit-policy cases run against the real evaluator.
 
 use std::path::Path;
 
-use super::support::check_fixture;
+use super::support::{self, check_fixture};
 
 #[test]
 fn zen_admitted_node_corpus() {
@@ -76,10 +65,11 @@ fn lean_l1_hit_policy_corpus_matches_real_evaluator() {
         let table = &mut nodes[1]["content"];
         table["hitPolicy"] = serde_json::json!(fields[1]);
         table["outputPath"] = serde_json::json!("hit");
+        table["inputs"][0]["field"] = serde_json::json!("slice.amount");
         table["rules"] = serde_json::json!([
-            {"_id":"negative", "c_over":"slice.amount <= 0", "o_decision":"'-1'"},
+            {"_id":"negative", "c_over":"<= 0", "o_decision":"'-1'"},
             {"_id":"always", "c_over":"", "o_decision":"'1'"},
-            {"_id":"positive", "c_over":"slice.amount > 0", "o_decision":"'2'"}
+            {"_id":"positive", "c_over":"> 0", "o_decision":"'2'"}
         ]);
         nodes[2]["content"]["expressions"][1]["value"] =
             serde_json::json!(if fields[1] == "first" {
@@ -96,6 +86,18 @@ fn lean_l1_hit_policy_corpus_matches_real_evaluator() {
         )
         .unwrap();
         let actual = serde_json::to_value(evaluated.output).unwrap();
+        let includes = |source| {
+            norn_expr::UnaryTest::compile(source)
+                .unwrap()
+                .evaluate(
+                    &norn_expr::Value::Null,
+                    &amount.into(),
+                    norn_expr::EvaluationBudget::default(),
+                )
+                .unwrap()
+        };
+        assert_eq!(includes("<= 0"), amount <= 0);
+        assert_eq!(includes("> 0"), amount > 0);
         let expected: Vec<_> = fields[3]
             .split(',')
             .map(|value| serde_json::json!({"actionId":value}))

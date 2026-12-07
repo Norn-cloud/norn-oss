@@ -1,0 +1,15 @@
+"default":"0"
+"extends":"demo.Parent"
+"implements":["demo.Anchor"]
+"consumption":"affine"
+"independentOf":["created_by"]
+"expression":"actor.subjectId","field":"created_by","inputRequired":false
+"setFields":{"reviewer":"reviewer"}
+"artifactId":"demo.Sub.entity"
+"artifactId":"demo.sub.open.action"
+"access":{"artifactId":"demo.gov.policy","version":"1.0.0"}
+
+"field":"$nornLedgerAmount0","inputRequired":false
+"q":{"field":"$nornLedgerAmount0","scale":6}
+"artifacts":[{"artifactId":"inventory.book","kind":"business_pack","version":"1.0.0"}]
+"artifactSha256":"48964af0723b9f01a72429a6f910618a9aec071d8c8f52c99c531ec775948a94"

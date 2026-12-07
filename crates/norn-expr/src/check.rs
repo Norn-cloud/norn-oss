@@ -19,7 +19,7 @@
 //! | literals | `null`, `true`/`false`, exact numbers, strings; list and record literals whose elements all have exactly the same shape. An empty list `[]` needs an expected list type (from the site or the other branch/element context); otherwise it is rejected |
 //! | variables | `self`, `actor`, `input` as bound; `$` (the subject) in a unary test; `#` (the innermost element) and `as` aliases inside an admitted closure |
 //! | member reads | `record.field` or `record['field']` with a literal name, on a non-null env or literal record. A required to-one link reads as the record; an optional to-one link or a nullable property is a nullable read; a to-many link or inverse is a list. `json-ext` is opaque. Links traverse to the environment's link depth |
-//! | index | `[a, b, c][i]` with `i` an integer literal below the list literal's length (`expr.read.index` otherwise, a string key into a list included: zen reads `null` out of bounds) |
+//! | index | `[a, b, c][i]` with an in-bounds literal index. A bounded `tokens(...)[i]` read with a literal index below the declared token cap may return null. |
 //! | nullable values | only as the left of `x ?? fallback` (the fallback has the same non-null type; the result is non-null), in `x == null` / `x != null`, as a `?:` branch, a record-literal field, or the whole result under an optional expected type |
 //! | arithmetic | `+ - * /` and unary `-`/`+` on numbers; `+` on two strings concatenates. Division returns null on zero or quotient overflow, so its result is nullable unless the divisor is a literal with absolute value at least one; other decimal overflow is a typed runtime error |
 //! | comparison | `==`/`!=` on two non-null scalars of one type (strings and enum values are one type; raw date/timestamp wire values compare for same-kind equality; parsed date/timestamp values compare semantically); `< <= > >=` on numbers or two parsed values of one temporal kind |
@@ -43,19 +43,16 @@
 //!
 //! `tokens` recognizes maximal ASCII `[A-Za-z0-9]+` runs; non-ASCII scalars
 //! are boundaries after Norn's NFC input normalization. `take` counts Unicode
-//! scalar values. `join` refuses output above 16 KiB. The bounded string
-//! builtins are unconditional in the vendored engine.
+//! scalar values. `join` refuses output above 16 KiB. Ledger lowering uses
+//! `string(trunc(field[, p]))` and a fixed leading-zero pattern.
 //!
 //! Not in `norn-zen/7`: user-defined functions and recursion (zen has
 //! neither beyond assignments, which are rejected), string templates, slices, indexing other than the
-//! in-bounds literal form, dynamic reads, ambient date/time operations (`d()`, date
+//! admitted literal forms, dynamic reads, ambient date/time operations (`d()`, date
 //! methods, date ranges, epoch-seconds/millis builtins), a range anywhere but the right of `in`, conversions
-//! (`string`/`number`/`bool`), `merge`/`mergeDeep`/`values`/`keys`, regex,
-//! aggregates over possibly-empty lists other than `sum`/`count`, `in` on a
-//! record (key test), `%`/`^`, assignments, `$root`, `$` outside a unary
-//! test, and every other builtin.
-//! Widening the profile further belongs to, each addition
-//! proven total.
+//! (`number`/`bool` and general `string`), `merge`/`mergeDeep`/`values`/`keys`, general
+//! regex, aggregates other than `sum`/`count`, record membership, `%`/`^`,
+//! assignments, `$root`, `$` outside a unary test, and every other builtin.
 //!
 //! # Bounds
 //!
@@ -104,6 +101,7 @@ pub(crate) mod bounds;
 mod cost;
 mod currency;
 mod guards;
+mod ledger_amount;
 mod lowered;
 mod mode;
 mod sites;
@@ -744,6 +742,11 @@ fn check_profile_constructs(root: &Node<'_>, metadata: &AstMetadata) -> Vec<Diag
                             for argument in *arguments {
                                 stack.push((argument, in_closure));
                             }
+                        }
+                        F::String | F::Extract
+                            if ledger_amount::is_formatting_builtin(*function, arguments) =>
+                        {
+                            stack.extend(arguments.iter().map(|arg| (*arg, in_closure)));
                         }
                         other @ (F::Flatten
                         | F::Merge
@@ -2595,11 +2598,7 @@ impl<'a> Checker<'a> {
         item: T,
     ) -> Option<T> {
         let Node::Array(items) = unparenthesized(target) else {
-            return self.report(
-                node,
-                codes::INDEX,
-                "only a list literal can be indexed, by an in-bounds integer literal".to_owned(),
-            );
+            return self.bounded_text_index(node, target, property, item);
         };
         let in_bounds = match property {
             Node::Number(index) => index
@@ -3219,6 +3218,9 @@ impl<'a> Checker<'a> {
                         self.report(node, codes::TYPE_ERROR, format!("`sum` of `{ty}`"))
                     }
                 }
+            }
+            F::String | F::Extract if ledger_amount::is_formatting_builtin(function, arguments) => {
+                self.ledger_format(function, first?)
             }
             other @ (F::Flatten
             | F::Merge

@@ -61,6 +61,11 @@ pub enum ExprError {
         /// The NFC form both keys normalize to.
         key: String,
     },
+    /// An exact runtime value exceeded the caller's nesting limit.
+    ValueDepth {
+        /// Maximum depth below the root.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for ExprError {
@@ -89,6 +94,7 @@ impl fmt::Display for ExprError {
             Self::KeyCollision { key } => {
                 write!(f, "input keys collide after NFC normalization at `{key}`")
             }
+            Self::ValueDepth { limit } => write!(f, "value nesting depth exceeds {limit}"),
         }
     }
 }

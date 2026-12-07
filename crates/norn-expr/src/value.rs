@@ -37,28 +37,53 @@ impl Value {
                 .collect(),
         )
     }
-}
 
-impl TryFrom<&norn_ir::RuntimeValue> for Value {
-    type Error = ExprError;
+    /// Converts an exact runtime value with the root at depth zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if nesting exceeds `max_depth` or a number is outside
+    /// the evaluator's exact decimal range.
+    pub fn from_runtime_bounded(
+        value: &norn_ir::RuntimeValue,
+        max_depth: usize,
+    ) -> Result<Self, ExprError> {
+        Self::from_runtime_at(value, max_depth, 0)
+    }
 
-    fn try_from(value: &norn_ir::RuntimeValue) -> Result<Self, Self::Error> {
+    fn from_runtime_at(
+        value: &norn_ir::RuntimeValue,
+        max_depth: usize,
+        depth: usize,
+    ) -> Result<Self, ExprError> {
         use norn_ir::RuntimeValue;
+        if depth > max_depth {
+            return Err(ExprError::ValueDepth { limit: max_depth });
+        }
+        let convert = |item| Self::from_runtime_at(item, max_depth, depth.saturating_add(1));
         Ok(match value {
             RuntimeValue::Null => Self::Null,
             RuntimeValue::Bool(flag) => Self::Bool(*flag),
             RuntimeValue::Number(number) => Self::Number(number.canonical().parse()?),
             RuntimeValue::String(text) => Self::String(text.clone()),
             RuntimeValue::Array(items) => {
-                Self::Array(items.iter().map(Self::try_from).collect::<Result<_, _>>()?)
+                Self::Array(items.iter().map(convert).collect::<Result<_, _>>()?)
             }
             RuntimeValue::Object(entries) => Self::Object(
                 entries
                     .iter()
-                    .map(|(key, item)| Ok((key.clone(), Self::try_from(item)?)))
+                    .map(|(key, item)| Ok((key.clone(), convert(item)?)))
                     .collect::<Result<BTreeMap<_, _>, ExprError>>()?,
             ),
         })
+    }
+}
+
+impl TryFrom<&norn_ir::RuntimeValue> for Value {
+    type Error = ExprError;
+
+    fn try_from(value: &norn_ir::RuntimeValue) -> Result<Self, Self::Error> {
+        Self::from_runtime_bounded(value, usize::MAX)
     }
 }
 

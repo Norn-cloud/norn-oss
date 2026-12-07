@@ -185,24 +185,28 @@ fn core_admission_refusal_replay_sub_decisions_and_defaults() -> Built<()> {
         .collect();
     assert!((0..4).all(|_| member(&ru(&kd, big.clone(), 0).unwrap(), "commands") == expected));
     let n_sl = cs(r#"{"a":{"type":"number"},"b":{"type":"number"}}"#);
-    let nc = "[{actionId:'sum',value:slice.a+slice.b},{actionId:'product',value:slice.a*slice.b},{actionId:'quotient',value:slice.a/slice.b},{actionId:'money',value:slice.a/4+0.01}]";
+    let nc = "[{actionId:date('2024-02-29') < date('2024-03-01') ? 'sum' : 'wrong-date-order',value:slice.a+slice.b},{actionId:'product',value:slice.a*slice.b},{actionId:'quotient',value:slice.a/slice.b},{actionId:'money',value:slice.a/4+((slice.b/0) == null ? 0.01 : 0)}]";
     let nd = ad(&cmd_r("demo.rule.numbers", &n_sl, nc));
+    let standalone = Expression::compile(nc)?;
     let nt = "0.1|0.2|0.3|0.02|0.5|0.035\n12.50|4|16.5|50|3.125|3.135\n7|2|9|14|3.5|1.76\n9007199254740991|1|9007199254740992|9007199254740991|9007199254740991|2251799813685247.76\n9007199254740992|1|9007199254740993|9007199254740992|9007199254740992|2251799813685248.01\n-1.5|0.5|-1|-0.75|-3|-0.365";
     for p in rows(nt) {
-        let o = ru(&nd, vo([("a", num(p[0])), ("b", num(p[1]))]), 0)?;
+        let slice = vo([("a", num(p[0])), ("b", num(p[1]))]);
+        let result = standalone.evaluate(&vo([("slice", slice.clone())]), b)?;
+        let o = ru(&nd, slice, 0)?;
         let want = ["sum", "product", "quotient", "money"]
             .into_iter()
             .zip(&p[2..])
             .map(|(id, exact)| vo([("actionId", id.into()), ("value", num(exact))]))
             .collect::<Vec<_>>();
         assert_eq!(member(&o, "commands"), want);
+        assert_eq!(result.value(), &Value::Array(want));
     }
-    let st = "strict_table_deny_row.json|DecisionTableInput|\"gate\"|\"c_over\"\nstrict_switch.json|SwitchCondition|\"route\"|\"big\"";
-    let sl5 = vo([("amount", num("5")), ("limit", num("0"))]);
-    for r in st.lines() {
-        let (f, pat) = r.split_once('|').unwrap();
-        eh(ru(&af(f), sl5.clone(), 0), &format!("Strict|{pat}"));
-    }
+    let overflow = vo([("a", num("79228162514264337593543950335")), ("b", num("2"))]);
+    assert!(matches!(
+        standalone.evaluate(&vo([("slice", overflow.clone())]), b),
+        Err(ExprError::Evaluation { .. })
+    ));
+    assert!(matches!(ru(&nd, overflow, 0), Err(DE::Engine { .. })));
     let (nums, defs) = (af("expression_node.json"), af("defaults.json"));
     let sl = nums.validate_slice(vo([("amount", num("1"))]))?;
     let e = nums.type_event(ev.clone())?;

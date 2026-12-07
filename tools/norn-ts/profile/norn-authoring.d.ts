@@ -13,6 +13,7 @@ declare module "@norn/authoring" {
       readonly ledgerId: string
       readonly balanceVersionsField: Key
       readonly postingIdField: Key
+      /** Each field holds a canonical unscaled string or a decimal converted exactly at scale. */
       readonly parameters: Readonly<Record<string, { readonly field: Key; readonly scale: number }>>
     }): Posting<Key>
   }
@@ -1479,20 +1480,23 @@ declare module "@norn/authoring" {
     interface LedgerTemplate {
       readonly _tag: "NornLedgerTemplate"
     }
+    interface LedgerDefinition {
+      readonly _tag: "NornLedger"
+    }
     function template(spec: {
       readonly params: ReadonlyArray<{ readonly parameterId: string; readonly scale: number; readonly minUnscaled: string; readonly maxUnscaled: string }>
       readonly legs: ReadonlyArray<{ readonly legId: string; readonly accountId: string; readonly unitId: string; readonly layer: string; readonly amount: LedgerAmount }>
     }): LedgerTemplate
     function ledger(id: string, spec: {
       readonly version: string
-      readonly ontologyArtifact: { readonly artifactId: string; readonly artifactVersion: string; readonly artifactSha256: string }
+      readonly ontologyArtifact: "quantity-units" | { readonly artifactId: string; readonly artifactVersion: string; readonly artifactSha256: string }
       readonly units: ReadonlyArray<{ readonly unitId: string; readonly unitTermId: string; readonly quantityKindTermId: string; readonly precision: number }>
       readonly layers: ReadonlyArray<{ readonly layerId: string }>
       readonly accounts: ReadonlyArray<{ readonly accountId: string; readonly allowedUnitIds: readonly string[]; readonly funding?: "gross" | "net" }>
       readonly accountLimit: number
       readonly unrestrictedAccounts: readonly string[]
       readonly templates: Readonly<Record<string, LedgerTemplate>>
-    }): { readonly _tag: "NornLedger" }
+    }): LedgerDefinition
     function ontologyPack(meta: OntologyPackSpec): { readonly _tag: "NornOntologyPack" }
 
     /** Checked correspondences from one ontology pack's terms into another's; lowers to a `business_pack` with `packKind: "link"`. */
@@ -1525,8 +1529,8 @@ declare module "@norn/authoring" {
     type PackHandleTag =
       | "NornType" | "NornInterface" | "NornVocabulary" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
       | "NornTransform" | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
-      | "NornOntologyPack" | "NornPackLink" | "NornPack" | "NornLedger"
-    type PackMember = { readonly _tag: PackHandleTag } | PackPin
+      | "NornOntologyPack" | "NornPackLink" | "NornPack"
+    type PackMember = { readonly _tag: PackHandleTag } | LedgerDefinition | PackPin
     interface PackSpec {
       readonly id: string
       readonly title: string

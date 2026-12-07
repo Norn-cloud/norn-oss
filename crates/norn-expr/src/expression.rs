@@ -8,8 +8,10 @@ use norn_ir::ResourceLimitProfile;
 use zen_expression::expression::{Standard, Unary};
 use zen_expression::meter::Meter;
 use zen_expression::temporal::{LocalWallTime, ResolvedLocalOffset, Temporal, TzdbLookup};
-use zen_expression::vm::{VM, VMError};
-use zen_expression::{IsolateError, Scope, Variable, compile_expression, compile_unary_expression};
+use zen_expression::vm::VMError;
+use zen_expression::{
+    Isolate, IsolateError, Variable, compile_expression, compile_unary_expression,
+};
 
 use crate::convert::{from_variable, to_variable};
 use crate::temporal::{LocalCivilWallTime, LocalOffsetResolution, TzdbBundle};
@@ -62,6 +64,22 @@ fn zen_tzdb(bundle: &TzdbBundle) -> Arc<dyn TzdbLookup> {
         );
     }
     Arc::new(ZenTzdbAdapter(bundle.clone()))
+}
+
+fn isolate(context: &Value, meter: &Meter, tzdb: &TzdbBundle) -> Result<Isolate, ExprError> {
+    Ok(Isolate::with_environment(to_variable(context)?)
+        .with_meter(Some(meter.clone()))
+        .with_tzdb(Some(zen_tzdb(tzdb))))
+}
+
+fn metered_result<T>(result: Result<T, IsolateError>, meter: &Meter) -> Result<T, ExprError> {
+    if let Some(exhausted) = meter.exhausted() {
+        return Err(ExprError::BudgetExhausted {
+            limit: exhausted.limit,
+            used: exhausted.used,
+        });
+    }
+    result.map_err(map_isolate_error)
 }
 
 /// A compiled ZEN standard expression, ready to evaluate repeatedly.
@@ -544,19 +562,9 @@ impl Expression {
         meter: &Meter,
         tzdb: &TzdbBundle,
     ) -> EvaluationAttempt {
-        let mut vm = VM::new();
-        vm.set_meter(Some(meter.clone()));
-        vm.set_tzdb(Some(zen_tzdb(tzdb)));
         let result = (|| {
-            let context = to_variable(context)?;
-            let result = self.compiled.evaluate_with(context, &mut vm);
-            if let Some(exhausted) = meter.exhausted() {
-                return Err(ExprError::BudgetExhausted {
-                    limit: exhausted.limit,
-                    used: exhausted.used,
-                });
-            }
-            let result = result.map_err(map_isolate_error)?;
+            let result = isolate(context, meter, tzdb)?.run_compiled(self.compiled.bytecode());
+            let result = metered_result(result, meter)?;
             let output = copy_cost(&result, meter.remaining());
             meter
                 .charge(output)
@@ -687,20 +695,10 @@ impl UnaryTest {
         let Some(compiled) = &self.compiled else {
             return Ok(true);
         };
-        let mut scope = Scope::new(to_variable(context)?);
-        scope.set_local(Variable::dollar_key(), to_variable(subject)?);
         let meter = Meter::new(budget.units());
-        let mut vm = VM::new();
-        vm.set_meter(Some(meter.clone()));
-        vm.set_tzdb(Some(zen_tzdb(tzdb)));
-        let result = compiled.evaluate_with_scope(&scope, &mut vm);
-        if let Some(exhausted) = meter.exhausted() {
-            return Err(ExprError::BudgetExhausted {
-                limit: exhausted.limit,
-                used: exhausted.used,
-            });
-        }
-        result.map_err(map_isolate_error)
+        let mut isolate = isolate(context, &meter, tzdb)?;
+        isolate.set_local(Variable::dollar_key(), to_variable(subject)?);
+        metered_result(isolate.run_unary_compiled(compiled.bytecode()), &meter)
     }
 }
 
