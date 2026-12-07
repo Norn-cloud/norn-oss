@@ -110,13 +110,13 @@ pub(super) fn enqueue_cmd(
     .map(|_| ())
 }
 
-fn assert_reissue_refused(res: Result<(), CommitError<CellError>>, generation: u64) {
+fn assert_reissue_refused(res: &Result<(), CommitError<CellError>>, generation: u64) {
     assert!(matches!(
         res,
         Err(CommitError::Host(CellError::OutboxReissueRefused {
             generation: g,
             ..
-        })) if g == generation
+        })) if *g == generation
     ));
 }
 
@@ -129,11 +129,11 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
     enqueue_cmd(&mut cell, g0.clone())?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_reissue_refused(
-        enqueue_cmd(&mut cell, make_command("charge-1", 0, 200, None)?),
+        &enqueue_cmd(&mut cell, make_command("charge-1", 0, 200, None)?),
         0,
     );
     assert_reissue_refused(
-        enqueue_cmd(
+        &enqueue_cmd(
             &mut cell,
             make_command("charge-1", 0, 100, Some("operationKeyIdempotent"))?,
         ),
@@ -143,7 +143,7 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
     let g1 = make_command("charge-1", 1, 150, None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_reissue_refused(
-        enqueue_cmd(&mut cell, make_command("charge-1", 0, 999, None)?),
+        &enqueue_cmd(&mut cell, make_command("charge-1", 0, 999, None)?),
         0,
     );
     enqueue_cmd(&mut cell, g0)?;
@@ -155,7 +155,7 @@ fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consu
     );
     consume_cmd(&mut cell, &g1)?;
     assert_reissue_refused(
-        enqueue_cmd(&mut cell, make_command("charge-1", 1, 151, None)?),
+        &enqueue_cmd(&mut cell, make_command("charge-1", 1, 151, None)?),
         1,
     );
     enqueue_cmd(&mut cell, g1)?;
@@ -177,7 +177,7 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
         ClaimOutcome::OutcomeUnknown(g0.clone())
     );
     let g1 = make_command("pay-1", 1, 50, None)?;
-    assert_reissue_refused(enqueue_cmd(&mut cell, g1.clone()), 1);
+    assert_reissue_refused(&enqueue_cmd(&mut cell, g1.clone()), 1);
 
     cell.reconcile_outbox(
         &g0.id,
@@ -200,7 +200,7 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
     enqueue_cmd(&mut cell, idem1_same.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem1_same));
     assert_reissue_refused(
-        enqueue_cmd(
+        &enqueue_cmd(
             &mut cell,
             make_command("idem-1", 2, 76, Some("operationKeyIdempotent"))?,
         ),
@@ -221,7 +221,7 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
 
 #[test]
 fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> TestResult {
-    let (_dir, path, mut cell) = temp_cell()?;
+    let (_dir, _path, mut cell) = temp_cell()?;
 
     let g0 = make_command("wire-1", 0, 500, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
@@ -305,7 +305,7 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
 
 #[test]
 fn fork_cannot_reconcile_compensate_or_record_late_outcome() -> TestResult {
-    let (_dir, path, mut cell) = temp_cell()?;
+    let (_dir, _path, mut cell) = temp_cell()?;
     let cmd = make_command("fork-cmd", 0, 10, None)?;
     enqueue_cmd(&mut cell, cmd.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(cmd));
@@ -570,19 +570,19 @@ fn step_strategy() -> BoxedStrategy<Step> {
 fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCaseError> {
     let f = |m| TestCaseError::fail(m);
     let r = cell.store().read();
-    let records = r.outbox_records(command_id).map_err(|_| f("records"))?;
-    let Some(ledger) = r.outbox_ledger(command_id).map_err(|_| f("ledger"))? else {
+    let records = r.outbox_records(command_id).map_err(|_err| f("records"))?;
+    let Some(ledger) = r.outbox_ledger(command_id).map_err(|_err| f("ledger"))? else {
         prop_assert!(
             records.is_empty()
                 && r.outbox_entry(command_id)
-                    .map_err(|_| f("entry"))?
+                    .map_err(|_err| f("entry"))?
                     .is_none()
         );
         return Ok(());
     };
     let entry = r
         .outbox_entry(command_id)
-        .map_err(|_| f("entry"))?
+        .map_err(|_err| f("entry"))?
         .ok_or_else(|| f("no row"))?;
     let head = ledger.head_projection();
     prop_assert_eq!(
@@ -591,14 +591,12 @@ fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCase
     );
     prop_assert_eq!(entry.queue, head.queue);
     prop_assert_eq!(
-        payload_digest(&entry.command.command).map_err(|_| f("pd"))?,
+        payload_digest(&entry.command.command).map_err(|_err| f("pd"))?,
         head.payload_digest
     );
     prop_assert_eq!(entry.result.is_some(), head.outcome.is_some());
-    prop_assert_eq!(
-        r.pending_command(command_id).map_err(|_| f("p"))?.is_none(),
-        ledger.is_terminal()
-    );
+    let pending = r.pending_command(command_id).map_err(|_err| f("p"))?;
+    prop_assert_eq!(pending.is_none(), ledger.is_terminal());
     if !ledger.is_terminal()
         && !records.iter().any(|x| {
             matches!(
@@ -608,7 +606,7 @@ fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCase
         })
     {
         prop_assert_eq!(
-            OperationLedger::replay(&records).map_err(|_| f("replay"))?,
+            OperationLedger::replay(&records).map_err(|_err| f("replay"))?,
             ledger
         );
     }
@@ -626,10 +624,9 @@ proptest! {
         use norn_kernel::world::outbox_ledger::{
             ApplyStatus, OutcomeEvidence, OutboxRecord, OutboxRecordKind as Kind,
         };
-        let (dir, path, mut cell) = temp_cell().map_err(|_| TestCaseError::fail("temp_cell"))?;
-        let _ = dir;
+        let (_dir, path, mut cell) = temp_cell().map_err(|_err| TestCaseError::fail("temp_cell"))?;
         let cmd_id = CommandId("op-prop".to_owned());
-        let (mut model, mut op_key): (Option<OperationLedger>, Option<OperationKey>) = (None, None);
+        let (mut model, mut epochs, mut op_key): (Option<OperationLedger>, Vec<OperationLedger>, Option<OperationKey>) = (None, Vec::new(), None);
         let (mut proofs, mut seq): (BTreeMap<u64, DispatchProof>, u64) = (BTreeMap::new(), 1);
         let apply = |m: &mut OperationLedger, op, generation, kind| -> Result<ApplyStatus, _> {
             let mut probe = m.clone();
@@ -638,13 +635,13 @@ proptest! {
             res
         };
         for (idx, step) in steps.into_iter().enumerate() {
-            seq += 1;
+            seq = seq.saturating_add(1);
             match step {
                 Step::Enqueue { generation, amount, idempotent } => {
                     let dedup = idempotent.then_some("operationKeyIdempotent");
                     let dc = if idempotent { ProviderDedupContract::OperationKeyIdempotent } else { ProviderDedupContract::None };
-                    let cmd = make_command(&cmd_id.0, generation, amount, dedup).map_err(|_| TestCaseError::fail("cmd"))?;
-                    let pd = payload_digest(&RuntimeValue::Object(cmd.payload.clone())).map_err(|_| TestCaseError::fail("pd"))?;
+                    let cmd = make_command(&cmd_id.0, generation, amount, dedup).map_err(|_err| TestCaseError::fail("cmd"))?;
+                    let pd = payload_digest(&RuntimeValue::Object(cmd.payload.clone())).map_err(|_err| TestCaseError::fail("pd"))?;
                     let host_res = enqueue_cmd(&mut cell, cmd);
                     let kind = Kind::Requested { queue: Queue::Fifo, payload_digest: pd, dedup_contract: dc, commit_seq: seq };
                     let model_ok = match &mut model {
@@ -653,16 +650,19 @@ proptest! {
                                 let hl = cell.store().read().outbox_ledger(&cmd_id.0).ok().flatten().ok_or_else(|| TestCaseError::fail("hl"))?;
                                 let key = hl.operation();
                                 op_key = Some(key);
-                                model = Some(OperationLedger::start(&OutboxRecord { operation: key, generation, kind }).map_err(|_| TestCaseError::fail("start"))?);
+                                model = Some(OperationLedger::start(&OutboxRecord { operation: key, generation, kind }).map_err(|_err| TestCaseError::fail("start"))?);
                             }
                             true
                         }
                         Some(m) => {
                             let op = op_key.expect("op");
-                            if m.generation(generation).is_none() && generation < m.active_generation() {
+                            if let Some(prev) = epochs.iter_mut().find(|e| e.generation(generation).is_some()) {
+                                apply(prev, op, generation, kind).is_ok()
+                            } else if m.generation(generation).is_none() && generation < m.active_generation() {
                                 true
                             } else if m.generation(generation).is_none() && m.active().consumed_commit_seq().is_some() && m.compensation().is_none() {
-                                *m = OperationLedger::start(&OutboxRecord { operation: op, generation, kind }).map_err(|_| TestCaseError::fail("epoch"))?;
+                                epochs.push(m.clone());
+                                *m = OperationLedger::start(&OutboxRecord { operation: op, generation, kind }).map_err(|_err| TestCaseError::fail("epoch"))?;
                                 true
                             } else {
                                 apply(m, op, generation, kind).is_ok()
@@ -717,7 +717,7 @@ proptest! {
                 Step::Reopen => {
                     cell.advance_to(LogicalTime::from_millis(10));
                     drop(cell);
-                    cell = open_cell(&path).map_err(|_| TestCaseError::fail("reopen"))?;
+                    cell = open_cell(&path).map_err(|_err| TestCaseError::fail("reopen"))?;
                 }
             }
             check_projection_parity(&cell, &cmd_id.0)?;
@@ -730,6 +730,6 @@ proptest! {
         }
         cell.advance_to(LogicalTime::from_millis(10));
         drop(cell);
-        check_projection_parity(&open_cell(&path).map_err(|_| TestCaseError::fail("reopen"))?, &cmd_id.0)?;
+        check_projection_parity(&open_cell(&path).map_err(|_err| TestCaseError::fail("reopen"))?, &cmd_id.0)?;
     }
 }
