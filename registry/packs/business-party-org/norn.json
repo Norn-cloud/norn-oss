@@ -1,0 +1,11 @@
+{
+  "format": "norn-project/1",
+  "name": "business-party-org",
+  "sources": [
+    "src"
+  ],
+  "scope": {
+    "orgId": "org_demo",
+    "environmentId": "env_test"
+  }
+}

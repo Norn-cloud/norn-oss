@@ -85,7 +85,7 @@
         "https://www.ifrs.org/content/dam/ifrs/about-us/legal-and-governance/legal-docs/taxonomy/taxonomy-terms-and-conditions.pdf"
       ],
       "norn": {
-        "overlap": "Financial reporting concepts can be mapped to accounts; this is neither a universal chart of accounts nor Egyptian Accounting Standards.",
+        "overlap": "Financial reporting concepts can be mapped to accounts; this is neither a universal chart of accounts nor local accounting standards for EG.",
         "concepts": [
           "canon.Posting",
           "core.LedgerEffect"
@@ -104,7 +104,7 @@
         "sapParity": "P0",
         "reason": "IFRS reporting concepts; commercial use needs permission."
       },
-      "notes": "No 2026 annual taxonomy was inferred from the clock. The 2025 package removes the IFRS for SMEs entry point; the Foundation directs SME users to 2024. Do not claim full Egyptian/EAS coverage. Redistribution: prohibited-without-permission.",
+      "notes": "No 2026 annual taxonomy was inferred from the clock. The 2025 package removes the IFRS for SMEs entry point; the Foundation directs SME users to 2024. Do not claim full EG/EAS coverage. Redistribution: prohibited-without-permission.",
       "origin": "catalogue-2026-10-21"
     },
     {

@@ -33,7 +33,7 @@
         "https://data.iana.org/time-zones/releases/tzdata2026e.tar.gz"
       ],
       "norn": {
-        "overlap": "Named civil-time rules including Africa/Cairo; not holidays, business calendars or tenant working-time policy.",
+        "overlap": "Named civil-time rules; not holidays, business calendars or tenant working-time policy.",
         "concepts": [
           "std.value_types"
         ],
@@ -159,7 +159,7 @@
     },
     {
       "id": "nager-date-eg-api",
-      "name": "Nager.Date Egypt public-holiday API response",
+      "name": "Nager.Date EG public-holiday API response",
       "publisher": "Nager.Date / nager.at",
       "kind": "standard",
       "domains": [
@@ -189,7 +189,7 @@
         "https://raw.githubusercontent.com/nager/Nager.Date/main/LICENSE"
       ],
       "norn": {
-        "overlap": "Dated holiday observations for a jurisdiction pack; not legal payroll entitlement, working-day policy or authoritative Egyptian proclamation.",
+        "overlap": "Dated holiday observations for a jurisdiction pack; not legal payroll entitlement, working-day policy or authoritative proclamation in EG.",
         "concepts": [],
         "irTargets": [],
         "proposedConcepts": [
@@ -205,7 +205,7 @@
         "sapParity": "P1",
         "reason": "Dates, zones and holidays drive periods, payroll and SLAs."
       },
-      "notes": "Service returned Egypt support. Islamic holiday completeness and actual official declarations were not certified; public availability is not redistribution admission. Redistribution: unverified.",
+      "notes": "Service returned support for EG. Islamic holiday completeness and actual official declarations were not certified; public availability is not redistribution admission. Redistribution: unverified.",
       "origin": "catalogue-2026-10-21"
     },
     {
@@ -238,7 +238,7 @@
         "https://raw.githubusercontent.com/nager/Nager.Date/main/LICENSE"
       ],
       "norn": {
-        "overlap": "Holiday computation implementation is an adoption candidate, not a declarative standards schema or Egyptian legal authority.",
+        "overlap": "Holiday computation implementation is an adoption candidate, not a declarative standards schema or legal authority in EG.",
         "concepts": [],
         "irTargets": [],
         "proposedConcepts": [
@@ -254,7 +254,7 @@
         "sapParity": "watch",
         "reason": "Dates, zones and holidays drive periods, payroll and SLAs."
       },
-      "notes": "README reports community API v4 release 2026-06-30, v3 release 2021-05-18 and v3 sunset 2027-01-31. Those are API/product dates, not this unpinned source snapshot's release date; Egypt API response is a separate entry. Redistribution: license-conditions.",
+      "notes": "README reports community API v4 release 2026-06-30, v3 release 2021-05-18 and v3 sunset 2027-01-31. Those are API/product dates, not this unpinned source snapshot's release date; EG API response is a separate entry. Redistribution: license-conditions.",
       "origin": "catalogue-2026-10-21"
     },
     {

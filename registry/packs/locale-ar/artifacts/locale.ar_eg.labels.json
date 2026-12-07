@@ -4,7 +4,7 @@
   "irVersion": "0.1",
   "kind": "labels",
   "lifecycle": "active",
-  "name": "Egyptian Arabic labels for the core and canon model",
+  "name": "Arabic (ar-EG) labels for the core and canon model",
   "namespace": "locale",
   "payload": {
     "entries": [

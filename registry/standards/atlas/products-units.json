@@ -483,7 +483,7 @@
       ],
       "version": "HS2022 (H6)",
       "versionDate": null,
-      "versionBasis": "Downloaded JSON declares className HS2022. Exact reference-file publication/update date absent; this is not an Egyptian tariff edition.",
+      "versionBasis": "Downloaded JSON declares className HS2022. Exact reference-file publication/update date absent; this is not a tariff edition for EG.",
       "licence": {
         "spdx": "NOASSERTION",
         "text": "No licence statement found",
@@ -503,7 +503,7 @@
         "https://comtradeplus.un.org/LicenseAgreement"
       ],
       "norn": {
-        "overlap": "External goods codes for customs/trade; cannot substitute for Egypt tariff subdivisions or duties.",
+        "overlap": "External goods codes for customs/trade; cannot substitute for EG tariff subdivisions or duties.",
         "concepts": [
           "canon.Item",
           "canon.Catalog"

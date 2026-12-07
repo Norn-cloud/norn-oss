@@ -1,5 +1,12 @@
 {
   "format": "norn-registry-catalog/1",
+  "kinds": [
+    "foundation",
+    "domain",
+    "normative",
+    "connector",
+    "overlay"
+  ],
   "categories": [
     "foundation",
     "domain",
@@ -10,6 +17,7 @@
   "packs": [
     {
       "id": "core",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/core",
       "profilePin": "core.profile",
@@ -17,6 +25,7 @@
     },
     {
       "id": "rea",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/rea",
       "profilePin": "rea.profile",
@@ -26,6 +35,7 @@
     },
     {
       "id": "org",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/org",
       "profilePin": "roles.profile",
@@ -36,6 +46,7 @@
     },
     {
       "id": "place",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/place",
       "profilePin": "place.profile",
@@ -45,6 +56,7 @@
     },
     {
       "id": "time",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/time",
       "profilePin": "time.profile",
@@ -54,6 +66,7 @@
     },
     {
       "id": "data",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/data",
       "profilePin": "lineage.profile",
@@ -64,6 +77,7 @@
     },
     {
       "id": "goals",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/goals",
       "profilePin": "goals.profile",
@@ -73,6 +87,7 @@
     },
     {
       "id": "governance",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/governance",
       "profilePin": "governance.profile",
@@ -82,6 +97,7 @@
     },
     {
       "id": "agreements",
+      "kind": "foundation",
       "category": "foundation",
       "path": "registry/packs/agreements",
       "profilePin": "agreements.profile",
@@ -91,6 +107,7 @@
     },
     {
       "id": "canon",
+      "kind": "foundation",
       "category": "domain",
       "path": "registry/packs/canon",
       "profilePin": null,
@@ -101,6 +118,7 @@
     },
     {
       "id": "analytics",
+      "kind": "foundation",
       "category": "domain",
       "path": "registry/packs/analytics",
       "profilePin": null,
@@ -111,6 +129,7 @@
     },
     {
       "id": "compute-units",
+      "kind": "domain",
       "category": "domain",
       "path": "registry/packs/compute-units",
       "profilePin": null,
@@ -121,6 +140,7 @@
     },
     {
       "id": "cloud",
+      "kind": "domain",
       "category": "domain",
       "path": "registry/packs/cloud",
       "profilePin": null,
@@ -130,6 +150,7 @@
     },
     {
       "id": "ml",
+      "kind": "domain",
       "category": "domain",
       "path": "registry/packs/ml",
       "profilePin": null,
@@ -139,6 +160,7 @@
     },
     {
       "id": "tracking",
+      "kind": "domain",
       "category": "domain",
       "path": "registry/packs/tracking",
       "profilePin": null,
@@ -148,6 +170,7 @@
     },
     {
       "id": "sources",
+      "kind": "foundation",
       "category": "domain",
       "path": "registry/packs/sources",
       "profilePin": null,
@@ -157,6 +180,7 @@
     },
     {
       "id": "privacy",
+      "kind": "normative",
       "category": "normative_overlay",
       "path": "registry/privacy",
       "profilePin": null,
@@ -166,6 +190,7 @@
     },
     {
       "id": "erpnext",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/erpnext",
       "profilePin": null,
@@ -177,6 +202,7 @@
     },
     {
       "id": "odoo",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/odoo",
       "profilePin": null,
@@ -188,6 +214,7 @@
     },
     {
       "id": "shopify",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/shopify",
       "profilePin": null,
@@ -199,6 +226,7 @@
     },
     {
       "id": "live",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/live",
       "profilePin": null,
@@ -209,6 +237,7 @@
     },
     {
       "id": "stripe",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/stripe",
       "profilePin": null,
@@ -220,6 +249,7 @@
     },
     {
       "id": "google-sheets",
+      "kind": "connector",
       "category": "connector",
       "path": "registry/packs/google-sheets",
       "profilePin": null,
@@ -230,6 +260,7 @@
     },
     {
       "id": "messaging-approvals",
+      "kind": "normative",
       "category": "connector",
       "path": "registry/packs/messaging-approvals",
       "profilePin": null,
@@ -241,6 +272,7 @@
     },
     {
       "id": "locale-ar",
+      "kind": "normative",
       "category": "lexicon",
       "path": "registry/packs/locale-ar",
       "profilePin": null,
@@ -248,6 +280,90 @@
         "core",
         "canon"
       ]
+    },
+    {
+      "id": "business-party-org",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-party-org",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "org",
+        "place",
+        "agreements"
+      ],
+      "artifacts": "compiled/artifacts.json"
+    },
+    {
+      "id": "business-accounting",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-accounting",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "governance",
+        "business-party-org"
+      ],
+      "artifacts": "compiled/artifacts.json"
+    },
+    {
+      "id": "business-treasury",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-treasury",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "governance",
+        "business-party-org"
+      ],
+      "artifacts": "compiled/artifacts.json"
+    },
+    {
+      "id": "business-commerce",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-commerce",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "governance",
+        "business-party-org"
+      ],
+      "artifacts": "compiled/artifacts.json"
+    },
+    {
+      "id": "business-work-hr",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-work-hr",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "rea",
+        "org",
+        "governance",
+        "business-party-org"
+      ],
+      "artifacts": "compiled/artifacts.json"
+    },
+    {
+      "id": "business-xpa",
+      "kind": "domain",
+      "category": "domain",
+      "path": "registry/packs/business-xpa",
+      "profilePin": null,
+      "dependsOn": [
+        "core",
+        "business-work-hr"
+      ],
+      "artifacts": "compiled/artifacts.json"
     }
   ]
 }

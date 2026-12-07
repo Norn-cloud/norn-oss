@@ -161,7 +161,7 @@
     },
     {
       "id": "libaddressinput-eg-data",
-      "name": "libaddressinput Egypt address metadata",
+      "name": "libaddressinput EG address metadata",
       "publisher": "Google libaddressinput / Address Data Service",
       "kind": "standard",
       "domains": [
@@ -204,7 +204,7 @@
       },
       "priority": {
         "sapParity": "P1",
-        "reason": "Address formats for Egypt."
+        "reason": "Address formats for EG."
       },
       "notes": "Observed Arabic field format and 27 governorate sub_keys/sub_isoids. Never transplant the code repository's Apache licence to these data; live data must be pinned/hashed before admission. Redistribution: license-conditions.",
       "origin": "catalogue-2026-10-21"
