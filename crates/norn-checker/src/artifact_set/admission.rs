@@ -186,7 +186,8 @@ impl<'a> SetPasses<'a> {
         let artifacts = self.artifacts;
         let base = self.context.base;
         let observe = self.observe;
-        let markings = self.markings();
+        let mut markings = self.markings();
+        markings.extend(crate::ifc::check(artifacts, base, views));
         let mut early = observe.run(CheckPhase::EntityModel, || {
             check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });

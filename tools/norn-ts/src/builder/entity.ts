@@ -248,6 +248,7 @@ export interface ExtensionDef {
   readonly id: string
   readonly namespace: string
   readonly target: string
+  readonly targetVersion?: string
   readonly title: string
   readonly version: string
   readonly description?: string
@@ -256,6 +257,39 @@ export interface ExtensionDef {
 }
 
 export function extension(meta: ExtensionDef): ExtensionDef { return meta }
+
+const prefixExtensionMember = (namespace: string, id: string): string =>
+  id.startsWith(`${namespace}__`) || id.includes("__") ? id : `${namespace}__${id}`
+
+/** First-class builder counterpart of `Norn.extendType(targetType, spec)`. */
+export function extendType(
+  targetType: string | Pick<ObjectTypeDef, "name" | "version">,
+  spec: Omit<ExtensionDef, "id" | "target" | "targetVersion"> & {
+    readonly id?: string
+    readonly targetVersion?: string
+  },
+): ExtensionDef {
+  const target = typeof targetType === "string" ? targetType : targetType.name
+  const targetVersion = spec.targetVersion ?? (typeof targetType === "string" ? undefined : targetType.version)
+  const id = spec.id ?? `${spec.namespace}.${target}.extension`
+  const properties = spec.properties?.map((p) => ({
+    ...p,
+    id: prefixExtensionMember(spec.namespace, p.id),
+  }))
+  const links = spec.links?.map((link) => ({
+    ...link,
+    id: prefixExtensionMember(spec.namespace, link.id),
+    ...(link.inverse === undefined ? {} : { inverse: prefixExtensionMember(spec.namespace, link.inverse) }),
+  }))
+  return {
+    ...spec,
+    id,
+    target,
+    ...(targetVersion === undefined ? {} : { targetVersion }),
+    ...(properties === undefined ? {} : { properties }),
+    ...(links === undefined ? {} : { links }),
+  }
+}
 
 /** Lower only declared additions; the Rust checker enforces namespace, shadowing and target rules. */
 export function lowerExtension(def: ExtensionDef, options: EnvelopeOptions): EntityBuildResult {

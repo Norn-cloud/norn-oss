@@ -47,6 +47,7 @@ pub(crate) mod dataset_laws;
 pub mod dataset_manifest;
 pub mod decision_ledger;
 mod definition_scope;
+pub mod disclosure;
 pub mod due_retry;
 pub mod engine;
 pub mod engine_release;
@@ -57,6 +58,7 @@ pub mod export;
 mod export_evidence;
 mod export_journal;
 mod export_journal_residue;
+pub mod federation;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
@@ -120,6 +122,13 @@ pub mod system;
 extern crate self as norn_cell;
 #[cfg(test)]
 mod agent_capability_tests;
+#[cfg(all(test, feature = "native"))]
+#[allow(
+    clippy::expect_used,
+    reason = "disclosure fixture construction and assertions"
+)]
+#[path = "../tests/ifc_noninterference.rs"]
+mod ifc_noninterference;
 #[cfg(test)]
 #[allow(
     dead_code,
@@ -219,3 +228,7 @@ mod read_envelope;
 mod sqlite_introspect;
 #[cfg(feature = "native")]
 pub use sqlite_introspect::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};
+
+#[cfg(all(test, feature = "native"))]
+#[path = "../tests/multi_cell_commitment.rs"]
+mod multi_cell_commitment;

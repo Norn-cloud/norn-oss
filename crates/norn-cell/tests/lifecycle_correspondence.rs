@@ -7,6 +7,9 @@
     missing_docs,
     reason = "bounded native correspondence"
 )]
+
+use std::collections::{BTreeMap, BTreeSet};
+
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellStore, CommitBatch, Model, SqliteCell};
 use norn_checker::obligations::lifecycle::{
@@ -24,7 +27,8 @@ use norn_kernel::{
     commit_decision, load_slice,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+
+const EXACT_ORDER_JSON: &str = r#"[{"artifactId":"test.Measured.interface","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Measured","namespace":"test","payload":{"entityVersion":"2.0","interface":{"name":"test.Measured","properties":[{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}}],"invariants":[{"id":"positive_quantity","expression":"self.quantity > 0","message":"quantity must be strictly positive"},{"id":"single_measure","expression":"((self.unit != null) and (self.currency == null)) or ((self.unit == null) and (self.currency != null))","message":"must carry either unit or currency"}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"},{"artifactId":"test.ExactOrder.entity","dependencies":[{"artifactId":"test.Measured.interface","kind":"entity","required":true,"version":"0.1.0"}],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"ExactOrder","namespace":"test","payload":{"entityVersion":"2.0","objectType":{"name":"test.ExactOrder","implements":["test.Measured"],"properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"submitted"},{"value":"closed"}]}},{"id":"quantity","type":{"kind":"decimal","scale":2}},{"id":"unit","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"currency","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"a","type":{"kind":"decimal","scale":10}},{"id":"b","type":{"kind":"decimal","scale":10}}],"invariants":[{"id":"positive_product","expression":"self.a * self.b > 0","message":"exact decimal product must be positive"},{"id":"close_requires_large_qty","expression":"self.status != 'closed' or self.quantity >= 10","message":"only orders with quantity >= 10 may close"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["closed"],"endings":[{"state":"closed","outcome":"completed"}],"transitions":[{"id":"submit","from":["draft"],"to":"submitted"},{"id":"close","from":["submitted"],"to":"closed"}]}]}},"provenance":{"source":"system","sourcePath":"tests/lifecycle_correspondence"},"scope":{},"version":"0.1.0"}]"#;
 
 fn create_for(object_type: &str, row: &Row) -> FactChange {
     FactChange::Create {
@@ -32,9 +36,6 @@ fn create_for(object_type: &str, row: &Row) -> FactChange {
         key: "synthetic".into(),
         values: row.clone(),
     }
-}
-fn create(row: &Row) -> FactChange {
-    create_for("demo.Melt", row)
 }
 fn native_for(
     object_type: &str,
@@ -45,14 +46,13 @@ fn native_for(
 ) -> (bool, Option<Row>) {
     let mut store = CellStore::open_in_memory(model.clone()).expect("native model");
     if let Some(row) = before {
-        store
-            .commit(&CommitBatch {
-                world: "main".into(),
-                scope: "org_demo/dev".into(),
-                facts: vec![create_for(object_type, row)],
-                ..CommitBatch::default()
-            })
-            .expect("fixture pre-state");
+        let batch = CommitBatch {
+            world: "main".into(),
+            scope: "org_demo/dev".into(),
+            facts: vec![create_for(object_type, row)],
+            ..CommitBatch::default()
+        };
+        store.commit(&batch).expect("fixture pre-state");
     }
     let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> = SqliteCell::new(
         store,
@@ -69,18 +69,14 @@ fn native_for(
         world: World::Main,
         consumes: None,
     };
-    let (accepted, invariant_refused) = match commit_decision(
-        &mut cell,
-        catalog,
-        &slice,
-        &turn,
-        &DecisionOutput {
-            facts: vec![change],
-            links: vec![],
-            commands: vec![],
-            timers: vec![],
-        },
-    ) {
+    let output = DecisionOutput {
+        facts: vec![change],
+        links: vec![],
+        commands: vec![],
+        timers: vec![],
+    };
+    let result = commit_decision(&mut cell, catalog, &slice, &turn, &output);
+    let (accepted, invariant_refused) = match result {
         Ok(_) => (true, false),
         Err(DecisionRefusal::InvariantViolation { .. }) => (false, true),
         Err(
@@ -92,7 +88,7 @@ fn native_for(
                 ..
             },
         ) => (false, false),
-        Err(error) => panic!("unexpected native error, not a correspondence refusal: {error:?}"),
+        Err(error) => panic!("unexpected native error: {error:?}"),
     };
     if !accepted {
         let after_dump = cell.store().read().dump().expect("atomic refusal");
@@ -108,98 +104,69 @@ fn assert_invariant_refusal_atomic(
     prior: &BTreeMap<String, Vec<String>>,
     after_dump: &BTreeMap<String, Vec<String>>,
 ) {
+    let journal = [
+        "_norn_clock",
+        "_norn_export_context",
+        "_norn_export_journal",
+        "_norn_export_payload",
+        "_norn_ledger",
+        "_norn_ledger_payload",
+        "_norn_payload",
+        "_norn_receipt",
+    ];
     for (table, before_rows) in prior {
-        if matches!(
-            table.as_str(),
-            "_norn_clock"
-                | "_norn_export_context"
-                | "_norn_export_journal"
-                | "_norn_export_payload"
-                | "_norn_ledger"
-                | "_norn_ledger_payload"
-                | "_norn_payload"
-                | "_norn_receipt"
-        ) {
-            continue;
+        if !journal.contains(&table.as_str()) {
+            assert_eq!(
+                after_dump.get(table),
+                Some(before_rows),
+                "mutated table {table}"
+            );
         }
-        assert_eq!(
-            after_dump.get(table),
-            Some(before_rows),
-            "invariant refusal must not mutate table {table}"
-        );
     }
-    assert_eq!(
-        after_dump.len(),
-        prior.len(),
-        "invariant refusal must not add or drop tables"
-    );
+    assert_eq!(after_dump.len(), prior.len(), "tables changed");
     let before_ledger = prior.get("_norn_ledger").map_or(&[][..], Vec::as_slice);
     let after_ledger = after_dump
         .get("_norn_ledger")
         .map_or(&[][..], Vec::as_slice);
-    assert_eq!(
-        after_ledger.len(),
-        before_ledger.len().saturating_add(1),
-        "invariant refusal appends exactly one attempt-journal ledger event"
-    );
-    assert_eq!(
-        &after_ledger[..before_ledger.len()],
-        before_ledger,
-        "invariant refusal must preserve all prior ledger rows"
-    );
-    let appended: Value = serde_json::from_str(after_ledger.last().expect("appended ledger row"))
-        .expect("ledger row json");
-    let event_json = appended[3].as_str().expect("ledger event json string");
-    let event: Value = serde_json::from_str(event_json).expect("ledger event json");
-    assert_eq!(
-        event["op"],
-        json!("invariant_refused"),
-        "appended ledger event must be invariant_refused"
-    );
-}
-fn native(
-    model: &Model,
-    catalog: &TypeCatalog<'_>,
-    before: Option<&Row>,
-    change: FactChange,
-) -> (bool, Option<Row>) {
-    native_for("demo.Melt", model, catalog, before, change)
+    assert_eq!(after_ledger.len(), before_ledger.len().saturating_add(1));
+    assert_eq!(&after_ledger[..before_ledger.len()], before_ledger);
+    let appended: Value =
+        serde_json::from_str(after_ledger.last().expect("ledger row")).expect("row json");
+    let event: Value =
+        serde_json::from_str(appended[3].as_str().expect("event str")).expect("event json");
+    assert_eq!(event["op"], json!("invariant_refused"));
 }
 fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bounds, Graph) {
-    let mut declarations: Value = serde_json::from_str(include_str!(
+    let mut decls: Value = serde_json::from_str(include_str!(
         "../../norn-checker/tests/fixtures/jewelry_demo.json"
     ))
     .expect("actual authored chart");
-    declarations[1]["payload"]["scope"]["root"] = json!({"kind":"entity","id":"demo.Melt"});
+    decls[1]["payload"]["scope"]["root"] = json!({"kind": "entity", "id": "demo.Melt"});
     if disabled {
-        declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["guards"] =
+        decls[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["guards"] =
             json!(["self.input_fine_g > 10"]);
     }
     if joint {
-        let mut law = declarations[1].clone();
+        let mut law = decls[1].clone();
         law["artifactId"] = json!("bounded_joint");
         law["payload"]["id"] = json!("bounded_joint");
         law["payload"]["condition"] = json!("true");
         law["payload"]["response"]["expression"] = json!("self.loss_fine_g == 1");
-        declarations.as_array_mut().expect("source").push(law);
+        decls.as_array_mut().expect("source").push(law);
     }
-    for artifact in declarations.as_array_mut().expect("artifacts") {
-        artifact["provenance"]["sourcePath"] = json!("tests/lifecycle_correspondence");
-        if artifact["kind"] == "law" {
-            artifact["payload"]["provenance"]["sourcePath"] =
-                json!("tests/lifecycle_correspondence");
+    for art in decls.as_array_mut().expect("artifacts") {
+        art["provenance"]["sourcePath"] = json!("tests/lifecycle_correspondence");
+        if art["kind"] == "law" {
+            art["payload"]["provenance"]["sourcePath"] = json!("tests/lifecycle_correspondence");
         }
     }
     let base: Value = serde_json::from_str(include_str!(
         "../../../registry/core/artifacts/core.units.json"
     ))
     .expect("units");
-    let source_text = serde_json::to_string(&declarations).expect("source");
-    let source = DefinitionSource::parse(
-        &source_text,
-        &serde_json::to_string(&vec![base]).expect("base"),
-    )
-    .expect("exact source");
+    let source_text = serde_json::to_string(&decls).expect("source");
+    let base_text = serde_json::to_string(&vec![base]).expect("base");
+    let source = DefinitionSource::parse(&source_text, &base_text).expect("exact source");
     let bounds = Bounds {
         object_type: "demo.Melt".into(),
         property: "status".into(),
@@ -214,9 +181,9 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
     let authority = ApprovedContract::approve(
         &source,
         &BTreeSet::new(),
-        json!({"expr":"norn-zen/6"}),
-        json!({"store":"one initialized object"}),
-        json!({"level":"bounded"}),
+        json!({"expr": "norn-zen/6"}),
+        json!({"store": "one initialized object"}),
+        json!({"level": "bounded"}),
     )
     .expect("admitted");
     let graph = authority
@@ -230,6 +197,86 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
         graph,
     )
 }
+fn verify_graph(
+    object_type: &str,
+    model: &Model,
+    catalog: &TypeCatalog<'_>,
+    graph: &Graph,
+) -> usize {
+    let mut compared = 0_usize;
+    let mut committed_steps = 0_usize;
+    for (from, row) in graph.inputs.nodes.iter().enumerate() {
+        let (committed, after) = native_for(
+            object_type,
+            model,
+            catalog,
+            None,
+            create_for(object_type, row),
+        );
+        assert_eq!(
+            committed,
+            graph.initial.contains(&from),
+            "initial row {from} ({row:?})"
+        );
+        assert_eq!(after.as_ref(), if committed { Some(row) } else { None });
+        compared = compared.checked_add(1).expect("bounded case count");
+        for tr in &graph.inputs.machine.lifecycle.transitions {
+            let tid = tr.id.as_str();
+            let edge = graph
+                .edges
+                .iter()
+                .find(|e| e.from == from && e.transition == tid);
+            let change = FactChange::Transition {
+                object_type: ObjectTypeName(object_type.into()),
+                key: "synthetic".into(),
+                lifecycle: PropertyId("status".into()),
+                transition: TransitionId(tr.id.as_str().into()),
+            };
+            let (committed, after) = native_for(object_type, model, catalog, Some(row), change);
+            assert_eq!(
+                committed,
+                edge.is_some(),
+                "pre {from}, tr {}",
+                tr.id.as_str()
+            );
+            committed_steps = committed_steps
+                .checked_add(usize::from(committed))
+                .expect("count");
+            assert_eq!(
+                after.as_ref(),
+                Some(edge.map_or(row, |e| &graph.inputs.nodes[e.to]))
+            );
+            compared = compared.checked_add(1).expect("bounded case count");
+        }
+    }
+    assert_eq!(
+        graph.edges.len(),
+        committed_steps,
+        "no extra or duplicate edges"
+    );
+    compared
+}
+fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
+    let entity: EntityRootV2 = artifacts[0]
+        .payload
+        .to_json_value()
+        .decode()
+        .expect("entity");
+    let defs = [entity.object_type];
+    let model = Model::from_definitions(&defs, &[])
+        .expect("projection")
+        .with_governing_laws(artifacts)
+        .expect("retained laws");
+    let catalog = TypeCatalog::new(defs.iter()).with_governing_laws(artifacts);
+    assert_eq!(graph.inputs.nodes.len(), 10);
+    let compared = verify_graph("demo.Melt", &model, &catalog, graph);
+    assert_eq!(
+        graph.initial.iter().collect::<BTreeSet<_>>().len(),
+        graph.initial.len()
+    );
+    assert_eq!(compared, 50, "10 initializations + 10 x 4 transitions");
+}
+
 #[test]
 fn every_bounded_initialization_and_transition_matches_native_commit() {
     for (joint, disabled, expected_edges) in [
@@ -245,323 +292,78 @@ fn every_bounded_initialization_and_transition_matches_native_commit() {
         compare(&source, &graph);
     }
 }
-fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
-    let entity: EntityRootV2 = artifacts[0]
-        .payload
-        .to_json_value()
-        .decode()
-        .expect("entity");
-    let definitions = [entity.object_type];
-    let model = Model::from_definitions(&definitions, &[])
-        .expect("projection")
-        .with_governing_laws(artifacts)
-        .expect("retained laws");
-    let catalog = TypeCatalog::new(definitions.iter()).with_governing_laws(artifacts);
-    assert_eq!(graph.inputs.nodes.len(), 10);
-    let mut compared = 0_usize;
-    let mut committed_steps = 0_usize;
-    for (from, row) in graph.inputs.nodes.iter().enumerate() {
-        let (committed, after) = native(&model, &catalog, None, create(row));
-        assert_eq!(
-            committed,
-            graph.initial.contains(&from),
-            "initial row {from}"
-        );
-        assert_eq!(after.as_ref(), if committed { Some(row) } else { None });
-        compared = compared.checked_add(1).expect("bounded case count");
-        for transition in &graph.inputs.machine.lifecycle.transitions {
-            let edge = graph
-                .edges
-                .iter()
-                .find(|edge| edge.from == from && edge.transition == transition.id.as_str());
-            let change = FactChange::Transition {
-                object_type: ObjectTypeName("demo.Melt".into()),
-                key: "synthetic".into(),
-                lifecycle: PropertyId("status".into()),
-                transition: TransitionId(transition.id.as_str().into()),
-            };
-            let (committed, after) = native(&model, &catalog, Some(row), change);
-            assert_eq!(
-                committed,
-                edge.is_some(),
-                "pre-state {from}, transition {}",
-                transition.id.as_str()
-            );
-            committed_steps = committed_steps
-                .checked_add(usize::from(committed))
-                .expect("bounded case count");
-            assert_eq!(
-                after.as_ref(),
-                Some(edge.map_or(row, |edge| &graph.inputs.nodes[edge.to]))
-            );
-            compared = compared.checked_add(1).expect("bounded case count");
-        }
-    }
-    assert_eq!(
-        graph.edges.len(),
-        committed_steps,
-        "no extra or duplicate edges"
-    );
-    assert_eq!(
-        graph.initial.iter().collect::<BTreeSet<_>>().len(),
-        graph.initial.len(),
-        "no duplicate initial rows"
-    );
-    assert_eq!(
-        compared, 50,
-        "10 initializations + every one of 10 × 4 transitions; no sampling"
-    );
-}
 
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(8))]
     #[test]
-    fn generated_frozen_contexts_preserve_native_correspondence(input in 1_u8..6, joint in proptest::prelude::any::<bool>(), disabled in proptest::prelude::any::<bool>()) {
+    fn generated_frozen_contexts_preserve_native_correspondence(
+        input in 1_u8..6,
+        joint in proptest::prelude::any::<bool>(),
+        disabled in proptest::prelude::any::<bool>(),
+    ) {
         let (source, _, graph) = fixture(joint, disabled, input);
         compare(&source, &graph);
     }
 }
 
-fn exact_order_interface() -> Value {
-    json!({
-        "artifactId": "test.Measured.interface",
-        "dependencies": [],
-        "irVersion": "0.1",
-        "kind": "entity",
-        "lifecycle": "active",
-        "name": "Measured",
-        "namespace": "test",
-        "payload": {
-            "entityVersion": "2.0",
-            "interface": {
-                "name": "test.Measured",
-                "properties": [
-                    { "id": "quantity", "type": { "kind": "decimal", "scale": 2 } },
-                    { "id": "unit", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                    { "id": "currency", "type": { "kind": "text" }, "constraints": { "nullable": true } }
-                ],
-                "invariants": [
-                    {
-                        "id": "positive_quantity",
-                        "expression": "self.quantity > 0",
-                        "message": "quantity must be strictly positive"
-                    },
-                    {
-                        "id": "single_measure",
-                        "expression": "((self.unit != null) and (self.currency == null)) or ((self.unit == null) and (self.currency != null))",
-                        "message": "must carry either unit or currency"
-                    }
-                ]
-            }
-        },
-        "provenance": { "source": "system", "sourcePath": "tests/lifecycle_correspondence" },
-        "scope": {},
-        "version": "0.1.0"
-    })
-}
-
-fn exact_order_object() -> Value {
-    json!({
-        "artifactId": "test.ExactOrder.entity",
-        "dependencies": [
-            { "artifactId": "test.Measured.interface", "kind": "entity", "required": true, "version": "0.1.0" }
-        ],
-        "irVersion": "0.1",
-        "kind": "entity",
-        "lifecycle": "active",
-        "name": "ExactOrder",
-        "namespace": "test",
-        "payload": {
-            "entityVersion": "2.0",
-            "objectType": {
-                "name": "test.ExactOrder",
-                "implements": ["test.Measured"],
-                "properties": [
-                    {
-                        "id": "status",
-                        "type": {
-                            "kind": "enum",
-                            "values": [
-                                { "value": "draft" },
-                                { "value": "submitted" },
-                                { "value": "closed" }
-                            ]
-                        }
-                    },
-                    { "id": "quantity", "type": { "kind": "decimal", "scale": 2 } },
-                    { "id": "unit", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                    { "id": "currency", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-                    { "id": "a", "type": { "kind": "decimal", "scale": 10 } },
-                    { "id": "b", "type": { "kind": "decimal", "scale": 10 } }
-                ],
-                "invariants": [
-                    {
-                        "id": "positive_product",
-                        "expression": "self.a * self.b > 0",
-                        "message": "exact decimal product must be positive"
-                    },
-                    {
-                        "id": "close_requires_large_qty",
-                        "expression": "self.status != 'closed' or self.quantity >= 10",
-                        "message": "only orders with quantity >= 10 may close"
-                    }
-                ],
-                "lifecycles": [{
-                    "property": "status",
-                    "initial": ["draft"],
-                    "terminal": ["closed"],
-                    "endings": [{ "state": "closed", "outcome": "completed" }],
-                    "transitions": [
-                        { "id": "submit", "from": ["draft"], "to": "submitted" },
-                        { "id": "close", "from": ["submitted"], "to": "closed" }
-                    ]
-                }]
-            }
-        },
-        "provenance": { "source": "system", "sourcePath": "tests/lifecycle_correspondence" },
-        "scope": {},
-        "version": "0.1.0"
-    })
-}
-
-fn exact_order_declarations() -> [Value; 2] {
-    [exact_order_interface(), exact_order_object()]
-}
-
-fn check_exact_order_bounds(
-    authority: &ApprovedContract,
-    source: &DefinitionSource,
-    model: &Model,
-    catalog: &TypeCatalog<'_>,
-    bounds: &Bounds,
-    expected_initial: usize,
-    expected_edges: usize,
-) {
-    let graph = authority
-        .lifecycle_graph(source, &BTreeSet::new(), bounds)
-        .expect("fresh inputs")
-        .graph
-        .expect("qualified graph");
-    assert_eq!(graph.inputs.invariants.len(), 4);
-    assert_eq!(graph.initial.len(), expected_initial);
-    assert_eq!(graph.edges.len(), expected_edges);
-
-    let mut committed_steps = 0_usize;
-    for (from, row) in graph.inputs.nodes.iter().enumerate() {
-        let (committed, after) = native_for(
-            "test.ExactOrder",
-            model,
-            catalog,
-            None,
-            create_for("test.ExactOrder", row),
-        );
-        assert_eq!(
-            committed,
-            graph.initial.contains(&from),
-            "initial row {from} ({row:?})"
-        );
-        assert_eq!(after.as_ref(), if committed { Some(row) } else { None });
-        for transition in &graph.inputs.machine.lifecycle.transitions {
-            let edge = graph
-                .edges
-                .iter()
-                .find(|edge| edge.from == from && edge.transition == transition.id.as_str());
-            let change = FactChange::Transition {
-                object_type: ObjectTypeName("test.ExactOrder".into()),
-                key: "synthetic".into(),
-                lifecycle: PropertyId("status".into()),
-                transition: TransitionId(transition.id.as_str().into()),
-            };
-            let (committed, after) =
-                native_for("test.ExactOrder", model, catalog, Some(row), change);
-            assert_eq!(
-                committed,
-                edge.is_some(),
-                "pre-state {from} ({row:?}), transition {}",
-                transition.id.as_str()
-            );
-            committed_steps = committed_steps
-                .checked_add(usize::from(committed))
-                .expect("bounded case count");
-            assert_eq!(
-                after.as_ref(),
-                Some(edge.map_or(row, |edge| &graph.inputs.nodes[edge.to]))
-            );
-        }
-    }
-    assert_eq!(graph.edges.len(), committed_steps);
-}
-
 #[test]
 fn invariants_nullables_and_exact_decimal_match_native_commit() {
-    let declarations = json!(exact_order_declarations());
-    let source_text = serde_json::to_string(&declarations).expect("source");
-    let source = DefinitionSource::parse(&source_text, "[]").expect("exact source");
+    let source = DefinitionSource::parse(EXACT_ORDER_JSON, "[]").expect("exact source");
     let authority = ApprovedContract::approve(
         &source,
         &BTreeSet::new(),
-        json!({"expr":"norn-zen/7"}),
-        json!({"store":"one initialized object"}),
-        json!({"level":"bounded"}),
+        json!({"expr": "norn-zen/7"}),
+        json!({"store": "one initialized object"}),
+        json!({"level": "bounded"}),
     )
     .expect("admitted");
-
-    let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(&source_text).expect("envelopes");
-    let iface_root: EntityInterfaceRootV2 = envelopes[0]
-        .payload
-        .to_json_value()
-        .decode()
-        .expect("interface");
-    let obj_root: EntityRootV2 = envelopes[1]
-        .payload
-        .to_json_value()
-        .decode()
-        .expect("object");
-    let interfaces = [iface_root.interface];
-    let definitions = [obj_root.object_type];
-    let model = Model::from_definitions_with_interfaces(&definitions, &[], &interfaces)
-        .expect("native model");
-    let catalog = TypeCatalog::new(definitions.iter()).with_interfaces(interfaces.iter());
-
-    check_exact_order_bounds(
-        &authority,
-        &source,
-        &model,
-        &catalog,
-        &Bounds {
-            object_type: "test.ExactOrder".into(),
-            property: "status".into(),
-            seed: 0,
-            frozen: BTreeMap::from([
+    let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(EXACT_ORDER_JSON).expect("env");
+    let iface: EntityInterfaceRootV2 = envelopes[0].payload.to_json_value().decode().expect("if");
+    let obj: EntityRootV2 = envelopes[1].payload.to_json_value().decode().expect("obj");
+    let (interfaces, defs) = ([iface.interface], [obj.object_type]);
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &interfaces).expect("model");
+    let catalog = TypeCatalog::new(defs.iter()).with_interfaces(interfaces.iter());
+    for (frozen, exp_init, exp_edges) in [
+        (
+            BTreeMap::from([
                 ("quantity".into(), vec!["5".into(), "10".into()]),
                 ("unit".into(), vec!["\"each\"".into(), "null".into()]),
                 ("currency".into(), vec!["null".into()]),
                 ("a".into(), vec!["0.5".into()]),
                 ("b".into(), vec!["0.5".into()]),
             ]),
-        },
-        2,
-        3,
-    );
-
-    check_exact_order_bounds(
-        &authority,
-        &source,
-        &model,
-        &catalog,
-        &Bounds {
-            object_type: "test.ExactOrder".into(),
-            property: "status".into(),
-            seed: 0,
-            frozen: BTreeMap::from([
+            2,
+            3,
+        ),
+        (
+            BTreeMap::from([
                 ("quantity".into(), vec!["10".into()]),
                 ("unit".into(), vec!["\"each\"".into()]),
                 ("currency".into(), vec!["null".into()]),
                 ("a".into(), vec!["0.0000000001".into()]),
                 ("b".into(), vec!["0.0000000001".into()]),
             ]),
-        },
-        0,
-        0,
-    );
+            0,
+            0,
+        ),
+    ] {
+        let bounds = Bounds {
+            object_type: "test.ExactOrder".into(),
+            property: "status".into(),
+            seed: 0,
+            frozen,
+        };
+        let graph = authority
+            .lifecycle_graph(&source, &BTreeSet::new(), &bounds)
+            .expect("fresh inputs")
+            .graph
+            .expect("qualified graph");
+        let counts = (
+            graph.inputs.invariants.len(),
+            graph.initial.len(),
+            graph.edges.len(),
+        );
+        assert_eq!(counts, (4, exp_init, exp_edges));
+        verify_graph("test.ExactOrder", &model, &catalog, &graph);
+    }
 }

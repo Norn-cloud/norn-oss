@@ -72,6 +72,7 @@ declare module "@norn/authoring" {
     function string(): Field<string>
     function integer(): Field<number>
     function boolean(): Field<boolean>
+    function literals<const L extends ReadonlyArray<string>>(values: L): Schema.Literals<L> & Field<L[number]>
     function refTo(target: TypeDefinition<unknown>): { readonly _tag: "ObjectLink" }
     type Fields = Readonly<Record<string, { readonly Type: unknown } | { readonly _tag: "ObjectLink" }>>
     type FieldValues<F extends Fields> = { readonly [K in keyof F as F[K] extends { readonly Type: unknown } ? K : never]:
@@ -645,6 +646,62 @@ declare module "@norn/authoring" {
     /** Static/pack-versioned code list lowered to a shared `PropertyTypeCatalogRootV2` enum property type (never an Object). */
     function vocabulary(meta: VocabularyMeta): VocabularyDefinition
 
+    /** Opaque object type extension; lowers to an EntityIR v2 `objectTypeExtension` entity artifact. */
+    interface TypeExtensionDefinition<
+      T = Record<string, unknown>,
+      L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>,
+      Key extends string = string,
+    > extends TypeDefinition<T, L, Key> {
+      readonly _extensionTag: "NornTypeExtension"
+    }
+
+    type PrefixedExtensionKey<NS extends string, K extends string> =
+      K extends `${NS}__${string}` ? K : `${NS}__${K}`
+
+    type ExtensionProps<NS extends string, Props> = {
+      readonly [K in keyof Props & string as PrefixedExtensionKey<NS, K>]: Props[K]
+    }
+
+    interface TypeExtensionMeta<
+      NS extends string = string,
+      S extends Schema.Top = Schema.Top,
+      F extends Fields | undefined = undefined,
+      L extends ReadonlyArray<LinkSpec> = readonly [],
+    > extends Localized {
+      /** Explicit artifact id; defaults to `<namespace>.<target>.extension`. */
+      readonly id?: string
+      /** Extension namespace (`^[a-z][a-z0-9]*$`); every added member id is prefixed `<namespace>__<name>`. */
+      readonly namespace: NS
+      readonly title: string
+      readonly version: string
+      /** Pinned version of the extended target entity artifact when `targetType` is named by string. */
+      readonly targetVersion?: string
+      readonly description?: string
+      readonly properties?: S
+      readonly fields?: F
+      readonly links?: L
+      readonly defaults?: { readonly [P in keyof TypeProps<S, F>]?: TypeProps<S, F>[P] }
+      readonly protected?: ReadonlyArray<keyof TypeProps<S, F> & string>
+      readonly origins?: Partial<Record<keyof TypeProps<S, F> & string, PropertyOrigin>>
+      readonly immutableAfterCreate?: ReadonlyArray<keyof TypeProps<S, F> & string>
+      readonly propertyMarkings?: { readonly [P in keyof TypeProps<S, F>]?: ReadonlyArray<string> }
+      readonly propertyLabels?: { readonly [P in keyof TypeProps<S, F>]?: LocaleText }
+      readonly valueLabels?: { readonly [P in keyof TypeProps<S, F>]?: { readonly [value: string]: LocaleText } }
+      readonly dependencies?: ReadonlyArray<import("../src/builder/envelope.ts").DependencyPin>
+    }
+
+    /** Extend an object type owned by another layer with namespaced properties and links (`ObjectTypeExtension`). */
+    function extendType<
+      const Target extends TypeDefinition<unknown, any> | string,
+      const NS extends string = string,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+    >(
+      targetType: Target,
+      spec: TypeExtensionMeta<NS, S, F, L>,
+    ): TypeExtensionDefinition<MergeProperties<ParentObject<Target>, ExtensionProps<NS, TypeProps<S, F>>>, L>
+
     /** An EntityIR v2 interface (`interface` is a reserved word). */
     function interfaceType<
       S extends Schema.Top,
@@ -665,11 +722,15 @@ declare module "@norn/authoring" {
       readonly __types?: { readonly input: I }
     }
 
+    /** Target type accepted by an `ActionEffectProgram`: a local `Norn.type`, a `Norn.extendType`, an installed type name, or a pinned `{ name, version }`. */
+    type ActionEffectTarget = TypeDefinition<unknown, any> | string | { readonly name: string; readonly version: string }
+
     /** `ActionEffectProgram`: a closed, declarative effect on objects of `type`. */
     type ActionEffectSpec<I> =
       | {
           readonly kind: "fire_transition"
-          readonly type: TypeDefinition<unknown>
+          readonly type: ActionEffectTarget
+          readonly entityArtifactVersion?: string
           readonly objectIdField: keyof I & string
           readonly lifecycle: string
           readonly transition: string
@@ -683,7 +744,8 @@ declare module "@norn/authoring" {
         }
       | {
           readonly kind: "upsert_input_object"
-          readonly type: TypeDefinition<unknown>
+          readonly type: ActionEffectTarget
+          readonly entityArtifactVersion?: string
           readonly objectIdField: keyof I & string
           readonly writeMode?:
             | { readonly kind: "upsert" }
@@ -693,7 +755,8 @@ declare module "@norn/authoring" {
         }
       | {
           readonly kind: "mutate_parent_with_rows"
-          readonly type: TypeDefinition<unknown>
+          readonly type: ActionEffectTarget
+          readonly entityArtifactVersion?: string
           readonly objectIdField: keyof I & string
           readonly parentValuesField: keyof I & string
           readonly rowOpsField: keyof I & string
@@ -877,6 +940,8 @@ declare module "@norn/authoring" {
       readonly access?: ActionAccess
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
       readonly independentOf?: ReadonlyArray<string>
+      /** Auditable waivers declaring why this action is intentionally distinct from another action (`NORN-STRUCTURAL-DUPLICATE`). */
+      readonly distinctFrom?: ReadonlyArray<{ readonly target: ActionDefinition<unknown> | string; readonly reason: string }>
       readonly interval?: {
         readonly start: { readonly input: keyof I["Type"] & string; readonly property: string }
         readonly end: { readonly input: keyof I["Type"] & string; readonly property: string }
@@ -933,7 +998,7 @@ declare module "@norn/authoring" {
           readonly lifecycle?: keyof T & string
           readonly read?: Read
           readonly acceptReceipt?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["acceptReceipt"]
-          readonly setFields?: Extract<ActionEffectSpec<T>, { readonly kind: "fire_transition" }>["setFields"]
+          readonly setFields?: Readonly<Record<string, keyof ActionInput<T, I, P, X, TransitionInput<T, Key>> & string>>
           readonly preconditions?: ReadonlyArray<Expression<boolean> | ((ctx: TransitionContext<T, Key, I, P, X, Read, S, A>) => boolean)>
           readonly derive?: ReadonlyArray<{
             readonly field: keyof ActionInput<T, I, P, X, TransitionInput<T, Key>> & string
@@ -969,6 +1034,11 @@ declare module "@norn/authoring" {
         const L extends ReadonlyArray<LinkSpec> = readonly [], const Key extends string = "id">(
         meta: DefaultVersion<TypeMeta<S, E, I, L>> & WithIdentity<Key>,
       ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L, Key>
+      extendType<const Target extends TypeDefinition<unknown, any> | string, const NS extends string = string,
+        S extends Schema.Top = Schema.Top, const F extends Fields | undefined = undefined, const L extends ReadonlyArray<LinkSpec> = readonly []>(
+        targetType: Target,
+        spec: DefaultVersion<TypeExtensionMeta<NS, S, F, L>>,
+      ): TypeExtensionDefinition<MergeProperties<ParentObject<Target>, ExtensionProps<NS, TypeProps<S, F>>>, L>
       interfaceType<S extends Schema.Top, const Parents extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
         const Links extends ReadonlyArray<InterfaceLinkSpec> = readonly []>(meta: DefaultVersion<InterfaceMeta<S> & InterfaceInvariantMeta & {
           readonly extends?: Parents; readonly disjointWith?: ReadonlyArray<InterfaceDefinition<unknown, any> | string>; readonly links?: Links

@@ -230,6 +230,7 @@ fn action_step_schema() -> Value {
 fn runtime_step_schemas() -> Vec<Value> {
     vec![
         action_step_schema(),
+        seed_step_schema(),
         step_schema(
             "get_object",
             &[
@@ -260,6 +261,64 @@ fn runtime_step_schemas() -> Vec<Value> {
         retain_step_schema(),
         upload_step_schema(),
     ]
+}
+
+fn seed_step_schema() -> Value {
+    let mut step = step_schema(
+        "seed",
+        &[
+            (
+                "type",
+                json!({ "type": "string", "description": "Qualified ObjectType name to seed (e.g. org.OrgUnit, core.TaxonomyTerm, gov.Consent)." }),
+            ),
+            (
+                "id",
+                json!({ "type": "string", "description": "Primary key value for the seeded object (or supply it inside `values`)." }),
+            ),
+            (
+                "idField",
+                json!({ "type": "string", "description": "Optional primary key property name (defaults to the entity's declared primary key or `id`)." }),
+            ),
+            (
+                "values",
+                json!({ "type": "object", "description": "Property values written through the cell's governed upsert path." }),
+            ),
+            (
+                "links",
+                json!({
+                    "type": "array",
+                    "description": "Optional typed links created atomically with the seeded object.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["link", "targetType", "targetId"],
+                        "properties": {
+                            "link": { "type": "string" },
+                            "targetType": { "type": "string" },
+                            "targetId": { "type": "string" }
+                        }
+                    }
+                }),
+            ),
+            (
+                "idempotencyKey",
+                json!({ "type": "string", "description": "Optional idempotency key for the governed seed commit." }),
+            ),
+        ],
+        &["op", "type"],
+        &[
+            ("assertReceipt", json!({ "type": "boolean" })),
+            ("replayed", json!({ "type": "boolean" })),
+            ("objectType", json!({ "type": "string" })),
+            ("objectId", json!({ "type": "string" })),
+            ("version", json!({ "type": "integer", "minimum": 0 })),
+            ("outputContains", json!({ "type": "object" })),
+        ],
+    );
+    if let Some(props) = step.get_mut("properties").and_then(Value::as_object_mut) {
+        props.remove("actor");
+    }
+    step
 }
 
 fn upload_step_schema() -> Value {

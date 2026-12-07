@@ -1,8 +1,10 @@
 //! CELL-ID-1: fresh stores bind once; existing stores cannot adopt a new identity.
 
+use crate as norn_cell;
 use crate::engine::{SqlEngine, params};
 use crate::system::META;
 use crate::{CellError, CellStore};
+use norn_cell::federation;
 pub use norn_ir::cell_id::CellId;
 
 pub(crate) const KEY: &str = "cell_id";
@@ -131,7 +133,7 @@ pub(crate) fn check_export_record_identity(
             found: retained.map_or_else(String::new, String::from),
         });
     }
-    Ok(())
+    federation::verify_export_record(record, current)
 }
 
 /// Every export record committed after `after` through `through` names
@@ -204,15 +206,7 @@ fn verify_record_names(
             reason: "retained journal record disappeared during admission".to_owned(),
         }
     })?;
-    let retained = from_bindings(&record.bindings)?;
-    if retained.as_ref() != current {
-        return Err(CellError::BindingMismatch {
-            key: KEY.to_owned(),
-            expected: current.map_or_else(String::new, |id| id.as_str().to_owned()),
-            found: retained.map_or_else(String::new, String::from),
-        });
-    }
-    Ok(())
+    check_export_record_identity(&record, current)
 }
 
 pub(crate) fn generate(engine: &impl SqlEngine) -> Result<CellId, CellError> {
@@ -283,3 +277,6 @@ impl CellStore<crate::engine::NativeEngine> {
         )
     }
 }
+
+/// Logical identity and the ownership fence used on actor reads and writes.
+pub use norn_kernel::cell_commitment::{CellOwnership, OwnershipGeneration};

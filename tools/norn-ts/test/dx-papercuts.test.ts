@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
+import type { Norn } from "@norn/authoring"
+import { expandAuthoring } from "../src/authoring-sugar.ts"
+import { A, E, S } from "../src/builder/index.ts"
+
+const scope = { orgId: "org_demo", environmentId: "dev" }
+
+describe("RC1-2D DX papercuts", () => {
+  test("E.extendType normalizes member prefixes and lowers to EntityIR v2 objectTypeExtension", () => {
+    const ext = E.extendType("stock.Event", {
+      namespace: "warehouse", title: "Warehouse aisle", version: "1.0.0", targetVersion: "0.2.0",
+      properties: [E.property("aisle", E.text(), { nullable: true }), E.property("warehouse__bin", E.text())],
+      links: [{ id: "zone", target: "warehouse.Zone", cardinality: { to: "one", from: "many" }, inverse: "events" }],
+    })
+    expect(ext.id).toBe("warehouse.stock.Event.extension")
+    expect(ext.targetVersion).toBe("0.2.0")
+    const lowered = E.lowerExtension(ext, { scope, sourcePath: "warehouse.ts" })
+    expect(lowered.ok).toBe(true)
+    if (!lowered.ok) return
+    expect(lowered.artifact).toMatchObject({
+      artifactId: "warehouse.stock.Event.extension", kind: "entity", namespace: "warehouse",
+      payload: { entityVersion: "2.0", objectTypeExtension: {
+        namespace: "warehouse", target: "stock.Event",
+        properties: [{ id: "warehouse__aisle", type: { kind: "text" }, constraints: { nullable: true } }, { id: "warehouse__bin", type: { kind: "text" } }],
+        links: [{ id: "warehouse__zone", target: "warehouse.Zone", inverse: "warehouse__events" }],
+      } },
+    })
+  })
+
+  test("A.action supports ExtensionDef targets, setFields, derive, and distinctFrom waivers", () => {
+    const ext = E.extendType("stock.Event", { namespace: "warehouse", title: "Warehouse aisle", version: "1.0.0", targetVersion: "0.2.0" })
+    const act = A.action({
+      id: "warehouse.event.record", title: "Record event", version: "1.0.0",
+      scopeRequired: ["orgId", "environmentId"], idempotent: true, ledgered: true,
+      input: S.record({ event_id: S.text(), warehouse__aisle: S.text() }), output: S.record({ event_id: S.text() }),
+      derive: [{ field: "warehouse__aisle", expression: "upper(input.warehouse__aisle)" }],
+      writes: [{ entityKind: "stock.Event", change: "modified" }],
+      effect: A.fireTransition(ext, "event_id", "status", "confirm", undefined, { warehouse__aisle: "warehouse__aisle" }),
+      distinctFrom: [{ target: "warehouse.event.backfill", reason: "Interactive scan differs from backfill." }],
+    })
+    const lowered = A.lowerAction(act, { scope, sourcePath: "warehouse.ts" })
+    expect(lowered.ok).toBe(true)
+    if (!lowered.ok) return
+    expect(lowered.artifact).toMatchObject({
+      payload: {
+        effectProgram: { kind: "fire_transition", objectKind: "stock.Event", entityArtifactId: "stock.Event.entity", entityArtifactVersion: "0.2.0", setFields: { warehouse__aisle: "warehouse__aisle" } },
+        derive: [{ field: "warehouse__aisle", expression: "upper(input.warehouse__aisle)" }],
+        extensions: { "norn.structural/1": { distinctFrom: [{ target: "warehouse.event.backfill", reason: "Interactive scan differs from backfill." }] } },
+      },
+    })
+  })
+
+  test("expandAuthoring expands domain.extendType defaults and link shorthand", () => {
+    const src = `import { Norn } from "@norn/authoring"\nimport { Schema } from "effect"\nconst d = Norn.domain({ version: "1.0.0" })\nexport const Ext = d.extendType("stock.Event", { namespace: "warehouse", title: "Aisle", properties: Schema.Struct({ aisle: Schema.NullOr(Schema.String) }), links: [Norn.belongsTo("warehouse.Zone", { id: "zone" })] })\n`
+    const expanded = expandAuthoring("ext.ts", src)
+    expect(expanded?.text).toContain('Norn.extendType("stock.Event",')
+    expect(expanded?.text).toContain('"version": "1.0.0"')
+    expect(expanded?.text).toContain('"id": "zone"')
+  })
+
+  test("ambient authoring types accept extendType, literals().default(), and ObjectAction distinctFrom", () => {
+    const check = (norn: typeof Norn) => {
+      const ext = norn.extendType("stock.Event", { namespace: "warehouse", title: "Aisle", version: "1.0.0", targetVersion: "0.2.0", fields: { aisle: norn.string().optional(), tier: norn.literals(["cold", "ambient"]).default("ambient") } })
+      const act = norn.action({
+        id: "warehouse.event.assign", title: "Assign", version: "1.0.0",
+        input: Schema.Struct({ id: Schema.String, warehouse__aisle: Schema.String }), output: Schema.Struct({ id: Schema.String }),
+        slice: [{ name: "ev", type: ext, key: { input: "id" } }],
+        derive: [{ field: "warehouse__aisle", expression: (ctx) => ctx.slice.ev.warehouse__aisle ?? ctx.input.warehouse__aisle }],
+        effect: { kind: "fire_transition", type: ext, objectIdField: "id", lifecycle: "status", transition: "confirm", setFields: { warehouse__aisle: "warehouse__aisle" } },
+        distinctFrom: [{ target: "warehouse.event.other", reason: "Separate workflow." }],
+      })
+      const obj = norn.object("demo.Parcel", {
+        title: "Parcel", fields: { id: norn.string(), status: norn.literals(["draft", "shipped"]).default("draft") },
+        actions: {
+          create: norn.create({ distinctFrom: [{ target: "demo.parcel.import", reason: "Manual vs bulk." }] }),
+          ship: norn.transition({ lifecycle: "status", transition: "ship", setFields: { warehouse__aisle: "aisle" }, distinctFrom: [{ target: "demo.parcel.expedite", reason: "Standard vs express." }] }),
+        },
+      })
+      return { ext, act, obj }
+    }
+    expect(typeof check).toBe("function")
+  })
+})

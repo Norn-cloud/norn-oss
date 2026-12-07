@@ -61,6 +61,8 @@ pub mod grades;
 pub mod graph;
 /// Record-level ZEN guard expression admission and evaluation (`AUTOMATION-1`).
 pub mod guard_expr;
+pub mod hygiene;
+pub mod ifc;
 /// Closure-keyed structural admission evidence reuse.
 pub mod incremental;
 mod inheritance;
@@ -78,6 +80,7 @@ pub mod metric;
 pub mod metric_interchange;
 mod model;
 mod model_privacy;
+pub mod partition_analysis;
 pub mod posting;
 pub mod soundness;
 pub mod source_agreement;

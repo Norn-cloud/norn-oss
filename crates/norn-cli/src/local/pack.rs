@@ -76,6 +76,7 @@ fn charge_budget(budget: &mut u64, bytes: usize, origin: &Path) -> Result<(), Pa
 }
 
 fn load_json_artifacts_budgeted(
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -87,7 +88,7 @@ fn load_json_artifacts_budgeted(
     }
     .map_err(PackLoadError::Io)?;
     charge_budget(budget, raw.len(), path)?;
-    parse_raw_artifact_list(&raw, path)
+    parse_raw_bundle_and_questions(questions, &raw, path)
 }
 
 fn load_source_artifacts_budgeted(
@@ -108,10 +109,10 @@ fn load_source_artifacts_budgeted(
         let bytes = norn_ir::canonical::canonical_json_of(&doc)
             .map_err(|e| PackLoadError::Io(e.to_string()))?;
         charge_budget(budget, bytes.len(), path)?;
-        questions.push(doc);
+        push_unique_question(questions, doc);
     }
     charge_budget(budget, compiled.len(), path)?;
-    parse_raw_artifact_list(&compiled, path)
+    parse_raw_bundle_and_questions(questions, &compiled, path)
 }
 
 fn load_auto_pack_budgeted(
@@ -128,7 +129,7 @@ fn load_auto_pack_budgeted(
     if authoring {
         load_source_artifacts_budgeted(questions, path, scope, budget)
     } else {
-        load_json_artifacts_budgeted(path, scope, budget)
+        load_json_artifacts_budgeted(questions, path, scope, budget)
     }
 }
 
@@ -225,7 +226,7 @@ pub(super) fn load_app_layer_bounded(
             load_source_artifacts_budgeted(&mut questions, path, &scope, &mut budget)?
         }
         Some(PackInput::Artifacts(path)) => {
-            load_json_artifacts_budgeted(path, &scope, &mut budget)?
+            load_json_artifacts_budgeted(&mut questions, path, &scope, &mut budget)?
         }
     };
     Ok(LoadedPacks {
@@ -297,7 +298,9 @@ pub(crate) fn load_pack_input(
         PackInput::Source(path) => {
             load_source_artifacts_budgeted(&mut Vec::new(), path, &scope, &mut budget)
         }
-        PackInput::Artifacts(path) => load_json_artifacts_budgeted(path, &scope, &mut budget),
+        PackInput::Artifacts(path) => {
+            load_json_artifacts_budgeted(&mut Vec::new(), path, &scope, &mut budget)
+        }
     }
 }
 
@@ -436,15 +439,107 @@ fn read_confined(
     ))
 }
 
-fn parse_raw_artifact_list(raw: &str, origin: &Path) -> Result<Vec<Box<RawValue>>, PackLoadError> {
+#[derive(serde::Deserialize)]
+struct CompiledPackBundle {
+    artifacts: Vec<Box<RawValue>>,
+    #[serde(default)]
+    retained: Vec<norn_authoring::RetainedDefinitionDoc>,
+}
+
+fn push_unique_question(
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    doc: norn_authoring::RetainedDefinitionDoc,
+) {
+    if let Some(existing) = questions.iter_mut().find(|q| q.id == doc.id) {
+        *existing = doc;
+    } else {
+        questions.push(doc);
+    }
+}
+
+fn classify_bundle_item(
+    raw: Box<RawValue>,
+    artifacts: &mut Vec<Box<RawValue>>,
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+) {
+    let text = raw.get().trim();
+    if !text.starts_with('{') {
+        artifacts.push(raw);
+        return;
+    }
+    if let Ok(bundle) = serde_json::from_str::<CompiledPackBundle>(text) {
+        for doc in bundle.retained {
+            if doc.kind == "question" {
+                push_unique_question(questions, doc);
+            }
+        }
+        for item in bundle.artifacts {
+            classify_bundle_item(item, artifacts, questions);
+        }
+        return;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        let is_retained = value.as_object().is_some_and(|obj| {
+            obj.get("artifactId").is_none()
+                && obj
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|kind| matches!(kind, "question" | "approval" | "dashboard"))
+                && obj.get("id").and_then(serde_json::Value::as_str).is_some()
+                && obj.get("payload").is_some_and(serde_json::Value::is_object)
+        });
+        if is_retained {
+            if let Ok(doc) = serde_json::from_value::<norn_authoring::RetainedDefinitionDoc>(value)
+                && doc.kind == "question"
+            {
+                push_unique_question(questions, doc);
+            }
+            return;
+        }
+        let standalone_question_id = value.as_object().and_then(|obj| {
+            let is_question = obj.get("artifactId").is_none()
+                && obj.contains_key("objectSet")
+                && obj.contains_key("aggregate")
+                && obj.contains_key("window");
+            is_question
+                .then(|| obj.get("name").and_then(serde_json::Value::as_str))
+                .flatten()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        });
+        if let Some(id) = standalone_question_id {
+            push_unique_question(
+                questions,
+                norn_authoring::RetainedDefinitionDoc {
+                    kind: "question".to_owned(),
+                    id,
+                    payload: value,
+                },
+            );
+            return;
+        }
+    }
+    artifacts.push(raw);
+}
+
+fn parse_raw_bundle_and_questions(
+    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    raw: &str,
+    origin: &Path,
+) -> Result<Vec<Box<RawValue>>, PackLoadError> {
     let trimmed = raw.trim();
+    let mut artifacts = Vec::new();
     if trimmed.starts_with('[') {
-        serde_json::from_str::<Vec<Box<RawValue>>>(trimmed).map_err(|err| {
+        let items = serde_json::from_str::<Vec<Box<RawValue>>>(trimmed).map_err(|err| {
             PackLoadError::Io(format!(
                 "{}: invalid artifact array: {err}",
                 origin.display()
             ))
-        })
+        })?;
+        for item in items {
+            classify_bundle_item(item, &mut artifacts, questions);
+        }
+        Ok(artifacts)
     } else if trimmed.starts_with('{') {
         let single: Box<RawValue> = serde_json::from_str(trimmed).map_err(|err| {
             PackLoadError::Io(format!(
@@ -452,7 +547,8 @@ fn parse_raw_artifact_list(raw: &str, origin: &Path) -> Result<Vec<Box<RawValue>
                 origin.display()
             ))
         })?;
-        Ok(vec![single])
+        classify_bundle_item(single, &mut artifacts, questions);
+        Ok(artifacts)
     } else {
         Err(PackLoadError::Io(format!(
             "{}: expected JSON object or array of artifact envelopes",

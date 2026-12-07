@@ -24,6 +24,7 @@ use crate::{
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
         DisclosedQueriedObject,
+        cell_disclosure::object_disclosed,
         disclosure::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page, project_queried_object,
@@ -527,6 +528,10 @@ pub fn get_object<E: SqlEngine>(
     }
     let catalog = host.marking_catalog(&reader)?;
     let markings = privacy::row_markings(&reader, &catalog, &row)?;
+    let key = (row.object_type.as_str(), row.id.as_str());
+    if markings.is_some() && !object_disclosed(host, cell.store(), &actor, &catalog, key) {
+        return Err(not_found());
+    }
     Ok(project_object(
         host,
         &actor,

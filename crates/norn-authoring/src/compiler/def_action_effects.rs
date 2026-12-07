@@ -19,6 +19,7 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         input: P<Node>,
+        action_members: &Members,
     ) -> Result<(Value, Option<String>), CompileError> {
         let m = self.closed_record(
             checker,
@@ -26,6 +27,7 @@ impl DefinitionCompiler<'_> {
             &[
                 "kind",
                 "type",
+                "entityArtifactVersion",
                 "objectIdField",
                 "lifecycle",
                 "transition",
@@ -42,12 +44,7 @@ impl DefinitionCompiler<'_> {
         )?;
         let kind_node = Self::member(&m, "kind", input)?;
         let kind = self.string(checker, kind_node)?;
-        let (t_name, t_ver) = self.type_ref(
-            checker,
-            Self::member(&m, "type", input)?,
-            OBJECT_TYPES,
-            "a Norn.type definition",
-        )?;
+        let (t_name, t_ver) = self.effect_target_ref(checker, &m, action_members, input)?;
         let obj_id_field = self.string(checker, Self::member(&m, "objectIdField", input)?)?;
 
         let mut obj = Map::new();

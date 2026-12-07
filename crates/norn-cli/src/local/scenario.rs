@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(super) mod seed;
 mod upload;
 use clap::Args;
 use norn_api::actions::ActionQuery;
@@ -16,6 +17,8 @@ use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
 use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::RuntimeValue;
+use seed::run_seed_step;
+pub(super) use seed::{SeedLink, SeedStep};
 use serde_json::Value;
 use upload::run_upload_step;
 
@@ -32,7 +35,7 @@ use super::scenario_assert::{
 };
 use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
-use super::{BootFailure, boot_local_cell_bounded};
+use super::{BootFailure, boot_local_cell_with_seeds};
 
 /// Scenario input identity for diagnostics and cached outcomes.
 #[derive(Debug)]
@@ -201,6 +204,7 @@ pub(super) enum ScenarioStep {
     Plan(Box<PlanStep>),
     Apply(Box<ApplyStep>),
     Action(Box<ActionStep>),
+    Seed(Box<SeedStep>),
     GetObject(Box<GetObjectStep>),
     ListObjects(Box<ListObjectsStep>),
     RetainFunctionReceipt(Box<RetainReceiptStep>),
@@ -526,6 +530,7 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::Fork { .. }
             | ScenarioStep::Defs(_)
             | ScenarioStep::Action(_)
+            | ScenarioStep::Seed(_)
             | ScenarioStep::GetObject(_)
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::RetainFunctionReceipt(_)
@@ -539,13 +544,15 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
 }
 
 fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
-    let cell = boot_local_cell_bounded(
+    let seed_targets = seed::collect_seed_targets(&scenario.steps);
+    let cell = boot_local_cell_with_seeds(
         &scenario.org,
         &scenario.env,
         scenario.clock_ms,
         &scenario.base_packs,
         scenario.pack.as_ref(),
         scenario.boundary_root.as_deref(),
+        &seed_targets,
     );
     run_started_scenario(scenario, cell)
 }
@@ -577,7 +584,7 @@ pub(super) fn run_started_scenario(
     let mut all_ok = true;
     for (idx, step) in scenario.steps.iter().enumerate() {
         let op = step_op_name(step);
-        match execute_step(&cell, scenario, step, &mut bindings) {
+        match execute_step(&cell, scenario, step, idx, &mut bindings) {
             Ok(Ok(())) => reports.push(step_report_entry(idx, op, true, None)),
             Ok(Err(assertion_err)) => {
                 all_ok = false;
@@ -604,6 +611,7 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::Plan(_) => "plan",
         ScenarioStep::Apply(_) => "apply",
         ScenarioStep::Action(_) => "action",
+        ScenarioStep::Seed(_) => "seed",
         ScenarioStep::GetObject(_) => "get_object",
         ScenarioStep::ListObjects(_) => "list_objects",
         ScenarioStep::RetainFunctionReceipt(_) => "retain_function_receipt",
@@ -636,6 +644,7 @@ fn execute_step(
     cell: &ScenarioCell,
     scenario: &Scenario,
     step: &ScenarioStep,
+    step_idx: usize,
     bindings: &mut Bindings,
 ) -> Result<Result<(), String>, String> {
     match step {
@@ -689,6 +698,7 @@ fn execute_step(
         ScenarioStep::Plan(s) => run_plan_step(cell, scenario, s),
         ScenarioStep::Apply(s) => run_apply_step(cell, scenario, s),
         ScenarioStep::Action(s) => run_action_step(cell, scenario, s, bindings),
+        ScenarioStep::Seed(s) => run_seed_step(cell, scenario, s, step_idx),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
         ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, bindings)),

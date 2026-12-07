@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::cache::{self, Entry, sha256_hex};
 
-use self::output::{ArtifactSink, Emission, emit_artifact, retain_question};
+use self::output::{ArtifactSink, Emission, collect_retained_questions, emit_artifact};
 use super::AuthoringFailure;
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{
@@ -592,13 +592,19 @@ fn collect_module_artifacts(
             failures.push(json!({ "file": source_path, "diagnostics": diagnostics }));
         }
         DefinitionsCompileOutcome::Ok(out) => {
-            let has_retained = !out.retained.is_empty();
-            for doc in out.retained {
-                retain_question(source_path, &doc, sink)?;
-                if let Some(emissions) = &mut sink.emissions {
-                    emissions.push(Emission::Retained(source_path.to_owned(), doc));
-                }
-            }
+            let check_q = out
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("Norn.question"));
+            let has_retained = collect_retained_questions(
+                cfg.checker,
+                cfg.program,
+                vpath,
+                source_path,
+                out.retained,
+                check_q,
+                sink,
+            )?;
             let before_count = sink.out.len();
             for artifact in &out.artifacts {
                 emit_artifact(artifact, source_path, sink)?;

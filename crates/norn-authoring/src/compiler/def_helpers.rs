@@ -35,6 +35,7 @@ pub(crate) const PACK: &str = "@norn/authoring#Norn.pack";
 pub(crate) const MARKINGS: &str = "@norn/authoring#Norn.markings";
 pub(crate) const OBJECT: &str = "@norn/authoring#Norn.object";
 pub(crate) const TYPE: &str = "@norn/authoring#Norn.type";
+pub(crate) const EXTEND_TYPE: &str = "@norn/authoring#Norn.extendType";
 pub(crate) const OBSERVATION: &str = "@norn/authoring#Norn.observation";
 pub(crate) const ECONOMIC_EVENT: &str = "@norn/authoring#Norn.economicEvent";
 pub(crate) const COMMITMENT: &str = "@norn/authoring#Norn.commitment";
@@ -122,6 +123,7 @@ pub(crate) fn is_definition_call(id: &str) -> bool {
             | PACK
             | MARKINGS
             | TYPE
+            | EXTEND_TYPE
             | OBJECT
             | OBSERVATION
             | ECONOMIC_EVENT
@@ -540,6 +542,12 @@ impl<'a> DefinitionCompiler<'a> {
         let e = self.deref(checker, input)?;
         if is_string_literal_like(e) {
             return Ok(e.text().to_owned());
+        }
+        if kinds.contains(&TYPE)
+            && e.kind() == Kind::CallExpression
+            && self.call_id(checker, e).as_deref() == Some(EXTEND_TYPE)
+        {
+            return self.extension_target_name(checker, e);
         }
         Ok(self
             .type_ref(

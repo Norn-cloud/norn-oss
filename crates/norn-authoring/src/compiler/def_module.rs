@@ -9,10 +9,11 @@ use tsrs_core::P;
 use super::canonical::to_canonical_json;
 use super::def_helpers::{
     ACCESS, ACTION, AGENT, APPROVAL, COMMITMENT, CONNECTOR, CompiledExample, DASHBOARD, DECISION,
-    DefinitionCompiler, DefinitionSource, ECONOMIC_EVENT, FLOW, INTERFACE, LABELS, LAW, LoweredDef,
-    MAPPING, MARKINGS, MODEL, NORM_MEMBERS, OBJECT_TYPES, OBSERVATION, ONTOLOGY_PACK, PACK,
-    PACK_LINK, PROJECTION, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING, SOURCE_SCHEMA,
-    TRANSFORM, TYPE, VOCABULARY, is_definition_call, is_norm_call, object_type_auto_interface,
+    DefinitionCompiler, DefinitionSource, ECONOMIC_EVENT, EXTEND_TYPE, FLOW, INTERFACE, LABELS,
+    LAW, LoweredDef, MAPPING, MARKINGS, MODEL, NORM_MEMBERS, OBJECT_TYPES, OBSERVATION,
+    ONTOLOGY_PACK, PACK, PACK_LINK, PROJECTION, QUESTION, RESOURCE, RetainedDefinitionDoc, SETTING,
+    SOURCE_SCHEMA, TRANSFORM, TYPE, VOCABULARY, is_definition_call, is_norm_call,
+    object_type_auto_interface,
 };
 use super::types::{CompileError, EnvelopeOptions, diagnostic_for_node};
 use super::value_schema::ExpansionBudget;
@@ -321,6 +322,7 @@ impl DefinitionCompiler<'_> {
                     options,
                     object_type_auto_interface(id),
                 ),
+            EXTEND_TYPE => self.compile_extend_type(checker, expansion, call, options),
             VOCABULARY => self.compile_vocabulary(checker, expansion, call, options),
             INTERFACE => self.compile_interface_type(checker, expansion, call, options),
             ACTION => self.compile_action(checker, expansion, call, options),

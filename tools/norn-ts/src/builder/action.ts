@@ -1,6 +1,6 @@
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
-import type { ObjectTypeDef } from "./entity.ts"
+import type { ExtensionDef, ObjectTypeDef } from "./entity.ts"
 import { type EnvelopeOptions, type DependencyPin, envelope, pinnedDependencies } from "./envelope.ts"
 import type { InputGroup, Labels, ObjectSchema } from "./schema.ts"
 import type { PredicateWindow, SliceDecl } from "./rule.ts"
@@ -154,6 +154,7 @@ export interface ActionDef extends Localized {
   /** ActionIR `access`: the policy artifact that authorizes calls. */
   readonly access?: { readonly artifactId: string; readonly version?: string }
   readonly independentOf?: ReadonlyArray<string>
+  readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
   readonly interval?: ActionInterval
   /** The compensating action's id. */
   readonly compensation?: string
@@ -166,26 +167,49 @@ export interface ActionInterval { readonly start: ActionIntervalBound; readonly 
 type At = { readonly at?: SourceLocation | undefined }
 
 export function action(
-  meta: Omit<ActionDef, "_tag" | "at" | "slice" | "derive" | "preconditions" | "commands" | "writes"> & {
+  meta: Omit<ActionDef, "_tag" | "at" | "slice" | "derive" | "preconditions" | "commands" | "writes" | "distinctFrom"> & {
     readonly slice?: ReadonlyArray<SliceDecl>
     readonly derive?: ReadonlyArray<ActionInputDerivation>
     readonly preconditions?: ReadonlyArray<string>
     readonly commands?: ReadonlyArray<ActionCommand>
     readonly writes?: ReadonlyArray<{ readonly entityKind: string; readonly change: WriteChange }>
+    readonly distinctFrom?: ReadonlyArray<{ readonly target: string | Pick<ActionDef, "id">; readonly reason: string }>
   } & At,
 ): ActionDef {
-  const { at, slice = [], derive = [], preconditions = [], commands = [], writes = [], ...rest } = meta
-  return located({ _tag: "Action" as const, ...rest, slice: [...slice], derive: [...derive], preconditions: [...preconditions], commands: [...commands], writes: [...writes] }, at)
+  const { at, slice = [], derive = [], preconditions = [], commands = [], writes = [], distinctFrom = [], ...rest } = meta
+  const waivers = distinctFrom.map((w) => ({
+    target: typeof w.target === "string" ? w.target : w.target.id,
+    reason: w.reason,
+  }))
+  return located(
+    {
+      _tag: "Action" as const,
+      ...rest,
+      slice: [...slice],
+      derive: [...derive],
+      preconditions: [...preconditions],
+      commands: [...commands],
+      writes: [...writes],
+      ...(waivers.length > 0 ? { distinctFrom: waivers } : {}),
+    },
+    at,
+  )
 }
 
-/** The pinned target of an effect on objects of `type`. */
-export function target(type: Pick<ObjectTypeDef, "name" | "version">, objectIdField: string): EffectTarget {
-  return { objectIdField, objectKind: type.name, entityArtifactId: `${type.name}.entity`, entityArtifactVersion: type.version }
+export type ActionTargetInput =
+  | Pick<ObjectTypeDef, "name" | "version">
+  | Pick<ExtensionDef, "target" | "version" | "targetVersion">
+
+/** The pinned target of an effect on objects of `type` (or an extended target type). */
+export function target(type: ActionTargetInput, objectIdField: string): EffectTarget {
+  const objectKind = "name" in type ? type.name : type.target
+  const entityArtifactVersion = "name" in type ? type.version : (type.targetVersion ?? type.version)
+  return { objectIdField, objectKind, entityArtifactId: `${objectKind}.entity`, entityArtifactVersion }
 }
 
 /** Fire one declared transition of `lifecycle` on the object the input names. */
 export function fireTransition(
-  type: Pick<ObjectTypeDef, "name" | "version">,
+  type: ActionTargetInput,
   objectIdField: string,
   lifecycle: string,
   transition: string,
@@ -204,7 +228,7 @@ export function fireTransition(
 
 /** Upsert the object the input describes. */
 export function upsertInputObject(
-  type: Pick<ObjectTypeDef, "name" | "version">,
+  type: ActionTargetInput,
   objectIdField: string,
   writeMode?: UpsertWriteMode,
 ): ActionEffect {
@@ -213,7 +237,7 @@ export function upsertInputObject(
 
 /** Atomically mutate a parent object and its declared owned child collections. */
 export function mutateParentWithRows(
-  type: Pick<ObjectTypeDef, "name" | "version">,
+  type: ActionTargetInput,
   objectIdField: string,
   options: {
     readonly parentValuesField: string
@@ -290,6 +314,10 @@ export function lowerAction(def: ActionDef, options: EnvelopeOptions): ActionBui
     access: def.access,
     independentOf: omitEmpty(def.independentOf ?? []),
     interval: def.interval === undefined ? undefined : { start: { ...def.interval.start }, end: { ...def.interval.end } },
+    extensions:
+      def.distinctFrom && def.distinctFrom.length > 0
+        ? { "norn.structural/1": { distinctFrom: def.distinctFrom.map((w) => ({ target: w.target, reason: w.reason })) } }
+        : undefined,
   }
   const artifact = envelope(
     { kind: "action", dependencies: [...pinnedDependencies(def.dependencies, "entity"), ...(def.synchronousRule ? [{ ...def.synchronousRule, kind: "rule", required: true }] : [])], artifactId: `${def.id}.action`, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version },

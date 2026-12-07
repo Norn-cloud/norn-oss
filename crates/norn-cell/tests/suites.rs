@@ -31,6 +31,9 @@ mod asof_reader;
 mod cell_host;
 #[path = "cell_host_dst.rs"]
 mod cell_host_dst;
+#[cfg(feature = "native")]
+#[path = "concurrency_exhaustive.rs"]
+mod concurrency_exhaustive;
 #[path = "constitution.rs"]
 mod constitution;
 #[cfg(all(feature = "duckdb", feature = "native"))]
@@ -52,6 +55,9 @@ mod definition_scope;
 mod dirty_data_wedge;
 #[path = "dpor_cell_interleavings.rs"]
 mod dpor_cell_interleavings;
+#[cfg(feature = "native")]
+#[path = "dst_protocols.rs"]
+mod dst_protocols;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]

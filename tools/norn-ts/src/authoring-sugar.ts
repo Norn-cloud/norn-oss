@@ -10,10 +10,10 @@ const linkCardinality = {
 } as const
 const objectTypes = new Set(["type", "observation", "economicEvent", "commitment", "resource", "agent"])
 const domainMethods = new Set([
-  ...objectTypes, "interfaceType", "action", "access", "upsertAction", "transitionAction",
+  ...objectTypes, "extendType", "interfaceType", "action", "access", "upsertAction", "transitionAction",
   "ontologyPack", "sourceSchema", "connector", "mapping",
 ])
-const directMethods = new Set([...objectTypes, "action", "upsertAction", "transitionAction", "sourceSchema", "ontologyPack", "metricId", "access", "connector"])
+const directMethods = new Set([...objectTypes, "extendType", "action", "upsertAction", "transitionAction", "sourceSchema", "ontologyPack", "metricId", "access", "connector"])
 const schemaFieldTypes = new Set(["string", "text", "integer", "decimal", "boolean", "date", "datetime", "time", "duration", "json", "binary", "reference", "unknown"])
 const print = JSON.stringify
 const asText = (values: Members) => Array.from(values, ([name, value]) => [name, value.getText()] as [string, string])
@@ -353,10 +353,11 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
   function definition(def: Definition): string | undefined {
     const { call, defaults, method } = def
     const action = method === "upsertAction" || method === "transitionAction"
+    const isExtend = method === "extendType"
     const isTransition = method === "transitionAction"
-    const [first, second] = action ? args(call, 2) : [call.arguments[0], undefined]
+    const [first, second] = action || isExtend ? args(call, 2) : [call.arguments[0], undefined]
     if (!first) return
-    const original = declaration(action ? second! : first)
+    const original = declaration(action || isExtend ? second! : first)
     if (!ts.isObjectLiteralExpression(original)) {
       if (defaults || action) refuse(original, "Use a static record for builder options")
       return
@@ -375,7 +376,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
       }
       if (method === "action" && (!raw || !ts.isArrowFunction(raw))) return
       if (method === "sourceSchema" && (!raw || !ts.isObjectLiteralExpression(raw))) return
-      if (objectTypes.has(method) && (!raw || !ts.isArrayLiteralExpression(raw) ||
+      if ((objectTypes.has(method) || isExtend) && (!raw || !ts.isArrayLiteralExpression(raw) ||
         !raw.elements.some((entry) => Object.hasOwn(linkCardinality, callOf(declaration(entry))?.method ?? "")))) return
       if (method === "ontologyPack" && (!raw || !ts.isArrayLiteralExpression(raw) || !raw.elements.some((entry) => {
         const term = declaration(entry)
@@ -396,7 +397,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
         if (!meta.has("access") || reference !== access.getText()) update("access", reference)
       }
     }
-    if (objectTypes.has(method)) {
+    if (objectTypes.has(method) || isExtend) {
       const links = meta.get("links")
       if (links && /\b(?:belongsTo|hasMany|hasOne)\b/.test(text)) {
         const raw = declaration(links)
@@ -404,7 +405,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
           update("links", `[${array(raw).map(authoredLink).join(", ")}]`)
         }
       }
-      if (defaults && !meta.has("identity")) {
+      if (objectTypes.has(method) && defaults && !meta.has("identity")) {
         const properties = meta.get("properties")
         const value = properties && declaration(properties)
         if (value && ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && value.expression.name.text === "Struct" &&
@@ -523,6 +524,7 @@ export function expandAuthoring(file: string, text: string): ExpandedSource | un
     }
     if (!changed) return
     const owner = defaults ? intrinsic.values().next().value! : (call.expression as ts.PropertyAccessExpression).expression.getText()
+    if (isExtend) return `${owner}.extendType(${first.getText()}, ${render(props)})`
     return `${owner}.${action ? "action" : method}(${render(props)})`
   }
 

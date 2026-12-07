@@ -1,0 +1,292 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::rule::RuleRoot;
+use norn_ir::verification::{LawIR, LawModality, LawResponse};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactPayload, ObjectTypeDef, ObjectTypeName};
+
+/// Typed action hyperedge. All declared read and write subjects compose one edge.
+#[derive(Debug, Clone)]
+pub struct ActionFootprint {
+    /// Object types read by the action or its pinned synchronous rule.
+    pub reads: BTreeSet<ObjectTypeName>,
+    /// Object types written or linked by the action.
+    pub writes: BTreeSet<ObjectTypeName>,
+    /// Whether all declared dependencies were resolved.
+    pub complete: bool,
+}
+
+impl ActionFootprint {
+    pub(super) fn subjects(&self) -> impl Iterator<Item = &ObjectTypeName> {
+        self.reads.union(&self.writes)
+    }
+}
+
+/// Typed law hyperedge, including the subjects of a referenced action.
+#[derive(Debug, Clone)]
+pub struct LawFootprint {
+    /// Stable source definition.
+    pub law: LawIR,
+    /// Content digest of the exact law revision (hex SHA-256).
+    pub digest: String,
+    /// Object types participating in the protected relation.
+    pub subjects: BTreeSet<ObjectTypeName>,
+    /// Actions that can change one or more subjects.
+    pub writers: BTreeSet<String>,
+    /// Whether all declared dependencies were resolved.
+    pub complete: bool,
+}
+
+impl LawFootprint {
+    pub(super) fn timed_obligation(&self) -> bool {
+        matches!(self.law.modality, LawModality::Eventually {})
+            && self.law.timing.is_some()
+            && matches!(self.law.response, LawResponse::Action { .. })
+    }
+}
+
+/// Object-type vertices and ActionIR/LawIR hyperedges from one compiled set.
+#[derive(Debug, Clone)]
+pub struct PartitionGraph {
+    objects: BTreeMap<ObjectTypeName, ObjectTypeDef>,
+    actions: BTreeMap<String, ActionFootprint>,
+    laws: BTreeMap<String, LawFootprint>,
+}
+
+impl PartitionGraph {
+    /// Use admitted effective object definitions and compiled artifacts. Pass the
+    /// same effective types the checker installs, including inherited IFC markings.
+    /// The artifact input must cover all actions and laws that govern the types.
+    pub fn from_artifacts(
+        objects: impl IntoIterator<Item = ObjectTypeDef>,
+        artifacts: &[ArtifactEnvelope],
+    ) -> Result<Self, String> {
+        let mut actions = BTreeMap::new();
+        let mut rules = BTreeMap::new();
+        let mut laws = Vec::new();
+        for artifact in artifacts {
+            match &artifact.payload {
+                ArtifactPayload::Action(payload) => {
+                    let action: ActionRoot = payload.to_json_value().decode()?;
+                    if actions
+                        .insert(artifact.artifact_id.clone(), action)
+                        .is_some()
+                    {
+                        return Err(format!(
+                            "duplicate action artifact {}",
+                            artifact.artifact_id
+                        ));
+                    }
+                }
+                ArtifactPayload::Rule(payload) => {
+                    let rule: RuleRoot = payload.to_json_value().decode()?;
+                    if rules
+                        .insert(
+                            (artifact.artifact_id.clone(), artifact.version.clone()),
+                            rule,
+                        )
+                        .is_some()
+                    {
+                        return Err(format!("duplicate rule revision {}", artifact.artifact_id));
+                    }
+                }
+                ArtifactPayload::Law(payload) => {
+                    laws.push(payload.to_json_value().decode::<LawIR>()?);
+                }
+                ArtifactPayload::Entity(_)
+                | ArtifactPayload::Relation(_)
+                | ArtifactPayload::Connector(_)
+                | ArtifactPayload::Widget(_)
+                | ArtifactPayload::Customization(_)
+                | ArtifactPayload::Setting(_)
+                | ArtifactPayload::BusinessPack(_)
+                | ArtifactPayload::Policy(_)
+                | ArtifactPayload::Derived(_)
+                | ArtifactPayload::SourceSchema(_)
+                | ArtifactPayload::Mapping(_)
+                | ArtifactPayload::DefinedConcept(_)
+                | ArtifactPayload::Labels(_)
+                | ArtifactPayload::Model(_) => {}
+            }
+        }
+        let footprints = actions.iter().map(|(artifact_id, action)| {
+            let rule = action
+                .synchronous_rule
+                .as_ref()
+                .and_then(|pin| rules.get(&(pin.artifact_id.clone(), pin.version.clone())));
+            (artifact_id.clone(), action_footprint(action, rule))
+        });
+        Self::from_footprints(objects, footprints, laws)
+    }
+
+    fn from_footprints(
+        objects: impl IntoIterator<Item = ObjectTypeDef>,
+        actions: impl IntoIterator<Item = (String, ActionFootprint)>,
+        laws: impl IntoIterator<Item = LawIR>,
+    ) -> Result<Self, String> {
+        let mut types = BTreeMap::new();
+        for object in objects {
+            let name = object.name.clone();
+            if types.insert(name.clone(), object).is_some() {
+                return Err(format!("duplicate object type {}", name.as_str()));
+            }
+        }
+        let actions: BTreeMap<_, _> = actions
+            .into_iter()
+            .map(|(id, mut footprint)| {
+                let complete = footprint
+                    .subjects()
+                    .all(|subject| types.contains_key(subject));
+                footprint.complete &= complete;
+                (id, footprint)
+            })
+            .collect();
+        let paths = super::paths::PathCatalog::new(&types);
+        let mut edges = BTreeMap::new();
+        for law in laws {
+            let id = law.id.clone();
+            if edges
+                .insert(id.clone(), law_footprint(law, &types, &paths, &actions)?)
+                .is_some()
+            {
+                return Err(format!("duplicate law {id}"));
+            }
+        }
+        Ok(Self {
+            objects: types,
+            actions,
+            laws: edges,
+        })
+    }
+
+    /// The effective object vertices keyed by exact IR type names.
+    #[must_use]
+    pub const fn objects(&self) -> &BTreeMap<ObjectTypeName, ObjectTypeDef> {
+        &self.objects
+    }
+
+    /// Action edges keyed by action artifact identity.
+    #[must_use]
+    pub const fn actions(&self) -> &BTreeMap<String, ActionFootprint> {
+        &self.actions
+    }
+
+    /// Law edges keyed by stable `LawIR` identifier.
+    #[must_use]
+    pub const fn laws(&self) -> &BTreeMap<String, LawFootprint> {
+        &self.laws
+    }
+
+    pub(super) fn is_marked(&self, subject: &ObjectTypeName) -> bool {
+        self.objects.get(subject).is_some_and(|object| {
+            !object.markings.is_empty()
+                || object
+                    .properties
+                    .iter()
+                    .any(|property| !property.markings.is_empty())
+                || object
+                    .links
+                    .iter()
+                    .flat_map(|link| &link.properties)
+                    .any(|property| !property.markings.is_empty())
+        })
+    }
+}
+
+fn action_footprint(action: &ActionRoot, synchronous_rule: Option<&RuleRoot>) -> ActionFootprint {
+    let reads = action
+        .slice
+        .iter()
+        .chain(synchronous_rule.into_iter().flat_map(|rule| &rule.slice))
+        .map(|slice| slice.object_type.clone())
+        .chain(
+            action
+                .aggregates
+                .iter()
+                .map(|fold| fold.object_type.clone()),
+        )
+        .collect();
+    let mut writes: BTreeSet<_> = action
+        .writes
+        .iter()
+        .map(|write| ObjectTypeName(write.entity_kind.clone()))
+        .collect();
+    for link in &action.create_links {
+        writes.extend(
+            link.source
+                .iter()
+                .map(|source| ObjectTypeName(source.object_type.clone())),
+        );
+        writes.insert(ObjectTypeName(link.target_type.clone()));
+    }
+    if let Some(effect) = &action.effect_program {
+        writes.insert(ObjectTypeName(effect.target().object_kind.to_owned()));
+    }
+    ActionFootprint {
+        reads,
+        writes,
+        complete: (action.synchronous_rule.is_none() || synchronous_rule.is_some())
+            && action.quantity_effect.is_none()
+            && action.commands.is_empty(),
+    }
+}
+
+fn law_footprint(
+    law: LawIR,
+    objects: &BTreeMap<ObjectTypeName, ObjectTypeDef>,
+    paths: &super::paths::PathCatalog<'_>,
+    actions: &BTreeMap<String, ActionFootprint>,
+) -> Result<LawFootprint, String> {
+    let digest = norn_ir::canonical::domain_hash_hex(b"norn.cell.law-footprint.v1\0", &law)
+        .map_err(|error| error.to_string())?;
+    let mut subjects: BTreeSet<_> = law
+        .scope
+        .object_types
+        .iter()
+        .chain(&law.scope.commitments)
+        .chain(
+            law.scope
+                .lifecycle_states
+                .iter()
+                .map(|scope| &scope.object_type),
+        )
+        .chain(std::iter::once(&law.subject))
+        .map(|name| ObjectTypeName(name.clone()))
+        .collect();
+    let mut complete = true;
+    match &law.response {
+        LawResponse::Action { artifact_id } => {
+            complete = actions.get(artifact_id).is_some_and(|edge| {
+                subjects.extend(edge.subjects().cloned());
+                edge.complete
+            });
+        }
+        LawResponse::Invariant { object_type, .. }
+        | LawResponse::Transition { object_type, .. }
+        | LawResponse::TranslationPreserves {
+            target_type: object_type,
+            ..
+        } => {
+            subjects.insert(ObjectTypeName(object_type.clone()));
+        }
+        LawResponse::Predicate { .. } => {}
+    }
+    let mut expanded: BTreeSet<_> = subjects
+        .iter()
+        .flat_map(|subject| std::iter::once(subject).chain(paths.implementations(subject)))
+        .cloned()
+        .collect();
+    complete &= paths.add_law_reads(&law, &mut expanded);
+    complete &= expanded.iter().all(|subject| objects.contains_key(subject));
+    let writers = actions
+        .iter()
+        .filter(|(_, action)| !action.writes.is_disjoint(&expanded))
+        .map(|(id, _)| id.clone())
+        .collect();
+    Ok(LawFootprint {
+        law,
+        digest,
+        subjects: expanded,
+        writers,
+        complete,
+    })
+}

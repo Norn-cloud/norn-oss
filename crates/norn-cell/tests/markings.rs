@@ -36,25 +36,29 @@ const UNKNOWN: &str = "norn.unknown-lineage";
 const CONTACT_TYPE: &str = "marking.Contact";
 const SOURCE: &str = "marking.Source";
 const OUTPUT: &str = "marking.Output";
+const PRIV_REF: &str = "marking.PrivateReference";
+const PRIV_ID: &str = "marking.PrivateIdentity";
 const UNMARKED: [&str; 0] = [];
+const CORE_MARKING: &str = r#"{"irVersion":"0.1","artifactId":"core.markings.entity","kind":"entity","namespace":"core","name":"Markings","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system","sourcePath":"registry/core/artifacts/core.markings.entity.json"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.contact","label":"Contact information","severity":"moderate","category":"pii.contact","mask":{"kind":"redacted"}}]}}"#;
 
+type DefIn = InstalledDefinitionInput;
+
+fn j(s: &str) -> Json {
+    serde_json::from_str(s).expect("json")
+}
+fn from_v<T: serde::de::DeserializeOwned>(v: Json) -> T {
+    serde_json::from_value(v).expect("decode")
+}
 fn model(defs: &[Json]) -> Model {
-    let objs: Vec<ObjectTypeDef> = defs
-        .iter()
-        .cloned()
-        .map(|d| serde_json::from_value(d).expect("def"))
-        .collect();
+    let objs: Vec<ObjectTypeDef> = defs.iter().cloned().map(from_v).collect();
     Model::from_definitions(&objs, &[]).expect("model")
 }
-
 fn text(id: &str, labels: &[&str]) -> Json {
-    json!({"id":id,"type":{"kind":"text"},"markings":labels})
+    json!({"id": id, "type": {"kind": "text"}, "markings": labels})
 }
-
 fn object(name: &str, props: &[Json]) -> Json {
-    json!({"name":name,"properties":props})
+    json!({"name": name, "properties": props})
 }
-
 fn contact_model(field: &str, marks: &[&str]) -> Model {
     model(&[object(CONTACT_TYPE, &[text(field, marks)])])
 }
@@ -70,36 +74,22 @@ fn write(store: &mut CellStore, time: u64, writes: Vec<FactWriteRow>) {
 fn remove_marking(store: &mut CellStore, time: u64, changes: Vec<MarkingDeclassification>) {
     store
         .commit(&declassify(time, changes))
-        .expect("declassify fixture facts");
+        .expect("declassify");
 }
 
 fn contact(id: &str, email: &str) -> FactWriteRow {
     put(CONTACT_TYPE, id, &[("email", email)])
 }
-
 fn email(store: &CellStore, key: &str, version: Option<u64>) -> Vec<String> {
     labels(store, CONTACT_TYPE, key, version, "email")
 }
-
 fn batch(logical_time: u64, writes: Vec<FactWriteRow>) -> CommitBatch {
     writes_batch(SCOPE.to_owned(), logical_time, writes)
 }
-
 fn put(ty: &str, key: &str, fields: &[(&str, &str)]) -> FactWriteRow {
-    put_row(
-        ty.to_owned(),
-        key.to_owned(),
-        fields
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), Value::String((*v).to_owned())))
-            .collect(),
-    )
+    let vals = fields.iter().map(|&(k, v)| (k.into(), Value::from(v)));
+    put_row(ty, key, vals.collect())
 }
-
-fn row(ty: &str, id: &str, values: Json) -> FactWriteRow {
-    put_row(ty, id, serde_json::from_value(values).expect("row"))
-}
-
 fn runtime(v: Json) -> Value {
     Value::from_json(v).expect("runtime")
 }
@@ -139,31 +129,21 @@ fn pin(ty: &str, id: &str, ver: u64) -> FactExpectation {
 fn open(path: &Path, m: &Model) -> CellStore {
     CellStore::open(path, m.clone(), StoreOptions::default()).expect("store")
 }
-
 fn dump(store: &CellStore) -> BTreeMap<String, Vec<String>> {
     store.read().dump().expect("store dump")
 }
-
-fn eff(store: &CellStore, ty: &str, key: &str, ver: Option<u64>) -> BTreeMap<String, Vec<String>> {
-    store
-        .read()
-        .effective_markings(MAIN_WORLD, ty, key, ver)
-        .expect("read")
-        .expect("complete")
+fn eff(s: &CellStore, ty: &str, k: &str, v: Option<u64>) -> BTreeMap<String, Vec<String>> {
+    let res = s.read().effective_markings(MAIN_WORLD, ty, k, v);
+    res.expect("read").expect("complete")
 }
-
 fn labels(store: &CellStore, ty: &str, id: &str, ver: Option<u64>, prop: &str) -> Vec<String> {
     eff(store, ty, id, ver)[prop].clone()
 }
-
-fn occ(store: &CellStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
-    store
+fn occ(s: &CellStore, ty: &str, id: &str, ver: u64) -> Vec<String> {
+    let res = s
         .read()
-        .fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver))
-        .expect("occ")
-        .expect("complete")
-        .into_iter()
-        .collect()
+        .fact_occurrence_markings(MAIN_WORLD, ty, id, Some(ver));
+    res.expect("occ").expect("complete").into_iter().collect()
 }
 
 fn declass(ty: &str, id: &str, prop: &str, ver: u64, marks: &[&str]) -> MarkingDeclassification {
@@ -179,20 +159,17 @@ fn declass(ty: &str, id: &str, prop: &str, ver: u64, marks: &[&str]) -> MarkingD
 }
 
 fn declassify(time: u64, changes: Vec<MarkingDeclassification>) -> CommitBatch {
+    let to_ev = |c: &MarkingDeclassification| c.ledger_event().expect("ev");
     CommitBatch {
-        events: changes
-            .iter()
-            .map(|c| c.ledger_event().expect("ev"))
-            .collect(),
+        events: changes.iter().map(to_ev).collect(),
         marking_declassifications: changes,
         ..batch(time, vec![])
     }
 }
 
 fn map_ev(ty: &str, key: &str, prov: &Json) -> Value {
-    runtime(
-        json!({"type":"observation.recorded","mapped":[{"objectType":ty,"key":key,"propertyProvenance":prov}]}),
-    )
+    let m = json!({"objectType": ty, "key": key, "propertyProvenance": prov});
+    runtime(json!({"type": "observation.recorded", "mapped": [m]}))
 }
 
 fn mapped(time: u64, ty: &str, key: &str, fields: &[(&str, &str)], prov: &Json) -> CommitBatch {
@@ -202,88 +179,60 @@ fn mapped(time: u64, ty: &str, key: &str, fields: &[(&str, &str)], prov: &Json) 
     }
 }
 
-fn assert_union(store: &CellStore, ty: &str, id: &str, expected: &[&str], versions: &[u64]) {
-    for v in std::iter::once(None).chain(versions.iter().copied().map(Some)) {
-        let map = eff(store, ty, id, v);
-        assert!(
-            map.values().all(|l| l == expected),
-            "{ty}/{id}/{v:?}: {map:?}"
-        );
+fn assert_union(s: &CellStore, ty: &str, id: &str, exp: &[&str], vers: &[u64]) {
+    for v in std::iter::once(None).chain(vers.iter().copied().map(Some)) {
+        let map = eff(s, ty, id, v);
+        assert!(map.values().all(|l| l == exp), "{ty}/{id}/{v:?}: {map:?}");
     }
 }
 
-fn assert_refusal(store: &mut CellStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
-    let before = dump(store);
-    let err = store.commit(req).expect_err("refuse");
+fn assert_refusal(s: &mut CellStore, req: &CommitBatch, check: impl FnOnce(CellError) -> bool) {
+    let before = dump(s);
+    let err = s.commit(req).expect_err("refuse");
     let msg = format!("{err:?}");
     assert!(check(err), "{msg}");
-    assert_eq!(dump(store), before);
+    assert_eq!(dump(s), before);
 }
 
 fn canonical_set(artifacts: &Json) -> String {
-    let encoded = runtime(artifacts.clone())
-        .canonical_json()
-        .expect("canonical artifact set");
-    String::from_utf8(encoded).expect("UTF-8")
+    let bytes = runtime(artifacts.clone()).canonical_json().expect("canon");
+    String::from_utf8(bytes).expect("UTF-8")
 }
 
-fn install_input(label: &str, at: u64, model: &Model) -> InstalledDefinitionInput {
-    let scope = json!({"orgId":"org_demo","environmentId":"dev"});
+fn install_input(label: &str, at: u64, model: &Model) -> DefIn {
+    let scope = json!({"orgId": "org_demo", "environmentId": "dev"});
     let set = super::definitions_install::model_set(model, &scope);
-    let mut artifacts: Vec<Json> = serde_json::from_str(&set).expect("model artifacts");
-    artifacts.push(json!({
-        "irVersion":"0.1","artifactId":"core.markings.entity","kind":"entity","namespace":"core",
-        "name":"Markings","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],
-        "provenance":{"source":"system","sourcePath":"registry/core/artifacts/core.markings.entity.json"},
-        "payload":{"entityVersion":"2.0","markings":[{
-            "id":CONTACT,"label":"Contact information","severity":"moderate",
-            "category":"pii.contact","mask":{"kind":"redacted"}
-        }]}
-    }));
-    super::builders::install_input(
-        canonical_set(&json!(artifacts)),
-        format!("receipt-{label}"),
-        json!({"changed":{"count":1,"ids":[label]}}),
-        at,
-    )
+    let mut arts: Vec<Json> = serde_json::from_str(&set).expect("model artifacts");
+    arts.push(j(CORE_MARKING));
+    let cs = canonical_set(&json!(arts));
+    let diff = json!({"changed": {"count": 1, "ids": [label]}});
+    super::builders::install_input(cs, format!("receipt-{label}"), diff, at)
 }
 
-fn install(store: &mut CellStore, model: &Model, input: InstalledDefinitionInput, previous: u64) {
+fn install(store: &mut CellStore, model: &Model, input: DefIn, previous: u64) {
     store
         .install_definitions(model.clone(), input, Some(previous), SCOPE)
         .expect("install definitions");
 }
 
-fn assert_install_refusal(
-    store: &mut CellStore,
-    m: &Model,
-    cand: InstalledDefinitionInput,
-    expected: u64,
-    msg: &str,
-) {
-    let before = dump(store);
-    for res in [
-        store
-            .check_definitions_in_scope(m, &cand, Some(expected), SCOPE)
-            .map(|_| ()),
-        store
-            .install_definitions(m.clone(), cand, Some(expected), SCOPE)
-            .map(|_| ()),
-    ] {
+fn assert_install_refusal(s: &mut CellStore, m: &Model, cand: DefIn, exp: u64, msg: &str) {
+    let before = dump(s);
+    let r1 = s.check_definitions_in_scope(m, &cand, Some(exp), SCOPE);
+    let r2 = s.install_definitions(m.clone(), cand, Some(exp), SCOPE);
+    for res in [r1.map(|_| ()), r2.map(|_| ())] {
         assert!(
             matches!(res, Err(CellError::DefinitionMigrationRefused(ref r)) if r.contains(msg)),
             "{res:?}"
         );
     }
-    assert_eq!(dump(store), before);
+    assert_eq!(dump(s), before);
 }
 
 async fn restore(store: &CellStore, dir: &Path, m: &Model) -> CellStore {
     let mut exp = norn_cell::export::Exporter::local(&dir.join("export")).expect("exp");
     for seq in 1..=store.export_commit_count().expect("n") {
-        exp.append(&store.export_record(seq).expect("j").expect("r"))
-            .await
-            .expect("a");
+        let rec = store.export_record(seq).expect("j").expect("r");
+        exp.append(&rec).await.expect("a");
     }
     let path = dir.join("restored.sqlite");
     super::common::restore_with_source_identity(&mut exp, &path, m.clone(), SCOPE)
@@ -294,52 +243,41 @@ async fn restore(store: &CellStore, dir: &Path, m: &Model) -> CellStore {
     restored
 }
 
-fn raw_db_state(engine: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
-    let cat = engine
-        .query(
-            "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master ORDER BY type, name",
-            &[],
-        )
-        .expect("cat");
+fn raw_db_state(eng: &NativeEngine) -> BTreeMap<String, Vec<Vec<SqlValue>>> {
+    let sql = "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master ORDER BY type, name";
+    let cat = eng.query(sql, &[]).expect("cat");
     let mut out = BTreeMap::from([("sqlite_master".to_owned(), cat)]);
-    for vals in engine
-        .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-            &[],
-        )
-        .expect("tbls")
-    {
+    let tbls = "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name";
+    for vals in eng.query(tbls, &[]).expect("tbls") {
         let name: String = SqlRow(vals).get(0).expect("name");
-        let rows = engine
-            .query(
-                &format!(
-                    "SELECT rowid, * FROM {} ORDER BY rowid",
-                    norn_projections::sqlite_ddl::quote_identifier(&name)
-                ),
-                &[],
-            )
+        let q = norn_projections::sqlite_ddl::quote_identifier(&name);
+        let rows = eng
+            .query(&format!("SELECT rowid, * FROM {q} ORDER BY rowid"), &[])
             .expect("rows");
         out.insert(name, rows);
     }
     out
 }
 
+const SUB_SEED: &str = r"DROP INDEX _norn_marking_current_nonempty; INSERT INTO _norn_marking_subject (subject, world, object_type, id) VALUES (1, 'main', 'marking.Contact', 'row');";
+
 #[test]
 fn malformed_marking_slots_refuse_without_rewriting_storage() {
     let m = contact_model("value", &[CONTACT]);
+    let defects = [
+        "nullable_world",
+        "wrong_primary_key",
+        "version_text",
+        "invalid_markings",
+    ];
     for legacy in [true, false] {
         for table in ["_norn_marking_current", "_norn_marking_version"] {
-            for defect in [
-                "nullable_world",
-                "wrong_primary_key",
-                "version_text",
-                "invalid_markings",
-            ] {
+            for defect in defects {
                 let dir = tempfile::tempdir().expect("dir");
                 let path = dir.path().join("cell.sqlite");
                 drop(open(&path, &m));
                 let eng = NativeEngine::open(&path, StoreOptions::default()).expect("eng");
-                eng.execute_batch("DROP INDEX _norn_marking_current_nonempty; INSERT INTO _norn_marking_subject (subject, world, object_type, id) VALUES (1, 'main', 'marking.Contact', 'row');").expect("sub");
+                eng.execute_batch(SUB_SEED).expect("sub");
                 let (id_col, id_ty, id) = if legacy {
                     ("id", "TEXT", SqlValue::from("row"))
                 } else {
@@ -348,13 +286,25 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                 for slot in ["_norn_marking_current", "_norn_marking_version"] {
                     let fault = if slot == table { defect } else { "" };
                     let nullable = fault == "nullable_world";
-                    let required = if nullable { "" } else { " NOT NULL" };
+                    let req = if nullable { "" } else { " NOT NULL" };
                     let suffix = match (fault, slot) {
                         ("wrong_primary_key", _) => "",
                         (_, "_norn_marking_version") => ", property, version",
                         _ => ", property",
                     };
-                    eng.execute_batch(&format!("DROP TABLE {slot}; CREATE TABLE {slot} (\"world\" TEXT{required}, \"object_type\" TEXT NOT NULL, \"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, \"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL, PRIMARY KEY (world, object_type, {id_col}{suffix}));")).expect("ddl");
+                    let cols = format!(
+                        concat!(
+                            "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, ",
+                            "\"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, ",
+                            "\"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
+                        ),
+                        req = req,
+                        id_col = id_col,
+                        id_ty = id_ty,
+                    );
+                    let pk = format!("PRIMARY KEY (world, object_type, {id_col}{suffix})");
+                    let ddl = format!("DROP TABLE {slot}; CREATE TABLE {slot} ({cols}, {pk});");
+                    eng.execute_batch(&ddl).expect("ddl");
                     let world = if nullable {
                         SqlValue::Null
                     } else {
@@ -365,13 +315,20 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                     } else {
                         SqlValue::Integer(1)
                     };
-                    let labels = if fault == "invalid_markings" {
-                        "["
-                    } else {
-                        r#"["pii.contact"]"#
-                    };
-                    eng.execute(&format!("INSERT INTO {slot} (world, object_type, {id_col}, property, version, markings) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),
-                        &[world, SqlValue::from(CONTACT_TYPE), id.clone(), SqlValue::from("value"), version, SqlValue::from(labels)]).expect("ins");
+                    let bad_m = fault == "invalid_markings";
+                    let labels = if bad_m { "[" } else { r#"["pii.contact"]"# };
+                    let cols = format!("world, object_type, {id_col}, property, version, markings");
+                    let ins =
+                        format!("INSERT INTO {slot} ({cols}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+                    let params = [
+                        world,
+                        SqlValue::from(CONTACT_TYPE),
+                        id.clone(),
+                        SqlValue::from("value"),
+                        version,
+                        SqlValue::from(labels),
+                    ];
+                    eng.execute(&ins, &params).expect("ins");
                 }
                 let before = raw_db_state(&eng);
                 if defect == "nullable_world" {
@@ -386,6 +343,10 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
 
 #[test]
 fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
+    let cfg = Settings::new()
+        .test_cases(16)
+        .derandomize(true)
+        .database(None);
     Hegel::new(|tc| {
         let m = model(&[
             object("marking.One", &[text("value", &[CONTACT])]),
@@ -401,121 +362,67 @@ fn subject_keys_are_isolated_across_worlds_types_and_utf8_prefixes() {
             (MAIN_WORLD, "marking.One", nbr.as_str(), "fourth", CONTACT),
         ];
         for (w, ty, k, val, _) in subs {
-            s.commit(&CommitBatch {
-                world: w.into(),
-                ..batch(1, vec![put(ty, k, &[("value", val)])])
-            })
-            .expect("c");
+            let mut b = batch(1, vec![put(ty, k, &[("value", val)])]);
+            b.world = w.into();
+            s.commit(&b).expect("c");
         }
         remove_marking(
             &mut s,
             2,
             vec![declass("marking.One", &key, "value", 1, &[CONTACT])],
         );
+        let rd = s.read();
         for (i, (w, ty, k, val, lbl)) in subs.into_iter().enumerate() {
-            assert_eq!(
-                s.read().object(w, ty, k).expect("r").expect("o").values["value"].as_str(),
-                Some(val)
-            );
+            let obj = rd.object(w, ty, k).expect("r").expect("o");
+            assert_eq!(obj.values["value"].as_str(), Some(val));
             for ver in [None, Some(1)] {
-                let exp = if i == 0 && ver.is_none() {
-                    vec![]
-                } else {
-                    vec![lbl]
-                };
-                assert_eq!(
-                    s.read()
-                        .effective_markings(w, ty, k, ver)
-                        .expect("r")
-                        .expect("c")["value"],
-                    exp
-                );
-                assert_eq!(
-                    s.read().fact_occurrence_markings(w, ty, k, ver).expect("o"),
-                    Some(BTreeSet::new())
-                );
+                let cleared = i == 0 && ver.is_none();
+                let exp = if cleared { vec![] } else { vec![lbl] };
+                let got = rd.effective_markings(w, ty, k, ver).expect("r").expect("c");
+                assert_eq!(got["value"], exp);
+                let occ_m = rd.fact_occurrence_markings(w, ty, k, ver).expect("o");
+                assert_eq!(occ_m, Some(BTreeSet::new()));
             }
         }
     })
-    .settings(
-        Settings::new()
-            .test_cases(16)
-            .derandomize(true)
-            .database(None),
-    )
+    .settings(cfg)
     .run();
 }
 
+const OPERAND_MODELS: &str = r#"[{"name":"marking.Source","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]},{"id":"amount","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":[]},{"name":"marking.PrivateReference","properties":[{"id":"id","type":{"kind":"text"},"markings":[]},{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["id"]}],"markings":["pii.health"]},{"name":"marking.PrivateIdentity","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}],"identity":[{"name":"primary","properties":["contact"]}],"markings":[]},{"name":"marking.Keyless","properties":[{"id":"contact","type":{"kind":"text"},"markings":["pii.contact"]}]},{"name":"marking.Output","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]}]"#;
+
 #[tokio::test]
 async fn exact_property_and_reference_operands_keep_their_lineage_on_restore() {
-    let id_obj = |name: &str, props: &[Json], prim: &str, marks: &[&str]| {
-        let mut d = object(name, props);
-        d["identity"] = json!([{"name":"primary","properties":[prim]}]);
-        d["markings"] = json!(marks);
-        d
-    };
-    let m = model(&[
-        id_obj(
-            SOURCE,
-            &[
-                text("id", &[]),
-                text("contact", &[CONTACT]),
-                text("amount", &[HEALTH]),
-            ],
-            "id",
-            &[],
-        ),
-        id_obj(
-            "marking.PrivateReference",
-            &[text("id", &[]), text("contact", &[CONTACT])],
-            "id",
-            &[HEALTH],
-        ),
-        id_obj(
-            "marking.PrivateIdentity",
-            &[text("contact", &[CONTACT])],
-            "contact",
-            &[],
-        ),
-        object("marking.Keyless", &[text("contact", &[CONTACT])]),
-        object(OUTPUT, &[text("value", &[])]),
-    ]);
+    let m = model(&from_v::<Vec<Json>>(j(OPERAND_MODELS)));
     let dir = tempfile::tempdir().expect("dir");
     let mut s = open(&dir.path().join("cell.sqlite"), &m);
     s.bind("scope", SCOPE).expect("bind");
     let priv_str = "private contact ".repeat(24_000);
-    s.commit(&batch(
+    let src_row = |amt| {
+        let fs = [
+            ("id", "source"),
+            ("contact", priv_str.as_str()),
+            ("amount", amt),
+        ];
+        put(SOURCE, "source", &fs)
+    };
+    write(
+        &mut s,
         1,
         vec![
+            src_row("10"),
             put(
-                SOURCE,
-                "source",
-                &[("id", "source"), ("contact", &priv_str), ("amount", "10")],
-            ),
-            put(
-                "marking.PrivateReference",
+                PRIV_REF,
                 "private",
                 &[("id", "private"), ("contact", "secret")],
             ),
-            put(
-                "marking.PrivateIdentity",
-                "secret",
-                &[("contact", "secret")],
-            ),
+            put(PRIV_ID, "secret", &[("contact", "secret")]),
             put("marking.Keyless", "keyless", &[("contact", "secret")]),
         ],
-    ))
-    .expect("seed");
+    );
     s.commit(&CommitBatch {
         marking_property_reads: vec![(pin(SOURCE, "source", 1), vec!["contact".into()])],
-        ..batch(
-            2,
-            vec![put(
-                SOURCE,
-                "source",
-                &[("id", "source"), ("contact", &priv_str), ("amount", "20")],
-            )],
-        )
+        ..batch(2, vec![src_row("20")])
     })
     .expect("v2");
 
@@ -541,18 +448,8 @@ fn assert_operand_history(s: &mut CellStore) {
         ("unknown-version", src(0), Some(&["amount"][..]), false),
         ("full-precedence", src(1), Some(&["id"][..]), true),
         ("public-reference", src(1), None, false),
-        (
-            "marked-identity",
-            pin("marking.PrivateIdentity", "secret", 1),
-            None,
-            false,
-        ),
-        (
-            "marked-type",
-            pin("marking.PrivateReference", "private", 1),
-            None,
-            false,
-        ),
+        ("marked-identity", pin(PRIV_ID, "secret", 1), None, false),
+        ("marked-type", pin(PRIV_REF, "private", 1), None, false),
         ("keyless", pin("marking.Keyless", "keyless", 1), None, false),
         ("missing-reference", pin(SOURCE, "missing", 1), None, false),
         ("full-reference", src(1), None, true),
@@ -562,9 +459,10 @@ fn assert_operand_history(s: &mut CellStore) {
         write(s, time, vec![noop()]);
         let mut req = batch(time, vec![put(OUTPUT, case, &[("value", "result")])]);
         match fields {
-            Some(fs) => req
-                .marking_property_reads
-                .push((source.clone(), fs.iter().map(|f| (*f).into()).collect())),
+            Some(fs) => {
+                let props = fs.iter().map(|f| (*f).into()).collect();
+                req.marking_property_reads.push((source.clone(), props));
+            }
             None => req.marking_reference_reads.push(source.clone()),
         }
         if full {
@@ -574,29 +472,20 @@ fn assert_operand_history(s: &mut CellStore) {
         let lbls = labels(s, OUTPUT, case, Some(1), "value");
         req.logical_time = time.checked_add(1).expect("test clock");
         req.writes = vec![noop()];
-        req.events = vec![runtime(
-            json!({"op":"set","key":{"objectType":OUTPUT,"key":noop_key},"property":"value","value":"steady"}),
-        )];
+        let kj = json!({"objectType": OUTPUT, "key": noop_key});
+        let ev_j = json!({"op": "set", "key": kj, "property": "value", "value": "steady"});
+        req.events = vec![runtime(ev_j)];
         s.commit(&req).expect("same");
         assert_eq!(occ(s, OUTPUT, &noop_key, 2), lbls);
         assert_eq!(labels(s, OUTPUT, &noop_key, Some(2), "value"), UNMARKED);
         let ev = s.read().ledger(0).expect("l").pop().expect("e");
-        assert_eq!(
-            s.read()
-                .fact_event_markings(&ev)
-                .expect("f")
-                .expect("c")
-                .into_iter()
-                .collect::<Vec<_>>(),
-            lbls
-        );
+        let ev_m = s.read().fact_event_markings(&ev).expect("f").expect("c");
+        assert_eq!(ev_m.into_iter().collect::<Vec<_>>(), lbls);
         let trig = format!("{case}-trigger");
+        let tw = vec![put(OUTPUT, &trig, &[("value", "triggered")])];
         s.commit(&CommitBatch {
             marking_events: vec![ev.seq],
-            ..batch(
-                req.logical_time,
-                vec![put(OUTPUT, &trig, &[("value", "triggered")])],
-            )
+            ..batch(req.logical_time, tw)
         })
         .expect("trig");
         assert_eq!(labels(s, OUTPUT, &trig, Some(1), "value"), lbls);
@@ -615,26 +504,6 @@ fn assert_operand_history(s: &mut CellStore) {
         keyless: ["pii.contact"]
         missing-reference: ["norn.unknown-lineage"]
         full-reference: ["pii.contact", "pii.health"]"#);
-}
-
-const EVIDENCE: &str = "marking.Evidence";
-
-fn provenance(markings: &[&str], key: &str, version: u64) -> Json {
-    let upstream =
-        (!key.is_empty()).then(|| json!({"objectType":SOURCE,"key":key,"version":version}));
-    json!({
-        "source": {"system": "internal", "record": "evidence"},
-        "mappingVersion": "evidence@1", "recordedAt": "2026-10-08T00:00:00Z",
-        "sourceFields": [], "markings": markings, "upstream": upstream.into_iter().collect::<Vec<_>>(),
-    })
-}
-
-fn evidence(id: &str, provenance: &Json) -> FactWriteRow {
-    row(
-        EVIDENCE,
-        id,
-        json!({"message":"derived evidence","provenance":provenance}),
-    )
 }
 
 #[test]
@@ -677,24 +546,22 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
             );
         }
         assert_eq!(labels(&s, OUTPUT, "derived", Some(1), "value"), UNMARKED);
+        let mut mreads = vec![];
+        if explicit {
+            mreads.push(pin(OUTPUT, "canonical", 2));
+        }
+        let w3 = vec![
+            out("canonical", "replacement"),
+            out("sibling", "public"),
+            put("norn.RuleRun", "protocol", &[("value", "advanced")]),
+        ];
         s.commit(&CommitBatch {
             marking_value_reads: vec![
                 pin("norn.RuleRun", "protocol", 1),
                 pin(OUTPUT, "canonical", 2),
             ],
-            marking_reads: if explicit {
-                vec![pin(OUTPUT, "canonical", 2)]
-            } else {
-                vec![]
-            },
-            ..batch(
-                3,
-                vec![
-                    out("canonical", "replacement"),
-                    out("sibling", "public"),
-                    put("norn.RuleRun", "protocol", &[("value", "advanced")]),
-                ],
-            )
+            marking_reads: mreads,
+            ..batch(3, w3)
         })
         .expect("3");
         s.commit(&CommitBatch {
@@ -705,9 +572,11 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
         assert_union(&s, OUTPUT, "canonical", &[CONTACT], &[3, 4]);
         let exp = if explicit { vec![CONTACT] } else { vec![] };
         assert_union(&s, OUTPUT, "sibling", &exp, &[1]);
+        let mut rule_exp = vec![UNKNOWN];
+        rule_exp.extend(exp);
         assert_eq!(
             labels(&s, "norn.RuleRun", "protocol", Some(2), "value"),
-            [UNKNOWN].into_iter().chain(exp).collect::<Vec<_>>()
+            rule_exp
         );
     }
 }
@@ -715,22 +584,14 @@ fn destination_pins_do_not_classify_unrelated_outputs() {
 #[test]
 fn retained_source_lineage_refuses_classification_edits() {
     let src_inst = |m: &Model, marked: bool, rename: bool| {
-        let mut inp = install_input(
-            if marked { "sm" } else { "su" },
-            if marked { 1 } else { 3 },
-            m,
-        );
+        let (tag, at) = if marked { ("sm", 1) } else { ("su", 3) };
+        let mut inp = install_input(tag, at, m);
         let mut arts: Vec<Json> = serde_json::from_str(&inp.canonical_set).expect("a");
-        let mut src: Json = serde_json::from_str(include_str!(
+        let mut src = j(include_str!(
             "../../../fixtures/ir/synthetic-contact.source_schema.json"
-        ))
-        .expect("s");
-        let f = src["payload"]["fields"]
-            .as_array_mut()
-            .expect("f")
-            .iter_mut()
-            .find(|f| f["name"] == "customer")
-            .expect("c");
+        ));
+        let fs = src["payload"]["fields"].as_array_mut().expect("f");
+        let f = fs.iter_mut().find(|f| f["name"] == "customer").expect("c");
         f["markings"] = if marked { json!([CONTACT]) } else { json!([]) };
         if rename {
             f["name"] = json!("renamed_customer");
@@ -744,66 +605,56 @@ fn retained_source_lineage_refuses_classification_edits() {
         let mut s = CellStore::open_in_memory(cm.clone()).expect("s");
         install(&mut s, &cm, src_inst(&cm, marked, false), 0);
         let lbls = if marked { vec![CONTACT] } else { vec![] };
+        let prov = json!({"email": {"markings": lbls}});
         for (t, v) in [(4, "first"), (5, "next")] {
-            s.commit(&mapped(
-                t,
-                CONTACT_TYPE,
-                "existing",
-                &[("email", v)],
-                &json!({"email":{"markings":lbls}}),
-            ))
-            .expect("m");
+            s.commit(&mapped(t, CONTACT_TYPE, "existing", &[("email", v)], &prov))
+                .expect("m");
         }
         if deleted {
             write(&mut s, 6, vec![delete_row(CONTACT_TYPE, "existing")]);
         }
-        let msg = if marked {
-            "removes source-derived marking"
-        } else {
-            "adds source-derived marking"
-        };
+        let verb = if marked { "removes" } else { "adds" };
+        let msg = format!("{verb} source-derived marking");
         let mut cands = vec![src_inst(&cm, !marked, false)];
         if marked {
             cands.extend([src_inst(&cm, false, true), install_input("rem", 7, &cm)]);
         }
         for mut c in cands {
             c.installed_at = 7;
-            assert_install_refusal(&mut s, &cm, c, 1, msg);
+            assert_install_refusal(&mut s, &cm, c, 1, &msg);
         }
         for v in [1, 2] {
             assert_eq!(email(&s, "existing", Some(v)), lbls);
         }
-        assert_eq!(
-            s.read()
-                .object(MAIN_WORLD, CONTACT_TYPE, "existing")
-                .expect("r")
-                .is_none(),
-            deleted
-        );
+        let cur = s
+            .read()
+            .object(MAIN_WORLD, CONTACT_TYPE, "existing")
+            .expect("r");
+        assert_eq!(cur.is_none(), deleted);
     }
 }
+
+const REVEAL_POLICY: &str = r#"{"irVersion":"0.1","artifactId":"marking.reveal.policy","kind":"policy","namespace":"marking","name":"Reveal","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"marking.reveal","rules":[]}}"#;
+const REVEAL_RULE: &str = r#"{"ruleId":"","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[]}},{"marking":{"anyOf":["pii.contact"]}}]}"#;
 
 #[test]
 fn marking_masks_and_reveal_policies_can_only_narrow() {
     let cm = contact_model("email", &[CONTACT]);
     let with_mask = |mask: Json, at: u64| {
         let mut inp = install_input("mask", at, &cm);
-        let mut arts: Json = serde_json::from_str(&inp.canonical_set).expect("a");
-        arts.as_array_mut().expect("arr").last_mut().expect("cat")["payload"]["markings"][0]["mask"] =
-            mask;
+        let mut arts = j(&inp.canonical_set);
+        let cat = arts.as_array_mut().expect("arr").last_mut().expect("cat");
+        cat["payload"]["markings"][0]["mask"] = mask;
         inp.canonical_set = canonical_set(&arts);
         inp
     };
-    let (redacted, pseudo, refuse, last4) = (
-        json!({"kind":"redacted"}),
-        json!({"kind":"pseudonym","subject":"Customer"}),
-        json!({"kind":"refuse"}),
-        json!({"kind":"last-n","count":4}),
-    );
+    let (redacted, refuse) = (json!({"kind": "redacted"}), json!({"kind": "refuse"}));
+    let pseudo = json!({"kind": "pseudonym", "subject": "Customer"});
+    let last4 = json!({"kind": "last-n", "count": 4});
     for (init, cand, ok) in [
         (&redacted, &last4, false),
-        (&json!({"kind":"null"}), &last4, false),
-        (&json!({"kind":"last-n","count":2}), &last4, false),
+        (&json!({"kind": "null"}), &last4, false),
+        (&json!({"kind": "last-n", "count": 2}), &last4, false),
         (&pseudo, &last4, false),
         (&refuse, &pseudo, false),
         (&redacted, &pseudo, false),
@@ -824,8 +675,19 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
     }
     let with_rev = |roles: &[&str], at: u64| {
         let mut inp = install_input("reveal", at, &cm);
-        let mut arts: Json = serde_json::from_str(&inp.canonical_set).expect("a");
-        arts.as_array_mut().expect("arr").push(json!({"irVersion":"0.1","artifactId":"marking.reveal.policy","kind":"policy","namespace":"marking","name":"Reveal","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"marking.reveal","rules":roles.iter().map(|r| json!({"ruleId":format!("reveal_{r}"),"actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":[r]}},{"marking":{"anyOf":[CONTACT]}}]})).collect::<Vec<_>>()}}));
+        let mut arts = j(&inp.canonical_set);
+        let mut pol = j(REVEAL_POLICY);
+        let rules: Vec<Json> = roles
+            .iter()
+            .map(|r| {
+                let mut rule = j(REVEAL_RULE);
+                rule["ruleId"] = json!(format!("reveal_{r}"));
+                rule["allOf"][0]["role"]["anyOf"] = json!([r]);
+                rule
+            })
+            .collect();
+        pol["payload"]["rules"] = Json::Array(rules);
+        arts.as_array_mut().expect("arr").push(pol);
         inp.canonical_set = canonical_set(&arts);
         inp
     };
@@ -853,20 +715,13 @@ fn marking_masks_and_reveal_policies_can_only_narrow() {
     insta::assert_snapshot!(serde_json::to_string(&ev).expect("j"), @r#"{"actor":"auditor","key":"alice","markings":["pii.contact"],"objectType":"marking.Contact","property":"email","purpose":"approved review","type":"marking.revealed","version":1}"#);
 }
 
+const HIER_MODELS: &str = r#"[{"name":"marking.Base","properties":[{"id":"value","type":{"kind":"text"},"markings":[]}]},{"name":"marking.First","extends":"marking.Base"},{"name":"marking.PrivateFirst","extends":"marking.Base","properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":["pii.contact"]}]},{"name":"marking.Second","extends":"marking.Base","properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}]"#;
+
 #[tokio::test]
 async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore() {
-    let (base, first, priv_t, second) = (
-        "marking.Base",
-        "marking.First",
-        "marking.PrivateFirst",
-        "marking.Second",
-    );
-    let m = model(&[
-        object(base, &[text("value", &[])]),
-        json!({"name":first,"extends":base}),
-        json!({"name":priv_t,"extends":base,"properties":[{"id":"private","type":{"kind":"text"},"constraints":{"nullable":true},"markings":[CONTACT]}]}),
-        json!({"name":second,"extends":base,"properties":[{"id":"extra","type":{"kind":"text"},"constraints":{"nullable":true}}]}),
-    ]);
+    let (base, first) = ("marking.Base", "marking.First");
+    let (priv_t, second) = ("marking.PrivateFirst", "marking.Second");
+    let m = model(&from_v::<Vec<Json>>(j(HIER_MODELS)));
     let dir = tempfile::tempdir().expect("dir");
     let mut s = open(&dir.path().join("cell.sqlite"), &m);
     s.bind("scope", SCOPE).expect("bind");
@@ -885,18 +740,17 @@ async fn hierarchy_tombstones_keep_concrete_and_sibling_lineage_through_restore(
             ],
         );
         if late {
-            req.events
-                .push(map_ev(f_ty, key, &json!({"value":{"markings":[CONTACT]}})));
+            req.events.push(map_ev(
+                f_ty,
+                key,
+                &json!({"value": {"markings": [CONTACT]}}),
+            ));
         }
         s.commit(&req).expect("recreate");
+        let exp_s: BTreeSet<String> = exp.iter().map(|x| (*x).to_owned()).collect();
         for v in 1..=3 {
-            let u: Vec<_> = eff(&s, f_ty, key, Some(v))
-                .into_values()
-                .flatten()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            assert_eq!(u, exp);
+            let map = eff(&s, f_ty, key, Some(v));
+            assert_eq!(map.into_values().flatten().collect::<BTreeSet<_>>(), exp_s);
         }
         assert_union(&s, second, key, &exp, &[4]);
         for canonical in [false, true] {
@@ -930,14 +784,23 @@ enum Step {
 #[test]
 fn declassification_history_refines_current_and_immutable_snapshots() {
     use Step::{Declassify, Reopen, Retry, Write};
+    let cfg = Settings::new()
+        .test_cases(16)
+        .derandomize(true)
+        .database(None);
     Hegel::new(|tc| {
-        let tail = tc.draw(gs::vecs(gs::sampled_from([Write, Declassify, Retry, Reopen].as_slice())).max_size(10));
+        let steps = [Write, Declassify, Retry, Reopen];
+        let tail = tc.draw(gs::vecs(gs::sampled_from(steps.as_slice())).max_size(10));
         let prefix = [Write, Declassify, Retry, Declassify, Reopen, Write];
         for rt in [false, true] {
-            let m = model(&[object(CONTACT_TYPE, &[text("email", if rt { &[] } else { &[CONTACT] }), text("name", &[])])]);
+            let marks: &[&str] = if rt { &[] } else { &[CONTACT] };
+            let mdl = model(&[object(
+                CONTACT_TYPE,
+                &[text("email", marks), text("name", &[])],
+            )]);
             let dir = tempfile::tempdir().expect("dir");
             let path = dir.path().join("cell.sqlite");
-            let mut s = open(&path, &m);
+            let mut store = open(&path, &mdl);
             let mut vers: Vec<(String, u64)> = Vec::new();
             let mut audits: Vec<(CommitBatch, Receipt)> = Vec::new();
             let mut marked = false;
@@ -945,81 +808,116 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                 let ver = u64::try_from(vers.len()).expect("ver");
                 match step {
                     Write => {
-                        let email = format!("email-{time}");
-                        let vals = &[("email", email.as_str()), ("name", "Alice")];
-                        let r = if rt && vers.is_empty() { s.commit(&mapped(time, CONTACT_TYPE, "alice", vals, &json!({"email":{"markings":[CONTACT]}}))).expect("rt") }
-                            else { s.commit(&batch(time, vec![put(CONTACT_TYPE, "alice", vals)])).expect("w") };
-                        vers.push((email, r.receipt().body.commit_seq));
+                        let mail = format!("email-{time}");
+                        let vals = &[("email", mail.as_str()), ("name", "Alice")];
+                        let req = if rt && vers.is_empty() {
+                            let p = json!({"email": {"markings": [CONTACT]}});
+                            mapped(time, CONTACT_TYPE, "alice", vals, &p)
+                        } else {
+                            batch(time, vec![put(CONTACT_TYPE, "alice", vals)])
+                        };
+                        let res = store.commit(&req).expect("w");
+                        vers.push((mail, res.receipt().body.commit_seq));
                         marked = true;
                     }
                     Declassify => {
-                        let mut req = declassify(time, vec![declass(CONTACT_TYPE, "alice", "email", ver, &[CONTACT])]);
+                        let d = declass(CONTACT_TYPE, "alice", "email", ver, &[CONTACT]);
+                        let mut req = declassify(time, vec![d]);
                         req.idempotency_key = Some(format!("declassify-{time}"));
                         if marked {
-                            let CommitOutcome::Committed(rcpt) = s.commit(&req).expect("d") else { panic!("fresh") };
+                            let CommitOutcome::Committed(rcpt) = store.commit(&req).expect("d")
+                            else {
+                                panic!("fresh")
+                            };
                             audits.push((req, rcpt));
                             marked = false;
                         } else {
-                            assert_refusal(&mut s, &req, |e| matches!(e, CellError::MarkingDeclassificationInvalid(_)));
+                            assert_refusal(&mut store, &req, |e| {
+                                matches!(e, CellError::MarkingDeclassificationInvalid(_))
+                            });
                         }
                     }
                     Retry => {
                         let (req, exp) = audits.last().expect("prior");
-                        let h: LedgerHead = s.read().verify_ledger().expect("h");
-                        assert!(matches!(s.commit(req).expect("retry"), CommitOutcome::Replayed(r) if r == *exp));
-                        assert_eq!(s.read().verify_ledger().expect("h"), h);
+                        let head: LedgerHead = store.read().verify_ledger().expect("h");
+                        let got = store.commit(req).expect("retry");
+                        assert!(matches!(got, CommitOutcome::Replayed(r) if r == *exp));
+                        assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                     Reopen => {
-                        let h = s.read().verify_ledger().expect("h");
-                        drop(s);
-                        s = open(&path, &m);
-                        assert_eq!(s.read().verify_ledger().expect("h"), h);
+                        let head = store.read().verify_ledger().expect("h");
+                        drop(store);
+                        store = open(&path, &mdl);
+                        assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                 }
-                let rd = s.read();
-                let exp = if marked { vec![CONTACT.to_owned()] } else { vec![] };
-                assert_eq!((email(&s, "alice", None), labels(&s, CONTACT_TYPE, "alice", None, "name")), (exp.clone(), vec![]));
-                assert_eq!(rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email").expect("sum"), Some(exp.into_iter().collect()));
-                assert!(rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email").expect("h") && rd.stores_markings().expect("sm"));
-                let r = rd.object(MAIN_WORLD, CONTACT_TYPE, "alice").expect("r").expect("a");
-                assert_eq!((usize::try_from(r.version).expect("v"), r.values["email"].as_str()), (vers.len(), vers.last().map(|(e, _)| e.as_str())));
+                let rd = store.read();
+                let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
+                assert_eq!(email(&store, "alice", None), exp);
+                assert_eq!(
+                    labels(&store, CONTACT_TYPE, "alice", None, "name"),
+                    UNMARKED
+                );
+                let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
+                assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
+                let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
+                assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
+                let rec = rd
+                    .object(MAIN_WORLD, CONTACT_TYPE, "alice")
+                    .expect("r")
+                    .expect("a");
+                assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
+                assert_eq!(
+                    rec.values["email"].as_str(),
+                    vers.last().map(|(e, _)| e.as_str())
+                );
                 for (v, (_, seq)) in (1_u64..).zip(&vers) {
-                    assert_eq!(rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq).expect("v"), v);
-                    assert_eq!(email(&s, "alice", Some(v)), [CONTACT]);
+                    let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
+                    assert_eq!(got_v.expect("v"), v);
+                    assert_eq!(email(&store, "alice", Some(v)), [CONTACT]);
                 }
                 let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
                 assert_eq!(evs.len(), audits.len());
                 for (e, (b, rc)) in evs.iter().zip(&audits) {
-                    assert_eq!((e.commit_seq, b.events.as_slice()), (rc.body.commit_seq, std::slice::from_ref(&e.event)));
+                    assert_eq!(e.commit_seq, rc.body.commit_seq);
+                    assert_eq!(b.events.as_slice(), std::slice::from_ref(&e.event));
                 }
                 let raw = rusqlite::Connection::open(&path).expect("raw");
-                for (tbl, cnt) in [("_norn_marking_current", usize::from(marked)), ("_norn_marking_version", vers.len())] {
-                    let n: i64 = raw.query_row(&format!("SELECT count(*) FROM {tbl}"), [], |r| r.get(0)).expect("c");
-                    assert_eq!(n, i64::try_from(cnt).expect("c"));
+                let tables = [
+                    ("_norn_marking_current", usize::from(marked)),
+                    ("_norn_marking_version", vers.len()),
+                ];
+                for (tbl, cnt) in tables {
+                    let sql = format!("SELECT count(*) FROM {tbl}");
+                    let got: i64 = raw.query_row(&sql, [], |r| r.get(0)).expect("c");
+                    assert_eq!(got, i64::try_from(cnt).expect("c"));
                 }
             }
         }
     })
-    .settings(Settings::new().test_cases(16).derandomize(true).database(None))
+    .settings(cfg)
     .run();
 }
 
 fn batch_model() -> Model {
-    let properties = |marks: &[&str]| [text("email", marks), text("name", &[])];
+    let props = |marks: &[&str]| [text("email", marks), text("name", &[])];
     model(&[
-        object(CONTACT_TYPE, &properties(&[CONTACT])),
-        object("marking.Public", &properties(&[])),
+        object(CONTACT_TYPE, &props(&[CONTACT])),
+        object("marking.Public", &props(&[])),
     ])
 }
 
 fn seed_marking_slots(store: &mut CellStore) {
     let row = |ty, key| put(ty, key, &[("email", "private"), ("name", "public")]);
-    let rows = vec![
-        row(CONTACT_TYPE, "m1"),
-        row(CONTACT_TYPE, "m2"),
-        row("marking.Public", "u1"),
-    ];
-    write(store, 1, rows);
+    write(
+        store,
+        1,
+        vec![
+            row(CONTACT_TYPE, "m1"),
+            row(CONTACT_TYPE, "m2"),
+            row("marking.Public", "u1"),
+        ],
+    );
 }
 
 fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
@@ -1030,23 +928,19 @@ fn list_marking_rows(store: &CellStore) -> Vec<ObjectRecord> {
 }
 
 type BatchMarkings = Result<Vec<Option<BTreeMap<String, Vec<String>>>>, CellError>;
-
-fn read_marking_batch(
-    read: &norn_cell::StoreReader<'_>,
-    rows: &[&ObjectRecord],
-    evidence_bytes: Option<usize>,
-) -> (
+type BatchRes = (
     BatchMarkings,
     BatchFallbacks,
     norn_cell::test_door::BatchStatements,
-) {
-    with_batch_budgets_charged(
-        BatchBudgets {
-            evidence_bytes,
-            receipt_prefetch_bytes: None,
-        },
-        || read.effective_markings_batch(MAIN_WORLD, rows),
-    )
+);
+type Rd<'a> = norn_cell::StoreReader<'a>;
+
+fn read_marking_batch(rd: &Rd<'_>, rows: &[&ObjectRecord], bytes: Option<usize>) -> BatchRes {
+    let bud = BatchBudgets {
+        evidence_bytes: bytes,
+        receipt_prefetch_bytes: None,
+    };
+    with_batch_budgets_charged(bud, || rd.effective_markings_batch(MAIN_WORLD, rows))
 }
 
 #[test]
@@ -1058,46 +952,48 @@ fn marking_batches_match_point_reads_under_exact_byte_budgets() {
     let rows: Vec<_> = listed.iter().cycle().take(258).collect();
     let run_b = |rs: &[&ObjectRecord], bud| {
         let (act, fb, st) = read_marking_batch(&rd, rs, bud);
-        let pt: Vec<_> = rs
-            .iter()
-            .map(|r| {
+        let mut pt = Vec::with_capacity(rs.len());
+        for r in rs {
+            pt.push(
                 rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
-                    .expect("pt")
-            })
-            .collect();
+                    .expect("pt"),
+            );
+        }
         assert_eq!(act.expect("b"), pt);
         assert!(st.max_bytes <= bud.unwrap_or(RECORD_READ_EVIDENCE_BYTES));
         (st.max_bytes, fb)
     };
     assert_eq!(run_b(&rows, None).1, BatchFallbacks::default());
     let pfx = &rows[..2];
-    let (first_bytes, second_bytes) = (run_b(&pfx[..1], None).0, run_b(&pfx[1..], None).0);
+    let (first, second) = (run_b(&pfx[..1], None).0, run_b(&pfx[1..], None).0);
+    let sum = first.saturating_add(second);
     for (rs, bud, pts, def) in [
-        (&pfx[..1], first_bytes, 0, 0),
-        (&pfx[..1], first_bytes.saturating_sub(1), 1, 0),
-        (pfx, first_bytes.saturating_add(second_bytes), 0, 0),
-        (
-            pfx,
-            first_bytes.saturating_add(second_bytes).saturating_sub(1),
-            0,
-            1,
-        ),
+        (&pfx[..1], first, 0, 0),
+        (&pfx[..1], first.saturating_sub(1), 1, 0),
+        (pfx, sum, 0, 0),
+        (pfx, sum.saturating_sub(1), 0, 1),
         (&rows[..], 0, rows.len(), 0),
     ] {
         let (ch, fb) = run_b(rs, Some(bud));
-        assert_eq!(
-            fb,
-            BatchFallbacks {
-                budget_point_reads: pts,
-                deferred_records: def,
-                ..BatchFallbacks::default()
-            }
-        );
+        let exp = BatchFallbacks {
+            budget_point_reads: pts,
+            deferred_records: def,
+            ..BatchFallbacks::default()
+        };
+        assert_eq!(fb, exp);
         if pts == 0 && def == 0 {
             assert_eq!(ch, bud);
         }
     }
 }
+
+const DMG_SNAP: &str =
+    r"UPDATE _norn_marking_snapshot SET nonempty_slots = ?1 WHERE id = 'm1' AND is_current = 1";
+const RST_SNAP: &str =
+    r"UPDATE _norn_marking_snapshot SET nonempty_slots = 1 WHERE id = 'm1' AND is_current = 1";
+const DMG_CUR: &str = r"UPDATE _norn_marking_current SET version = ?1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
+const RST_CUR: &str = r"UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')";
+const DMG_INC: &str = r"DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');";
 
 #[test]
 fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
@@ -1112,16 +1008,7 @@ fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
     let (_, _, intact) = meas(None);
     let raw = rusqlite::Connection::open(&path).expect("raw");
     let txt = "x".repeat(intact.max_bytes.saturating_mul(4).saturating_add(4096));
-    for (dmg, rst) in [
-        (
-            "UPDATE _norn_marking_snapshot SET nonempty_slots = ?1 WHERE id = 'm1' AND is_current = 1",
-            "UPDATE _norn_marking_snapshot SET nonempty_slots = 1 WHERE id = 'm1' AND is_current = 1",
-        ),
-        (
-            "UPDATE _norn_marking_current SET version = ?1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')",
-            "UPDATE _norn_marking_current SET version = 1 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1')",
-        ),
-    ] {
+    for (dmg, rst) in [(DMG_SNAP, RST_SNAP), (DMG_CUR, RST_CUR)] {
         assert_eq!(raw.execute(dmg, [&txt]).expect("d"), 1);
         let pt = rd
             .effective_markings(MAIN_WORLD, CONTACT_TYPE, "m1", None)
@@ -1140,22 +1027,24 @@ fn point_and_batch_reads_fail_closed_for_damaged_marking_slots() {
         }
         raw.execute(rst, []).expect("rst");
     }
-    raw.execute_batch("DELETE FROM _norn_marking_snapshot WHERE id = 'u1' AND is_current = 1; DELETE FROM _norn_marking_current WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm1'); UPDATE _norn_marking_current SET version = 99 WHERE subject = (SELECT subject FROM _norn_marking_subject WHERE id = 'm2');").expect("inc");
+    raw.execute_batch(DMG_INC).expect("inc");
     let all = list_marking_rows(&s);
+    let all_refs: Vec<_> = all.iter().collect();
     assert_eq!(
-        rd.effective_markings_batch(MAIN_WORLD, &all.iter().collect::<Vec<_>>())
+        rd.effective_markings_batch(MAIN_WORLD, &all_refs)
             .expect("b"),
         vec![None; 3]
     );
     for r in all {
+        let (ty, id) = (&r.object_type, &r.id);
         assert_eq!(
-            (
-                rd.effective_markings(MAIN_WORLD, &r.object_type, &r.id, None)
-                    .expect("p"),
-                rd.fact_occurrence_markings(MAIN_WORLD, &r.object_type, &r.id, None)
-                    .expect("o")
-            ),
-            (None, None)
+            rd.effective_markings(MAIN_WORLD, ty, id, None).expect("p"),
+            None
+        );
+        assert_eq!(
+            rd.fact_occurrence_markings(MAIN_WORLD, ty, id, None)
+                .expect("o"),
+            None
         );
     }
     assert_eq!(

@@ -8,7 +8,9 @@ use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::def_helpers::{DefinitionCompiler, DefinitionSource, Members, OBJECT_TYPES};
+use super::def_helpers::{
+    DefinitionCompiler, DefinitionSource, EXTEND_TYPE, Members, OBJECT_TYPES,
+};
 use super::types::{CompileError, DependencyPin, is_string_literal_like};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 
@@ -265,6 +267,12 @@ impl DefinitionCompiler<'_> {
                 let deref_type = self.deref(checker, type_expr)?;
                 let base_schema = if is_string_literal_like(deref_type) {
                     ValueSchema::json_value()
+                } else if deref_type.kind() == Kind::CallExpression
+                    && self.call_id(checker, deref_type).as_deref() == Some(EXTEND_TYPE)
+                {
+                    let mut seen = HashSet::new();
+                    self.extension_subject_schema(checker, expansion, deref_type, &mut seen)?
+                        .schema
                 } else {
                     let (t_call, t_members) = self.referenced(
                         checker,

@@ -1,0 +1,179 @@
+use std::collections::BTreeSet;
+
+use norn_ir::ArtifactEnvelope;
+use serde_json::{Value, json};
+
+use super::{DECLASSIFICATION_SLOT, check};
+use crate::entity_scopes::ScopedViews;
+
+const DOSSIER: &str = include_str!(
+    "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.Dossier.entity.json"
+);
+const DISPATCH: &str = include_str!(
+    "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.Dispatch.entity.json"
+);
+const MARKINGS: &str = include_str!(
+    "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.compartment.markings.entity.json"
+);
+const ACTION: &str = include_str!(
+    "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_alpha_influenced.action.json"
+);
+
+fn run(raw: Value) -> Vec<String> {
+    let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
+    let base =
+        [DOSSIER, DISPATCH, MARKINGS].map(|json| serde_json::from_str(json).expect("fixture"));
+    let views = ScopedViews::new(&candidate, &base, &BTreeSet::new());
+    check(&candidate, &base, &views)
+        .into_iter()
+        .map(|finding| finding.span.expect("location").pointer)
+        .collect()
+}
+
+#[test]
+fn action_data_dependencies_and_pc_reach_their_sinks() {
+    let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
+    assert_eq!(run(action.clone()), Vec::<String>::new());
+    let mut without_link = action.clone();
+    let payload = without_link
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("action root");
+    assert!(payload.remove("createLinks").is_some());
+    assert_eq!(run(without_link.clone()), Vec::<String>::new());
+    let effect = without_link
+        .pointer_mut("/payload/effectProgram")
+        .and_then(Value::as_object_mut)
+        .expect("effect program");
+    effect.insert("objectIdField".into(), json!("dossier_id"));
+    assert_eq!(run(without_link), ["/payload/effectProgram"]);
+    let payload = action
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("action root");
+    payload.insert(
+        "derive".into(),
+        json!([
+            {"field":"alpha_note","expression":"(slice.dossier.alpha_brief)"},
+            {"field":"summary","expression":"input.alpha_note"}
+        ]),
+    );
+    payload.insert("commands".into(), json!([
+        {"connector":"example", "operation":"create", "doctype":"Dispatch", "fields":{"name":"'fixed'"}}
+    ]));
+    assert_eq!(run(action), ["/payload/commands/0", "/payload/derive/1"]);
+}
+
+#[test]
+fn flow_branch_pc_reaches_a_downstream_output() {
+    let action: Value = serde_json::from_str(ACTION).expect("fixture");
+    let slice = action.pointer("/payload/slice").expect("slice");
+    let graph = json!({
+        "nodes":[
+            {"id":"in","name":"Input","type":"inputNode"},
+            {"id":"branch","name":"Branch","type":"switchNode","content":{"statements":[
+                {"id":"test","condition":"slice.dossier.alpha_brief != ''"}
+            ]}},
+            {"id":"emit","name":"Emit","type":"expressionNode","content":{"expressions":[
+                {"id":"emit-facts","key":"facts","value":"[]"}
+            ]}},
+            {"id":"out","name":"Output","type":"outputNode"}
+        ],
+        "edges":[
+            {"id":"1","sourceId":"in","targetId":"branch"},
+            {"id":"2","sourceId":"branch","targetId":"emit","sourceHandle":"test"},
+            {"id":"3","sourceId":"emit","targetId":"out"}
+        ]
+    });
+    let rule = json!({
+        "artifactId":"intel.flow_rule","version":"1.0.0","irVersion":"0.1",
+        "scope":{},"lifecycle":"draft","kind":"rule","namespace":"intel","name":"Flow",
+        "dependencies":[],"provenance":{"source":"system"},
+        "payload":{
+            "ruleId":"intel.flow","ruleVersion":"2.0","scopeRequired":[],"inputSchema":{},
+            "outputSchema":{},"contract":"decide","slice":slice,"graph":graph
+        }
+    });
+    assert_eq!(run(rule), ["/payload/graph/nodes/3"]);
+}
+
+#[test]
+fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
+    let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
+    let payload = action
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("action root");
+    payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
+    payload.insert("ledgerCategory".into(), json!("ifc.declassification"));
+    payload.insert(
+        "derive".into(),
+        json!([
+            {"field":"alpha_note","expression":"(slice.dossier.alpha_brief)"},
+            {"field":"summary","expression":"input.alpha_note"}
+        ]),
+    );
+    let contract = json!({
+        "justification": "Reviewed summary omits raw alpha brief",
+        "rules": [{"sink": "/payload/derive/1", "fromMarkings": ["compartment.alpha"]}]
+    });
+    payload.insert(
+        "extensions".into(),
+        json!({ DECLASSIFICATION_SLOT: contract }),
+    );
+    assert_eq!(run(action.clone()), Vec::<String>::new());
+
+    let mut unaudited = action.clone();
+    unaudited
+        .pointer_mut("/payload")
+        .and_then(Value::as_object_mut)
+        .expect("root")
+        .remove("ledgerCategory");
+    assert_eq!(
+        run(unaudited),
+        ["/payload/derive/1", "/payload/ledgerCategory"]
+    );
+
+    let mut residual = action.clone();
+    residual
+        .pointer_mut("/payload/derive/1")
+        .and_then(Value::as_object_mut)
+        .expect("derive")
+        .insert(
+            "expression".into(),
+            json!("input.alpha_note + slice.dossier.beta_brief"),
+        );
+    assert_eq!(run(residual), ["/payload/derive/1"]);
+
+    let mut implicit_pc = action;
+    let pc_payload = implicit_pc
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("root");
+    pc_payload.insert(
+        "preconditions".into(),
+        json!(["slice.dossier.alpha_brief != ''"]),
+    );
+    pc_payload.insert(
+        "commands".into(),
+        json!([{
+            "connector": "example",
+            "operation": "create",
+            "doctype": "Dispatch",
+            "fields": {"name": "'ok'"}
+        }]),
+    );
+    pc_payload.insert(
+        "extensions".into(),
+        json!({
+            DECLASSIFICATION_SLOT: {
+                "justification": "Attempted pc waiver",
+                "rules": [
+                    {"sink": "/payload/derive/1", "fromMarkings": ["compartment.alpha"]},
+                    {"sink": "/payload/commands/0", "fromMarkings": ["compartment.alpha"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
+}

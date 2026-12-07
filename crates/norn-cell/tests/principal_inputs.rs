@@ -1,13 +1,6 @@
 #![cfg(feature = "native")]
-//! PRINCIPAL-INPUT-1: a synthetic approval decision that requires a
-//! role under a scope, through the production `SQLite` host, the kernel
-//! commit path and the kernel PDP.
-//!
-//! An expense is approved by an action whose pinned decision declares three
-//! principal inputs and writes `approver_confirmed = principal.isApprover`;
-//! the expense's own invariant refuses an approval that is not confirmed.
-//! The host seam ([`Directory`]) resolves the inputs from the principal it
-//! verified and the PDP, never from the call.
+//! PRINCIPAL-INPUT-1: synthetic approval & governed-create decisions through
+//! `SqliteCell`, the kernel commit path, and the kernel PDP.
 
 use std::cell::{Cell as Counter, RefCell};
 use std::collections::BTreeMap;
@@ -35,32 +28,18 @@ type Cell = SqliteCell<FactEvent, JsonObject, JsonObject>;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const EXPENSE: &str = "expense.Expense";
-/// An object only a holder of the approver role may file.
 const ADVANCE: &str = "expense.Advance";
 const UNAVAILABLE: &str = "decision.principal_input_unavailable";
+const EXPENSE_JSON: &str = r#"{"name":"expense.Expense","properties":[{"id":"expense_id","type":{"kind":"text"}},{"id":"approver_confirmed","type":{"kind":"boolean"},"default":false},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"}]}],"invariants":[{"id":"approved_by_approver","expression":"self.status != \"approved\" or self.approver_confirmed","message":"only a holder of the approver role approves"}]}"#;
+const ADVANCE_JSON: &str = r#"{"name":"expense.Advance","properties":[{"id":"advance_id","type":{"kind":"text"}},{"id":"issuer_confirmed","type":{"kind":"boolean"},"default":false}],"invariants":[{"id":"filed_by_approver","expression":"self.issuer_confirmed","message":"only a holder of the approver role files an advance"}]}"#;
+const DECIDE_TMPL: &str = r#"{"ruleVersion":"2.0","ruleId":"","contract":"decide","scopeRequired":["orgId","environmentId"],"principalInputs":[{"name":"isApprover","kind":{"holdsRole":{"role":"approver","at":"resource"}}},{"name":"financeRoles","kind":{"roleProfile":{"profile":"finance"}}},{"name":"actorId","kind":{"attribute":{"name":"id"}}}],"inputSchema":{"type":"object","additionalProperties":false,"required":["slice","event","principal"],"properties":{"slice":{"type":"object","additionalProperties":false,"properties":{}},"event":{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{"input":{"type":"object","additionalProperties":false,"required":[],"properties":{}},"actor":{"type":"string"},"operationId":{"type":"string"}}},"principal":{"type":"object","additionalProperties":false,"required":["isApprover","financeRoles","actorId"],"properties":{"isApprover":{"type":"boolean"},"financeRoles":{"type":"array","items":{"type":"string"}},"actorId":{"type":"string"}}}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{"commands":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}},"timers":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}},"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","objectType","key","property","value"],"properties":{"op":{"type":"string","enum":["set"]},"objectType":{"type":"string","enum":[]},"key":{"type":"string"},"property":{"type":"string","enum":[]},"value":{"type":"boolean"}}}}}},"graph":{"contentType":"application/vnd.gorules.decision","nodes":[{"id":"in","type":"inputNode","name":"input"},{"id":"decision","type":"decisionTableNode","name":"decision","content":{"hitPolicy":"first","inputs":[{"id":"condition","name":"condition","type":"expression"}],"outputs":[{"field":"facts","id":"out_facts","name":"facts"},{"field":"commands","id":"out_commands","name":"commands"},{"field":"timers","id":"out_timers","name":"timers"}],"rules":[{"_id":"row_0","condition":"","out_facts":"","out_commands":"[]","out_timers":"[]"}]}},{"id":"out","type":"outputNode","name":"output"}],"edges":[{"id":"edge_0","sourceId":"in","targetId":"decision","type":"edge"},{"id":"edge_1","sourceId":"decision","targetId":"out","type":"edge"}]}}"#;
+const FILE_ADVANCE_JSON: &str = r#"{"actionId":"expense.advance.file","title":"File an advance","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["advance_id"],"properties":{"advance_id":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["advance_id"],"properties":{"advance_id":{"type":"string"}}},"synchronousRule":{"artifactId":"expense.advance.decide.rule","version":"1.0.0"},"writes":[{"entityKind":"expense.Advance","change":"created"},{"entityKind":"expense.Advance","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","entityArtifactId":"expense.Advance.entity","entityArtifactVersion":"1.0.0","objectKind":"expense.Advance","objectIdField":"advance_id","writeMode":{"kind":"create_only"}}}"#;
+const APPROVE_ACTION_JSON: &str = r#"{"actionId":"expense.approve","title":"Approve an expense","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["expense_id"],"properties":{"expense_id":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["expense_id"],"properties":{"expense_id":{"type":"string"}}},"synchronousRule":{"artifactId":"expense.approval.decide.rule","version":"1.0.0"},"writes":[{"entityKind":"expense.Expense","change":"modified"}],"effectProgram":{"kind":"fire_transition","entityArtifactId":"expense.Expense.entity","entityArtifactVersion":"1.0.0","objectKind":"expense.Expense","objectIdField":"expense_id","lifecycle":"status","transition":"approve"}}"#;
+const ACCESS_JSON: &str = r#"{"accessVersion":"0.1","policyId":"expense.access","rules":[],"principalCatalog":[{"name":"approver","type":"bool","source":{"kind":"role"}},{"name":"finance","type":"stringSet","source":{"kind":"roleProfile","roles":["approver","auditor"]}},{"name":"id","type":"string","source":{"kind":"attribute"}}]}"#;
 
 fn types() -> TestResult<Vec<ObjectTypeDef>> {
-    let expense = json!({
-        "name": EXPENSE,
-        "properties": [
-            {"id": "expense_id", "type": {"kind": "text"}},
-            {"id": "approver_confirmed", "type": {"kind": "boolean"}, "default": false},
-            {"id": "status", "type": {"kind": "enum", "values": [
-                {"value": "draft"}, {"value": "approved"}
-            ]}, "default": "draft"}
-        ],
-        "lifecycles": [{
-            "property": "status", "initial": ["draft"], "terminal": ["approved"],
-            "transitions": [{"id": "approve", "from": ["draft"], "to": "approved"}]
-        }],
-        "invariants": [{
-            "id": "approved_by_approver",
-            "expression": "self.status != \"approved\" or self.approver_confirmed",
-            "message": "only a holder of the approver role approves"
-        }]
-    });
     let nullable = |id: &str, kind: &str| json!({"id": id, "type": {"kind": kind}, "constraints": {"nullable": true}});
-    let mut fields: Vec<Value> = [
+    let text_fields = [
         "actionId",
         "actor",
         "turn",
@@ -71,44 +50,70 @@ fn types() -> TestResult<Vec<ObjectTypeDef>> {
         "actionVersion",
         "effectKind",
         "ruleBinding",
-    ]
-    .iter()
-    .map(|id| nullable(id, "text"))
-    .collect();
-    fields.extend(
-        [
-            "object",
-            "input",
-            "effectiveInput",
-            "derivedValues",
-            "preconditionOutcomes",
-            "principalInputs",
-            "rowOperations",
-        ]
-        .iter()
-        .map(|id| nullable(id, "json-ext")),
-    );
-    let advance = json!({
-        "name": ADVANCE,
-        "properties": [
-            {"id": "advance_id", "type": {"kind": "text"}},
-            {"id": "issuer_confirmed", "type": {"kind": "boolean"}, "default": false}
-        ],
-        "invariants": [{
-            "id": "filed_by_approver",
-            "expression": "self.issuer_confirmed",
-            "message": "only a holder of the approver role files an advance"
-        }]
-    });
+    ];
+    let json_fields = [
+        "object",
+        "input",
+        "effectiveInput",
+        "derivedValues",
+        "preconditionOutcomes",
+        "principalInputs",
+        "rowOperations",
+    ];
+    let fields: Vec<Value> = text_fields
+        .into_iter()
+        .map(|id| nullable(id, "text"))
+        .chain(json_fields.into_iter().map(|id| nullable(id, "json-ext")))
+        .collect();
     Ok(vec![
-        serde_json::from_value(expense)?,
-        serde_json::from_value(advance)?,
+        serde_json::from_str(EXPENSE_JSON)?,
+        serde_json::from_str(ADVANCE_JSON)?,
         serde_json::from_value(json!({"name": ACTION_CALL_TYPE, "properties": fields}))?,
     ])
 }
 
-fn empty_list() -> Value {
-    json!({"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}})
+fn set_ptr(doc: &mut Value, ptr: &str, val: Value) -> TestResult<()> {
+    *doc.pointer_mut(ptr).ok_or(ptr)? = val;
+    Ok(())
+}
+
+fn decide_root(
+    rule_id: &str,
+    object_type: &str,
+    id_field: &str,
+    property: &str,
+) -> TestResult<RuleRoot> {
+    let mut doc: Value = serde_json::from_str(DECIDE_TMPL)?;
+    set_ptr(&mut doc, "/ruleId", json!(rule_id))?;
+    if let Some(ev) = doc
+        .pointer_mut("/inputSchema/properties/event/properties/input")
+        .and_then(Value::as_object_mut)
+    {
+        ev.insert("required".to_owned(), json!([id_field]));
+        ev.insert(
+            "properties".to_owned(),
+            json!({id_field: {"type": "string"}}),
+        );
+    }
+    set_ptr(
+        &mut doc,
+        "/outputSchema/properties/facts/items/properties/objectType/enum",
+        json!([object_type]),
+    )?;
+    set_ptr(
+        &mut doc,
+        "/outputSchema/properties/facts/items/properties/property/enum",
+        json!([property]),
+    )?;
+    set_ptr(
+        &mut doc,
+        "/graph/nodes/1/content/rules/0/out_facts",
+        json!(format!(
+            "[{{op: 'set', objectType: '{object_type}', key: event.input.{id_field}, \
+             property: '{property}', value: principal.isApprover}}]"
+        )),
+    )?;
+    Ok(serde_json::from_value(doc)?)
 }
 
 fn rule_root() -> TestResult<RuleRoot> {
@@ -119,112 +124,6 @@ fn rule_root() -> TestResult<RuleRoot> {
         "approver_confirmed",
     )
 }
-
-/// A `decide` rule that declares three principal inputs and sets `property`
-/// of the `object_type` object named by the input's `id_field` to
-/// `principal.isApprover`.
-fn decide_root(
-    rule_id: &str,
-    object_type: &str,
-    id_field: &str,
-    property: &str,
-) -> TestResult<RuleRoot> {
-    let facts = format!(
-        "[{{op: 'set', objectType: '{object_type}', key: event.input.{id_field}, \
-         property: '{property}', value: principal.isApprover}}]"
-    );
-    Ok(serde_json::from_value(json!({
-        "ruleVersion": "2.0",
-        "ruleId": rule_id,
-        "contract": "decide",
-        "scopeRequired": ["orgId", "environmentId"],
-        "principalInputs": [
-            {"name": "isApprover", "kind": {"holdsRole": {"role": "approver", "at": "resource"}}},
-            {"name": "financeRoles", "kind": {"roleProfile": {"profile": "finance"}}},
-            {"name": "actorId", "kind": {"attribute": {"name": "id"}}}
-        ],
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["slice", "event", "principal"],
-            "properties": {
-                "slice": {"type": "object", "additionalProperties": false, "properties": {}},
-                "event": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["input", "actor", "operationId"],
-                    "properties": {
-                        "input": {
-                            "type": "object", "additionalProperties": false,
-                            "required": [id_field],
-                            "properties": {id_field: {"type": "string"}}
-                        },
-                        "actor": {"type": "string"},
-                        "operationId": {"type": "string"}
-                    }
-                },
-                "principal": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["isApprover", "financeRoles", "actorId"],
-                    "properties": {
-                        "isApprover": {"type": "boolean"},
-                        "financeRoles": {"type": "array", "items": {"type": "string"}},
-                        "actorId": {"type": "string"}
-                    }
-                }
-            }
-        },
-        "outputSchema": {
-            "type": "object", "additionalProperties": false,
-            "required": ["facts", "commands", "timers"],
-            "properties": {
-                "commands": empty_list(),
-                "timers": empty_list(),
-                "facts": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["op", "objectType", "key", "property", "value"],
-                    "properties": {
-                        "op": {"type": "string", "enum": ["set"]},
-                        "objectType": {"type": "string", "enum": [object_type]},
-                        "key": {"type": "string"},
-                        "property": {"type": "string", "enum": [property]},
-                        "value": {"type": "boolean"}
-                    }
-                }}
-            }
-        },
-        "graph": {
-            "contentType": "application/vnd.gorules.decision",
-            "nodes": [
-                {"id": "in", "type": "inputNode", "name": "input"},
-                {"id": "decision", "type": "decisionTableNode", "name": "decision", "content": {
-                    "hitPolicy": "first",
-                    "inputs": [{"id": "condition", "name": "condition", "type": "expression"}],
-                    "outputs": [
-                        {"field": "facts", "id": "out_facts", "name": "facts"},
-                        {"field": "commands", "id": "out_commands", "name": "commands"},
-                        {"field": "timers", "id": "out_timers", "name": "timers"}
-                    ],
-                    "rules": [{
-                        "_id": "row_0",
-                        "condition": "",
-                        "out_facts": facts,
-                        "out_commands": "[]",
-                        "out_timers": "[]"
-                    }]
-                }},
-                {"id": "out", "type": "outputNode", "name": "output"}
-            ],
-            "edges": [
-                {"id": "edge_0", "sourceId": "in", "targetId": "decision", "type": "edge"},
-                {"id": "edge_1", "sourceId": "decision", "targetId": "out", "type": "edge"}
-            ]
-        }
-    }))?)
-}
-
-fn rule() -> TestResult<SynchronousRule> {
-    admitted("expense.approval.decide.rule", &rule_root()?)
-}
-
 fn admitted(artifact_id: &str, root: &RuleRoot) -> TestResult<SynchronousRule> {
     Ok(SynchronousRule::admit(
         norn_ir::ActionRuleRef {
@@ -239,78 +138,24 @@ fn admitted(artifact_id: &str, root: &RuleRoot) -> TestResult<SynchronousRule> {
         },
     )?)
 }
-
-/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1: the writer of a governed
-/// create, declaring the same principal inputs as the approval decision.
+fn rule() -> TestResult<SynchronousRule> {
+    admitted("expense.approval.decide.rule", &rule_root()?)
+}
 fn advance_rule() -> TestResult<SynchronousRule> {
-    admitted(
-        "expense.advance.decide.rule",
-        &decide_root(
-            "expense.advance.decide",
-            ADVANCE,
-            "advance_id",
-            "issuer_confirmed",
-        )?,
-    )
+    let root = decide_root(
+        "expense.advance.decide",
+        ADVANCE,
+        "advance_id",
+        "issuer_confirmed",
+    )?;
+    admitted("expense.advance.decide.rule", &root)
 }
-
-/// A create-only action whose writer is [`advance_rule`].
 fn file_advance() -> TestResult<ActionRoot> {
-    let record = json!({
-        "type": "object", "additionalProperties": false,
-        "required": ["advance_id"], "properties": {"advance_id": {"type": "string"}}
-    });
-    Ok(serde_json::from_value(json!({
-        "actionId": "expense.advance.file",
-        "title": "File an advance",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": record,
-        "outputSchema": record,
-        "synchronousRule": {"artifactId": "expense.advance.decide.rule", "version": "1.0.0"},
-        "writes": [
-            {"entityKind": ADVANCE, "change": "created"},
-            {"entityKind": ADVANCE, "change": "modified"}
-        ],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "entityArtifactId": "expense.Advance.entity",
-            "entityArtifactVersion": "1.0.0",
-            "objectKind": ADVANCE,
-            "objectIdField": "advance_id",
-            "writeMode": {"kind": "create_only"}
-        }
-    }))?)
+    Ok(serde_json::from_str(FILE_ADVANCE_JSON)?)
 }
-
 fn action() -> TestResult<ActionRoot> {
-    let record = json!({
-        "type": "object", "additionalProperties": false,
-        "required": ["expense_id"], "properties": {"expense_id": {"type": "string"}}
-    });
-    Ok(serde_json::from_value(json!({
-        "actionId": "expense.approve",
-        "title": "Approve an expense",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": record,
-        "outputSchema": record,
-        "synchronousRule": {"artifactId": "expense.approval.decide.rule", "version": "1.0.0"},
-        "writes": [{"entityKind": EXPENSE, "change": "modified"}],
-        "effectProgram": {
-            "kind": "fire_transition",
-            "entityArtifactId": "expense.Expense.entity",
-            "entityArtifactVersion": "1.0.0",
-            "objectKind": EXPENSE,
-            "objectIdField": "expense_id",
-            "lifecycle": "status",
-            "transition": "approve"
-        }
-    }))?)
+    Ok(serde_json::from_str(APPROVE_ACTION_JSON)?)
 }
-
 fn cell_scope() -> ScopeKey {
     ScopeKey {
         org: "org_demo".into(),
@@ -320,31 +165,16 @@ fn cell_scope() -> ScopeKey {
         business_unit: None,
     }
 }
-
 fn catalog() -> TestResult<PrincipalAttributeCatalog> {
-    let access: AccessIr = serde_json::from_value(json!({
-        "accessVersion": "0.1",
-        "policyId": "expense.access",
-        "rules": [],
-        "principalCatalog": [
-            {"name": "approver", "type": "bool", "source": {"kind": "role"}},
-            {"name": "finance", "type": "stringSet",
-             "source": {"kind": "roleProfile", "roles": ["approver", "auditor"]}},
-            {"name": "id", "type": "string", "source": {"kind": "attribute"}}
-        ]
-    }))?;
+    let access: AccessIr = serde_json::from_str(ACCESS_JSON)?;
     Ok(principal_attribute_catalog(&[access], &BTreeMap::new())?)
 }
 
-/// The host seam of this test: the principals it verified with their roles,
-/// the catalog, and the `holdsRole` PDP. Roles and the policy version change
-/// between calls to model a later grant change.
 struct Directory {
     roles: RefCell<BTreeMap<String, Vec<String>>>,
     policy_version: RefCell<String>,
     catalog: PrincipalAttributeCatalog,
     holds: HoldsRolePolicy,
-    /// Where the decision's subject lives.
     subject_scope: ScopeKey,
     resolutions: Counter<usize>,
 }
@@ -357,18 +187,17 @@ impl Directory {
             &rule_root()?.principal_inputs,
             &scope_dimensions(&cell_scope()),
         );
+        let map = roles
+            .iter()
+            .map(|(sub, held)| {
+                (
+                    (*sub).to_owned(),
+                    held.iter().map(|r| (*r).to_owned()).collect(),
+                )
+            })
+            .collect();
         Ok(Self {
-            roles: RefCell::new(
-                roles
-                    .iter()
-                    .map(|(subject, held)| {
-                        (
-                            (*subject).to_owned(),
-                            held.iter().map(|role| (*role).to_owned()).collect(),
-                        )
-                    })
-                    .collect(),
-            ),
+            roles: RefCell::new(map),
             policy_version: RefCell::new("grants/1".into()),
             holds: HoldsRolePolicy::compile(&keys)?,
             catalog,
@@ -380,10 +209,7 @@ impl Directory {
 
 fn unresolved(request: &PrincipalInputsRequest<'_>) -> UnresolvedPrincipalInput {
     UnresolvedPrincipalInput {
-        input: request
-            .inputs
-            .first()
-            .map_or_default(|input| input.name.clone()),
+        input: request.inputs.first().map_or_default(|i| i.name.clone()),
     }
 }
 
@@ -416,26 +242,26 @@ impl ActionAuthorizer for Directory {
             .cloned()
             .ok_or_else(|| unresolved(request))?;
         let scope = cell_scope();
+        let actor_attr = AttrValue::String(request.actor.to_owned());
+        let attrs = BTreeMap::from([("id".to_owned(), actor_attr)]);
         let principal = PrincipalInput {
             subject_id: request.actor.to_owned(),
             actor_kind: ActorKind::User,
             agent_session_id: None,
             roles,
-            attributes: BTreeMap::from([(
-                "id".to_owned(),
-                AttrValue::String(request.actor.to_owned()),
-            )]),
+            attributes: attrs,
+        };
+        let grant = CapabilityGrant {
+            subject_id: request.actor.to_owned(),
+            actor_kind: ActorKind::User,
+            agent_session_id: None,
+            scope: Some(scope.clone()),
+            capabilities: vec![HOLDS_ROLE_ACTION.to_owned()],
+            binding: None,
         };
         let pdp = self
             .holds
-            .pdp(&[CapabilityGrant {
-                subject_id: request.actor.to_owned(),
-                actor_kind: ActorKind::User,
-                agent_session_id: None,
-                scope: Some(scope.clone()),
-                capabilities: vec![HOLDS_ROLE_ACTION.to_owned()],
-                binding: None,
-            }])
+            .pdp(&[grant])
             .map_err(|_uncompiled| unresolved(request))?;
         let context = PrincipalContext {
             principal: &principal,
@@ -444,9 +270,7 @@ impl ActionAuthorizer for Directory {
             delegation: &Delegation::Direct,
         };
         let values = resolve_principal_inputs(&self.catalog, &pdp, &context, request.inputs)
-            .map_err(|unavailable| UnresolvedPrincipalInput {
-                input: unavailable.input,
-            })?;
+            .map_err(|u| UnresolvedPrincipalInput { input: u.input })?;
         Ok(ActionPrincipalInputs {
             principal: request.actor.to_owned(),
             policy_version: self.policy_version.borrow().clone(),
@@ -456,12 +280,10 @@ impl ActionAuthorizer for Directory {
     }
 }
 
-/// A host that answers with what `tamper` made of an honest answer.
 struct Tampered<'a> {
     honest: &'a Directory,
     tamper: fn(&mut ActionPrincipalInputs),
 }
-
 impl ActionAuthorizer for Tampered<'_> {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         self.honest.authorize(request)
@@ -476,33 +298,11 @@ impl ActionAuthorizer for Tampered<'_> {
     }
 }
 
-/// A host with no resolver: the trait's default.
 struct NoResolver;
-
 impl ActionAuthorizer for NoResolver {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
-}
-
-fn call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
-    call_with(
-        action,
-        "expense.approve.action",
-        actor,
-        key,
-        json!({"expense_id": "EXP-1"}),
-    )
-}
-
-fn advance_call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
-    call_with(
-        action,
-        "expense.advance.file.action",
-        actor,
-        key,
-        json!({"advance_id": "ADV-1"}),
-    )
 }
 
 fn call_with<'a>(
@@ -512,14 +312,15 @@ fn call_with<'a>(
     key: &str,
     input: Value,
 ) -> TestResult<ActionCall<'a>> {
+    let scope = BTreeMap::from([
+        ("orgId".into(), "org_demo".into()),
+        ("environmentId".into(), "dev".into()),
+    ]);
     Ok(ActionCall {
         action,
         action_artifact_id,
         action_version: "1.0.0",
-        scope: BTreeMap::from([
-            ("orgId".into(), "org_demo".into()),
-            ("environmentId".into(), "dev".into()),
-        ]),
+        scope,
         actor: actor.into(),
         approved_intent: None,
         input: serde_json::from_value(input)?,
@@ -534,6 +335,24 @@ fn call_with<'a>(
         trace: None,
     })
 }
+fn call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
+    call_with(
+        action,
+        "expense.approve.action",
+        actor,
+        key,
+        json!({"expense_id": "EXP-1"}),
+    )
+}
+fn advance_call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
+    call_with(
+        action,
+        "expense.advance.file.action",
+        actor,
+        key,
+        json!({"advance_id": "ADV-1"}),
+    )
+}
 
 fn open(path: &Path, definitions: &[ObjectTypeDef]) -> TestResult<Cell> {
     let mut cell = Cell::open(
@@ -546,32 +365,25 @@ fn open(path: &Path, definitions: &[ObjectTypeDef]) -> TestResult<Cell> {
     let expense = FactKey::new(EXPENSE, "EXP-1");
     if !cell.load(&expense)?.exists() {
         let mut proposal = CellCommit::empty();
+        let values = serde_json::from_str(
+            r#"{"expense_id":"EXP-1","status":"draft","approver_confirmed":false}"#,
+        )?;
         proposal.writes.push(FactWrite {
             key: expense,
             expected: FactVersion::ABSENT,
-            mutation: FactMutation::Put {
-                values: serde_json::from_value(json!({
-                    "expense_id": "EXP-1", "status": "draft", "approver_confirmed": false
-                }))?,
-            },
+            mutation: FactMutation::Put { values },
         });
         cell.commit(proposal)?;
     }
     Ok(cell)
 }
-
 fn status(cell: &Cell) -> TestResult<RuntimeValue> {
     let expense = cell.load(&FactKey::new(EXPENSE, "EXP-1"))?;
     Ok(expense
         .values
-        .and_then(|values| values.get("status").cloned())
-        .ok_or("the expense has no status")?)
+        .and_then(|v| v.get("status").cloned())
+        .ok_or("no status")?)
 }
-
-fn stored_record(cell: &Cell, key: &str) -> TestResult<Option<ActionCallRecord>> {
-    stored_call(cell, "expense.approve", key)
-}
-
 fn stored_call(cell: &Cell, action_id: &str, key: &str) -> TestResult<Option<ActionCallRecord>> {
     let stored = cell.load(&FactKey::new(
         ACTION_CALL_TYPE,
@@ -579,14 +391,15 @@ fn stored_call(cell: &Cell, action_id: &str, key: &str) -> TestResult<Option<Act
     ))?;
     Ok(stored
         .values
-        .map(|values| ActionCallRecord::from_values(&values).ok_or("an undecodable call record"))
+        .map(|v| ActionCallRecord::from_values(&v).ok_or("undecodable call record"))
         .transpose()?)
 }
-
+fn stored_record(cell: &Cell, key: &str) -> TestResult<Option<ActionCallRecord>> {
+    stored_call(cell, "expense.approve", key)
+}
 fn text(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
-
 fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestResult {
     let inputs = record
         .principal_inputs
@@ -611,24 +424,21 @@ fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestR
 
 #[test]
 fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let definitions = types()?;
+    let dir = tempfile::tempdir()?;
+    let defs = types()?;
     let rules = [rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = action()?;
-    let grants: &[(&str, &[&str])] = &[("user:alice", &["approver"]), ("user:bob", &["member"])];
-    let host = Directory::new(grants)?;
-    let mut cell = open(&directory.path().join("approval.sqlite"), &definitions)?;
-    let mut foreign_scope = Directory::new(&[("user:alice", &["approver"])])?;
-    foreign_scope.subject_scope.org = "org_other".into();
-    let mut foreign_cell = open(&directory.path().join("scope.sqlite"), &definitions)?;
-
-    for (target, authorizer, actor, key) in [
+    let host = Directory::new(&[("user:alice", &["approver"]), ("user:bob", &["member"])])?;
+    let mut cell = open(&dir.path().join("approval.sqlite"), &defs)?;
+    let mut foreign = Directory::new(&[("user:alice", &["approver"])])?;
+    foreign.subject_scope.org = "org_other".into();
+    let mut foreign_cell = open(&dir.path().join("scope.sqlite"), &defs)?;
+    for (target, authz, actor, key) in [
         (&mut cell, &host, "user:bob", "bob-1"),
-        (&mut foreign_cell, &foreign_scope, "user:alice", "alice-1"),
+        (&mut foreign_cell, &foreign, "user:alice", "alice-1"),
     ] {
-        let request = call(&action, actor, key)?;
-        let refused = commit_action(target, &catalog, &request, authorizer)
+        let refused = commit_action(target, &catalog, &call(&action, actor, key)?, authz)
             .expect_err("approval requires a role at the subject's scope");
         assert!(
             refused.code().ends_with("invariant_violation"),
@@ -637,14 +447,9 @@ fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
         assert_eq!(status(target)?, text("draft"), "{key}");
         assert!(stored_record(target, key)?.is_none(), "{key}");
     }
-
-    let outcome = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "user:alice", "alice-1")?,
-        &host,
-    )?;
-    let ActionOutcome::Committed { record, .. } = outcome else {
+    let req = call(&action, "user:alice", "alice-1")?;
+    let ActionOutcome::Committed { record, .. } = commit_action(&mut cell, &catalog, &req, &host)?
+    else {
         panic!("the first call commits");
     };
     assert_eq!(status(&cell)?, text("approved"));
@@ -653,28 +458,25 @@ fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
 
 #[test]
 fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("replay.sqlite");
-    let definitions = types()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("replay.sqlite");
+    let defs = types()?;
     let rules = [rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = action()?;
     let host = Directory::new(&[("user:alice", &["approver"])])?;
     let request = call(&action, "user:alice", "alice-1")?;
-    let mut cell = open(&path, &definitions)?;
-
+    let mut cell = open(&path, &defs)?;
     let ActionOutcome::Committed { record, .. } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
         panic!("the first call commits");
     };
     assert_eq!(host.resolutions.get(), 1);
-
     host.roles.borrow_mut().clear();
     *host.policy_version.borrow_mut() = "grants/2".into();
     drop(cell);
-    let mut cell = open(&path, &definitions)?;
-
+    let mut cell = open(&path, &defs)?;
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?
     else {
@@ -683,53 +485,47 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     assert_eq!(host.resolutions.get(), 1, "replay never resolves");
     assert_eq!(replayed, record);
     assert_eq!(stored_record(&cell, "alice-1")?, Some(record));
-    let recorded = replayed
-        .principal_inputs
-        .ok_or("the replayed record has no principal inputs")?;
-    assert_eq!(recorded.policy_version, "grants/1");
+    let rec = replayed.principal_inputs.ok_or("no principal inputs")?;
+    assert_eq!(rec.policy_version, "grants/1");
     assert_eq!(
-        recorded.values.get("isApprover"),
+        rec.values.get("isApprover"),
         Some(&RuntimeValue::Bool(true))
     );
     assert_eq!(status(&cell)?, text("approved"));
-
     let fresh = commit_action(
         &mut cell,
         &catalog,
         &call(&action, "user:alice", "alice-2")?,
         &host,
     )
-    .expect_err("the revoked principal is no longer verified here");
-    assert_eq!(fresh.code(), UNAVAILABLE);
-    assert_eq!(host.resolutions.get(), 2);
+    .expect_err("revoked principal");
+    assert_eq!((fresh.code(), host.resolutions.get()), (UNAVAILABLE, 2));
     Ok(())
 }
 
 #[test]
 fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let definitions = types()?;
+    let dir = tempfile::tempdir()?;
+    let defs = types()?;
     let rules = [rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = action()?;
     let honest = Directory::new(&[("user:alice", &["approver"])])?;
-    let mut cell = open(&directory.path().join("closed.sqlite"), &definitions)?;
+    let mut cell = open(&dir.path().join("closed.sqlite"), &defs)?;
     let tampers: [fn(&mut ActionPrincipalInputs); 5] = [
-        |resolved| {
-            resolved.values.remove("financeRoles");
+        |r| {
+            r.values.remove("financeRoles");
         },
-        |resolved| {
-            resolved
-                .values
+        |r| {
+            r.values
                 .insert("otherPrincipalRoles".into(), text("user:eve=owner"));
         },
-        |resolved| {
-            resolved
-                .values
+        |r| {
+            r.values
                 .insert("isApprover".into(), text("yes-secret-value"));
         },
-        |resolved| resolved.subject = FactKey::new(EXPENSE, "EXP-2"),
-        |resolved| resolved.policy_version.clear(),
+        |r| r.subject = FactKey::new(EXPENSE, "EXP-2"),
+        |r| r.policy_version.clear(),
     ];
     let mut hosts: Vec<Box<dyn ActionAuthorizer + '_>> = Vec::new();
     for tamper in tampers {
@@ -741,73 +537,51 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
     hosts.push(Box::new(NoResolver));
     for (index, host) in hosts.iter().enumerate() {
         let key = format!("closed-{index}");
-        let refused = commit_action(
-            &mut cell,
-            &catalog,
-            &call(&action, "user:alice", &key)?,
-            host.as_ref(),
-        )
-        .expect_err("an unresolved input refuses");
+        let req = call(&action, "user:alice", &key)?;
+        let refused = commit_action(&mut cell, &catalog, &req, host.as_ref()).expect_err("refuses");
         assert_eq!(refused.code(), UNAVAILABLE, "{refused}");
-        let message = refused.to_string();
+        let msg = refused.to_string();
         assert!(
-            !message.contains("secret") && !message.contains("eve") && !message.contains("owner"),
-            "{message}"
+            !msg.contains("secret") && !msg.contains("eve") && !msg.contains("owner"),
+            "{msg}"
         );
         assert_eq!(status(&cell)?, text("draft"));
         assert!(stored_record(&cell, &key)?.is_none());
     }
-    let unknown = commit_action(
-        &mut cell,
-        &catalog,
-        &call(&action, "user:carol", "carol-1")?,
-        &honest,
-    )
-    .expect_err("an unverified principal resolves nothing");
+    let carol = call(&action, "user:carol", "carol-1")?;
+    let unknown = commit_action(&mut cell, &catalog, &carol, &honest).expect_err("unverified");
     assert_eq!(unknown.code(), UNAVAILABLE);
     assert!(unknown.to_string().contains("isApprover"), "{unknown}");
     Ok(())
 }
 
-/// CREATE-WRITER-1 × PRINCIPAL-INPUT-1: the writer of a governed
-/// create receives the declared principal inputs through the same host
-/// resolution as a transition's decision, with the object the call creates
-/// as its subject. The create commits for a verified holder of the role and
-/// records the inputs on its call record; a principal without the role is
-/// refused by the object's own invariant; an input that cannot be resolved
-/// refuses `decision.principal_input_unavailable`. A refusal creates no
-/// object and no call record, and an exact retry replays without resolving.
 #[test]
 fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let definitions = types()?;
+    let dir = tempfile::tempdir()?;
+    let defs = types()?;
     let rules = [rule()?, advance_rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = file_advance()?;
     let host = Directory::new(&[("user:alice", &["approver"]), ("user:bob", &["member"])])?;
-    let mut cell = open(&directory.path().join("create.sqlite"), &definitions)?;
+    let mut cell = open(&dir.path().join("create.sqlite"), &defs)?;
     let advance = FactKey::new(ADVANCE, "ADV-1");
     let file = |actor, key| advance_call(&action, actor, key);
     let untouched = |cell: &Cell, key: &str| -> TestResult {
-        assert!(
-            !cell.load(&advance)?.exists(),
-            "{key}: no object is created"
-        );
+        assert!(!cell.load(&advance)?.exists(), "{key}: no object");
         assert!(
             stored_call(cell, "expense.advance.file", key)?.is_none(),
-            "{key}: no call record is written"
+            "{key}: no call"
         );
         Ok(())
     };
-
     let unknown = commit_action(&mut cell, &catalog, &file("user:carol", "carol-1")?, &host)
-        .expect_err("an unverified principal resolves nothing");
+        .expect_err("unverified principal");
     assert_eq!(unknown.code(), UNAVAILABLE, "{unknown}");
     untouched(&cell, "carol-1")?;
     let incomplete = Tampered {
         honest: &host,
-        tamper: |resolved| {
-            resolved.values.remove("isApprover");
+        tamper: |r| {
+            r.values.remove("isApprover");
         },
     };
     let missing = commit_action(
@@ -816,16 +590,14 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         &file("user:alice", "alice-0")?,
         &incomplete,
     )
-    .expect_err("an incomplete answer resolves nothing");
+    .expect_err("incomplete answer");
     assert_eq!(missing.code(), UNAVAILABLE, "{missing}");
     assert!(missing.to_string().contains("isApprover"), "{missing}");
     untouched(&cell, "alice-0")?;
-
     let refused = commit_action(&mut cell, &catalog, &file("user:bob", "bob-1")?, &host)
-        .expect_err("a non-approver files nothing");
+        .expect_err("non-approver");
     assert!(refused.code().ends_with("invariant_violation"), "{refused}");
     untouched(&cell, "bob-1")?;
-
     let resolutions = host.resolutions.get();
     let request = file("user:alice", "alice-1")?;
     let ActionOutcome::Committed { record, .. } =
@@ -834,7 +606,7 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         panic!("the create commits");
     };
     assert_eq!(host.resolutions.get(), resolutions.saturating_add(1));
-    let created = cell.load(&advance)?.values.ok_or("the advance exists")?;
+    let created = cell.load(&advance)?.values.ok_or("advance exists")?;
     assert_eq!(
         created.get("issuer_confirmed"),
         Some(&RuntimeValue::Bool(true))
@@ -844,7 +616,6 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
         stored_call(&cell, "expense.advance.file", "alice-1")?,
         Some(record.clone())
     );
-
     host.roles.borrow_mut().clear();
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?
@@ -856,27 +627,21 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     Ok(())
 }
 
-/// S3: a duplicate `create_only` call under a new idempotency key on an
-/// existing target returns `WriteModeFailed` without invoking the PDP resolver.
 #[test]
 fn a_duplicate_create_only_refuses_before_resolving_principal_inputs() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let definitions = types()?;
+    let dir = tempfile::tempdir()?;
+    let defs = types()?;
     let rules = [rule()?, advance_rule()?];
-    let catalog = TypeCatalog::new(&definitions).with_action_rules(&rules);
+    let catalog = TypeCatalog::new(&defs).with_action_rules(&rules);
     let action = file_advance()?;
     let host = Directory::new(&[("user:alice", &["approver"])])?;
-    let mut cell = open(&directory.path().join("dup.sqlite"), &definitions)?;
+    let mut cell = open(&dir.path().join("dup.sqlite"), &defs)?;
     let file = |key| advance_call(&action, "user:alice", key);
     commit_action(&mut cell, &catalog, &file("alice-1")?, &host)?;
     let resolutions = host.resolutions.get();
-    let duplicate = commit_action(&mut cell, &catalog, &file("alice-2")?, &host)
-        .expect_err("a second create_only on an existing target refuses");
-    assert_eq!(duplicate.code(), "action.write_mode_failed", "{duplicate}");
-    assert_eq!(
-        host.resolutions.get(),
-        resolutions,
-        "duplicate create_only must not invoke the principal-inputs resolver"
-    );
+    let dup = commit_action(&mut cell, &catalog, &file("alice-2")?, &host)
+        .expect_err("duplicate create_only refuses");
+    assert_eq!(dup.code(), "action.write_mode_failed", "{dup}");
+    assert_eq!(host.resolutions.get(), resolutions);
     Ok(())
 }

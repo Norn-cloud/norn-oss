@@ -179,3 +179,40 @@ fn unavailable<X>(reason: &str) -> DecisionRefusal<X> {
         reason: reason.to_owned(),
     }
 }
+
+/// Exact committed versions observed by a read. Combining entries does not
+/// imply a globally atomic snapshot across the cells.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct CellFrontier(std::collections::BTreeMap<crate::cell_commitment::CellId, u64>);
+
+impl CellFrontier {
+    /// A local read at one committed sequence (zero denotes genesis).
+    #[must_use]
+    pub fn local(cell: crate::cell_commitment::CellId, commit_seq: u64) -> Self {
+        Self(std::collections::BTreeMap::from([(cell, commit_seq)]))
+    }
+
+    /// The exact sequence observed for each contributing cell.
+    #[must_use]
+    pub const fn sequences(
+        &self,
+    ) -> &std::collections::BTreeMap<crate::cell_commitment::CellId, u64> {
+        &self.0
+    }
+
+    /// Join compatible observations. Report the first cell read at two
+    /// different versions and leave both original frontiers intact.
+    pub fn merge(&self, other: &Self) -> Result<Self, crate::cell_commitment::CellId> {
+        let mut joined = self.0.clone();
+        for (cell, seq) in &other.0 {
+            if joined
+                .insert(cell.clone(), *seq)
+                .is_some_and(|earlier| earlier != *seq)
+            {
+                return Err(cell.clone());
+            }
+        }
+        Ok(Self(joined))
+    }
+}

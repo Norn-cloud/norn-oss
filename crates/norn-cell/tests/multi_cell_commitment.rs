@@ -1,0 +1,313 @@
+//! Receipt-backed quota transfers between independent SQLite stores.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::path::Path;
+
+use norn_cell::cell_identity::{
+    CellId, CellOwnership, FORMAT as CELL_ID_FORMAT, OwnershipGeneration,
+};
+use norn_cell::export::Exporter;
+use norn_cell::federation::{
+    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand as Cmd,
+    CellSplitHandoff as Handoff, FederationError as Fe, NornCell, PartitionPlacement,
+    PartitionTopology,
+};
+use norn_cell::{CellStore, Model, StoreOptions};
+use norn_checker::partition_analysis::{
+    EscrowWitness, LawClass, PartitionConstraints, PartitionGraph, evaluate, natural_cuts,
+    pareto_frontier,
+};
+use norn_ir::{ArtifactEnvelope, ObjectTypeDef, ObjectTypeName};
+use norn_kernel::cell_commitment::{CommitmentEnvelope, CommitmentError, CommitmentState as State};
+use norn_kernel::escrow::{EscrowBudget, EscrowError, EscrowId};
+use serde_json::{Value, json};
+
+const SCOPE: &str = "org/network";
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+fn owner(digit: char, generation: u64) -> TestResult<CellOwnership> {
+    let hex: String = std::iter::repeat_n(digit, 32).collect();
+    Ok(CellOwnership {
+        cell: CellId::try_from(hex)?,
+        generation: OwnershipGeneration(generation),
+    })
+}
+
+fn topology() -> TestResult<(AuthorityBoundary, AuthorityBoundary, PartitionTopology)> {
+    let bound = |kind, scope: String| AuthorityBoundary { kind, scope };
+    let store = bound(AuthorityKind::Store, "retail/east".to_owned());
+    let warehouse = bound(AuthorityKind::Warehouse, "stock/north".to_owned());
+    let place = |cell| PartitionPlacement {
+        cell,
+        offline_pinned: None,
+        local_only: false,
+    };
+    let map = BTreeMap::from([
+        (store.clone(), place(owner('a', 0)?.cell)),
+        (warehouse.clone(), place(owner('b', 0)?.cell)),
+    ]);
+    let split = PartitionTopology::new(map).map_err(|b| format!("{b:?}"))?;
+    Ok((store, warehouse, split))
+}
+
+fn open(path: &Path, owner: CellOwnership, topo: &PartitionTopology) -> Result<NornCell, Fe> {
+    let model = Model::from_definitions(&[], &[])?;
+    let store = CellStore::open_bound(path, model, StoreOptions::default(), &owner.cell)?;
+    NornCell::open(store, SCOPE.to_owned(), owner, topo.clone())
+}
+
+fn transfer(
+    store: &mut NornCell,
+    wh: &mut NornCell,
+    budget: &EscrowId,
+    time: u64,
+    state: State,
+) -> TestResult<(CommitmentEnvelope, ActorReceipt)> {
+    let expires_at = time.saturating_add(5);
+    let target = &wh.ownership().cell;
+    let cmd = Cmd::Reserve {
+        target,
+        budget,
+        amount: 10,
+        expires_at,
+    };
+    let reserved = store.submit(time, time, cmd)?;
+    let msg = reserved.outgoing.ok_or("no reserve in receipt")?;
+    let id = &msg.commitment.id;
+    let bytes = msg.canonical_json()?;
+    assert_eq!(CommitmentEnvelope::from_canonical_json(&bytes)?, msg);
+    let resolve = Cmd::Resolve { id, state };
+    assert!(matches!(
+        wh.submit(time, time, resolve.clone()),
+        Err(Fe::UnknownCommitment)
+    ));
+    assert_eq!(store.outbox(0, 10)?.value, vec![msg.clone()]);
+    assert!(matches!(
+        wh.receive(time, &owner('a', 1)?, &msg),
+        Err(Fe::StaleSender)
+    ));
+    let delivered = wh.receive(time, store.ownership(), &msg)?;
+    assert_eq!(wh.receive(time, store.ownership(), &msg)?, delivered);
+    let next = time.saturating_add(1);
+    let decided = if state == State::Expired {
+        expires_at
+    } else {
+        next
+    };
+    let done = wh.submit(time, decided, resolve)?;
+    let outcome = done.outgoing.ok_or("no terminal message")?;
+    assert_eq!(wh.receive(decided, store.ownership(), &msg)?, delivered);
+    assert!(matches!(
+        store.submit(next, decided, Cmd::Rotate),
+        Err(Fe::InFlight)
+    ));
+    let settled = store.receive(decided, wh.ownership(), &outcome)?;
+    assert_eq!(store.receive(decided, wh.ownership(), &outcome)?, settled);
+    assert_eq!(store.commitment(id)?.value, Some(state));
+    let ack = time.saturating_add(2);
+    let commit_seq = reserved.commit_seq;
+    store.submit(ack, decided, Cmd::Acknowledge { commit_seq })?;
+    let commit_seq = outcome.sender_commit_seq;
+    wh.submit(ack, decided, Cmd::Acknowledge { commit_seq })?;
+    Ok((msg, delivered))
+}
+
+async fn restore_portable(source: &Path, target: &Path, owner: &CellOwnership) -> TestResult {
+    let model = Model::from_definitions(&[], &[])?;
+    let opts = StoreOptions::default();
+    let store = CellStore::open_bound(source, model.clone(), opts, &owner.cell)?;
+    let mut exporter = Exporter::local(&target.with_extension("export"))?;
+    let mut seq = 1_u64;
+    while let Some(record) = store.export_record(seq)? {
+        exporter.append(&record).await?;
+        seq = seq.checked_add(1).ok_or("commit sequence overflow")?;
+    }
+    let bindings = BTreeMap::from([
+        ("scope".to_owned(), SCOPE.to_owned()),
+        ("cell_id".to_owned(), owner.cell.as_str().to_owned()),
+        ("cell_identity_format".to_owned(), CELL_ID_FORMAT.to_owned()),
+    ]);
+    CellStore::restore_from(&mut exporter, target, model, SCOPE, &bindings, opts).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> TestResult {
+    let (_, _, split) = topology()?;
+    let dir = tempfile::tempdir()?;
+    let store_path = dir.path().join("store.sqlite");
+    let mut store = open(&store_path, owner('a', 0)?, &split)?;
+    let mut wh = open(&dir.path().join("warehouse.sqlite"), owner('b', 0)?, &split)?;
+    let shares = BTreeMap::from([
+        (store.ownership().cell.clone(), 60),
+        (wh.ownership().cell.clone(), 40),
+    ]);
+    let genesis = EscrowBudget::new("stock-limit".to_owned(), 100, shares)?;
+    let quota = genesis.id()?;
+    let budget = &quota;
+    store.submit(1, 1, Cmd::Install(&genesis))?;
+    wh.submit(1, 1, Cmd::Install(&genesis))?;
+    let spend = |amount| Cmd::Spend { budget, amount };
+    let spent = store.submit(2, 2, spend(25))?;
+    assert_eq!(store.submit(2, 3, spend(25))?, spent);
+    wh.submit(2, 2, spend(30))?;
+    assert!(matches!(
+        store.submit(3, 3, spend(0)),
+        Err(Fe::Escrow(EscrowError::ZeroAmount))
+    ));
+    let over = store.submit(3, 3, spend(36));
+    assert!(matches!(
+        over,
+        Err(Fe::Escrow(EscrowError::InsufficientSlack))
+    ));
+    let front = store.allocation(budget)?.frontier;
+    assert_eq!(
+        front.sequences().get(&store.ownership().cell),
+        Some(&spent.commit_seq)
+    );
+    let dup = State::Accepted.complete(State::Accepted, 20, 15);
+    assert_eq!(dup, Err(CommitmentError::InvalidTransition));
+
+    transfer(&mut store, &mut wh, budget, 10, State::Accepted)?;
+    transfer(&mut store, &mut wh, budget, 20, State::Expired)?;
+    let (rel, rec) = transfer(&mut store, &mut wh, budget, 30, State::Released)?;
+    let wh_backup = dir.path().join("warehouse-restored.sqlite");
+    wh.backup_to_file(&wh_backup)?;
+    let mut wh = open(&wh_backup, owner('b', 0)?, &split)?;
+    assert_eq!(wh.receive(35, store.ownership(), &rel)?, rec);
+    let east = store.allocation(budget)?;
+    let north = wh.allocation(budget)?;
+    assert_eq!((east.value.allocated(), east.value.used()), (50, 25));
+    assert_eq!((north.value.allocated(), north.value.used()), (50, 30));
+    assert!(genesis.conserves([&east.value, &north.value], 0));
+    let merged = east.frontier.merge(&north.frontier);
+    assert_eq!(merged.map_err(|c| format!("{c:?}"))?.sequences().len(), 2);
+
+    let mut stale = open(&store_path, owner('a', 0)?, &split)?;
+    store.submit(40, 40, Cmd::Rotate)?;
+    assert!(matches!(
+        stale.submit(41, 41, spend(25)),
+        Err(Fe::StaleOwnership)
+    ));
+    let backup = dir.path().join("store-restored.sqlite");
+    restore_portable(&store_path, &backup, &owner('a', 1)?).await?;
+    assert!(matches!(
+        open(&backup, owner('a', 0)?, &split),
+        Err(Fe::StaleOwnership)
+    ));
+    let mut restored = open(&backup, owner('a', 1)?, &split)?;
+    assert_eq!(restored.submit(2, 41, spend(25))?, spent);
+    assert_eq!(restored.allocation(budget)?.value, east.value);
+    Ok(())
+}
+
+#[test]
+fn fenced_source_publishes_redirect_only_after_copy() -> TestResult {
+    let (_, _, split) = topology()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("source.sqlite");
+    let mut source = open(&path, owner('a', 0)?, &split)?;
+    assert!(matches!(
+        source.submit(1, 1, Cmd::HandOff),
+        Err(Fe::InvalidHandoff)
+    ));
+    let target = owner('b', 0)?.cell;
+    let dest = &target;
+    source.submit(1, 1, Cmd::Fence { destination: dest })?;
+    let mut source = open(&path, owner('a', 1)?, &split)?;
+    assert_eq!(source.handoff()?, Handoff::Fenced(dest.clone()));
+    assert!(matches!(source.outbox(0, 1), Err(Fe::Fenced)));
+    source.backup_to_file(&dir.path().join("snapshot.sqlite"))?;
+    source.submit(2, 2, Cmd::SnapshotCopied)?;
+    assert_eq!(source.handoff()?, Handoff::SnapshotCopied(dest.clone()));
+    source.submit(3, 3, Cmd::HandOff)?;
+    assert!(matches!(source.outbox(0, 1), Err(Fe::Redirect(c)) if c == *dest));
+    Ok(())
+}
+
+fn artifact(kind: &str, id: &str, payload: &Value) -> TestResult<ArtifactEnvelope> {
+    let env = json!({"irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "demo",
+        "name": id, "lifecycle": "active", "version": "0.1.0", "scope": {}, "dependencies": [],
+        "provenance": {"source": "system"}, "payload": payload});
+    Ok(serde_json::from_value(env)?)
+}
+
+fn action(id: &str, subject: &str) -> TestResult<ArtifactEnvelope> {
+    let schema = json!({"type": "object", "additionalProperties": false});
+    let body = json!({"actionId": id, "scopeRequired": [], "idempotent": true, "ledgered": true,
+        "inputSchema": &schema, "outputSchema": &schema,
+        "writes": [{"entityKind": subject, "change": "modified"}]});
+    artifact("action", id, &body)
+}
+
+fn law(id: &str, expression: &str) -> TestResult<ArtifactEnvelope> {
+    let body = json!({"id": id, "lawVersion": "0.1", "owner": "demo", "severity": "error",
+        "rationale": "quota is bounded",
+        "scope": {"root": {"kind": "company", "id": "demo"}, "objectTypes": ["demo.Store"]},
+        "modality": {"kind": "always"}, "subject": "demo.Store",
+        "response": {"kind": "predicate", "expression": expression},
+        "provenance": {"source": "authoring_sdk"}});
+    artifact("law", id, &body)
+}
+
+#[test]
+fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
+    let (store, warehouse, split) = topology()?;
+    let prop = json!([{"id": "used", "type": {"kind": "integer"}}]);
+    let raw = [
+        json!({"name": "demo.Store", "properties": &prop, "links": [{"id": "peer",
+            "target": "demo.Warehouse", "cardinality": {"from": "one", "to": "one"}}]}),
+        json!({"name": "demo.Warehouse", "properties": &prop}),
+    ];
+    let types: Vec<ObjectTypeDef> = raw
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()?;
+    let artifacts = [
+        action("demo.store.spend", "demo.Store")?,
+        action("demo.warehouse.spend", "demo.Warehouse")?,
+        law("demo.local", "self.used >= 0")?,
+        law("demo.cap", "self.used + self.peer.used <= 100")?,
+    ];
+    let graph = PartitionGraph::from_artifacts(types, &artifacts)?;
+    let obj = |name: &str| ObjectTypeName(name.to_owned());
+    let mut constraints = PartitionConstraints {
+        subjects: BTreeMap::from([
+            (obj("demo.Store"), BTreeSet::from([store.clone()])),
+            (obj("demo.Warehouse"), BTreeSet::from([warehouse.clone()])),
+        ]),
+        ..PartitionConstraints::default()
+    };
+    let refused = evaluate(&graph, &split, &constraints);
+    assert_eq!(
+        refused.laws.get("demo.cap"),
+        Some(&LawClass::RequiresCoordinatorOrCommitment)
+    );
+    assert_eq!(refused.violations.len(), 1);
+    let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
+    let witness = EscrowWitness {
+        law_digest: cap.digest.clone(),
+        metered_actions: cap.writers.clone(),
+        cap: 100,
+        allocations: BTreeMap::from([(store, 60), (warehouse, 40)]),
+    };
+    constraints.escrow.insert(cap.law.id.clone(), witness);
+    let cuts = natural_cuts(&graph, &constraints, split);
+    let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
+    assert_eq!(
+        frontier,
+        pareto_frontier(&graph, &constraints, cuts.into_iter().rev())
+    );
+    assert_eq!(frontier.len(), 2);
+    assert!(frontier.iter().all(|p| p.violations.is_empty()));
+    assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
+    let cut = frontier
+        .iter()
+        .find(|p| p.cell_count == 2)
+        .ok_or("missing split")?;
+    assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
+    assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
+    assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));
+    Ok(())
+}
