@@ -167,25 +167,8 @@ pub fn check_artifact_set_entity_model(
     };
 
     for (consumer_scope, owned_ids) in scope_groups.into_values() {
-        let mut local = Layer::default();
-        for (index, root) in &decoded_local {
-            if artifacts
-                .get(*index)
-                .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.scope))
-            {
-                local.push(*index, root.clone());
-            }
-        }
-        let mut base = Layer::default();
-        for (index, root) in &decoded_base {
-            if context
-                .base
-                .get(*index)
-                .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.scope))
-            {
-                base.push(*index, root.clone());
-            }
-        }
+        let local = visible_layer(artifacts, &decoded_local, consumer_scope);
+        let base = visible_layer(context.base, &decoded_base, consumer_scope);
 
         let catalog: Vec<PropertyTypeDef> = base
             .catalog
@@ -214,6 +197,23 @@ pub fn check_artifact_set_entity_model(
 
     out.extend(findings);
     out
+}
+
+fn visible_layer(
+    envelopes: &[ArtifactEnvelope],
+    decoded: &[(usize, EntityRoot)],
+    consumer_scope: &ScopeRef,
+) -> Layer {
+    let mut layer = Layer::default();
+    for (index, root) in decoded {
+        if envelopes
+            .get(*index)
+            .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.scope))
+        {
+            layer.push(*index, root.clone());
+        }
+    }
+    layer
 }
 
 fn append_scope_findings(
