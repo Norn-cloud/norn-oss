@@ -38,7 +38,7 @@ pub(super) fn check(
         .collect();
     for document in &bundle.documents {
         let mut destinations = BTreeSet::new();
-        collect_destinations(document.kind, &document.payload, &mut destinations);
+        collect_destinations(&document.kind, &document.payload, &mut destinations);
         graph_destinations(&document.payload, &mut destinations);
         for (path, host) in destinations {
             let Some(owner) = hosts.get(&host) else {
@@ -62,11 +62,11 @@ pub(super) fn check(
 }
 
 fn collect_destinations(
-    kind: ArtifactKind,
+    kind: &ArtifactKind,
     payload: &JsonValue,
     destinations: &mut BTreeSet<(String, String)>,
 ) {
-    let executable_root = kind == ArtifactKind::Connector || executable_kind(payload);
+    let executable_root = *kind == ArtifactKind::Connector || executable_kind(payload);
     let mut pending = vec![("/payload".to_owned(), executable_root, payload)];
     while let Some((path, executable, value)) = pending.pop() {
         match value {

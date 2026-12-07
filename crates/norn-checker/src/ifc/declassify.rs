@@ -9,8 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{ActionRoot, ArtifactEnvelope, MarkingId};
-use serde::Deserialize;
+use norn_ir::{ActionRoot, ArtifactEnvelope, JsonValue, MarkingId};
 
 use super::ClassificationLabel;
 use super::analysis::{Markings, finding, lattice};
@@ -23,8 +22,7 @@ const SLOT_PREFIX: &str = "norn.ifc.declassification/";
 const SLOT_POINTER: &str = "/payload/extensions/norn.ifc.declassification~11.0.0";
 
 /// Explicit static declassification contract on an Action artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclassificationContract {
     /// Non-empty audit justification for the declared write-down.
     pub justification: String,
@@ -33,16 +31,85 @@ pub struct DeclassificationContract {
 }
 
 /// One sink-scoped marking release from `from_markings` toward `to_markings`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclassificationRule {
     /// Exact JSON pointer of the sink inside `/payload/...`.
     pub sink: String,
     /// Declared non-resident source markings released at this sink.
     pub from_markings: Vec<String>,
     /// Declared destination markings required at this sink (empty means public).
-    #[serde(default)]
     pub to_markings: Vec<String>,
+}
+
+fn parse_string_list(value: &JsonValue, field: &str) -> Result<Vec<String>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("expected array for `{field}`"))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let s = item
+            .as_string()
+            .ok_or_else(|| format!("expected string element in `{field}`"))?;
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_rule(raw: &JsonValue) -> Result<DeclassificationRule, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "expected rule object".to_owned())?;
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "sink" | "fromMarkings" | "toMarkings") {
+            return Err(format!("unknown field `{key}` in declassification rule"));
+        }
+    }
+    let sink = obj
+        .get("sink")
+        .and_then(JsonValue::as_string)
+        .ok_or_else(|| "missing string field `sink`".to_owned())?
+        .to_owned();
+    let from_markings = obj
+        .get("fromMarkings")
+        .ok_or_else(|| "missing field `fromMarkings`".to_owned())
+        .and_then(|v| parse_string_list(v, "fromMarkings"))?;
+    let to_markings = match obj.get("toMarkings") {
+        Some(v) => parse_string_list(v, "toMarkings")?,
+        None => Vec::new(),
+    };
+    Ok(DeclassificationRule {
+        sink,
+        from_markings,
+        to_markings,
+    })
+}
+
+fn parse_contract(raw: &JsonValue) -> Result<DeclassificationContract, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "expected declassification contract object".to_owned())?;
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "justification" | "rules") {
+            return Err(format!("unknown field `{key}` in declassification contract"));
+        }
+    }
+    let justification = obj
+        .get("justification")
+        .and_then(JsonValue::as_string)
+        .ok_or_else(|| "missing string field `justification`".to_owned())?
+        .to_owned();
+    let raw_rules = obj
+        .get("rules")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| "missing array field `rules`".to_owned())?;
+    let mut rules = Vec::with_capacity(raw_rules.len());
+    for item in raw_rules {
+        rules.push(parse_rule(item)?);
+    }
+    Ok(DeclassificationContract {
+        justification,
+        rules,
+    })
 }
 
 /// Validated declassification waiver for one analyzed sink.
@@ -83,18 +150,17 @@ pub(super) fn validate(
     let Some(raw) = extensions.get(DECLASSIFICATION_SLOT) else {
         return result;
     };
-    let contract: DeclassificationContract =
-        match serde_json::to_value(raw).and_then(serde_json::from_value) {
-            Ok(contract) => contract,
-            Err(error) => {
-                result.diagnostics.push(finding(
-                    artifact,
-                    SLOT_POINTER,
-                    format!("Invalid declassification contract: {error}."),
-                ));
-                return result;
-            }
-        };
+    let contract: DeclassificationContract = match parse_contract(raw) {
+        Ok(contract) => contract,
+        Err(error) => {
+            result.diagnostics.push(finding(
+                artifact,
+                SLOT_POINTER,
+                format!("Invalid declassification contract: {error}."),
+            ));
+            return result;
+        }
+    };
     let action_audited = check_action_audit(artifact, action, &contract, &mut result.diagnostics);
     if contract.rules.is_empty() {
         result.diagnostics.push(finding(

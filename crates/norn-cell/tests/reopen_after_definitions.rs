@@ -12,8 +12,8 @@
 
 use super::builders::{install_input, put_row};
 use norn_cell::test_door::{
-    BatchBudgets, BatchFallbacks, BatchStatements, EVIDENCE_ROW_BYTES,
-    RECORD_READ_EVIDENCE_BYTES, TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
+    BatchBudgets, BatchFallbacks, BatchStatements, EVIDENCE_ROW_BYTES, RECORD_READ_EVIDENCE_BYTES,
+    TestCommit as _, with_batch_budgets, with_batch_budgets_charged,
 };
 use norn_cell::{
     CellError, CellStore, CommitBatch, InstalledDefinitionInput, MAIN_WORLD as W, Model,
@@ -138,11 +138,15 @@ fn defaulted(grade: &str) -> [J; 2] {
 fn migrated_rows_remain_proven_under_their_writing_contract() {
     let cases = [
         (
-            vec![j(r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#)],
+            vec![j(
+                r#"{"id":"started_on","type":{"kind":"text"},"default":"1970-01-01"}"#,
+            )],
             vec![("started_on", Value::from("1970-01-01"))],
         ),
         (
-            vec![j(r#"{"id":"remark","type":{"kind":"text"},"constraints":{"nullable":true}}"#)],
+            vec![j(
+                r#"{"id":"remark","type":{"kind":"text"},"constraints":{"nullable":true}}"#,
+            )],
             vec![("remark", Value::Null)],
         ),
         (
@@ -185,7 +189,11 @@ fn assert_proven_migrated_rows(store: &CellStore, values: &[(&str, Value)]) {
         }
         assert_eq!(read.observation_findings(W, ITEM, key).expect("f"), []);
         assert!(!read.observation_is_quarantined(W, &row).expect("q"));
-        assert!(read.authoritative_object(W, ITEM, key).expect("a").is_some());
+        assert!(
+            read.authoritative_object(W, ITEM, key)
+                .expect("a")
+                .is_some()
+        );
     }
     let creates: Vec<_> = read
         .ledger(0)
@@ -240,7 +248,10 @@ fn capture_observed_item(cell: &mut ItemCell, delivery: &str, key: &str, code: &
         },
         input: BTreeMap::from([
             ("values".into(), Value::Object(vals.clone())),
-            ("provenance".into(), norn_ir::runtime::encode(&prov).expect("enc")),
+            (
+                "provenance".into(),
+                norn_ir::runtime::encode(&prov).expect("enc"),
+            ),
         ]),
     };
     assert!(cell.inject(&obs).expect("capture"));
@@ -297,7 +308,11 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
         let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("c");
         capture_observed_item(&mut cell, "obs-1", "a", "bad");
         assert!(
-            cell.store().read().authoritative_object(W, ITEM, "a").expect("a").is_none(),
+            cell.store()
+                .read()
+                .authoritative_object(W, ITEM, "a")
+                .expect("a")
+                .is_none(),
             "{label}: v1 observation should be quarantined"
         );
         cell.install_definitions(second.clone(), input(&second_set, 20), Some(1))
@@ -314,25 +329,35 @@ fn a_quarantined_observation_cannot_escape_quarantine_via_migrated_column_edits(
             let read = cell.store().read();
             let row = item_row(&read, "a");
             assert_eq!(
-                read.observations_quarantined_batch(W, &[&row]).expect("batch"),
+                read.observations_quarantined_batch(W, &[&row])
+                    .expect("batch"),
                 vec![true],
                 "{label}: batch retains finding"
             );
             let findings = read.observation_findings(W, ITEM, "a").expect("f");
             assert_eq!(findings.len(), 1, "{label}: {findings:?}");
-            assert_eq!(
-                findings[0].status,
-                norn_ir::DataQualityFindingStatus::Open
+            assert_eq!(findings[0].status, norn_ir::DataQualityFindingStatus::Open);
+            assert!(
+                read.observation_is_quarantined(W, &row).expect("q"),
+                "{label}"
             );
-            assert!(read.observation_is_quarantined(W, &row).expect("q"), "{label}");
-            assert!(read.authoritative_object(W, ITEM, "a").expect("a").is_none(), "{label}");
+            assert!(
+                read.authoritative_object(W, ITEM, "a")
+                    .expect("a")
+                    .is_none(),
+                "{label}"
+            );
         }
         drop(cell);
         edit_rows(&path, tamper_sql);
         let reopened = open(&path, served);
         let read = reopened.read();
         let row = item_row(&read, "a");
-        assert_unproven(read.observations_quarantined_batch(W, &[&row]), label, "batch");
+        assert_unproven(
+            read.observations_quarantined_batch(W, &[&row]),
+            label,
+            "batch",
+        );
         assert_unproven_item(&read, &row, label);
     }
 }
@@ -358,7 +383,10 @@ fn interleaved_writes_and_installs_remain_provable_across_reopen() {
     let choices: Vec<_> = (0..4)
         .flat_map(|key| {
             [
-                Step::Create { key, partial: false },
+                Step::Create {
+                    key,
+                    partial: false,
+                },
                 Step::Create { key, partial: true },
                 Step::Modify { key },
             ]
@@ -366,10 +394,19 @@ fn interleaved_writes_and_installs_remain_provable_across_reopen() {
         .chain([Step::Install, Step::Reopen])
         .collect();
     Hegel::new(|tc| {
-        let steps = tc.draw(gs::vecs(gs::sampled_from(choices.as_slice())).min_size(1).max_size(23));
+        let steps = tc.draw(
+            gs::vecs(gs::sampled_from(choices.as_slice()))
+                .min_size(1)
+                .max_size(23),
+        );
         assert_interleaved_history(steps);
     })
-    .settings(Settings::new().test_cases(48).derandomize(true).database(None))
+    .settings(
+        Settings::new()
+            .test_cases(48)
+            .derandomize(true)
+            .database(None),
+    )
     .run();
 }
 
@@ -444,8 +481,15 @@ fn assert_interleaved_history(steps: Vec<Step>) {
     let store = open(&path, migrated(installs - 1).0);
     let read = store.read();
     for e in read.ledger(0).expect("ledger") {
-        if matches!(e.event.get("op").and_then(Value::as_str), Some("created" | "modified")) {
-            assert!(read.verified_history_event(&e).expect("p").is_some(), "{:?}", e.event);
+        if matches!(
+            e.event.get("op").and_then(Value::as_str),
+            Some("created" | "modified")
+        ) {
+            assert!(
+                read.verified_history_event(&e).expect("p").is_some(),
+                "{:?}",
+                e.event
+            );
         }
     }
 }
@@ -454,13 +498,48 @@ fn assert_interleaved_history(steps: Vec<Step>) {
 #[tokio::test]
 async fn a_refused_cell_is_diagnosed_and_restored_to_its_proven_prefix() {
     let cases = [
-        ("snapshot", "UPDATE _norn_fact_values SET hash = printf('%064d', 0) WHERE commit_seq = 4", 4, true),
-        ("journal", "DELETE FROM _norn_export_journal WHERE commit_seq = 4", 3, false),
-        ("receipt", "DELETE FROM _norn_receipt WHERE commit_seq = 4", 3, true),
-        ("altered-receipt", r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#, 3, true),
-        ("ledger-tail", "DELETE FROM _norn_ledger WHERE commit_seq = 4", 3, false),
-        ("altered-event", r#"UPDATE _norn_ledger SET event = replace(event, '"c"', '"z"') WHERE commit_seq = 4"#, 3, true),
-        ("all-logs", "DELETE FROM _norn_receipt WHERE commit_seq = 4; DELETE FROM _norn_ledger WHERE commit_seq = 4; DELETE FROM _norn_export_journal WHERE commit_seq = 4", 3, false),
+        (
+            "snapshot",
+            "UPDATE _norn_fact_values SET hash = printf('%064d', 0) WHERE commit_seq = 4",
+            4,
+            true,
+        ),
+        (
+            "journal",
+            "DELETE FROM _norn_export_journal WHERE commit_seq = 4",
+            3,
+            false,
+        ),
+        (
+            "receipt",
+            "DELETE FROM _norn_receipt WHERE commit_seq = 4",
+            3,
+            true,
+        ),
+        (
+            "altered-receipt",
+            r#"UPDATE _norn_receipt SET receipt = replace(receipt, '"logicalTime":22', '"logicalTime":23') WHERE commit_seq = 4"#,
+            3,
+            true,
+        ),
+        (
+            "ledger-tail",
+            "DELETE FROM _norn_ledger WHERE commit_seq = 4",
+            3,
+            false,
+        ),
+        (
+            "altered-event",
+            r#"UPDATE _norn_ledger SET event = replace(event, '"c"', '"z"') WHERE commit_seq = 4"#,
+            3,
+            true,
+        ),
+        (
+            "all-logs",
+            "DELETE FROM _norn_receipt WHERE commit_seq = 4; DELETE FROM _norn_ledger WHERE commit_seq = 4; DELETE FROM _norn_export_journal WHERE commit_seq = 4",
+            3,
+            false,
+        ),
     ];
     for (damage, stmt, journal_commits, unproven) in cases {
         refused_cell_restores(damage, stmt, journal_commits, unproven).await;
@@ -492,41 +571,78 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
     assert_eq!(diag.proven_through, 3, "{damage}");
     assert_eq!(diag.journal_commits, journal_commits, "{damage}");
     assert_eq!(
-        diag.first_unproven.as_ref().map(|e| (e.commit_seq, e.op.as_deref())),
+        diag.first_unproven
+            .as_ref()
+            .map(|e| (e.commit_seq, e.op.as_deref())),
         unproven.then_some((4, Some("created"))),
         "{damage}"
     );
-    let (target, staging) = (dir.path().join("restored.sqlite"), dir.path().join("staging"));
+    let (target, staging) = (
+        dir.path().join("restored.sqlite"),
+        dir.path().join("staging"),
+    );
     for through in [None, Some(4), Some(2)] {
-        let r = CellStore::restore_proven_prefix(&path, &target, &staging, through, StoreOptions::default()).await;
+        let r = CellStore::restore_proven_prefix(
+            &path,
+            &target,
+            &staging,
+            through,
+            StoreOptions::default(),
+        )
+        .await;
         assert!(
-            matches!(r, Err(RestoreError::PrefixNotAcknowledged { proven_through: 3, head_commit: 4 })),
+            matches!(
+                r,
+                Err(RestoreError::PrefixNotAcknowledged {
+                    proven_through: 3,
+                    head_commit: 4
+                })
+            ),
             "{through:?}: {r:?}"
         );
     }
     assert!(!target.exists() && !staging.exists(), "{damage}");
-    let restored =
-        CellStore::restore_proven_prefix(&path, &target, &staging, Some(3), StoreOptions::default())
-            .await
-            .expect("restore");
+    let restored = CellStore::restore_proven_prefix(
+        &path,
+        &target,
+        &staging,
+        Some(3),
+        StoreOptions::default(),
+    )
+    .await
+    .expect("restore");
     assert_eq!(restored.diagnosis, diag);
     assert_eq!(restored.report.ledger_head.commits, 3);
-    assert_eq!(std::fs::read(&path).expect("bytes"), before, "source is only read");
+    assert_eq!(
+        std::fs::read(&path).expect("bytes"),
+        before,
+        "source is only read"
+    );
     let read = open(&target, model).read();
     for (key, present) in [("a", true), ("b", true), ("c", false)] {
-        assert_eq!(read.object(W, ITEM, key).expect("r").is_some(), present, "{key}");
+        assert_eq!(
+            read.object(W, ITEM, key).expect("r").is_some(),
+            present,
+            "{key}"
+        );
     }
 }
 
-type ItemCell =
-    norn_cell::SqliteCell<norn_kernel::ObservationEvent, BTreeMap<String, Value>, BTreeMap<String, Value>>;
+type ItemCell = norn_cell::SqliteCell<
+    norn_kernel::ObservationEvent,
+    BTreeMap<String, Value>,
+    BTreeMap<String, Value>,
+>;
 
 fn quarantine_mix(path: &Path) -> ItemCell {
     let (model, set) = definitions_with_law(&item(&[]), "code_ok", "self.code == \"ok\"");
     let store = seeded(path, &model, &set, 10);
     let mut cell = norn_cell::SqliteCell::new(store, SCOPE, |_| BTreeMap::new()).expect("cell");
     let (large, larger) = ("x".repeat(4096), "y".repeat(8192));
-    for (n, code) in ["ok", "bad", &large, "ok", &larger, "ok"].into_iter().enumerate() {
+    for (n, code) in ["ok", "bad", &large, "ok", &larger, "ok"]
+        .into_iter()
+        .enumerate()
+    {
         capture_observed_item(&mut cell, &format!("obs-{n}"), &format!("k{n}"), code);
     }
     cell
@@ -555,7 +671,9 @@ fn evidence_sizes(path: &Path) -> (Vec<usize>, Vec<usize>) {
             .collect()
     };
     let (fb, rb) = (fact_row_bytes(), receipt_row_bytes());
-    let q1 = format!("SELECT {fb} + {rb} FROM _norn_fact_values AS f JOIN _norn_receipt AS r USING (commit_seq) WHERE f.world = ?1");
+    let q1 = format!(
+        "SELECT {fb} + {rb} FROM _norn_fact_values AS f JOIN _norn_receipt AS r USING (commit_seq) WHERE f.world = ?1"
+    );
     let q2 = format!("SELECT {rb} FROM _norn_receipt AS r WHERE r.world = ?1");
     (sizes(&q1), sizes(&q2))
 }
@@ -564,7 +682,11 @@ fn quarantine_batch(
     read: &Rd<'_>,
     rows: &[&Row],
     budgets: BatchBudgets,
-) -> (Result<Vec<bool>, CellError>, BatchFallbacks, BatchStatements) {
+) -> (
+    Result<Vec<bool>, CellError>,
+    BatchFallbacks,
+    BatchStatements,
+) {
     with_batch_budgets_charged(budgets, || read.observations_quarantined_batch(W, rows))
 }
 
@@ -592,11 +714,22 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
     assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
     let (evidence, receipts) = evidence_sizes(&path);
     let mut taken = BatchFallbacks::default();
-    let ev_b: Vec<_> = [Some(0)].into_iter().chain(evidence.into_iter().map(Some)).chain([None]).collect();
-    let rc_b: Vec<_> = [Some(0)].into_iter().chain(receipts.into_iter().map(Some)).chain([None]).collect();
+    let ev_b: Vec<_> = [Some(0)]
+        .into_iter()
+        .chain(evidence.into_iter().map(Some))
+        .chain([None])
+        .collect();
+    let rc_b: Vec<_> = [Some(0)]
+        .into_iter()
+        .chain(receipts.into_iter().map(Some))
+        .chain([None])
+        .collect();
     for &evidence_bytes in &ev_b {
         for &receipt_prefetch_bytes in &rc_b {
-            let budgets = BatchBudgets { evidence_bytes, receipt_prefetch_bytes };
+            let budgets = BatchBudgets {
+                evidence_bytes,
+                receipt_prefetch_bytes,
+            };
             let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
             assert_eq!(batch.expect("batch"), point, "{budgets:?}");
             let b = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
@@ -617,14 +750,23 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
 /// A missing or altered emitting receipt fails closed on every batch path.
 #[test]
 fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
-    let skipped = BatchFallbacks { receipt_point_reads: 1, ..BatchFallbacks::default() };
-    let lone = BatchFallbacks { budget_point_reads: 1, ..BatchFallbacks::default() };
-    let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
-    let corrupt: fn(&CellError) -> bool = |e| {
-        matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"))
+    let skipped = BatchFallbacks {
+        receipt_point_reads: 1,
+        ..BatchFallbacks::default()
     };
+    let lone = BatchFallbacks {
+        budget_point_reads: 1,
+        ..BatchFallbacks::default()
+    };
+    let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
+    let corrupt: fn(&CellError) -> bool =
+        |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
     let damages = [
-        ("DELETE FROM _norn_receipt WHERE commit_seq = ?1", skipped, unproven),
+        (
+            "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
+            skipped,
+            unproven,
+        ),
         (
             "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0",
             BatchFallbacks::default(),
@@ -638,25 +780,36 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
         let raw = rusqlite::Connection::open(&path).expect("seam");
         let q = "SELECT commit_seq FROM _norn_fact_values WHERE world = ?1 AND id = 'k0'";
         let commit: i64 = raw.query_row(q, [W], |r| r.get(0)).expect("k0");
-        assert_eq!(raw.execute(damage, [commit]).expect("tamper"), 1, "{damage}");
+        assert_eq!(
+            raw.execute(damage, [commit]).expect("tamper"),
+            1,
+            "{damage}"
+        );
         drop(raw);
         let read = cell.store().read();
         let listed = read.list(W, ITEM, 16).expect("rows");
         let rows: Vec<_> = listed.iter().collect();
         assert_eq!(rows[0].id, "k0");
-        let refused = read.observation_is_quarantined(W, rows[0]).expect_err("refuse");
+        let refused = read
+            .observation_is_quarantined(W, rows[0])
+            .expect_err("refuse");
         assert!(refusal(&refused), "{damage}: {refused:?}");
-        let skip_b = BatchBudgets { evidence_bytes: None, receipt_prefetch_bytes: Some(0) };
+        let skip_b = BatchBudgets {
+            evidence_bytes: None,
+            receipt_prefetch_bytes: Some(0),
+        };
         for (budgets, expected) in [
             (BatchBudgets::default(), production),
             (skip_b, skipped),
             (evidence_budget(Some(0)), lone),
         ] {
-            let (batch, fb) = with_batch_budgets(budgets, || {
-                read.observations_quarantined_batch(W, &rows)
-            });
+            let (batch, fb) =
+                with_batch_budgets(budgets, || read.observations_quarantined_batch(W, &rows));
             assert_eq!(fb, expected, "{damage} {budgets:?}");
-            assert!(batch.as_ref().is_err_and(refusal), "{damage} {budgets:?}: {batch:?}");
+            assert!(
+                batch.as_ref().is_err_and(refusal),
+                "{damage} {budgets:?}: {batch:?}"
+            );
         }
     }
 }
