@@ -261,7 +261,7 @@ pub struct EmbeddedOlap {
     /// `NORN_OLAP_MEMORY_LIMIT`: memory bound for embedded `DataFusion`
     /// (default `512MB`).
     pub memory_limit: Option<String>,
-    /// `NORN_OLAP_THREADS`: worker thread budget for embedded `DataFusion`
+    /// `NORN_OLAP_THREADS`: runtime workers and scan partitions for embedded `DataFusion`
     /// (default `2`).
     pub threads: Option<u32>,
 }

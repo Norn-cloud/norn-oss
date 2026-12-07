@@ -2,6 +2,7 @@
 //! integration ([`VortexDatasetTable`]) for `VTXF` Vortex files.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,16 +16,16 @@ use datafusion::arrow::array::{
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::Session;
-use datafusion::datasource::{MemTable, TableProvider, TableType};
-use datafusion::error::DataFusionError;
+use datafusion::datasource::{TableProvider, TableType};
 use datafusion::logical_expr::Expr;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::SessionContext;
 
 use super::super::{Column, ColumnKind, TableSchema, Value};
 use super::{
-    VortexColumnData, VortexColumnType, VortexError, VortexFieldMeta, VortexFooter,
-    decode_vortex_container, encode_vortex_container, parse_vortex_footer, verify_vortex_digest,
+    VORTEX_FORMAT_VERSION, VortexColumnData, VortexColumnType, VortexError, VortexFieldMeta,
+    VortexFooter, decode_vortex_container, encode_footer, encode_segment, header,
+    range_scan::{self, ManifestObject, RangeScan},
 };
 use crate::dataset_manifest::ManifestFile;
 
@@ -250,32 +251,88 @@ pub fn write_vortex_batches(
     let schema = batches
         .first()
         .map_or_else(|| table_schema_to_arrow(table), RecordBatch::schema);
-    let fields = arrow_schema_to_vortex_fields(&schema)?;
-    let mut segments = Vec::with_capacity(batches.len());
-    for batch in batches {
-        if batch.schema().fields().len() != fields.len() {
-            return Err(VortexError::CorruptContainer(
-                "batch column count differs from schema".to_owned(),
-            ));
-        }
-        segments.push(batch_to_vortex_segment(batch)?);
-    }
-    let (bytes, sha256, footer) =
-        encode_vortex_container(&table.name, &table.pin, &fields, &segments)?;
-    let mut file = std::fs::File::create(path)
+    let file = File::create(path)
         .map_err(|err| VortexError::Io(format!("create {}: {err}", path.display())))?;
-    file.write_all(&bytes)
-        .map_err(|err| VortexError::Io(format!("write {}: {err}", path.display())))?;
-    file.sync_all()
-        .map_err(|err| VortexError::Io(format!("sync {}: {err}", path.display())))?;
-    let byte_len = u64::try_from(bytes.len())
-        .map_err(|_err| VortexError::CorruptContainer("file length overflow".to_owned()))?;
+    let mut writer = VortexWriter::new(file, table, &schema)?;
+    for batch in batches {
+        writer.write(batch)?;
+    }
+    let footer = writer.finish()?;
+    let (sha256, bytes) = super::super::datafusion::file_digest(path)
+        .map_err(|error| VortexError::Io(error.to_string()))?;
     Ok(VortexWriteSummary {
         sha256,
         rows: footer.row_count,
-        bytes: byte_len,
+        bytes,
         footer,
     })
+}
+
+pub(crate) struct VortexWriter {
+    file: File,
+    footer: VortexFooter,
+    offset: u64,
+    chunks: usize,
+}
+
+impl VortexWriter {
+    pub(crate) fn new(
+        mut file: File,
+        table: &TableSchema,
+        schema: &Schema,
+    ) -> Result<Self, VortexError> {
+        let header = header();
+        file.write_all(&header)
+            .map_err(|err| VortexError::Io(err.to_string()))?;
+        Ok(Self {
+            file,
+            offset: u64::try_from(header.len()).unwrap_or(u64::MAX),
+            chunks: 0,
+            footer: VortexFooter {
+                format_version: VORTEX_FORMAT_VERSION,
+                table_name: table.name.clone(),
+                table_pin: table.pin.clone(),
+                row_count: 0,
+                fields: arrow_schema_to_vortex_fields(schema)?,
+                segments: Vec::new(),
+            },
+        })
+    }
+
+    /// Write one segment, bounding the metadata accumulated for the footer.
+    pub(crate) fn write(&mut self, batch: &RecordBatch) -> Result<(), VortexError> {
+        let schema = batch.schema();
+        if arrow_schema_to_vortex_fields(&schema)? != self.footer.fields {
+            return Err(VortexError::CorruptContainer(
+                "batch differs from the Vortex schema".to_owned(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        let data = batch_to_vortex_segment(batch)?;
+        let segment = encode_segment(&self.footer.fields, &data, self.offset, &mut bytes)?;
+        self.chunks = self.chunks.saturating_add(segment.chunks.len());
+        if self.chunks.saturating_mul(64) > super::MAX_VORTEX_FOOTER_BYTES {
+            return Err(VortexError::CorruptContainer(
+                "Vortex segment index is too large".to_owned(),
+            ));
+        }
+        self.offset = self
+            .offset
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        self.footer.row_count = self.footer.row_count.saturating_add(segment.row_count);
+        self.footer.segments.push(segment);
+        self.file
+            .write_all(&bytes)
+            .map_err(|err| VortexError::Io(err.to_string()))
+    }
+
+    pub(crate) fn finish(mut self) -> Result<VortexFooter, VortexError> {
+        self.file
+            .write_all(&encode_footer(&self.footer)?)
+            .and_then(|()| self.file.sync_all())
+            .map_err(|err| VortexError::Io(err.to_string()))?;
+        Ok(self.footer)
+    }
 }
 
 /// Read a `.vortex` (`VTXF`) file into Arrow [`RecordBatch`]es, optionally
@@ -309,7 +366,10 @@ pub fn read_vortex_batches(
     let schema = Arc::new(Schema::new(projected_fields));
     let mut batches = Vec::with_capacity(segments.len());
     for segment in segments {
-        let arrays: Vec<ArrayRef> = segment.into_iter().map(vortex_column_to_arrow).collect();
+        let arrays = segment
+            .into_iter()
+            .map(vortex_column_to_arrow)
+            .collect::<Result<Vec<_>, _>>()?;
         let batch = RecordBatch::try_new(Arc::clone(&schema), arrays)
             .map_err(|err| VortexError::CorruptContainer(format!("arrow batch decode: {err}")))?;
         batches.push(batch);
@@ -444,8 +504,8 @@ fn arrow_array_to_vortex(array: &dyn Array, name: &str) -> Result<VortexColumnDa
     )))
 }
 
-fn vortex_column_to_arrow(col: VortexColumnData) -> ArrayRef {
-    match col {
+pub(super) fn vortex_column_to_arrow(col: VortexColumnData) -> Result<ArrayRef, VortexError> {
+    let array: ArrayRef = match col {
         VortexColumnData::Utf8(values) => Arc::new(StringArray::from(values)),
         VortexColumnData::Decimal128 {
             precision,
@@ -454,23 +514,25 @@ fn vortex_column_to_arrow(col: VortexColumnData) -> ArrayRef {
         } => {
             let array = Decimal128Array::from(values)
                 .with_precision_and_scale(precision, scale)
-                .unwrap_or_else(|_err| Decimal128Array::from(Vec::<Option<i128>>::new()));
+                .map_err(|error| VortexError::CorruptContainer(error.to_string()))?;
             Arc::new(array)
         }
         VortexColumnData::Boolean(values) => Arc::new(BooleanArray::from(values)),
         VortexColumnData::Int64(values) => Arc::new(Int64Array::from(values)),
         VortexColumnData::UInt64(values) => Arc::new(UInt64Array::from(values)),
         VortexColumnData::Int32(values) => Arc::new(Int32Array::from(values)),
-    }
+    };
+    Ok(array)
 }
 
 /// A `DataFusion` [`TableProvider`] backed by one or more verified `.vortex`
 /// (`VTXF`) landed dataset files with per-column projection pushdown.
 #[derive(Debug, Clone)]
 pub struct VortexDatasetTable {
-    files: Vec<(PathBuf, Option<String>)>,
+    files: Vec<Arc<ManifestObject>>,
     schema: SchemaRef,
-    footer: VortexFooter,
+    footer: Arc<VortexFooter>,
+    scan_bytes: usize,
 }
 
 impl VortexDatasetTable {
@@ -493,42 +555,57 @@ impl VortexDatasetTable {
     /// Returns [`VortexError`] when the file list is empty, any file fails
     /// verification, or schemas disagree across files.
     pub fn open_files(files: Vec<(PathBuf, Option<String>)>) -> Result<Self, VortexError> {
-        let Some((first_path, first_sha)) = files.first() else {
-            return Err(VortexError::CorruptContainer(
-                "VortexDatasetTable requires at least one file".to_owned(),
-            ));
-        };
-        let first_bytes = std::fs::read(first_path)
-            .map_err(|err| VortexError::Io(format!("read {}: {err}", first_path.display())))?;
-        if let Some(expected) = first_sha.as_deref() {
-            let _verified = verify_vortex_digest(&first_bytes, expected)?;
+        Self::open_with_budget(files, 512 << 20)
+    }
+
+    pub(crate) fn open_with_budget(
+        files: Vec<(PathBuf, Option<String>)>,
+        scan_bytes: usize,
+    ) -> Result<Self, VortexError> {
+        let mut objects = Vec::with_capacity(files.len());
+        for (path, digest) in files {
+            if let Some(expected) = &digest {
+                range_scan::verify(&path, expected)?;
+            }
+            let footer = range_scan::open_footer(&path)?;
+            objects.push(Arc::new(ManifestObject {
+                path,
+                digest,
+                footer,
+            }));
         }
-        let footer = parse_vortex_footer(&first_bytes)?;
+        let footer = Arc::clone(
+            &objects
+                .first()
+                .ok_or_else(|| {
+                    VortexError::CorruptContainer(
+                        "Vortex scan requires at least one file".to_owned(),
+                    )
+                })?
+                .footer,
+        );
+        if objects.iter().any(|object| {
+            object.footer.fields != footer.fields
+                || object.footer.table_name != footer.table_name
+                || object.footer.table_pin != footer.table_pin
+        }) {
+            return Err(VortexError::CorruptContainer(
+                "Vortex schema or table pin differs across files".to_owned(),
+            ));
+        }
         let arrow_fields: Vec<Field> = footer.fields.iter().map(vortex_field_to_arrow).collect();
         let schema = Arc::new(Schema::new(arrow_fields));
-        for (path, expected_sha) in files.iter().skip(1) {
-            let bytes = std::fs::read(path)
-                .map_err(|err| VortexError::Io(format!("read {}: {err}", path.display())))?;
-            if let Some(expected) = expected_sha.as_deref() {
-                let _verified = verify_vortex_digest(&bytes, expected)?;
-            }
-            let other = parse_vortex_footer(&bytes)?;
-            if other.fields != footer.fields {
-                return Err(VortexError::CorruptContainer(
-                    "Vortex file schema mismatch across partition files".to_owned(),
-                ));
-            }
-        }
         Ok(Self {
-            files,
+            files: objects,
             schema,
             footer,
+            scan_bytes,
         })
     }
 
     /// Parsed footer of the primary `.vortex` file.
     #[must_use]
-    pub const fn footer(&self) -> &VortexFooter {
+    pub fn footer(&self) -> &VortexFooter {
         &self.footer
     }
 }
@@ -546,8 +623,8 @@ impl TableProvider for VortexDatasetTable {
         &'life0 self,
         state: &'life1 dyn Session,
         projection: Option<&'life2 Vec<usize>>,
-        filters: &'life3 [Expr],
-        limit: Option<usize>,
+        _filters: &'life3 [Expr],
+        _limit: Option<usize>,
     ) -> Pin<
         Box<
             dyn Future<Output = datafusion::error::Result<Arc<dyn ExecutionPlan>>>
@@ -563,21 +640,25 @@ impl TableProvider for VortexDatasetTable {
         Self: 'async_trait,
     {
         Box::pin(async move {
-            let proj_slice = projection.map(Vec::as_slice);
-            let mut projected_schema: Option<SchemaRef> = None;
-            let mut all_batches = Vec::new();
-            for (path, expected_sha) in &self.files {
-                let (schema, batches, _footer) =
-                    read_vortex_batches(path, expected_sha.as_deref(), proj_slice)
-                        .map_err(|err| DataFusionError::Execution(err.to_string()))?;
-                if projected_schema.is_none() {
-                    projected_schema = Some(schema);
+            for object in &self.files {
+                if let Some(digest) = &object.digest {
+                    range_scan::verify(&object.path, digest).map_err(|err| {
+                        datafusion::error::DataFusionError::Execution(err.to_string())
+                    })?;
                 }
-                all_batches.extend(batches);
             }
-            let schema = projected_schema.unwrap_or_else(|| Arc::clone(&self.schema));
-            let mem = MemTable::try_new(schema, vec![all_batches])?;
-            mem.scan(state, None, filters, limit).await
+            let projection = projection
+                .cloned()
+                .unwrap_or_else(|| (0..self.schema.fields().len()).collect());
+            let schema = Arc::new(self.schema.project(&projection)?);
+            let workers = state.config_options().execution.target_partitions;
+            Ok(RangeScan::plan(
+                &self.files,
+                schema,
+                projection,
+                workers,
+                self.scan_bytes,
+            ))
         })
     }
 }

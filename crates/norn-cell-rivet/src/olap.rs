@@ -184,11 +184,12 @@ mod embedded {
 
     static SHARED: Mutex<Option<Arc<EmbeddedOlap>>> = Mutex::new(None);
 
-    struct CancelOnDrop(Cancellation);
+    struct CancelOnDrop(Cancellation, tokio::task::AbortHandle);
 
     impl Drop for CancelOnDrop {
         fn drop(&mut self) {
             self.0.cancel();
+            self.1.abort();
         }
     }
 
@@ -196,8 +197,18 @@ mod embedded {
     /// credential verification and bounded analytical concurrency.
     pub struct EmbeddedOlap {
         engine: Arc<Engine>,
+        runtime: Option<tokio::runtime::Runtime>,
         permits: Arc<Semaphore>,
         tenants: Mutex<BTreeMap<TenantId, Weak<Semaphore>>>,
+    }
+
+    impl Drop for EmbeddedOlap {
+        /// The host can drop this engine on an async worker.
+        fn drop(&mut self) {
+            if let Some(runtime) = self.runtime.take() {
+                runtime.shutdown_background();
+            }
+        }
     }
 
     impl std::fmt::Debug for EmbeddedOlap {
@@ -210,11 +221,18 @@ mod embedded {
         /// Construct a new in-process `DataFusion` engine with `settings`.
         ///
         /// # Errors
-        /// The data directory cannot be created or the memory limit is invalid.
+        /// Engine initialization or analytical runtime startup fails.
         pub fn new(settings: Settings) -> Result<Self> {
+            let threads = usize::try_from(settings.threads.max(1))?;
             let engine = Engine::new(settings).context("initialize embedded DataFusion engine")?;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(threads)
+                .enable_all()
+                .build()
+                .context("start embedded analytics runtime")?;
             Ok(Self {
                 engine: Arc::new(engine),
+                runtime: Some(runtime),
                 permits: Arc::new(Semaphore::new(MAX_EMBEDDED_WORKERS)),
                 tenants: Mutex::new(BTreeMap::new()),
             })
@@ -343,23 +361,17 @@ mod embedded {
                     .await??;
             let engine = Arc::clone(&self.engine);
             let cancellation = Cancellation::default();
-            let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-            let mut worker = tokio::task::spawn_blocking(move || -> Result<T> {
+            let running = cancellation.clone();
+            let runtime = self
+                .runtime
+                .as_ref()
+                .context("analytics runtime is closed")?;
+            let worker = runtime.spawn_blocking(move || {
                 let _permits = (tenant_permit, global_permit);
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .enable_all()
-                    .build()?;
-                let _entered = runtime.enter();
-                Ok(cancellation.run(|| work(&engine, &cancellation)))
+                running.run(|| work(&engine, &running))
             });
-            match tokio::time::timeout_at(deadline, &mut worker).await {
-                Ok(result) => result?,
-                Err(elapsed) => {
-                    worker.abort();
-                    Err(elapsed.into())
-                }
-            }
+            let _cancel_on_drop = CancelOnDrop(cancellation, worker.abort_handle());
+            Ok(tokio::time::timeout_at(deadline, worker).await??)
         }
     }
 

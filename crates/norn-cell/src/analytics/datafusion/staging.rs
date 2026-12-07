@@ -16,10 +16,12 @@ use std::time::Instant;
 
 use datafusion::arrow::array::{ArrayRef, BooleanArray, StringArray, UInt64Array};
 use datafusion::arrow::datatypes::{DataType, Field, SchemaRef};
+use datafusion::arrow::record_batch::RecordBatch;
 
+use super::super::vortex_format::table::VortexWriter;
 use super::super::{
-    ColumnKind, LoadRequest, LoadResponse, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED, RESIDUE_PAGE_ROWS,
-    RuleCheck, RuleCount, TableSchema, ValidRange,
+    ColumnKind, ColumnarFormat, LoadRequest, LoadResponse, MAX_RESIDUE_PAGES, RESIDUE_EXCEEDED,
+    RESIDUE_PAGE_ROWS, RuleCheck, RuleCount, TableSchema, ValidRange,
 };
 use super::columnar::{self, Sink};
 use super::files::{self, Caps, SourceRow};
@@ -381,22 +383,41 @@ pub(super) fn finish(
     staged: &Staged,
     data: &Path,
     held: &Path,
+    format: ColumnarFormat,
 ) -> Outcome<Written> {
     let table = &staged.table;
     let schema = data_schema(table);
-    let mut sink = Sink::create(data, &schema)?;
     let mut ranges = Ranges::default();
     let meter = files::Meter::new(Caps::of(engine.memory));
     let back = super::merge::held_back(&staged.findings, engine.memory)?;
-    super::merge::trusted(&staged.typed, &back, &meter, &mut sink, &mut |batch| {
-        for (index, column) in table.columns.iter().enumerate() {
-            if matches!(column.kind, ColumnKind::Timestamp | ColumnKind::Date) {
-                ranges.absorb(index, &columnar::column_cells(batch, column)?);
+    let mut write_trusted = |sink: &mut dyn FnMut(&RecordBatch) -> Outcome<()>| {
+        super::merge::trusted(&staged.typed, &back, &meter, &mut |batch| {
+            for (index, column) in table.columns.iter().enumerate() {
+                if matches!(column.kind, ColumnKind::Timestamp | ColumnKind::Date) {
+                    ranges.absorb(index, &columnar::column_cells(batch, column)?);
+                }
             }
+            sink(batch)
+        })
+    };
+    let data_rows = match format {
+        ColumnarFormat::Parquet => {
+            let mut sink = Sink::create(data, &schema)?;
+            write_trusted(&mut |batch| sink.write_named(batch))?;
+            sink.finish()?
         }
-        Ok(())
-    })?;
-    let data_rows = sink.finish()?;
+        ColumnarFormat::Vortex => {
+            let failed =
+                |error: super::super::vortex_format::VortexError| engine_error(error.to_string());
+            let file = super::catalog::create_new(data)?;
+            let mut sink = VortexWriter::new(file, table, &schema).map_err(failed)?;
+            write_trusted(&mut |batch| {
+                sink.write(&columnar::project_named(&schema, batch)?)
+                    .map_err(failed)
+            })?;
+            sink.finish().map_err(failed)?.row_count
+        }
+    };
     let mut sink = Sink::create(held, &held_schema(table))?;
     let mut parts = vec![staged.typing.clone()];
     parts.extend(staged.findings.iter().cloned());

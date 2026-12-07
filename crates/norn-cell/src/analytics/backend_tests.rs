@@ -105,11 +105,6 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
         f(&mut p);
         p
     };
-    let snapshot = |f: fn(&mut ReadSnapshot)| {
-        let mut p = exact.clone();
-        f(&mut p.snapshot);
-        p
-    };
     let mirror_field = |f: fn(&mut String, &mut u64, &mut String, &mut String)| {
         let mut p = exact.clone();
         if let ReadSnapshot::Mirror {
@@ -132,8 +127,8 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
         mirror_field(|_, frontier, _, _| *frontier = u64::MAX),
         mirror_field(|_, _, model, _| *model = "another model".into()),
         mirror_field(|_, _, _, schema| *schema = "another schema".into()),
-        snapshot(|s| {
-            *s = ReadSnapshot::Dataset {
+        edit(|p| {
+            p.snapshot = ReadSnapshot::Dataset {
                 table: "demo.Order".into(),
                 load: "load-1".into(),
             }

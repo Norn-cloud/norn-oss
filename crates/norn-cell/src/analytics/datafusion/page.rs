@@ -291,7 +291,7 @@ pub(super) fn page(
         .collect::<Outcome<Vec<_>>>()?;
     let ordering = order(&input.table, request)?;
     scan::run(async {
-        let mut frame = input.frame(&ctx).await?;
+        let mut frame = input.frame(&ctx, engine.memory).await?;
         if !request.ids.is_empty() {
             frame = df(frame.filter(col(":id").in_list(
                 request.ids.iter().map(|id| lit(id.as_str())).collect(),
@@ -371,7 +371,10 @@ pub(super) fn export(
         usize::try_from(engine.settings.threads).unwrap_or(1),
     );
     let written = scan::run(async {
-        let frame = df(input.frame(&ctx).await?.select(projection(&columns)))?;
+        let frame = df(input
+            .frame(&ctx, engine.memory)
+            .await?
+            .select(projection(&columns)))?;
         let frame = df(frame.sort(vec![col(":id").sort(true, false)]))?;
         let mut stream = df(frame.execute_stream().await)?;
         let mut writer =

@@ -129,22 +129,34 @@ fn names(files: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-pub(super) async fn read_files(ctx: &SessionContext, files: &[PathBuf]) -> Outcome<DataFrame> {
-    let all_vortex = files
+pub(super) async fn read_files(
+    ctx: &SessionContext,
+    files: &[PathBuf],
+    memory: usize,
+) -> Outcome<DataFrame> {
+    let (vortex, parquet): (Vec<_>, Vec<_>) = files
         .iter()
-        .all(|path| path.extension().is_some_and(|ext| ext == "vortex"));
-    if all_vortex {
-        let entries: Vec<(PathBuf, Option<String>)> =
-            files.iter().map(|path| (path.clone(), None)).collect();
-        let table = super::super::vortex_format::VortexDatasetTable::open_files(entries)
-            .map_err(|err| engine_error(err.to_string()))?;
-        let provider: Arc<dyn datafusion::datasource::TableProvider> = Arc::new(table);
-        return super::df(ctx.read_table(provider));
+        .cloned()
+        .partition(|path| path.extension().is_some_and(|ext| ext == "vortex"));
+    if vortex.is_empty() {
+        return super::df(
+            ctx.read_parquet(names(&parquet), ParquetReadOptions::default())
+                .await,
+        );
     }
-    super::df(
-        ctx.read_parquet(names(files), ParquetReadOptions::default())
+    let entries = vortex.into_iter().map(|path| (path, None)).collect();
+    let table = super::super::vortex_format::VortexDatasetTable::open_with_budget(entries, memory)
+        .map_err(|err| engine_error(err.to_string()))?;
+    let provider: Arc<dyn datafusion::datasource::TableProvider> = Arc::new(table);
+    let vortex = super::df(ctx.read_table(provider))?;
+    if parquet.is_empty() {
+        return Ok(vortex);
+    }
+    let parquet = super::df(
+        ctx.read_parquet(names(&parquet), ParquetReadOptions::default())
             .await,
-    )
+    )?;
+    super::df(parquet.union(vortex))
 }
 
 pub(super) fn run<F, T>(work: F) -> Outcome<T>
@@ -183,7 +195,7 @@ where
     })
 }
 
-async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
+async fn frame(ctx: &SessionContext, plan: Plan, memory: usize) -> Outcome<Option<DataFrame>> {
     Ok(match plan {
         Plan::Scan {
             files,
@@ -194,7 +206,7 @@ async fn frame(ctx: &SessionContext, plan: Plan) -> Outcome<Option<DataFrame>> {
             if files.is_empty() {
                 return Ok(None);
             }
-            let mut frame = read_files(ctx, &files).await?;
+            let mut frame = read_files(ctx, &files, memory).await?;
             if let Some(filter) = filter {
                 frame = super::df(frame.filter(filter))?;
             }
@@ -228,7 +240,7 @@ pub(super) fn stream(
     let ctx = context(tenant, threads);
     let plan = resolve(tenant, plan)?;
     run(async move {
-        let Some(frame) = frame(&ctx, plan).await? else {
+        let Some(frame) = frame(&ctx, plan, memory).await? else {
             return Ok(());
         };
         let mut stream = super::df(frame.execute_stream().await)?;

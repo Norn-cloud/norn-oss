@@ -52,6 +52,24 @@ pub(super) fn decode_column_chunk(
     row_count: usize,
     null_count: u64,
 ) -> Result<VortexColumnData, VortexError> {
+    decode_column_chunk_bounded(
+        slice,
+        column_type,
+        encoding,
+        row_count,
+        null_count,
+        usize::MAX,
+    )
+}
+
+pub(super) fn decode_column_chunk_bounded(
+    slice: &[u8],
+    column_type: &VortexColumnType,
+    encoding: VortexEncoding,
+    row_count: usize,
+    null_count: u64,
+    text_budget: usize,
+) -> Result<VortexColumnData, VortexError> {
     let mut cursor = Cursor::new(slice);
     let validity = if null_count > 0 {
         let bitmap = cursor.take(row_count.div_ceil(8))?;
@@ -66,7 +84,7 @@ pub(super) fn decode_column_chunk(
 
     match column_type {
         VortexColumnType::Utf8 => {
-            let present = decode_utf8_values(&mut cursor, encoding, present_count)?;
+            let present = decode_utf8_values(&mut cursor, encoding, present_count, text_budget)?;
             Ok(VortexColumnData::Utf8(merge_nulls(
                 validity.as_deref(),
                 present,
@@ -529,6 +547,11 @@ fn decode_runs<'a, T: Copy>(
         let value = read_item(cursor)?;
         let len = usize::try_from(cursor.read_u32()?)
             .map_err(|_err| VortexError::CorruptContainer("run length".to_owned()))?;
+        if len > count.saturating_sub(out.len()) {
+            return Err(VortexError::CorruptContainer(
+                "run exceeds row count".to_owned(),
+            ));
+        }
         for _ in 0..len {
             out.push(value);
         }
@@ -540,9 +563,15 @@ fn decode_dict<'a, T: Clone>(
     cursor: &mut Cursor<'a>,
     count: usize,
     mut read_entry: impl FnMut(&mut Cursor<'a>) -> Result<T, VortexError>,
+    mut charge: impl FnMut(&T) -> Result<(), VortexError>,
 ) -> Result<Vec<T>, VortexError> {
     let dict_len = usize::try_from(cursor.read_u32()?)
         .map_err(|_err| VortexError::CorruptContainer("dictionary length".to_owned()))?;
+    if dict_len > count || dict_len > cursor.remaining().len() {
+        return Err(VortexError::CorruptContainer(
+            "invalid dictionary length".to_owned(),
+        ));
+    }
     let mut dict = Vec::with_capacity(dict_len);
     for _ in 0..dict_len {
         dict.push(read_entry(cursor)?);
@@ -554,9 +583,11 @@ fn decode_dict<'a, T: Clone>(
         .map(|code| {
             let idx = usize::try_from(code)
                 .map_err(|_err| VortexError::CorruptContainer("dictionary code".to_owned()))?;
-            dict.get(idx).cloned().ok_or_else(|| {
+            let value = dict.get(idx).ok_or_else(|| {
                 VortexError::CorruptContainer("dictionary code out of bounds".to_owned())
-            })
+            })?;
+            charge(value)?;
+            Ok(value.clone())
         })
         .collect()
 }
@@ -573,10 +604,23 @@ fn decode_utf8_values(
     cursor: &mut Cursor<'_>,
     encoding: VortexEncoding,
     count: usize,
+    mut bytes: usize,
 ) -> Result<Vec<String>, VortexError> {
+    let mut charge = |value: &String| {
+        bytes = bytes.checked_sub(value.len()).ok_or_else(|| {
+            VortexError::CorruptContainer("decoded text exceeds the scan budget".to_owned())
+        })?;
+        Ok(())
+    };
     match encoding {
-        VortexEncoding::Plain => (0..count).map(|_| read_utf8(cursor)).collect(),
-        VortexEncoding::Dictionary => decode_dict(cursor, count, read_utf8),
+        VortexEncoding::Plain => (0..count)
+            .map(|_| {
+                let value = read_utf8(cursor)?;
+                charge(&value)?;
+                Ok(value)
+            })
+            .collect(),
+        VortexEncoding::Dictionary => decode_dict(cursor, count, read_utf8, charge),
         VortexEncoding::Rle | VortexEncoding::BitPacked => Err(VortexError::CorruptContainer(
             "unsupported encoding for UTF-8 column".to_owned(),
         )),
@@ -591,7 +635,7 @@ fn decode_i128_values(
     match encoding {
         VortexEncoding::Plain => (0..count).map(|_| cursor.read_i128()).collect(),
         VortexEncoding::Rle => decode_runs(cursor, count, Cursor::read_i128),
-        VortexEncoding::Dictionary => decode_dict(cursor, count, Cursor::read_i128),
+        VortexEncoding::Dictionary => decode_dict(cursor, count, Cursor::read_i128, |_| Ok(())),
         VortexEncoding::BitPacked => Err(VortexError::CorruptContainer(
             "unsupported encoding for Decimal128 column".to_owned(),
         )),
