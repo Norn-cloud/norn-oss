@@ -89,7 +89,7 @@ impl Markers {
             syn::Expr::MethodCall(expr)
                 if matches!(
                     expr.method.to_string().as_str(),
-                    "iter" | "iter_mut" | "into_iter"
+                    "iter" | "iter_mut" | "into_iter" | "copied" | "cloned"
                 ) =>
             {
                 self.is_table(&expr.receiver)

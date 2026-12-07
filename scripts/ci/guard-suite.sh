@@ -51,6 +51,7 @@ if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
 fi
 workspace_status=0
 "$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
+"$norn_guard" report --root "$PWD" --base "$base_sha" --tests || workspace_status=$?
 
 if [[ $scope == affected ]]; then
   merge_base=$(git merge-base "$base_sha" "$head_sha")
