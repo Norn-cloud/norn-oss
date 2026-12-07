@@ -7,10 +7,12 @@ production dependencies downstream and one dev-dependency hop, and a shared Rust
 selects every crate.
 """
 
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -194,6 +196,60 @@ class AffectedTests(unittest.TestCase):
         )
         self.assertEqual(affected.cargo_args("norn-cell", self.root, shard="shard-2"), [])
 
+    def test_is_docs_only_accepts_markdown_docs_and_rejects_code_or_ci_files(self):
+        self.assertTrue(affected.is_docs_only(["README.md"]))
+        self.assertTrue(affected.is_docs_only(["README.md", "docs/guide.md", "docs/nested/overview.md"]))
+        self.assertTrue(affected.is_docs_only(["crates/norn-ir/README.md"]))
+        self.assertFalse(affected.is_docs_only([]))
+        for non_doc in (
+            "crates/norn-ir/src/lib.rs",
+            "packages/norn-sdk/src/index.ts",
+            ".github/workflows/ci.yml",
+            "moon.yml",
+            "package.json",
+            "scripts/ci/guard-suite.sh",
+            "Cargo.toml",
+            "crates/norn-skeleton-guard/README.md",
+            "scripts/README.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".moon/README.md",
+        ):
+            with self.subTest(non_doc=non_doc):
+                self.assertFalse(affected.is_docs_only(["README.md", non_doc]))
+
+    def test_docs_only_respects_scope_and_git_diff(self):
+        repo = self.root / "git-repo"
+        repo.mkdir()
+        git_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        subprocess.run(["git", "init", "-q"], cwd=repo, env=git_env, check=True)
+        (repo / "README.md").write_text("# Base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=repo, env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=git_env, check=True)
+        base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, check=True,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+        (repo / "docs").mkdir()
+        (repo / "docs" / "intro.md").write_text("# Intro\n", encoding="utf-8")
+        subprocess.run(["git", "add", "docs/intro.md"], cwd=repo, env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "docs"], cwd=repo, env=git_env, check=True)
+
+        with mock.patch.dict(os.environ, {"NORN_CI_SCOPE": "full", "NORN_CI_BASE": base}, clear=False):
+            self.assertFalse(affected.docs_only(repo))
+        with mock.patch.dict(os.environ, {"NORN_CI_SCOPE": "affected", "NORN_CI_BASE": base}, clear=False):
+            self.assertTrue(affected.docs_only(repo))
+
+        (repo / "lib.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "lib.rs"], cwd=repo, env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "code"], cwd=repo, env=git_env, check=True)
+        with mock.patch.dict(os.environ, {"NORN_CI_SCOPE": "affected", "NORN_CI_BASE": base}, clear=False):
+            self.assertFalse(affected.docs_only(repo))
+
 
 class WorkflowTests(unittest.TestCase):
     @classmethod
@@ -238,6 +294,28 @@ class WorkflowTests(unittest.TestCase):
         }
         self.assertIn("crates/norn-skeleton-guard/target", cache_paths)
         self.assertIn("~/.cargo/registry/cache", cache_paths)
+
+    def test_docs_only_fast_path_skips_heavy_core_steps(self):
+        self.assertEqual(self.jobs["plan"]["outputs"]["docs_only"], "${{ steps.plan.outputs.docs_only }}")
+        steps = self.jobs["core"]["steps"]
+        skipped_names = {
+            "Install the pinned Rust toolchain",
+            "Install checksum-pinned Moon",
+            "Fingerprint the native toolchain",
+            "Restore Moon task cache",
+            "Restore the skeleton guard build",
+            "Run the core task group",
+        }
+        for step in steps:
+            name = step.get("name", "")
+            uses = step.get("uses", "").split("@")[0]
+            if name in skipped_names or uses in {"oven-sh/setup-bun", "taiki-e/install-action"}:
+                self.assertEqual(step.get("if"), "${{ needs.plan.outputs.docs_only != 'true' }}", name or uses)
+        docs_steps = [step for step in steps if step.get("if") == "${{ needs.plan.outputs.docs_only == 'true' }}"]
+        self.assertTrue(docs_steps)
+        run_scripts = "\n".join(step.get("run", "") for step in docs_steps)
+        self.assertIn("bash scripts/ci/secret-scan.sh", run_scripts)
+        self.assertIn("--no-cargo", run_scripts)
 
     def test_features_mode_inputs_isolate_pr_and_full_cache_keys(self):
         root_moon = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))
