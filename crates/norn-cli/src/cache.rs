@@ -1,11 +1,12 @@
 //! Best-effort, invocation-scoped cache shared by CLI processes and worktrees.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use clap::Args;
@@ -28,8 +29,8 @@ pub(crate) struct CacheArgs {
 
 struct Invocation {
     args: CacheArgs,
-    cache: OnceCell<Option<Cache>>,
-    stages: Option<BTreeMap<&'static str, StageStats>>,
+    cache: OnceLock<Option<Cache>>,
+    stages: Option<Mutex<BTreeMap<&'static str, StageStats>>>,
 }
 
 #[derive(Default)]
@@ -40,25 +41,48 @@ struct StageStats {
 }
 
 thread_local! {
-    static INVOCATION: RefCell<Option<Invocation>> = const { RefCell::new(None) };
+    static INVOCATION: RefCell<Context> = const { RefCell::new(Context(None)) };
+}
+
+#[derive(Clone)]
+pub(crate) struct Context(Option<Arc<Invocation>>);
+
+impl Context {
+    pub(crate) fn current() -> Self {
+        INVOCATION.with_borrow(Clone::clone)
+    }
+
+    pub(crate) fn run<T>(&self, work: impl FnOnce() -> T) -> T {
+        struct Restore(Context);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                INVOCATION.with_borrow_mut(|current| std::mem::swap(current, &mut self.0));
+            }
+        }
+        let _restore = Restore(INVOCATION.replace(self.clone()));
+        work()
+    }
 }
 
 pub(crate) fn begin(args: CacheArgs, timings: bool) {
-    let stages = (timings || enabled("NORN_TIMINGS")).then(BTreeMap::new);
-    INVOCATION.with_borrow_mut(|current| {
-        *current = Some(Invocation {
-            args,
-            cache: OnceCell::new(),
-            stages,
-        });
-    });
+    INVOCATION.replace(Context(Some(Arc::new(Invocation {
+        args,
+        cache: OnceLock::new(),
+        stages: (timings || enabled("NORN_TIMINGS")).then(Mutex::default),
+    }))));
 }
 
 pub(crate) fn finish() {
-    let invocation = INVOCATION.with_borrow_mut(Option::take);
-    if let Some(stages) = invocation.and_then(|invocation| invocation.stages) {
+    let Context(invocation) = INVOCATION.replace(Context(None));
+    if let Some(stages) = invocation
+        .as_ref()
+        .and_then(|current| current.stages.as_ref())
+    {
+        let stages = stages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stderr = io::stderr().lock();
-        for (stage, stats) in stages {
+        for (stage, stats) in stages.iter() {
             let _written = writeln!(
                 stderr,
                 "timings {stage}: {:.3}ms (hits={} misses={})",
@@ -75,8 +99,15 @@ fn enabled(name: &str) -> bool {
 }
 
 fn stats(stage: &'static str, update: impl FnOnce(&mut StageStats)) {
-    INVOCATION.with_borrow_mut(|current| {
-        if let Some(stages) = current.as_mut().and_then(|current| current.stages.as_mut()) {
+    INVOCATION.with_borrow(|current| {
+        if let Some(stages) = current
+            .0
+            .as_ref()
+            .and_then(|current| current.stages.as_ref())
+        {
+            let mut stages = stages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             update(stages.entry(stage).or_default());
         }
     });
@@ -90,8 +121,9 @@ pub(crate) struct Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if let Some(start) = self.start {
+            let elapsed = start.elapsed();
             stats(self.name, |stats| {
-                stats.elapsed = stats.elapsed.saturating_add(start.elapsed());
+                stats.elapsed = stats.elapsed.saturating_add(elapsed);
             });
         }
     }
@@ -100,6 +132,7 @@ impl Drop for Stage {
 pub(crate) fn stage(name: &'static str) -> Stage {
     let active = INVOCATION.with_borrow(|current| {
         current
+            .0
             .as_ref()
             .is_some_and(|current| current.stages.is_some())
     });
@@ -194,7 +227,7 @@ pub(crate) fn active() -> bool {
 
 fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {
     INVOCATION.with_borrow(|current| {
-        let current = current.as_ref()?;
+        let current = current.0.as_ref()?;
         current
             .cache
             .get_or_init(|| Cache::new(&current.args))
@@ -203,6 +236,7 @@ fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {
     })
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Entry {
     path: PathBuf,
     stage: &'static str,
@@ -312,6 +346,7 @@ where
 
 static SNAPSHOT_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct SnapshotEntry {
     meta: Entry,
     sqlite_path: PathBuf,

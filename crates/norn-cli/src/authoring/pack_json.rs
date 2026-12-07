@@ -30,8 +30,8 @@ use super::trusted_dir::{
     read_files_in_pinned_subdirs,
 };
 use super::ts::{
-    MountedTsContext, TsClosureInputs, is_ts_support_file, mount_single_file_closure,
-    mount_ts_closure, normalize_lexical_relative,
+    MountedTsContext, TsClosureInputs, is_ts_support_file, normalize_lexical_relative,
+    prepare_single_file_closure, prepare_ts_closure,
 };
 use super::{AuthoringFailure, CommandOutput, CompileArgs};
 
@@ -245,7 +245,7 @@ fn mount_explicit_modules(
         subdir_files: Vec::new(),
         package_hint_path: base_dir.display_path(),
     };
-    let mounted = mount_ts_closure(
+    let mounted = prepare_ts_closure(
         &base_dir,
         inputs,
         args.scope.tool_root.as_deref(),
@@ -312,7 +312,7 @@ fn mount_directory_target(
         subdir_files,
         package_hint_path: root_dir.display_path(),
     };
-    let mounted = mount_ts_closure(
+    let mounted = prepare_ts_closure(
         root_dir,
         inputs,
         args.scope.tool_root.as_deref(),
@@ -356,7 +356,7 @@ fn mount_target_context(
                 .source_path
                 .clone()
                 .unwrap_or_else(|| file.clone());
-            let mounted = mount_single_file_closure(
+            let mounted = prepare_single_file_closure(
                 &parent_dir,
                 &file_name,
                 &display_path,
@@ -698,10 +698,13 @@ fn compile_pack_json_inner(
 ) -> Result<(String, bool), AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let base_scope = default_scope(args)?;
-    let (mounted, envelopes) = mount_target_context(args, &base_scope, boundary_root, &mut budget)?;
-    let key = mounted.closure_hash.as_ref().and_then(|closure| {
-        let options = (
-            closure,
+    let (mut mounted, envelopes) =
+        mount_target_context(args, &base_scope, boundary_root, &mut budget)?;
+    let _stage = crate::cache::stage("ts_pack_compile");
+    let cached = mounted.compile_cache(
+        "ts_pack_compile",
+        boundary_root,
+        (
             &envelopes,
             &mounted.source_paths,
             &base_scope,
@@ -713,14 +716,17 @@ fn compile_pack_json_inner(
             args.scope.forbid_unsafe_zen,
             args.allow_empty,
             args.max_expansion_work,
-        );
-        serde_json::to_string(&options).ok()
-    });
-    crate::cache::report(
-        "ts_pack_compile",
-        || key,
-        || compile_mounted_pack(args, &base_scope, mounted, &envelopes, &mut budget),
-    )
+        ),
+    );
+    if let Some(output) = cached.as_ref().and_then(super::ts::TsCompileCache::read) {
+        return Ok(output);
+    }
+    let entry = mounted.mount_for_compile(boundary_root, cached)?;
+    let output = compile_mounted_pack(args, &base_scope, mounted, &envelopes, &mut budget)?;
+    if let Some(entry) = entry {
+        entry.write(&output);
+    }
+    Ok(output)
 }
 
 fn compile_mounted_pack(

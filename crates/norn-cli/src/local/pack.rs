@@ -37,7 +37,7 @@ impl From<AuthoringFailure> for PackLoadError {
 }
 
 /// Selection of an app pack input: compiled authoring sources or JSON artifacts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PackInput {
     Source(PathBuf),
     Artifacts(PathBuf),
