@@ -43,14 +43,15 @@ fn privacy_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/privacy/artifacts")
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "generated-artifact fixtures panic with full context"
-)]
+#[track_caller]
+fn ok<T, E: std::fmt::Debug>(res: Result<T, E>) -> T {
+    res.unwrap_or_else(|e| unreachable!("{e:?}"))
+}
+
 fn decode(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
     values
         .into_iter()
-        .map(|value| serde_json::from_value(value).expect("artifact envelope decodes"))
+        .map(|v| ok(serde_json::from_value(v)))
         .collect()
 }
 
@@ -71,17 +72,9 @@ fn check(base: Vec<Value>, candidates: Vec<Value>) -> Vec<String> {
 }
 
 fn generated() -> Vec<Value> {
-    generator::artifacts()
-        .into_iter()
-        .map(|(_, value)| value)
-        .collect()
+    generator::artifacts().into_iter().map(|(_, v)| v).collect()
 }
 
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
     for (file, value) in generator::artifacts() {
@@ -105,47 +98,35 @@ fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
     }
 }
 
-/// Every committed JSON artifact in `dir` except `exclude_file`.
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "generated-artifact fixtures panic with full context"
-)]
-fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("{} readable: {error}", dir.display()))
-        .map(|entry| entry.expect("entry").path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "json")
-                && path.file_name().is_some_and(|name| name != exclude_file)
+fn dir_json_paths(dir: &Path, exclude_file: &str) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = ok(fs::read_dir(dir))
+        .map(|entry| ok(entry).path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "json")
+                && p.file_name().is_some_and(|n| n != exclude_file)
         })
         .collect();
     paths.sort();
     paths
+}
+
+/// Every committed JSON artifact in `dir` except `exclude_file`.
+fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
+    dir_json_paths(dir, exclude_file)
         .iter()
-        .map(|path| {
-            serde_json::from_str(&fs::read_to_string(path).expect("artifact"))
-                .expect("artifact envelope")
-        })
+        .map(|p| ok(serde_json::from_str(&ok(fs::read_to_string(p)))))
         .collect()
 }
 
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     let path = dir.join(pin_file);
     if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-        let text = serde_json::to_string_pretty(value).expect("serializes");
-        fs::write(&path, format!("{text}\n")).expect("regenerate");
+        ok(fs::write(
+            &path,
+            format!("{}\n", ok(serde_json::to_string_pretty(value))),
+        ));
     }
-    let committed: Value = serde_json::from_str(
-        &fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{pin_file} missing at {}: {error}", path.display())),
-    )
-    .expect("pin JSON");
+    let committed: Value = ok(serde_json::from_str(&ok(fs::read_to_string(&path))));
     assert_eq!(
         &committed,
         value,
@@ -154,102 +135,98 @@ fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     );
 }
 
+type PinSpec = (
+    PathBuf,
+    &'static str,
+    PathBuf,
+    &'static str,
+    fn(&[ArtifactEnvelope]) -> Value,
+);
+
 /// PROFILE-PIN-1: the generated profile pins cover exactly their committed artifacts.
 #[test]
 fn committed_core_profile_pins_every_core_artifact() {
-    let core = core_dir();
-    let core_members = dir_members(&core, generator::CORE_PROFILE_FILE);
-    assert_committed_pin(
-        &core,
-        generator::CORE_PROFILE_FILE,
-        &generator::core_profile(&core_members),
-    );
-
-    let rea = pack_dir("rea");
-    let rea_members = dir_members(&rea, generator::REA_PROFILE_FILE);
-    assert_committed_pin(
-        &rea,
-        generator::REA_PROFILE_FILE,
-        &generator::rea_profile(&rea_members),
-    );
-
-    let place = pack_dir("place");
-    let place_members = dir_members(&place, generator::PLACE_PROFILE_FILE);
-    assert_committed_pin(
-        &place,
-        generator::PLACE_PROFILE_FILE,
-        &generator::place_profile(&place_members),
-    );
-
-    let time = pack_dir("time");
-    let time_members = dir_members(&time, generator::TIME_PROFILE_FILE);
-    assert_committed_pin(
-        &time,
-        generator::TIME_PROFILE_FILE,
-        &generator::time_profile(&time_members),
-    );
-
-    assert_committed_pin(
-        &profile_dir("roles"),
-        generator::ROLES_PROFILE_FILE,
-        &generator::roles_profile(&dir_members(&pack_dir("org"), "")),
-    );
-    assert_committed_pin(
-        &profile_dir("lineage"),
-        generator::LINEAGE_PROFILE_FILE,
-        &generator::lineage_profile(&dir_members(&pack_dir("data"), "")),
-    );
+    let pins: [PinSpec; 6] = [
+        (
+            core_dir(),
+            generator::CORE_PROFILE_FILE,
+            core_dir(),
+            generator::CORE_PROFILE_FILE,
+            generator::core_profile,
+        ),
+        (
+            pack_dir("rea"),
+            generator::REA_PROFILE_FILE,
+            pack_dir("rea"),
+            generator::REA_PROFILE_FILE,
+            generator::rea_profile,
+        ),
+        (
+            pack_dir("place"),
+            generator::PLACE_PROFILE_FILE,
+            pack_dir("place"),
+            generator::PLACE_PROFILE_FILE,
+            generator::place_profile,
+        ),
+        (
+            pack_dir("time"),
+            generator::TIME_PROFILE_FILE,
+            pack_dir("time"),
+            generator::TIME_PROFILE_FILE,
+            generator::time_profile,
+        ),
+        (
+            profile_dir("roles"),
+            generator::ROLES_PROFILE_FILE,
+            pack_dir("org"),
+            "",
+            generator::roles_profile,
+        ),
+        (
+            profile_dir("lineage"),
+            generator::LINEAGE_PROFILE_FILE,
+            pack_dir("data"),
+            "",
+            generator::lineage_profile,
+        ),
+    ];
+    for (pin_dir, pin_file, src_dir, exclude, build) in pins {
+        assert_committed_pin(&pin_dir, pin_file, &build(&dir_members(&src_dir, exclude)));
+    }
 }
 
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 fn load_dir_values(dir: &Path) -> Vec<Value> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("{} readable: {error}", dir.display()))
-        .map(|entry| entry.expect("entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    paths.sort();
-    paths
+    dir_json_paths(dir, "")
         .iter()
-        .map(|path| serde_json::from_str(&fs::read_to_string(path).expect("json")).expect("value"))
+        .map(|p| ok(serde_json::from_str(&ok(fs::read_to_string(p)))))
         .collect()
+}
+
+fn core_base() -> Vec<Value> {
+    let mut base = privacy_base();
+    base.extend(load_dir_values(&core_dir()));
+    base
+}
+
+fn rea_base() -> Vec<Value> {
+    let mut base = core_base();
+    base.extend(load_dir_values(&pack_dir("rea")));
+    base
 }
 
 fn privacy_base() -> Vec<Value> {
     let mut base = load_dir_values(&privacy_dir());
-    let marking = |id: &str, label: &str| {
-        json!({
-            "id": id,
-            "label": label,
-            "severity": "high",
-            "category": id,
-            "mask": { "kind": "redacted" }
-        })
-    };
+    let m = |id: &str, label: &str| json!({"id": id, "label": label, "severity": "high", "category": id, "mask": {"kind": "redacted"}});
     base.push(json!({
-        "irVersion": "0.1",
-        "artifactId": "constitution.markings.entity",
-        "kind": "entity",
-        "namespace": "constitution",
-        "name": "Constitution markings",
-        "version": "0.1.0",
-        "lifecycle": "active",
-        "scope": {},
-        "dependencies": [],
-        "provenance": { "source": "system" },
-        "payload": {
-            "entityVersion": "2.0",
-            "markings": [
-                marking("pii.financial", "Financial PII"),
-                marking("pii.personal", "Personal PII"),
-                marking("pii.health", "Health PII"),
-                marking("confidential.finance", "Confidential finance")
-            ]
-        }
+        "irVersion": "0.1", "artifactId": "constitution.markings.entity", "kind": "entity",
+        "namespace": "constitution", "name": "Constitution markings", "version": "0.1.0",
+        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": {"source": "system"},
+        "payload": { "entityVersion": "2.0", "markings": [
+            m("pii.financial", "Financial PII"),
+            m("pii.personal", "Personal PII"),
+            m("pii.health", "Health PII"),
+            m("confidential.finance", "Confidential finance")
+        ]}
     }));
     base
 }
@@ -261,33 +238,25 @@ fn registry_core_admits_standalone_with_zero_errors() {
     assert_eq!(
         errors,
         Vec::<String>::new(),
-        "domain-neutral registry/core must admit standalone with zero errors: {errors:#?}"
+        "registry/core errors: {errors:#?}"
     );
 }
 
 /// L2 REA profile (#1237, #1949): admits cleanly over domain-neutral core and
 /// exports duality, participation, and conversion laws via `rea.profile`.
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
-    let mut base = privacy_base();
-    base.extend(load_dir_values(&core_dir()));
     let rea = load_dir_values(&pack_dir("rea"));
-    let errors = check(base, rea.clone());
+    let errors = check(core_base(), rea.clone());
     assert_eq!(
         errors,
         Vec::<String>::new(),
-        "L2 REA profile must admit cleanly over domain-neutral core: {errors:#?}"
+        "L2 REA profile errors: {errors:#?}"
     );
-
     let pin = rea
         .iter()
         .find(|v| v["artifactId"] == "rea.profile")
-        .expect("rea.profile present");
+        .expect("rea.profile");
     let exported: BTreeSet<&str> = pin["payload"]["extensions"]["norn.profile/1.0.0"]["laws"]
         .as_array()
         .expect("laws array")
@@ -328,9 +297,7 @@ fn bypass_duality_law() -> Value {
 
 #[test]
 fn rea_profile_enforces_duality_participation_and_conversion() {
-    let mut base = privacy_base();
-    base.extend(load_dir_values(&core_dir()));
-    base.extend(load_dir_values(&pack_dir("rea")));
+    let base = rea_base();
     let req_link = |id: &str, target: &str| json!({ "id": id, "target": target, "cardinality": { "to": "one", "from": "many", "required": true } });
     let entity = |name: &str, iface: &str, links: Vec<Value>| {
         json!({
@@ -378,8 +345,7 @@ fn rea_profile_enforces_duality_participation_and_conversion() {
 
 #[test]
 fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
-    let mut base = privacy_base();
-    base.extend(load_dir_values(&core_dir()));
+    let mut base = core_base();
     let place = load_dir_values(&pack_dir("place"));
     assert_eq!(check(base.clone(), place.clone()), Vec::<String>::new());
     base.extend(place);
@@ -413,11 +379,7 @@ fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
 
 /// `artifact_id` from `values`, with `edit` applied and renamed into the
 /// `witness` namespace so it installs beside the original.
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "test fixture")]
 fn witness_copy(values: &[Value], artifact_id: &str, edit: impl FnOnce(&mut Value)) -> Value {
     let mut copy = values
         .iter()
@@ -445,15 +407,9 @@ fn refused_as_violation(errors: &[String]) -> bool {
 /// the REA profile, and its pin protects `data.QualityFinding.non_empty_offending_path`:
 /// a copy of the pack's own `open` action admits while the path comes from
 /// its input, and is refused once it fixes the path to the empty string.
-#[allow(
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
-    let mut base = privacy_base();
-    base.extend(load_dir_values(&core_dir()));
-    base.extend(load_dir_values(&pack_dir("rea")));
+    let mut base = rea_base();
     let mut data = load_dir_values(&pack_dir("data"));
     data.extend(load_dir_values(&profile_dir("lineage")));
     let errors = check(base.clone(), data.clone());
@@ -491,15 +447,9 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
     );
 }
 
-#[allow(
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn roles_profile_admits_over_core_and_enforces_membership_dates() {
-    let mut base = privacy_base();
-    base.extend(load_dir_values(&core_dir()));
-    base.extend(load_dir_values(&pack_dir("rea")));
+    let mut base = rea_base();
     let mut org = load_dir_values(&pack_dir("org"));
     org.extend(load_dir_values(&profile_dir("roles")));
     assert_eq!(check(base.clone(), org.clone()), Vec::<String>::new());
@@ -557,15 +507,11 @@ fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
 }
 
 /// C1 joint witness: Observation admits; Observation + Change is refused.
-#[allow(
-    clippy::expect_used,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn c1_observation_is_never_a_change() {
     let text = json!({ "kind": "text" });
     let nullable = json!({ "nullable": true });
-    let observation_props = json!([
+    let props = json!([
         { "id": "observation_id", "type": text },
         { "id": "source_system", "type": text },
         { "id": "source_record", "type": text },
@@ -573,31 +519,20 @@ fn c1_observation_is_never_a_change() {
         { "id": "result_time", "type": { "kind": "integer" }, "constraints": nullable },
         { "id": "knowledge_frontier", "type": { "kind": "integer" }, "constraints": nullable },
     ]);
-    assert_eq!(
-        check(
-            generated(),
-            vec![implementing(
-                "witness.Reading",
-                &["core.Observation"],
-                &observation_props
-            )]
-        ),
-        Vec::<String>::new()
-    );
-    let mut both = observation_props;
+    let ok = implementing("witness.Reading", &["core.Observation"], &props);
+    assert_eq!(check(generated(), vec![ok]), Vec::<String>::new());
+    let mut both = props;
     both.as_array_mut().expect("properties").extend([
         json!({ "id": "key", "type": { "kind": "json-ext" } }),
         json!({ "id": "expected", "type": { "kind": "integer" } }),
         json!({ "id": "mutation", "type": { "kind": "json-ext" } }),
     ]);
-    let refused = check(
-        generated(),
-        vec![implementing(
-            "witness.Reading",
-            &["core.Observation", "core.Change"],
-            &both,
-        )],
+    let bad = implementing(
+        "witness.Reading",
+        &["core.Observation", "core.Change"],
+        &both,
     );
+    let refused = check(generated(), vec![bad]);
     assert!(
         refused
             .iter()
@@ -609,11 +544,6 @@ fn c1_observation_is_never_a_change() {
 /// C7 joint witness: a correction advances the fact version monotonically and a
 /// deletion leaves a tombstone so superseded versions can never be overwritten
 /// or erased.
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "generated-artifact fixtures panic with full context"
-)]
 #[test]
 fn c7_supersede_never_erase() {
     use norn_ir::RuntimeValue;
@@ -623,73 +553,57 @@ fn c7_supersede_never_erase() {
     };
     use norn_testkit::cell_host::MemoryCell;
 
-    let mut cell =
-        MemoryCell::<String, JsonObject, JsonObject>::new(|command: &Command<JsonObject>| {
-            command.payload.clone()
-        });
+    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
+        c.payload.clone()
+    });
     let key = FactKey::new("witness.Record", "rec-1");
-    let put = |expected: FactVersion, rev: &str| {
-        let mut values = JsonObject::new();
-        values.insert("rev".to_owned(), RuntimeValue::String(rev.to_owned()));
-        FactWrite {
+    let put = |expected: FactVersion, rev: &str| CellCommit {
+        writes: vec![FactWrite {
             key: key.clone(),
             expected,
-            mutation: FactMutation::Put { values },
-        }
+            mutation: FactMutation::Put {
+                values: JsonObject::from([(
+                    "rev".to_owned(),
+                    RuntimeValue::String(rev.to_owned()),
+                )]),
+            },
+        }],
+        ..CellCommit::empty()
     };
-    let commit_writes = |writes: Vec<FactWrite>| {
-        let mut commit = CellCommit::empty();
-        commit.writes = writes;
-        commit
-    };
-
-    let c1 = cell
-        .commit(commit_writes(vec![put(FactVersion::ABSENT, "v1")]))
-        .expect("v1 creates");
-    let v1 = c1.written[0].version;
-    let c2 = cell
-        .commit(commit_writes(vec![put(v1, "v2")]))
-        .expect("v2 supersedes v1");
-    let v2 = c2.written[0].version;
+    let v1 = cell
+        .commit(put(FactVersion::ABSENT, "v1"))
+        .expect("v1")
+        .written[0]
+        .version;
+    let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
     assert!(v2 > v1, "superseding correction must advance version");
+    assert!(matches!(
+        cell.commit(put(v1, "overwrite-v1")),
+        Err(CommitError::Conflict { .. })
+    ));
 
-    let stale = cell.commit(commit_writes(vec![put(v1, "overwrite-v1")]));
-    assert!(
-        matches!(stale, Err(CommitError::Conflict { .. })),
-        "overwriting a superseded version must refuse: {stale:?}"
-    );
-
-    let c3 = cell
-        .commit(commit_writes(vec![FactWrite {
+    let del = CellCommit {
+        writes: vec![FactWrite {
             key: key.clone(),
             expected: v2,
             mutation: FactMutation::Delete,
-        }]))
-        .expect("delete records tombstone");
-    let v3 = c3.written[0].version;
+        }],
+        ..CellCommit::empty()
+    };
+    let v3 = cell.commit(del).expect("delete tombstone").written[0].version;
     assert!(v3 > v2, "tombstone must advance version");
-
-    let erase_attempt = cell.commit(commit_writes(vec![put(FactVersion::ABSENT, "erased")]));
-    assert!(
-        matches!(
-            erase_attempt,
-            Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
-        ),
-        "tombstoned key cannot be treated as erased: {erase_attempt:?}"
-    );
-    let reuse_attempt = cell.commit(commit_writes(vec![put(v3, "reused")]));
-    assert!(
-        matches!(reuse_attempt, Err(CommitError::IdentityReuse)),
-        "tombstoned identity cannot be reused by an authored write: {reuse_attempt:?}"
-    );
+    assert!(matches!(
+        cell.commit(put(FactVersion::ABSENT, "erased")),
+        Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
+    ));
+    assert!(matches!(
+        cell.commit(put(v3, "reused")),
+        Err(CommitError::IdentityReuse)
+    ));
 }
 
 /// C2 joint witness: separate phenomenon/result/knowledge-frontier times admit
 /// (including future forecast targets); improper intervals and null timeRoles refuse.
-#[allow(
-    clippy::expect_used,
-    reason = "constitution witness asserts exact contract behavior"
-)]
 #[test]
 fn c2_time_roles_stay_separate_and_allow_forecasts() {
     use norn_kernel::LogicalTime;
@@ -700,13 +614,9 @@ fn c2_time_roles_stay_separate_and_allow_forecasts() {
     let at = LogicalTime::from_millis;
     let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
     let span = PhenomenonInterval::new(at(10), at(20)).expect("proper interval");
-    assert_eq!(
-        serde_json::from_str::<ObservationTimeRoles>(
-            &serde_json::to_string(&forecast).expect("encode")
-        )
-        .expect("decode"),
-        forecast
-    );
+    let rt: ObservationTimeRoles =
+        serde_json::from_str(&serde_json::to_string(&forecast).expect("enc")).expect("dec");
+    assert_eq!(rt, forecast);
     assert_eq!((span.start(), span.end()), (at(10), at(20)));
     assert_eq!(
         PhenomenonInterval::new(at(20), at(10)),
@@ -722,10 +632,6 @@ fn c2_time_roles_stay_separate_and_allow_forecasts() {
 
 /// C3 joint witness: verified direct attribution admits; unverified Biscuit
 /// delegation and malformed accountable delegator refuse.
-#[allow(
-    clippy::expect_used,
-    reason = "constitution witness asserts exact contract behavior"
-)]
 #[test]
 fn c3_commit_attribution_requires_verified_delegation() {
     use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
@@ -759,10 +665,6 @@ fn c3_commit_attribution_requires_verified_delegation() {
 
 /// C4 joint witness: foreign evidence bound to issuer, source version, digest
 /// and acceptance frontier admits; missing issuer/version or bad digest refuse.
-#[allow(
-    clippy::expect_used,
-    reason = "constitution witness asserts exact contract behavior"
-)]
 #[test]
 fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
     use norn_ir::function::Digest;
@@ -770,7 +672,7 @@ fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
     use norn_kernel::constitution::{ConstitutionError, EvidenceRef};
     let good = Digest::from_hex(&"ab".repeat(32));
     let ev =
-        EvidenceRef::new("bank", "v1", good.clone(), LogicalTime::from_millis(10)).expect("admits");
+        EvidenceRef::new("bank", "v1", good.clone(), LogicalTime::from_millis(10)).expect("ok");
     assert_eq!((ev.issuer(), ev.source_version()), ("bank", "v1"));
     assert_eq!(
         EvidenceRef::new("", "v1", good.clone(), LogicalTime::from_millis(1)),
