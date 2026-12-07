@@ -55,7 +55,7 @@ pub fn check_mapping_artifacts(
         artifacts,
         base,
         registry,
-        &mut ScopedViews::new(artifacts, base, &BTreeSet::new()),
+        &ScopedViews::new(artifacts, base, &BTreeSet::new()),
     )
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, &BTreeSet::new()));
     let mut out = check_source_documents(artifacts, base);
@@ -83,7 +83,7 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
         let jobs: Vec<_> = batch
             .iter()
             .map(|(artifact, mapping)| {
-                let view = views.of(artifact);
+                let view = views.known(artifact);
                 let model = view.mapping_model();
                 let mut prefix = Vec::new();
                 if let Ok(model) = model {
@@ -131,7 +131,7 @@ pub(crate) fn check_mapping_artifacts_in<'a>(
                 Ok((compiled, _)) => {
                     let errors = checked.unwrap_or_default();
                     if errors.is_empty() {
-                        coverage_findings(artifact, &compiled, views.of(artifact))
+                        coverage_findings(artifact, &compiled, views.known(artifact))
                     } else {
                         errors
                     }
@@ -200,6 +200,7 @@ fn missing_path_bindings(
     let declarations: Vec<_> = view
         .pool()
         .iter()
+        .copied()
         .filter_map(crate::consistency::path_equation_declaration)
         .filter_map(|(declaration, owner, value)| {
             let equations: Vec<norn_ir::entity::PathEquation> =
@@ -295,7 +296,7 @@ fn path_findings(
                         Span::pointer("/pathMappings"),
                     )]
                 })?;
-                Ok(entity.clone())
+                Ok((**entity).clone())
             })
             .collect()
     };
@@ -791,7 +792,7 @@ fn compile_program(
             Span::pointer("/extensions"),
         )]);
     }
-    match super::evidence::evidence_impacts(mapping, view.pool()) {
+    match super::evidence::evidence_impacts_in(mapping, view.pool()) {
         Ok(impacted) if impacted.is_empty() => {}
         result => {
             return Err(vec![error(
@@ -809,7 +810,7 @@ fn generated_action_base(view: &ScopedView<'_>) -> Vec<ArtifactEnvelope> {
     view.pool()
         .iter()
         .filter(|artifact| matches!(artifact.payload, ArtifactPayload::Entity(_)))
-        .cloned()
+        .map(|artifact| (**artifact).clone())
         .collect()
 }
 
@@ -849,13 +850,13 @@ pub fn collect_mapping_coverage(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<MappingCoverage> {
-    let mut views = ScopedViews::new(artifacts, base, &BTreeSet::new());
+    let views = ScopedViews::new(artifacts, base, &BTreeSet::new());
     let mut out = Vec::new();
     for artifact in artifacts {
         let Some(document) = mapping_payload(artifact) else {
             continue;
         };
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let Ok(model) = MappingModel::of(view) else {
             continue;
         };

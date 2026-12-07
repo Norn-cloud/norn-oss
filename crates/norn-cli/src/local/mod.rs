@@ -13,6 +13,7 @@ mod perform;
 mod scenario;
 mod scenario_assert;
 mod scenario_parse;
+mod scenario_run;
 mod scenario_schema;
 #[cfg(test)]
 mod scenario_tests;
@@ -36,6 +37,7 @@ pub(crate) use scenario::{TestArgs, execute_test, execute_test_confined};
 use self::pack::{LoadedPacks, PackInput, PackLoadError, load_packs_bounded};
 
 /// Startup failure distinguishing refusal/diagnostics (exit `1`) from usage/IO (exit `2`).
+#[derive(Clone)]
 pub(crate) enum BootFailure {
     Refused(String),
     Io(String),
@@ -77,37 +79,61 @@ pub(crate) fn boot_local_cell_bounded(
 ) -> Result<ScenarioCell, BootFailure> {
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
     let _stage = crate::cache::stage("scenario_setup");
-    let scope = local_scope(org, env);
-    let start_ms = clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS);
-    let snapshot = crate::cache::active()
-        .then(|| {
-            let base_hashes: Vec<String> = loaded
-                .base_artifacts
-                .iter()
-                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
-                .collect();
-            let app_hashes: Vec<String> = loaded
-                .app_artifacts
-                .iter()
-                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
-                .collect();
-            let question_hashes: Vec<(&str, String)> = loaded
-                .questions
-                .iter()
-                .map(|question| {
-                    (
-                        question.id.as_str(),
-                        crate::cache::sha256_hex(question.payload.to_string().as_bytes()),
-                    )
-                })
-                .collect();
-            crate::cache::SnapshotEntry::new(
-                "scenario_cell",
-                (org, env, start_ms, base_hashes, app_hashes, question_hashes),
+    let start_ms = scenario_start_ms(clock_ms);
+    let snapshot = scenario_snapshot(org, env, start_ms, &loaded);
+    open_scenario_cell(org, env, start_ms, &loaded, snapshot.as_ref())
+}
+
+fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
+    clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS)
+}
+
+fn scenario_snapshot(
+    org: &str,
+    env: &str,
+    start_ms: u64,
+    loaded: &LoadedPacks,
+) -> Option<crate::cache::SnapshotEntry> {
+    use crate::cache::{self, SnapshotEntry, sha256_hex};
+
+    if !cache::active() {
+        return None;
+    }
+    let base_hashes: Vec<_> = loaded
+        .base_artifacts
+        .iter()
+        .map(|raw| sha256_hex(raw.get().as_bytes()))
+        .collect();
+    let app_hashes: Vec<_> = loaded
+        .app_artifacts
+        .iter()
+        .map(|raw| sha256_hex(raw.get().as_bytes()))
+        .collect();
+    let question_hashes: Vec<_> = loaded
+        .questions
+        .iter()
+        .map(|question| {
+            (
+                question.id.as_str(),
+                sha256_hex(question.payload.to_string().as_bytes()),
             )
         })
-        .flatten();
-    if let Some(cell) = snapshot.as_ref().and_then(|entry| {
+        .collect();
+    SnapshotEntry::new(
+        "scenario_cell",
+        (org, env, start_ms, base_hashes, app_hashes, question_hashes),
+    )
+}
+
+fn open_scenario_cell(
+    org: &str,
+    env: &str,
+    start_ms: u64,
+    loaded: &LoadedPacks,
+    snapshot: Option<&crate::cache::SnapshotEntry>,
+) -> Result<ScenarioCell, BootFailure> {
+    let scope = local_scope(org, env);
+    if let Some(cell) = snapshot.and_then(|entry| {
         entry.try_open(|path| {
             ScenarioCell::open_in_memory_from_snapshot(path, scope.clone(), start_ms).ok()
         })
@@ -120,7 +146,7 @@ pub(crate) fn boot_local_cell_bounded(
     };
     let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
         .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
-    for question in loaded.questions {
+    for question in &loaded.questions {
         cell.install_question(&question.id, &question.payload.to_string())
             .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
     }

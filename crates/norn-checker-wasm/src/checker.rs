@@ -21,9 +21,12 @@ use norn_ir::{
     ArtifactEnvelope, DiagnosticSeverity, ExtensionNamespace, FlowSourceMap, ObjectTypeName,
     PropertyTypeName, ResourceLimitProfile,
 };
-use norn_ui_checker::{check_artifact_set, check_artifact_set_with_flow_source_map};
+use norn_ui_checker::check_artifact_set;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+mod admission;
+pub use admission::check_artifact_set_json;
 
 /// The ABI version [`version_json`] reports. A change to a function's
 /// arguments or to an output document's fields is a new version.
@@ -118,7 +121,11 @@ fn parse_json(argument: &'static str, text: &str) -> Result<Value, AbiError> {
 }
 
 fn parse_context(text: &str) -> Result<ContextInput, AbiError> {
-    match parse_json("context", text)? {
+    decode_context(parse_json("context", text)?)
+}
+
+fn decode_context(value: Value) -> Result<ContextInput, AbiError> {
+    match value {
         Value::Null => Ok(ContextInput::default()),
         value @ (Value::Bool(_)
         | Value::Number(_)
@@ -185,102 +192,6 @@ fn has_errors(diagnostics: &[Diagnostic]) -> bool {
     diagnostics
         .iter()
         .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-}
-
-/// Check a candidate artifact set and issue its receipt
-/// (`norn_ui_checker::check_artifact_set_with_flow_source_map`).
-///
-/// `artifacts_json` is a JSON array of artifact envelopes. `context_json` is
-/// `null` or an object with the optional members `base` (the installed base
-/// layer: an array of envelopes), `registry` (registry value type names a
-/// `ref` may name), `tenant` (`{"tenantId", "namespace"}` when the artifacts
-/// are a tenant layer), `limits` (a resource-limit profile; default
-/// `norn.limits/1`), and `flowSourceMap` (an optional checked, non-executable
-/// authoring projection).
-///
-/// Returns `{"format", "admitted", "diagnostics", "receipt",
-/// "receiptSha256"}`: `diagnostics` is the `norn-checker/diagnostics@1`
-/// document, `receipt` the `norn-checker/receipt@2` document when the map is
-/// absent and `@3` when present. When an artifact is not a decodable envelope,
-/// `diagnostics` holds the decode findings and `receipt`/`receiptSha256` are
-/// `null` (fail closed).
-///
-/// # Errors
-///
-/// [`AbiError`] when an argument is not JSON of that shape, a base envelope
-/// does not decode, or the receipt cannot be issued.
-pub fn check_artifact_set_json(
-    artifacts_json: &str,
-    context_json: &str,
-) -> Result<String, AbiError> {
-    let artifacts = parse_array("artifacts", artifacts_json)?;
-    let context = parse_context(context_json)?;
-    let base = envelopes_or_invalid("context.base", &context.base)?;
-    let limits = context
-        .limits
-        .unwrap_or_else(ResourceLimitProfile::norn_limits_v1);
-    let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
-        tenant_id: &tenant.tenant_id,
-        namespace: &tenant.namespace,
-    });
-    let set_context = EntityArtifactSetContext {
-        registry: &context.registry,
-        base: &base,
-        tenant,
-    };
-    let _envelopes = match decode_envelopes(&artifacts) {
-        Err(findings) => {
-            return Ok(json!({
-                "format": CHECK_FORMAT,
-                "admitted": false,
-                "diagnostics": diagnostics_to_json(&findings),
-                "receipt": null,
-                "receiptSha256": null,
-            })
-            .to_string());
-        }
-        Ok(envelopes) => envelopes,
-    };
-    let receipt_error = |error: &dyn fmt::Display| AbiError::Receipt(error.to_string());
-    let sources = norn_ir::RuntimeValue::from_json_text(artifacts_json)
-        .map_err(|error| receipt_error(&error))?;
-    let raw_context = norn_ir::RuntimeValue::from_json_text(context_json)
-        .map_err(|error| receipt_error(&error))?;
-    let base_sources = raw_context
-        .as_object()
-        .and_then(|object| object.get("base"))
-        .and_then(norn_ir::RuntimeValue::as_array)
-        .map_or_default(Vec::as_slice);
-    let checked = check_artifact_set_with_flow_source_map(
-        &norn_checker::ReceiptSources::new(
-            sources
-                .as_array()
-                .ok_or_else(|| invalid("artifacts", "expected array"))?,
-            base_sources,
-        )
-        .map_err(|error| receipt_error(&error))?,
-        &set_context,
-        &limits,
-        context.flow_source_map.as_ref(),
-    )
-    .map_err(|error| receipt_error(&error))?;
-    let bytes = checked
-        .receipt
-        .canonical_json()
-        .map_err(|error| receipt_error(&error))?;
-    let receipt: Value = serde_json::from_slice(&bytes).map_err(|error| receipt_error(&error))?;
-    let sha256 = checked
-        .receipt
-        .content_sha256()
-        .map_err(|error| receipt_error(&error))?;
-    let output = json!({
-        "format": CHECK_FORMAT,
-        "admitted": checked.receipt.admitted,
-        "diagnostics": diagnostics_to_json(&checked.diagnostics),
-        "receipt": receipt,
-        "receiptSha256": sha256,
-    });
-    Ok(output.to_string())
 }
 
 /// Render every lifecycle the `EntityIR` v2 object types in `artifacts_json`

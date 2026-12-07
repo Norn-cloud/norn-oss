@@ -692,7 +692,7 @@ enum Member<'a> {
 pub(crate) fn check_model_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, &BTreeSet::new()));
     let models: Vec<(&ArtifactEnvelope, ModelRoot)> = artifacts
@@ -706,7 +706,7 @@ pub(crate) fn check_model_set<'a>(
     let owners = crate::entity_scopes::entity_object_type_owners(artifacts, base);
     let mut findings = Vec::new();
     for (artifact, root) in &models {
-        let catalog = &Catalog::of(views.of(artifact).pool());
+        let catalog = &Catalog::of(views.known(artifact).pool().iter().copied());
         check_predictions(catalog, &owners, root, artifact, &mut findings);
         let input = root.input.object_type().as_str();
         if let Some(owner) = owners.get(input)

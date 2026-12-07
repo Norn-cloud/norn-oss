@@ -285,7 +285,7 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         &cell.store.conn,
         &cell.store.model,
         candidate_model,
-        preflight.migration.previous_catalog.as_ref(),
+        preflight.migration.previous_catalog.as_deref(),
         &preflight.migration.candidate_catalog,
         true,
     )?;

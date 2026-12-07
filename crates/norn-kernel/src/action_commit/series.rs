@@ -9,7 +9,8 @@ use crate::limits::{EnvelopeLimits, SliceMeter};
 use crate::naming_series::{prepare_candidate, scope_from_values};
 use crate::replay_decision::Recorded;
 
-use super::input::{check_action_record_size, validate_action_input};
+use super::input::check_action_record_size;
+use super::input_schema::validate_action_input;
 use super::slice::{ActionSliceContext, check_action_preconditions, load_action_slice};
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionInputPreparation,

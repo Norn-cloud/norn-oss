@@ -22,7 +22,7 @@ native = ["norn-cell/native"]
 datafusion = ["norn-cell/datafusion"]
 upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:axum", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:tokio", "dep:tokio-stream", "dep:ureq"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
-scenario-harness = ["native"]
+scenario-harness = ["native", "dep:tempfile"]
 
 [dependencies]
 ipnet = { version = "2.12.0", default-features = false }

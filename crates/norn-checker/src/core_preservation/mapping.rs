@@ -175,9 +175,9 @@ fn guard_on(
 /// admits. A law that reads a member taken from free source input, or reads
 /// through a link, is decided at ingest by the kernel commit check.
 pub(super) fn check_mapping_writers(
-    writers: &[ArtifactEnvelope],
+    writers: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
@@ -185,7 +185,7 @@ pub(super) fn check_mapping_writers(
         let Some(mapping) = mapping_payload(artifact) else {
             continue;
         };
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let catalog = view.catalog();
         let schema = view
             .pool()

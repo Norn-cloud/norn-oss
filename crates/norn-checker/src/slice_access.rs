@@ -90,6 +90,7 @@ fn decode_action(artifact: &ArtifactEnvelope) -> Option<ActionRoot> {
 pub(crate) fn check_slice_read_admission(
     artifacts: &[ArtifactEnvelope],
     context: &crate::EntityArtifactSetContext<'_>,
+    views: &crate::entity_scopes::ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
     let mut read_coverage: BTreeMap<String, ReadCoverage> = BTreeMap::new();
     let mut action_roles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -125,7 +126,7 @@ pub(crate) fn check_slice_read_admission(
     }
 
     let mut diagnostics = if read_coverage.len() > 1 {
-        subtype_warnings(artifacts, context)
+        subtype_warnings(artifacts, views)
     } else {
         Vec::new()
     };
@@ -178,24 +179,17 @@ pub(crate) fn check_slice_read_admission(
 /// subtype can therefore be narrowed by a slice-only policy on an ancestor.
 fn subtype_warnings(
     artifacts: &[ArtifactEnvelope],
-    context: &crate::EntityArtifactSetContext<'_>,
+    views: &crate::entity_scopes::ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
     let scopes: BTreeMap<_, _> = artifacts
         .iter()
         .filter(|a| matches!(a.kind(), ArtifactKind::Entity | ArtifactKind::Policy))
-        .map(|a| (crate::entity_scopes::scope_key(&a.scope), &a.scope))
+        .map(|a| (crate::entity_scopes::scope_key(&a.scope), a))
         .collect();
-    let mut diagnostics = Vec::new();
-    for scope in scopes.into_values() {
-        let view = crate::entity_scopes::ScopedView::bound(
-            scope,
-            artifacts,
-            context.base,
-            context.registry,
-        );
-        diagnostics.extend(intersections_in(&view));
-    }
-    diagnostics
+    scopes
+        .into_values()
+        .flat_map(|consumer| intersections_in(views.known(consumer)))
+        .collect()
 }
 
 #[derive(Default)]

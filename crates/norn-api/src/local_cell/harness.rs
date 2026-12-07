@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use http::StatusCode;
 use norn_cell::MAIN_WORLD;
@@ -74,7 +74,7 @@ impl Deref for ScenarioCell {
 impl LocalCell {
     fn with_question_runtime<T>(
         &self,
-        snapshot: std::sync::Arc<super::PolicySnapshot>,
+        snapshot: Arc<super::PolicySnapshot>,
         run: impl FnOnce(
             &dyn crate::question_routes::AdHocQuestions<norn_cell::engine::NativeEngine>,
         ) -> Result<T, Refusal>,
@@ -83,8 +83,41 @@ impl LocalCell {
             self.disclosure.handle_key,
             self.scope().clone(),
             super::policy::ScenarioReadPolicy(snapshot),
-        );
+        )
+        .with_cache(self.question_cache.clone());
         run(&authority.questions_at(&self.host, self.clock_ms())?)
+    }
+
+    fn with_copied_host(
+        &self,
+        host: crate::host::DevHost<norn_cell::engine::NativeEngine>,
+        clock_ms: u64,
+        snapshot: &Arc<super::PolicySnapshot>,
+    ) -> Result<Self, Refusal> {
+        let snapshot = {
+            let child = host.cell()?;
+            let reader = child.store().read();
+            let identity = reader
+                .active_definitions_identity()
+                .map_err(Refusal::host)?;
+            let foreign = reader
+                .database_revision()
+                .map_err(Refusal::host)?
+                .map(|(_, revision)| revision);
+            if identity.as_ref() != snapshot.identity() {
+                return Err(Refusal::host("the scenario copy has different definitions"));
+            }
+            let identity = identity
+                .ok_or_else(|| Refusal::host("the scenario copy has no active definitions"))?;
+            if snapshot.foreign_revision == foreign {
+                Arc::clone(snapshot)
+            } else {
+                Arc::new(snapshot.for_revision(identity, foreign))
+            }
+        };
+        let mut cell = Self::new(host, clock_ms, snapshot);
+        cell.question_cache = self.question_cache.clone();
+        Ok(cell)
     }
 
     /// Evaluate a retained name or an inline question under this world's policy.
@@ -104,7 +137,7 @@ impl LocalCell {
         let (_, snapshot) = self.prepare_read()?;
         let id = actor.map(|a| a.user_id.as_str());
         let doc = with_authority(actor, &self.policies, &snapshot, || {
-            self.with_question_runtime(std::sync::Arc::clone(&snapshot), |runtime| {
+            self.with_question_runtime(Arc::clone(&snapshot), |runtime| {
                 if let Some(name) = question.as_str() {
                     if self.host.is_scenario() {
                         serialize_disclosed(&get_world_fork_answer(
@@ -138,6 +171,7 @@ impl LocalCell {
 impl ScenarioCell {
     /// Install a question from the compiled pack through the same admission route as hosted cells.
     pub fn install_question(&self, id: &str, payload: &str) -> Result<(), Refusal> {
+        let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let (_, snapshot) = self.prepare_read()?;
         let owner = LocalActor::owner(super::LOCAL_OWNER_ACTOR);
         let scope = ScopeQuery {
@@ -153,7 +187,7 @@ impl ScenarioCell {
             signoff: None,
         };
         with_authority(Some(&owner), &self.policies, &snapshot, || {
-            self.with_question_runtime(std::sync::Arc::clone(&snapshot), |runtime| {
+            self.with_question_runtime(Arc::clone(&snapshot), |runtime| {
                 crate::definition_routes::install_definition(
                     &self.host,
                     &scope,
@@ -170,6 +204,8 @@ impl ScenarioCell {
 
     /// Copy the verified current revision into a fixture-only cell for a bounded set of steps.
     pub fn fork_at(&self, world: &str, at_commit: Option<u64>) -> Result<LocalCell, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (_, snapshot) = self.prepare_read()?;
         let parent = self.host.cell()?;
         let store = parent.store();
         let base = store.verified_head().map_err(Refusal::from_compute)?;
@@ -188,9 +224,55 @@ impl ScenarioCell {
         if bytes > crate::scenarios::MAX_FORK_BYTES {
             return Err(Refusal::invalid("scenario fork exceeds its storage budget"));
         }
-        let child = store.fork(world, &base).map_err(Refusal::from_compute)?;
-        child.cap_fork_bytes(bytes).map_err(Refusal::from_compute)?;
-        LocalCell::from_host(self.host.scenario_host(child)?, self.clock_ms())
+        let reader = store.read();
+        let host = self.host.scenario_host(
+            &reader,
+            || {
+                let child = store.fork(world, &base).map_err(Refusal::from_compute)?;
+                child.cap_fork_bytes(bytes).map_err(Refusal::from_compute)?;
+                Ok(child)
+            },
+            super::echo_payload,
+        )?;
+        self.cell.with_copied_host(host, self.clock_ms(), &snapshot)
+    }
+
+    /// Copy the committed main world into an isolated scenario at `clock_ms`.
+    ///
+    /// The copy starts with empty fixture answers, function grants and upload
+    /// storage. Use a provisioned template before running scenario steps.
+    ///
+    /// # Errors
+    /// The template's authority cannot be verified or SQLite cannot copy it.
+    pub fn clone_fresh_in_memory(&self, clock_ms: u64) -> Result<Self, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (_, snapshot) = self.prepare_read()?;
+        let parent = self.host.cell()?;
+        let store = parent.store();
+        let reader = store.read();
+        self.host.retained(&reader)?;
+        self.host.marking_catalog(&reader)?;
+        let answers = Answers::default();
+        let responder = answers.clone();
+        let host = self.host.scenario_host(
+            &reader,
+            || {
+                let backup = tempfile::NamedTempFile::new().map_err(Refusal::host)?;
+                store.backup_to_file(backup.path()).map_err(Refusal::host)?;
+                let engine =
+                    norn_cell::engine::NativeEngine::open_in_memory_from_file(backup.path())
+                        .map_err(Refusal::host)?;
+                norn_cell::CellStore::from_engine(engine, store.model().clone())
+                    .map_err(Refusal::host)
+            },
+            move |command| responder.respond(command),
+        )?;
+        Ok(Self {
+            cell: self.cell.with_copied_host(host, clock_ms, &snapshot)?,
+            answers,
+            function_grants: RwLock::default(),
+            upload_objects: Mutex::default(),
+        })
     }
 
     /// Boot an isolated in-memory scenario cell; see [`LocalCell::open_in_memory`].
@@ -457,7 +539,7 @@ impl ScenarioCell {
                 object_type,
                 id,
                 &LocalObjectAccess {
-                    snapshot: std::sync::Arc::clone(&snapshot),
+                    snapshot: Arc::clone(&snapshot),
                     host: &cell.host,
                     version,
                 },

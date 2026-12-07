@@ -4,7 +4,7 @@ use crate::entity_scopes::ScopedViews;
 use crate::{
     Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, EffectiveCatalog, Span,
 };
-use norn_datalog::graph::{Budget, Direction, Graph, reachability};
+use norn_datalog::graph::Budget;
 use norn_expr::env::{FieldSource, RecordKind, RecordType};
 use norn_expr::{Expression, Type, ZenTypeEnv, check_expression};
 use norn_ir::{
@@ -13,7 +13,11 @@ use norn_ir::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod admission_index;
 mod writer_inventory;
+
+pub(crate) use admission_index::{LawTypeOwners, law_type_owners};
+use admission_index::{closure_is_available, closure_reachability};
 use writer_inventory::writer_inventory;
 
 const RETAINED_SCOPE_BUDGET: Budget = Budget {
@@ -208,7 +212,7 @@ pub fn check_law_set(
         artifacts,
         base,
         registry,
-        &mut ScopedViews::new(artifacts, base, registry),
+        &ScopedViews::new(artifacts, base, registry),
     )
 }
 
@@ -217,7 +221,7 @@ pub(crate) fn check_law_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, registry));
     if !base
@@ -227,26 +231,20 @@ pub(crate) fn check_law_set_in<'a>(
     {
         return Vec::new();
     }
-    let pool: Vec<_> = base.iter().chain(artifacts).cloned().collect();
+    let pool: Vec<_> = base.iter().chain(artifacts).collect();
+    let budget = Budget {
+        max_nodes: 16_384,
+        max_edges: 131_072,
+        max_steps: 1_048_576,
+    };
     let closure_refused = pool
         .iter()
+        .copied()
         .find(|a| a.kind() == ArtifactKind::Law)
-        .is_some_and(|law| {
-            conservative_closure(
-                law,
-                &pool,
-                registry,
-                Budget {
-                    max_nodes: 16_384,
-                    max_edges: 131_072,
-                    max_steps: 1_048_576,
-                },
-            )
-            .is_err()
-        });
+        .is_some_and(|law| !closure_is_available(law, &pool, registry, views, budget));
     let mut out = Vec::new();
     let mut laws: BTreeMap<String, Vec<(&ArtifactEnvelope, LawIR)>> = BTreeMap::new();
-    for artifact in &pool {
+    for artifact in pool {
         if !matches!(artifact.payload, ArtifactPayload::Law(_)) {
             continue;
         }
@@ -255,12 +253,13 @@ pub(crate) fn check_law_set_in<'a>(
             continue;
         };
         out.extend(local(&law, artifact));
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let context = LawContext {
             base,
             pool: view.pool(),
             catalog: view.catalog(),
             layer: view.layer(),
+            type_owners: view.law_type_owners(),
             env: view.env(),
         };
         context.check_bound_law(&law, artifact, &mut out);
@@ -300,7 +299,8 @@ pub(crate) fn check_law_set_in<'a>(
 
 struct LawContext<'a> {
     base: &'a [ArtifactEnvelope],
-    pool: &'a [ArtifactEnvelope],
+    pool: &'a [&'a ArtifactEnvelope],
+    type_owners: &'a LawTypeOwners<'a>,
     catalog: &'a EffectiveCatalog,
     layer: &'a Layer,
     env: Option<&'a ZenTypeEnv>,
@@ -965,32 +965,7 @@ impl LawContext<'_> {
     }
 
     fn type_owner(&self, name: &str) -> Option<&ArtifactEnvelope> {
-        let matches: Vec<_> = self
-            .pool
-            .iter()
-            .filter(|artifact| {
-                self.catalog
-                    .object_type(&artifact.artifact_id)
-                    .and_then(Result::ok)
-                    .is_some_and(|t| t.name.as_str() == name)
-                    || self
-                        .layer
-                        .interfaces
-                        .iter()
-                        .zip(&self.layer.interface_owners)
-                        .any(|(definition, owner)| {
-                            definition.name.as_str() == name
-                                && self.pool.get(*owner).is_some_and(|a| {
-                                    a.artifact_id == artifact.artifact_id
-                                        && a.version == artifact.version
-                                })
-                        })
-            })
-            .collect();
-        match matches.as_slice() {
-            [artifact] => Some(*artifact),
-            _ => None,
-        }
+        self.type_owners.get(name).copied().flatten()
     }
 
     fn check_interface(
@@ -1565,57 +1540,8 @@ pub fn conservative_closure(
     registry: &BTreeSet<PropertyTypeName>,
     budget: Budget,
 ) -> Result<LawClosure, norn_datalog::graph::Error<String>> {
-    if pool.len() > budget.max_nodes {
-        return Err(norn_datalog::graph::Error::BudgetExceeded(
-            norn_datalog::graph::BudgetExceeded {
-                resource: norn_datalog::graph::Limit::Nodes,
-                limit: budget.max_nodes,
-            },
-        ));
-    }
-    let nodes: Vec<_> = pool.iter().map(|a| a.artifact_id.as_str()).collect();
-    let by_id: BTreeMap<_, _> = pool.iter().map(|a| (a.artifact_id.as_str(), a)).collect();
-    let mut edges = Vec::new();
-    for a in pool {
-        if edges.len() >= budget.max_edges {
-            return Err(norn_datalog::graph::Error::BudgetExceeded(
-                norn_datalog::graph::BudgetExceeded {
-                    resource: norn_datalog::graph::Limit::Edges,
-                    limit: budget.max_edges,
-                },
-            ));
-        }
-        edges.push((law.artifact_id.as_str(), a.artifact_id.as_str()));
-        for d in &a.dependencies {
-            if let Some(target) = by_id.get(d.artifact_id.as_str()) {
-                if d.version.as_ref() != Some(&target.version) || d.kind != target.kind() {
-                    return Err(norn_datalog::graph::Error::UnknownNode(
-                        d.artifact_id.clone(),
-                    ));
-                }
-                if edges.len() >= budget.max_edges {
-                    return Err(norn_datalog::graph::Error::BudgetExceeded(
-                        norn_datalog::graph::BudgetExceeded {
-                            resource: norn_datalog::graph::Limit::Edges,
-                            limit: budget.max_edges,
-                        },
-                    ));
-                }
-                edges.push((a.artifact_id.as_str(), target.artifact_id.as_str()));
-            } else if d.required {
-                return Err(norn_datalog::graph::Error::UnknownNode(
-                    d.artifact_id.clone(),
-                ));
-            }
-        }
-    }
-    let reached = reachability(
-        &Graph { nodes, edges },
-        &[law.artifact_id.as_str()],
-        Direction::Downstream,
-        budget,
-    )
-    .map_err(owned_graph_error)?;
+    let pool: Vec<_> = pool.iter().collect();
+    let reached = closure_reachability(law, &pool, budget)?;
     let content_digests = pool
         .iter()
         .map(|a| {
@@ -1629,7 +1555,8 @@ pub fn conservative_closure(
         .filter(|a| reached.contains(a.artifact_id.as_str()))
         .map(|a| (a.artifact_id.clone(), a.version.clone()))
         .collect();
-    let writers = writer_inventory(pool, registry)?;
+    let catalog = EffectiveCatalog::from_pool(&pool, registry);
+    let writers = writer_inventory(&pool, &catalog)?;
     Ok(LawClosure {
         artifacts,
         writers,
@@ -1646,17 +1573,4 @@ pub fn conservative_closure(
         .into_iter()
         .collect(),
     })
-}
-
-fn owned_graph_error(
-    error: norn_datalog::graph::Error<&str>,
-) -> norn_datalog::graph::Error<String> {
-    use norn_datalog::graph::Error;
-    match error {
-        Error::BudgetExceeded(limit) => Error::BudgetExceeded(limit),
-        Error::DuplicateNode(node) => Error::DuplicateNode(node.to_owned()),
-        Error::UnknownNode(node) => Error::UnknownNode(node.to_owned()),
-        Error::Cycle(nodes) => Error::Cycle(nodes.into_iter().map(str::to_owned).collect()),
-        Error::Invariant => Error::Invariant,
-    }
 }

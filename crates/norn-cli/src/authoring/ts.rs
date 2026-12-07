@@ -4,6 +4,7 @@
 //! All source and relative-import reads run through FD-pinned [`TrustedDir`] handles
 //! under an invocation-wide [`InvocationBudget`] without reopening pathnames.
 
+mod effect;
 mod output;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,6 +18,7 @@ use norn_authoring::{
     QuestionsCompileOutcome, compile_dashboards_vfs, compile_definitions_program,
     compile_flow_program, compile_questions_vfs, extract_relative_module_specifiers,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::cache::{self, Entry, sha256_hex};
@@ -70,7 +72,8 @@ pub(super) struct MountedTsContext {
     pub(super) root_vpaths: Vec<String>,
     pub(super) root_rels: BTreeMap<String, PathBuf>,
     pub(super) source_paths: BTreeMap<String, String>,
-    pub(super) closure_hash: Option<String>,
+    closure_hash: Option<String>,
+    effect_dir: Option<PathBuf>,
 }
 
 fn diagnostics_json(file: &str, diagnostics: &[ProfileDiagnostic]) -> String {
@@ -82,41 +85,64 @@ fn diagnostics_json(file: &str, diagnostics: &[ProfileDiagnostic]) -> String {
     .to_string()
 }
 
-fn mount_pinned_packages(
-    vfs: &mut BoundedVfs,
-    profile: &Profile,
-    start: &Path,
-    explicit_tool_root: Option<&Path>,
-    boundary_root: Option<&Path>,
-) -> Result<bool, AuthoringFailure> {
-    let Some(tool_root) = discover_tool_root(start, explicit_tool_root, boundary_root)
-        .map_err(AuthoringFailure::Io)?
-    else {
-        let _ = vfs.mount_embedded_effect_stub(profile).map_err(|err| {
-            AuthoringFailure::Io(format!(
-                "failed to mount embedded offline `effect` declarations: {err} (pass --tool-root pointing to tools/norn-ts)"
-            ))
-        })?;
-        return Ok(true);
-    };
-    let effect_dir = tool_root.join("node_modules/effect");
-    if !effect_dir.join("package.json").is_file() {
-        return Err(AuthoringFailure::Io(format!(
-            "{}: missing pinned effect package manifest (pass --tool-root pointing to tools/norn-ts)",
-            effect_dir.display()
-        )));
+pub(super) struct TsCompileCache {
+    entry: Entry,
+    effect_key: String,
+}
+
+impl TsCompileCache {
+    pub(super) fn read<T: DeserializeOwned>(&self) -> Option<T> {
+        self.entry.read()
     }
-    let mounted = match boundary_root {
-        Some(bound) => vfs.mount_pinned_effect_dir_within(&effect_dir, profile, bound),
-        None => vfs.mount_pinned_effect_dir(&effect_dir, profile),
-    };
-    let _ = mounted.map_err(|err| {
-        AuthoringFailure::Io(format!(
-            "{err} (pass --tool-root pointing to tools/norn-ts with pinned effect {})",
-            profile.pins.effect.version
-        ))
-    })?;
-    Ok(false)
+}
+
+impl MountedTsContext {
+    /// Confined callers revalidate the external package with a bounded, no-follow mount.
+    fn effect_key(&self, boundary_root: Option<&Path>) -> Option<String> {
+        match &self.effect_dir {
+            None => Some(String::new()),
+            Some(dir) if boundary_root.is_none() => {
+                let _stage = cache::stage("effect_fingerprint");
+                effect::fingerprint(dir)
+            }
+            Some(_) => None,
+        }
+    }
+
+    pub(super) fn compile_cache(
+        &self,
+        stage: &'static str,
+        boundary_root: Option<&Path>,
+        options: impl Serialize,
+    ) -> Option<TsCompileCache> {
+        let closure = self.closure_hash.as_ref()?;
+        let effect_key = self.effect_key(boundary_root)?;
+        let entry = Entry::new(stage, (closure, &effect_key, options))?;
+        Some(TsCompileCache { entry, effect_key })
+    }
+
+    /// Check the fingerprint again after mounting before publishing a result.
+    pub(super) fn mount_for_compile(
+        &mut self,
+        boundary_root: Option<&Path>,
+        cache: Option<TsCompileCache>,
+    ) -> Result<Option<Entry>, AuthoringFailure> {
+        if boundary_root.is_none() {
+            self.mount_effect()?;
+        }
+        Ok(cache.and_then(|cache| {
+            (self.effect_key(boundary_root)? == cache.effect_key).then_some(cache.entry)
+        }))
+    }
+
+    fn mount_effect(&mut self) -> Result<(), AuthoringFailure> {
+        effect::mount(
+            &mut self.vfs,
+            &self.profile,
+            self.effect_dir.as_deref(),
+            None,
+        )
+    }
 }
 
 fn enrich_effect_resolution_hint(diagnostics: Vec<ProfileDiagnostic>) -> Vec<ProfileDiagnostic> {
@@ -414,9 +440,8 @@ fn collect_ts_import_closure(
     Ok((root_rels, loaded))
 }
 
-/// Hash the checked closure when using embedded declarations. External declarations can
-/// change independently of the executable fingerprint.
-pub(super) fn mount_ts_closure(
+/// Mount caller sources first so compile cache hits can skip the Effect mount.
+pub(super) fn prepare_ts_closure(
     base_dir: &TrustedDir,
     inputs: TsClosureInputs<'_>,
     explicit_tool_root: Option<&Path>,
@@ -426,13 +451,13 @@ pub(super) fn mount_ts_closure(
     let _stage = cache::stage("mount_vfs");
     let profile = Profile::load().map_err(|err| AuthoringFailure::Io(err.to_string()))?;
     let mut vfs = BoundedVfs::default();
-    let embedded_effect = mount_pinned_packages(
-        &mut vfs,
-        &profile,
-        inputs.package_hint_path,
-        explicit_tool_root,
-        boundary_root,
-    )?;
+    let effect_dir =
+        discover_tool_root(inputs.package_hint_path, explicit_tool_root, boundary_root)
+            .map_err(AuthoringFailure::Io)?
+            .map(|root| root.join("node_modules/effect"));
+    if boundary_root.is_some() {
+        effect::mount(&mut vfs, &profile, effect_dir.as_deref(), boundary_root)?;
+    }
 
     let (root_rels, loaded) = collect_ts_import_closure(base_dir, inputs, boundary_root, budget)?;
     let up_levels = loaded
@@ -442,7 +467,7 @@ pub(super) fn mount_ts_closure(
         .unwrap_or(0);
     let mut source_paths = BTreeMap::new();
     let mut rel_to_vpath = BTreeMap::new();
-    let mut hashes = (embedded_effect && cache::active()).then(BTreeMap::new);
+    let mut hashes = cache::active().then(BTreeMap::new);
     for file in loaded {
         let vpath = virtual_path_from_rel(&file.rel_path, up_levels)?;
         let hash = hashes.as_ref().map(|_| sha256_hex(file.content.as_bytes()));
@@ -481,10 +506,11 @@ pub(super) fn mount_ts_closure(
         root_rels: root_rels_by_vpath,
         source_paths,
         closure_hash,
+        effect_dir,
     })
 }
 
-pub(super) fn mount_single_file_closure(
+pub(super) fn prepare_single_file_closure(
     parent_dir: &TrustedDir,
     file_name: &str,
     display_path: &Path,
@@ -504,7 +530,7 @@ pub(super) fn mount_single_file_closure(
         subdir_files: Vec::new(),
         package_hint_path: display_path,
     };
-    mount_ts_closure(
+    prepare_ts_closure(
         parent_dir,
         inputs,
         explicit_tool_root,
@@ -705,7 +731,7 @@ pub(crate) fn compile_ts_targets_into(
             file_name,
             display_path,
             content,
-        } => mount_single_file_closure(
+        } => prepare_single_file_closure(
             parent_dir,
             file_name,
             display_path,
@@ -729,7 +755,7 @@ pub(crate) fn compile_ts_targets_into(
                 subdir_files,
                 package_hint_path: root_dir.display_path(),
             };
-            mount_ts_closure(root_dir, inputs, opts.tool_root, opts.boundary_root, budget)?
+            prepare_ts_closure(root_dir, inputs, opts.tool_root, opts.boundary_root, budget)?
         }
     };
     let _stage = cache::stage("ts_compile");
@@ -737,30 +763,32 @@ pub(crate) fn compile_ts_targets_into(
         *source_path =
             super::compile_scope::provenance_source_path(source_path, opts.provenance_root);
     }
-    let entry = mounted.closure_hash.as_ref().and_then(|closure| {
-        Entry::new(
-            "ts_compile",
-            (
-                closure,
-                &mounted.source_paths,
-                opts.org,
-                opts.env,
-                opts.forbid_unsafe_zen,
-                single_module,
-            ),
-        )
-    });
+    let cached = mounted.compile_cache(
+        "ts_compile",
+        opts.boundary_root,
+        (
+            &mounted.source_paths,
+            opts.org,
+            opts.env,
+            opts.forbid_unsafe_zen,
+            single_module,
+        ),
+    );
     let mut sink = ArtifactSink {
         seen_ids,
         out,
         budget,
         emissions: None,
     };
-    if let Some(emissions) = entry.as_ref().and_then(Entry::read::<Vec<Emission>>) {
+    if let Some(emissions) = cached
+        .as_ref()
+        .and_then(TsCompileCache::read::<Vec<Emission>>)
+    {
         return emissions
             .iter()
             .try_for_each(|emission| emission.apply(&mut sink));
     }
+    let entry = mounted.mount_for_compile(opts.boundary_root, cached)?;
     sink.emissions = entry.as_ref().map(|_| Vec::new());
     run_ts_program_compilation_into(mounted, opts, single_module, &mut sink)?;
     if let Some((entry, emissions)) = entry.zip(sink.emissions) {
@@ -789,7 +817,7 @@ pub(crate) fn run_profile(
 ) -> Result<(String, bool), AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
-    let mounted = mount_single_file_closure(
+    let mut mounted = prepare_single_file_closure(
         &parent_dir,
         &file_name,
         path,
@@ -798,6 +826,7 @@ pub(crate) fn run_profile(
         None,
         &mut budget,
     )?;
+    mounted.mount_effect()?;
     let root_slices: Vec<&str> = mounted.root_vpaths.iter().map(String::as_str).collect();
     let checker = ProfileChecker::new(mounted.profile);
     let mut reports = checker
@@ -831,7 +860,7 @@ pub(crate) fn run_question(
 ) -> Result<String, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
-    let mounted = mount_single_file_closure(
+    let mut mounted = prepare_single_file_closure(
         &parent_dir,
         &file_name,
         path,
@@ -840,6 +869,7 @@ pub(crate) fn run_question(
         None,
         &mut budget,
     )?;
+    mounted.mount_effect()?;
     let vpath = mounted
         .root_vpaths
         .first()
@@ -890,7 +920,7 @@ pub(crate) fn run_dashboard(
 ) -> Result<String, AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let (parent_dir, file_name, content) = open_single_ts_file_pinned(path, &mut budget)?;
-    let mounted = mount_single_file_closure(
+    let mut mounted = prepare_single_file_closure(
         &parent_dir,
         &file_name,
         path,
@@ -899,6 +929,7 @@ pub(crate) fn run_dashboard(
         None,
         &mut budget,
     )?;
+    mounted.mount_effect()?;
     let vpath = mounted
         .root_vpaths
         .first()

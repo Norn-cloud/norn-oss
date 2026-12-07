@@ -41,7 +41,9 @@
 //! only findings the candidates introduce are reported, so a candidate that
 //! breaks an installed writer indirectly is refused.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use norn_expr::Value;
 use norn_ir::mapping::MappingIr;
@@ -66,22 +68,57 @@ pub(super) struct InForce<'l, 'a> {
     pub(super) base_laws: &'l [(&'a ArtifactEnvelope, LawIR)],
     pub(super) candidate_laws: &'l [(&'a ArtifactEnvelope, LawIR)],
     pub(super) protected: &'l Protection,
+    pub(super) rule_index: RefCell<BTreeMap<*const EffectiveCatalog, ScopeRules<'l>>>,
 }
 
-impl InForce<'_, '_> {
+#[derive(Default)]
+pub(super) struct ScopeRules<'a> {
+    laws: BTreeMap<String, Vec<&'a LawIR>>,
+    by_object: BTreeMap<*const EffectiveObjectType, Rc<[GoverningCoreRule]>>,
+}
+
+impl<'l> InForce<'l, '_> {
     pub(super) fn rules(
         &self,
         effective: &EffectiveObjectType,
         catalog: &EffectiveCatalog,
-    ) -> Vec<GoverningCoreRule> {
-        governing_core_rules(
-            effective,
-            catalog,
-            self.interfaces,
-            self.base_laws,
-            self.candidate_laws,
-            self.protected,
+    ) -> Rc<[GoverningCoreRule]> {
+        let mut index = self.rule_index.borrow_mut();
+        let scoped = index
+            .entry(std::ptr::from_ref(catalog))
+            .or_insert_with(|| self.index_laws(catalog));
+        Rc::clone(
+            scoped
+                .by_object
+                .entry(std::ptr::from_ref(effective))
+                .or_insert_with(|| {
+                    let applicable = scoped
+                        .laws
+                        .get(effective.name.as_str())
+                        .map_or(&[][..], Vec::as_slice);
+                    governing_core_rules(effective, self.interfaces, applicable, self.protected)
+                        .into()
+                }),
         )
+    }
+
+    fn index_laws(&self, catalog: &EffectiveCatalog) -> ScopeRules<'l> {
+        let mut index = ScopeRules::default();
+        let mut targets = BTreeMap::new();
+        for (_, law) in self.base_laws.iter().chain(self.candidate_laws) {
+            if !self.protected.law(&law.id) && !self.protected.name(&law.subject) {
+                continue;
+            }
+            let targets = targets
+                .entry(law.subject.as_str())
+                .or_insert_with(|| catalog.target_types(&law.subject));
+            if let Some(targets) = targets {
+                for target in targets.iter() {
+                    index.laws.entry(target.clone()).or_default().push(law);
+                }
+            }
+        }
+        index
     }
 
     pub(super) fn protects(&self, effective: &EffectiveObjectType) -> bool {
@@ -326,9 +363,9 @@ impl Recorder<'_, '_, '_> {
         let mut laws: Vec<LawGrade> = self
             .laws
             .rules(target, self.catalog)
-            .into_iter()
+            .iter()
             .map(|rule| LawGrade {
-                law: rule.id,
+                law: rule.id.clone(),
                 grade,
             })
             .collect();
@@ -356,13 +393,13 @@ impl Recorder<'_, '_, '_> {
 
 /// Every writer of `writers` that targets a protected type, with its analyzer.
 pub(super) fn inventory(
-    writers: &[ArtifactEnvelope],
+    writers: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
 ) -> Vec<WriterCoverage> {
     let mut out = Vec::new();
     for artifact in writers {
-        let catalog = views.of(artifact).catalog();
+        let catalog = views.known(artifact).catalog();
         let mut recorder = Recorder {
             out: &mut out,
             artifact_id: artifact.artifact_id.as_str(),
@@ -517,9 +554,9 @@ fn entity_writers(
 
 /// Refuse, as unknown, every protected writer with no analyzer.
 pub(super) fn check_uncovered_writers(
-    writers: &[ArtifactEnvelope],
+    writers: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     for coverage in inventory(writers, laws, views) {
@@ -552,9 +589,9 @@ pub(super) fn check_uncovered_writers(
 /// fail-closed live-data check of the definition install (`norn-cell`
 /// `migration`).
 pub(super) fn check_migration_backfills(
-    writers: &[ArtifactEnvelope],
+    writers: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
@@ -566,7 +603,7 @@ pub(super) fn check_migration_backfills(
             continue;
         };
         let ext = &extension.object_type_extension;
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let catalog = view.catalog();
         let Some(target) = object_type_of(catalog, ext.target.as_str()) else {
             continue;
@@ -587,14 +624,14 @@ pub(super) fn check_migration_backfills(
             continue;
         }
         let mut work = WORK_BUDGET;
-        for rule in laws.rules(target, catalog) {
-            let Some(needed) = rule_single_hop_fields(&rule) else {
+        for rule in laws.rules(target, catalog).iter() {
+            let Some(needed) = rule_single_hop_fields(rule) else {
                 continue;
             };
             if needed.is_empty() || !needed.iter().all(|field| backfill.contains_key(field)) {
                 continue;
             }
-            let outcome = evaluate_core_rule(&rule, &backfill, &mut work);
+            let outcome = evaluate_core_rule(rule, &backfill, &mut work);
             let decided_as = Outcome::of_eval(outcome);
             for property in &ext.properties {
                 decided.record(
@@ -663,10 +700,10 @@ pub(super) fn check_migration_backfills(
 pub(super) fn candidates_reach_base(candidates: &[ArtifactEnvelope]) -> bool {
     candidates.iter().any(|artifact| match artifact.kind() {
         ArtifactKind::Law => true,
-        ArtifactKind::BusinessPack => serde_json::to_value(artifact.payload.to_json_value())
-            .ok()
-            .and_then(|payload| payload.get("extensions").cloned())
-            .is_some_and(|extensions| extensions.get(super::profile::PROFILE_SLOT).is_some()),
+        ArtifactKind::BusinessPack => matches!(
+            &artifact.payload, ArtifactPayload::BusinessPack(pack)
+                if pack.extensions.as_ref().is_some_and(|extensions| extensions.contains_key(super::profile::PROFILE_SLOT))
+        ),
         ArtifactKind::Entity => matches!(
             decode_v2(artifact),
             Decoded::Root(root) if matches!(
@@ -692,7 +729,7 @@ pub(super) fn candidates_reach_base(candidates: &[ArtifactEnvelope]) -> bool {
 }
 
 /// The installed writers: every base artifact that can write an object.
-pub(super) fn base_writers(base: &[ArtifactEnvelope]) -> Vec<ArtifactEnvelope> {
+pub(super) fn base_writers(base: &[ArtifactEnvelope]) -> Vec<&ArtifactEnvelope> {
     base.iter()
         .filter(|artifact| match artifact.kind() {
             ArtifactKind::Action
@@ -716,6 +753,5 @@ pub(super) fn base_writers(base: &[ArtifactEnvelope]) -> Vec<ArtifactEnvelope> {
             | ArtifactKind::Labels
             | ArtifactKind::Model => false,
         })
-        .cloned()
         .collect()
 }

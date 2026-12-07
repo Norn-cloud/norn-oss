@@ -33,14 +33,13 @@ use norn_ir::{ArtifactEnvelope, RuntimeObject};
 use norn_kernel::Command;
 use serde_json::value::RawValue;
 
-use crate::action_admission::Serving;
 use crate::actions::{ActionAnswer, ActionQuery, call_action, decode_action_request};
 use crate::cell_definitions::{
-    DefinitionsApplied, DefinitionsPlan, apply_definitions, plan_definitions,
+    DefinitionsApplied, DefinitionsPlan, apply_definitions_internal, plan_definitions,
 };
 use crate::clock::{Clock as _, ManualClock};
 use crate::definition_routes::{DefinitionKinds, checker_restatement};
-use crate::host::{DevHost, check_reopens, reopen_model};
+use crate::host::DevHost;
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
 use crate::object_query::ObjectQueryParams;
 use crate::object_routes::{get_object_query, get_queried_object};
@@ -156,15 +155,12 @@ fn provision_fresh_store(
             )));
         }
     }
-    kernel_set::admit_kernel_set(base).map_err(kernel_refusal_to_refusal)?;
-    let base_ids = base
-        .iter()
-        .map(|artifact| artifact.artifact_id.clone())
-        .collect();
-    let admitted: AdmittedSet = kernel_set::admit_kernel_set_with_base(base, &base_ids)
-        .map_err(kernel_refusal_to_refusal)?;
-    let model = reopen_model(&admitted.canonical_set, Serving::ACTIONS)?;
-    check_reopens(&model, &admitted.canonical_set, Serving::ACTIONS)?;
+    let admitted: AdmittedSet =
+        kernel_set::admit_initial_base(base).map_err(kernel_refusal_to_refusal)?;
+    let model = crate::host::reopen_model(
+        &admitted.canonical_set,
+        crate::action_admission::Serving::ACTIONS,
+    )?;
     let input = InstalledDefinitionInput {
         canonical_set: admitted.canonical_set,
         registry: Vec::new(),
@@ -209,6 +205,8 @@ pub struct LocalCell {
     kinds: DefinitionKinds,
     disclosure: LocalDisclosure,
     policies: PolicySlot,
+    #[cfg(feature = "scenario-harness")]
+    question_cache: crate::question_routes::revision::QuestionCache,
     /// Serializes definitions apply + policy snapshot refresh against all reads
     /// and action calls so no request can observe a new revision under stale
     /// authorization rules.
@@ -228,7 +226,7 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, true)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -239,7 +237,7 @@ impl LocalCell {
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open_in_memory().map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, responder)
+        Self::open_engine(engine, scope, clock_ms, packs, responder, true)
     }
 
     #[cfg(feature = "scenario-harness")]
@@ -282,21 +280,25 @@ impl LocalCell {
         packs: &LocalCellPacks<'_>,
     ) -> Result<Self, Refusal> {
         let engine = NativeEngine::open(db_path, StoreOptions::default()).map_err(Refusal::host)?;
-        Self::open_engine(engine, scope, clock_ms, packs, echo_payload)
+        Self::open_engine(engine, scope, clock_ms, packs, echo_payload, false)
     }
 
+    /// A fresh memory engine stays private through startup, so the policy can
+    /// use the receipts just admitted by this process.
     fn open_engine(
         engine: NativeEngine,
         scope: CellScope,
         clock_ms: u64,
         packs: &LocalCellPacks<'_>,
         responder: impl FnMut(&Command<RuntimeObject>) -> RuntimeObject + Send + 'static,
+        fresh_in_memory: bool,
     ) -> Result<Self, Refusal> {
         Self::validate_scope(&scope)?;
         let base = decode_base_artifacts(packs.base_artifacts)?;
         let store = open_or_provision_store(engine, &scope, &base, clock_ms)?;
         let host = DevHost::from_store(store, scope.clone(), responder)?;
-        let cell = Self::from_host(host, clock_ms)?;
+        let cell = Self::new(host, clock_ms, Arc::default());
+        cell.capture_authority(!fresh_in_memory)?;
         if !packs.app_artifacts.is_empty() {
             let expected = cell.active_definitions_version()?.unwrap_or(1);
             let body = encode_apply_body(packs.app_artifacts, expected);
@@ -305,13 +307,21 @@ impl LocalCell {
                 environment_id: Some(scope.environment_id),
             };
             let owner = LocalActor::owner(LOCAL_OWNER_ACTOR);
-            let _applied = cell.apply_definitions(&scope_query, Some(&owner), &body)?;
+            cell.apply_definitions_inner(&scope_query, Some(&owner), &body, false)?;
+            cell.capture_authority(!fresh_in_memory)?;
         }
         Ok(cell)
     }
 
+    #[cfg(feature = "scenario-harness")]
     fn from_host(host: DevHost<NativeEngine>, clock_ms: u64) -> Result<Self, Refusal> {
-        let policies: PolicySlot = Arc::new(RwLock::new(Arc::new(PolicySnapshot::default())));
+        let cell = Self::new(host, clock_ms, Arc::default());
+        cell.refresh_policies()?;
+        Ok(cell)
+    }
+
+    fn new(host: DevHost<NativeEngine>, clock_ms: u64, snapshot: Arc<PolicySnapshot>) -> Self {
+        let policies: PolicySlot = Arc::new(RwLock::new(snapshot));
         let policy = LocalPolicy {
             scope: host.scope().clone(),
             policies: Arc::clone(&policies),
@@ -323,16 +333,16 @@ impl LocalCell {
         let kinds = DefinitionKinds::default()
             .with_roles(STANDARD_ROLES)
             .with_restater(checker_restatement);
-        let cell = Self {
+        Self {
             host,
             clock: ManualClock::at(clock_ms),
             kinds,
             disclosure,
             policies,
+            #[cfg(feature = "scenario-harness")]
+            question_cache: crate::question_routes::revision::QuestionCache::default(),
             definitions_epoch: RwLock::new(()),
-        };
-        cell.refresh_policies()?;
-        Ok(cell)
+        }
     }
 
     fn write_policy_snapshot(&self, snapshot: Arc<PolicySnapshot>) {
@@ -351,14 +361,14 @@ impl LocalCell {
     /// version are one committed cut. A racing commit or refresh retries
     /// once instead of denying a valid read; a second failure fails closed.
     fn prepare_read(&self) -> Result<ReadAuthority, Refusal> {
-        self.capture_authority()
-            .or_else(|_raced| self.capture_authority())
+        self.capture_authority(true)
+            .or_else(|_raced| self.capture_authority(true))
             .inspect_err(|_error| {
                 self.write_policy_snapshot(Arc::new(PolicySnapshot::fail_closed()));
             })
     }
 
-    fn capture_authority(&self) -> Result<ReadAuthority, Refusal> {
+    fn capture_authority(&self, verify_receipt: bool) -> Result<ReadAuthority, Refusal> {
         let cell = self.host.cell()?;
         let reader = cell.store().read();
         let version = crate::object_routes::version_of(&reader)?;
@@ -371,7 +381,11 @@ impl LocalCell {
         };
         let cached = Arc::clone(&*self.policies.read().map_err(Refusal::host)?);
         let refresh = cached.needs_refresh(identity.as_ref(), foreign);
-        let snapshot = if refresh {
+        let snapshot = if !refresh {
+            cached
+        } else if cached.covers_receipt(digest, foreign) {
+            Arc::new(cached.for_revision((*def_version, digest.clone()), foreign))
+        } else {
             let installed = reader
                 .installed_definitions(Some(*def_version))
                 .map_err(Refusal::host)?
@@ -379,13 +393,13 @@ impl LocalCell {
             if installed.version != *def_version || installed.receipt_sha256 != *digest {
                 return Err(Refusal::host("the active definitions changed while read"));
             }
-            crate::routes::verify_retained(&installed, self.scope())?;
-            let mut snapshot = PolicySnapshot::from_canonical_set(&installed.canonical_set)?;
-            snapshot.identity = identity;
-            snapshot.foreign_revision = foreign;
-            Arc::new(snapshot)
-        } else {
-            cached
+            let snapshot = if verify_receipt {
+                crate::routes::verify_retained(&installed, self.scope())?;
+                PolicySnapshot::from_canonical_set(&installed.canonical_set)?
+            } else {
+                PolicySnapshot::from_installed_model(&installed.canonical_set, reader.model())?
+            };
+            Arc::new(snapshot.for_revision((*def_version, digest.clone()), foreign))
         };
         if crate::object_routes::version_of(&reader)? != version {
             return Err(crate::object_routes::snapshot_moved());
@@ -480,13 +494,31 @@ impl LocalCell {
         body: &str,
     ) -> Result<DefinitionsApplied, Refusal> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
-        let actor_id = actor.map(|caller| caller.user_id.as_str());
-        let now_ms = self.clock_ms();
-        let applied = with_actor(actor, || {
-            apply_definitions(&self.host, scope, actor_id, &self.kinds, body, now_ms)
-        })?;
+        let applied = self.apply_definitions_inner(scope, actor, body, true)?;
         let _refreshed = self.refresh_policies();
         Ok(applied)
+    }
+
+    fn apply_definitions_inner(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        body: &str,
+        include_advisory: bool,
+    ) -> Result<DefinitionsApplied, Refusal> {
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        with_actor(actor, || {
+            apply_definitions_internal(
+                &self.host,
+                scope,
+                actor_id,
+                &self.kinds,
+                &[],
+                body,
+                self.clock_ms(),
+                include_advisory,
+            )
+        })
     }
 
     /// Invoke a governed action (`POST /v1/actions/{actionId}`).

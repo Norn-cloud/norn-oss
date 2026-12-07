@@ -5,8 +5,9 @@
 //! builds a catalog per commit over one model's definition work, so its
 //! commits share one plan.
 //!
-//! A plan is keyed by the content of the law artifacts it was derived from,
-//! never by their addresses, and lives in the [`crate::DefinitionWork`] of
+//! A plan is keyed by the law artifacts it was derived from. A plan that
+//! owns their shared allocation can recognize it directly. Otherwise it
+//! compares their contents. The plan lives in the [`crate::DefinitionWork`] of
 //! the definitions it was derived over. Every entry is a pure function of
 //! those two, so a cached entry (a refusal included) is the value a fresh
 //! derivation returns: LAW-COMPLETE-1 and the LAW-LINK-1 / LAW-LINK-MANY-1
@@ -38,14 +39,22 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// declare.
 #[derive(Debug, Default)]
 pub(crate) struct LawWork {
+    retained: Option<Arc<[ArtifactEnvelope]>>,
     plans: Mutex<Vec<Arc<LawPlan>>>,
     inverse: OnceLock<BTreeMap<String, Vec<InverseLink>>>,
 }
 
 impl LawWork {
+    pub(crate) fn with_retained(artifacts: Arc<[ArtifactEnvelope]>) -> Self {
+        Self {
+            retained: Some(artifacts),
+            ..Self::default()
+        }
+    }
+
     /// The plan of exactly `artifacts`, in this order: the one already
     /// derived from equal artifacts, or a new one.
-    fn plan(&self, artifacts: &[&ArtifactEnvelope]) -> Arc<LawPlan> {
+    fn plan(&self, artifacts: &[ArtifactEnvelope]) -> Arc<LawPlan> {
         if artifacts.is_empty() {
             return Arc::default();
         }
@@ -55,6 +64,13 @@ impl LawWork {
             plans.insert(0, Arc::clone(&plan));
             return plan;
         }
+        let artifacts = self
+            .retained
+            .as_ref()
+            .filter(|retained| {
+                std::ptr::eq(retained.as_ref(), artifacts) || retained.as_ref() == artifacts
+            })
+            .map_or_else(|| Arc::from(artifacts), Arc::clone);
         let plan = Arc::new(LawPlan::of(artifacts));
         plans.truncate(MAX_SHARED_PLANS.saturating_sub(1));
         plans.insert(0, Arc::clone(&plan));
@@ -66,7 +82,7 @@ impl LawWork {
 #[derive(Debug, Default)]
 struct LawPlan {
     /// The law artifacts this plan was derived from: its identity.
-    artifacts: Vec<ArtifactEnvelope>,
+    artifacts: Arc<[ArtifactEnvelope]>,
     /// Each artifact's decoded declaration, by position.
     laws: Vec<Derived<LawIR>>,
     /// The laws that govern each declared type.
@@ -75,28 +91,18 @@ struct LawPlan {
 }
 
 impl LawPlan {
-    fn of(artifacts: &[&ArtifactEnvelope]) -> Self {
-        let mut owned = Vec::with_capacity(artifacts.len());
-        let mut laws = Vec::with_capacity(artifacts.len());
-        for artifact in artifacts {
-            owned.push((*artifact).clone());
-            laws.push(super::decode_law(artifact));
-        }
+    fn of(artifacts: Arc<[ArtifactEnvelope]>) -> Self {
+        let laws = artifacts.iter().map(super::decode_law).collect();
         Self {
-            artifacts: owned,
+            artifacts,
             laws,
             subjects: Mutex::default(),
             link_index: OnceLock::new(),
         }
     }
 
-    fn derived_from(&self, artifacts: &[&ArtifactEnvelope]) -> bool {
-        self.artifacts.len() == artifacts.len()
-            && self
-                .artifacts
-                .iter()
-                .zip(artifacts)
-                .all(|(mine, theirs)| mine == *theirs)
+    fn derived_from(&self, artifacts: &[ArtifactEnvelope]) -> bool {
+        std::ptr::eq(self.artifacts.as_ref(), artifacts) || self.artifacts.as_ref() == artifacts
     }
 }
 
@@ -175,12 +181,12 @@ pub(crate) struct LawMemo(Arc<OnceLock<CatalogLaws>>);
 impl TypeCatalog<'_> {
     fn law_plan(&self) -> &CatalogLaws {
         self.laws.0.get_or_init(|| CatalogLaws {
-            plan: self.law_work().plan(&self.law_artifacts),
+            plan: self.law_work().plan(self.law_artifacts),
             positions: self
                 .law_artifacts
                 .iter()
                 .enumerate()
-                .map(|(position, artifact)| (std::ptr::from_ref(*artifact).addr(), position))
+                .map(|(position, artifact)| (std::ptr::from_ref(artifact).addr(), position))
                 .collect(),
         })
     }
@@ -198,7 +204,7 @@ impl TypeCatalog<'_> {
     /// # Errors
     /// `position` is not one of this catalog's retained laws.
     pub(crate) fn law_artifact(&self, position: usize) -> Derived<&ArtifactEnvelope> {
-        self.law_artifacts.get(position).copied().ok_or_else(|| {
+        self.law_artifacts.get(position).ok_or_else(|| {
             LawEvaluationError::Invalid(format!(
                 "law {position} is not a retained law of this definition snapshot"
             ))

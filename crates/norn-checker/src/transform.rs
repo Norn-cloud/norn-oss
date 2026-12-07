@@ -500,7 +500,7 @@ pub fn check_transform_set(
         artifacts,
         base,
         registry,
-        &mut ScopedViews::new(artifacts, base, registry),
+        &ScopedViews::new(artifacts, base, registry),
     )
 }
 
@@ -509,7 +509,7 @@ pub(crate) fn check_transform_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, registry));
     if !artifacts.iter().any(is_relational) {
@@ -517,7 +517,7 @@ pub(crate) fn check_transform_set_in<'a>(
     }
     let mut findings = Vec::new();
     for artifact in artifacts.iter().filter(|artifact| is_relational(artifact)) {
-        for mut finding in Context::new(views.of(artifact))
+        for mut finding in Context::new(views.known(artifact))
             .admit(artifact)
             .err()
             .unwrap_or_default()
@@ -543,7 +543,7 @@ pub fn admit(
 }
 
 struct Context<'a> {
-    pool: &'a [ArtifactEnvelope],
+    pool: &'a [&'a ArtifactEnvelope],
     catalog: &'a EffectiveCatalog,
     env: Option<&'a ZenTypeEnv>,
     limits: ResourceLimitProfile,

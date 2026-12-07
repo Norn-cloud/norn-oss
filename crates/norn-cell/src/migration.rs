@@ -157,8 +157,8 @@ pub(crate) fn upgrade_raw_property_columns<E: SqlEngine>(
 }
 
 pub(crate) struct MigrationPlan {
-    pub(crate) previous_catalog: Option<EffectiveCatalog>,
-    pub(crate) candidate_catalog: EffectiveCatalog,
+    pub(crate) previous_catalog: Option<std::sync::Arc<EffectiveCatalog>>,
+    pub(crate) candidate_catalog: std::sync::Arc<EffectiveCatalog>,
     /// HOST-INSTALL-LIVE-1: how many live objects the candidate's governing
     /// laws were evaluated on.
     pub(crate) law_checked: u64,
@@ -172,7 +172,10 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     candidate: &Model,
     (previous_canonical_set, candidate_canonical_set): (Option<&str>, &str),
     retained: Option<&crate::export::ExportRecord>,
-    cell_scope: &norn_ir::ScopeRef,
+    (cell_scope, known_identical_catalog): (
+        &norn_ir::ScopeRef,
+        Option<&std::sync::Arc<EffectiveCatalog>>,
+    ),
     run_law_check: bool,
 ) -> Result<MigrationPlan, CellError> {
     check_removed_types(engine, previous, candidate)?;
@@ -180,25 +183,35 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     check_removed_properties(engine, previous, candidate)?;
     check_effective_storage_owners(previous, candidate)?;
     check_compatible_layouts(previous, candidate)?;
-    let candidate_catalog = crate::definition_scope::validated_effective_catalog(
-        candidate_canonical_set,
-        "candidate",
-        cell_scope,
-    )?;
-    let previous_catalog = previous_canonical_set
-        .map(|canonical_set| {
-            crate::definition_scope::validated_effective_catalog(
-                canonical_set,
-                "installed",
+    let (candidate_catalog, previous_catalog) = if let Some(catalog) = known_identical_catalog {
+        (
+            std::sync::Arc::clone(catalog),
+            Some(std::sync::Arc::clone(catalog)),
+        )
+    } else {
+        let candidate_catalog =
+            std::sync::Arc::new(crate::definition_scope::validated_effective_catalog(
+                candidate_canonical_set,
+                "candidate",
                 cell_scope,
-            )
-        })
-        .transpose()?;
+            )?);
+        let previous_catalog = previous_canonical_set
+            .map(|canonical_set| {
+                crate::definition_scope::validated_effective_catalog(
+                    canonical_set,
+                    "installed",
+                    cell_scope,
+                )
+                .map(std::sync::Arc::new)
+            })
+            .transpose()?;
+        (candidate_catalog, previous_catalog)
+    };
     check_owned_collection_changes(
         engine,
         previous,
         candidate,
-        previous_catalog.as_ref(),
+        previous_catalog.as_deref(),
         &candidate_catalog,
     )?;
     if let Some(previous_catalog) = &previous_catalog {
@@ -217,14 +230,14 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         engine,
         previous,
         candidate,
-        previous_catalog.as_ref(),
+        previous_catalog.as_deref(),
         &candidate_catalog,
     )?;
     check_new_acyclic_roles(
         engine,
         previous,
         candidate,
-        previous_catalog.as_ref(),
+        previous_catalog.as_deref(),
         &candidate_catalog,
     )?;
     reconcile_indexes(engine, previous, candidate, MigrationMode::Check)?;
@@ -250,7 +263,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         engine,
         previous,
         candidate,
-        previous_catalog.as_ref(),
+        previous_catalog.as_deref(),
         &candidate_catalog,
     )?;
     let law_checked = if retained.is_none() && run_law_check {
@@ -259,7 +272,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             engine,
             previous,
             candidate,
-            previous_catalog.as_ref(),
+            previous_catalog.as_deref(),
             &candidate_catalog,
             false,
         )?

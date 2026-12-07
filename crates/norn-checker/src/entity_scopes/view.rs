@@ -1,8 +1,7 @@
 //! The scope-bound view admission resolves every entity name through.
 
-use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use norn_expr::{EntityDefinitions, EnvError, EnvOptions, ZenTypeEnv};
 use norn_ir::{
@@ -12,9 +11,15 @@ use norn_ir::{
 
 use super::{ScopeKey, entity_object_type_owners, scope_key, scope_visible};
 use crate::action_set::Model;
-use crate::entity_artifacts::{Decoded, Layer, decode_v2};
+use crate::entity_artifacts::Layer;
 use crate::entity_instance::EffectiveCatalog;
 use crate::entity_lowering::entity_object_type;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelScope {
+    Admission,
+    Installed,
+}
 
 /// The definitions one consumer may observe: the candidates and installed
 /// base whose scope is visible from the consumer's, and the effective
@@ -25,16 +30,15 @@ pub struct ScopedView<'a> {
     artifacts: Vec<&'a ArtifactEnvelope>,
     hidden: Vec<&'a ArtifactEnvelope>,
     base: Vec<&'a ArtifactEnvelope>,
-    /// Borrowed when every visible definition is one whole input slice in
-    /// order (no hidden artifact splits it), so a view copies an artifact
-    /// only when the pool really interleaves the base and the candidates.
-    pool: Cow<'a, [ArtifactEnvelope]>,
+    pool: Vec<&'a ArtifactEnvelope>,
     registry: BTreeSet<PropertyTypeName>,
-    catalog: OnceCell<EffectiveCatalog>,
-    layer: OnceCell<Layer>,
-    env: OnceCell<Option<ZenTypeEnv>>,
-    model: OnceCell<Model<'a>>,
-    mapping_model: OnceCell<Result<crate::mapping::MappingModel, Vec<crate::Diagnostic>>>,
+    catalog: OnceLock<EffectiveCatalog>,
+    law_type_owners: OnceLock<crate::verification::LawTypeOwners<'a>>,
+    layer: OnceLock<Layer>,
+    env: OnceLock<Option<ZenTypeEnv>>,
+    installed_model: OnceLock<Model<'a>>,
+    model: OnceLock<Model<'a>>,
+    mapping_model: OnceLock<Result<crate::mapping::MappingModel, Vec<crate::Diagnostic>>>,
 }
 
 impl<'a> ScopedView<'a> {
@@ -76,30 +80,24 @@ impl<'a> ScopedView<'a> {
                 hidden.push(artifact);
             }
         }
-        let pool = if visible_base.is_empty() && visible_artifacts.len() == artifacts.len() {
-            Cow::Borrowed(artifacts)
-        } else if visible_artifacts.is_empty() && visible_base.len() == base.len() {
-            Cow::Borrowed(base)
-        } else {
-            Cow::Owned(
-                visible_base
-                    .iter()
-                    .chain(&visible_artifacts)
-                    .map(|a| (*a).clone())
-                    .collect(),
-            )
-        };
+        let pool = visible_base
+            .iter()
+            .chain(&visible_artifacts)
+            .copied()
+            .collect();
         Self {
             artifacts: visible_artifacts,
             hidden,
             base: visible_base,
             pool,
             registry: registry.clone(),
-            catalog: OnceCell::new(),
-            layer: OnceCell::new(),
-            env: OnceCell::new(),
-            model: OnceCell::new(),
-            mapping_model: OnceCell::new(),
+            catalog: OnceLock::new(),
+            law_type_owners: OnceLock::new(),
+            layer: OnceLock::new(),
+            env: OnceLock::new(),
+            installed_model: OnceLock::new(),
+            model: OnceLock::new(),
+            mapping_model: OnceLock::new(),
         }
     }
 
@@ -139,7 +137,7 @@ impl<'a> ScopedView<'a> {
 
     /// The visible installed base, then the visible candidates.
     #[must_use]
-    pub fn pool(&self) -> &[ArtifactEnvelope] {
+    pub fn pool(&self) -> &[&'a ArtifactEnvelope] {
         &self.pool
     }
 
@@ -161,42 +159,45 @@ impl<'a> ScopedView<'a> {
         &self.registry
     }
 
-    /// How many artifacts this view copied into its own pool: zero when it
-    /// borrows one whole input slice.
-    #[must_use]
-    pub fn copied_artifacts(&self) -> usize {
-        match &self.pool {
-            Cow::Borrowed(_) => 0,
-            Cow::Owned(pool) => pool.len(),
-        }
-    }
-
     /// The effective catalog of the visible definitions.
     #[must_use]
     pub fn catalog(&self) -> &EffectiveCatalog {
-        self.catalog
-            .get_or_init(|| EffectiveCatalog::build_single_layer(&self.pool, &self.registry))
+        self.catalog.get_or_init(|| {
+            EffectiveCatalog::build_single_layer(&self.pool, self.layer(), &self.registry)
+        })
+    }
+
+    pub(crate) fn law_type_owners(&self) -> &crate::verification::LawTypeOwners<'a> {
+        self.law_type_owners
+            .get_or_init(|| crate::verification::law_type_owners(self))
     }
 
     /// [`Self::catalog`], owned.
     #[must_use]
     pub fn into_catalog(self) -> EffectiveCatalog {
-        let Self {
-            pool,
-            registry,
-            catalog,
-            ..
-        } = self;
-        catalog
+        if let Some(catalog) = self.catalog.into_inner() {
+            return catalog;
+        }
+        let layer = self
+            .layer
             .into_inner()
-            .unwrap_or_else(|| EffectiveCatalog::build_single_layer(&pool, &registry))
+            .unwrap_or_else(|| Layer::decode(self.pool.iter().copied()));
+        EffectiveCatalog::build_single_layer(&self.pool, &layer, &self.registry)
     }
 
     /// The object-type model admission checks actions, writes and bindings
     /// against.
     #[must_use]
     pub fn model(&self) -> &Model<'a> {
-        self.model.get_or_init(|| Model::scoped(self))
+        self.model
+            .get_or_init(|| Model::scoped(self, ModelScope::Admission))
+    }
+
+    /// The same visible definitions, treated as installed for retained consumers.
+    #[must_use]
+    pub fn installed_model(&self) -> &Model<'a> {
+        self.installed_model
+            .get_or_init(|| Model::scoped(self, ModelScope::Installed))
     }
 
     pub(crate) fn mapping_model(
@@ -208,15 +209,8 @@ impl<'a> ScopedView<'a> {
 
     /// The `EntityIR` v2 layer of [`Self::pool`], indexed into it.
     pub(crate) fn layer(&self) -> &Layer {
-        self.layer.get_or_init(|| {
-            let mut layer = Layer::default();
-            for (index, artifact) in self.pool.iter().enumerate() {
-                if let Decoded::Root(root) = decode_v2(artifact) {
-                    layer.push(index, *root);
-                }
-            }
-            layer
-        })
+        self.layer
+            .get_or_init(|| Layer::decode(self.pool.iter().copied()))
     }
 
     /// The registry-aware expression environment under `norn.limits/1`, when
@@ -281,7 +275,7 @@ impl<'a> ScopedView<'a> {
     /// # Errors
     /// Every [`EnvError`] of the derivation.
     pub fn receipt_env(&self, limits: &ResourceLimitProfile) -> Result<ZenTypeEnv, Vec<EnvError>> {
-        definitions_env(self.layer(), &self.pool, limits)
+        definitions_env(self.layer(), self.pool.iter().copied(), limits)
     }
 }
 
@@ -289,18 +283,11 @@ impl<'a> ScopedView<'a> {
 /// view memoizes its pool, catalog, layer, environments and model, so one
 /// `ScopedViews` shared by several passes over the same set builds each
 /// distinct scope's catalog once.
-///
-/// Views that copy artifacts are kept only while the copies they hold in all
-/// stay within the input's own artifact count; past that a view is built for
-/// its one read and dropped at the next, so many distinct scopes over a large
-/// base never hold a copy of the base each.
 pub struct ScopedViews<'a> {
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
     registry: BTreeSet<PropertyTypeName>,
-    views: BTreeMap<ScopeKey, ScopedView<'a>>,
-    copied: usize,
-    transient: Option<ScopedView<'a>>,
+    views: BTreeMap<ScopeKey, OnceLock<ScopedView<'a>>>,
 }
 
 impl<'a> ScopedViews<'a> {
@@ -315,9 +302,11 @@ impl<'a> ScopedViews<'a> {
             artifacts,
             base,
             registry: registry.clone(),
-            views: BTreeMap::new(),
-            copied: 0,
-            transient: None,
+            views: artifacts
+                .iter()
+                .chain(base)
+                .map(|artifact| (scope_key(&artifact.scope), OnceLock::new()))
+                .collect(),
         }
     }
 
@@ -328,24 +317,47 @@ impl<'a> ScopedViews<'a> {
 
     /// The view of a consumer bound to `scope`.
     pub(crate) fn bound(&mut self, scope: &ScopeRef) -> &ScopedView<'a> {
-        let (artifacts, base, registry) = (self.artifacts, self.base, &self.registry);
-        let key = scope_key(scope);
-        if !self.views.contains_key(&key) {
-            let view = ScopedView::bound(scope, artifacts, base, registry);
-            let budget = artifacts.len().saturating_add(base.len());
-            match self
-                .copied
-                .checked_add(view.copied_artifacts())
-                .filter(|held| *held <= budget)
-            {
-                Some(held) => self.copied = held,
-                None => return self.transient.insert(view),
-            }
-            self.views.insert(key.clone(), view);
-        }
         self.views
-            .entry(key)
-            .or_insert_with(|| ScopedView::bound(scope, artifacts, base, registry))
+            .entry(scope_key(scope))
+            .or_default()
+            .get_or_init(|| ScopedView::bound(scope, self.artifacts, self.base, &self.registry))
+    }
+
+    /// The cached view for a consumer scope present in either input layer.
+    #[must_use]
+    pub fn get(&self, consumer: &ArtifactEnvelope) -> Option<&ScopedView<'a>> {
+        self.views.get(&scope_key(&consumer.scope)).map(|view| {
+            view.get_or_init(|| ScopedView::of(consumer, self.artifacts, self.base, &self.registry))
+        })
+    }
+
+    #[allow(
+        clippy::expect_used,
+        reason = "admission only visits consumers in its inputs"
+    )]
+    pub(crate) fn known(&self, consumer: &ArtifactEnvelope) -> &ScopedView<'a> {
+        self.get(consumer)
+            .expect("consumer scope belongs to the artifact set")
+    }
+
+    /// Compute the receipt environment from the same entity definitions and
+    /// exact rule and action schemas as this set's other admission passes.
+    ///
+    /// # Errors
+    /// Derivation or canonical hashing errors.
+    pub fn receipt_type_env(
+        &self,
+        limits: &ResourceLimitProfile,
+    ) -> Result<norn_expr::TypeEnvRef, Result<Vec<EnvError>, norn_canonical::CanonicalJsonError>>
+    {
+        let pool: Vec<_> = self.base.iter().chain(self.artifacts).collect();
+        super::receipt_type_env_in(&pool, limits, self)
+    }
+
+    pub(crate) fn whole_set_view(&self) -> Option<&ScopedView<'a>> {
+        let mut scopes = self.views.values().filter_map(OnceLock::get);
+        let len = self.base.len().saturating_add(self.artifacts.len());
+        scopes.find(|view| view.pool().len() == len)
     }
 
     /// Whether these are the views over exactly candidates `artifacts`,
@@ -389,13 +401,13 @@ impl<'a> AdmissionViews<'a> {
     }
 
     /// The views under the admission registry.
-    pub(crate) fn registered(&mut self) -> &mut ScopedViews<'a> {
-        &mut self.registered
+    pub(crate) const fn registered(&self) -> &ScopedViews<'a> {
+        &self.registered
     }
 
     /// The views under the empty registry.
-    pub(crate) fn plain(&mut self) -> &mut ScopedViews<'a> {
-        self.plain.as_mut().unwrap_or(&mut self.registered)
+    pub(crate) fn plain(&self) -> &ScopedViews<'a> {
+        self.plain.as_ref().unwrap_or(&self.registered)
     }
 }
 
@@ -415,9 +427,9 @@ fn catalog_of(layer: &Layer) -> Vec<PropertyTypeDef> {
 
 /// The `EntityIR` v2 environment of `layer` (indexed into `pool`) under
 /// `limits`, with every rule and action schema of `pool` bound exactly.
-pub(crate) fn definitions_env(
+pub(crate) fn definitions_env<'a>(
     layer: &Layer,
-    pool: &[ArtifactEnvelope],
+    pool: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     limits: &ResourceLimitProfile,
 ) -> Result<ZenTypeEnv, Vec<EnvError>> {
     let property_types = catalog_of(layer);

@@ -238,9 +238,38 @@ pub fn lower_path_equations(
     artifacts: &[norn_ir::ArtifactEnvelope],
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
 ) -> Result<Theory, Vec<crate::Diagnostic>> {
+    lower_path_equations_in(&artifacts.iter(), || {
+        std::borrow::Cow::Owned(crate::EffectiveCatalog::from_artifacts_with_registry(
+            artifacts, registry,
+        ))
+    })
+}
+
+pub(crate) fn lower_scoped_path_equations(
+    view: &crate::entity_scopes::ScopedView<'_>,
+    views: &crate::entity_scopes::ScopedViews<'_>,
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
+) -> Result<Theory, Vec<crate::Diagnostic>> {
+    lower_path_equations_in(&view.pool().iter().copied(), || {
+        if crate::entity_scopes::has_narrower_extension(view.pool(), view.layer()) {
+            std::borrow::Cow::Owned(crate::EffectiveCatalog::inventory_in(
+                view.pool(),
+                registry,
+                Some(views),
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(view.catalog())
+        }
+    })
+}
+
+fn lower_path_equations_in<'a>(
+    artifacts: &(impl Iterator<Item = &'a norn_ir::ArtifactEnvelope> + Clone),
+    catalog: impl FnOnce() -> std::borrow::Cow<'a, crate::EffectiveCatalog>,
+) -> Result<Theory, Vec<crate::Diagnostic>> {
     use norn_ir::entity::PathEquation;
     let declarations: Vec<_> = artifacts
-        .iter()
+        .clone()
         .filter_map(path_equation_declaration)
         .collect();
     if declarations.is_empty() {
@@ -251,8 +280,7 @@ pub fn lower_path_equations(
         .flat_map(|(artifact, _, value)| declared_equation_rule_ids(&artifact.artifact_id, value))
         .collect();
     let mut theory = Theory::default();
-    let catalog =
-        crate::entity_instance::EffectiveCatalog::from_artifacts_with_registry(artifacts, registry);
+    let catalog = catalog();
     let mut findings = Vec::new();
     for (artifact, owner, value) in declarations {
         let slot = "/payload/extensions/norn.path-equations~11.0.0";
@@ -320,7 +348,7 @@ pub fn lower_path_equations(
                             origin.clone()
                         } else {
                             RuleOrigin {
-                                artifact_id: artifacts.iter().find_map(|artifact| {
+                                artifact_id: artifacts.clone().find_map(|artifact| {
                                     catalog
                                         .object_type(&artifact.artifact_id)
                                         .and_then(Result::ok)

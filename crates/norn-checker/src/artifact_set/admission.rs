@@ -11,12 +11,18 @@ use super::parallel::{join, workers};
 use super::timing::{CheckPhase, Observe};
 use super::{Ring0ArtifactSetPhases, normalize_artifacts, resolve_artifact_set, scope_findings};
 
-pub(super) fn check_phases(
+pub(super) fn check_phases<T: Default>(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
     observe: Observe<'_>,
-) -> Ring0ArtifactSetPhases {
+    after_ring0: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (Ring0ArtifactSetPhases, T) {
     let mut layout = Vec::new();
     let norm = observe.run(CheckPhase::NormalizeCandidates, || {
         normalize_artifacts(artifacts, &mut layout)
@@ -36,27 +42,30 @@ pub(super) fn check_phases(
         kinds: &kinds,
         observe,
     };
+    let views = AdmissionViews::new(&norm, &base, ctx.registry);
     let raw_pins = (context.base, artifacts);
     let lanes = if norm.len() >= 24 { workers(4) } else { 1 };
-    let (per_artifact, (resolved_ok, pre_ux_set, mut post_ux_set)) = join(
+    let (per_artifact, (resolved_ok, pre_ux_set, mut post_ux_set, units)) = join(
         lanes > 1,
-        || observe.run(CheckPhase::PerArtifact, || norm.iter().map(local).collect()),
+        || {
+            observe.run(CheckPhase::PerArtifact, || {
+                norm.iter().map(local).collect::<Vec<_>>()
+            })
+        },
         || match &resolution {
             Ok(_) => {
-                let (pre, post) = set.resolved(raw_pins, lanes);
-                (true, pre, post)
+                let (pre, post, units) = set.resolved(raw_pins, lanes, &views);
+                (true, pre, post, units)
             }
             Err(resolution) => {
                 let mut post = set.markings();
                 post.extend(resolution.iter().cloned());
-                (false, Vec::new(), post)
+                (false, Vec::new(), post, set.units())
             }
         },
     );
     post_ux_set.extend(layout);
-    post_ux_set.extend(observe.run(CheckPhase::Units, || {
-        crate::unit_admission::check(&norm, &base)
-    }));
+    post_ux_set.extend(units);
     let concepts = kinds.contains(&ArtifactKind::DefinedConcept);
     post_ux_set.extend(observe.when(concepts, CheckPhase::ConceptCycles, || {
         crate::defined_concepts::check_cycles(&norm, &base)
@@ -64,14 +73,28 @@ pub(super) fn check_phases(
     post_ux_set.extend(observe.when(concepts, CheckPhase::Concepts, || {
         crate::defined_concepts::check_admission(&norm, &ctx)
     }));
-    Ring0ArtifactSetPhases {
-        resolved_ok,
-        normalized_artifacts: norm,
-        normalized_base: base,
-        per_artifact,
-        pre_ux_set,
-        post_ux_set,
-    }
+    let after = if resolved_ok {
+        let clean = !per_artifact
+            .iter()
+            .flatten()
+            .chain(&pre_ux_set)
+            .chain(&post_ux_set)
+            .any(Diagnostic::is_error);
+        after_ring0(&norm, &ctx, views.registered(), clean)
+    } else {
+        T::default()
+    };
+    (
+        Ring0ArtifactSetPhases {
+            resolved_ok,
+            normalized_artifacts: norm,
+            normalized_base: base,
+            per_artifact,
+            pre_ux_set,
+            post_ux_set,
+        },
+        after,
+    )
 }
 
 struct SetPasses<'a> {
@@ -87,14 +110,16 @@ struct Independent {
     markings: Vec<Diagnostic>,
     deontic: Vec<Diagnostic>,
     formal: Vec<Diagnostic>,
+    units: Vec<Diagnostic>,
 }
 
-impl SetPasses<'_> {
+impl<'a> SetPasses<'a> {
     fn resolved(
         &self,
-        raw_pins: (&[ArtifactEnvelope], &[ArtifactEnvelope]),
+        raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
         lanes: usize,
-    ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+        views: &AdmissionViews<'a>,
+    ) -> (Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>) {
         let (
             Independent {
                 early,
@@ -102,15 +127,22 @@ impl SetPasses<'_> {
                 markings,
                 deontic,
                 formal,
+                units,
             },
-            ((actions, rules, later), mapping),
+            (((actions, rules), later), mapping),
         ) = join(
             lanes > 2,
-            || self.independent(),
+            || self.independent(views.registered()),
             || {
                 join(
                     lanes > 3 && self.has_mappings(),
-                    || self.scoped(raw_pins),
+                    || {
+                        join(
+                            lanes > 3 && !self.has_mappings(),
+                            || self.actions_and_rules(views.registered()),
+                            || self.later(raw_pins, views),
+                        )
+                    },
                     || self.mapping(),
                 )
             },
@@ -129,6 +161,7 @@ impl SetPasses<'_> {
                 .chain(later)
                 .chain(formal)
                 .collect(),
+            units,
         )
     }
 
@@ -143,13 +176,19 @@ impl SetPasses<'_> {
         })
     }
 
-    fn independent(&self) -> Independent {
+    fn units(&self) -> Vec<Diagnostic> {
+        self.observe.run(CheckPhase::Units, || {
+            crate::unit_admission::check(self.artifacts, self.context.base)
+        })
+    }
+
+    fn independent(&self, views: &crate::entity_scopes::ScopedViews<'a>) -> Independent {
         let artifacts = self.artifacts;
         let base = self.context.base;
         let observe = self.observe;
         let markings = self.markings();
         let mut early = observe.run(CheckPhase::EntityModel, || {
-            check_entity_layer_with_markings(artifacts, self.context, markings.clone())
+            check_entity_layer_with_markings(artifacts, self.context, markings.clone(), views)
         });
         early.extend(observe.run(CheckPhase::ReferenceScopes, || {
             scope_findings(artifacts, base)
@@ -196,18 +235,17 @@ impl SetPasses<'_> {
             markings,
             deontic,
             formal,
+            units: self.units(),
         }
     }
 
-    fn scoped(
+    fn actions_and_rules(
         &self,
-        raw_pins: (&[ArtifactEnvelope], &[ArtifactEnvelope]),
-    ) -> (Vec<Diagnostic>, Vec<Diagnostic>, Vec<Diagnostic>) {
+        views: &crate::entity_scopes::ScopedViews<'a>,
+    ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
         let artifacts = self.artifacts;
         let ctx = self.context;
-        let base = ctx.base;
         let observe = self.observe;
-        let mut views = AdmissionViews::new(artifacts, base, ctx.registry);
         let has_rules = self.kinds.contains(&ArtifactKind::Rule);
         let mut actions = observe.when(
             [
@@ -218,21 +256,17 @@ impl SetPasses<'_> {
             .iter()
             .any(|kind| self.kinds.contains(kind)),
             CheckPhase::Actions,
-            || crate::action_set::check_action_set_in(artifacts, ctx, views.registered()),
+            || crate::action_set::check_action_set_in(artifacts, ctx, views),
         );
         actions.extend(observe.when(has_rules, CheckPhase::LifecycleWrites, || {
-            crate::lifecycle_writes::check_lifecycle_write_set_in(
-                artifacts,
-                ctx,
-                views.registered(),
-            )
+            crate::lifecycle_writes::check_lifecycle_write_set_in(artifacts, ctx, views)
         }));
 
         let mut rules = observe.when(has_rules, CheckPhase::DecisionLinks, || {
-            crate::decision_links::check_decision_links_set_in(artifacts, ctx, views.registered())
+            crate::decision_links::check_decision_links_set_in(artifacts, ctx, views)
         });
         rules.extend(observe.when(has_rules, CheckPhase::RuleBindings, || {
-            crate::rule_bindings::check_rule_binding_set(artifacts, ctx, views.registered())
+            crate::rule_bindings::check_rule_binding_set(artifacts, ctx, views)
         }));
         rules.extend(observe.when(has_rules, CheckPhase::SourceCommands, || {
             crate::source_commands::check_set(artifacts, ctx)
@@ -243,6 +277,18 @@ impl SetPasses<'_> {
             || crate::principal_inputs::check_set(artifacts, ctx),
         ));
 
+        (actions, rules)
+    }
+
+    fn later(
+        &self,
+        raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
+        views: &AdmissionViews<'a>,
+    ) -> Vec<Diagnostic> {
+        let artifacts = self.artifacts;
+        let ctx = self.context;
+        let base = ctx.base;
+        let observe = self.observe;
         let mut later = observe.when(
             self.kinds.contains(&ArtifactKind::Law)
                 || base.iter().any(|a| a.kind() == ArtifactKind::Law),
@@ -287,7 +333,7 @@ impl SetPasses<'_> {
             CheckPhase::Models,
             || crate::model::check_model_set(artifacts, base, views.plain()),
         ));
-        (actions, rules, later)
+        later
     }
 
     fn mapping(&self) -> Vec<Diagnostic> {

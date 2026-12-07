@@ -50,6 +50,9 @@ pub(super) struct Derived {
     space: Option<MetricSpace>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct QuestionCache(Arc<Mutex<Option<Arc<Derived>>>>);
+
 /// The dev host's question authority across revisions: the per-session
 /// lineage handle key, and the metric space of the last revision asked about.
 ///
@@ -64,7 +67,7 @@ pub struct DerivedQuestions<A> {
     scope: CellScope,
     label: String,
     configured_connections: BTreeMap<String, norn_cell::flow_run::ConnectionBindingPin>,
-    cache: Mutex<Option<Arc<Derived>>>,
+    cache: QuestionCache,
 }
 
 impl<A: RevisionAccess> DerivedQuestions<A> {
@@ -86,8 +89,14 @@ impl<A: RevisionAccess> DerivedQuestions<A> {
             scope,
             label: "dev".into(),
             configured_connections: BTreeMap::new(),
-            cache: Mutex::new(None),
+            cache: QuestionCache::default(),
         }
+    }
+
+    #[cfg(feature = "scenario-harness")]
+    pub(crate) fn with_cache(mut self, cache: QuestionCache) -> Self {
+        self.cache = cache;
+        self
     }
 
     /// [`Self::new`] keyed by a host secret of any length of at least 32
@@ -103,7 +112,7 @@ impl<A: RevisionAccess> DerivedQuestions<A> {
             scope,
             label: "dev".into(),
             configured_connections: BTreeMap::new(),
-            cache: Mutex::new(None),
+            cache: QuestionCache::default(),
         })
     }
 
@@ -173,15 +182,32 @@ impl<A: RevisionAccess> DerivedQuestions<A> {
         host: &DevHost<E>,
         now_ms: u64,
     ) -> Result<DerivedRuntime<'_, A>, Refusal> {
-        let active = host.active_definitions()?;
-        let receipt = active
-            .as_ref()
-            .map_or_else(String::new, |set| set.receipt_sha256.clone());
-        let mut cache = self.cache.lock().map_err(Refusal::host)?;
+        let mut cache = self.cache.0.lock().map_err(Refusal::host)?;
+        let epoch = host.definition_read()?;
+        let cell = host.cell()?;
+        let reader = cell.store().read();
+        let identity = reader
+            .active_definitions_identity()
+            .map_err(Refusal::host)?;
+        let receipt = identity.as_ref().map_or("", |(_, digest)| digest);
         let derived = match cache.as_ref() {
             Some(derived) if derived.receipt == receipt => Arc::clone(derived),
             Some(_) | None => {
-                let derived = Arc::new(derive(&self.scope, receipt, active.as_ref())?);
+                let active = if let Some((version, digest)) = identity.as_ref() {
+                    let installed = reader
+                        .installed_definitions(Some(*version))
+                        .map_err(Refusal::host)?
+                        .filter(|set| set.receipt_sha256 == *digest)
+                        .ok_or_else(|| {
+                            Refusal::host("the active definitions changed while read")
+                        })?;
+                    Some(installed)
+                } else {
+                    None
+                };
+                drop(cell);
+                drop(epoch);
+                let derived = Arc::new(derive(&self.scope, receipt.to_owned(), active.as_ref())?);
                 *cache = Some(Arc::clone(&derived));
                 derived
             }

@@ -1,8 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod manifest;
+
+use manifest::{
+    decimal_value, integer_equals, manifest_corrupt, manifest_values, owned_manifest_key,
+};
+
 use norn_expr::{Expression, TurnFuel, Value as ExprValue};
 use norn_ir::{
-    ActionRoot, Decimal, DecisionOutput, FactChange, ObjectTypeName, OwnedChildCollection,
+    ActionRoot, DecisionOutput, FactChange, ObjectTypeName, OwnedChildCollection,
     OwnedCollectionAction, PropertyId, ResourceLimitProfile,
 };
 
@@ -28,7 +34,7 @@ use super::slice::{
 use super::types::{
     ACTION_CALL_TYPE, ACTION_EFFECT_MUTATE_PARENT_WITH_ROWS, ActionAuthorizer, ActionAuthzRequest,
     ActionCall, ActionCallRecord, ActionDenial, ActionInputPreparation, ActionOutcome,
-    ActionRefusal, EnvelopePolicy, owned_rows_manifest_key,
+    ActionRefusal, EnvelopePolicy,
 };
 use super::{
     authorize_current_target, authorize_identity_collision, check_action_envelope, check_kind,
@@ -268,60 +274,6 @@ fn read_manifest_ids<X>(
         ids.push(row_id.to_owned());
     }
     Ok(ids)
-}
-
-fn manifest_corrupt<X>(parent: &FactKey, collection_id: &str) -> ActionRefusal<X> {
-    ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
-        reason: format!(
-            "owned-row manifest for {parent} collection {collection_id:?} is malformed"
-        ),
-    })
-}
-
-fn integer_equals(value: Option<&JsonValue>, expected: usize) -> bool {
-    value
-        .and_then(JsonValue::as_i64)
-        .and_then(|integer| usize::try_from(integer).ok())
-        == Some(expected)
-}
-
-fn decimal_value(value: usize) -> Result<JsonValue, String> {
-    let text = value.to_string();
-    Decimal::parse(&text)
-        .map(JsonValue::Number)
-        .map_err(|error| error.to_string())
-}
-
-fn owned_manifest_key<X>(
-    parent: &FactKey,
-    collection_id: &str,
-) -> Result<FactKey, ActionRefusal<X>> {
-    owned_rows_manifest_key(parent, collection_id).map_err(|error| {
-        ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
-            reason: format!("owned-row manifest key could not be derived: {error}"),
-        })
-    })
-}
-
-fn manifest_values(parent: &FactKey, collection_id: &str, row_ids: &[String]) -> JsonObject {
-    JsonObject::from([
-        (
-            "parentType".to_owned(),
-            JsonValue::String(parent.object_type.as_str().to_owned()),
-        ),
-        (
-            "parentKey".to_owned(),
-            JsonValue::String(parent.key.clone()),
-        ),
-        (
-            "collectionId".to_owned(),
-            JsonValue::String(collection_id.to_owned()),
-        ),
-        (
-            "rowIds".to_owned(),
-            JsonValue::Array(row_ids.iter().cloned().map(JsonValue::String).collect()),
-        ),
-    ])
 }
 
 fn validate_row_values<X>(
@@ -1648,6 +1600,7 @@ where
         }
     }
     let commands = build_action_commands::<H::Error>(
+        catalog,
         call.action,
         &preparation.effective_input,
         &format!("{}/{}", call.action.action_id, call.idempotency_key),

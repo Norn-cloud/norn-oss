@@ -2,17 +2,14 @@
 //! derivation/precondition evaluation, and assignment expansion shared by
 //! core-law preservation checks.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{EvaluationBudget, ExprError, Expression, Value};
-use norn_ir::{
-    ActionRoot, ArtifactEnvelope, FactChangeOp, InterfaceDef, InterfaceName, JsonValue, LawIR,
-    RuntimeValue,
-};
+use norn_ir::{ActionRoot, ArtifactEnvelope, FactChangeOp, JsonValue, RuntimeValue};
 
-use super::closure::{Decided, Outcome};
-use super::profile::Protection;
-use super::{GoverningCoreRule, codes, finding, governing_core_rules};
+use super::closure::{Decided, InForce, Outcome};
+use super::{GoverningCoreRule, codes, finding};
 use crate::lifecycle_writes::{LiteralFactWrite, extract_literal_fact_writes};
 use crate::{Diagnostic, DiagnosticWitness, EffectiveCatalog, EffectiveObjectType};
 
@@ -106,6 +103,12 @@ pub(super) fn eval_value(
 /// Returns `None` if the rule traverses links (`self.a.b`) or reads non-`self`
 /// roots (`input`, `actor`, `event`, `slice`).
 pub(super) fn rule_single_hop_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
+    rule.single_hop_fields
+        .get_or_init(|| collect_rule_fields(rule))
+        .clone()
+}
+
+fn collect_rule_fields(rule: &GoverningCoreRule) -> Option<BTreeSet<String>> {
     let mut fields = BTreeSet::new();
     let mut sources = vec![rule.expression.as_str()];
     if let Some(cond) = &rule.condition {
@@ -140,13 +143,21 @@ pub(super) fn evaluate_core_rule(
 ) -> Result<bool, EvalStop> {
     let context = Value::object([("self", Value::Object(self_state.clone()))]);
     if let Some(cond_src) = &rule.condition {
-        let cond = Expression::compile(cond_src).map_err(|_error| EvalStop::Other)?;
-        if !eval_bool(&cond, &context, work)? {
+        let cond = rule
+            .compiled_condition
+            .get_or_init(|| Expression::compile(cond_src).ok())
+            .as_ref()
+            .ok_or(EvalStop::Other)?;
+        if !eval_bool(cond, &context, work)? {
             return Ok(true);
         }
     }
-    let response = Expression::compile(&rule.expression).map_err(|_error| EvalStop::Other)?;
-    let actual = eval_bool(&response, &context, work)?;
+    let response = rule
+        .compiled_response
+        .get_or_init(|| Expression::compile(&rule.expression).ok())
+        .as_ref()
+        .ok_or(EvalStop::Other)?;
+    let actual = eval_bool(response, &context, work)?;
     Ok(actual == rule.expected)
 }
 
@@ -217,154 +228,181 @@ pub(super) fn slice_constrained_input_fields(root: &ActionRoot) -> BTreeSet<Stri
 
 /// For each derived field, `Some(deps)` if every derivation step writing it
 /// reads only `input.*` (no `slice`/`actor`/`clock`), or `None` otherwise.
-pub(super) fn derive_input_dependencies(
-    root: &ActionRoot,
-) -> BTreeMap<String, Option<BTreeSet<String>>> {
-    let mut deps_by_field: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
-    for step in &root.derive {
-        let src = step.expression.as_str();
-        let reads_external = ["slice", "aggregates", "actor", "clock", "event", "self"]
+pub(super) struct ActionExpressions<'a> {
+    derivations: Vec<(&'a str, InputExpression<'a>)>,
+    preconditions: Vec<InputExpression<'a>>,
+}
+
+enum InputReads {
+    External,
+    Unanalyzable,
+    Paths(BTreeSet<Vec<String>>),
+}
+
+struct InputExpression<'a> {
+    source: &'a str,
+    reads: InputReads,
+    compiled: OnceCell<Option<Expression>>,
+}
+
+impl<'a> InputExpression<'a> {
+    fn new(source: &'a str) -> Self {
+        let external = ["slice", "aggregates", "actor", "clock", "event", "self"]
             .iter()
-            .any(|root_name| {
-                norn_expr::expression_read_paths(src, root_name)
+            .any(|root| {
+                norn_expr::expression_read_paths(source, root)
                     .map_or(true, |paths| !paths.is_empty())
             });
-        if reads_external {
-            deps_by_field.insert(step.field.clone(), None);
-            continue;
-        }
-        let Ok(inputs) = norn_expr::expression_read_paths(src, "input") else {
-            deps_by_field.insert(step.field.clone(), None);
-            continue;
+        let reads = if external {
+            InputReads::External
+        } else {
+            norn_expr::expression_read_paths(source, "input")
+                .map_or(InputReads::Unanalyzable, InputReads::Paths)
         };
-        let mut step_deps = BTreeSet::new();
-        let mut ok = true;
-        for path in inputs {
-            if path.len() != 1 {
-                ok = false;
-                break;
-            }
-            if let Some(head) = path.first() {
-                if let Some(prev) = deps_by_field.get(head) {
-                    if let Some(prev_deps) = prev {
-                        step_deps.extend(prev_deps.iter().cloned());
+        Self {
+            source,
+            reads,
+            compiled: OnceCell::new(),
+        }
+    }
+
+    fn compiled(&self) -> Option<&Expression> {
+        self.compiled
+            .get_or_init(|| Expression::compile(self.source).ok())
+            .as_ref()
+    }
+}
+
+impl<'a> ActionExpressions<'a> {
+    pub(super) fn new(action: &'a ActionRoot) -> Self {
+        Self {
+            derivations: action
+                .derive
+                .iter()
+                .map(|step| {
+                    (
+                        step.field.as_str(),
+                        InputExpression::new(step.expression.as_str()),
+                    )
+                })
+                .collect(),
+            preconditions: action
+                .preconditions
+                .iter()
+                .map(|pre| InputExpression::new(pre.as_str()))
+                .collect(),
+        }
+    }
+
+    pub(super) fn derive_input_dependencies(&self) -> BTreeMap<String, Option<BTreeSet<String>>> {
+        let mut deps_by_field: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+        for &(field, ref step) in &self.derivations {
+            let InputReads::Paths(inputs) = &step.reads else {
+                deps_by_field.insert(field.to_owned(), None);
+                continue;
+            };
+            let mut step_deps = BTreeSet::new();
+            let mut ok = true;
+            for path in inputs {
+                if path.len() != 1 {
+                    ok = false;
+                    break;
+                }
+                if let Some(head) = path.first() {
+                    if let Some(prev) = deps_by_field.get(head) {
+                        if let Some(prev_deps) = prev {
+                            step_deps.extend(prev_deps.iter().cloned());
+                        } else {
+                            ok = false;
+                            break;
+                        }
                     } else {
-                        ok = false;
-                        break;
+                        step_deps.insert(head.clone());
                     }
-                } else {
-                    step_deps.insert(head.clone());
+                }
+            }
+            deps_by_field.insert(field.to_owned(), ok.then_some(step_deps));
+        }
+        deps_by_field
+    }
+
+    pub(super) fn apply_derivations(
+        &self,
+        input_map: &mut BTreeMap<String, Value>,
+        state_map: &mut BTreeMap<String, Value>,
+        prop_names: &BTreeSet<&str>,
+        work: &mut u64,
+    ) -> Result<(), EvalStop> {
+        for &(field, ref step) in &self.derivations {
+            let InputReads::Paths(inputs) = &step.reads else {
+                continue;
+            };
+            if !inputs_assigned(inputs, input_map) {
+                continue;
+            }
+            let Some(expr) = step.compiled() else {
+                continue;
+            };
+            let context = Value::object([("input", Value::Object(input_map.clone()))]);
+            let value = eval_value(expr, &context, work)?;
+            input_map.insert(field.to_owned(), value.clone());
+            if prop_names.contains(field) {
+                state_map.insert(field.to_owned(), value);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn preconditions_admit(
+        &self,
+        input_map: &BTreeMap<String, Value>,
+        work: &mut u64,
+    ) -> Result<PreconditionVerdict, EvalStop> {
+        let mut unknown_reason: Option<String> = None;
+        for (index, pre) in self.preconditions.iter().enumerate() {
+            let src = pre.source;
+            let failure = match &pre.reads {
+                InputReads::External => Some("reads external state outside action input"),
+                InputReads::Unanalyzable => Some("input reads could not be analyzed"),
+                InputReads::Paths(paths) if !inputs_assigned(paths, input_map) => {
+                    Some("references unassigned or nested input fields")
+                }
+                InputReads::Paths(_) => None,
+            };
+            if let Some(reason) = failure {
+                unknown_reason
+                    .get_or_insert_with(|| format!("precondition #{index} ({src:?}) {reason}"));
+                continue;
+            }
+            let Some(expr) = pre.compiled() else {
+                unknown_reason.get_or_insert_with(|| {
+                    format!("precondition #{index} ({src:?}) failed to compile")
+                });
+                continue;
+            };
+            let context = Value::object([("input", Value::Object(input_map.clone()))]);
+            match eval_bool(expr, &context, work) {
+                Ok(true) => {}
+                Ok(false) => return Ok(PreconditionVerdict::Refused),
+                Err(EvalStop::Budget) => return Err(EvalStop::Budget),
+                Err(EvalStop::Other) => {
+                    unknown_reason.get_or_insert_with(|| {
+                        format!("precondition #{index} ({src:?}) could not be evaluated statically")
+                    });
                 }
             }
         }
-        deps_by_field.insert(step.field.clone(), ok.then_some(step_deps));
+        Ok(match unknown_reason {
+            Some(reason) => PreconditionVerdict::Unknown(reason),
+            None => PreconditionVerdict::Admitted,
+        })
     }
-    deps_by_field
 }
 
-pub(super) fn apply_derivations(
-    root: &ActionRoot,
-    input_map: &mut BTreeMap<String, Value>,
-    state_map: &mut BTreeMap<String, Value>,
-    prop_names: &BTreeSet<&str>,
-    work: &mut u64,
-) -> Result<(), EvalStop> {
-    for step in &root.derive {
-        let src = step.expression.as_str();
-        let reads_external = ["slice", "aggregates", "actor", "clock", "event", "self"]
-            .iter()
-            .any(|root_name| {
-                norn_expr::expression_read_paths(src, root_name)
-                    .map_or(true, |paths| !paths.is_empty())
-            });
-        if reads_external {
-            continue;
-        }
-        let Ok(inputs) = norn_expr::expression_read_paths(src, "input") else {
-            continue;
-        };
-        if !inputs.iter().all(|path| {
-            path.len() == 1
-                && path
-                    .first()
-                    .is_some_and(|head| input_map.contains_key(head))
-        }) {
-            continue;
-        }
-        let Ok(expr) = Expression::compile(src) else {
-            continue;
-        };
-        let context = Value::object([("input", Value::Object(input_map.clone()))]);
-        let value = eval_value(&expr, &context, work)?;
-        input_map.insert(step.field.clone(), value.clone());
-        if prop_names.contains(step.field.as_str()) {
-            state_map.insert(step.field.clone(), value);
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn preconditions_admit(
-    root: &ActionRoot,
-    input_map: &BTreeMap<String, Value>,
-    work: &mut u64,
-) -> Result<PreconditionVerdict, EvalStop> {
-    let mut unknown_reason: Option<String> = None;
-    for (index, pre) in root.preconditions.iter().enumerate() {
-        let src = pre.as_str();
-        let reads_external = ["slice", "aggregates", "actor", "clock", "event", "self"]
-            .iter()
-            .any(|root_name| {
-                norn_expr::expression_read_paths(src, root_name)
-                    .map_or(true, |paths| !paths.is_empty())
-            });
-        if reads_external {
-            unknown_reason.get_or_insert_with(|| {
-                format!("precondition #{index} ({src:?}) reads external state outside action input")
-            });
-            continue;
-        }
-        let Ok(inputs) = norn_expr::expression_read_paths(src, "input") else {
-            unknown_reason.get_or_insert_with(|| {
-                format!("precondition #{index} ({src:?}) input reads could not be analyzed")
-            });
-            continue;
-        };
-        if !inputs.iter().all(|path| {
-            path.len() == 1
-                && path
-                    .first()
-                    .is_some_and(|head| input_map.contains_key(head))
-        }) {
-            unknown_reason.get_or_insert_with(|| {
-                format!(
-                    "precondition #{index} ({src:?}) references unassigned or nested input fields"
-                )
-            });
-            continue;
-        }
-        let Ok(expr) = Expression::compile(src) else {
-            unknown_reason.get_or_insert_with(|| {
-                format!("precondition #{index} ({src:?}) failed to compile")
-            });
-            continue;
-        };
-        let context = Value::object([("input", Value::Object(input_map.clone()))]);
-        match eval_bool(&expr, &context, work) {
-            Ok(true) => {}
-            Ok(false) => return Ok(PreconditionVerdict::Refused),
-            Err(EvalStop::Budget) => return Err(EvalStop::Budget),
-            Err(EvalStop::Other) => {
-                unknown_reason.get_or_insert_with(|| {
-                    format!("precondition #{index} ({src:?}) could not be evaluated statically")
-                });
-            }
-        }
-    }
-    Ok(match unknown_reason {
-        Some(reason) => PreconditionVerdict::Unknown(reason),
-        None => PreconditionVerdict::Admitted,
-    })
+fn inputs_assigned(paths: &BTreeSet<Vec<String>>, input: &BTreeMap<String, Value>) -> bool {
+    paths
+        .iter()
+        .all(|path| matches!(path.as_slice(), [field] if input.contains_key(field)))
 }
 
 pub(super) fn expand_assignments(
@@ -400,10 +438,7 @@ pub(super) fn check_rule_literal_writes(
     action_id: &str,
     rule_artifact: &ArtifactEnvelope,
     catalog: &EffectiveCatalog,
-    interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
-    base_laws: &[(&ArtifactEnvelope, LawIR)],
-    candidate_laws: &[(&ArtifactEnvelope, LawIR)],
-    protected: &Protection,
+    laws: &InForce<'_, '_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
@@ -422,26 +457,19 @@ pub(super) fn check_rule_literal_writes(
         if !effective
             .interfaces
             .iter()
-            .any(|iface| protected.name(iface.as_str()))
-            && !protected.name(object_type)
+            .any(|iface| laws.protected.name(iface.as_str()))
+            && !laws.protected.name(object_type)
         {
             continue;
         }
-        let rules = governing_core_rules(
-            effective,
-            catalog,
-            interfaces,
-            base_laws,
-            candidate_laws,
-            protected,
-        );
+        let rules = laws.rules(effective, catalog);
         if rules.is_empty() {
             continue;
         }
         let Some((op_label, state_map)) = literal_write_state(write, effective) else {
             continue;
         };
-        for rule in &rules {
+        for rule in rules.iter() {
             let Some(needed) = rule_single_hop_fields(rule) else {
                 continue;
             };

@@ -1,5 +1,7 @@
 //! Transactional journal of the cell commits that still need object-store export.
 
+pub(crate) mod canonical_ddl;
+
 use std::collections::BTreeMap;
 #[cfg(feature = "native")]
 use std::sync::Arc;
@@ -369,7 +371,7 @@ pub(crate) fn record<E: SqlEngine>(
     )?;
     let initial_model =
         (commit_seq == 1 && definition_install.is_none()).then(|| model.definitions_snapshot());
-    let export = ExportRecordRef {
+    let mut export = ExportRecordRef {
         format: EXPORT_FORMAT,
         store_format: &store_format,
         ddl_hash: model.ddl_hash(),
@@ -394,10 +396,12 @@ pub(crate) fn record<E: SqlEngine>(
         source_evidence: &source_evidence,
         pending_observations: &pending_observations,
     };
-    let canonical = crate::codec::canonical_json(&export)?;
+    let quoted_ddl = model.canonical_export_ddl();
+    let canonical = canonical_ddl::for_export(&mut export, quoted_ddl)?;
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(canonical.as_bytes());
     let serialized = if crate::export_journal_residue::eligible(&export) {
-        crate::export_journal_residue::encode(engine, &export, &canonical)?
+        let context = model.prepare_export_context(&export)?;
+        crate::export_journal_residue::encode(engine, &export, &context, &canonical, quoted_ddl)?
     } else {
         crate::payload_storage::encode_export(engine, &export, &canonical)?
     };

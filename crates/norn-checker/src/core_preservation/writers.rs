@@ -6,54 +6,42 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::Value;
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, InterfaceDef, InterfaceName,
-    JsonValue, LawIR, UpsertWriteMode,
+    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, JsonValue, UpsertWriteMode,
 };
 
 use super::closure::{Decided, InForce, Outcome};
 use super::eval::{
-    EvalStop, MAX_COMBINATIONS, PreconditionVerdict, WORK_BUDGET, apply_derivations,
-    budget_unknown_finding, check_rule_literal_writes, derive_input_dependencies,
-    evaluate_core_rule, expand_assignments, expr_value_to_string, extract_finite_schema_domain,
-    extract_fixed_schema_value, preconditions_admit, rule_single_hop_fields, serde_value_to_expr,
-    slice_constrained_input_fields,
+    ActionExpressions, EvalStop, MAX_COMBINATIONS, PreconditionVerdict, WORK_BUDGET,
+    budget_unknown_finding, check_rule_literal_writes, evaluate_core_rule, expand_assignments,
+    expr_value_to_string, extract_finite_schema_domain, extract_fixed_schema_value,
+    rule_single_hop_fields, serde_value_to_expr, slice_constrained_input_fields,
 };
-use super::profile::Protection;
 use super::transitions::check_fire_transition_action;
-use super::{GoverningCoreRule, codes, decode_action, finding, governing_core_rules};
+use super::{GoverningCoreRule, codes, decode_action, finding};
 use crate::entity_scopes::ScopedViews;
 use crate::{Diagnostic, DiagnosticWitness, EffectiveCatalog, EffectiveObjectType};
 
 pub(super) fn check_core_writer_preservation(
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
-    let (interfaces, base_laws, candidate_laws, protected) = (
-        laws.interfaces,
-        laws.base_laws,
-        laws.candidate_laws,
-        laws.protected,
-    );
     let mut checked_rules: BTreeSet<(String, String)> = BTreeSet::new();
 
     for artifact in artifacts {
         let Some(root) = decode_action(artifact) else {
             continue;
         };
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let catalog = view.catalog();
         check_action_effect(
             artifact,
             &root,
             catalog,
             view.pool(),
-            interfaces,
-            base_laws,
-            candidate_laws,
-            protected,
+            laws,
             findings,
             decided,
         );
@@ -74,10 +62,7 @@ pub(super) fn check_core_writer_preservation(
                 &root.action_id,
                 rule_artifact,
                 catalog,
-                interfaces,
-                base_laws,
-                candidate_laws,
-                protected,
+                laws,
                 findings,
                 decided,
             );
@@ -91,16 +76,13 @@ pub(super) fn check_core_writer_preservation(
         if checked_rules.contains(&(artifact.artifact_id.clone(), artifact.version.clone())) {
             continue;
         }
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         check_rule_literal_writes(
             artifact,
             &artifact.artifact_id,
             artifact,
             view.catalog(),
-            interfaces,
-            base_laws,
-            candidate_laws,
-            protected,
+            laws,
             findings,
             decided,
         );
@@ -115,11 +97,8 @@ fn check_action_effect(
     artifact: &ArtifactEnvelope,
     root: &ActionRoot,
     catalog: &EffectiveCatalog,
-    pool: &[ArtifactEnvelope],
-    interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
-    base_laws: &[(&ArtifactEnvelope, LawIR)],
-    candidate_laws: &[(&ArtifactEnvelope, LawIR)],
-    protected: &Protection,
+    pool: &[&ArtifactEnvelope],
+    laws: &InForce<'_, '_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
@@ -131,14 +110,7 @@ fn check_action_effect(
             ..
         }) => {
             if let Some(Ok(effective)) = catalog.object_type_named(object_kind) {
-                let rules = governing_core_rules(
-                    effective,
-                    catalog,
-                    interfaces,
-                    base_laws,
-                    candidate_laws,
-                    protected,
-                );
+                let rules = laws.rules(effective, catalog);
                 if !rules.is_empty() {
                     check_upsert_action(
                         artifact,
@@ -163,14 +135,7 @@ fn check_action_effect(
             ..
         }) => {
             if let Some(Ok(effective)) = catalog.object_type_named(object_kind) {
-                let rules = governing_core_rules(
-                    effective,
-                    catalog,
-                    interfaces,
-                    base_laws,
-                    candidate_laws,
-                    protected,
-                );
+                let rules = laws.rules(effective, catalog);
                 if !rules.is_empty() {
                     check_fire_transition_action(
                         artifact,
@@ -196,7 +161,6 @@ struct UpsertBase {
     finite_domains: BTreeMap<String, Vec<Value>>,
     prop_names: BTreeSet<String>,
     derived_fields: BTreeSet<String>,
-    derived_deps: BTreeMap<String, Option<BTreeSet<String>>>,
 }
 
 fn build_upsert_base(
@@ -205,7 +169,7 @@ fn build_upsert_base(
     object_id_field: &str,
     write_mode: &UpsertWriteMode,
     catalog: &EffectiveCatalog,
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
 ) -> UpsertBase {
     let mut state: BTreeMap<String, Value> = BTreeMap::new();
     let mut input: BTreeMap<String, Value> = BTreeMap::new();
@@ -268,7 +232,6 @@ fn build_upsert_base(
         finite_domains,
         prop_names,
         derived_fields: root.derive.iter().map(|step| step.field.clone()).collect(),
-        derived_deps: derive_input_dependencies(root),
     }
 }
 
@@ -277,7 +240,7 @@ fn bind_unbound_create_links_null(
     effective: &EffectiveObjectType,
     object_id_field: &str,
     catalog: &EffectiveCatalog,
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
     state: &mut BTreeMap<String, Value>,
 ) {
     let Some(links) = catalog.links_for_object_type(effective.name.as_str()) else {
@@ -296,11 +259,15 @@ fn bind_unbound_create_links_null(
     }
 }
 
-fn determinable_upsert_fields(needed: &BTreeSet<String>, base: &UpsertBase) -> Option<Vec<String>> {
+fn determinable_upsert_fields(
+    needed: &BTreeSet<String>,
+    base: &UpsertBase,
+    derived_deps: &BTreeMap<String, Option<BTreeSet<String>>>,
+) -> Option<Vec<String>> {
     let mut enum_fields: BTreeSet<String> = BTreeSet::new();
     for field in needed {
         if base.derived_fields.contains(field) {
-            let Some(Some(deps)) = base.derived_deps.get(field) else {
+            let Some(Some(deps)) = derived_deps.get(field) else {
                 return None;
             };
             for dep in deps {
@@ -335,12 +302,14 @@ fn check_upsert_action(
     object_id_field: &str,
     write_mode: &UpsertWriteMode,
     catalog: &EffectiveCatalog,
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
     rules: &[GoverningCoreRule],
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
     let base = build_upsert_base(root, effective, object_id_field, write_mode, catalog, pool);
+    let expressions = ActionExpressions::new(root);
+    let derived_deps = expressions.derive_input_dependencies();
     let prop_refs: BTreeSet<&str> = base.prop_names.iter().map(String::as_str).collect();
     let mut work = WORK_BUDGET;
 
@@ -348,7 +317,7 @@ fn check_upsert_action(
         let Some(needed) = rule_single_hop_fields(rule) else {
             continue;
         };
-        let Some(ordered_fields) = determinable_upsert_fields(&needed, &base) else {
+        let Some(ordered_fields) = determinable_upsert_fields(&needed, &base, &derived_deps) else {
             continue;
         };
         let before = findings.len();
@@ -374,6 +343,7 @@ fn check_upsert_action(
         evaluate_upsert_assignments(
             artifact,
             root,
+            &expressions,
             effective,
             rule,
             &needed,
@@ -399,6 +369,7 @@ fn check_upsert_action(
 fn evaluate_upsert_assignments(
     artifact: &ArtifactEnvelope,
     root: &ActionRoot,
+    expressions: &ActionExpressions<'_>,
     effective: &EffectiveObjectType,
     rule: &GoverningCoreRule,
     needed: &BTreeSet<String>,
@@ -418,7 +389,7 @@ fn evaluate_upsert_assignments(
                 state_map.insert(k.clone(), v.clone());
             }
         }
-        match apply_derivations(root, &mut input_map, &mut state_map, prop_refs, work) {
+        match expressions.apply_derivations(&mut input_map, &mut state_map, prop_refs, work) {
             Ok(()) => {}
             Err(EvalStop::Budget) => {
                 findings.push(budget_unknown_finding(artifact, &root.action_id, &rule.id));
@@ -435,7 +406,7 @@ fn evaluate_upsert_assignments(
         if !needed.iter().all(|f| state_map.contains_key(f)) {
             continue;
         }
-        let pre_verdict = match preconditions_admit(root, &input_map, work) {
+        let pre_verdict = match expressions.preconditions_admit(&input_map, work) {
             Ok(PreconditionVerdict::Refused) => continue,
             Ok(verdict) => verdict,
             Err(EvalStop::Budget) => {

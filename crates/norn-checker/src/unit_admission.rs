@@ -1,6 +1,6 @@
 //! VAL-UNIT-1: resolve declared units against an explicitly pinned vocabulary.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ArtifactKind, EntityRoot, EnumValue, PropertyType, UnitSystem};
 
@@ -14,10 +14,11 @@ const PACK_SUFFIX: &str = ".UnitDefinition.entity";
 const MISMATCH: &str = "core.values.unit_mismatch";
 
 pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    let catalogs = unit_catalogs(base.iter().chain(candidates));
     let mut out = Vec::new();
     for artifact in candidates {
-        let vocabulary = pinned_codes(artifact, candidates, base);
-        let codes = vocabulary.as_deref();
+        let vocabulary = pinned_codes(artifact, &catalogs);
+        let codes = vocabulary.as_ref();
         let payload = artifact.payload.to_json_value();
         visit_schema(&payload, "/payload", artifact, codes, &mut out);
         let Decoded::Root(root) = decode_v2(artifact) else {
@@ -111,13 +112,33 @@ fn catalog_codes(target: &ArtifactEnvelope) -> Option<Vec<EnumValue>> {
     Some(values)
 }
 
-fn pinned_codes(
-    owner: &ArtifactEnvelope,
-    candidates: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-) -> Option<Vec<EnumValue>> {
+type UnitCatalogs<'a> =
+    BTreeMap<(&'a str, &'a str), Option<(&'a ArtifactEnvelope, BTreeSet<String>)>>;
+
+fn unit_catalogs<'a>(pool: impl Iterator<Item = &'a ArtifactEnvelope>) -> UnitCatalogs<'a> {
+    let mut catalogs = BTreeMap::new();
+    for artifact in pool.filter(|artifact| is_unit_catalog(&artifact.artifact_id)) {
+        let key = (artifact.artifact_id.as_str(), artifact.version.as_str());
+        catalogs
+            .entry(key)
+            .and_modify(|catalog| *catalog = None)
+            .or_insert_with(|| {
+                let codes = catalog_codes(artifact)?
+                    .into_iter()
+                    .map(|value| value.value)
+                    .collect();
+                Some((artifact, codes))
+            });
+    }
+    catalogs
+}
+
+fn pinned_codes<'a>(
+    owner: &'a ArtifactEnvelope,
+    catalogs: &'a UnitCatalogs<'_>,
+) -> Option<BTreeSet<&'a str>> {
     let mut seen = BTreeSet::new();
-    let mut all_codes = Vec::new();
+    let mut all_codes = BTreeSet::new();
     for pin in owner
         .dependencies
         .iter()
@@ -133,17 +154,13 @@ fn pinned_codes(
             .version
             .as_deref()
             .filter(|version| !version.trim().is_empty())?;
-        let mut targets = base
-            .iter()
-            .chain(candidates)
-            .filter(|target| target.artifact_id == pin.artifact_id && target.version == version);
-        let target = targets.next()?;
-        if targets.next().is_some()
-            || crate::artifact_set::scope_conflict(&owner.scope, &target.scope).is_some()
-        {
+        let (target, codes) = catalogs
+            .get(&(pin.artifact_id.as_str(), version))?
+            .as_ref()?;
+        if crate::artifact_set::scope_conflict(&owner.scope, &target.scope).is_some() {
             return None;
         }
-        all_codes.extend(catalog_codes(target)?);
+        all_codes.extend(codes.iter().map(String::as_str));
     }
     (!seen.is_empty()).then_some(all_codes)
 }
@@ -152,7 +169,7 @@ fn visit(
     ty: &PropertyType,
     path: &str,
     owner: &ArtifactEnvelope,
-    codes: Option<&[EnumValue]>,
+    codes: Option<&BTreeSet<&str>>,
     out: &mut Vec<Diagnostic>,
 ) {
     match ty {
@@ -161,14 +178,9 @@ fn visit(
                 let Some(unit) = unit else {
                     continue;
                 };
-                if !crate::unit_codes::admitted(
-                    unit.system == UnitSystem::Ucum,
-                    &unit.code,
-                    codes
-                        .into_iter()
-                        .flatten()
-                        .map(|value| value.value.as_str()),
-                ) {
+                if unit.system != UnitSystem::Ucum
+                    || codes.is_none_or(|known| known.get(unit.code.as_str()).is_none())
+                {
                     let mut diagnostic = crate::property_types::error(
                         MISMATCH,
                         "VAL-UNIT-1: unit requires a visible, exact core unit catalog pin and an admitted UCUM code; conversion must be explicit".to_owned(),
@@ -207,7 +219,7 @@ fn visit_schema(
     value: &norn_ir::JsonValue,
     path: &str,
     owner: &ArtifactEnvelope,
-    codes: Option<&[EnumValue]>,
+    codes: Option<&BTreeSet<&str>>,
     out: &mut Vec<Diagnostic>,
 ) {
     let mut pending = vec![(value, path.to_owned())];

@@ -656,7 +656,7 @@ fn snapshot_json_schema_error(
 pub(crate) fn check_rule_binding_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<crate::Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
     let bound: Vec<(&ArtifactEnvelope, Vec<RuleTrigger>, Vec<SliceDeclaration>)> = artifacts
@@ -677,7 +677,7 @@ pub(crate) fn check_rule_binding_set<'a>(
     }
     let mut findings = Vec::new();
     for (artifact, triggers, slice) in bound {
-        let model = views.of(artifact).model();
+        let model = views.known(artifact).model();
         check_trigger_binding_set(model, artifact, &triggers, &mut findings);
         check_slice_binding_set(model, artifact, &slice, &mut findings);
     }

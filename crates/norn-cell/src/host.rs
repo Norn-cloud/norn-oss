@@ -1584,9 +1584,7 @@ where
         };
         if prior.is_none() {
             let store_model = self.store.model();
-            let catalog = store_model
-                .type_catalog()
-                .with_governing_laws(store_model.law_artifacts());
+            let catalog = store_model.type_catalog();
             let model = CommitModel::new(&catalog);
             let reader = self.store.read();
             let view = GuardView(&reader);

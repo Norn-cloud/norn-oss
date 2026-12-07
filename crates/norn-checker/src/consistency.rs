@@ -28,7 +28,7 @@ pub mod finite;
 pub(crate) mod path_mapping;
 mod preservation;
 pub mod report;
-mod theory;
+pub(crate) mod theory;
 
 pub use chase::{
     ChaseBudget, ChaseError, ChaseOutcome, Conflict, Fact, Value, chase, first_violation,

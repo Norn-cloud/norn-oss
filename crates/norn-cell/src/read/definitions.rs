@@ -96,12 +96,20 @@ pub(crate) fn definition_by_version(
     engine: &impl SqlEngine,
     version: u64,
 ) -> Result<Option<InstalledDefinitionSet>, CellError> {
+    definition_by_version_inner(engine, version, true)
+}
+
+fn definition_by_version_inner(
+    engine: &impl SqlEngine,
+    version: u64,
+    include_canonical_set: bool,
+) -> Result<Option<InstalledDefinitionSet>, CellError> {
     let version_sql = to_i64(version, "definitions version")?;
     let row = engine.query_optional(
         &format!(
-            "SELECT \"version\", \"receipt_sha256\", \"canonical_set\", \"model_hash\", \"ddl_hash\", \"installed_at\", \"commit_seq\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" = ?1"
+            "SELECT \"version\", \"receipt_sha256\", CASE WHEN ?2=0 AND typeof(\"canonical_set\")='text' THEN '' ELSE \"canonical_set\" END, \"model_hash\", \"ddl_hash\", \"installed_at\", \"commit_seq\" FROM \"{DEFINITION_VERSION}\" WHERE \"version\" = ?1"
         ),
-        params![version_sql],
+        params![version_sql, include_canonical_set],
         |row| {
             Ok(InstalledDefinitionSet {
                 version: to_u64(row.get(0)?, "definitions version")?,
@@ -279,6 +287,10 @@ impl<E: SqlEngine> StoreReader<'_, E> {
             });
         };
         Ok(Some((version, digest)))
+    }
+
+    pub(crate) fn check_definition_pin_fields(&self, version: u64) -> Result<bool, CellError> {
+        Ok(definition_by_version_inner(self.conn, version, false)?.is_some())
     }
 
     /// Whether a retained definition set is installed at `version`, without

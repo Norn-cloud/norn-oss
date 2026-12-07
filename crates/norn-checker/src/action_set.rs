@@ -83,7 +83,7 @@ use crate::entity_instance::{
     EffectiveProperty,
 };
 use crate::entity_lowering::{EntityForm, entity_object_type};
-use crate::entity_scopes::{ScopedView, ScopedViews, upsert_extension_scope_findings};
+use crate::entity_scopes::{ModelScope, ScopedView, ScopedViews, upsert_extension_scope_findings};
 use crate::lifecycle_writes::{codes as codes_lifecycle, finding as lifecycle_finding};
 use crate::lifecycles::{check_transition_firing, codes::UNDECLARED_WRITE};
 use crate::predicate_property::{
@@ -224,7 +224,7 @@ pub fn check_action_set(
     check_action_set_in(
         artifacts,
         context,
-        &mut ScopedViews::new(artifacts, context.base, context.registry),
+        &ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
@@ -232,7 +232,7 @@ pub fn check_action_set(
 pub(crate) fn check_action_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
     let base = context.base;
@@ -272,7 +272,7 @@ pub(crate) fn check_action_set_in<'a>(
                 "/payload/actionId",
             ));
         }
-        let model = views.of(artifact).model();
+        let model = views.known(artifact).model();
         findings.extend(check_action(artifact, root, model, artifacts, base));
     }
     findings.extend(transition_guard_findings(&actions, artifacts, base, views));
@@ -2345,12 +2345,11 @@ impl<'a> Model<'a> {
     }
 
     /// The model of what `view`'s consumer sees.
-    pub(crate) fn scoped(view: &ScopedView<'a>) -> Self {
-        let pool = view
-            .installed()
-            .iter()
-            .map(|artifact| (*artifact, false))
-            .chain(view.candidates().iter().map(|artifact| (*artifact, true)));
+    pub(crate) fn scoped(view: &ScopedView<'a>, scope: ModelScope) -> Self {
+        let local = matches!(scope, ModelScope::Admission);
+        let base = view.installed().iter().map(|&artifact| (artifact, false));
+        let candidates = view.candidates().iter().map(|&artifact| (artifact, local));
+        let pool = base.chain(candidates);
         let environment = view.type_env(EnvOptions::default(), true);
         let hidden = view
             .hidden()

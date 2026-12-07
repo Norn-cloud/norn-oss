@@ -86,13 +86,14 @@ pub fn scope_reports(
     base: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Vec<Value> {
-    let mut views = ScopedViews::new(artifacts, base, registry);
+    let views = ScopedViews::new(artifacts, base, registry);
     let representatives: BTreeMap<_, _> =
         artifacts.iter().map(|a| (scope_key(&a.scope), a)).collect();
     representatives.into_values().map(|artifact| {
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let candidates: Vec<_> = view.candidates().iter().map(|a| (**a).clone()).collect();
         let installed: Vec<_> = view.installed().iter().map(|a| (**a).clone()).collect();
-        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, view.pool(), registry)})
+        let pool: Vec<_> = view.pool().iter().map(|artifact| (**artifact).clone()).collect();
+        json!({"scope":artifact.scope,"checks":analyze(&candidates, &installed, &pool, registry)})
     }).collect()
 }

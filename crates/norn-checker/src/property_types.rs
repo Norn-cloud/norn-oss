@@ -21,6 +21,10 @@ use norn_ir::{
 
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, Span};
 
+mod index;
+pub(crate) use index::TypeIndex;
+use index::{resolve_with, structured_metadata_with};
+
 /// Diagnostic codes emitted by [`check_property_type_defs`].
 pub mod codes {
     /// An interface Decimal has no concrete implementor unit/scale.
@@ -284,35 +288,7 @@ pub(crate) fn structured_metadata(
     ty: &PropertyType,
     catalog: &[PropertyTypeDef],
 ) -> (BTreeSet<PropertyTypeName>, BTreeSet<MarkingId>) {
-    let mut names = BTreeSet::new();
-    let mut markings = BTreeSet::new();
-    let mut pending = vec![ty];
-    while let Some(ty) = pending.pop() {
-        match ty {
-            PropertyType::Ref { name, .. } => {
-                if names.insert(name.clone())
-                    && let Some(def) = catalog.iter().find(|def| def.name == *name)
-                {
-                    markings.extend(def.markings.iter().cloned());
-                    pending.push(&def.property_type);
-                }
-            }
-            PropertyType::Record { members } => {
-                pending.extend(members.iter().map(|member| &member.property_type));
-            }
-            PropertyType::Text { .. }
-            | PropertyType::Integer { .. }
-            | PropertyType::Decimal { .. }
-            | PropertyType::DecimalBinding { .. }
-            | PropertyType::Boolean {}
-            | PropertyType::Timestamp { .. }
-            | PropertyType::Date {}
-            | PropertyType::Duration {}
-            | PropertyType::Enum { .. }
-            | PropertyType::JsonExt { .. } => {}
-        }
-    }
-    (names, markings)
+    structured_metadata_with(ty, |name| catalog.iter().find(|def| def.name == *name))
 }
 
 /// What a property's type resolves to through a catalog of shared property
@@ -416,61 +392,9 @@ pub(crate) fn resolve_type<'a>(
     catalog: &'a [PropertyTypeDef],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> ResolvedType<'a> {
-    let mut chain = Vec::new();
-    let mut markings = Vec::new();
-    let mut names = Vec::new();
-    let mut declared_additivity = None;
-    let mut declared_unit_source = None;
-    let mut visited = BTreeSet::new();
-    let mut current = property_type;
-    loop {
-        let PropertyType::Ref {
-            name,
-            additivity,
-            unit_source,
-        } = current
-        else {
-            return ResolvedType {
-                resolution: TypeResolution::Base(current),
-                chain,
-                markings,
-                names,
-                declared_additivity,
-                declared_unit_source,
-            };
-        };
-        if declared_additivity.is_none() && !additivity.is_undeclared() {
-            declared_additivity = Some(additivity);
-        }
-        if declared_unit_source.is_none() && !unit_source.is_empty() {
-            declared_unit_source = Some(unit_source.as_slice());
-        }
-        names.push(name);
-        let resolution = match catalog.iter().position(|def| &def.name == name) {
-            Some(index) if visited.insert(index) => {
-                if let Some(def) = catalog.get(index) {
-                    chain.push(&def.constraints);
-                    markings.extend(&def.markings);
-                    current = &def.property_type;
-                    continue;
-                }
-                TypeResolution::Unresolved { direct: false }
-            }
-            Some(_) => TypeResolution::Unresolved { direct: false },
-            None if registry.contains(name) => TypeResolution::Registry,
-            None => TypeResolution::Unresolved {
-                direct: visited.is_empty(),
-            },
-        };
-        return ResolvedType {
-            resolution,
-            chain,
-            markings,
-            names,
-            declared_additivity,
-            declared_unit_source,
-        };
-    }
+    resolve_with(property_type, registry, |name| {
+        catalog.iter().find(|def| def.name == *name)
+    })
 }
 
 /// METRIC-ADDITIVITY-REF-1 at one use site (`pointer` is the JSON pointer of

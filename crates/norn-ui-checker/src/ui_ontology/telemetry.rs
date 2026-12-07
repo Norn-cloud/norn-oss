@@ -92,8 +92,7 @@ pub fn analyze_ui_composition(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> UiCompositionTelemetry {
-    let combined: Vec<ArtifactEnvelope> = base.iter().chain(artifacts).cloned().collect();
-    let ontology = OntologyPool::build(&combined);
+    let ontology = OntologyPool::build(base.iter().chain(artifacts));
     let mut total_screens: usize = 0;
     let mut tier1_screens: usize = 0;
     let mut trait_generic_screens: usize = 0;

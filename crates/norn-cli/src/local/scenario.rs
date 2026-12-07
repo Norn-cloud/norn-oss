@@ -3,6 +3,7 @@
 //! Each scenario runs against a fresh `DevHost<NativeEngine>` with a deterministic
 //! `ManualClock` (never wall-clock time) and fail-closed authorization.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +15,7 @@ use norn_api::object_query::ObjectQueryParams;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
 use norn_api::uploads::PinnedIngestRequest;
-use norn_ir::{RuntimeObject, RuntimeValue};
+use norn_ir::RuntimeValue;
 use serde_json::Value;
 use upload::run_upload_step;
 
@@ -360,13 +361,15 @@ fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> 
     {
         return CommandOutput::usage_or_io_error(&err);
     }
-    let mut outcomes = Vec::with_capacity(scenarios.len());
-    for scenario in &scenarios {
-        match run_scenario(scenario) {
-            Ok(outcome) => outcomes.push(outcome),
-            Err(err) => return CommandOutput::usage_or_io_error(&err),
-        }
-    }
+    let outcomes = if boundary_root.is_none() && scenarios.len() > 1 {
+        super::scenario_run::run_parallel(&scenarios)
+    } else {
+        scenarios.iter().map(run_scenario).collect()
+    };
+    let outcomes = match outcomes {
+        Ok(outcomes) => outcomes,
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    };
     let all_passed = outcomes.iter().all(|outcome| outcome.passed);
     let rendered = if args.json {
         render_json_summary(&outcomes, all_passed)
@@ -528,14 +531,22 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
 }
 
 fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
-    let cell = match boot_local_cell_bounded(
+    let cell = boot_local_cell_bounded(
         &scenario.org,
         &scenario.env,
         scenario.clock_ms,
         &scenario.base_packs,
         scenario.pack.as_ref(),
         scenario.boundary_root.as_deref(),
-    ) {
+    );
+    run_started_scenario(scenario, cell)
+}
+
+pub(super) fn run_started_scenario(
+    scenario: &Scenario,
+    boot: Result<ScenarioCell, BootFailure>,
+) -> Result<ScenarioOutcome, String> {
+    let cell = match boot {
         Ok(cell) => cell,
         Err(BootFailure::Refused(msg)) => {
             return Ok(ScenarioOutcome {
@@ -689,9 +700,12 @@ fn run_retain_step(
     check_receipt_result(retained, &step.expect)
 }
 
-fn with_bindings(step: &ActionStep, bindings: &Bindings) -> Result<RuntimeValue, String> {
+fn with_bindings<'a>(
+    step: &'a ActionStep,
+    bindings: &Bindings,
+) -> Result<Cow<'a, RuntimeValue>, String> {
     if step.receipt_inputs.is_empty() && step.upload_inputs.is_empty() {
-        return Ok(step.input.clone());
+        return Ok(Cow::Borrowed(&step.input));
     }
     let RuntimeValue::Object(mut input) = step.input.clone() else {
         let binding = if step.receipt_inputs.is_empty() {
@@ -716,7 +730,7 @@ fn with_bindings(step: &ActionStep, bindings: &Bindings) -> Result<RuntimeValue,
             })?;
         input.insert(field.clone(), value.clone());
     }
-    Ok(RuntimeValue::Object(input))
+    Ok(Cow::Owned(RuntimeValue::Object(input)))
 }
 
 fn run_defs_step(cell: &LocalCell, scenario: &Scenario, step: &DefsStep) -> Result<(), String> {
@@ -833,13 +847,17 @@ pub(super) fn encode_action_body(
     input: &RuntimeValue,
     idempotency_key: &str,
 ) -> Result<String, String> {
-    let mut map = RuntimeObject::new();
-    map.insert("input".to_owned(), input.clone());
-    map.insert(
-        "idempotencyKey".to_owned(),
-        RuntimeValue::String(idempotency_key.to_owned()),
-    );
-    serde_json::to_string(&RuntimeValue::Object(map)).map_err(|err| err.to_string())
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ActionBody<'a> {
+        idempotency_key: &'a str,
+        input: &'a RuntimeValue,
+    }
+    serde_json::to_string(&ActionBody {
+        idempotency_key,
+        input,
+    })
+    .map_err(|err| err.to_string())
 }
 
 fn collect_scenario_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, String> {

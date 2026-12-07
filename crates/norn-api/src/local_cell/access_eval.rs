@@ -109,6 +109,15 @@ fn record_rule_denied(rule: &PolicyRule, reason: &'static str) {
 pub(super) struct PolicySnapshot {
     /// When `true`, policy refresh failed and actions and reads fail closed.
     fail_closed: bool,
+    /// The committed definitions identity these rules were compiled from.
+    pub(super) identity: Option<(u64, String)>,
+    /// The foreign-write revision at which the retained receipt was verified.
+    pub(super) foreign_revision: Option<u64>,
+    rules: std::sync::Arc<PolicyRules>,
+}
+
+#[derive(Debug, Default)]
+struct PolicyRules {
     /// For each action that declares an `access` policy, every `AccessRule` in
     /// the referenced `AccessIR` policy matching that action id. An empty `Vec`
     /// means the referenced policy was missing, non-`AccessIR`, or had no
@@ -116,10 +125,6 @@ pub(super) struct PolicySnapshot {
     governed: BTreeMap<String, Vec<PolicyRule>>,
     reads: BTreeMap<String, Vec<PolicyRule>>,
     slice_reads: BTreeMap<String, Vec<PolicyRule>>,
-    /// The committed definitions identity these rules were compiled from.
-    pub(super) identity: Option<(u64, String)>,
-    /// The foreign-write revision at which the retained receipt was verified.
-    pub(super) foreign_revision: Option<u64>,
     reference_actions: BTreeSet<String>,
     relation_roles: BTreeMap<String, BTreeSet<String>>,
     /// Every admitted object type and the names it is (itself, transitive
@@ -134,7 +139,31 @@ impl PolicySnapshot {
         identity: Option<&(u64, String)>,
         foreign_revision: Option<u64>,
     ) -> bool {
-        self.fail_closed || self.identity() != identity || self.foreign_revision != foreign_revision
+        self.fail_closed
+            || foreign_revision.is_none()
+            || self.identity() != identity
+            || self.foreign_revision != foreign_revision
+    }
+
+    pub(super) fn for_revision(
+        &self,
+        identity: (u64, String),
+        foreign_revision: Option<u64>,
+    ) -> Self {
+        Self {
+            identity: Some(identity),
+            foreign_revision,
+            rules: std::sync::Arc::clone(&self.rules),
+            fail_closed: false,
+        }
+    }
+
+    pub(super) fn covers_receipt(&self, digest: &str, foreign: Option<u64>) -> bool {
+        foreign.is_some()
+            && self.foreign_revision == foreign
+            && self
+                .identity()
+                .is_some_and(|(_, receipt)| receipt == digest)
     }
 
     /// The committed definitions identity whose rules this snapshot holds.
@@ -155,6 +184,21 @@ impl PolicySnapshot {
     pub(super) fn from_canonical_set(canonical_set: &str) -> Result<Self, Refusal> {
         let artifacts = kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
         let model = kernel_set::serving_model(&artifacts).map_err(Refusal::host)?;
+        Self::from_model(&artifacts, &model)
+    }
+
+    pub(super) fn from_installed_model(
+        canonical_set: &str,
+        model: &norn_cell::Model,
+    ) -> Result<Self, Refusal> {
+        let artifacts = kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
+        Self::from_model(&artifacts, model)
+    }
+
+    fn from_model(
+        artifacts: &[norn_ir::ArtifactEnvelope],
+        model: &norn_cell::Model,
+    ) -> Result<Self, Refusal> {
         let actions = artifacts
             .iter()
             .filter(|artifact| artifact.kind() == ArtifactKind::Action)
@@ -170,9 +214,9 @@ impl PolicySnapshot {
             model.property_types(),
             &actions,
         );
-        let ancestry = type_ancestry(&model);
+        let ancestry = type_ancestry(model);
         let mut policies: BTreeMap<&str, Vec<PolicyRule>> = BTreeMap::new();
-        for artifact in &artifacts {
+        for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
             }
@@ -236,33 +280,37 @@ impl PolicySnapshot {
         let safe_types = row_independent_types(&ancestry, &reads, &slice_reads);
         let reference_actions = reference_actions(&actions, &governed, &safe_types);
         Ok(Self {
-            governed,
-            reads,
-            slice_reads,
-            reference_actions,
-            relation_roles,
-            ancestry,
+            rules: std::sync::Arc::new(PolicyRules {
+                governed,
+                reads,
+                slice_reads,
+                reference_actions,
+                relation_roles,
+                ancestry,
+            }),
             ..Self::default()
         })
     }
 
     pub(super) fn supports_reference_lineage(&self, action: &ActionRoot) -> bool {
-        self.identity().is_some() && self.reference_actions.contains(&action.action_id)
+        self.identity().is_some() && self.rules.reference_actions.contains(&action.action_id)
     }
 
     fn has_read_policy(&self, object_type: &str) -> bool {
-        self.reads.contains_key(object_type) || self.slice_reads.contains_key(object_type)
+        self.rules.reads.contains_key(object_type)
+            || self.rules.slice_reads.contains_key(object_type)
     }
 
     /// The declared read-policy types governing `object_type`: every name in
     /// its lineage (itself, supertypes, interfaces) that declares `norn.read`
     /// or `norn.read.slice`.
     fn governing(&self, object_type: &str) -> Vec<&str> {
-        self.ancestry.get(object_type).map_or_else(
+        self.rules.ancestry.get(object_type).map_or_else(
             || {
-                self.reads
+                self.rules
+                    .reads
                     .get_key_value(object_type)
-                    .or_else(|| self.slice_reads.get_key_value(object_type))
+                    .or_else(|| self.rules.slice_reads.get_key_value(object_type))
                     .map(|(name, _rules)| name.as_str())
                     .into_iter()
                     .collect()
@@ -280,7 +328,8 @@ impl PolicySnapshot {
     /// `object_type` and every admitted type that is a subtype or
     /// implementation of it: every concrete type a read of it can return.
     fn readable_as<'a>(&'a self, object_type: &'a str) -> BTreeSet<&'a str> {
-        self.ancestry
+        self.rules
+            .ancestry
             .iter()
             .filter(|(_concrete, lineage)| lineage.contains(object_type))
             .map(|(concrete, _lineage)| concrete.as_str())
@@ -346,9 +395,12 @@ impl PolicySnapshot {
         }
         for governed in governing {
             let empty: &[PolicyRule] = &[];
-            let direct = self.reads.get(governed).map_or(empty, Vec::as_slice);
+            let direct = self.rules.reads.get(governed).map_or(empty, Vec::as_slice);
             let slice = if allow_slice {
-                self.slice_reads.get(governed).map_or(empty, Vec::as_slice)
+                self.rules
+                    .slice_reads
+                    .get(governed)
+                    .map_or(empty, Vec::as_slice)
             } else {
                 empty
             };
@@ -418,10 +470,12 @@ impl PolicySnapshot {
                 })
             };
             governing.into_iter().all(|governed| {
-                self.reads
+                self.rules
+                    .reads
                     .get(governed)
                     .is_some_and(|rules| rule_unconditional(governed, rules))
                     || self
+                        .rules
                         .slice_reads
                         .get(governed)
                         .is_some_and(|rules| rule_unconditional(governed, rules))
@@ -433,7 +487,7 @@ impl PolicySnapshot {
     pub(super) fn relation_roles(&self, object_type: &str) -> BTreeSet<String> {
         self.governing(object_type)
             .into_iter()
-            .filter_map(|governed| self.relation_roles.get(governed))
+            .filter_map(|governed| self.rules.relation_roles.get(governed))
             .flatten()
             .cloned()
             .collect()
@@ -466,7 +520,7 @@ impl PolicySnapshot {
             );
             return Err(codes::AUTHZ_DENIED.to_owned());
         }
-        if let Some(rules) = self.governed.get(action_id) {
+        if let Some(rules) = self.rules.governed.get(action_id) {
             return authorize_governed_action(rules, actor, action_id, stage);
         }
         if let EvalStage::Kernel {

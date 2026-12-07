@@ -723,7 +723,7 @@ pub(super) fn transition_guard_findings(
     actions: &[(&ArtifactEnvelope, ActionRoot)],
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
     let installed: Vec<(&ArtifactEnvelope, ActionRoot)> = base
         .iter()
@@ -744,7 +744,7 @@ pub(super) fn transition_guard_findings(
         .collect();
     let mut findings = Vec::new();
     for (artifact, root, candidate) in &all {
-        let model = views.of(artifact).model();
+        let model = views.known(artifact).model();
         for guard in guards
             .iter()
             .filter(|guard| fires_unguarded(root, guard, model))
@@ -1187,11 +1187,11 @@ mod tests {
     #[test]
     fn sibling_action_firing_a_guarded_transition_must_declare_the_guard() {
         let artifacts = artifacts();
-        let mut views = ScopedViews::new(&artifacts, &[], &BTreeSet::new());
+        let views = ScopedViews::new(&artifacts, &[], &BTreeSet::new());
         let (artifact, mut sibling) = root(&artifacts, "ledger.invoice.approve.action");
         let mut actions = action_set(&artifacts);
         assert_eq!(
-            transition_guard_findings(&actions, &artifacts, &[], &mut views),
+            transition_guard_findings(&actions, &artifacts, &[], &views),
             []
         );
         sibling.action_id = "ledger.invoice.fast_approve".into();
@@ -1202,7 +1202,7 @@ mod tests {
                 &actions,
                 &artifacts,
                 &[],
-                &mut views
+                &views
             )),
             [(
                 codes::INDEPENDENT_ACTOR.to_owned(),
@@ -1228,8 +1228,8 @@ mod tests {
         let installed: Vec<ArtifactEnvelope> =
             vec![serde_json::from_value(sibling).expect("installed sibling")];
         let candidates = vec![(&approve_artifact, approve)];
-        let mut views = ScopedViews::new(&artifacts, &installed, &BTreeSet::new());
-        let findings = transition_guard_findings(&candidates, &artifacts, &installed, &mut views);
+        let views = ScopedViews::new(&artifacts, &installed, &BTreeSet::new());
+        let findings = transition_guard_findings(&candidates, &artifacts, &installed, &views);
         assert_eq!(
             codes_at(&findings),
             [(
@@ -1251,8 +1251,8 @@ mod tests {
         });
         let (raise, _) = root(&widened, "ledger.payable.raise.action");
         let installed = std::slice::from_ref(&raise);
-        let mut views = ScopedViews::new(&widened, installed, &BTreeSet::new());
-        let findings = transition_guard_findings(&candidates, &widened, installed, &mut views);
+        let views = ScopedViews::new(&widened, installed, &BTreeSet::new());
+        let findings = transition_guard_findings(&candidates, &widened, installed, &views);
         assert_eq!(
             codes_at(&findings),
             [(
@@ -1277,13 +1277,13 @@ mod tests {
                 serde_json::json!(["ledger.GoodsReceipt", "ledger.Invoice"]);
             item["transition"]["enum"] = serde_json::json!(["match", "approve"]);
         });
-        let mut views = ScopedViews::new(&widened, &[], &BTreeSet::new());
+        let views = ScopedViews::new(&widened, &[], &BTreeSet::new());
         assert_eq!(
             codes_at(&transition_guard_findings(
                 &action_set(&widened),
                 &widened,
                 &[],
-                &mut views
+                &views
             )),
             [(
                 codes::INDEPENDENT_ACTOR.to_owned(),

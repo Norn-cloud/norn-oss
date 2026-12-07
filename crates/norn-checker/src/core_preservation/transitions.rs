@@ -8,10 +8,9 @@ use norn_ir::{ActionRoot, ArtifactEnvelope, JsonValue, PropertyId};
 
 use super::closure::{Decided, Outcome};
 use super::eval::{
-    EvalStop, PreconditionVerdict, WORK_BUDGET, apply_derivations, budget_unknown_finding,
-    derive_input_dependencies, evaluate_core_rule, expand_assignments, expr_value_to_string,
-    extract_finite_schema_domain, extract_fixed_schema_value, preconditions_admit,
-    rule_single_hop_fields, slice_constrained_input_fields,
+    ActionExpressions, EvalStop, PreconditionVerdict, WORK_BUDGET, budget_unknown_finding,
+    evaluate_core_rule, expand_assignments, expr_value_to_string, extract_finite_schema_domain,
+    extract_fixed_schema_value, rule_single_hop_fields, slice_constrained_input_fields,
 };
 use super::writers::preservation_unknown_finding;
 use super::{GoverningCoreRule, codes, finding};
@@ -110,7 +109,8 @@ pub(super) fn check_fire_transition_action(
         }
     }
 
-    let derived_deps = derive_input_dependencies(root);
+    let expressions = ActionExpressions::new(root);
+    let derived_deps = expressions.derive_input_dependencies();
     let derived_fields: BTreeSet<String> = root.derive.iter().map(|s| s.field.clone()).collect();
     let mut work = WORK_BUDGET;
 
@@ -143,6 +143,7 @@ pub(super) fn check_fire_transition_action(
         evaluate_transition_assignments(
             artifact,
             root,
+            &expressions,
             effective,
             tr,
             set_fields,
@@ -170,6 +171,7 @@ pub(super) fn check_fire_transition_action(
 fn evaluate_transition_assignments(
     artifact: &ArtifactEnvelope,
     root: &ActionRoot,
+    expressions: &ActionExpressions<'_>,
     effective: &EffectiveObjectType,
     tr: &norn_ir::Transition,
     set_fields: &BTreeMap<PropertyId, String>,
@@ -189,7 +191,7 @@ fn evaluate_transition_assignments(
             input_map.insert(k.clone(), v.clone());
         }
         let mut dummy_state = BTreeMap::new();
-        match apply_derivations(root, &mut input_map, &mut dummy_state, &empty_props, work) {
+        match expressions.apply_derivations(&mut input_map, &mut dummy_state, &empty_props, work) {
             Ok(()) => {}
             Err(EvalStop::Budget) => {
                 findings.push(budget_unknown_finding(artifact, &root.action_id, &rule.id));
@@ -203,7 +205,7 @@ fn evaluate_transition_assignments(
                 continue;
             }
         }
-        let pre_verdict = match preconditions_admit(root, &input_map, work) {
+        let pre_verdict = match expressions.preconditions_admit(&input_map, work) {
             Ok(PreconditionVerdict::Refused) => continue,
             Ok(verdict) => verdict,
             Err(EvalStop::Budget) => {

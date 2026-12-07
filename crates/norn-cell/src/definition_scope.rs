@@ -179,21 +179,13 @@ fn scoped_artifacts(
     Ok(artifacts)
 }
 
-/// Resolve the cell scope, validate `canonical_set` against it, and require
-/// `model` to be exactly the projection of that checked set, before
-/// definition migration, install or restore.
-pub(crate) fn preflight_candidate<E: SqlEngine>(
-    engine: &E,
+/// Validate the candidate set against the resolved scope and require its exact projection.
+pub(crate) fn check_candidate_in_scope(
     canonical_set: &str,
     model: &Model,
-    cell_scope: Option<&str>,
-) -> Result<ScopeRef, CellError> {
-    let scope = effective_cell_scope(engine, cell_scope)?;
-    bind_model(
-        model,
-        &scoped_artifacts(canonical_set, "candidate", &scope)?,
-    )?;
-    Ok(scope)
+    scope: &ScopeRef,
+) -> Result<(), CellError> {
+    bind_model(model, &scoped_artifacts(canonical_set, "candidate", scope)?)
 }
 
 /// Refuse `active` definitions recorded for another model than `model`.

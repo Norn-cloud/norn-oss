@@ -21,7 +21,7 @@ mod routes;
 mod tree;
 mod types;
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::Type;
@@ -34,7 +34,7 @@ use norn_ir::{
 
 use norn_checker::entity_instance::{EffectiveCatalog, EffectiveProperty};
 use norn_checker::entity_lowering::entity_object_type;
-use norn_checker::entity_scopes::{ScopedView, scope_visible};
+use norn_checker::entity_scopes::{ScopedViews, scope_visible};
 use norn_checker::{
     Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity,
     EntityArtifactSetContext, Span,
@@ -102,6 +102,15 @@ pub fn check_widget_ux_set(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
+    let views = ScopedViews::new(artifacts, context.base, context.registry);
+    check_widget_ux_set_in(artifacts, context, &views)
+}
+
+pub(crate) fn check_widget_ux_set_in<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'a>,
+    views: &ScopedViews<'a>,
+) -> Vec<Diagnostic> {
     if !artifacts.iter().any(|artifact| {
         matches!(
             &artifact.payload,
@@ -110,9 +119,7 @@ pub fn check_widget_ux_set(
     }) {
         return Vec::new();
     }
-    let combined: Vec<ArtifactEnvelope> = context.base.iter().chain(artifacts).cloned().collect();
-    let views = SetViews::new(&combined, artifacts, context.base, context.registry);
-    let composed = SetViews::new(&combined, &[], &combined, context.registry);
+    let combined: Vec<_> = context.base.iter().chain(artifacts).collect();
     let mut diagnostics = Vec::new();
     for artifact in artifacts {
         let ArtifactPayload::Widget(payload) = &artifact.payload else {
@@ -143,7 +150,7 @@ pub fn check_widget_ux_set(
             ));
             continue;
         }
-        let Some(view) = views.of(artifact) else {
+        let Some(view) = views.get(artifact) else {
             diagnostics.push(finding(
                 artifact,
                 "/payload/ux",
@@ -156,7 +163,7 @@ pub fn check_widget_ux_set(
             &combined,
             view.catalog(),
             context.registry,
-            &composed,
+            views,
             &ux,
             &mut diagnostics,
         );
@@ -192,86 +199,24 @@ pub fn check_widget_ux_set(
                 view.model(),
             ));
         }
-        diagnostics.extend(crate::ui_ontology::check(artifact, &ux, view.pool()));
+        diagnostics.extend(crate::ui_ontology::check_in(
+            artifact,
+            &ux,
+            view.pool().iter().copied(),
+        ));
     }
     diagnostics
 }
 
-/// Scope views over one set, built lazily and read through a shared borrow:
-/// a composed widget's nested check holds its view's catalog while its host
-/// holds its own, and every widget of one scope reuses that scope's view
-/// (and so its catalog) instead of rebuilding it.
-struct SetViews<'a> {
-    artifacts: &'a [ArtifactEnvelope],
-    base: &'a [ArtifactEnvelope],
-    registry: &'a BTreeSet<PropertyTypeName>,
-    views: BTreeMap<[Option<String>; 5], OnceCell<ScopedView<'a>>>,
-}
-
-impl<'a> SetViews<'a> {
-    /// The views over candidates `artifacts` and installed `base` of every
-    /// scope an artifact of `consumers` lies in.
-    fn new(
-        consumers: &'a [ArtifactEnvelope],
-        artifacts: &'a [ArtifactEnvelope],
-        base: &'a [ArtifactEnvelope],
-        registry: &'a BTreeSet<PropertyTypeName>,
-    ) -> Self {
-        Self {
-            artifacts,
-            base,
-            registry,
-            views: consumers
-                .iter()
-                .map(|consumer| (owned_scope_key(consumer), OnceCell::new()))
-                .collect(),
-        }
-    }
-
-    /// The view of `consumer`, when its scope is one of the consumers'. The
-    /// key is owned so a consumer borrowed for less than the views is read.
-    fn of(&self, consumer: &ArtifactEnvelope) -> Option<&ScopedView<'a>> {
-        self.views.get(&owned_scope_key(consumer)).map(|view| {
-            view.get_or_init(|| ScopedView::of(consumer, self.artifacts, self.base, self.registry))
-        })
-    }
-}
-
-impl<'a> SetViews<'a> {
-    /// The view of `consumer` for one composition: the cached view, built
-    /// and kept only when it borrows its pool; a view that copies is handed
-    /// back (`Err`) for the caller to drop, so the pass never holds copies.
-    fn of_borrowing(
-        &self,
-        consumer: &ArtifactEnvelope,
-    ) -> Option<Result<&ScopedView<'a>, ScopedView<'a>>> {
-        let slot = self.views.get(&owned_scope_key(consumer))?;
-        if let Some(view) = slot.get() {
-            return Some(Ok(view));
-        }
-        let view = ScopedView::of(consumer, self.artifacts, self.base, self.registry);
-        if view.copied_artifacts() > 0 {
-            return Some(Err(view));
-        }
-        Some(Ok(slot.get_or_init(|| view)))
-    }
-}
-
-fn owned_scope_key(artifact: &ArtifactEnvelope) -> [Option<String>; 5] {
-    action_cache_key(artifact)
-        .2
-        .map(|part| part.map(str::to_owned))
-}
-
 struct UxChecker<'a, 's, 'u, 'd> {
     owner: &'a ArtifactEnvelope,
-    all: &'a [ArtifactEnvelope],
+    all: &'a [&'a ArtifactEnvelope],
     exact_index: BTreeMap<(&'a str, &'a str, ArtifactKind), &'a ArtifactEnvelope>,
     catalog: &'a EffectiveCatalog,
     registry: &'a BTreeSet<PropertyTypeName>,
     /// The views composed widgets are checked under (no candidates, the
     /// whole set installed), shared by every composition of the pass.
-    composed: &'a SetViews<'s>,
+    composed: &'a ScopedViews<'s>,
     ux: &'u WidgetUx,
     diagnostics: RefCell<&'d mut Vec<Diagnostic>>,
     pages: BTreeMap<&'u str, &'u WidgetPage>,
@@ -367,16 +312,16 @@ enum ActionSurface {
 impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
     fn new(
         owner: &'a ArtifactEnvelope,
-        all: &'a [ArtifactEnvelope],
+        all: &'a [&'a ArtifactEnvelope],
         catalog: &'a EffectiveCatalog,
         registry: &'a BTreeSet<PropertyTypeName>,
-        composed: &'a SetViews<'s>,
+        composed: &'a ScopedViews<'s>,
         ux: &'u WidgetUx,
         diagnostics: &'d mut Vec<Diagnostic>,
     ) -> Self {
         let mut exact_index: BTreeMap<(&'a str, &'a str, ArtifactKind), &'a ArtifactEnvelope> =
             BTreeMap::new();
-        for artifact in all.iter().rev() {
+        for artifact in all.iter().rev().copied() {
             let key = (
                 artifact.artifact_id.as_str(),
                 artifact.version.as_str(),
@@ -633,7 +578,7 @@ impl<'a, 's, 'u, 'd> UxChecker<'a, 's, 'u, 'd> {
                 .find_exact(id, version, kind)
                 .filter(|artifact| scope_visible(&owner.scope, &artifact.scope));
         }
-        self.all.iter().rev().find(|artifact| {
+        self.all.iter().rev().copied().find(|artifact| {
             artifact.artifact_id == id
                 && artifact.version == version
                 && artifact.kind() == *kind
@@ -679,7 +624,7 @@ fn finding(owner: &ArtifactEnvelope, path: &str, message: impl Into<String>) -> 
 /// dependency of `owner` that resolves in `all` within a scope `owner` sees.
 pub(crate) fn composed_ux(
     owner: &ArtifactEnvelope,
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     widget: &norn_ir::WidgetArtifactRef,
 ) -> Option<WidgetUx> {
     let kind = ArtifactKind::Widget;

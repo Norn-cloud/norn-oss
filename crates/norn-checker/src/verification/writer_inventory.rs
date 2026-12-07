@@ -4,13 +4,13 @@
 use std::collections::BTreeSet;
 
 use norn_ir::explain::LawWriter;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload};
 
 use crate::EffectiveCatalog;
 
 pub(super) fn writer_inventory(
-    pool: &[ArtifactEnvelope],
-    registry: &BTreeSet<PropertyTypeName>,
+    pool: &[&ArtifactEnvelope],
+    catalog: &EffectiveCatalog,
 ) -> Result<BTreeSet<LawWriter>, norn_datalog::graph::Error<String>> {
     let mut writers: BTreeSet<_> = pool
         .iter()
@@ -27,26 +27,8 @@ pub(super) fn writer_inventory(
             artifact_id: a.artifact_id.clone(),
         })
         .collect();
-    let catalog = EffectiveCatalog::from_artifacts_with_registry(pool, registry);
-    for artifact in pool {
-        let object_type = match catalog.object_type(&artifact.artifact_id) {
-            None => {
-                if let ArtifactPayload::Entity(payload) = &artifact.payload
-                    && !matches!(crate::entity_object_type(payload), Ok(None))
-                {
-                    return Err(norn_datalog::graph::Error::UnknownNode(
-                        artifact.artifact_id.clone(),
-                    ));
-                }
-                continue;
-            }
-            Some(Ok(object_type)) => object_type,
-            Some(Err(_unresolved)) => {
-                return Err(norn_datalog::graph::Error::UnknownNode(
-                    artifact.artifact_id.clone(),
-                ));
-            }
-        };
+    for object_type in writer_objects(pool, catalog) {
+        let object_type = object_type?;
         for lifecycle in &object_type.lifecycles {
             for transition in &lifecycle.lifecycle.transitions {
                 writers.insert(LawWriter::Transition {
@@ -58,4 +40,29 @@ pub(super) fn writer_inventory(
         }
     }
     Ok(writers)
+}
+
+pub(super) fn writer_objects<'a>(
+    pool: &'a [&ArtifactEnvelope],
+    catalog: &'a EffectiveCatalog,
+) -> impl Iterator<Item = Result<&'a crate::EffectiveObjectType, norn_datalog::graph::Error<String>>>
+{
+    pool.iter().filter_map(
+        |artifact| match catalog.object_type(&artifact.artifact_id) {
+            Some(Ok(object_type)) => Some(Ok(object_type)),
+            Some(Err(_)) => Some(Err(norn_datalog::graph::Error::UnknownNode(
+                artifact.artifact_id.clone(),
+            ))),
+            None => {
+                if let ArtifactPayload::Entity(payload) = &artifact.payload
+                    && !matches!(crate::entity_object_type(payload), Ok(None))
+                {
+                    return Some(Err(norn_datalog::graph::Error::UnknownNode(
+                        artifact.artifact_id.clone(),
+                    )));
+                }
+                None
+            }
+        },
+    )
 }

@@ -29,10 +29,10 @@ use crate::{Diagnostic, DiagnosticWitness, EffectiveObjectType};
 /// specializing a `core.*` interface explicitly binds every `required: true`
 /// link declared on those `core.*` interfaces.
 pub(super) fn check_required_core_link_bindings(
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
     protected: &Protection,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     for artifact in artifacts {
@@ -48,7 +48,7 @@ pub(super) fn check_required_core_link_bindings(
         else {
             continue;
         };
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let Some(Ok(effective)) = view.catalog().object_type_named(object_kind) else {
             continue;
         };
@@ -104,7 +104,7 @@ fn create_link_binds_created_object(
 /// an unconditional `synchronousRule` `links` output.
 pub(super) fn bound_create_links(
     root: &ActionRoot,
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
     object_kind: &str,
     object_id_field: &str,
 ) -> BTreeSet<String> {
@@ -164,7 +164,7 @@ fn required_core_interface_links(
 /// nodes, or the `links` expression is not a top-level array of literal link
 /// objects bound to `event.input.<object_id_field>`.
 fn synchronous_rule_bound_links(
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
     artifact_id: &str,
     version: &str,
     object_kind: &str,

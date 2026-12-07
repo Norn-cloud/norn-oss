@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use norn_expr::schema::Schema;
 use norn_ir::{ActionRoot, PropertyOrigin, ResourceLimitProfile, RuntimeValue};
 
 use crate::cell_host::JsonObject;
@@ -9,8 +10,9 @@ use crate::decision_commit::TypeCatalog;
 
 use super::input::{
     DerivationEvalEnv, DerivationStage, canonical_object_bytes, check_canonical_object_bound,
-    prepare_action_derivation, validate_action_input,
+    prepare_action_derivation,
 };
+use super::input_schema::validate_parsed_input;
 use super::slice::LoadedActionSlice;
 use super::types::{ActionCall, ActionDerivedValue, ActionInputPreparation, ActionRefusal};
 
@@ -84,48 +86,28 @@ pub(super) fn seed_derived_slots_and_receipt_bytes<X>(
     Ok(receipt_evidence_bytes)
 }
 
-pub(super) fn validate_action_input_excluding<X>(
-    action: &ActionRoot,
+fn validate_action_input_excluding<X>(
+    schema: &Schema,
     input: &JsonObject,
     deferred_fields: &BTreeSet<String>,
 ) -> Result<(), ActionRefusal<X>> {
     if deferred_fields.is_empty() {
-        return validate_action_input(action, input);
+        return validate_parsed_input(schema, input);
     }
-    let mut schema_obj = action.input_schema.clone();
-    if let Some(norn_ir::JsonValue::Array(required)) = schema_obj.get_mut("required") {
-        required.retain(|value| {
-            value
-                .as_string()
-                .is_none_or(|name| !deferred_fields.contains(name))
-        });
+    let mut schema = schema.clone();
+    if let Schema::Object { required, .. } = &mut schema {
+        required.retain(|name| !deferred_fields.contains(name));
     }
     let mut filtered = input.clone();
     for field in deferred_fields {
         filtered.remove(field);
     }
-    let schema = norn_ir::JsonValue::Object(schema_obj);
-    let value =
-        norn_expr::Value::try_from(&RuntimeValue::Object(filtered)).map_err(|_conversion| {
-            ActionRefusal::InvalidInput {
-                field: "$input".to_owned(),
-            }
-        })?;
-    let parsed =
-        norn_expr::schema::Schema::parse_action(&schema, "$input").map_err(|violation| {
-            ActionRefusal::InvalidInput {
-                field: violation.path,
-            }
-        })?;
-    parsed
-        .check(&value, "$input")
-        .map_err(|violation| ActionRefusal::InvalidInput {
-            field: violation.path,
-        })
+    validate_parsed_input(&schema, &filtered)
 }
 
 pub(super) fn validate_pre_slice_partial<X>(
     action: &ActionRoot,
+    schema: &Schema,
     pre_slice_limit: usize,
     effective_input: &mut JsonObject,
 ) -> Result<(), ActionRefusal<X>> {
@@ -157,7 +139,7 @@ pub(super) fn validate_pre_slice_partial<X>(
             effective_input.remove(field);
         }
     }
-    validate_action_input_excluding(action, effective_input, &deferred)
+    validate_action_input_excluding(schema, effective_input, &deferred)
 }
 
 /// ACTION-SLICE-DERIVE-1: runs deferred post-slice derivations right after
@@ -186,18 +168,8 @@ pub(super) fn apply_post_slice_derivations<X>(
                 .insert(step.field.clone(), RuntimeValue::Null);
         }
     }
-    let catalog_env = action
-        .slice
-        .first()
-        .map(|entry| &entry.object_type)
-        .or_else(|| {
-            action
-                .aggregates
-                .first()
-                .map(|aggregate| &aggregate.object_type)
-        })
-        .map(|object_type| catalog.expression_environment(object_type))
-        .transpose()
+    let catalog_env = catalog
+        .action_catalog_environment(action)
         .map_err(|reason| ActionRefusal::DerivationFailed {
             field: first_step.field.clone(),
             expression: first_step.expression.as_str().to_owned(),
@@ -213,13 +185,14 @@ pub(super) fn apply_post_slice_derivations<X>(
         let index = split.saturating_add(offset);
         let (value, next_receipt_bytes) = prepare_action_derivation(
             &DerivationEvalEnv {
+                catalog: Some(catalog),
                 action,
                 effective_input: &preparation.effective_input,
                 stage: DerivationStage::PostSlice {
                     actor: call.actor.as_str(),
                     now: call.turn.now,
                     slice,
-                    catalog_env: catalog_env.as_ref(),
+                    catalog_env: catalog_env.as_deref(),
                 },
             },
             index,
@@ -248,7 +221,7 @@ pub(super) fn apply_post_slice_derivations<X>(
             max_input_bytes,
         )?;
     }
-    validate_action_input(action, &preparation.effective_input)
+    validate_parsed_input(&preparation.schema, &preparation.effective_input)
 }
 
 pub(super) fn is_owned_row_property_restricted(

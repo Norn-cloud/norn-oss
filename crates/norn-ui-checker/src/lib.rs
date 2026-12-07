@@ -228,12 +228,44 @@ pub fn check_artifact_set(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
-    let phases = norn_checker::check_artifact_set_ring0_phases(artifacts, context);
-    let normalized_context = EntityArtifactSetContext {
-        base: &phases.normalized_base,
-        ..*context
-    };
+    let (phases, (ux_findings, _)) = check_phases(artifacts, context, None);
+    merge_phases(phases, ux_findings)
+}
 
+type ReceiptEnv = Result<
+    norn_expr::TypeEnvRef,
+    Result<Vec<norn_expr::EnvError>, norn_ir::canonical::CanonicalJsonError>,
+>;
+
+fn check_phases(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    limits: Option<&ResourceLimitProfile>,
+) -> (
+    norn_checker::Ring0ArtifactSetPhases,
+    (Vec<Diagnostic>, Option<ReceiptEnv>),
+) {
+    norn_checker::artifact_set::check_artifact_set_ring0_phases_with(
+        artifacts,
+        context,
+        |normalized, context, views, clean| {
+            let findings = widget_ux::check_widget_ux_set_in(normalized, context, views);
+            let env = limits
+                .filter(|_| clean && is_clean(&findings))
+                .map(|limits| views.receipt_type_env(limits));
+            (findings, env)
+        },
+    )
+}
+
+fn is_clean(findings: &[Diagnostic]) -> bool {
+    !findings.iter().any(Diagnostic::is_error)
+}
+
+fn merge_phases(
+    phases: norn_checker::Ring0ArtifactSetPhases,
+    ux_findings: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
     let merged_per_artifact = phases
         .normalized_artifacts
         .iter()
@@ -245,12 +277,6 @@ pub fn check_artifact_set(
                 ring0_local
             }
         });
-
-    let ux_findings = if phases.resolved_ok {
-        check_widget_ux_set(&phases.normalized_artifacts, &normalized_context)
-    } else {
-        Vec::new()
-    };
 
     norn_checker::entity_artifacts::dedupe_findings(
         merged_per_artifact
@@ -285,7 +311,8 @@ fn check_artifact_set_with_receipt_inner(
     let context = sources.validated_context(context)?;
     let artifacts = sources.artifacts();
     let limit_profile = limits.reference()?;
-    let mut diagnostics = check_artifact_set(artifacts, &context);
+    let (phases, (ux_findings, env)) = check_phases(artifacts, &context, Some(limits));
+    let mut diagnostics = merge_phases(phases, ux_findings);
     for artifact in artifacts {
         if matches!(
             &artifact.payload,
@@ -318,7 +345,9 @@ fn check_artifact_set_with_receipt_inner(
     }
     let mut type_env = None;
     if !diagnostics.iter().any(Diagnostic::is_error) {
-        match norn_checker::entity_scopes::receipt_type_env(artifacts, context.base, limits) {
+        match env.unwrap_or_else(|| {
+            norn_checker::entity_scopes::receipt_type_env(artifacts, context.base, limits)
+        }) {
             Ok(env_ref) => type_env = Some(env_ref),
             Err(Ok(errors)) => diagnostics.extend(errors.iter().map(|error| Diagnostic {
                 witness: None,

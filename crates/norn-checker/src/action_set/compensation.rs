@@ -33,7 +33,7 @@ type ActionEntry<'a> = (&'a ArtifactEnvelope, &'a ActionRoot);
 pub(super) fn compensation_findings(
     actions: &[(&ArtifactEnvelope, ActionRoot)],
     base: &[ArtifactEnvelope],
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
     let base_actions: Vec<(&ArtifactEnvelope, ActionRoot)> = base
         .iter()
@@ -98,7 +98,7 @@ pub(super) fn compensation_findings(
             root,
             comp_artifact,
             comp_root,
-            views.of(artifact).model(),
+            views.known(artifact).model(),
             &mut findings,
         );
     }

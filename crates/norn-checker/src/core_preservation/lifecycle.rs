@@ -15,7 +15,7 @@ use super::eval::{
     EvalStop, MAX_FINITE_ENUM, WORK_BUDGET, eval_bool, evaluate_core_rule, expr_value_to_string,
     rule_single_hop_fields,
 };
-use super::{GoverningCoreRule, codes, finding, governing_core_rules};
+use super::{GoverningCoreRule, codes, finding};
 use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::entity_instance::{EffectiveKind, EffectiveLifecycle, EffectiveObjectType};
 use crate::entity_scopes::ScopedViews;
@@ -66,18 +66,12 @@ struct LifecycleReportContext<'a> {
 }
 
 pub(super) fn check_core_lifecycle_preservation(
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
-    let (interfaces, base_laws, candidate_laws, protected) = (
-        laws.interfaces,
-        laws.base_laws,
-        laws.candidate_laws,
-        laws.protected,
-    );
     for artifact in artifacts {
         let Decoded::Root(root) = decode_v2(artifact) else {
             continue;
@@ -86,7 +80,7 @@ pub(super) fn check_core_lifecycle_preservation(
             continue;
         };
         let type_name = object_root.object_type.name.as_str();
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let catalog = view.catalog();
         let Some(Ok(effective)) = catalog.object_type_named(type_name) else {
             continue;
@@ -94,22 +88,15 @@ pub(super) fn check_core_lifecycle_preservation(
         if effective.lifecycles.is_empty() {
             continue;
         }
-        let governs_core = protected.name(type_name)
+        let governs_core = laws.protected.name(type_name)
             || effective
                 .interfaces
                 .iter()
-                .any(|iface| protected.name(iface.as_str()));
+                .any(|iface| laws.protected.name(iface.as_str()));
         if !governs_core {
             continue;
         }
-        let all_rules = governing_core_rules(
-            effective,
-            catalog,
-            interfaces,
-            base_laws,
-            candidate_laws,
-            protected,
-        );
+        let all_rules = laws.rules(effective, catalog);
         if all_rules.is_empty() {
             continue;
         }
