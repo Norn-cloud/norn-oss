@@ -1,15 +1,12 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { compileDefinitionFiles } from "../src/native-compiler.ts"
 import { runExamples, type CompiledExample } from "../src/examples.ts"
 import { TOOL_ROOT } from "../src/profile.ts"
 import { checker } from "./checker.ts"
 
-/**
- * `registry/packs/<pack>/*.ts` compile to `registry/packs/<pack>/artifacts/<artifactId>.json`, and the test fixture packs
- * under `fixtures/packs/<pack>` the same way; NORN_PACKS_UPDATE=1 regenerates them.
- */
+// Flat packs compile `<pack>/*.ts` -> `artifacts/<id>.json` (NORN_PACKS_UPDATE=1 updates); norn.json packs ship `compiled/artifacts.json`.
 const REPO = join(TOOL_ROOT, "../..")
 const PACK_ROOTS = [join(REPO, "registry/packs"), join(REPO, "fixtures/packs")]
 const update = process.env.NORN_PACKS_UPDATE === "1"
@@ -27,7 +24,9 @@ function compiledPack(dir: string): { readonly artifacts: any[]; readonly exampl
   return { artifacts, examples }
 }
 
-const packs = PACK_ROOTS.flatMap(root => readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(root, d.name)).sort())
+const allPackDirs = PACK_ROOTS.flatMap(root => readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(root, d.name)).sort())
+const packs = allPackDirs.filter(dir => existsSync(join(dir, "artifacts")) || readdirSync(dir).some(f => f.endsWith(".ts")))
+const projectPacks = allPackDirs.filter(dir => existsSync(join(dir, "norn.json")) && !packs.includes(dir))
 
 describe("compile registry and fixture packs", () => {
   let compiledPacks: { dir: string; artifacts: any[]; examples: CompiledExample[] }[]
@@ -51,6 +50,7 @@ describe("compile registry and fixture packs", () => {
       expect(committed).toEqual(artifacts.map(a => `${a.artifactId}.json`).sort())
       for (const artifact of artifacts) expect(JSON.parse(readFileSync(join(out, `${artifact.artifactId}.json`), "utf8"))).toEqual(artifact)
     }
+    for (const dir of projectPacks) expect(JSON.parse(readFileSync(join(dir, "compiled/artifacts.json"), "utf8")).length).toBeGreaterThan(0)
   })
 
   // The checker call took 0.87s at p95 in the same 20 CI runs; allow headroom for pack law examples.
