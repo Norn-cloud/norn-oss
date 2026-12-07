@@ -14,11 +14,12 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::fs_io::{
-    InvocationBudget, SourceLang, classify_source_file, is_declaration_file, is_json_file,
-    read_opened_file_budgeted, validate_safe_relative,
+    InvocationBudget, LoadedFile, SourceLang, classify_source_file, is_declaration_file,
+    is_json_file, read_opened_file_budgeted, validate_safe_relative,
 };
 use super::trusted_dir::{
-    PinnedSourceTarget, TrustedDir, open_source_target_pinned, read_files_in_pinned_subdirs,
+    PinnedSourceTarget, TopLevelScan, TrustedDir, open_source_target_pinned,
+    read_files_in_pinned_subdirs,
 };
 use super::{
     AuthoringFailure, CompileDirOptions, MAX_CHECK_CONTEXT_BYTES, compile_directory_pinned,
@@ -99,20 +100,6 @@ pub(super) fn read_manifest_check_options_from_dir(
     let base_packs = parse_manifest_base_packs(&parsed, &manifest_display)?;
     let strict_anchoring = parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
     Ok((base_packs, strict_anchoring))
-}
-
-/// Reads only the optional `"strictAnchoring"` boolean from `norn.json` inside `app_root`.
-pub(super) fn read_manifest_strict_anchoring_from_dir(
-    app_root: &TrustedDir,
-    budget: &mut InvocationBudget,
-) -> Result<bool, String> {
-    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok(false);
-    };
-    let manifest_display = app_root.display_path().join("norn.json");
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
-    parse_manifest_strict_anchoring(&parsed, &manifest_display)
 }
 
 /// Resolves `norn.json` `basePacks` (strictly inside `app_root`) plus explicit
@@ -227,19 +214,7 @@ fn load_base_directory(
     let top_scan = root_dir
         .scan_top_level(budget)
         .map_err(AuthoringFailure::Io)?;
-    let has_authoring = top_scan.files.iter().any(|file| {
-        let name = file
-            .rel_path
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("");
-        !is_declaration_file(name)
-            && matches!(
-                classify_source_file(&file.display_path),
-                Some(SourceLang::TypeScript)
-            )
-    });
-    if has_authoring {
+    if has_authoring_files(&top_scan) {
         let (org, env) = require_base_compile_scope(root_dir.display_path(), None, scope)?;
         let opts = CompileDirOptions {
             org,
@@ -258,28 +233,136 @@ fn load_base_directory(
     }
 
     let before = out.len();
-    for file in top_scan
+    let top_json = top_scan
         .files
         .iter()
-        .filter(|file| is_json_file(&file.display_path))
-    {
-        push_json_artifacts(&file.display_path, &file.content, out)
-            .map_err(AuthoringFailure::Io)?;
-    }
+        .filter(|file| is_json_file(&file.display_path));
+    append_base_files(top_json, out).map_err(AuthoringFailure::Io)?;
     let nested_json =
         read_files_in_pinned_subdirs(&top_scan.subdirs, |_name, path| is_json_file(path), budget)
             .map_err(AuthoringFailure::Io)?;
-    for file in nested_json {
-        push_json_artifacts(&file.display_path, &file.content, out)
-            .map_err(AuthoringFailure::Io)?;
-    }
-    if out.len() == before {
-        return Err(AuthoringFailure::Io(format!(
-            "{}: base pack directory contains no .json or .ts artifacts",
-            root_dir.display_path().display()
-        )));
+    append_base_files(&nested_json, out).map_err(AuthoringFailure::Io)?;
+    require_base_files(root_dir.display_path(), before, out.len()).map_err(AuthoringFailure::Io)
+}
+
+fn has_authoring_files(scan: &TopLevelScan) -> bool {
+    scan.files.iter().any(|file| {
+        let name = file
+            .rel_path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("");
+        !is_declaration_file(name)
+            && matches!(
+                classify_source_file(&file.display_path),
+                Some(SourceLang::TypeScript)
+            )
+    })
+}
+
+fn read_base_directory_files(
+    scan: TopLevelScan,
+    budget: &mut InvocationBudget,
+) -> Result<Vec<LoadedFile>, String> {
+    let mut files: Vec<_> = scan
+        .files
+        .into_iter()
+        .filter(|file| is_json_file(&file.display_path))
+        .collect();
+    files.extend(read_files_in_pinned_subdirs(
+        &scan.subdirs,
+        |_name, path| is_json_file(path),
+        budget,
+    )?);
+    Ok(files)
+}
+
+fn append_base_files<'a>(
+    files: impl IntoIterator<Item = &'a LoadedFile>,
+    out: &mut Vec<Box<RawValue>>,
+) -> Result<(), String> {
+    for file in files {
+        push_json_artifacts(&file.display_path, &file.content, out)?;
     }
     Ok(())
+}
+
+fn require_base_files(path: &Path, before: usize, after: usize) -> Result<(), String> {
+    if after == before {
+        return Err(format!(
+            "{}: base pack directory contains no .json or .ts artifacts",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// A base pack read from pinned descriptors, ready to hash or merge.
+pub(super) struct JsonBasePack {
+    pub(super) path: PathBuf,
+    pub(super) directory: bool,
+    pub(super) files: Vec<LoadedFile>,
+}
+
+impl JsonBasePack {
+    /// Authoring inputs use the compiler's own dependency cache.
+    pub(super) fn read(path: &Path, budget: &mut InvocationBudget) -> Result<Option<Self>, String> {
+        let (path, directory, files) = match open_source_target_pinned(path)? {
+            PinnedSourceTarget::File {
+                display_path,
+                opened,
+                ..
+            } if is_json_file(&display_path) => {
+                budget.charge_accepted_file(&display_path)?;
+                let content = read_opened_file_budgeted(opened, &display_path, budget)?;
+                let file = LoadedFile {
+                    display_path: display_path.clone(),
+                    rel_path: PathBuf::new(),
+                    content,
+                };
+                (display_path, false, vec![file])
+            }
+            PinnedSourceTarget::Directory(dir) => {
+                if read_norn_manifest_from_dir(&dir, budget)?.is_some() {
+                    return Ok(None);
+                }
+                let scan = dir.scan_top_level(budget)?;
+                if has_authoring_files(&scan) {
+                    return Ok(None);
+                }
+                (
+                    dir.display_path().to_path_buf(),
+                    true,
+                    read_base_directory_files(scan, budget)?,
+                )
+            }
+            PinnedSourceTarget::File { .. } => return Ok(None),
+        };
+        Ok(Some(Self {
+            path,
+            directory,
+            files,
+        }))
+    }
+}
+
+pub(super) fn merge_json_base_packs(
+    context: &str,
+    packs: &[JsonBasePack],
+) -> Result<String, AuthoringFailure> {
+    let _stage = crate::cache::stage("base_compile");
+    if packs.is_empty() {
+        return Ok(context.to_owned());
+    }
+    let mut loaded = Vec::new();
+    for pack in packs {
+        let before = loaded.len();
+        append_base_files(&pack.files, &mut loaded).map_err(AuthoringFailure::Io)?;
+        if pack.directory {
+            require_base_files(&pack.path, before, loaded.len()).map_err(AuthoringFailure::Io)?;
+        }
+    }
+    merge_raw_base_artifacts(context, loaded).map_err(AuthoringFailure::Io)
 }
 
 fn require_base_compile_scope<'a>(

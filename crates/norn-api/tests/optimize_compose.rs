@@ -14,8 +14,8 @@ use norn_cell::{CellStore, Model};
 struct AllowReaders;
 
 impl Authorizer for AllowReaders {
-    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-        if matches!(request.operation, Operation::ReadDefinitions) && request.actor.is_some() {
+    fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
+        if matches!(req.operation, Operation::ReadDefinitions) && req.actor.is_some() {
             Ok(())
         } else {
             Err(norn_api::authz::read_denied())
@@ -52,28 +52,27 @@ fn optimize_service_solves_milp_accepts_derived_economics_and_fails_closed()
     )?;
     let res =
         run_optimization(&host, &scope, Some("alice"), &milp).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(res.status, "optimal");
-    assert_eq!(res.receipt_sha256.as_ref().map(String::len), Some(64));
-    assert_eq!(res.objective_value, Some(9.0));
     assert_eq!(
-        res.economics_policy.as_ref().and_then(|p| p.threshold),
-        Some(0.1)
-    );
-    assert_eq!(
-        ref_pair(run_optimization(&host, &scope, None, &milp)).map(|p| p.0),
-        Some(403)
+        (
+            res.status.as_str(),
+            res.receipt_sha256.as_ref().map(String::len),
+            res.objective_value,
+            res.economics_policy.as_ref().and_then(|p| p.threshold),
+        ),
+        ("optimal", Some(64), Some(9.0), Some(0.1))
     );
     let foreign = ScopeQuery {
         org_id: Some("org_other".into()),
         environment_id: Some("dev".into()),
     };
-    assert_eq!(
-        ref_pair(run_optimization(&host, &foreign, Some("alice"), &milp)).map(|p| p.0),
-        Some(403)
-    );
-    assert!(
-        serde_json::from_str::<OptimizeRequest>(r#"{"kind":"lp","unexpectedField":true}"#).is_err()
-    );
+    for (s, actor) in [(&scope, None), (&foreign, Some("alice"))] {
+        assert_eq!(
+            ref_pair(run_optimization(&host, s, actor, &milp)).map(|p| p.0),
+            Some(403)
+        );
+    }
+    let bad = r#"{"kind":"lp","unexpectedField":true}"#;
+    assert!(serde_json::from_str::<OptimizeRequest>(bad).is_err());
     let undeclared: OptimizeRequest =
         serde_json::from_str(r#"{"kind":"economics","decisionId":"auto.naive"}"#)?;
     assert_eq!(
@@ -98,14 +97,14 @@ fn compose_service_enforces_authz_semantics_and_feature_gate()
 
     #[cfg(feature = "datafusion")]
     {
-        let receipt = compose_questions(&host, &scope, Some("alice"), &valid)
+        let rcpt = compose_questions(&host, &scope, Some("alice"), &valid)
             .map_err(|e| format!("{e:?}"))?;
         assert_eq!(
-            (receipt.snapshot_seq, receipt.derived_sql, receipt.row_count),
+            (rcpt.snapshot_seq, rcpt.derived_sql, rcpt.row_count),
             (42, true, 1)
         );
         assert_eq!(
-            receipt.rows.first().and_then(|r| r.get("variance")),
+            rcpt.rows.first().and_then(|r| r.get("variance")),
             Some(&serde_json::json!(100))
         );
 
@@ -127,10 +126,8 @@ fn compose_service_enforces_authz_semantics_and_feature_gate()
             (semi_sum, "compose.semantic.non_additive_sum"),
             (fanout, "compose.semantic.fan_out_join"),
         ] {
-            assert_eq!(
-                ref_pair(compose_questions(&host, &scope, Some("alice"), &req)),
-                Some((422, code.into()))
-            );
+            let err = ref_pair(compose_questions(&host, &scope, Some("alice"), &req));
+            assert_eq!(err, Some((422, code.into())));
         }
     }
 

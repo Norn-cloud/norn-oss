@@ -6,7 +6,6 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
 //! `EntityIR` v2 → SQLite DDL: golden over the fixture corpus, determinism, and fail-closed cases.
 
 use std::path::{Path, PathBuf};
@@ -18,61 +17,48 @@ use norn_projections::sqlite_ddl::{
 };
 use serde_json::json;
 
-const UPDATE_ENV: &str = "NORN_PROJECTIONS_UPDATE_GOLDENS";
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
-
 fn json_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("fixture directory")
-        .map(|entry| entry.expect("entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .expect("fixture dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
         .collect();
     files.sort();
     files
 }
-
-fn object_types() -> Vec<ObjectTypeDef> {
-    json_files(&fixtures().join("ir/entity-v2/object-types"))
+fn load_dir<T: serde::de::DeserializeOwned>(rel: &str) -> Vec<T> {
+    json_files(&fixtures().join(rel))
         .iter()
-        .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("reads")).expect("obj"))
+        .map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("reads")).expect("json"))
         .collect()
 }
-
+fn object_types() -> Vec<ObjectTypeDef> {
+    load_dir("ir/entity-v2/object-types")
+}
 fn property_types() -> Vec<PropertyTypeDef> {
-    let mut defs: Vec<PropertyTypeDef> =
-        json_files(&fixtures().join("ir/entity-v2/property-types"))
-            .iter()
-            .map(|p| {
-                serde_json::from_str(&std::fs::read_to_string(p).expect("reads")).expect("prop")
-            })
-            .collect();
+    let mut defs: Vec<PropertyTypeDef> = load_dir("ir/entity-v2/property-types");
     defs.push(serde_json::from_value(json!({"name": "iso4217.currency_code", "type": {"kind": "text"}, "constraints": {"pattern": "^[A-Z]{3}$"}})).expect("stand-in"));
     defs
 }
-
 fn decode_obj(value: serde_json::Value) -> ObjectTypeDef {
     serde_json::from_value(value).expect("object type decodes")
 }
-
-fn ddl(
-    object_types: &[ObjectTypeDef],
-    property_types: &[PropertyTypeDef],
-) -> Result<SqliteSchema, SqliteDdlError> {
+fn ddl(objs: &[ObjectTypeDef], props: &[PropertyTypeDef]) -> Result<SqliteSchema, SqliteDdlError> {
     project_sqlite_ddl(&SqliteDdlInput {
-        object_types,
-        property_types,
+        object_types: objs,
+        property_types: props,
     })
 }
-
 fn logical_ddl(
-    object_types: &[ObjectTypeDef],
-    property_types: &[PropertyTypeDef],
+    objs: &[ObjectTypeDef],
+    props: &[PropertyTypeDef],
 ) -> Result<SqliteSchema, SqliteDdlError> {
     project_logical_sqlite_ddl(&SqliteDdlInput {
-        object_types,
-        property_types,
+        object_types: objs,
+        property_types: props,
     })
 }
 
@@ -83,9 +69,9 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
     let logical = logical_ddl(&objs, &props).expect("logical projects");
     assert_eq!(logical.to_sql(), physical.to_sql().replace("\"p:", "\""));
     for table in &physical.object_tables {
-        for column in &table.columns {
-            if let Some(name) = &column.column {
-                assert_eq!(*name, format!("p:{}", column.property.as_str()));
+        for col in &table.columns {
+            if let Some(name) = &col.column {
+                assert_eq!(*name, format!("p:{}", col.property.as_str()));
             }
         }
     }
@@ -112,17 +98,17 @@ fn property_columns_are_prefixed_and_the_logical_rendering_keeps_raw_ids() {
     let schema = ddl(&[def], &[]).expect("reserved property ids project");
     let table = &schema.object_tables[0];
     assert_eq!(table.columns.len(), reserved.len());
-    for column in &table.columns {
-        let name = column.column.as_deref().expect("physical column");
+    for col in &table.columns {
+        let name = col.column.as_deref().expect("physical column");
         assert!(
             name.starts_with("p:") && !reserved.contains(&name),
             "{name}"
         );
     }
+    let idx = &table.statements[1];
     assert!(
-        table.statements[1].ends_with("(\"_scope\", \"_world\", \"p:rowid\", \"p:_id\")"),
-        "{}",
-        table.statements[1]
+        idx.ends_with("(\"_scope\", \"_world\", \"p:rowid\", \"p:_id\")"),
+        "{idx}"
     );
 }
 
@@ -153,12 +139,11 @@ fn a_subtype_key_over_inherited_properties_projects_scoped_uniqueness() {
 #[test]
 fn ascii_case_equivalent_physical_names_fail_closed() {
     let refused = |objs: &[ObjectTypeDef], first: &str, second: &str| {
-        let expected = Err(SqliteDdlError::NameCollision {
+        let exp = Err(SqliteDdlError::NameCollision {
             first: first.into(),
             second: second.into(),
         });
-        assert_eq!(ddl(objs, &[]), expected);
-        assert_eq!(logical_ddl(objs, &[]), expected);
+        assert_eq!((ddl(objs, &[]), logical_ddl(objs, &[])), (exp.clone(), exp));
     };
     let sku = decode_obj(json!({"name": "inventory.Sku"}));
     let upper = decode_obj(json!({"name": "inventory.SKU"}));
@@ -188,14 +173,14 @@ fn a_wide_type_overflows_into_one_json_column() {
     let schema = ddl(&[def], &[]).expect("projects");
     let table = &schema.object_tables[0];
     assert!(table.has_overflow);
+    let phys = table.columns.iter().filter(|c| c.column.is_some()).count();
     assert_eq!(
-        table.columns.iter().filter(|c| c.column.is_some()).count() + 6,
-        MAX_COLUMNS_PER_TABLE
+        (phys + 6, table.columns.len()),
+        (MAX_COLUMNS_PER_TABLE, 120)
     );
-    assert_eq!(table.columns.len(), 120);
+    let create = &table.statements[0];
     assert!(
-        table.statements[0].contains(&format!("\"{OVERFLOW_COLUMN}\" TEXT")),
-        "{}",
-        table.statements[0]
+        create.contains(&format!("\"{OVERFLOW_COLUMN}\" TEXT")),
+        "{create}"
     );
 }

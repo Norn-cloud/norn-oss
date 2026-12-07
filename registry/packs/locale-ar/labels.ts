@@ -9,7 +9,7 @@ const eventAction = { transfer_ownership: { ar: "نقل الملكية" }, trans
 
 export const ArabicLabels = Norn.labels({
   id: "locale.ar_eg.labels",
-  title: "Egyptian Arabic labels for the core and canon model",
+  title: "Arabic (ar-EG) labels for the core and canon model",
   version: "0.1.0",
   needsReview: ["ar"],
   types: {

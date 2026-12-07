@@ -98,12 +98,16 @@ impl TsCompileCache {
 
 impl MountedTsContext {
     /// Confined callers revalidate the external package with a bounded, no-follow mount.
-    fn effect_key(&self, boundary_root: Option<&Path>) -> Option<String> {
+    fn effect_key(&self, boundary_root: Option<&Path>, memoized: bool) -> Option<String> {
         match &self.effect_dir {
             None => Some(String::new()),
             Some(dir) if boundary_root.is_none() => {
                 let _stage = cache::stage("effect_fingerprint");
-                effect::fingerprint(dir)
+                if memoized {
+                    cache::memoized_effect_fingerprint(dir, effect::fingerprint)
+                } else {
+                    effect::fingerprint(dir)
+                }
             }
             Some(_) => None,
         }
@@ -116,7 +120,7 @@ impl MountedTsContext {
         options: impl Serialize,
     ) -> Option<TsCompileCache> {
         let closure = self.closure_hash.as_ref()?;
-        let effect_key = self.effect_key(boundary_root)?;
+        let effect_key = self.effect_key(boundary_root, true)?;
         let entry = Entry::new(stage, (closure, &effect_key, options))?;
         Some(TsCompileCache { entry, effect_key })
     }
@@ -131,7 +135,7 @@ impl MountedTsContext {
             self.mount_effect()?;
         }
         Ok(cache.and_then(|cache| {
-            (self.effect_key(boundary_root)? == cache.effect_key).then_some(cache.entry)
+            (self.effect_key(boundary_root, false)? == cache.effect_key).then_some(cache.entry)
         }))
     }
 
@@ -440,6 +444,14 @@ fn collect_ts_import_closure(
     Ok((root_rels, loaded))
 }
 
+fn load_profile() -> Result<Profile, AuthoringFailure> {
+    static PROFILE: std::sync::OnceLock<Result<Profile, String>> = std::sync::OnceLock::new();
+    PROFILE
+        .get_or_init(|| Profile::load().map_err(|err| err.to_string()))
+        .clone()
+        .map_err(AuthoringFailure::Io)
+}
+
 /// Mount caller sources first so compile cache hits can skip the Effect mount.
 pub(super) fn prepare_ts_closure(
     base_dir: &TrustedDir,
@@ -449,7 +461,7 @@ pub(super) fn prepare_ts_closure(
     budget: &mut InvocationBudget,
 ) -> Result<MountedTsContext, AuthoringFailure> {
     let _stage = cache::stage("mount_vfs");
-    let profile = Profile::load().map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+    let profile = load_profile()?;
     let mut vfs = BoundedVfs::default();
     let effect_dir =
         discover_tool_root(inputs.package_hint_path, explicit_tool_root, boundary_root)
@@ -588,7 +600,7 @@ fn collect_module_artifacts(
                 }
             }
             let before_count = sink.out.len();
-            for artifact in out.artifacts {
+            for artifact in &out.artifacts {
                 emit_artifact(artifact, source_path, sink)?;
             }
             if out.flows > 0 {
@@ -610,7 +622,7 @@ fn collect_module_artifacts(
                 for flow_outcome in flow_outcomes {
                     match flow_outcome {
                         FlowCompileOutcome::Ok(flow_out) => {
-                            for artifact in flow_out.artifacts {
+                            for artifact in &flow_out.artifacts {
                                 emit_artifact(artifact, source_path, sink)?;
                             }
                         }

@@ -1,11 +1,48 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::env::TypeEnvVersion;
-use norn_expr::{EntityDefinitions, EnvOptions, Expression, Type, ZenTypeEnv};
+use norn_expr::{
+    EntityDefinitions, EnvOptions, EvaluationBudget, Expression, Type, Value, ZenTypeEnv,
+};
 use norn_ir::{InterfaceDef, InterfaceName, ObjectTypeDef, ObjectTypeName};
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
+    let decimal = Type::Decimal {
+        scale: 6,
+        unit: None,
+        currency_source: None,
+        per_unit: None,
+        rounding: norn_ir::Rounding::Refuse,
+    };
+    let env = ZenTypeEnv::input_only(
+        BTreeMap::from([("amount".to_owned(), decimal)]),
+        EnvOptions::default(),
+    )?;
+    let source = "string(trunc(input.amount, 28)) != string(trunc(trunc(input.amount, 6), 28)) ? '' : \
+        (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
+        (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
+    let expr = compile(source)?;
+    let cases = "10|10000000\n0|0\n0.00|0\n-0.0|0\n1.20|1200000\n-1.200000|-1200000\n\
+        -1.240001|-1240001\n-0.000001|-1\n0.01|10000\n1.0000001|\n-0.0000001|\n\
+        79228162514264337593543950335|79228162514264337593543950335000000";
+    for case in cases.lines() {
+        let (amount, expected) = case.split_once('|').ok_or("amount and expected result")?;
+        let value = Value::Number(amount.parse()?);
+        let context = Value::object([("input", Value::object([("amount", value)]))]);
+        let attempt = expr.evaluate_admitted_metered(
+            &context,
+            EvaluationBudget::default(),
+            &env,
+            &Type::Text { format: None },
+        );
+        assert_eq!(attempt.result?.value(), &Value::from(expected), "{amount}");
+    }
+    Ok(())
+}
 
 fn compile(source: &str) -> TestResult<Expression> {
     Expression::compile(source).map_err(|err| format!("compile `{source}`: {err:?}").into())

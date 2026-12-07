@@ -71,11 +71,11 @@ impl Input {
         }
     }
 
-    pub(super) async fn frame(&self, ctx: &SessionContext) -> Outcome<DataFrame> {
+    pub(super) async fn frame(&self, ctx: &SessionContext, memory: usize) -> Outcome<DataFrame> {
         match &self.files {
             Files::Dataset(files) => {
-                let data = read_files(ctx, std::slice::from_ref(&files.data)).await?;
-                let held = read_files(ctx, std::slice::from_ref(&files.held)).await?;
+                let data = read_files(ctx, std::slice::from_ref(&files.data), memory).await?;
+                let held = read_files(ctx, std::slice::from_ref(&files.held), memory).await?;
                 df(ctx.register_table("dataset_rows", data.into_view()))?;
                 df(ctx.register_table("dataset_held", held.into_view()))?;
                 df(ctx.sql(
@@ -91,16 +91,15 @@ impl Input {
                 model,
                 excluded,
             } => {
-                mirror_frame(
-                    ctx,
-                    &self.table,
-                    files,
-                    *frontier,
-                    scope,
-                    model.as_deref(),
-                    excluded,
-                )
-                .await
+                if files.is_empty() {
+                    df(ctx.register_batch(
+                        "mirror_rows",
+                        RecordBatch::new_empty(mirror::segment_schema(&self.table)),
+                    ))?;
+                    return df(ctx.table("mirror_rows").await);
+                }
+                let rows = read_files(ctx, files, memory).await?;
+                mirror_frame(ctx, rows, *frontier, scope, model.as_deref(), excluded).await
             }
         }
     }
@@ -129,21 +128,12 @@ FROM positions p JOIN bounds b ON p.":id" = b.":id" AND p.":seg" = b.":seg"
 
 async fn mirror_frame(
     ctx: &SessionContext,
-    table: &TableSchema,
-    files: &[PathBuf],
+    rows: DataFrame,
     frontier: u64,
     scope: &str,
     model: Option<&str>,
     excluded: &[String],
 ) -> Outcome<DataFrame> {
-    if files.is_empty() {
-        df(ctx.register_batch(
-            "mirror_rows",
-            RecordBatch::new_empty(mirror::segment_schema(table)),
-        ))?;
-        return df(ctx.table("mirror_rows").await);
-    }
-    let rows = read_files(ctx, files).await?;
     df(ctx.register_table("mirror_rows", rows.into_view()))?;
     let intervals = df(ctx.sql(MIRROR_INTERVALS).await)?;
     let population = df(intervals.filter(

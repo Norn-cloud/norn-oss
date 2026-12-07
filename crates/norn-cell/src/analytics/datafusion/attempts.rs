@@ -42,6 +42,7 @@ pub(super) struct Landed {
     pub request: LandRequest,
     pub answer: LandResponse,
     pub staged: Option<Staged>,
+    pub format: super::super::ColumnarFormat,
 }
 
 /// How far a landed attempt is.

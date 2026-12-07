@@ -6,21 +6,11 @@ use std::path::{Path, PathBuf};
 use super::super::{FrontierRequest, MirrorRow, SyncRequest, TableSchema, TenantId, Value};
 use super::compact::{COMPACT_AFTER, merge};
 use super::mirror::{self, Need, SegmentRow, SegmentRowKind, Version};
+use super::tests::engine;
 use super::values::Cell;
-use super::{EXHAUSTED, Engine, Settings};
+use super::{EXHAUSTED, Engine};
 
 const WORLD: &str = "w";
-
-fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
-    let dir = tempfile::tempdir().expect("engine dir");
-    let root = dir.path().to_path_buf();
-    let cfg = Settings {
-        root,
-        memory_limit: memory.to_owned(),
-        threads: 1,
-    };
-    (dir, Engine::new(cfg).expect("engine"))
-}
 
 fn tenant() -> TenantId {
     TenantId::of_scope("compaction")

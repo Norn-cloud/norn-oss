@@ -5,7 +5,10 @@
 //! `wasm32-unknown-unknown`). `DataFusion` `TableProvider` integration lives in
 //! the `table` module under `feature = "datafusion"` on non-WASM targets.
 
+mod bitpack;
 mod codec;
+#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
+mod range_scan;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 pub mod table;
 
@@ -176,6 +179,8 @@ pub enum VortexEncoding {
     Dictionary,
     /// Frame-of-reference base + bit-packed unsigned deltas.
     BitPacked,
+    /// Common-suffix stripping + incremental front-coded UTF-8 prefix deltas.
+    Prefix,
 }
 
 /// Typed columnar primitive stored inside a Vortex segment.
@@ -325,20 +330,23 @@ impl VortexColumnData {
 /// # Errors
 /// Returns [`VortexError`] when magic bytes, version, bounds, or JSON footer are invalid.
 pub fn parse_vortex_footer(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
-    let min_len = VORTEX_HEADER_BYTES
-        .checked_add(VORTEX_TRAILER_BYTES)
-        .ok_or_else(|| VortexError::CorruptContainer("length overflow".to_owned()))?;
-    if bytes.len() < min_len {
-        return Err(VortexError::InvalidMagic(
-            "file shorter than VTXF header and trailer".to_owned(),
-        ));
-    }
-    if bytes.get(0..4) != Some(VORTEX_MAGIC.as_slice()) {
+    check_header(bytes)?;
+    let trailer_start = bytes.len().saturating_sub(VORTEX_TRAILER_BYTES);
+    let trailer = bytes.get(trailer_start..).unwrap_or_default();
+    let footer_start = trailer_start
+        .checked_sub(footer_len(trailer)?)
+        .filter(|start| *start >= VORTEX_HEADER_BYTES)
+        .ok_or_else(|| VortexError::CorruptContainer("footer exceeds file size".to_owned()))?;
+    parse_footer_json(bytes.get(footer_start..trailer_start).unwrap_or_default())
+}
+
+fn check_header(header: &[u8]) -> Result<(), VortexError> {
+    if header.get(0..4) != Some(VORTEX_MAGIC.as_slice()) {
         return Err(VortexError::InvalidMagic(
             "leading magic bytes are not VTXF".to_owned(),
         ));
     }
-    let version_bytes: [u8; 2] = bytes
+    let version_bytes: [u8; 2] = header
         .get(4..6)
         .and_then(|slice| slice.try_into().ok())
         .ok_or_else(|| VortexError::CorruptContainer("missing version header".to_owned()))?;
@@ -346,20 +354,17 @@ pub fn parse_vortex_footer(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
     if version != VORTEX_FORMAT_VERSION {
         return Err(VortexError::UnsupportedVersion(version));
     }
-    let trailer_start = bytes
-        .len()
-        .checked_sub(VORTEX_TRAILER_BYTES)
-        .ok_or_else(|| VortexError::CorruptContainer("trailer underflow".to_owned()))?;
-    let footer_len_end = trailer_start
-        .checked_add(4)
-        .ok_or_else(|| VortexError::CorruptContainer("trailer overflow".to_owned()))?;
-    if bytes.get(footer_len_end..bytes.len()) != Some(VORTEX_MAGIC.as_slice()) {
+    Ok(())
+}
+
+fn footer_len(trailer: &[u8]) -> Result<usize, VortexError> {
+    if trailer.get(4..) != Some(VORTEX_MAGIC.as_slice()) {
         return Err(VortexError::InvalidMagic(
             "trailing magic bytes are not VTXF".to_owned(),
         ));
     }
-    let footer_len_bytes: [u8; 4] = bytes
-        .get(trailer_start..footer_len_end)
+    let footer_len_bytes: [u8; 4] = trailer
+        .get(..4)
         .and_then(|slice| slice.try_into().ok())
         .ok_or_else(|| VortexError::CorruptContainer("missing footer length".to_owned()))?;
     let footer_len = usize::try_from(u32::from_le_bytes(footer_len_bytes))
@@ -369,18 +374,11 @@ pub fn parse_vortex_footer(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
             "footer exceeds maximum allowed size".to_owned(),
         ));
     }
-    let footer_start = trailer_start.checked_sub(footer_len).ok_or_else(|| {
-        VortexError::CorruptContainer("footer length exceeds file size".to_owned())
-    })?;
-    if footer_start < VORTEX_HEADER_BYTES {
-        return Err(VortexError::CorruptContainer(
-            "footer overlaps leading header".to_owned(),
-        ));
-    }
-    let footer_slice = bytes
-        .get(footer_start..trailer_start)
-        .ok_or_else(|| VortexError::CorruptContainer("footer slice out of bounds".to_owned()))?;
-    let footer: VortexFooter = serde_json::from_slice(footer_slice)
+    Ok(footer_len)
+}
+
+fn parse_footer_json(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
+    let footer: VortexFooter = serde_json::from_slice(bytes)
         .map_err(|err| VortexError::CorruptContainer(format!("invalid footer JSON: {err}")))?;
     if footer.format_version != VORTEX_FORMAT_VERSION {
         return Err(VortexError::UnsupportedVersion(footer.format_version));
@@ -415,16 +413,13 @@ pub fn encode_vortex_container(
     fields: &[VortexFieldMeta],
     segments: &[Vec<VortexColumnData>],
 ) -> Result<(Vec<u8>, String, VortexFooter), VortexError> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&VORTEX_MAGIC);
-    out.extend_from_slice(&VORTEX_FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&0_u16.to_le_bytes());
+    let mut out = header();
 
     let mut total_rows = 0_u64;
     let mut segment_metas = Vec::with_capacity(segments.len());
 
     for segment in segments {
-        let meta = encode_segment(fields, segment, &mut out)?;
+        let meta = encode_segment(fields, segment, 0, &mut out)?;
         total_rows = total_rows
             .checked_add(meta.row_count)
             .ok_or_else(|| VortexError::CorruptContainer("total row count overflow".to_owned()))?;
@@ -439,7 +434,20 @@ pub fn encode_vortex_container(
         fields: fields.to_vec(),
         segments: segment_metas,
     };
-    let footer_bytes = norn_ir::canonical::canonical_json_of(&footer)
+    out.extend_from_slice(&encode_footer(&footer)?);
+    let sha256 = hex_digest(&out);
+    Ok((out, sha256, footer))
+}
+
+fn header() -> Vec<u8> {
+    let mut out = Vec::from(VORTEX_MAGIC);
+    out.extend_from_slice(&VORTEX_FORMAT_VERSION.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+fn encode_footer(footer: &VortexFooter) -> Result<Vec<u8>, VortexError> {
+    let mut footer_bytes = norn_ir::canonical::canonical_json_of(footer)
         .map_err(|err| VortexError::CorruptContainer(format!("footer encode error: {err}")))?;
     if footer_bytes.len() > MAX_VORTEX_FOOTER_BYTES {
         return Err(VortexError::CorruptContainer(
@@ -448,17 +456,15 @@ pub fn encode_vortex_container(
     }
     let footer_len = u32::try_from(footer_bytes.len())
         .map_err(|_err| VortexError::CorruptContainer("footer length exceeds u32".to_owned()))?;
-    out.extend_from_slice(&footer_bytes);
-    out.extend_from_slice(&footer_len.to_le_bytes());
-    out.extend_from_slice(&VORTEX_MAGIC);
-
-    let sha256 = hex_digest(&out);
-    Ok((out, sha256, footer))
+    footer_bytes.extend_from_slice(&footer_len.to_le_bytes());
+    footer_bytes.extend_from_slice(&VORTEX_MAGIC);
+    Ok(footer_bytes)
 }
 
 fn encode_segment(
     fields: &[VortexFieldMeta],
     segment: &[VortexColumnData],
+    base_offset: u64,
     out: &mut Vec<u8>,
 ) -> Result<VortexSegmentMeta, VortexError> {
     if segment.len() != fields.len() {
@@ -488,7 +494,9 @@ fn encode_segment(
             )));
         }
         let offset = u64::try_from(out.len())
-            .map_err(|_err| VortexError::CorruptContainer("file offset overflow".to_owned()))?;
+            .ok()
+            .and_then(|len| base_offset.checked_add(len))
+            .ok_or_else(|| VortexError::CorruptContainer("file offset overflow".to_owned()))?;
         let (encoding, null_count, payload) = codec::encode_column_chunk(col_data)?;
         let length = u64::try_from(payload.len())
             .map_err(|_err| VortexError::CorruptContainer("chunk length overflow".to_owned()))?;

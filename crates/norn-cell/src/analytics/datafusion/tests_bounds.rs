@@ -5,70 +5,29 @@
 //! are written without dictionaries; and no chunk or held-set batch can
 //! overflow a `Utf8` array's offsets.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{ArrayRef, BinaryArray, StringArray, UInt64Array};
-use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
 use parquet::file::properties::WriterProperties;
 
-use super::super::{FileFormat, FileSource, LoadRequest, TableSchema, TenantId};
+use super::super::FileFormat;
+use super::EXHAUSTED;
 use super::columnar::{MAX_BATCH_BYTES, Sink};
 use super::files::{Caps, MAX_FIELDS, Meter, read_source};
 use super::laws::HeldRow;
 use super::staging::held_slices;
-use super::{EXHAUSTED, Engine, Settings};
+use super::tests::{engine, source};
 
 const ENCODING: &str = "bulk.unsupported_encoding";
 
-fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
-    let dir = tempfile::tempdir().expect("engine dir");
-    let root = dir.path().to_path_buf();
-    let s = Settings {
-        root,
-        memory_limit: memory.into(),
-        threads: 1,
-    };
-    (dir, Engine::new(s).expect("engine"))
-}
-fn table() -> TableSchema {
-    let s = r#"{"name":"t.Bound","columns":[{"id":"text","kind":"text","nullable":true}],"pin":"bound"}"#;
-    serde_json::from_str(s).expect("table")
-}
-fn source(engine: &Engine, bytes: &[u8], format: FileFormat) -> (std::path::PathBuf, LoadRequest) {
-    let tenant = TenantId::of_scope("bounds");
-    let sha256 = super::super::hex_digest(bytes);
-    let path = engine
-        .scratch(&tenant)
-        .expect("scratch")
-        .join(format!("source-{sha256}"));
-    std::fs::write(&path, bytes).expect("source");
-    let load = format!("load-{}", sha256.get(..16).unwrap_or_default());
-    let file = FileSource {
-        url: String::new(),
-        uri: "s3://synthetic/source".into(),
-        sha256,
-        format,
-    };
-    (
-        path,
-        LoadRequest {
-            tenant,
-            table: table(),
-            load,
-            file,
-            headers: BTreeMap::new(),
-        },
-    )
-}
 fn array_ref(array: impl datafusion::arrow::array::Array + 'static) -> ArrayRef {
     Arc::new(array)
 }
 fn binary_column() -> ArrayRef {
     array_ref(BinaryArray::from_iter_values([b"ab".as_slice()]))
 }
-fn parquet(batch: &RecordBatch, properties: WriterProperties) -> Vec<u8> {
+pub(super) fn parquet(batch: &RecordBatch, properties: WriterProperties) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut w = parquet::arrow::ArrowWriter::try_new(&mut bytes, batch.schema(), Some(properties))
         .expect("writer");
@@ -76,13 +35,9 @@ fn parquet(batch: &RecordBatch, properties: WriterProperties) -> Vec<u8> {
     w.close().expect("close");
     bytes
 }
-fn text_batch(values: &[String]) -> RecordBatch {
-    let schema = Arc::new(Schema::new(vec![Field::new("text", DataType::Utf8, true)]));
-    RecordBatch::try_new(
-        schema,
-        vec![array_ref(StringArray::from_iter_values(values))],
-    )
-    .expect("b")
+pub(super) fn text_batch(values: &[String]) -> RecordBatch {
+    let text = array_ref(StringArray::from_iter_values(values));
+    RecordBatch::try_from_iter_with_nullable([("text", text, true)]).expect("text batch")
 }
 
 /// NB1: skewed row group loads in page-sized batches.
@@ -132,15 +87,9 @@ fn a_huge_dictionary_page_refuses_before_it_decodes() {
 /// NB4: unreadable field types refuse before decoding.
 #[test]
 fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
-    use datafusion::arrow::array::{Array as _, ListArray};
+    use datafusion::arrow::array::ListArray;
     use datafusion::arrow::datatypes::Int32Type;
     let (_dir, engine) = engine("32MB");
-    let b_schema = Arc::new(Schema::new(vec![Field::new(
-        "text",
-        DataType::Binary,
-        true,
-    )]));
-    let binary = RecordBatch::try_new(b_schema, vec![binary_column()]).expect("binary");
     let properties = || {
         WriterProperties::builder()
             .set_column_encoding(
@@ -151,10 +100,9 @@ fn an_unreadable_field_type_refuses_before_any_batch_decodes() {
             .build()
     };
     let values = ListArray::from_iter_primitive::<Int32Type, _, _>([Some(vec![Some(1)])]);
-    let field = Field::new("text", values.data_type().clone(), true);
-    let list = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![array_ref(values)])
-        .expect("list");
-    for batch in [binary, list] {
+    for column in [binary_column(), array_ref(values)] {
+        let batch = RecordBatch::try_from_iter_with_nullable([("text", column, true)])
+            .expect("unreadable column");
         let bytes = parquet(&batch, properties());
         let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
         let refused = engine
@@ -176,14 +124,10 @@ fn the_field_bound_is_the_same_for_csv_and_parquet() {
             .chain((1..fields).map(|at| format!("f{at}")))
             .collect();
         let csv = format!("{}\n{}\n", names.join(","), vec!["v"; fields].join(",")).into_bytes();
-        let cols: Vec<ArrayRef> = (0..fields)
-            .map(|_| array_ref(StringArray::from_iter_values(["v"])))
-            .collect();
-        let fs: Vec<_> = names
+        let columns = names
             .iter()
-            .map(|n| Field::new(n, DataType::Utf8, true))
-            .collect();
-        let batch = RecordBatch::try_new(Arc::new(Schema::new(fs)), cols).expect("wide");
+            .map(|name| (name, array_ref(StringArray::from_iter_values(["v"])), true));
+        let batch = RecordBatch::try_from_iter_with_nullable(columns).expect("wide");
         let bytes = parquet(&batch, WriterProperties::builder().build());
         for (file, format) in [(csv, FileFormat::Csv), (bytes, FileFormat::Parquet)] {
             let (path, request) = source(&engine, &file, format);
@@ -206,20 +150,16 @@ fn the_field_bound_is_the_same_for_csv_and_parquet() {
 #[test]
 fn a_typed_row_without_its_number_refuses_the_trusted_pass() {
     let dir = tempfile::tempdir().expect("dir");
-    let schema = Arc::new(Schema::new(vec![Field::new(
-        ":row",
-        DataType::UInt64,
-        true,
-    )]));
-    let rows: ArrayRef = Arc::new(UInt64Array::from(vec![Some(1), None]));
-    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![rows]).expect("batch");
+    let rows = array_ref(UInt64Array::from(vec![Some(1), None]));
+    let batch = RecordBatch::try_from_iter_with_nullable([(":row", rows, true)]).expect("batch");
+    let schema = batch.schema();
     let typed = dir.path().join("typed.parquet");
     let mut part = Sink::staged(&typed, &schema).expect("part");
     part.write(&batch).expect("write");
     part.finish().expect("finish");
     let mut sink = Sink::create(&dir.path().join("data.parquet"), &schema).expect("sink");
     let meter = Meter::new(Caps::of(1 << 20));
-    let refused = super::merge::trusted(&typed, &[], &meter, &mut sink, &mut |_| Ok(()))
+    let refused = super::merge::trusted(&typed, &[], &meter, &mut |batch| sink.write_named(batch))
         .expect_err("a row without its number");
     assert_eq!(refused.detail, "a typed row without its number");
 }

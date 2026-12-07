@@ -12,8 +12,8 @@ use serde_json::value::RawValue;
 use super::super::backend::StoreBody;
 use super::super::store_body::{legacy_land_response, legacy_store_request};
 use super::super::{
-    LandRequest, LandResponse, LandedFile, SettleRequest, StoreRequest, TableSchema,
-    dataset_cache_id,
+    ColumnarFormat, LandRequest, LandResponse, LandedFile, SettleRequest, StoreRequest,
+    TableSchema, dataset_cache_id_for_format,
 };
 use super::attempts::{self, ATTEMPT_UNKNOWN, Landed, Phase, contract};
 use super::catalog::{self, sha256_file};
@@ -36,6 +36,13 @@ pub(super) fn digest_of(file: &Path) -> Outcome<(String, u64)> {
     sha256_file(file).map_err(|error| refusal("bulk.unreadable", error.to_string()))
 }
 
+pub(super) fn output_paths(dir: &Path, format: ColumnarFormat) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!("data.{}", format.file_extension())),
+        dir.join("held.parquet"),
+    )
+}
+
 /// A finished file's landed record: sealed, hashed.
 fn landed_file(path: &Path, rows: u64) -> Outcome<LandedFile> {
     catalog::seal(path)?;
@@ -55,6 +62,7 @@ fn landing(
     dir: &Path,
     request: &LandRequest,
     staged: &Staged,
+    format: ColumnarFormat,
 ) -> Outcome<LandResponse> {
     let mut response = LandResponse {
         landing: request.landing.clone(),
@@ -73,8 +81,8 @@ fn landing(
         response.residue = super::residue::page(engine, tenant, staged, 0, request.residue_page)?;
         return Ok(response);
     }
-    let (data, held) = (dir.join("data.parquet"), dir.join("held.parquet"));
-    let written = staging::finish(engine, staged, &data, &held)?;
+    let (data, held) = output_paths(dir, format);
+    let written = staging::finish(engine, staged, &data, &held, format)?;
     response.valid_time = written.valid_time;
     response.data = Some(landed_file(&data, written.data_rows)?);
     response.held = Some(landed_file(&held, written.held_rows)?);
@@ -95,6 +103,7 @@ pub(super) fn remove_staging(staged: &Staged) {
 pub(super) fn land(
     engine: &Engine,
     request: &LandRequest,
+    format: ColumnarFormat,
     fetch: impl FnOnce(std::fs::File) -> Outcome<()>,
 ) -> Outcome<LandResponse> {
     if !request.attempt.is_empty() {
@@ -123,7 +132,7 @@ pub(super) fn land(
     let landed = engine.with(&request.load.tenant, |tenant| {
         let staged = staging::stage(&request.load, &request.checks, &file, &dir, bytes, caps)?;
         super::residue::fits(engine, tenant, &staged, request.residue_page)?;
-        let answer = landing(engine, tenant, &dir, request, &staged)?;
+        let answer = landing(engine, tenant, &dir, request, &staged, format)?;
         Ok((answer, staged))
     });
     let _source = std::fs::remove_file(&file);
@@ -133,6 +142,7 @@ pub(super) fn land(
         request: contract(request),
         answer: answer.clone(),
         staged: keep.then_some(staged),
+        format,
     });
     Ok(answer)
 }
@@ -149,13 +159,14 @@ pub(super) fn settle(engine: &Engine, request: &SettleRequest) -> Outcome<LandRe
     let dir = lease.dir.clone();
     let answer = engine.with(&land.load.tenant, |tenant| {
         super::residue::settle(engine, tenant, &mut staged, &land.checks, request)?;
-        landing(engine, tenant, &dir, land, &staged)
+        landing(engine, tenant, &dir, land, &staged, landed.format)
     })?;
     let keep = !answer.residue.is_empty();
     lease.landed = Some(Landed {
         request: contract(land),
         answer: answer.clone(),
         staged: keep.then_some(staged),
+        format: landed.format,
     });
     Ok(answer)
 }
@@ -172,6 +183,8 @@ pub(super) struct KeptLanding {
     pub table: TableSchema,
     pub data: KeptFile,
     pub held: KeptFile,
+    #[serde(default, skip_serializing_if = "ColumnarFormat::is_parquet")]
+    pub format: ColumnarFormat,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -233,12 +246,10 @@ pub(super) fn store(
     let (Some(data_file), Some(held_file)) = (&answer.data, &answer.held) else {
         return Err(engine_error("a written attempt names its files"));
     };
-    let (data, held) = (
-        lease.dir.join("data.parquet"),
-        lease.dir.join("held.parquet"),
-    );
+    let (data, held) = output_paths(&lease.dir, landed.format);
     send(&data, &held)?;
-    let cache = dataset_cache_id(table, &data_file.sha256, &held_file.sha256);
+    let cache =
+        dataset_cache_id_for_format(table, &data_file.sha256, &held_file.sha256, landed.format);
     let response = LandResponse {
         stored: Some(cache.clone()),
         ..answer.clone()
@@ -252,6 +263,7 @@ pub(super) fn store(
         }
         let record = json_text(&KeptLanding {
             table: table.clone(),
+            format: landed.format,
             data: KeptFile {
                 path: kept.first().cloned().unwrap_or_default(),
                 sha256: data_file.sha256.clone(),

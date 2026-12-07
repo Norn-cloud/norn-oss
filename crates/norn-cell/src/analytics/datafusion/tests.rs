@@ -5,10 +5,12 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 
+use parquet::file::properties::WriterProperties;
+
 use super::super::{FileFormat, FileSource, LandRequest, LoadRequest, TableSchema, TenantId};
 use super::{EXHAUSTED, Engine, Settings};
 
-fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
+pub(super) fn engine(memory: &str) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().expect("engine dir");
     let root = dir.path().to_path_buf();
     let s = Settings {
@@ -26,13 +28,15 @@ fn table() -> TableSchema {
         r#"{"name":"t.Wide","columns":[{"id":"text","kind":"text","nullable":true}],"pin":"wide"}"#;
     serde_json::from_str(s).expect("table")
 }
-fn source(engine: &Engine, bytes: &[u8], format: FileFormat) -> (std::path::PathBuf, LoadRequest) {
-    let path = engine
-        .scratch(&tenant())
-        .expect("scratch")
-        .join(format!("source-{}", bytes.len()));
-    std::fs::write(&path, bytes).expect("source");
+pub(super) fn source(
+    engine: &Engine,
+    bytes: &[u8],
+    format: FileFormat,
+) -> (std::path::PathBuf, LoadRequest) {
     let sha256 = super::super::hex_digest(bytes);
+    let load = format!("load-{sha256}");
+    let path = engine.scratch(&tenant()).expect("scratch").join(&load);
+    std::fs::write(&path, bytes).expect("source");
     let file = FileSource {
         url: String::new(),
         uri: "s3://synthetic/source".into(),
@@ -42,7 +46,7 @@ fn source(engine: &Engine, bytes: &[u8], format: FileFormat) -> (std::path::Path
     let req = LoadRequest {
         tenant: tenant(),
         table: table(),
-        load: "load-1".into(),
+        load,
         file,
         headers: BTreeMap::new(),
     };
@@ -162,12 +166,8 @@ fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
             1024,
         ))),
     ];
-    let batch = RecordBatch::try_new(Arc::clone(&schema), columns).expect("batch");
-    let mut bytes = Vec::new();
-    let mut writer =
-        parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, None).expect("writer");
-    writer.write(&batch).expect("write");
-    writer.close().expect("close");
+    let batch = RecordBatch::try_new(schema, columns).expect("batch");
+    let bytes = super::tests_bounds::parquet(&batch, WriterProperties::default());
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
     let loaded = engine.load(&request, &path).expect("a bounded load");
     assert_eq!((loaded.rows, loaded.rejected), (1024, 0));
@@ -176,24 +176,14 @@ fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
 /// R3 (B2, B3): wide plain-encoded Parquet rows load in small batches.
 #[test]
 fn wide_parquet_rows_load_in_batches_their_size_allows() {
-    use datafusion::arrow::array::{ArrayRef, StringArray};
-    use datafusion::arrow::datatypes::{DataType, Field, Schema};
-    use datafusion::arrow::record_batch::RecordBatch;
-    use parquet::file::properties::WriterProperties;
-    use std::sync::Arc;
+    use super::tests_bounds::{parquet, text_batch};
     let (_dir, engine) = engine("64MB");
     let p = "p".repeat(200 << 10);
     let rows: Vec<String> = (0..300_u32).map(|i| format!("{i:08}{p}")).collect();
-    let schema = Arc::new(Schema::new(vec![Field::new("text", DataType::Utf8, true)]));
-    let col: ArrayRef = Arc::new(StringArray::from_iter_values(&rows));
-    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![col]).expect("batch");
     let props = WriterProperties::builder()
         .set_dictionary_enabled(false)
         .build();
-    let mut bytes = Vec::new();
-    let mut w = parquet::arrow::ArrowWriter::try_new(&mut bytes, schema, Some(props)).expect("w");
-    w.write(&batch).expect("write");
-    w.close().expect("close");
+    let bytes = parquet(&text_batch(&rows), props);
     let (path, request) = source(&engine, &bytes, FileFormat::Parquet);
     let loaded = engine.load(&request, &path).expect("wide load");
     assert_eq!((loaded.rows, loaded.rejected), (300, 0));

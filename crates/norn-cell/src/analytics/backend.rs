@@ -61,21 +61,39 @@ impl From<AnalyticalEngineId> for ComputeEngine {
     }
 }
 
+/// Additional engine features beyond the snapshot guarantees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyticalFeature {
+    /// The engine reads the upstream Vortex file format natively.
+    VortexNative,
+    /// The engine independently enforces reader marking grants.
+    MarkingsEnforced,
+}
+
 /// What an engine answers exactly. A read that needs a capability the
 /// engine lacks is refused before it is sent (`core.compute.unsupported_engine`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct EngineCapabilities {
+pub struct AnalyticalCapabilities {
     /// Reads as of a valid time or knowledge cutoff (`exact_bitemporal`).
     pub exact_bitemporal: bool,
+    /// Maximum lag promised for sub-second live reads, when guaranteed.
+    pub live_sub_second: Option<std::time::Duration>,
+    /// Features the engine provides in addition to its snapshot guarantees.
+    pub features: &'static [AnalyticalFeature],
     /// The engine the deployment selected at startup; an answer naming any
     /// other engine is refused (`None`: not pinned).
     pub engine: Option<AnalyticalEngineId>,
 }
 
-impl EngineCapabilities {
+/// Capability descriptor used by the analytics dispatch API.
+pub type EngineCapabilities = AnalyticalCapabilities;
+
+impl AnalyticalCapabilities {
     /// `DuckDB`'s.
     pub const DUCKDB: Self = Self {
         exact_bitemporal: true,
+        live_sub_second: None,
+        features: &[],
         engine: Some(AnalyticalEngineId::DuckDb),
     };
 
@@ -83,6 +101,8 @@ impl EngineCapabilities {
     /// cutoff, as both bitemporal suites verify on it.
     pub const DATAFUSION: Self = Self {
         exact_bitemporal: true,
+        live_sub_second: None,
+        features: &[],
         engine: Some(AnalyticalEngineId::DataFusion),
     };
 
@@ -93,6 +113,18 @@ impl EngineCapabilities {
             AnalyticalEngineId::DuckDb => Self::DUCKDB,
             AnalyticalEngineId::DataFusion => Self::DATAFUSION,
         }
+    }
+
+    /// Whether this engine reads upstream Vortex files natively.
+    #[must_use]
+    pub fn vortex_native(&self) -> bool {
+        self.features.contains(&AnalyticalFeature::VortexNative)
+    }
+
+    /// Whether this engine independently enforces reader marking grants.
+    #[must_use]
+    pub fn markings_enforced(&self) -> bool {
+        self.features.contains(&AnalyticalFeature::MarkingsEnforced)
     }
 
     /// Whether this engine answers `query` over `source` exactly.
@@ -148,6 +180,20 @@ pub struct SnapshotProvenance {
 }
 
 impl SnapshotProvenance {
+    /// Commit lag measured against a known frontier of the same mirror world.
+    /// An immutable dataset has a load identity instead of a commit lag.
+    #[must_use]
+    pub fn commit_lag(&self, world: &str, authoritative_frontier: u64) -> Option<u64> {
+        match &self.snapshot {
+            ReadSnapshot::Mirror {
+                world: read_world,
+                frontier,
+                ..
+            } if read_world == world => authoritative_frontier.checked_sub(*frontier),
+            ReadSnapshot::Mirror { .. } | ReadSnapshot::Dataset { .. } => None,
+        }
+    }
+
     /// QUERY-FRESH-1: the engine read exactly the snapshot the cell prepared:
     /// its tenant, source (world, table, frontier and scope, or dataset load),
     /// the cell's current model and, for the mirror, the table schema; and
@@ -250,7 +296,7 @@ pub fn dispatch_members(
 /// operation carries SQL, a table path or a column expression.
 pub trait AnalyticalEngine: Send + Sync {
     /// What this engine answers exactly.
-    fn capabilities(&self) -> EngineCapabilities;
+    fn capabilities(&self) -> AnalyticalCapabilities;
     /// The mirror's frontier for a world; a changed model, schema or link
     /// set resets the mirror.
     ///

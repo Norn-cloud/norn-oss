@@ -12,22 +12,20 @@ use norn_kernel::authz::{
     AccessRequest as PdpRequest, ActorKind, Binding, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const CAPS: [ReadCapability; 3] = [
+    ReadCapability::Population,
+    ReadCapability::Values,
+    ReadCapability::Sources,
+];
 
 fn host(scope: CellScope) -> DevHost<norn_cell::engine::NativeEngine> {
     let model = Model::from_definitions(&[], &[]).expect("empty model");
-    DevHost::from_store(
-        CellStore::open_in_memory(model).expect("store"),
-        scope,
-        |_| BTreeMap::new(),
-    )
-    .expect("host")
+    let store = CellStore::open_in_memory(model).expect("store");
+    DevHost::from_store(store, scope, |_| BTreeMap::new()).expect("host")
 }
 fn scope() -> CellScope {
     CellScope {
@@ -44,22 +42,30 @@ fn key(scope: &CellScope) -> ScopeKey {
         business_unit: None,
     }
 }
+fn explicit(scope: &CellScope) -> ScopeQuery {
+    ScopeQuery {
+        org_id: Some(scope.org_id.clone()),
+        environment_id: Some(scope.environment_id.clone()),
+    }
+}
 fn request(scope: &CellScope) -> PdpRequest {
     request_with(Some(key(scope)), key(scope), "norn.read")
 }
-/// The mapped request with its request scope, resource scope and action set.
-fn request_with(scope: Option<ScopeKey>, resource_scope: ScopeKey, action: &str) -> PdpRequest {
+fn request_with(scope: Option<ScopeKey>, res_scope: ScopeKey, action: &str) -> PdpRequest {
+    let principal =
+        VerifiedPrincipal::new("viewer", ActorKind::User, None, vec![], BTreeMap::new());
+    let resource = ResourceInput {
+        object_type: "example.Record".into(),
+        id: "all".into(),
+        scope: res_scope,
+        attributes: BTreeMap::new(),
+    };
     PdpRequest::new(
-        &VerifiedPrincipal::new("viewer", ActorKind::User, None, vec![], BTreeMap::new()),
+        &principal,
         scope,
         "example.read",
         action,
-        ResourceInput {
-            object_type: "example.Record".into(),
-            id: "all".into(),
-            scope: resource_scope,
-            attributes: BTreeMap::new(),
-        },
+        resource,
         BTreeMap::new(),
         Binding::Unbound(UnboundProfile::HostedRead),
     )
@@ -70,12 +76,6 @@ impl Authorizer for Metadata {
         Ok(())
     }
 }
-const CAPABILITIES: [ReadCapability; 3] = [
-    ReadCapability::Population,
-    ReadCapability::Values,
-    ReadCapability::Sources,
-];
-
 fn read(
     host: &DevHost<norn_cell::engine::NativeEngine>,
     query: &ScopeQuery,
@@ -95,25 +95,21 @@ impl Authorizer for Policy {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
         Ok(())
     }
-    fn read(&self, read: &ReadRequest<'_>) -> Result<(), Refusal> {
+    fn read(&self, r: &ReadRequest<'_>) -> Result<(), Refusal> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(read.access.scope(), Some(&self.physical));
-        assert_eq!(read.access.resource().scope, self.physical);
-        let allowed = CAPABILITIES
+        assert_eq!(
+            (r.access.scope(), &r.access.resource().scope),
+            (Some(&self.physical), &self.physical)
+        );
+        let ok = CAPS
             .into_iter()
             .zip(self.grants)
-            .any(|(capability, granted)| capability == read.capability && granted);
-        if allowed {
+            .any(|(c, g)| c == r.capability && g);
+        if ok {
             Ok(())
         } else {
             Err(Refusal::invalid("private policy detail"))
         }
-    }
-}
-fn explicit(scope: &CellScope) -> ScopeQuery {
-    ScopeQuery {
-        org_id: Some(scope.org_id.clone()),
-        environment_id: Some(scope.environment_id.clone()),
     }
 }
 
@@ -121,13 +117,12 @@ fn explicit(scope: &CellScope) -> ScopeQuery {
 fn metadata_grants_do_not_grant_read_capabilities() {
     let physical = scope();
     let access = request(&physical);
-    for host in [
+    for h in [
         host(physical.clone()),
         host(physical.clone()).with_authorizer(Metadata),
     ] {
-        for capability in CAPABILITIES {
-            let denied = read(&host, &explicit(&physical), &access, capability)
-                .expect_err("explicit capability required");
+        for cap in CAPS {
+            let denied = read(&h, &explicit(&physical), &access, cap).expect_err("cap");
             assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
         }
     }
@@ -137,14 +132,15 @@ fn metadata_grants_do_not_grant_read_capabilities() {
 fn read_scope_and_capability_grants_are_independent() {
     let physical = scope();
     let access = request(&physical);
-    let baseline = read(
-        &host(physical.clone()),
+    let base_h = host(physical.clone());
+    let base = read(
+        &base_h,
         &explicit(&physical),
         &access,
         ReadCapability::Population,
     )
     .expect_err("baseline");
-    let bytes = serde_json::to_vec(&baseline).expect("wire");
+    let bytes = serde_json::to_vec(&base).expect("wire");
     let queries = [
         explicit(&physical),
         ScopeQuery::default(),
@@ -153,31 +149,28 @@ fn read_scope_and_capability_grants_are_independent() {
             environment_id: Some("dev".into()),
         },
     ];
-    for population in [false, true] {
-        for values in [false, true] {
-            for sources in [false, true] {
-                let grants = [population, values, sources];
-                let calls = Arc::new(AtomicUsize::new(0));
-                let host = host(physical.clone()).with_authorizer(Policy {
-                    calls: Arc::clone(&calls),
-                    physical: key(&physical),
-                    grants,
-                });
-                for (capability, granted) in CAPABILITIES.into_iter().zip(grants) {
-                    for (i, query) in queries.iter().enumerate() {
-                        let outcome = read(&host, query, &access, capability);
-                        if granted && i == 0 {
-                            assert!(outcome.is_ok(), "{grants:?} {capability:?}");
-                        } else {
-                            let denied = outcome.expect_err("joint policy and scope gate");
-                            assert_eq!(denied.status, 403);
-                            assert_eq!(serde_json::to_vec(&denied).expect("wire"), bytes);
-                        }
-                    }
+    for mask in 0_u8..8 {
+        let grants = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let policy = Policy {
+            calls: Arc::clone(&calls),
+            physical: key(&physical),
+            grants,
+        };
+        let h = host(physical.clone()).with_authorizer(policy);
+        for (cap, granted) in CAPS.into_iter().zip(grants) {
+            for (i, query) in queries.iter().enumerate() {
+                let outcome = read(&h, query, &access, cap);
+                if granted && i == 0 {
+                    assert!(outcome.is_ok(), "{grants:?} {cap:?}");
+                } else {
+                    let denied = outcome.expect_err("joint gate");
+                    let wire = serde_json::to_vec(&denied).expect("wire");
+                    assert_eq!((denied.status, wire.as_slice()), (403, bytes.as_slice()));
                 }
-                assert_eq!(calls.load(Ordering::SeqCst), 9);
             }
         }
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
     }
 }
 
@@ -185,30 +178,31 @@ fn read_scope_and_capability_grants_are_independent() {
 fn physical_scope_is_the_only_policy_scope() {
     let physical = scope();
     let calls = Arc::new(AtomicUsize::new(0));
-    let host = host(physical.clone()).with_authorizer(Policy {
+    let policy = Policy {
         calls: Arc::clone(&calls),
         physical: key(&physical),
         grants: [true, false, false],
-    });
+    };
+    let h = host(physical.clone()).with_authorizer(policy);
     let matching = key(&physical);
     let mut foreign = matching.clone();
     foreign.org = "foreign".into();
     let mut unbound = matching.clone();
     unbound.tenant = Some("unbound".into());
-    for (request_scope, resource_scope, action) in [
+    for (req_scope, res_scope, action) in [
         (None, matching.clone(), "norn.read"),
         (Some(matching.clone()), foreign, "norn.read"),
         (Some(matching.clone()), unbound, "norn.read"),
         (Some(matching.clone()), matching, "example.write"),
     ] {
-        let access = request_with(request_scope, resource_scope, action);
+        let access = request_with(req_scope, res_scope, action);
         let denied = read(
-            &host,
+            &h,
             &explicit(&physical),
             &access,
             ReadCapability::Population,
         )
-        .expect_err("inconsistent mapped request");
+        .expect_err("inconsistent");
         assert_eq!((denied.status, denied.code.as_str()), (403, "authz.denied"));
     }
     assert_eq!(calls.load(Ordering::SeqCst), 4);
@@ -217,12 +211,22 @@ fn physical_scope_is_the_only_policy_scope() {
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(64))]
     #[test]
-    fn denied_read_documents_do_not_reveal_the_physical_scope(org in "[a-z]{1,16}", env in "[a-z]{1,16}") {
+    fn denied_read_documents_do_not_reveal_the_physical_scope(
+        org in "[a-z]{1,16}",
+        env in "[a-z]{1,16}",
+    ) {
         let physical = CellScope { org_id: org, environment_id: env };
         let access = request(&physical);
-        let baseline = read(&host(scope()), &ScopeQuery::default(), &access, ReadCapability::Population).expect_err("deny");
-        let denied = read(&host(physical.clone()), &explicit(&physical), &access, ReadCapability::Population).expect_err("deny");
-        proptest::prop_assert_eq!(denied.status, baseline.status);
-        proptest::prop_assert_eq!(serde_json::to_vec(&denied).expect("wire"), serde_json::to_vec(&baseline).expect("wire"));
+        let base_h = host(scope());
+        let base = read(&base_h, &ScopeQuery::default(), &access, ReadCapability::Population)
+            .expect_err("deny");
+        let h = host(physical.clone());
+        let denied = read(&h, &explicit(&physical), &access, ReadCapability::Population)
+            .expect_err("deny");
+        proptest::prop_assert_eq!(denied.status, base.status);
+        proptest::prop_assert_eq!(
+            serde_json::to_vec(&denied).expect("wire"),
+            serde_json::to_vec(&base).expect("wire")
+        );
     }
 }

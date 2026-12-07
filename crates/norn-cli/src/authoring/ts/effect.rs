@@ -5,13 +5,18 @@ use std::path::Path;
 use super::{AuthoringFailure, BoundedVfs, Profile, cache};
 
 #[cfg(unix)]
-use std::collections::BTreeMap;
+use std::os::fd::{AsFd as _, BorrowedFd};
 
 #[cfg(unix)]
-use rustix::fs::{AtFlags, Dir, FileType, Stat, fstat, statat};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, Stat, fstat, openat, statat};
 
+#[cfg(unix)]
+use super::super::fs_io::final_dir_flags;
 #[cfg(unix)]
 use super::{InvocationBudget, TrustedDir, sha256_hex};
+
+#[cfg(unix)]
+const FINGERPRINT_BUF_CAP: usize = 98_304;
 
 pub(super) fn mount(
     vfs: &mut BoundedVfs,
@@ -48,34 +53,59 @@ pub(super) fn mount(
 }
 
 #[cfg(unix)]
+trait StatWord {
+    fn push_le(self, buf: &mut Vec<u8>);
+}
+
+#[cfg(unix)]
+macro_rules! impl_stat_word {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl StatWord for $ty {
+                fn push_le(self, buf: &mut Vec<u8>) {
+                    buf.extend_from_slice(&self.to_le_bytes());
+                }
+            }
+        )+
+    };
+}
+
+#[cfg(unix)]
+impl_stat_word!(u16, u32, u64, i32, i64);
+
+#[cfg(unix)]
+fn push_bytes(buf: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    let len = u64::try_from(bytes.len()).ok()?;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(bytes);
+    Some(())
+}
+
+#[cfg(unix)]
+fn push_stat(buf: &mut Vec<u8>, meta: &Stat) {
+    meta.st_dev.push_le(buf);
+    meta.st_ino.push_le(buf);
+    meta.st_mode.push_le(buf);
+    meta.st_size.push_le(buf);
+    meta.st_mtime.push_le(buf);
+    meta.st_mtime_nsec.push_le(buf);
+    meta.st_ctime.push_le(buf);
+    meta.st_ctime_nsec.push_le(buf);
+}
+
+#[cfg(unix)]
 pub(super) fn fingerprint(effect_dir: &Path) -> Option<String> {
     let canonical = std::fs::canonicalize(effect_dir).ok()?;
     let root = TrustedDir::open(&canonical).ok()?;
     let manifest = root
         .try_read_regular_file_rel(Path::new("package.json"), &mut InvocationBudget::new())
         .ok()??;
-    let mut files = BTreeMap::new();
+    let mut buf = Vec::with_capacity(FINGERPRINT_BUF_CAP);
+    push_bytes(&mut buf, canonical.as_os_str().as_encoded_bytes())?;
+    push_bytes(&mut buf, manifest.as_bytes())?;
     let mut remaining = 16_384;
-    collect(&root, "", 0, &mut remaining, &mut files)?;
-    let stamps: Vec<_> = files
-        .iter()
-        .map(|(path, meta)| {
-            (
-                path,
-                meta.st_dev,
-                meta.st_ino,
-                meta.st_mode,
-                meta.st_size,
-                meta.st_mtime,
-                meta.st_mtime_nsec,
-                meta.st_ctime,
-                meta.st_ctime_nsec,
-            )
-        })
-        .collect();
-    let key = serde_json::to_string(&(canonical.as_os_str().as_encoded_bytes(), manifest, stamps))
-        .ok()?;
-    Some(sha256_hex(key.as_bytes()))
+    collect(root.as_fd(), 0, &mut remaining, &mut buf)?;
+    Some(sha256_hex(&buf))
 }
 
 #[cfg(not(unix))]
@@ -85,48 +115,59 @@ pub(super) fn fingerprint(_effect_dir: &Path) -> Option<String> {
 
 #[cfg(unix)]
 fn collect(
-    dir: &TrustedDir,
-    prefix: &str,
+    fd: BorrowedFd<'_>,
     depth: usize,
     remaining: &mut usize,
-    files: &mut BTreeMap<String, Stat>,
+    buf: &mut Vec<u8>,
 ) -> Option<()> {
     if depth > 64 {
         return None;
     }
-    let fd = dir.as_fd();
-    files.insert(prefix.to_owned(), fstat(fd).ok()?);
+    push_stat(buf, &fstat(fd).ok()?);
+    let mut entries = Vec::new();
     for entry in Dir::read_from(fd).ok()? {
         *remaining = remaining.checked_sub(1)?;
         let entry = entry.ok()?;
-        let Ok(name) = entry.file_name().to_str() else {
+        let raw_name = entry.file_name();
+        let Ok(name) = raw_name.to_str() else {
             continue;
         };
         if matches!(name, "." | ".." | "node_modules") {
             continue;
         }
-        let stat = if entry.file_type() == FileType::Unknown {
-            Some(statat(fd, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW).ok()?)
+        let kind = entry.file_type();
+        let keep = matches!(kind, FileType::Directory | FileType::Unknown)
+            || (kind == FileType::RegularFile && is_mounted(name));
+        if !keep {
+            continue;
+        }
+        entries.push((raw_name.to_owned(), kind));
+    }
+    entries.sort_unstable_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    for (raw_name, raw_kind) in entries {
+        let Ok(name) = raw_name.to_str() else {
+            continue;
+        };
+        let stat = if raw_kind == FileType::Unknown {
+            Some(statat(fd, raw_name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?)
         } else {
             None
         };
-        let kind = stat.as_ref().map_or_else(
-            || entry.file_type(),
-            |meta| FileType::from_raw_mode(meta.st_mode),
-        );
+        let kind = stat
+            .as_ref()
+            .map_or(raw_kind, |meta| FileType::from_raw_mode(meta.st_mode));
         if kind == FileType::Directory {
-            let child = dir.open_subdir_rel(Path::new(name)).ok()?;
-            collect(
-                &child,
-                &format!("{prefix}/{name}"),
-                depth.saturating_add(1),
-                remaining,
-                files,
-            )?;
+            let child = openat(fd, raw_name.as_c_str(), final_dir_flags(), Mode::empty()).ok()?;
+            buf.push(b'D');
+            push_bytes(buf, name.as_bytes())?;
+            collect(child.as_fd(), depth.saturating_add(1), remaining, buf)?;
+            buf.push(b'E');
         } else if kind == FileType::RegularFile && is_mounted(name) {
             let meta =
-                stat.or_else(|| statat(fd, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW).ok())?;
-            files.insert(format!("{prefix}/{name}"), meta);
+                stat.or_else(|| statat(fd, raw_name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW).ok())?;
+            buf.push(b'F');
+            push_bytes(buf, name.as_bytes())?;
+            push_stat(buf, &meta);
         }
     }
     Some(())

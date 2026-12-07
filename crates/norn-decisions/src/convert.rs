@@ -73,10 +73,16 @@ fn convert_to_variable(
             if let Variable::Object(map) = &object {
                 let mut map = map.borrow_mut();
                 for (key, item) in entries {
-                    map.insert(
-                        Variable::key(&spell(key)),
-                        convert_to_variable(item, spell, next)?,
-                    );
+                    let key = spell(key);
+                    if map
+                        .insert(Variable::key(&key), convert_to_variable(item, spell, next)?)
+                        .is_some()
+                    {
+                        return Err(DecisionError::Engine {
+                            node_id: String::new(),
+                            message: norn_expr::ExprError::KeyCollision { key }.to_string(),
+                        });
+                    }
                 }
             }
             object
@@ -316,31 +322,14 @@ fn value_to_runtime_at(value: &Value, depth: usize) -> Result<RuntimeValue, Deci
 /// [`DecisionError::InvalidNumber`] if a number is outside the engine's range;
 /// [`DecisionError::Engine`] when container nesting exceeds the depth bound.
 pub fn value_from_runtime(value: &RuntimeValue) -> Result<Value, DecisionError> {
-    value_from_runtime_at(value, 0)
-}
-
-fn value_from_runtime_at(value: &RuntimeValue, depth: usize) -> Result<Value, DecisionError> {
-    if depth > MAX_VALUE_DEPTH {
-        return Err(depth_exceeded());
-    }
-    let next = depth.saturating_add(1);
-    Ok(match value {
-        RuntimeValue::Null => Value::Null,
-        RuntimeValue::Bool(flag) => Value::Bool(*flag),
-        RuntimeValue::Number(decimal) => Value::Number(number(&decimal.canonical())?),
-        RuntimeValue::String(text) => Value::String(text.clone()),
-        RuntimeValue::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| value_from_runtime_at(item, next))
-                .collect::<Result<_, _>>()?,
-        ),
-        RuntimeValue::Object(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(key, item)| Ok((key.clone(), value_from_runtime_at(item, next)?)))
-                .collect::<Result<BTreeMap<_, _>, DecisionError>>()?,
-        ),
+    Value::from_runtime_bounded(value, MAX_VALUE_DEPTH).map_err(|error| {
+        if let norn_expr::ExprError::InvalidNumber { input, reason } = error {
+            return DecisionError::InvalidNumber { input, reason };
+        }
+        DecisionError::Engine {
+            node_id: String::new(),
+            message: error.to_string(),
+        }
     })
 }
 

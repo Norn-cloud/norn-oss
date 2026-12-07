@@ -14,7 +14,7 @@ path = "src/main.rs"
 norn-ir = { path = "../norn-ir" }
 norn-expr = { path = "../norn-expr" }
 norn-decisions = { path = "../norn-decisions" }
-norn-api = { path = "../norn-api", features = ["native", "scenario-harness"] }
+norn-api = { path = "../norn-api", features = ["scenario-harness"] }
 norn-authoring = { path = "../norn-authoring" }
 norn-checker-wasm = { path = "../norn-checker-wasm" }
 norn-intake-gateway = { path = "../norn-intake-gateway" }

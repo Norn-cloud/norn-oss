@@ -1,0 +1,23 @@
+{
+  "format": "norn-packs-index/1",
+  "packs": {
+    "business-accounting": {
+      "path": "packs/business-accounting"
+    },
+    "business-commerce": {
+      "path": "packs/business-commerce"
+    },
+    "business-party-org": {
+      "path": "packs/business-party-org"
+    },
+    "business-treasury": {
+      "path": "packs/business-treasury"
+    },
+    "business-work-hr": {
+      "path": "packs/business-work-hr"
+    },
+    "business-xpa": {
+      "path": "packs/business-xpa"
+    }
+  }
+}

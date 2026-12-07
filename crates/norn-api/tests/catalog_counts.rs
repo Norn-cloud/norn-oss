@@ -1,8 +1,4 @@
-//! The catalog's per-type record counts (`objectCounts` on
-//! `GET /v1/definitions`) are the records list's own first-page totals: under
-//! any grant of collections and rows, a type the caller may not list has no
-//! count, and a listed type counts exactly the rows the caller may see, never
-//! one it may not, up to the catalog's bound.
+//! Catalog per-type record counts (`objectCounts`) match records-list first-page totals.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::expect_used,
@@ -16,6 +12,7 @@
 use super::hosted_read::Mapping;
 use super::query_support::governed::GovernedCommit as _;
 use super::query_support::{CLOCK, TYPE, object_type};
+use crate::cell_fixture::demo_scope as physical;
 use norn_api::authz::{AccessRequest, Authorizer, ReadCapability, ReadRequest};
 use norn_api::host::DevHost;
 use norn_api::object_query::ObjectQueryParams;
@@ -34,10 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const OTHER: &str = "demo.Other";
 const CALLER: &str = "caller";
 
-use crate::cell_fixture::demo_scope as physical;
-
-/// What the caller holds: Population on some collections, and Population or
-/// Values on some rows. Nothing else is granted, to anyone.
+#[derive(Default)]
 struct Grants {
     collections: BTreeSet<String>,
     population: BTreeSet<String>,
@@ -48,14 +42,14 @@ impl Authorizer for Grants {
     fn authorize(&self, _: &AccessRequest<'_>) -> Result<(), Refusal> {
         Ok(())
     }
-    fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
-        let resource = request.access.resource();
-        let id = resource.id.as_str();
-        let allowed = request.access.principal().subject_id == CALLER
-            && if id == resource.object_type {
-                request.capability == ReadCapability::Population && self.collections.contains(id)
+    fn read(&self, req: &ReadRequest<'_>) -> Result<(), Refusal> {
+        let res = req.access.resource();
+        let id = res.id.as_str();
+        let allowed = req.access.principal().subject_id == CALLER
+            && if id == res.object_type {
+                req.capability == ReadCapability::Population && self.collections.contains(id)
             } else {
-                match request.capability {
+                match req.capability {
                     ReadCapability::Population => self.population.contains(id),
                     ReadCapability::Values => self.values.contains(id),
                     ReadCapability::Sources => false,
@@ -69,21 +63,19 @@ impl Authorizer for Grants {
     }
 }
 
-/// The fixture type renamed `name`, every property optional.
 fn typed(name: &str) -> norn_ir::ObjectTypeDef {
-    let mut encoded = serde_json::to_value(object_type()).unwrap();
-    encoded["name"] = json!(name);
-    for property in encoded["properties"].as_array_mut().unwrap() {
-        property["constraints"] = json!({"nullable": true});
+    let mut enc = serde_json::to_value(object_type()).unwrap();
+    enc["name"] = json!(name);
+    for prop in enc["properties"].as_array_mut().unwrap() {
+        prop["constraints"] = json!({"nullable": true});
     }
-    serde_json::from_value(encoded).unwrap()
+    serde_json::from_value(enc).unwrap()
 }
 
-/// A cell holding `rows` (type, id) under `grants`.
 fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
     let types = [typed(TYPE), typed(OTHER)];
     let model = norn_cell::Model::from_definitions(&types, &[]).unwrap();
-    let artifacts: Vec<serde_json::Value> = types
+    let artifacts: Vec<_> = types
         .iter()
         .map(|object| {
             let name = object.name.as_str();
@@ -91,41 +83,36 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
         })
         .collect();
     let key = physical().key();
+    let retained = crate::cell_fixture::retained(
+        serde_json::to_string(&artifacts).unwrap(),
+        "synthetic-catalog-counts",
+        CLOCK,
+    );
     let mut store = CellStore::provision_definitions(
         NativeEngine::open_in_memory().unwrap(),
         model,
-        &crate::cell_fixture::retained(
-            serde_json::to_string(&artifacts).unwrap(),
-            "synthetic-catalog-counts",
-            CLOCK,
-        ),
+        &retained,
         &key,
     )
     .unwrap();
     if !rows.is_empty() {
+        let writes = rows
+            .iter()
+            .map(|(ty, id)| FactWriteRow::Put {
+                object_type: (*ty).into(),
+                key: id.clone(),
+                values: BTreeMap::from([("occurred_at".into(), V::from("2026-07-10T12:00:00Z"))]),
+            })
+            .collect();
         store
-            .commit(&crate::cell_fixture::writes(
-                key,
-                CLOCK,
-                rows.iter()
-                    .map(|(object_type, id)| FactWriteRow::Put {
-                        object_type: (*object_type).into(),
-                        key: id.clone(),
-                        values: BTreeMap::from([(
-                            "occurred_at".to_owned(),
-                            V::from("2026-07-10T12:00:00Z"),
-                        )]),
-                    })
-                    .collect(),
-            ))
+            .commit(&crate::cell_fixture::writes(key, CLOCK, writes))
             .unwrap();
     }
-    DevHost::from_store(store, physical(), |command| command.payload.clone())
+    DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
         .unwrap()
         .with_authorizer(grants)
 }
 
-/// One row of a type: whether the caller holds Population and Values on it.
 fn rows() -> impl Strategy<Value = Vec<(bool, bool)>> {
     proptest::collection::vec((any::<bool>(), any::<bool>()), 0..9)
 }
@@ -141,27 +128,23 @@ proptest! {
         anonymous in any::<bool>(),
         foreign in any::<bool>(),
     ) {
-        let mut grants = Grants {
-            collections: BTreeSet::new(),
-            population: BTreeSet::new(),
-            values: BTreeSet::new(),
-        };
+        let mut grants = Grants::default();
         let mut stored = Vec::new();
         let mut visible = BTreeMap::from([(TYPE, 0_u64), (OTHER, 0_u64)]);
-        for (object_type, prefix, held, list) in [(TYPE, "A", &a, listable.0), (OTHER, "B", &b, listable.1)] {
+        for (ty, prefix, held, list) in [(TYPE, "A", &a, listable.0), (OTHER, "B", &b, listable.1)] {
             if list {
-                grants.collections.insert(object_type.to_owned());
+                grants.collections.insert(ty.to_owned());
             }
-            for (index, (population, values)) in held.iter().enumerate() {
+            for (index, (pop, vals)) in held.iter().enumerate() {
                 let id = format!("{prefix}-{index:02}");
-                if *population {
+                if *pop {
                     grants.population.insert(id.clone());
-                    *visible.get_mut(object_type).unwrap() += 1;
+                    *visible.get_mut(ty).unwrap() += 1;
                 }
-                if *values {
+                if *vals {
                     grants.values.insert(id.clone());
                 }
-                stored.push((object_type, id));
+                stored.push((ty, id));
             }
         }
         let cell = host(&stored, grants);
@@ -172,17 +155,17 @@ proptest! {
         let actor = (!anonymous).then_some(CALLER);
         let counts = object_counts(&cell, &scope, actor, &Mapping, bound);
         let limit = u64::try_from(bound).unwrap();
-        for (object_type, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
+        for (ty, list) in [(TYPE, listable.0), (OTHER, listable.1)] {
             let expected = (list && !anonymous && !foreign).then(|| {
-                let seen = visible[object_type];
+                let seen = visible[ty];
                 NornQueryTotal { count: seen.min(limit), approximate: seen > limit }
             });
-            prop_assert_eq!(counts.get(object_type).copied(), expected, "{}", object_type);
-            let listed = get_object_query(&cell, &scope, actor, object_type, &ObjectQueryParams::default(), &Mapping);
+            prop_assert_eq!(counts.get(ty).copied(), expected, "{}", ty);
+            let listed = get_object_query(&cell, &scope, actor, ty, &ObjectQueryParams::default(), &Mapping);
             match expected {
                 None => prop_assert!(listed.is_err()),
-                Some(total) if !total.approximate => prop_assert_eq!(listed.unwrap().total, Some(total)),
-                Some(_) => prop_assert_eq!(listed.unwrap().total.map(|total| total.count), Some(visible[object_type])),
+                Some(t) if !t.approximate => prop_assert_eq!(listed.unwrap().total, Some(t)),
+                Some(_) => prop_assert_eq!(listed.unwrap().total.map(|t| t.count), Some(visible[ty])),
             }
         }
         prop_assert!(counts.keys().all(|name| name == TYPE || name == OTHER));

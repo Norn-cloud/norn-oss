@@ -127,6 +127,15 @@ pub(super) fn batch(schema: &SchemaRef, arrays: Vec<ArrayRef>) -> Outcome<Record
     RecordBatch::try_new(Arc::clone(schema), arrays).map_err(|e| engine_error(e.to_string()))
 }
 
+pub(super) fn project_named(schema: &SchemaRef, source: &RecordBatch) -> Outcome<RecordBatch> {
+    let columns = schema
+        .fields()
+        .iter()
+        .map(|field| named(source, field.name()).map(Arc::clone))
+        .collect::<Outcome<Vec<_>>>()?;
+    batch(schema, columns)
+}
+
 /// Write `batches` as one zstd Parquet file at `path`, created exclusively,
 /// its footer finished and its bytes on disk before this returns.
 pub(super) fn write_parquet(
@@ -220,13 +229,7 @@ impl Sink {
 
     /// Append the columns of `batch` this sink's schema names, by name.
     pub(super) fn write_named(&mut self, batch: &RecordBatch) -> Outcome<()> {
-        let columns = self
-            .schema
-            .fields()
-            .iter()
-            .map(|field| named(batch, field.name()).map(Arc::clone))
-            .collect::<Outcome<Vec<_>>>()?;
-        let projected = super::columnar::batch(&self.schema, columns)?;
+        let projected = project_named(&self.schema, batch)?;
         self.write(&projected)
     }
 

@@ -44,7 +44,7 @@ use self::zero_ci::{AppRootMatch, ZeroCiOutcome, check_zero_ci_app_root};
 pub(super) const MAX_CHECK_CONTEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Structured CLI execution result supporting exit codes `0` (ok), `1` (refusal), and `2` (usage/IO).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandOutput {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
@@ -716,16 +716,7 @@ pub(crate) fn execute_dashboard(args: &DashboardArgs) -> CommandOutput {
     }
 }
 
-fn read_norn_scope_from_dir(
-    app_root: &TrustedDir,
-    budget: &mut InvocationBudget,
-) -> Result<Option<(String, String)>, String> {
-    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok(None);
-    };
-    let manifest_display = app_root.display_path().join("norn.json");
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+fn parse_norn_scope(parsed: &Value) -> Option<(String, String)> {
     let org_id = parsed
         .pointer("/scope/orgId")
         .and_then(Value::as_str)
@@ -738,7 +729,20 @@ fn read_norn_scope_from_dir(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    Ok(org_id.zip(environment_id))
+    org_id.zip(environment_id)
+}
+
+fn read_norn_scope_from_dir(
+    app_root: &TrustedDir,
+    budget: &mut InvocationBudget,
+) -> Result<Option<(String, String)>, String> {
+    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
+        return Ok(None);
+    };
+    let manifest_display = app_root.display_path().join("norn.json");
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+    Ok(parse_norn_scope(&parsed))
 }
 
 fn resolve_check_scope(

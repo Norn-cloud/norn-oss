@@ -169,3 +169,5 @@ debug = false
 
 [profile.release]
 overflow-checks = true
+strip = "symbols"
+lto = "thin"

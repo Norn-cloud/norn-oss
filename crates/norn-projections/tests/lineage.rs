@@ -15,11 +15,7 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-//! Technical lineage: "why is order on hold?" is a
-//! traversal over ledger commits, observation provenance, and ordinary
-//! technical-view links that returns the causal chain with stable ids; and
-//! one artifact set projects to distinct business and technical views.
+//! Technical lineage traversal over ledger commits, observation provenance, and links.
 
 use norn_ir::{
     FactRef, InstanceProvenance, LineageInput, MappingVersion, ObjectTypeName, ProvenancedInstance,
@@ -34,29 +30,25 @@ pub(crate) fn input() -> LineageInput {
     serde_json::from_str(ORDER_ON_HOLD).expect("lineage fixture decodes")
 }
 
-fn order() -> ObjectTypeName {
-    ObjectTypeName("commerce.SalesOrder".to_owned())
-}
-
 #[test]
 fn lineage_is_deterministic_under_input_order() {
     let forward = input();
-    let mut reversed = forward.clone();
-    reversed.commits.reverse();
-    reversed.observations.reverse();
-    reversed.objects.reverse();
+    let mut rev = forward.clone();
+    rev.commits.reverse();
+    rev.observations.reverse();
+    rev.objects.reverse();
     let fact = FactRef::new("commerce.SalesOrder", "1001", 2);
     assert_eq!(
         explain(&forward, &fact).expect("ok"),
-        explain(&reversed, &fact).expect("ok")
+        explain(&rev, &fact).expect("ok")
     );
 }
 
 #[test]
 fn lineage_follows_stored_instance_provenance() {
-    let mut input = input();
+    let mut inp = input();
     let fact = FactRef::new("crm.CreditExposure", "C-77", 1);
-    input.instances.push(ProvenancedInstance {
+    inp.instances.push(ProvenancedInstance {
         fact: fact.clone(),
         provenance: vec![InstanceProvenance {
             source: SourceRecordRef::new("ERPNext", "Customer/CUST-77"),
@@ -69,7 +61,7 @@ fn lineage_follows_stored_instance_provenance() {
             upstream: vec![FactRef::new("crm.Customer", "C-77", 1)],
         }],
     });
-    let chain = explain(&input, &fact).expect("stored provenance");
+    let chain = explain(&inp, &fact).expect("stored provenance");
     let causes: Vec<_> = chain
         .causes("fact:crm.CreditExposure/C-77@v1")
         .map(|e| (e.to.as_str(), e.kind.name()))
@@ -89,36 +81,30 @@ fn lineage_follows_stored_instance_provenance() {
 fn lineage_refuses_unknown_and_ambiguous_input() {
     let inp = input();
     let fact2 = FactRef::new("commerce.SalesOrder", "1001", 2);
-    assert_eq!(
-        explain(&inp, &FactRef::new("commerce.SalesOrder", "1001", 9)),
-        Err(LineageError::UnknownFact {
-            fact: "fact:commerce.SalesOrder/1001@v9".into()
-        })
-    );
-    assert_eq!(
-        explain_latest(&inp, &order(), "9999"),
-        Err(LineageError::UnknownObject {
-            object: "object:commerce.SalesOrder/9999".into()
-        })
-    );
+    let unk_f = FactRef::new("commerce.SalesOrder", "1001", 9);
+    let exp_f = Err(LineageError::UnknownFact {
+        fact: "fact:commerce.SalesOrder/1001@v9".into(),
+    });
+    assert_eq!(explain(&inp, &unk_f), exp_f);
+    let ty = ObjectTypeName("commerce.SalesOrder".into());
+    let exp_o = Err(LineageError::UnknownObject {
+        object: "object:commerce.SalesOrder/9999".into(),
+    });
+    assert_eq!(explain_latest(&inp, &ty, "9999"), exp_o);
     let mut dup_w = inp.clone();
     let mut second = dup_w.commits[0].clone();
     second.seq = 4;
     dup_w.commits.push(second);
-    assert_eq!(
-        explain(&dup_w, &fact2),
-        Err(LineageError::DuplicateWriter {
-            fact: "fact:commerce.SalesOrder/1001@v2".into()
-        })
-    );
+    let exp_w = Err(LineageError::DuplicateWriter {
+        fact: "fact:commerce.SalesOrder/1001@v2".into(),
+    });
+    assert_eq!(explain(&dup_w, &fact2), exp_w);
     let mut dup_c = inp;
     let mut again = dup_c.commits[1].clone();
     again.written.clear();
     dup_c.commits.push(again);
-    assert_eq!(
-        explain(&dup_c, &fact2),
-        Err(LineageError::DuplicateCommit {
-            commit: "commit:main/1".into()
-        })
-    );
+    let exp_c = Err(LineageError::DuplicateCommit {
+        commit: "commit:main/1".into(),
+    });
+    assert_eq!(explain(&dup_c, &fact2), exp_c);
 }

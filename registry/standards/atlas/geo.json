@@ -111,7 +111,7 @@
     },
     {
       "id": "iso3166-2-debian-eg",
-      "name": "ISO 3166-2 subdivisions including Egypt governorates: Debian snapshot",
+      "name": "ISO 3166-2 subdivisions including EG governorates: Debian snapshot",
       "publisher": "Debian iso-codes team; underlying identifiers ISO 3166/MA",
       "kind": "code-list",
       "domains": [
@@ -261,7 +261,7 @@
         "sapParity": "watch",
         "reason": "Addresses and regions are needed on every party."
       },
-      "notes": "OBP returned JavaScript application shell; no claim of independently verifying its current Egypt governorate table. Debian snapshot below has 27 Egypt Governorate rows. Redistribution: unverified.",
+      "notes": "OBP returned JavaScript application shell; no claim of independently verifying its current EG governorate table. Debian snapshot below has 27 EG governorate rows. Redistribution: unverified.",
       "origin": "catalogue-2026-10-21"
     },
     {

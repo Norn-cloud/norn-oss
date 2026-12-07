@@ -1,29 +1,17 @@
-//! The static cost estimate under the `norn-expr/4` structural grammar and
-//! `norn-zen/7` language profile: a proved
-//! upper bound on the units the metered evaluator charges for one evaluation
-//! of an admitted expression on a **conforming slice**.
+//! Static cost estimate under `norn-expr/4` and `norn-zen/7`: a proved upper bound on metered
+//! evaluator units for one evaluation of an admitted expression on a **conforming slice**.
 //!
 //! # Metering model (zen fork `metering`, NORN.md "Metering cost model")
+//! Every opcode costs 1 unit plus pre-charged *shallow size* of its inputs (string bytes, list
+//! length, record keys, or 1): both operands of `==`/`in` (and `+` on strings), every builtin
+//! argument, iterated list length (`Begin`), and for `flatMap` result + inner list lengths
+//! (`Flatten`). Temporal parsing pays text length; temporal arithmetic pays shallow args plus
+//! `TEMPORAL_ARITHMETIC`. Closure bodies multiply by the iterated list bound (nested loops
+//! multiply; zen adoption review F3).
 //!
-//! Every executed opcode costs 1 unit. On top of that the VM charges, before
-//! an opcode runs, the *shallow size* of the values it takes (string length in
-//! bytes, list length, record key count, 1 for anything else): both operands
-//! of `==`/`in` (and of `+` on strings), every argument of a builtin call, the
-//! list a closure iterates (`Begin`), and for `flatMap` the length of the
-//! collected result plus the length of each collected list (`Flatten`). The
-//! estimate follows zen's compiler opcode by opcode for every admitted node.
-//! Temporal parsing also pays the text argument length; temporal arithmetic
-//! pays the shallow argument sizes plus the fork's `TEMPORAL_ARITHMETIC`
-//! constant. Closure bodies are multiplied by the iterated list's length
-//! bound: so
-//! nested iteration multiplies (zen adoption review F3).
-//!
-//! Bounded string builtins follow the fork's precharge model: `tokens` adds
-//! the regex compile constant and scans the input bytes, `take` adds at most
-//! four bytes per requested scalar, and `join` adds twice the one-level list
-//! size plus the separator bytes. Their result bounds carry token count and
-//! per-token bytes, the scalar-prefix byte cap, and the 16 KiB join cap into
-//! subsequent calls and the final result traversal.
+//! Bounded string builtins follow the fork precharge model: `tokens` adds regex compile + scan
+//! bytes, `take` adds <=4 bytes/scalar, and `join` adds 2× list size + separator bytes. Their
+//! result bounds carry token/byte/join caps (16 KiB) into subsequent calls and result traversal.
 //!
 //! # Conforming slice
 //!
@@ -802,7 +790,11 @@ impl<'a, 'n> Estimator<'a, 'n> {
         };
         let cost = base.cost.plus(2_u64.saturating_add(key_charge));
         let val = if matches!(self.type_of(target), Some(T::List(_))) {
-            base.val.elem.map_or_else(|| self.top(), |elem| *elem)
+            let mut val = base.val.elem.map_or_else(|| self.top(), |elem| *elem);
+            if matches!(self.type_of(node), Some(T::Optional(_))) {
+                val.size = val.size.at_least_one();
+            }
+            val
         } else {
             let origin = if let Node::String(key) = property {
                 base.val
@@ -923,6 +915,16 @@ impl<'a, 'n> Estimator<'a, 'n> {
             FunctionKind::Internal(InternalFunction::Upper) => Val::sized(first.scaled(3)),
             FunctionKind::Internal(InternalFunction::Lower) => Val::sized(first.scaled(2)),
             FunctionKind::Internal(InternalFunction::Trim) => Val::sized(first),
+            FunctionKind::Internal(InternalFunction::String) => Val::sized(Lin::constant(32)),
+            FunctionKind::Internal(InternalFunction::Extract) => {
+                cost = cost.plus(zen_expression::meter::cost::REGEX_COMPILE);
+                Val {
+                    size: Lin::constant(2),
+                    count: 2,
+                    elem: Some(Box::new(Val::sized(first))),
+                    ..Val::default()
+                }
+            }
             FunctionKind::Internal(InternalFunction::Split) => Val {
                 size: first.clone().plus(2),
                 count: self.total(&first).saturating_add(2),

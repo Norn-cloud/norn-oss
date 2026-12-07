@@ -4,9 +4,7 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
-//! Declared lifecycle → Mermaid state diagram, and the
-//! business-facing diagram artifacts with their goldens.
+//! Declared lifecycle → Mermaid state diagram and goal optimization compiler tests.
 
 use std::collections::BTreeSet;
 
@@ -17,11 +15,9 @@ use norn_projections::{
 };
 use serde_json::json;
 
-const UPDATE_ENV: &str = "NORN_PROJECTIONS_UPDATE_GOLDENS";
-
 #[test]
 fn duplicate_states_are_deduplicated_and_front_matter_strips_newlines() {
-    let lifecycle = serde_json::from_value(serde_json::json!({
+    let lifecycle = serde_json::from_value(json!({
         "property": "status", "initial": ["open"], "terminal": ["closed"],
         "transitions": [{ "id": "close", "from": ["open"], "to": "closed" }]
     }))
@@ -85,35 +81,24 @@ fn optimization_compiler_enforces_lexicographic_tiers_and_detects_conflicts() {
     assert_eq!(ids, ["c.lo", "c.hi"]);
     assert_eq!(tiers, [T::SafetyHarmFloor, T::OperationalTarget]);
     assert_eq!(spec.decision_variables, ["budget.spend", "staff.ratio"]);
-    assert_eq!(
-        (
-            spec.unit_bindings["budget.spend"].as_str(),
-            spec.unit_bindings["staff.ratio"].as_str()
-        ),
-        ("EUR", "1")
-    );
-    assert_eq!(
-        kinds,
-        BTreeSet::from([
-            K::HardConstraintContradiction,
-            K::OpposingObjectives,
-            K::PriorityInversion,
-            K::UnitDimensionMismatch
-        ])
-    );
+    assert_eq!(spec.unit_bindings["budget.spend"], "EUR");
+    assert_eq!(spec.unit_bindings["staff.ratio"], "1");
+    let want = [
+        K::HardConstraintContradiction,
+        K::OpposingObjectives,
+        K::PriorityInversion,
+        K::UnitDimensionMismatch,
+    ];
+    assert_eq!(kinds, BTreeSet::from(want));
     let band = compile_records(json!([
         ["goals.Goal", {"id":"g.res","name":"Cash","priority_tier":"safety_harm_floor","scope_owner":"treasury","status":"active"}],
         ["goals.Constraint", {"id":"c.band","name":"Band","goal":"g.res","predicate_expr":"cashflow.reserve >= 100 and cashflow.reserve <= 500","priority_tier":"safety_harm_floor","non_compensatory":true,"unit_code":"USD","rationale":"law.cashflow.band"}],
     ]));
     let c = &band.hard_constraints[0];
-    let bounds = &c.bounds;
+    assert_eq!(c.metric_expr.as_deref(), Some("cashflow.reserve"));
     assert_eq!(
-        (
-            c.metric_expr.as_deref(),
-            bounds.lower_bound,
-            bounds.upper_bound
-        ),
-        (Some("cashflow.reserve"), Some(100), Some(500))
+        (c.bounds.lower_bound, c.bounds.upper_bound),
+        (Some(100), Some(500))
     );
     assert_eq!(
         (c.scope_owner.as_str(), c.source_artifact_id.as_str()),
@@ -146,11 +131,9 @@ fn optimization_bridge_refuses_invalid_inputs_and_compensable_safety() {
         } else {
             record.insert(field.to_owned(), value);
         }
+        let res = GoalProgramInput::from_lowered_json(&wire(malformed));
         assert!(
-            matches!(
-                GoalProgramInput::from_lowered_json(&wire(malformed)),
-                Err(OptimizationCompileError::InvalidInput(_))
-            ),
+            matches!(res, Err(OptimizationCompileError::InvalidInput(_))),
             "{group}.{field}"
         );
     }

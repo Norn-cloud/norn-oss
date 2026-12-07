@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use datafusion::logical_expr::lit;
 
 use super::super::{
-    LineageRequest, LineageResponse, LoadRequest, LoadResponse, RowFinding, TableSchema,
-    dataset_cache_id,
+    ColumnarFormat, LineageRequest, LineageResponse, LoadRequest, LoadResponse, RowFinding,
+    TableSchema, dataset_cache_id_for_format,
 };
 use super::catalog;
 use super::columnar;
 use super::files::Caps;
-use super::landing::{KeptLanding, digest_of, json_text};
+use super::landing::{KeptLanding, digest_of, json_text, output_paths};
 use super::laws::TypedRow;
 use super::staging;
 use super::{DATASET_COLD, Engine, Outcome, STALE, Tenant, engine_error, refusal};
@@ -29,6 +29,7 @@ pub(super) fn load(
     tenant: &mut Tenant,
     request: &LoadRequest,
     file: &Path,
+    format: ColumnarFormat,
 ) -> Outcome<LoadResponse> {
     let (digest, bytes) = digest_of(file)?;
     if digest != request.file.sha256 {
@@ -40,11 +41,8 @@ pub(super) fn load(
     let dir = catalog::ScopedDir::new_in(&tenant.staging(), "load")?;
     let caps = Caps::of(engine.memory);
     let staged = staging::stage(request, &[], file, dir.path(), bytes, caps)?;
-    let (data, held) = (
-        dir.path().join("data.parquet"),
-        dir.path().join("held.parquet"),
-    );
-    staging::finish(engine, &staged, &data, &held)?;
+    let (data, held) = output_paths(dir.path(), format);
+    staging::finish(engine, &staged, &data, &held, format)?;
     let objects = tenant.objects();
     let (data_path, data_sha, _) = catalog::install(&data, &objects)?;
     let (held_path, held_sha, _) = catalog::install(&held, &objects)?;
@@ -101,7 +99,12 @@ fn hydrate(tenant: &mut Tenant, table: &str, load: &str) -> Outcome<()> {
         .ok_or_else(cold)?;
     let kept: KeptLanding = serde_json::from_str(&text).map_err(|e| engine_error(e.to_string()))?;
     if kept.table.name != table
-        || dataset_cache_id(&kept.table, &kept.data.sha256, &kept.held.sha256) != load
+        || dataset_cache_id_for_format(
+            &kept.table,
+            &kept.data.sha256,
+            &kept.held.sha256,
+            kept.format,
+        ) != load
     {
         return Err(refusal(STALE, "the kept landing is not this dataset"));
     }

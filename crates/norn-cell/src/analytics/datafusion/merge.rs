@@ -132,16 +132,15 @@ pub(super) fn held_back(findings: &[PathBuf], memory: usize) -> Outcome<Vec<u64>
     Ok(rows)
 }
 
-/// Stream the typed rows not in `back` (sorted) into `sink`, in row order,
-/// handing each written batch to `seen`; batches are sized to half a chunk
+/// Stream the typed rows not in `back` (sorted) to `write` in row order.
+/// Batches are sized to half a chunk
 /// of the part's average row (an average bound, see [`reader`]). A typed
 /// row without its `:row` number refuses.
 pub(super) fn trusted(
     typed: &Path,
     back: &[u64],
     meter: &Meter,
-    sink: &mut Sink,
-    seen: &mut dyn FnMut(&RecordBatch) -> Outcome<()>,
+    write: &mut dyn FnMut(&RecordBatch) -> Outcome<()>,
 ) -> Outcome<()> {
     let mut part = reader(typed, meter.caps.chunk.div_euclid(2))?;
     while let Some(batch) = next(&mut part)? {
@@ -156,8 +155,7 @@ pub(super) fn trusted(
             .collect::<Outcome<BooleanArray>>()?;
         let kept = filter_record_batch(&batch, &keep).map_err(|e| engine_error(e.to_string()))?;
         if kept.num_rows() > 0 {
-            seen(&kept)?;
-            sink.write_named(&kept)?;
+            write(&kept)?;
         }
     }
     Ok(())

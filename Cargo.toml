@@ -241,6 +241,8 @@ opt-level = 2
 # in kernel/runtime code, and the perf cost is negligible for this workload.
 [profile.release]
 overflow-checks = true
+strip = "symbols"
+lto = "thin"
 
 # The checker ABI WebAssembly package (crates/norn-checker-wasm,
 # scripts/build-pkg.sh): size-optimized, whole-program LTO. Overflow checks

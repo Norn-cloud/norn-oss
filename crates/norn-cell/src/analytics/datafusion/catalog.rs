@@ -410,7 +410,7 @@ pub(super) fn seal(path: &Path) -> Outcome<()> {
 }
 
 /// The SHA-256 and length of a file.
-pub(super) fn sha256_file(path: &Path) -> std::io::Result<(String, u64)> {
+pub(in super::super) fn sha256_file(path: &Path) -> std::io::Result<(String, u64)> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 20];
@@ -455,7 +455,12 @@ pub(super) fn sync_dir(dir: &Path) -> Outcome<()> {
 pub(super) fn install(staged: &Path, objects: &Path) -> Outcome<(PathBuf, String, u64)> {
     seal(staged)?;
     let (sha256, bytes) = io(sha256_file(staged))?;
-    let target = objects.join(format!("{sha256}.parquet"));
+    let extension = if staged.extension().is_some_and(|ext| ext == "vortex") {
+        "vortex"
+    } else {
+        "parquet"
+    };
+    let target = objects.join(format!("{sha256}.{extension}"));
     match std::fs::hard_link(staged, &target) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

@@ -17,7 +17,7 @@ const RECEIPT_PREFIX_LEN: usize = 12;
 const WITNESS_PREVIEW_LEN: usize = 160;
 
 /// Output format of `norn check`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
 pub(crate) enum CheckFormat {
     /// One status line, one block per diagnostic, and one-line analysis summaries.
     #[default]

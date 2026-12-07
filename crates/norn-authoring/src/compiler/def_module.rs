@@ -239,12 +239,9 @@ impl DefinitionCompiler<'_> {
         acc.def_count = acc.def_count.saturating_add(1);
         for (artifact, at) in artifacts {
             if let Some(at) = at {
+                let artifact_id = artifact.get("artifactId").and_then(Value::as_str);
                 self.source_map.push(DefinitionSource {
-                    artifact_id: artifact
-                        .get("artifactId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    artifact_id: artifact_id.unwrap_or_default().to_owned(),
                     pointer: String::new(),
                     at,
                 });

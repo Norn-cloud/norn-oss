@@ -16,8 +16,6 @@
     clippy::large_futures
 )]
 
-use std::collections::BTreeSet;
-
 use super::lineage::input;
 use norn_ir::{LineageInput, ObjectTypeName};
 use norn_projections::{
@@ -257,30 +255,4 @@ fn artifact_set() -> Vec<norn_ir::ObjectTypeDef> {
     let mut defs: Vec<norn_ir::ObjectTypeDef> = serde_json::from_str(TECHNICAL).expect("tech");
     defs.extend(serde_json::from_str::<Vec<norn_ir::ObjectTypeDef>>(BUSINESS).expect("biz"));
     defs
-}
-
-fn prefixed_terms(value: &Value, prefixes: &[&str], out: &mut BTreeSet<String>) {
-    let is_term = |t: &str| prefixes.iter().any(|p| t.starts_with(&format!("{p}:")));
-    match value {
-        Value::Object(m) => {
-            for (k, v) in m {
-                if is_term(k) {
-                    out.insert(k.clone());
-                }
-                if k == "@type"
-                    && let Some(kind) = v.as_str()
-                    && is_term(kind)
-                {
-                    out.insert(kind.into());
-                }
-                prefixed_terms(v, prefixes, out);
-            }
-        }
-        Value::Array(items) => {
-            for i in items {
-                prefixed_terms(i, prefixes, out);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
-    }
 }

@@ -311,10 +311,55 @@ impl BoundedJsonArray {
         value: &serde_json::Value,
         budget: &mut InvocationBudget,
     ) -> Result<(), String> {
+        let _captured = self.push_value_capturing(label, value, budget, false)?;
+        Ok(())
+    }
+
+    /// Streams one `serde_json::Value` element as compact canonical JSON and optionally captures
+    /// its exact canonical JSON text for compile-cache replay.
+    pub(crate) fn push_value_capturing(
+        &mut self,
+        label: &str,
+        value: &serde_json::Value,
+        budget: &mut InvocationBudget,
+        capture: bool,
+    ) -> Result<Option<Box<serde_json::value::RawValue>>, String> {
         self.push_prefix(label, budget)?;
+        let body_start = self.out.len();
         {
             let mut writer = self.writer(label, budget);
             write_canonical_json_value(&mut writer, value)?;
+        }
+        let captured = if capture {
+            let slice = self
+                .out
+                .get(body_start..)
+                .ok_or_else(|| format!("{label}: internal buffer range error"))?;
+            let json = std::str::from_utf8(slice)
+                .map_err(|err| format!("{label}: invalid UTF-8: {err}"))?;
+            let raw = serde_json::value::RawValue::from_string(json.to_owned())
+                .map_err(|err| format!("{label}: invalid canonical JSON: {err}"))?;
+            Some(raw)
+        } else {
+            None
+        };
+        self.mark_pushed();
+        Ok(captured)
+    }
+
+    /// Streams one pre-canonicalized JSON element verbatim through [`BoundedJsonWriter`].
+    pub(crate) fn push_raw_json(
+        &mut self,
+        label: &str,
+        raw_json: &str,
+        budget: &mut InvocationBudget,
+    ) -> Result<(), String> {
+        self.push_prefix(label, budget)?;
+        {
+            let mut writer = self.writer(label, budget);
+            writer
+                .write_all(raw_json.as_bytes())
+                .map_err(|err| err.to_string())?;
         }
         self.mark_pushed();
         Ok(())
@@ -836,6 +881,24 @@ fn discover_tool_root_confined(
     Ok(None)
 }
 
+fn find_tool_root_from(seed: &Path) -> Option<PathBuf> {
+    let initial = if seed.is_dir() {
+        seed
+    } else {
+        seed.parent().unwrap_or(seed)
+    };
+    for ancestor in initial.ancestors() {
+        if has_pinned_effect(ancestor) {
+            return Some(ancestor.to_path_buf());
+        }
+        let repo_tools = ancestor.join("tools/norn-ts");
+        if has_pinned_effect(&repo_tools) {
+            return Some(repo_tools);
+        }
+    }
+    None
+}
+
 /// Discovers the directory holding pinned `node_modules/effect`.
 ///
 /// When `explicit` is provided, fails closed if `node_modules/effect/package.json` is missing.
@@ -858,38 +921,27 @@ pub(crate) fn discover_tool_root(
         }
         return Ok(Some(root.to_path_buf()));
     }
-    let mut seeds = Vec::new();
+    let cwd = std::env::current_dir().ok();
     let abs_start = if start.is_absolute() {
         start.to_path_buf()
-    } else if let Ok(cwd) = std::env::current_dir() {
+    } else if let Some(cwd) = cwd.as_deref() {
         cwd.join(start)
     } else {
         start.to_path_buf()
     };
-    seeds.push(abs_start);
-    if let Ok(cwd) = std::env::current_dir() {
-        seeds.push(cwd);
+    if let Some(found) = find_tool_root_from(&abs_start) {
+        return Ok(Some(found));
+    }
+    if let Some(cwd) = cwd.as_deref()
+        && let Some(found) = find_tool_root_from(cwd)
+    {
+        return Ok(Some(found));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
+        && let Some(found) = find_tool_root_from(parent)
     {
-        seeds.push(parent.to_path_buf());
-    }
-    for seed in seeds {
-        let initial = if seed.is_dir() {
-            seed.as_path()
-        } else {
-            seed.parent().unwrap_or(seed.as_path())
-        };
-        for ancestor in initial.ancestors() {
-            if has_pinned_effect(ancestor) {
-                return Ok(Some(ancestor.to_path_buf()));
-            }
-            let repo_tools = ancestor.join("tools/norn-ts");
-            if has_pinned_effect(&repo_tools) {
-                return Ok(Some(repo_tools));
-            }
-        }
+        return Ok(Some(found));
     }
     Ok(None)
 }

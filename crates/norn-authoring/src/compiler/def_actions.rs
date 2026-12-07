@@ -394,10 +394,14 @@ impl DefinitionCompiler<'_> {
             payload.insert("effectProgram".to_owned(), eff);
         }
         if let Some(qe_node) = spec.members.get("quantityEffect") {
-            payload.insert(
-                "quantityEffect".to_owned(),
-                self.compile_quantity_effect(checker, expansion, qe_node)?,
-            );
+            let effect = self.compile_quantity_effect(
+                checker,
+                expansion,
+                qe_node,
+                spec.input_schema,
+                &mut payload,
+            )?;
+            payload.insert("quantityEffect".to_owned(), effect);
         }
         if let Some(sr) = spec.sync_rule {
             payload.insert("synchronousRule".to_owned(), sr);

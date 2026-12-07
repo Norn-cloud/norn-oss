@@ -58,9 +58,9 @@
       "origin": "atlas-2026-11-11"
     },
     {
-      "id": "egypt-eta-invoice-v1",
-      "name": "Egypt ETA eInvoice document type v1.0",
-      "publisher": "Egyptian Tax Authority",
+      "id": "eg-eta-invoice-v1",
+      "name": "EG ETA eInvoice document type v1.0",
+      "publisher": "ETA (EG)",
       "kind": "standard",
       "domains": [
         "einvoicing-tax"
@@ -115,15 +115,15 @@
       },
       "priority": {
         "sapParity": "P1",
-        "reason": "Statutory e-invoicing in Egypt."
+        "reason": "Statutory e-invoicing in EG."
       },
       "notes": "The official API documents jsonSchema/xmlSchema fields. This records that acquisition route, not a downloaded schema. Credit/debit notes and export types are separate document versions in the Types index; applicable active versions must be discovered, not assumed. Redistribution: unverified.",
       "origin": "catalogue-2026-10-21"
     },
     {
-      "id": "egypt-eta-receipt-v1-2",
-      "name": "Egypt ETA eReceipt and return receipt v1.2",
-      "publisher": "Egyptian Tax Authority",
+      "id": "eg-eta-receipt-v1-2",
+      "name": "EG ETA eReceipt and return receipt v1.2",
+      "publisher": "ETA (EG)",
       "kind": "standard",
       "domains": [
         "einvoicing-tax"
@@ -176,15 +176,15 @@
       },
       "priority": {
         "sapParity": "P1",
-        "reason": "Statutory e-receipts for retail sales in Egypt."
+        "reason": "Statutory e-receipts for retail sales in EG."
       },
       "notes": "Get Receipt returns source JSON; that business document is not a reusable schema corpus. Receipt reference HTML is not admitted as source payload. Retail-specific variants are catalogued separately. Redistribution: unverified.",
       "origin": "catalogue-2026-10-21"
     },
     {
-      "id": "egypt-eta-retail-receipt-v1-2",
-      "name": "Egypt ETA retail receipt and retail return receipt v1.2",
-      "publisher": "Egyptian Tax Authority",
+      "id": "eg-eta-retail-receipt-v1-2",
+      "name": "EG ETA retail receipt and retail return receipt v1.2",
+      "publisher": "ETA (EG)",
       "kind": "standard",
       "domains": [
         "einvoicing-tax"
@@ -236,9 +236,9 @@
       },
       "priority": {
         "sapParity": "P1",
-        "reason": "Statutory e-receipts for retail sales in Egypt."
+        "reason": "Statutory e-receipts for retail sales in EG."
       },
-      "notes": "Applicability is a taxpayer/profile decision still to verify; cataloguing this variant does not assert it is mandatory for every Egyptian retailer. Redistribution: unverified.",
+      "notes": "Applicability is a taxpayer/profile decision still to verify; cataloguing this variant does not assert it is mandatory for every retailer in EG. Redistribution: unverified.",
       "origin": "catalogue-2026-10-21"
     },
     {

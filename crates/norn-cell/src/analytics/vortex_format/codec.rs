@@ -1,9 +1,13 @@
-//! Adaptive columnar compression codecs (Plain, RLE, Dictionary, `BitPacked`)
-//! for `VTXF` Vortex column chunks.
+//! Adaptive columnar compression codecs (Plain, RLE, Dictionary, `BitPacked`,
+//! Prefix) for `VTXF` Vortex column chunks.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use super::bitpack::{
+    add_i128_u128, bits_needed_u64, bits_needed_u128, pack_bits_u64, pack_bits_u128,
+    pack_validity_bitmap, unpack_bits_u64, unpack_bits_u128, unpack_validity_bitmap,
+};
 use super::{VortexColumnData, VortexColumnType, VortexEncoding, VortexError};
 
 pub(super) fn encode_column_chunk(
@@ -52,6 +56,24 @@ pub(super) fn decode_column_chunk(
     row_count: usize,
     null_count: u64,
 ) -> Result<VortexColumnData, VortexError> {
+    decode_column_chunk_bounded(
+        slice,
+        column_type,
+        encoding,
+        row_count,
+        null_count,
+        usize::MAX,
+    )
+}
+
+pub(super) fn decode_column_chunk_bounded(
+    slice: &[u8],
+    column_type: &VortexColumnType,
+    encoding: VortexEncoding,
+    row_count: usize,
+    null_count: u64,
+    text_budget: usize,
+) -> Result<VortexColumnData, VortexError> {
     let mut cursor = Cursor::new(slice);
     let validity = if null_count > 0 {
         let bitmap = cursor.take(row_count.div_ceil(8))?;
@@ -63,10 +85,17 @@ pub(super) fn decode_column_chunk(
         Some(bits) => bits.iter().filter(|&&v| v).count(),
         None => row_count,
     };
+    let actual_nulls = u64::try_from(row_count.saturating_sub(present_count))
+        .map_err(|_err| VortexError::CorruptContainer("null count overflow".to_owned()))?;
+    if actual_nulls != null_count {
+        return Err(VortexError::CorruptContainer(
+            "validity bitmap null count mismatch".to_owned(),
+        ));
+    }
 
     match column_type {
         VortexColumnType::Utf8 => {
-            let present = decode_utf8_values(&mut cursor, encoding, present_count)?;
+            let present = decode_utf8_values(&mut cursor, encoding, present_count, text_budget)?;
             Ok(VortexColumnData::Utf8(merge_nulls(
                 validity.as_deref(),
                 present,
@@ -124,95 +153,35 @@ pub(super) fn decode_column_chunk(
     }
 }
 
-fn pack_validity_bitmap(is_valid: &[bool]) -> Vec<u8> {
-    let mut bitmap = vec![0_u8; is_valid.len().div_ceil(8)];
-    for (idx, &valid) in is_valid.iter().enumerate() {
-        if valid {
-            let byte_idx = idx.div_euclid(8);
-            let bit_idx = idx.rem_euclid(8);
-            if let Some(slot) = bitmap.get_mut(byte_idx) {
-                *slot |= 1_u8.wrapping_shl(u32::try_from(bit_idx).unwrap_or(0));
-            }
+fn write_varint(out: &mut Vec<u8>, value: usize) -> Result<(), VortexError> {
+    let mut remaining = u64::try_from(value)
+        .map_err(|_err| VortexError::CorruptContainer("varint length overflow".to_owned()))?;
+    loop {
+        let low = u8::try_from(remaining & 0x7F).unwrap_or(0);
+        remaining = remaining.wrapping_shr(7);
+        if remaining == 0 {
+            out.push(low);
+            return Ok(());
         }
+        out.push(low | 0x80);
     }
-    bitmap
 }
 
-fn unpack_validity_bitmap(slice: &[u8], row_count: usize) -> Result<Vec<bool>, VortexError> {
-    if slice.len() < row_count.div_ceil(8) {
-        return Err(VortexError::CorruptContainer(
-            "truncated null validity bitmap".to_owned(),
-        ));
-    }
-    let mut out = Vec::with_capacity(row_count);
-    for idx in 0..row_count {
-        let byte = slice.get(idx.div_euclid(8)).copied().unwrap_or(0);
-        let mask = 1_u8.wrapping_shl(u32::try_from(idx.rem_euclid(8)).unwrap_or(0));
-        out.push((byte & mask) != 0);
-    }
-    Ok(out)
-}
-
-fn pack_bits_u64(values: &[u64], bit_width: u8) -> Vec<u8> {
-    if values.is_empty() || bit_width == 0 {
-        return Vec::new();
-    }
-    let width = usize::from(bit_width);
-    let mut out = vec![0_u8; values.len().saturating_mul(width).div_ceil(8)];
-    let mut cursor = 0_usize;
-    for &value in values {
-        for bit in 0..width {
-            if (value.wrapping_shr(u32::try_from(bit).unwrap_or(0)) & 1) != 0
-                && let Some(slot) = out.get_mut(cursor.div_euclid(8))
-            {
-                *slot |= 1_u8.wrapping_shl(u32::try_from(cursor.rem_euclid(8)).unwrap_or(0));
-            }
-            cursor = cursor.saturating_add(1);
+fn read_varint(cursor: &mut Cursor<'_>) -> Result<usize, VortexError> {
+    let mut result = 0_u64;
+    let mut shift = 0_u32;
+    loop {
+        let byte = cursor.read_u8()?;
+        if shift >= 64 || (shift == 63 && (byte & 0x7F) > 1) {
+            return Err(VortexError::CorruptContainer("varint overflow".to_owned()));
         }
-    }
-    out
-}
-
-fn unpack_bits_u64(slice: &[u8], count: usize, bit_width: u8) -> Result<Vec<u64>, VortexError> {
-    if bit_width > 64 {
-        return Err(VortexError::CorruptContainer(
-            "bit-packed width exceeds 64 bits".to_owned(),
-        ));
-    }
-    if count == 0 || bit_width == 0 {
-        return Ok(vec![0_u64; count]);
-    }
-    let width = usize::from(bit_width);
-    let total_bits = count
-        .checked_mul(width)
-        .ok_or_else(|| VortexError::CorruptContainer("bit count overflow".to_owned()))?;
-    if slice.len() < total_bits.div_ceil(8) {
-        return Err(VortexError::CorruptContainer(
-            "truncated bit-packed payload".to_owned(),
-        ));
-    }
-    let mut out = Vec::with_capacity(count);
-    let mut cursor = 0_usize;
-    for _ in 0..count {
-        let mut value = 0_u64;
-        for bit in 0..width {
-            let byte = slice.get(cursor.div_euclid(8)).copied().unwrap_or(0);
-            let mask = 1_u8.wrapping_shl(u32::try_from(cursor.rem_euclid(8)).unwrap_or(0));
-            if (byte & mask) != 0 {
-                value |= 1_u64.wrapping_shl(u32::try_from(bit).unwrap_or(0));
-            }
-            cursor = cursor.saturating_add(1);
+        result |= u64::from(byte & 0x7F).wrapping_shl(shift);
+        if (byte & 0x80) == 0 {
+            return usize::try_from(result).map_err(|_err| {
+                VortexError::CorruptContainer("varint length overflow".to_owned())
+            });
         }
-        out.push(value);
-    }
-    Ok(out)
-}
-
-fn bits_needed_u64(max_value: u64) -> u8 {
-    if max_value == 0 {
-        0
-    } else {
-        u8::try_from(64_u32.saturating_sub(max_value.leading_zeros())).unwrap_or(64)
+        shift = shift.saturating_add(7);
     }
 }
 
@@ -270,10 +239,72 @@ fn collect_runs<T: Copy + Eq>(values: &[T]) -> Vec<(T, u32)> {
     runs
 }
 
+fn common_prefix_len(left: &[u8], right: &[u8]) -> usize {
+    left.iter()
+        .zip(right.iter())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+fn common_suffix_len(values: &[&String]) -> usize {
+    let Some(first) = values.first().map(|value| value.as_bytes()) else {
+        return 0;
+    };
+    let mut suffix = first.len();
+    for value in values.iter().skip(1) {
+        let bytes = value.as_bytes();
+        suffix = first
+            .iter()
+            .rev()
+            .zip(bytes.iter().rev())
+            .take(suffix)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if suffix == 0 {
+            break;
+        }
+    }
+    suffix
+}
+
+fn encode_prefix_utf8(values: &[&String]) -> Result<Vec<u8>, VortexError> {
+    let suffix_len = common_suffix_len(values);
+    let suffix = values
+        .first()
+        .and_then(|first| {
+            let bytes = first.as_bytes();
+            bytes.get(bytes.len().saturating_sub(suffix_len)..)
+        })
+        .unwrap_or_default();
+    let mut encoded = Vec::new();
+    write_varint(&mut encoded, suffix.len())?;
+    encoded.extend_from_slice(suffix);
+    let mut prev: &[u8] = &[];
+    for value in values {
+        let bytes = value.as_bytes();
+        let body = bytes
+            .get(..bytes.len().saturating_sub(suffix_len))
+            .unwrap_or_default();
+        let shared = common_prefix_len(prev, body);
+        let rest = body.get(shared..).unwrap_or_default();
+        write_varint(&mut encoded, shared)?;
+        write_varint(&mut encoded, rest.len())?;
+        encoded.extend_from_slice(rest);
+        prev = body;
+    }
+    Ok(encoded)
+}
+
 fn encode_utf8_values(
     values: &[&String],
     out: &mut Vec<u8>,
 ) -> Result<VortexEncoding, VortexError> {
+    if values.is_empty() {
+        return Ok(VortexEncoding::Plain);
+    }
+    let plain_bytes = values.iter().fold(0_usize, |acc, val| {
+        acc.saturating_add(4).saturating_add(val.len())
+    });
     let mut dict: BTreeMap<&str, u64> = BTreeMap::new();
     let mut unique: Vec<&str> = Vec::new();
     for val in values {
@@ -285,13 +316,32 @@ fn encode_utf8_values(
             unique.push(key);
         }
     }
-    if !values.is_empty() && unique.len().saturating_mul(2) <= values.len() {
+    let dict_candidate = if unique.len().saturating_mul(2) <= values.len() {
+        let bit_width = bits_needed_u64(u64::try_from(unique.len().saturating_sub(1)).unwrap_or(0));
+        let dict_entries_bytes = unique.iter().fold(0_usize, |acc, entry| {
+            acc.saturating_add(4).saturating_add(entry.len())
+        });
+        let packed_bytes = values
+            .len()
+            .saturating_mul(usize::from(bit_width))
+            .div_ceil(8);
+        let dict_bytes = 5_usize
+            .saturating_add(dict_entries_bytes)
+            .saturating_add(packed_bytes);
+        Some((dict_bytes, bit_width))
+    } else {
+        None
+    };
+    let prefix_payload = encode_prefix_utf8(values)?;
+    if let Some((dict_bytes, bit_width)) = dict_candidate
+        && dict_bytes <= prefix_payload.len()
+        && dict_bytes < plain_bytes
+    {
         write_u32_le(out, unique.len())?;
         for entry in &unique {
             write_u32_le(out, entry.len())?;
             out.extend_from_slice(entry.as_bytes());
         }
-        let bit_width = bits_needed_u64(u64::try_from(unique.len().saturating_sub(1)).unwrap_or(0));
         out.push(bit_width);
         let codes: Vec<u64> = values
             .iter()
@@ -300,6 +350,10 @@ fn encode_utf8_values(
         out.extend_from_slice(&pack_bits_u64(&codes, bit_width));
         return Ok(VortexEncoding::Dictionary);
     }
+    if prefix_payload.len() < plain_bytes {
+        out.extend_from_slice(&prefix_payload);
+        return Ok(VortexEncoding::Prefix);
+    }
     for val in values {
         write_u32_le(out, val.len())?;
         out.extend_from_slice(val.as_bytes());
@@ -307,16 +361,7 @@ fn encode_utf8_values(
     Ok(VortexEncoding::Plain)
 }
 
-fn encode_i128_values(values: &[i128], out: &mut Vec<u8>) -> Result<VortexEncoding, VortexError> {
-    let runs = collect_runs(values);
-    if !values.is_empty() && runs.len().saturating_mul(2) <= values.len() {
-        write_u32_le(out, runs.len())?;
-        for (val, count) in runs {
-            out.extend_from_slice(&val.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-        }
-        return Ok(VortexEncoding::Rle);
-    }
+fn build_i128_dict(values: &[i128]) -> Result<(BTreeMap<i128, u64>, Vec<i128>), VortexError> {
     let mut dict: BTreeMap<i128, u64> = BTreeMap::new();
     let mut unique: Vec<i128> = Vec::new();
     for &val in values {
@@ -327,29 +372,108 @@ fn encode_i128_values(values: &[i128], out: &mut Vec<u8>) -> Result<VortexEncodi
             unique.push(val);
         }
     }
-    if !values.is_empty() && unique.len().saturating_mul(2) <= values.len() {
-        write_u32_le(out, unique.len())?;
-        for &entry in &unique {
-            out.extend_from_slice(&entry.to_le_bytes());
-        }
+    Ok((dict, unique))
+}
+
+fn write_i128_dict(
+    values: &[i128],
+    dict: &BTreeMap<i128, u64>,
+    unique: &[i128],
+    bit_width: u8,
+    out: &mut Vec<u8>,
+) -> Result<(), VortexError> {
+    write_u32_le(out, unique.len())?;
+    for &entry in unique {
+        out.extend_from_slice(&entry.to_le_bytes());
+    }
+    out.push(bit_width);
+    let codes: Vec<u64> = values
+        .iter()
+        .map(|v| dict.get(v).copied().unwrap_or(0))
+        .collect();
+    out.extend_from_slice(&pack_bits_u64(&codes, bit_width));
+    Ok(())
+}
+
+fn encode_i128_values(values: &[i128], out: &mut Vec<u8>) -> Result<VortexEncoding, VortexError> {
+    let Some((&min_v, &max_v)) = values.iter().min().zip(values.iter().max()) else {
+        return Ok(VortexEncoding::Plain);
+    };
+    let plain_bytes = values.len().saturating_mul(16);
+    let runs = collect_runs(values);
+    let rle_bytes = 4_usize.saturating_add(runs.len().saturating_mul(20));
+    let bp_width = bits_needed_u128(max_v.abs_diff(min_v));
+    let bp_bytes = 17_usize.saturating_add(
+        values
+            .len()
+            .saturating_mul(usize::from(bp_width))
+            .div_ceil(8),
+    );
+
+    let (dict, unique) = build_i128_dict(values)?;
+    let dict_candidate = (unique.len().saturating_mul(2) <= values.len()).then(|| {
         let bit_width = bits_needed_u64(u64::try_from(unique.len().saturating_sub(1)).unwrap_or(0));
-        out.push(bit_width);
-        let codes: Vec<u64> = values
-            .iter()
-            .map(|v| dict.get(v).copied().unwrap_or(0))
-            .collect();
-        out.extend_from_slice(&pack_bits_u64(&codes, bit_width));
-        return Ok(VortexEncoding::Dictionary);
+        let dict_bytes = 5_usize
+            .saturating_add(unique.len().saturating_mul(16))
+            .saturating_add(
+                values
+                    .len()
+                    .saturating_mul(usize::from(bit_width))
+                    .div_ceil(8),
+            );
+        (dict_bytes, bit_width)
+    });
+
+    let mut best_encoding = VortexEncoding::Plain;
+    let mut best_bytes = plain_bytes;
+    if rle_bytes < best_bytes {
+        best_encoding = VortexEncoding::Rle;
+        best_bytes = rle_bytes;
     }
-    for &val in values {
-        out.extend_from_slice(&val.to_le_bytes());
+    if let Some((dict_bytes, _)) = dict_candidate
+        && dict_bytes < best_bytes
+    {
+        best_encoding = VortexEncoding::Dictionary;
+        best_bytes = dict_bytes;
     }
-    Ok(VortexEncoding::Plain)
+    if bp_bytes < best_bytes {
+        best_encoding = VortexEncoding::BitPacked;
+    }
+
+    match best_encoding {
+        VortexEncoding::Rle => {
+            write_u32_le(out, runs.len())?;
+            for (val, count) in runs {
+                out.extend_from_slice(&val.to_le_bytes());
+                out.extend_from_slice(&count.to_le_bytes());
+            }
+            Ok(VortexEncoding::Rle)
+        }
+        VortexEncoding::Dictionary => {
+            let bit_width = dict_candidate.map_or(0, |(_, bw)| bw);
+            write_i128_dict(values, &dict, &unique, bit_width, out)?;
+            Ok(VortexEncoding::Dictionary)
+        }
+        VortexEncoding::BitPacked => {
+            out.extend_from_slice(&min_v.to_le_bytes());
+            out.push(bp_width);
+            let deltas: Vec<u128> = values.iter().map(|&v| v.abs_diff(min_v)).collect();
+            out.extend_from_slice(&pack_bits_u128(&deltas, bp_width));
+            Ok(VortexEncoding::BitPacked)
+        }
+        VortexEncoding::Plain | VortexEncoding::Prefix => {
+            for &val in values {
+                out.extend_from_slice(&val.to_le_bytes());
+            }
+            Ok(VortexEncoding::Plain)
+        }
+    }
 }
 
 fn encode_bool_values(values: &[bool], out: &mut Vec<u8>) -> Result<VortexEncoding, VortexError> {
     let runs = collect_runs(values);
-    if !values.is_empty() && runs.len().saturating_mul(5) < values.len().div_ceil(8) {
+    let rle_bytes = 4_usize.saturating_add(runs.len().saturating_mul(5));
+    if !values.is_empty() && rle_bytes < values.len().div_ceil(8) {
         write_u32_le(out, runs.len())?;
         for (val, count) in runs {
             out.push(u8::from(val));
@@ -362,24 +486,45 @@ fn encode_bool_values(values: &[bool], out: &mut Vec<u8>) -> Result<VortexEncodi
 }
 
 fn encode_i64_values(values: &[i64], out: &mut Vec<u8>) -> Result<VortexEncoding, VortexError> {
+    if values.is_empty() {
+        return Ok(VortexEncoding::Plain);
+    }
+    let plain_bytes = values.len().saturating_mul(8);
     let runs = collect_runs(values);
-    if !values.is_empty() && runs.len().saturating_mul(2) <= values.len() {
+    let rle_bytes = 4_usize.saturating_add(runs.len().saturating_mul(12));
+    let bitpacked = values
+        .iter()
+        .min()
+        .zip(values.iter().max())
+        .and_then(|(&min_v, &max_v)| {
+            let bit_width = bits_needed_u64(max_v.abs_diff(min_v));
+            (bit_width < 64).then(|| {
+                let bp_bytes = 9_usize.saturating_add(
+                    values
+                        .len()
+                        .saturating_mul(usize::from(bit_width))
+                        .div_ceil(8),
+                );
+                (bp_bytes, min_v, bit_width)
+            })
+        });
+    if let Some((bp_bytes, min_v, bit_width)) = bitpacked
+        && bp_bytes <= rle_bytes
+        && bp_bytes < plain_bytes
+    {
+        out.extend_from_slice(&min_v.to_le_bytes());
+        out.push(bit_width);
+        let deltas: Vec<u64> = values.iter().map(|&v| v.abs_diff(min_v)).collect();
+        out.extend_from_slice(&pack_bits_u64(&deltas, bit_width));
+        return Ok(VortexEncoding::BitPacked);
+    }
+    if rle_bytes < plain_bytes {
         write_u32_le(out, runs.len())?;
         for (val, count) in runs {
             out.extend_from_slice(&val.to_le_bytes());
             out.extend_from_slice(&count.to_le_bytes());
         }
         return Ok(VortexEncoding::Rle);
-    }
-    if let (Some(&min_v), Some(&max_v)) = (values.iter().min(), values.iter().max()) {
-        let bit_width = bits_needed_u64(max_v.abs_diff(min_v));
-        if bit_width < 64 {
-            out.extend_from_slice(&min_v.to_le_bytes());
-            out.push(bit_width);
-            let deltas: Vec<u64> = values.iter().map(|&v| v.abs_diff(min_v)).collect();
-            out.extend_from_slice(&pack_bits_u64(&deltas, bit_width));
-            return Ok(VortexEncoding::BitPacked);
-        }
     }
     for &val in values {
         out.extend_from_slice(&val.to_le_bytes());
@@ -388,24 +533,45 @@ fn encode_i64_values(values: &[i64], out: &mut Vec<u8>) -> Result<VortexEncoding
 }
 
 fn encode_u64_values(values: &[u64], out: &mut Vec<u8>) -> Result<VortexEncoding, VortexError> {
+    if values.is_empty() {
+        return Ok(VortexEncoding::Plain);
+    }
+    let plain_bytes = values.len().saturating_mul(8);
     let runs = collect_runs(values);
-    if !values.is_empty() && runs.len().saturating_mul(2) <= values.len() {
+    let rle_bytes = 4_usize.saturating_add(runs.len().saturating_mul(12));
+    let bitpacked = values
+        .iter()
+        .min()
+        .zip(values.iter().max())
+        .and_then(|(&min_v, &max_v)| {
+            let bit_width = bits_needed_u64(max_v.saturating_sub(min_v));
+            (bit_width < 64).then(|| {
+                let bp_bytes = 9_usize.saturating_add(
+                    values
+                        .len()
+                        .saturating_mul(usize::from(bit_width))
+                        .div_ceil(8),
+                );
+                (bp_bytes, min_v, bit_width)
+            })
+        });
+    if let Some((bp_bytes, min_v, bit_width)) = bitpacked
+        && bp_bytes <= rle_bytes
+        && bp_bytes < plain_bytes
+    {
+        out.extend_from_slice(&min_v.to_le_bytes());
+        out.push(bit_width);
+        let deltas: Vec<u64> = values.iter().map(|&v| v.saturating_sub(min_v)).collect();
+        out.extend_from_slice(&pack_bits_u64(&deltas, bit_width));
+        return Ok(VortexEncoding::BitPacked);
+    }
+    if rle_bytes < plain_bytes {
         write_u32_le(out, runs.len())?;
         for (val, count) in runs {
             out.extend_from_slice(&val.to_le_bytes());
             out.extend_from_slice(&count.to_le_bytes());
         }
         return Ok(VortexEncoding::Rle);
-    }
-    if let (Some(&min_v), Some(&max_v)) = (values.iter().min(), values.iter().max()) {
-        let bit_width = bits_needed_u64(max_v.saturating_sub(min_v));
-        if bit_width < 64 {
-            out.extend_from_slice(&min_v.to_le_bytes());
-            out.push(bit_width);
-            let deltas: Vec<u64> = values.iter().map(|&v| v.saturating_sub(min_v)).collect();
-            out.extend_from_slice(&pack_bits_u64(&deltas, bit_width));
-            return Ok(VortexEncoding::BitPacked);
-        }
     }
     for &val in values {
         out.extend_from_slice(&val.to_le_bytes());
@@ -524,14 +690,29 @@ fn decode_runs<'a, T: Copy>(
 ) -> Result<Vec<T>, VortexError> {
     let run_count = usize::try_from(cursor.read_u32()?)
         .map_err(|_err| VortexError::CorruptContainer("run count overflow".to_owned()))?;
+    if run_count > count {
+        return Err(VortexError::CorruptContainer(
+            "run count exceeds row count".to_owned(),
+        ));
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..run_count {
         let value = read_item(cursor)?;
         let len = usize::try_from(cursor.read_u32()?)
             .map_err(|_err| VortexError::CorruptContainer("run length".to_owned()))?;
+        if len == 0 || len > count.saturating_sub(out.len()) {
+            return Err(VortexError::CorruptContainer(
+                "invalid run length".to_owned(),
+            ));
+        }
         for _ in 0..len {
             out.push(value);
         }
+    }
+    if out.len() != count {
+        return Err(VortexError::CorruptContainer(
+            "decoded run count does not match row count".to_owned(),
+        ));
     }
     Ok(out)
 }
@@ -540,9 +721,15 @@ fn decode_dict<'a, T: Clone>(
     cursor: &mut Cursor<'a>,
     count: usize,
     mut read_entry: impl FnMut(&mut Cursor<'a>) -> Result<T, VortexError>,
+    mut charge: impl FnMut(&T) -> Result<(), VortexError>,
 ) -> Result<Vec<T>, VortexError> {
     let dict_len = usize::try_from(cursor.read_u32()?)
         .map_err(|_err| VortexError::CorruptContainer("dictionary length".to_owned()))?;
+    if dict_len > count || dict_len > cursor.remaining().len() {
+        return Err(VortexError::CorruptContainer(
+            "invalid dictionary length".to_owned(),
+        ));
+    }
     let mut dict = Vec::with_capacity(dict_len);
     for _ in 0..dict_len {
         dict.push(read_entry(cursor)?);
@@ -554,9 +741,11 @@ fn decode_dict<'a, T: Clone>(
         .map(|code| {
             let idx = usize::try_from(code)
                 .map_err(|_err| VortexError::CorruptContainer("dictionary code".to_owned()))?;
-            dict.get(idx).cloned().ok_or_else(|| {
+            let value = dict.get(idx).ok_or_else(|| {
                 VortexError::CorruptContainer("dictionary code out of bounds".to_owned())
-            })
+            })?;
+            charge(value)?;
+            Ok(value.clone())
         })
         .collect()
 }
@@ -569,14 +758,80 @@ fn read_utf8(cursor: &mut Cursor<'_>) -> Result<String, VortexError> {
         .map_err(|err| VortexError::CorruptContainer(format!("invalid UTF-8: {err}")))
 }
 
+fn decode_prefix_utf8(
+    cursor: &mut Cursor<'_>,
+    count: usize,
+    mut bytes: usize,
+) -> Result<Vec<String>, VortexError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let suffix_len = read_varint(cursor)?;
+    let suffix = cursor.take(suffix_len)?;
+    if count > cursor.remaining().len().div_euclid(2) {
+        return Err(VortexError::CorruptContainer(
+            "truncated prefix-encoded UTF-8 chunk".to_owned(),
+        ));
+    }
+    let mut prev = Vec::new();
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let shared = read_varint(cursor)?;
+        let rest_len = read_varint(cursor)?;
+        if shared > prev.len() {
+            return Err(VortexError::CorruptContainer(
+                "prefix length exceeds previous string".to_owned(),
+            ));
+        }
+        let rest = cursor.take(rest_len)?;
+        let full_len = shared
+            .checked_add(rest_len)
+            .and_then(|len| len.checked_add(suffix.len()))
+            .ok_or_else(|| VortexError::CorruptContainer("string length overflow".to_owned()))?;
+        bytes = bytes.checked_sub(full_len).ok_or_else(|| {
+            VortexError::CorruptContainer("decoded text exceeds the scan budget".to_owned())
+        })?;
+        prev.truncate(shared);
+        prev.extend_from_slice(rest);
+        let value = if suffix.is_empty() {
+            std::str::from_utf8(&prev)
+                .map_err(|err| VortexError::CorruptContainer(format!("invalid UTF-8: {err}")))?
+                .to_owned()
+        } else {
+            let mut full = Vec::with_capacity(full_len);
+            full.extend_from_slice(&prev);
+            full.extend_from_slice(suffix);
+            String::from_utf8(full)
+                .map_err(|err| VortexError::CorruptContainer(format!("invalid UTF-8: {err}")))?
+        };
+        out.push(value);
+    }
+    Ok(out)
+}
+
 fn decode_utf8_values(
     cursor: &mut Cursor<'_>,
     encoding: VortexEncoding,
     count: usize,
+    mut bytes: usize,
 ) -> Result<Vec<String>, VortexError> {
     match encoding {
-        VortexEncoding::Plain => (0..count).map(|_| read_utf8(cursor)).collect(),
-        VortexEncoding::Dictionary => decode_dict(cursor, count, read_utf8),
+        VortexEncoding::Plain => (0..count)
+            .map(|_| {
+                let value = read_utf8(cursor)?;
+                bytes = bytes.checked_sub(value.len()).ok_or_else(|| {
+                    VortexError::CorruptContainer("decoded text exceeds the scan budget".to_owned())
+                })?;
+                Ok(value)
+            })
+            .collect(),
+        VortexEncoding::Dictionary => decode_dict(cursor, count, read_utf8, |value| {
+            bytes = bytes.checked_sub(value.len()).ok_or_else(|| {
+                VortexError::CorruptContainer("decoded text exceeds the scan budget".to_owned())
+            })?;
+            Ok(())
+        }),
+        VortexEncoding::Prefix => decode_prefix_utf8(cursor, count, bytes),
         VortexEncoding::Rle | VortexEncoding::BitPacked => Err(VortexError::CorruptContainer(
             "unsupported encoding for UTF-8 column".to_owned(),
         )),
@@ -591,8 +846,17 @@ fn decode_i128_values(
     match encoding {
         VortexEncoding::Plain => (0..count).map(|_| cursor.read_i128()).collect(),
         VortexEncoding::Rle => decode_runs(cursor, count, Cursor::read_i128),
-        VortexEncoding::Dictionary => decode_dict(cursor, count, Cursor::read_i128),
-        VortexEncoding::BitPacked => Err(VortexError::CorruptContainer(
+        VortexEncoding::Dictionary => decode_dict(cursor, count, Cursor::read_i128, |_| Ok(())),
+        VortexEncoding::BitPacked => {
+            let min_v = cursor.read_i128()?;
+            let bit_width = cursor.read_u8()?;
+            let deltas = unpack_bits_u128(cursor.remaining(), count, bit_width)?;
+            deltas
+                .into_iter()
+                .map(|delta| add_i128_u128(min_v, delta))
+                .collect()
+        }
+        VortexEncoding::Prefix => Err(VortexError::CorruptContainer(
             "unsupported encoding for Decimal128 column".to_owned(),
         )),
     }
@@ -609,7 +873,7 @@ fn decode_bool_values(
             unpack_validity_bitmap(bytes, count)
         }
         VortexEncoding::Rle => decode_runs(cursor, count, |cur| Ok(cur.read_u8()? != 0)),
-        VortexEncoding::Dictionary | VortexEncoding::BitPacked => Err(
+        VortexEncoding::Dictionary | VortexEncoding::BitPacked | VortexEncoding::Prefix => Err(
             VortexError::CorruptContainer("unsupported encoding for Boolean column".to_owned()),
         ),
     }
@@ -641,7 +905,7 @@ fn decode_i64_values(
                 })
                 .collect()
         }
-        VortexEncoding::Dictionary => Err(VortexError::CorruptContainer(
+        VortexEncoding::Dictionary | VortexEncoding::Prefix => Err(VortexError::CorruptContainer(
             "unsupported encoding for Int64 column".to_owned(),
         )),
     }
@@ -668,7 +932,7 @@ fn decode_u64_values(
                 })
                 .collect()
         }
-        VortexEncoding::Dictionary => Err(VortexError::CorruptContainer(
+        VortexEncoding::Dictionary | VortexEncoding::Prefix => Err(VortexError::CorruptContainer(
             "unsupported encoding for UInt64 column".to_owned(),
         )),
     }

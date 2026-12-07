@@ -20,7 +20,7 @@ pub(super) fn run_upload_step(
             &scope,
             step.actor.as_ref(),
             (&step.file_name, &step.content_type, &step.sha256),
-            || read_upload_fixture(&step.fixture, &scenario.source_path),
+            || read_upload_fixture(&step.fixture, &scenario.source.path),
         )
         .and_then(|kept| match &step.ingest {
             None => Ok(norn_ir::runtime_object! {

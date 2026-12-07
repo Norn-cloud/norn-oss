@@ -34,7 +34,10 @@ pub(crate) use dev_server::{DevArgs, execute_dev};
 pub(crate) use perform::{PerformArgs, execute_perform};
 pub(crate) use scenario::{TestArgs, execute_test, execute_test_confined};
 
-use self::pack::{LoadedPacks, PackInput, PackLoadError, load_packs_bounded};
+use self::pack::{
+    LoadedBaseLayers, LoadedPacks, PackInput, PackLoadError, load_app_layer_bounded,
+    load_base_layers_bounded, load_packs_bounded,
+};
 
 /// Startup failure distinguishing refusal/diagnostics (exit `1`) from usage/IO (exit `2`).
 #[derive(Clone)]
@@ -156,6 +159,43 @@ fn open_scenario_cell(
     Ok(cell)
 }
 
+fn validate_boot_scope(org: &str, env: &str) -> Result<(), BootFailure> {
+    if org.trim().is_empty() || env.trim().is_empty() {
+        return Err(BootFailure::Io(
+            "--org and --env must be non-empty scope identifiers".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn map_pack_error(err: PackLoadError) -> BootFailure {
+    match err {
+        PackLoadError::Diagnostics(doc) => BootFailure::Refused(doc),
+        PackLoadError::Io(msg) => BootFailure::Io(msg),
+    }
+}
+
+fn load_boot_base_layers(
+    org: &str,
+    env: &str,
+    base_paths: &[PathBuf],
+    boundary_root: Option<&Path>,
+) -> Result<LoadedBaseLayers, BootFailure> {
+    validate_boot_scope(org, env)?;
+    load_base_layers_bounded(base_paths, org, env, boundary_root).map_err(map_pack_error)
+}
+
+fn load_boot_app_layer(
+    base: &LoadedBaseLayers,
+    org: &str,
+    env: &str,
+    app_pack: Option<&PackInput>,
+    boundary_root: Option<&Path>,
+) -> Result<LoadedPacks, BootFailure> {
+    validate_boot_scope(org, env)?;
+    load_app_layer_bounded(base, app_pack, org, env, boundary_root).map_err(map_pack_error)
+}
+
 fn load_boot_packs(
     org: &str,
     env: &str,
@@ -163,15 +203,8 @@ fn load_boot_packs(
     app_pack: Option<&PackInput>,
     boundary_root: Option<&Path>,
 ) -> Result<LoadedPacks, BootFailure> {
-    if org.trim().is_empty() || env.trim().is_empty() {
-        return Err(BootFailure::Io(
-            "--org and --env must be non-empty scope identifiers".to_owned(),
-        ));
-    }
-    load_packs_bounded(base_paths, app_pack, org, env, boundary_root).map_err(|err| match err {
-        PackLoadError::Diagnostics(doc) => BootFailure::Refused(doc),
-        PackLoadError::Io(msg) => BootFailure::Io(msg),
-    })
+    validate_boot_scope(org, env)?;
+    load_packs_bounded(base_paths, app_pack, org, env, boundary_root).map_err(map_pack_error)
 }
 
 fn open_local_cell(

@@ -203,7 +203,7 @@
         "https://www.onetcenter.org/license_db.html"
       ],
       "norn": {
-        "overlap": "US occupations, work activities and skills; US taxonomy is enrichment, not Egypt employment authority.",
+        "overlap": "US occupations, work activities and skills; US taxonomy is enrichment, not employment authority in EG.",
         "concepts": [
           "core.Agent",
           "core.AgentRole",

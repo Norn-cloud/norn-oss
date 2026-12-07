@@ -41,34 +41,17 @@ impl Authorizer for Policy {
     }
     fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
         let actor = request.access.principal().subject_id.as_str();
-        let hidden = actor == "partial"
-            && request.capability == ReadCapability::Values
-            && request.access.resource().id == HIDDEN;
         let resource = request.access.resource().id.as_str();
-        let withheld = match actor {
-            "nopop" => request.capability == ReadCapability::Population && resource == HIDDEN,
-            "noq" => request.capability == ReadCapability::Values && resource == QUARANTINED,
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        let allowed = match actor {
+            "nopop" => !(request.capability == ReadCapability::Population && resource == HIDDEN),
+            "noq" => !(request.capability == ReadCapability::Values && resource == QUARANTINED),
+            "few" => resource == TYPE || FEW.contains(&resource),
+            "reader" => true,
+            "partial" => !(request.capability == ReadCapability::Values && resource == HIDDEN),
             _ => false,
         };
-        if ["nopop", "noq"].contains(&actor) {
-            return if withheld {
-                Err(Refusal::invalid("private policy diagnostic"))
-            } else {
-                Ok(())
-            };
-        }
-        if actor == "few" {
-            return if resource == TYPE || FEW.contains(&resource) {
-                Ok(())
-            } else {
-                Err(Refusal::invalid("private policy diagnostic"))
-            };
-        }
-        if ["reader", "partial"].contains(&actor) && !hidden {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
+        if allowed { Ok(()) } else { deny() }
     }
 }
 
@@ -146,8 +129,7 @@ fn all_pages(
     actor: &str,
     limit: usize,
 ) -> Vec<norn_api::privacy::DisclosedObjectPage> {
-    let mut pages = Vec::new();
-    let mut after: Option<String> = None;
+    let (mut pages, mut after) = (Vec::new(), None::<String>);
     loop {
         let page = get_object_page(
             host,
@@ -200,8 +182,10 @@ fn live_object_routes_keep_refusals_opaque() {
         ("reader", TYPE, QUARANTINED),
         ("reader", "demo.Other", HIDDEN),
     ] {
-        let refused = get(actor, kind, id).unwrap_err();
-        assert_eq!(serde_json::to_value(refused).unwrap(), absent);
+        assert_eq!(
+            serde_json::to_value(get(actor, kind, id).unwrap_err()).unwrap(),
+            absent
+        );
     }
     let page = |query, actor| get_object_page(&host, query, actor, TYPE, None, 10, &Mapping);
     let denied = serde_json::to_string(&page(&local, None).unwrap_err()).unwrap();
@@ -210,9 +194,10 @@ fn live_object_routes_keep_refusals_opaque() {
         ..scope()
     };
     for (query, actor) in [(&local, "stranger"), (&foreign, "reader")] {
-        let listed = page(query, Some(actor)).unwrap_err();
-        let one = get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err();
-        for refused in [listed, one] {
+        for refused in [
+            page(query, Some(actor)).unwrap_err(),
+            get_object(&host, query, Some(actor), TYPE, HIDDEN, &Mapping).unwrap_err(),
+        ] {
             assert_eq!(serde_json::to_string(&refused).unwrap(), denied);
         }
     }
@@ -276,16 +261,11 @@ impl SnapshotWrite {
         let before = store.read().head_commit_seq().expect("head");
         match self.effect {
             WriteEffect::Commit => {
+                let row = put("SYN-INSIDE", 1_000, 900, "2026-07-10T12:00:00Z", "gold");
                 let writes = crate::cell_fixture::writes(
                     physical().key(),
                     query_support::CLOCK + 20_000_000,
-                    vec![put(
-                        "SYN-INSIDE",
-                        1_000,
-                        900,
-                        "2026-07-10T12:00:00Z",
-                        "gold",
-                    )],
+                    vec![row],
                 );
                 store.commit(&writes).expect("commit inside the section");
             }
@@ -331,14 +311,13 @@ fn writes_between_or_inside_snapshot_reads_refuse_the_page() {
                     .unwrap()
                     .records
                     .iter()
-                    .any(|row| row.id == "SYN-INSIDE")
+                    .any(|r| r.id == "SYN-INSIDE")
             );
         }
     }
 }
 
-/// A forwarding wrapper that declares `Revisioned` but inherits the default
-/// `read_cache_revision` (`None`): the declared guarantee is missing.
+/// Forwarding wrapper declaring `Revisioned` without `read_cache_revision`.
 struct NoRevision(NativeEngine);
 impl norn_cell::engine::SqlEngine for NoRevision {
     fn definition_writes<T>(
@@ -347,7 +326,6 @@ impl norn_cell::engine::SqlEngine for NoRevision {
     ) -> Result<T, norn_cell::CellError> {
         self.0.definition_writes(f)
     }
-
     fn execute(
         &self,
         sql: &str,
@@ -374,26 +352,19 @@ impl norn_cell::engine::SqlEngine for NoRevision {
     norn_cell::forward_sql_read_isolation!(0);
 }
 
-/// An engine that declares revisions but returns none refuses the page: a
-/// missing revision is never read as a stable snapshot.
 #[test]
 fn a_revisioned_engine_without_a_revision_refuses_the_page() {
     let (_native, dir) = host();
-    let engine = NoRevision(
-        NativeEngine::open(
-            &dir.path().join("cell.sqlite"),
-            norn_cell::StoreOptions::default(),
-        )
-        .unwrap(),
-    );
+    let opts = norn_cell::StoreOptions::default();
+    let engine = NoRevision(NativeEngine::open(&dir.path().join("cell.sqlite"), opts).unwrap());
     let store = CellStore::from_engine(engine, quality_model().0).unwrap();
-    let host = DevHost::from_store(store, physical(), |command| command.payload.clone())
+    let host = DevHost::from_store(store, physical(), |cmd| cmd.payload.clone())
         .unwrap()
         .with_authorizer(Policy);
-    let refused =
+    let r =
         get_object_page(&host, &scope(), Some("reader"), TYPE, None, 100, &Mapping).unwrap_err();
     assert_eq!(
-        (refused.status, refused.code.as_str()),
+        (r.status, r.code.as_str()),
         (503, "object.snapshot_unavailable")
     );
 }

@@ -36,16 +36,17 @@ use serde_json::value::RawValue;
 
 use super::backend::{AnalyticalEngineId, EngineCapabilities, StoreBody};
 use super::{
-    EngineRefusal, EvaluateRequest, EvaluateResponse, ExportRequest, FrontierRequest,
-    FrontierResponse, LandRequest, LandResponse, LineageRequest, LineageResponse, LoadRequest,
-    LoadResponse, MembersRequest, MembersResponse, PageRequest, PageResponse, ProfileRequest,
-    ProfileResponse, SettleRequest, StoreRequest, SyncRequest, TenantId,
+    ColumnarFormat, EngineRefusal, EvaluateRequest, EvaluateResponse, ExportRequest,
+    FrontierRequest, FrontierResponse, LandRequest, LandResponse, LineageRequest, LineageResponse,
+    LoadRequest, LoadResponse, MembersRequest, MembersResponse, PageRequest, PageResponse,
+    ProfileRequest, ProfileResponse, SettleRequest, StoreRequest, SyncRequest, TenantId,
 };
 use catalog::Catalog;
 use scan::Tenant;
 
 pub use attempts::{ATTEMPT_BUSY, ATTEMPT_UNKNOWN};
 pub use cancellation::Cancellation;
+pub(super) use catalog::sha256_file as file_digest;
 
 /// An engine outcome: a typed refusal the cell maps to its own answer.
 pub type Outcome<T> = Result<T, EngineRefusal>;
@@ -306,8 +307,21 @@ impl Engine {
     /// # Errors
     /// `bulk.digest_mismatch`, an unreadable file, or an engine failure.
     pub fn load(&self, request: &LoadRequest, file: &Path) -> Outcome<LoadResponse> {
+        self.load_with_format(request, file, ColumnarFormat::Parquet)
+    }
+
+    /// Load a dataset into the selected columnar format.
+    ///
+    /// # Errors
+    /// As [`Self::load`], or a format encoding failure.
+    pub fn load_with_format(
+        &self,
+        request: &LoadRequest,
+        file: &Path,
+        format: ColumnarFormat,
+    ) -> Outcome<LoadResponse> {
         self.with(&request.tenant, |tenant| {
-            dataset::load(self, tenant, request, file)
+            dataset::load(self, tenant, request, file, format)
         })
     }
 
@@ -320,7 +334,21 @@ impl Engine {
         request: &LandRequest,
         fetch: impl FnOnce(std::fs::File) -> Outcome<()>,
     ) -> Outcome<LandResponse> {
-        landing::land(self, request, fetch)
+        self.land_with_format(request, ColumnarFormat::Parquet, fetch)
+    }
+
+    /// Land a dataset in the given format. Settle and store retain this
+    /// attempt's format, which callers use when constructing the manifest.
+    ///
+    /// # Errors
+    /// As [`Self::land`], or a format encoding failure.
+    pub fn land_with_format(
+        &self,
+        request: &LandRequest,
+        format: ColumnarFormat,
+        fetch: impl FnOnce(std::fs::File) -> Outcome<()>,
+    ) -> Outcome<LandResponse> {
+        landing::land(self, request, format, fetch)
     }
 
     /// MANIFEST-LAWS-1: settle a page of an attempt's residue rows.
@@ -453,3 +481,5 @@ mod tests_bounds;
 #[cfg(test)]
 #[path = "tests_compact.rs"]
 mod tests_compact;
+#[cfg(all(test, feature = "native"))]
+mod tests_vortex;

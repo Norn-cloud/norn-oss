@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::entity_scopes::ScopedView;
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::{MetricDefinition, ObjectTypeDef, QuestionIR};
-use serde_json::json;
 
 use super::*;
 use crate::compute::{Engine as ComputeEngine, QueryContext};
@@ -12,33 +11,19 @@ use crate::{CellError, CellStore, MAIN_WORLD, Model};
 type Fixture = (CellStore, QuestionPlan, TenantId);
 
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
-    let object: ObjectTypeDef = serde_json::from_value(json!({
-        "name": "demo.Order",
-        "properties": [
-            {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}},
-            {"id": "occurred_at", "type": {"kind": "timestamp", "timezone": "utc"}}
-        ]
-    }))?;
-    let entity = serde_json::from_value(json!({
-        "irVersion": "0.1", "artifactId": "demo.Order", "kind": "entity",
-        "namespace": "demo", "name": "demo.Order", "version": "1.0.0",
-        "lifecycle": "active", "scope": {"orgId": "org_demo", "environmentId": "dev"},
-        "dependencies": [], "provenance": {"source": "authoring_sdk"},
-        "payload": {"entityVersion": "2.0", "objectType": object}
-    }))?;
-    let metric: MetricDefinition = serde_json::from_value(json!({
-        "name": "demo.total_amount", "label": "Total amount", "type": "simple",
-        "type_params": {"expr": "amount", "metric_aggregation_params": {
-            "semantic_model": "demo.Order", "agg": "sum", "agg_time_dimension": "occurred_at"}},
-        "x-norn": {"irVersion": "0.1", "additivity": {"kind": "additive"},
-            "timeDimension": {"property": "occurred_at"}, "owner": "finance", "certified": true}
-    }))?;
-    let question: QuestionIR = serde_json::from_value(json!({
-        "irVersion": "0.1", "name": "demo.order_total", "objectSet": "demo.Order",
-        "aggregate": [{"metric": "demo.total_amount"}],
-        "window": {"start": "2026-01-01T00:00:00Z", "end": "2026-12-31T00:00:00Z"},
-        "freshness": {"kind": "live", "maxAgeMs": 5000}, "calendar": "iso_utc"
-    }))?;
+    let object: ObjectTypeDef = serde_json::from_str(
+        r#"{"name":"demo.Order","properties":[{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}},{"id":"occurred_at","type":{"kind":"timestamp","timezone":"utc"}}]}"#,
+    )?;
+    let entity = serde_json::from_str(&format!(
+        r#"{{"irVersion":"0.1","artifactId":"demo.Order","kind":"entity","namespace":"demo","name":"demo.Order","version":"1.0.0","lifecycle":"active","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{{"entityVersion":"2.0","objectType":{}}}}}"#,
+        serde_json::to_string(&object)?
+    ))?;
+    let metric: MetricDefinition = serde_json::from_str(
+        r#"{"name":"demo.total_amount","label":"Total amount","type":"simple","type_params":{"expr":"amount","metric_aggregation_params":{"semantic_model":"demo.Order","agg":"sum","agg_time_dimension":"occurred_at"}},"x-norn":{"irVersion":"0.1","additivity":{"kind":"additive"},"timeDimension":{"property":"occurred_at"},"owner":"finance","certified":true}}"#,
+    )?;
+    let question: QuestionIR = serde_json::from_str(
+        r#"{"irVersion":"0.1","name":"demo.order_total","objectSet":"demo.Order","aggregate":[{"metric":"demo.total_amount"}],"window":{"start":"2026-01-01T00:00:00Z","end":"2026-12-31T00:00:00Z"},"freshness":{"kind":"live","maxAgeMs":5000},"calendar":"iso_utc"}"#,
+    )?;
     let catalog = ScopedView::uniform(&[entity], &BTreeSet::new()).into_catalog();
     let plan = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
         .map_err(|diags| format!("{diags:?}"))?;
@@ -105,45 +90,43 @@ fn an_answer_is_accepted_only_for_the_snapshot_prepared() -> Result<(), Box<dyn 
         f(&mut p);
         p
     };
-    let snapshot = |f: fn(&mut ReadSnapshot)| {
-        let mut p = exact.clone();
-        f(&mut p.snapshot);
-        p
-    };
-    let mirror_field = |f: fn(&mut String, &mut u64, &mut String, &mut String)| {
-        let mut p = exact.clone();
-        if let ReadSnapshot::Mirror {
-            world,
-            frontier,
-            model_pin,
-            schema_pin,
-            ..
-        } = &mut p.snapshot
-        {
-            f(world, frontier, model_pin, schema_pin);
-        }
-        p
-    };
     let stale = [
         edit(|p| p.tenant = TenantId::of_scope("org_other/dev")),
         edit(|p| p.freshness = Freshness::Stale),
         edit(|p| p.freshness = Freshness::Fresh),
-        mirror_field(|world, _, _, _| *world = "branch".into()),
-        mirror_field(|_, frontier, _, _| *frontier = u64::MAX),
-        mirror_field(|_, _, model, _| *model = "another model".into()),
-        mirror_field(|_, _, _, schema| *schema = "another schema".into()),
-        snapshot(|s| {
-            *s = ReadSnapshot::Dataset {
+        edit(|p| {
+            if let ReadSnapshot::Mirror { world, .. } = &mut p.snapshot {
+                *world = "branch".into();
+            }
+        }),
+        edit(|p| {
+            if let ReadSnapshot::Mirror { frontier, .. } = &mut p.snapshot {
+                *frontier = u64::MAX;
+            }
+        }),
+        edit(|p| {
+            if let ReadSnapshot::Mirror { model_pin, .. } = &mut p.snapshot {
+                *model_pin = "another model".into();
+            }
+        }),
+        edit(|p| {
+            if let ReadSnapshot::Mirror { schema_pin, .. } = &mut p.snapshot {
+                *schema_pin = "another schema".into();
+            }
+        }),
+        edit(|p| {
+            p.snapshot = ReadSnapshot::Dataset {
                 table: "demo.Order".into(),
                 load: "load-1".into(),
-            }
+            };
         }),
     ];
     for provenance in stale {
         let prepared = store.analytics_prepare(&plan, context(), &tenant)?;
+        let res = store.analytics_answer(prepared, answer(provenance.clone()));
         assert!(
             matches!(
-                store.analytics_answer(prepared, answer(provenance.clone())),
+                res,
                 Err(CellError::ComputeRefused("core.compute.stale_input"))
             ),
             "{provenance:?}"

@@ -65,83 +65,49 @@ impl Authorizer for Policy {
     }
 }
 
-/// The fixture's types; `shop.RushOrder` extends `shop.Order` and holds no
-/// rows, so a scan of orders can read it without any row of it existing.
 fn types() -> [Value; 3] {
-    [
-        json!({"name": "shop.Order", "properties": [
-            {"id": "amount", "type": {"kind": "decimal", "scale": 2, "additivity": {"kind": "additive"}}}
-        ], "links": [{"id": "customer", "target": "shop.Customer",
-            "cardinality": {"to": "one", "from": "many"}}]}),
-        json!({"name": "shop.Customer", "properties": [{"id": "region", "type": {"kind": "text"}}]}),
-        json!({"name": "shop.RushOrder", "extends": "shop.Order", "properties": []}),
-    ]
+    serde_json::from_str(r#"[{"name":"shop.Order","properties":[{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}],"links":[{"id":"customer","target":"shop.Customer","cardinality":{"to":"one","from":"many"}}]},{"name":"shop.Customer","properties":[{"id":"region","type":{"kind":"text"}}]},{"name":"shop.RushOrder","extends":"shop.Order","properties":[]}]"#).expect("types")
 }
 
 fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": id, "kind": kind,
-        "namespace": "shop", "name": id, "version": "0.1.0", "lifecycle": "draft",
-        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "dependencies": dependencies,
-        "provenance": {"source": "authoring_sdk"}, "payload": payload
-    })
+    let mut doc: Value = serde_json::from_str(r#"{"irVersion":"0.1","namespace":"shop","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"}}"#).expect("art");
+    doc["artifactId"] = json!(id);
+    doc["name"] = json!(id);
+    doc["kind"] = json!(kind);
+    doc["dependencies"] = dependencies;
+    doc["payload"] = payload;
+    doc
 }
 
 fn definitions() -> Vec<Value> {
     let [order, customer, rush] = types();
     let pin = |id: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true});
-    let input = |id: &str, alias: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "alias": alias});
-    let mut documents = vec![
-        artifact(
-            "shop.Order",
-            "entity",
-            json!([]),
-            json!({"entityVersion": "2.0", "objectType": order}),
-        ),
-        artifact(
-            "shop.Customer",
-            "entity",
-            json!([]),
-            json!({"entityVersion": "2.0", "objectType": customer}),
-        ),
+    let view: Value = serde_json::from_str(r#"{"viewVersion":"0.1","viewId":"shop.revenue_by_region","extensions":{"norn.drill/1":"customer"},"inputs":[{"artifactId":"shop.Order","kind":"entity","version":"0.1.0","alias":"order"},{"artifactId":"shop.Customer","kind":"entity","version":"0.1.0","alias":"customer"}],"calc":{"kind":"relational","output":"by_region","nodes":{"order":{"op":"scan","input":"order"},"customer":{"op":"scan","input":"customer"},"joined":{"op":"join","left":"order","right":"customer","on":{"link":{"column":"id","link":"customer"}},"kind":"left","prefix":"c_"},"regional":{"op":"project","input":"joined","columns":[{"name":"id","expression":"input.id"},{"name":"region","expression":"input.c_region ?? \"unknown\""},{"name":"amount","expression":"input.amount"}]},"by_region":{"op":"aggregate","input":"regional","groupBy":[{"column":"region"}],"measures":[{"name":"revenue","fn":"sum","column":"amount"}]}}},"outputSchema":{},"maintenance":"recompute_on_read"}"#).expect("view");
+    let ent = |ty| json!({"entityVersion": "2.0", "objectType": ty});
+    let mut docs = vec![
+        artifact("shop.Order", "entity", json!([]), ent(order)),
+        artifact("shop.Customer", "entity", json!([]), ent(customer)),
         artifact(
             "shop.RushOrder",
             "entity",
             json!([pin("shop.Order")]),
-            json!({"entityVersion": "2.0", "objectType": rush}),
+            ent(rush),
         ),
         artifact(
             TRANSFORM,
             "derived",
             json!([pin("shop.Order"), pin("shop.Customer")]),
-            json!({
-                "viewVersion": "0.1", "viewId": TRANSFORM, "extensions":{"norn.drill/1":"customer"},
-                "inputs": [input("shop.Order", "order"), input("shop.Customer", "customer")],
-                "calc": {"kind": "relational", "output": "by_region", "nodes": {
-                    "order": {"op": "scan", "input": "order"},
-                    "customer": {"op": "scan", "input": "customer"},
-                    "joined": {"op": "join", "left": "order", "right": "customer",
-                        "on": {"link": {"column": "id", "link": "customer"}}, "kind": "left", "prefix": "c_"},
-                    "regional": {"op": "project", "input": "joined", "columns": [
-                        {"name": "id", "expression": "input.id"},
-                        {"name": "region", "expression": "input.c_region ?? \"unknown\""},
-                        {"name": "amount", "expression": "input.amount"}]},
-                    "by_region": {"op": "aggregate", "input": "regional",
-                        "groupBy": [{"column": "region"}],
-                        "measures": [{"name": "revenue", "fn": "sum", "column": "amount"}]}
-                }},
-                "outputSchema": {}, "maintenance": "recompute_on_read"
-            }),
+            view,
         ),
     ];
-    let mut stored = documents.last().expect("transform").clone();
+    let mut stored = docs.last().expect("transform").clone();
     stored["artifactId"] = json!(STORED);
     stored["name"] = json!(STORED);
     stored["payload"]["viewId"] = json!(STORED);
     stored["payload"]["maintenance"] = json!("materialized");
     stored["payload"]["refresh"] = json!({"policy": "manual"});
-    documents.push(stored);
-    documents
+    docs.push(stored);
+    docs
 }
 
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
