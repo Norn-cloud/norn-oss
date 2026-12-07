@@ -27,8 +27,12 @@ pub mod ci {
     pub(crate) mod facts;
     pub mod lint;
     pub(crate) mod modules;
+    pub mod moon_crates;
+    pub mod public_api_boundary;
+    pub mod rivetkit_channel;
     pub mod source;
     pub mod yaml;
+    pub mod zen_tree;
 }
 pub mod config;
 pub mod datalog_laws;

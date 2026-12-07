@@ -12,7 +12,6 @@ python_checks() {
   "$upstream/py-tools/ruff" check --isolated --select E9,F,B scripts/ci/*.py
   "$upstream/py-tools/ty" check scripts/ci/*.py
   python3 -I -B scripts/ci/test_name_gate.py
-  python3 -I -B scripts/ci/moon_crates.py --check
   python3 -I -B scripts/ci/test_affected.py
   PYTHONPATH="$PWD/sdks/python/regression" python3 -B sdks/python/regression/test_receipt.py
 }

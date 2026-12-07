@@ -6,8 +6,13 @@ python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_byt
 set -euo pipefail
 source scripts/ci/task-env.sh
 export NORN_UPSTREAM_FIXTURE_DIR="${NORN_UPSTREAM_FIXTURE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-upstream-fixtures}"
-python3 scripts/ci/test_rivetkit_channel.py
-python3 scripts/ci/rivetkit_channel.py --base "${NORN_CI_BASE:-origin/main}" --require-lock
+guard_dir="$PWD/crates/norn-skeleton-guard"
+guard_target=(--target-dir "$guard_dir/target")
+norn_guard="$guard_dir/target/release/norn-guard"
+if [[ ! -x $norn_guard ]]; then
+  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
+fi
+"$norn_guard" rivetkit-channel --root "$PWD" --base "${NORN_CI_BASE:-origin/main}" --require-lock
 ensure_tool cargo-deny 0.22.2 cargo-deny
 (
   cd crates/norn-cell-rivet

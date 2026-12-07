@@ -8,8 +8,7 @@ tasks:
       - "group://crates-rivet"
       - "/deny.toml"
       - "/scripts/ci/rivet.sh"
-      - "/scripts/ci/rivetkit_channel.py"
-      - "/scripts/ci/test_rivetkit_channel.py"
+      - "/crates/norn-skeleton-guard/src/ci/rivetkit_channel.rs"
       - "$NORN_CI_BASE"
     deps:
       - "rust:refresh"
