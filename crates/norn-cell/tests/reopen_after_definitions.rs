@@ -618,7 +618,8 @@ async fn refused_cell_restores(damage: &str, stmt: &str, journal_commits: u64, u
         before,
         "source is only read"
     );
-    let read = open(&target, model).read();
+    let reopened = open(&target, model);
+    let read = reopened.read();
     for (key, present) in [("a", true), ("b", true), ("c", false)] {
         assert_eq!(
             read.object(W, ITEM, key).expect("r").is_some(),

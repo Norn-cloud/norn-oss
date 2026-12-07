@@ -287,8 +287,13 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
         assert_eq!(total.count, count);
     }
     let mut distinct = BTreeSet::new();
-    for r in page(&cell, &at, "viewer", TYPE, None).records {
-        distinct.insert(r.values.unwrap()["email"].as_str().unwrap().to_owned());
+    for r in &page(&cell, &at, "viewer", TYPE, None).records {
+        distinct.insert(
+            r.values.as_ref().unwrap()["email"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
     }
     assert_eq!(distinct.len(), 2);
     let (other, _dir) = host("org_b", &pseudonym(), Some(&SECRET));
@@ -566,12 +571,19 @@ fn prompt(c: &Host, at: &Sq, w: &str, s: &str, ctx: &[&str], why: &str, k: &str)
     guard(c, at, Some(w), &req, &Mapping).unwrap()
 }
 
-fn restore_for(c: &Host, at: &Sq, g: &NornGuarded, w: &str, s: &str, k: &str) -> NornRestored {
+fn restore_for(
+    cell: &Host,
+    at: &Sq,
+    guarded: &NornGuarded,
+    who: &str,
+    text: &str,
+    key: &str,
+) -> NornRestored {
     let req = NornRestoreRequest {
-        text: s.into(),
-        idempotency_key: k.into(),
+        text: text.into(),
+        idempotency_key: key.into(),
     };
-    restore(c, at, Some(w), g.guard_id, &req, &Mapping).unwrap()
+    restore(cell, at, Some(who), guarded.guard_id, &req, &Mapping).unwrap()
 }
 
 fn excludes(text: &str, secrets: &[&str]) {

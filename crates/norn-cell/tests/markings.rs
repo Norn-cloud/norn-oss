@@ -292,11 +292,16 @@ fn malformed_marking_slots_refuse_without_rewriting_storage() {
                         (_, "_norn_marking_version") => ", property, version",
                         _ => ", property",
                     };
-                    let cols = format!(concat!(
-                        "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, ",
-                        "\"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, ",
-                        "\"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
-                    ));
+                    let cols = format!(
+                        concat!(
+                            "\"world\" TEXT{req}, \"object_type\" TEXT NOT NULL, ",
+                            "\"{id_col}\" {id_ty} NOT NULL, \"property\" TEXT NOT NULL, ",
+                            "\"version\" INTEGER NOT NULL, \"markings\" TEXT NOT NULL"
+                        ),
+                        req = req,
+                        id_col = id_col,
+                        id_ty = id_ty,
+                    );
                     let pk = format!("PRIMARY KEY (world, object_type, {id_col}{suffix})");
                     let ddl = format!("DROP TABLE {slot}; CREATE TABLE {slot} ({cols}, {pk});");
                     eng.execute_batch(&ddl).expect("ddl");
@@ -789,13 +794,13 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
         let prefix = [Write, Declassify, Retry, Declassify, Reopen, Write];
         for rt in [false, true] {
             let marks: &[&str] = if rt { &[] } else { &[CONTACT] };
-            let m = model(&[object(
+            let mdl = model(&[object(
                 CONTACT_TYPE,
                 &[text("email", marks), text("name", &[])],
             )]);
             let dir = tempfile::tempdir().expect("dir");
             let path = dir.path().join("cell.sqlite");
-            let mut s = open(&path, &m);
+            let mut store = open(&path, &mdl);
             let mut vers: Vec<(String, u64)> = Vec::new();
             let mut audits: Vec<(CommitBatch, Receipt)> = Vec::new();
             let mut marked = false;
@@ -811,8 +816,8 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                         } else {
                             batch(time, vec![put(CONTACT_TYPE, "alice", vals)])
                         };
-                        let r = s.commit(&req).expect("w");
-                        vers.push((mail, r.receipt().body.commit_seq));
+                        let res = store.commit(&req).expect("w");
+                        vers.push((mail, res.receipt().body.commit_seq));
                         marked = true;
                     }
                     Declassify => {
@@ -820,52 +825,53 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                         let mut req = declassify(time, vec![d]);
                         req.idempotency_key = Some(format!("declassify-{time}"));
                         if marked {
-                            let CommitOutcome::Committed(rcpt) = s.commit(&req).expect("d") else {
+                            let CommitOutcome::Committed(rcpt) = store.commit(&req).expect("d")
+                            else {
                                 panic!("fresh")
                             };
                             audits.push((req, rcpt));
                             marked = false;
                         } else {
-                            assert_refusal(&mut s, &req, |e| {
+                            assert_refusal(&mut store, &req, |e| {
                                 matches!(e, CellError::MarkingDeclassificationInvalid(_))
                             });
                         }
                     }
                     Retry => {
                         let (req, exp) = audits.last().expect("prior");
-                        let h: LedgerHead = s.read().verify_ledger().expect("h");
-                        let got = s.commit(req).expect("retry");
+                        let head: LedgerHead = store.read().verify_ledger().expect("h");
+                        let got = store.commit(req).expect("retry");
                         assert!(matches!(got, CommitOutcome::Replayed(r) if r == *exp));
-                        assert_eq!(s.read().verify_ledger().expect("h"), h);
+                        assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                     Reopen => {
-                        let h = s.read().verify_ledger().expect("h");
-                        drop(s);
-                        s = open(&path, &m);
-                        assert_eq!(s.read().verify_ledger().expect("h"), h);
+                        let head = store.read().verify_ledger().expect("h");
+                        drop(store);
+                        store = open(&path, &mdl);
+                        assert_eq!(store.read().verify_ledger().expect("h"), head);
                     }
                 }
-                let rd = s.read();
+                let rd = store.read();
                 let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
-                assert_eq!(email(&s, "alice", None), exp);
-                assert_eq!(labels(&s, CONTACT_TYPE, "alice", None, "name"), UNMARKED);
+                assert_eq!(email(&store, "alice", None), exp);
+                assert_eq!(labels(&store, CONTACT_TYPE, "alice", None, "name"), UNMARKED);
                 let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
                 assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
                 let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");
                 assert!(hm.expect("h") && rd.stores_markings().expect("sm"));
-                let r = rd
+                let rec = rd
                     .object(MAIN_WORLD, CONTACT_TYPE, "alice")
                     .expect("r")
                     .expect("a");
-                assert_eq!(usize::try_from(r.version).expect("v"), vers.len());
+                assert_eq!(usize::try_from(rec.version).expect("v"), vers.len());
                 assert_eq!(
-                    r.values["email"].as_str(),
+                    rec.values["email"].as_str(),
                     vers.last().map(|(e, _)| e.as_str())
                 );
                 for (v, (_, seq)) in (1_u64..).zip(&vers) {
                     let got_v = rd.version_as_of(MAIN_WORLD, CONTACT_TYPE, "alice", *seq);
                     assert_eq!(got_v.expect("v"), v);
-                    assert_eq!(email(&s, "alice", Some(v)), [CONTACT]);
+                    assert_eq!(email(&store, "alice", Some(v)), [CONTACT]);
                 }
                 let evs = &rd.ledger(0).expect("l")[usize::from(rt)..];
                 assert_eq!(evs.len(), audits.len());
@@ -879,9 +885,9 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                     ("_norn_marking_version", vers.len()),
                 ];
                 for (tbl, cnt) in tables {
-                    let q = format!("SELECT count(*) FROM {tbl}");
-                    let n: i64 = raw.query_row(&q, [], |r| r.get(0)).expect("c");
-                    assert_eq!(n, i64::try_from(cnt).expect("c"));
+                    let sql = format!("SELECT count(*) FROM {tbl}");
+                    let got: i64 = raw.query_row(&sql, [], |r| r.get(0)).expect("c");
+                    assert_eq!(got, i64::try_from(cnt).expect("c"));
                 }
             }
         }

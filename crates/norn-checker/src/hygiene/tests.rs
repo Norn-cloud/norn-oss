@@ -4,12 +4,13 @@ use super::*;
 use serde_json::{Value, json};
 
 fn artifact(kind: &str, id: &str, payload: Value) -> ArtifactEnvelope {
-    serde_json::from_value(json!({
+    let mut env = json!({
         "irVersion": "1.0", "artifactId": id, "kind": kind, "namespace": "demo",
         "name": id, "version": "1.0.0", "lifecycle": "active", "scope": {},
-        "dependencies": [], "provenance": {"source": "authoring_sdk"}, "payload": payload
-    }))
-    .unwrap()
+        "dependencies": [], "provenance": {"source": "authoring_sdk"}
+    });
+    env["payload"] = payload;
+    serde_json::from_value(env).unwrap()
 }
 
 fn object(id: &str, definition: Value) -> ArtifactEnvelope {
@@ -91,10 +92,9 @@ fn dead_declarations_and_closed_world_mode() {
             count
         );
     }
-    assert!(
-        analyze_ontology_hygiene(&docs, &HygieneConfig::default())
-            .diagnostics
-            .is_empty()
+    assert_eq!(
+        analyze_ontology_hygiene(&docs, &HygieneConfig::default()).diagnostics,
+        [] as [Diagnostic; 0]
     );
 }
 
@@ -218,12 +218,12 @@ fn detects_missing_guard_law_and_access_slots() {
             json!([{"target": "approveRefund", "reason": "emergency fast-path"}]),
         ),
     ];
-    assert!(
+    assert_eq!(
         by_code(
             &analyze_ontology_hygiene(&waived, &HygieneConfig::default()),
             "MISSING-GUARD"
-        )
-        .is_empty()
+        ),
+        [] as [&Diagnostic; 0]
     );
     let blank_reason = [
         make("approveRefund", true, json!([])),
@@ -346,12 +346,12 @@ fn egress_registry_owns_the_canonical_host() {
     config
         .egress_waivers
         .insert(("demo.hook".into(), "api.example.test".into()));
-    assert!(
+    assert_eq!(
         by_code(
             &analyze_ontology_hygiene(&docs, &config),
             "SHADOW-CONNECTOR"
-        )
-        .is_empty()
+        ),
+        [] as [&Diagnostic; 0]
     );
 }
 

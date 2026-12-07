@@ -67,7 +67,7 @@ fn demo_scope() -> Value {
 fn org_item() -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     entity_envelope("defs.Item.entity", "defs.Item", &demo_scope(), None)
 }
-fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::PropertyDef, Box<dyn std::error::Error>> {
+fn nullable_prop(id: &str, kind: &str) -> Result<norn_ir::Property, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(
         json!({"id": id, "type": {"kind": kind}, "constraints": {"nullable": true}}),
     )?)

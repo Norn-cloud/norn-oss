@@ -629,8 +629,8 @@ fn prepare_seed_call(
     }
     let targets = collect_seed_targets(&scenario.steps);
     let synthesized = synthesize_seed_artifacts(
-        &sq.org_id,
-        &sq.environment_id,
+        sq.org_id.as_deref().unwrap_or("local"),
+        sq.environment_id.as_deref().unwrap_or("dev"),
         &base_artifacts,
         &app_artifacts,
         &targets,

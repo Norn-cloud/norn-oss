@@ -291,27 +291,35 @@ fn seeded(model: &Model, label: &str) -> CellStore {
     store
 }
 
-fn check_and_install<E: SqlEngine>(s: &mut CellStore<E>, c: &Model, v: u64, at: u64) -> DefRes {
-    let (head, active) = (s.ledger_ok(), s.defs(None));
-    let inp = install_input("candidate", at, c);
-    let checked = s.check_definitions_in_scope(c, &inp, Some(v), SCOPE);
+fn check_and_install<E: SqlEngine>(
+    store: &mut CellStore<E>,
+    cand: &Model,
+    ver: u64,
+    at: u64,
+) -> DefRes {
+    let (head, active) = (store.ledger_ok(), store.defs(None));
+    let inp = install_input("candidate", at, cand);
+    let checked = store.check_definitions_in_scope(cand, &inp, Some(ver), SCOPE);
     assert_eq!(
-        (s.ledger_ok(), s.defs(None)),
+        (store.ledger_ok(), store.defs(None)),
         (head.clone(), active.clone())
     );
-    let installed = s.install_definitions(c.clone(), inp, Some(v), SCOPE);
+    let installed = store.install_definitions(cand.clone(), inp, Some(ver), SCOPE);
     match (&checked, &installed) {
-        (Ok(p), Ok(a)) => {
+        (Ok(prev), Ok(applied)) => {
             let (nv, nc) = (
-                v.checked_add(1).expect("v"),
+                ver.checked_add(1).expect("v"),
                 head.commits.checked_add(1).expect("c"),
             );
-            assert_eq!((p, a.version, s.ledger_ok().commits), (a, nv, nc));
-            assert_eq!(s.defs(None).as_ref(), Some(a));
+            assert_eq!(
+                (prev, applied.version, store.ledger_ok().commits),
+                (applied, nv, nc)
+            );
+            assert_eq!(store.defs(None).as_ref(), Some(applied));
         }
-        (Err(p), Err(a)) => {
-            assert_eq!(format!("{p:?}"), format!("{a:?}"));
-            assert_eq!((s.ledger_ok(), s.defs(None)), (head, active));
+        (Err(prev), Err(applied)) => {
+            assert_eq!(format!("{prev:?}"), format!("{applied:?}"));
+            assert_eq!((store.ledger_ok(), store.defs(None)), (head, active));
         }
         _ => panic!("preview {checked:?} disagrees with install {installed:?}"),
     }
