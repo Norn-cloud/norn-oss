@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
@@ -20,17 +21,58 @@ struct Markers {
 
 impl Markers {
     fn mark_path(&mut self, path: &syn::Path) {
+        let mut has_testkit = false;
+        let mut prev: Option<&syn::Ident> = None;
         for segment in &path.segments {
             let ident = &segment.ident;
-            if ident == "hegel" || ident == "Hegel" || ident == "assert_hegel" {
+            if ident == "norn_testkit" {
+                has_testkit = true;
+            }
+            self.mark_segment(ident, prev);
+            prev = Some(ident);
+        }
+        if has_testkit
+            && path.segments.last().is_some_and(|segment| {
+                matches!(segment.ident.to_string().as_str(), "run" | "check")
+            })
+        {
+            self.paradigms.insert(Paradigm::Proptest);
+        }
+    }
+
+    fn mark_segment(&mut self, ident: &syn::Ident, prev: Option<&syn::Ident>) {
+        match ident.to_string().as_str() {
+            "hegel" | "Hegel" | "assert_hegel" => {
                 self.paradigms.insert(Paradigm::Hegel);
-            } else if ident == "DporExplorer" {
+            }
+            "proptest"
+            | "proptest_state_machine"
+            | "check_property"
+            | "run_property"
+            | "check_cell_host"
+            | "run_cell_host" => {
+                self.paradigms.insert(Paradigm::Proptest);
+            }
+            "DporExplorer" => {
                 self.paradigms.insert(Paradigm::Dpor);
-            } else if ident == "verus" || ident == "verus_builtin" {
+            }
+            "stateright" | "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs"
+            | "assert_properties" => {
+                self.paradigms.insert(Paradigm::Stateright);
+            }
+            "always" | "sometimes" if prev.is_some_and(|prior| prior == "Property") => {
+                self.paradigms.insert(Paradigm::Stateright);
+            }
+            "checker" if prev.is_some_and(|prior| prior == "Model") => {
+                self.paradigms.insert(Paradigm::Stateright);
+            }
+            "verus" | "verus_builtin" => {
                 self.paradigms.insert(Paradigm::Verus);
-            } else if ident == "expect_test" || ident == "Expect" || ident == "ExpectFile" {
+            }
+            "expect_test" | "Expect" | "ExpectFile" => {
                 self.paradigms.insert(Paradigm::ExpectTest);
             }
+            _ => {}
         }
     }
 
@@ -111,6 +153,16 @@ impl<'ast> Visit<'ast> for Markers {
         visit::visit_expr_for_loop(self, expr);
     }
 
+    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        if matches!(
+            expr.method.to_string().as_str(),
+            "check_bfs" | "check_dfs" | "spawn_bfs" | "spawn_dfs" | "assert_properties"
+        ) {
+            self.paradigms.insert(Paradigm::Stateright);
+        }
+        visit::visit_expr_method_call(self, expr);
+    }
+
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.mark_path(path);
         visit::visit_path(self, path);
@@ -128,6 +180,14 @@ impl<'ast> Visit<'ast> for Markers {
                 brace_token: syn::token::Brace::default(),
                 stmts,
             });
+        }
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "proptest")
+        {
+            self.paradigms.insert(Paradigm::Proptest);
         }
         if node.path.segments.last().is_some_and(|segment| {
             matches!(
@@ -173,11 +233,106 @@ impl TestFunction {
         }
     }
 
+    pub(super) fn from_item_macro(mac: &syn::Macro) -> Vec<Self> {
+        let Some(name) = mac
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+        else {
+            return Vec::new();
+        };
+        let line = mac.bang_token.span.start().line;
+        match name.as_str() {
+            "verus" => {
+                let mut found = Vec::new();
+                collect_verus_proofs(mac.tokens.clone(), &mut found);
+                if found.is_empty() {
+                    found.push(Self::macro_entry("verus!", line, Paradigm::Verus));
+                }
+                found
+            }
+            "proptest" => {
+                let mut found = Vec::new();
+                collect_proptest_fns(mac.tokens.clone(), &mut found);
+                if found.is_empty() {
+                    found.push(Self::macro_entry("proptest!", line, Paradigm::Proptest));
+                }
+                found
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn macro_entry(name: impl Into<String>, line: usize, paradigm: Paradigm) -> Self {
+        Self {
+            name: name.into(),
+            line,
+            paradigms: BTreeSet::from([paradigm]),
+        }
+    }
+
     fn is_allowed(&self, config: &Tests) -> bool {
         config
             .allowed_paradigms
             .iter()
             .any(|paradigm| self.paradigms.contains(paradigm))
+    }
+}
+
+fn collect_verus_proofs(tokens: TokenStream, out: &mut Vec<TestFunction>) {
+    let mut saw_proof = false;
+    let mut saw_proof_fn = false;
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) if saw_proof_fn => {
+                out.push(TestFunction::macro_entry(
+                    ident.to_string(),
+                    ident.span().start().line,
+                    Paradigm::Verus,
+                ));
+                saw_proof = false;
+                saw_proof_fn = false;
+            }
+            TokenTree::Ident(ident) if saw_proof && ident == "fn" => {
+                saw_proof_fn = true;
+            }
+            TokenTree::Ident(ident) => {
+                saw_proof = ident == "proof";
+                saw_proof_fn = false;
+            }
+            TokenTree::Group(group) => {
+                saw_proof = false;
+                saw_proof_fn = false;
+                collect_verus_proofs(group.stream(), out);
+            }
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {
+                saw_proof = false;
+                saw_proof_fn = false;
+            }
+        }
+    }
+}
+
+fn collect_proptest_fns(tokens: TokenStream, out: &mut Vec<TestFunction>) {
+    let mut saw_fn = false;
+    for tree in tokens {
+        match tree {
+            TokenTree::Ident(ident) if saw_fn => {
+                out.push(TestFunction::macro_entry(
+                    ident.to_string(),
+                    ident.span().start().line,
+                    Paradigm::Proptest,
+                ));
+                saw_fn = false;
+            }
+            TokenTree::Ident(ident) => {
+                saw_fn = ident == "fn";
+            }
+            TokenTree::Group(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
+                saw_fn = false;
+            }
+        }
     }
 }
 
@@ -371,8 +526,10 @@ mod tests {
         let syntax = syn::parse_str::<syn::ItemFn>(
             r#"fn patterns() {
             hegel::Hegel::new(check).run();
+            proptest::proptest!(|(x in 0..10)| { assert!(x < 10); });
             insta::allow_duplicates! { insta::assert_snapshot!(output, @"snapshot"); }
             DporExplorer::default().explore();
+            stateright::Checker::check_bfs(model);
             verus! { proof fn sample() {} }
             let cases: [_; 2] = [(1, 2), (3, 4)];
             for (input, expected) in cases.iter() { assert_eq!(calculate(input), expected); }
@@ -386,14 +543,55 @@ mod tests {
         }));
         let syntax = syn::parse_str::<syn::ItemFn>(
             r#"fn example() {
+            let model = Model::retail();
+            let checker = Checker::new(model);
             let cases = [1];
             { let cases = 0..5; for n in cases { assert!(n < 5); } }
-            assert_eq!("DporExplorer hegel assert_snapshot! verus", message());
+            assert_eq!("DporExplorer hegel assert_snapshot! verus proptest stateright", message(checker));
         }"#,
         )?;
         let plain = TestFunction::measure(&syntax.sig, &syntax.block);
         assert!(plain.paradigms.is_empty());
         assert!(!plain.is_allowed(&Tests::default()));
+        Ok(())
+    }
+
+    #[test]
+    fn detects_verus_proptest_stateright_insta_and_table_across_file() -> syn::Result<()> {
+        let source = concat!(
+            "verus! { spec fn h(x: int) -> int { x } proof fn a() {} broadcast proof fn b() {} }\n",
+            "verus! { spec fn s() -> bool { true } }\n",
+            "proptest::proptest! { #[test] fn p(x in 0..10u32) { assert!(x < 10); } }\n",
+            "#[test] fn tk() { norn_testkit::check_property(&s, &g, |_| Ok(())); norn_testkit::check(&s, m); norn_testkit::run(&s, m); check_cell_host::<C>(&s); }\n",
+            "#[test] fn sr_bfs() { let _ = (Property::always(\"a\", f), Property::sometimes(\"s\", f)); M.checker().check_bfs(); }\n",
+            "#[test] fn sr_dfs() { M.checker().check_dfs(); }\n",
+            "#[test] fn snap() { insta::assert_snapshot!(render(), @\"ok\"); }\n",
+            "#[test] fn tbl() { for (i, e) in [(1, 2), (2, 3)] { assert_eq!(i + 1, e); } }\n",
+        );
+        let mut audit = TestAudit::new();
+        audit.record(
+            Path::new("crates/demo/src/lib.rs"),
+            super::super::scan::test_functions(source)?,
+            &Tests::default(),
+        );
+        assert_eq!(
+            (
+                audit.total_tests,
+                audit.plain_examples,
+                audit.disallowed_tests.len()
+            ),
+            (9, 0, 0)
+        );
+        for (p, n) in [
+            (Paradigm::Verus, 3),
+            (Paradigm::Proptest, 2),
+            (Paradigm::Stateright, 2),
+            (Paradigm::ExpectTest, 1),
+            (Paradigm::Table, 1),
+        ] {
+            assert_eq!(audit.by_paradigm.get(&p), Some(&n), "{p:?}");
+        }
+        assert!(!audit.fails(false, TestMode::Ratchet));
         Ok(())
     }
 }

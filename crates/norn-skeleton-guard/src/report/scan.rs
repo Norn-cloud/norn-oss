@@ -127,6 +127,13 @@ impl<'ast> Visit<'ast> for Functions<'_> {
             visit::visit_trait_item_fn(this, item);
         });
     }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if self.sections.tests {
+            self.tests.extend(TestFunction::from_item_macro(&item.mac));
+        }
+        visit::visit_item_macro(self, item);
+    }
 }
 
 pub(super) fn test_functions(source: &str) -> syn::Result<Vec<TestFunction>> {
@@ -211,7 +218,7 @@ impl Scan {
             "{}-{}-{}-{}",
             sections.clones, sections.complexity, sections.shape, sections.tests
         );
-        let cache = cache.map(|path| path.join("report-v1").join(mode));
+        let cache = cache.map(|path| path.join("report-v2").join(mode));
         let (files, stats) = scan_cached_files(
             root,
             cache.as_deref(),
