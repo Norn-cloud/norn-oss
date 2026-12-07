@@ -97,6 +97,8 @@ pub enum CloneMode {
 pub struct Clones {
     /// Minimum non-whitespace, non-comment tokens in the function body.
     pub min_tokens: usize,
+    /// Minimum non-empty lines inside the function body, excluding outer braces.
+    pub min_lines: usize,
     /// Minimum Jaccard similarity, from zero to one inclusive.
     pub similarity_threshold: f64,
     /// Compare functions across different files when true, within each file otherwise.
@@ -108,7 +110,8 @@ pub struct Clones {
 impl Default for Clones {
     fn default() -> Self {
         Self {
-            min_tokens: 25,
+            min_tokens: 50,
+            min_lines: 5,
             similarity_threshold: 0.85,
             cross_file: true,
             mode: CloneMode::Advisory,
@@ -269,6 +272,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Paradigm::{ExpectTest, Proptest, Stateright, Table};
 
     #[test]
     fn missing_config_defaults_and_explicit_path_wins() -> Result<(), Box<dyn std::error::Error>> {
@@ -282,7 +286,8 @@ mod tests {
         assert_eq!(defaults.workspace_shape.min_crate_loc, 500);
         assert_eq!(defaults.workspace_shape.max_crate_loc, 25_000);
         assert_eq!(defaults.workspace_shape.loc_per_crate_band, [2000, 20_000]);
-        assert_eq!(defaults.clones.min_tokens, 25);
+        assert_eq!(defaults.clones.min_tokens, 50);
+        assert_eq!(defaults.clones.min_lines, 5);
         assert!((defaults.clones.similarity_threshold - 0.85).abs() < f64::EPSILON);
         assert!(defaults.clones.cross_file);
         assert_eq!(defaults.clones.mode, CloneMode::Advisory);
@@ -300,14 +305,10 @@ mod tests {
         assert_eq!(explicit.limits.max_file_loc, 1000);
         assert_eq!(explicit.clones.mode, CloneMode::Deny);
         assert_eq!(explicit.tests.mode, TestMode::Ratchet);
-        let expected = [
-            Paradigm::Table,
-            Paradigm::Proptest,
-            Paradigm::Stateright,
-            Paradigm::ExpectTest,
-            Paradigm::ExpectTest,
-        ];
-        assert_eq!(explicit.tests.allowed_paradigms, expected);
+        assert_eq!(
+            explicit.tests.allowed_paradigms,
+            [Table, Proptest, Stateright, ExpectTest, ExpectTest]
+        );
         Ok(())
     }
 

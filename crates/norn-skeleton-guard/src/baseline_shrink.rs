@@ -745,6 +745,9 @@ mod tests {
             .map(|finding| finding.rule)
             .collect();
         assert_eq!(rules, ["law-removed", "law-witness-removed"]);
+        let src = "fn admit(_x: usize) {} fn f(s: &S) { s.admit(&q, 1); m::admit(&q, 1); s.assume(true); } #[verifier::external_body] fn e() { admit(); verus_builtin::admit(); assume(false); }";
+        let facts = crate::laws::summarize(src, &syn::parse_file(src).map_err(|e| e.to_string())?);
+        assert_eq!((facts.assume, facts.admit, facts.external), (1, 2, 1));
         Ok(())
     }
 
