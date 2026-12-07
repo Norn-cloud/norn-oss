@@ -102,18 +102,19 @@ use norn_ir::{
     PackArtifactKind, PackArtifactRef, ScopeRef,
 };
 
-use crate::action_set::check_action_set_in;
-use crate::entity_artifacts::{
-    EntityArtifactSetContext, check_entity_layer_set_findings, dedupe_findings,
-};
-use crate::entity_scopes::AdmissionViews;
+use crate::entity_artifacts::{EntityArtifactSetContext, dedupe_findings};
 use crate::graph::{cycle_groups, topological_order};
-use crate::jdm_profile::check_sub_decision_closures;
-use crate::lifecycle_writes::check_lifecycle_write_set_in;
 use crate::{Diagnostic, DiagnosticCode, Span};
 
+mod admission;
 mod pack_instances;
-use pack_instances::check_pack_instances;
+pub(crate) mod parallel;
+mod timing;
+
+pub use timing::{CheckObserver, CheckPhase, CheckPhaseEvent};
+
+use admission::check_phases;
+use timing::Observe;
 
 /// Diagnostic codes emitted by [`resolve_artifact_set`].
 pub mod codes {
@@ -302,7 +303,7 @@ pub fn resolve_artifact_set<'a>(
 /// (the per-artifact check of every artifact plus the `EntityIR` v2
 /// whole-model check), the scope compatibility of every resolved reference,
 /// the `RuleIR` v2 sub-decision closure check
-/// ([`check_sub_decision_closures`]), the `ActionIR` effect and write-set
+/// ([`crate::jdm_profile::check_sub_decision_closures`]), the `ActionIR` effect and write-set
 /// check ([`crate::action_set::check_action_set`]), and the source schema and mapping check
 /// ([`crate::mapping::check_mapping_artifacts`]); the resolved set holds exactly the
 /// candidates, so they are checked in their given order. When resolution fails it returns the
@@ -317,6 +318,18 @@ pub fn check_artifact_set(
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
     check_artifact_set_using(artifacts, context, &mut crate::check_artifact)
+}
+
+/// Run the same admission as [`check_artifact_set`] with phase observations.
+#[must_use]
+pub fn check_artifact_set_observed(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    observer: &CheckObserver<'_>,
+) -> Vec<Diagnostic> {
+    let observe = Observe(Some(observer));
+    let phases = check_phases(artifacts, context, &mut crate::check_artifact, observe);
+    observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
 }
 
 /// Complete Ring-0 artifact-set findings partitioned by phase for higher rings.
@@ -342,7 +355,27 @@ pub fn check_artifact_set_ring0_phases(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Ring0ArtifactSetPhases {
-    check_artifact_set_ring0_phases_using(artifacts, context, &mut crate::check_artifact)
+    check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        Observe(None),
+    )
+}
+
+/// Run phased Ring-0 admission with observations for a higher-ring caller.
+#[must_use]
+pub fn check_artifact_set_ring0_phases_observed(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    observer: &CheckObserver<'_>,
+) -> Ring0ArtifactSetPhases {
+    check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        Observe(Some(observer)),
+    )
 }
 
 pub(crate) fn check_artifact_set_using(
@@ -350,7 +383,10 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    let phases = check_artifact_set_ring0_phases_using(artifacts, context, local);
+    merge_phases(check_phases(artifacts, context, local, Observe(None)))
+}
+
+fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {
     dedupe_findings(
         phases
             .per_artifact
@@ -358,126 +394,6 @@ pub(crate) fn check_artifact_set_using(
             .flatten()
             .chain(phases.pre_ux_set)
             .chain(phases.post_ux_set),
-    )
-}
-
-fn check_artifact_set_ring0_phases_using(
-    artifacts: &[ArtifactEnvelope],
-    context: &EntityArtifactSetContext<'_>,
-    local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
-) -> Ring0ArtifactSetPhases {
-    let mut layout_findings = Vec::new();
-    let norm = normalize_artifacts(artifacts, &mut layout_findings);
-    let base = normalize_artifacts(context.base, &mut layout_findings);
-    let ctx = EntityArtifactSetContext {
-        base: &base,
-        ..*context
-    };
-
-    let per_artifact: Vec<Vec<Diagnostic>> = norm.iter().map(local).collect();
-    let (resolved_ok, pre_ux_set, mut post_ux_set): (bool, Vec<Diagnostic>, Vec<Diagnostic>) =
-        match resolve_artifact_set(&norm, &base) {
-            Ok(_resolved) => {
-                let (pre_ux, post_ux) =
-                    resolved_set_findings(&norm, &base, &ctx, (context.base, artifacts));
-                (true, pre_ux, post_ux)
-            }
-            Err(resolution) => (
-                false,
-                Vec::new(),
-                crate::markings::check_references(&norm, &base)
-                    .into_iter()
-                    .chain(resolution)
-                    .collect(),
-            ),
-        };
-    let unit_findings = crate::unit_admission::check(&norm, &base);
-    post_ux_set.extend(
-        layout_findings
-            .into_iter()
-            .chain(unit_findings)
-            .chain(crate::defined_concepts::check_cycles(&norm, &base))
-            .chain(crate::defined_concepts::check_admission(&norm, &ctx)),
-    );
-    Ring0ArtifactSetPhases {
-        resolved_ok,
-        normalized_artifacts: norm,
-        normalized_base: base,
-        per_artifact,
-        pre_ux_set,
-        post_ux_set,
-    }
-}
-
-/// The set-pass findings of a resolved set: those before the UX laws and
-/// those after them. One memo of every consumer scope's view (pool, catalog,
-/// layer, environments, model) is shared by the passes, so each distinct
-/// scope's catalog is built once per admission instead of once per pass.
-fn resolved_set_findings(
-    norm: &[ArtifactEnvelope],
-    base: &[ArtifactEnvelope],
-    ctx: &EntityArtifactSetContext<'_>,
-    raw_pins: (&[ArtifactEnvelope], &[ArtifactEnvelope]),
-) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-    let mut views = AdmissionViews::new(norm, base, ctx.registry);
-    (
-        check_entity_layer_set_findings(norm, ctx)
-            .into_iter()
-            .chain(scope_findings(norm, base))
-            .chain(check_pack_instances(norm, base))
-            .chain(norm.iter().filter_map(|a| {
-                crate::quantity_ledger::bound_declaration(a, norm, base)
-                    .err()
-                    .map(|error| *error)
-            }))
-            .chain(check_sub_decision_closures(norm, base))
-            .chain(check_action_set_in(norm, ctx, views.registered()))
-            .chain(check_lifecycle_write_set_in(norm, ctx, views.registered()))
-            .chain(crate::consumption::check_consumption_set(norm, base))
-            .chain(crate::decision_links::check_decision_links_set_in(
-                norm,
-                ctx,
-                views.registered(),
-            ))
-            .chain(crate::rule_bindings::check_rule_binding_set(
-                norm,
-                ctx,
-                views.registered(),
-            ))
-            .chain(crate::source_commands::check_set(norm, ctx))
-            .chain(crate::principal_inputs::check_set(norm, ctx))
-            .chain(crate::mapping::check_mapping_artifacts_in(
-                norm,
-                base,
-                ctx.registry,
-                views.plain(),
-            ))
-            .collect(),
-        crate::markings::check_references(norm, base)
-            .into_iter()
-            .chain(crate::deontic::check_declared_order_set(norm, base))
-            .chain(crate::verification::check_law_set_in(
-                norm,
-                base,
-                ctx.registry,
-                views.registered(),
-            ))
-            .chain(crate::core_preservation::check_core_preservation_set_in(
-                norm,
-                ctx,
-                raw_pins,
-                views.registered(),
-            ))
-            .chain(crate::labels::check_label_set(norm, base, views.plain()))
-            .chain(crate::transform::check_transform_set_in(
-                norm,
-                base,
-                ctx.registry,
-                views.registered(),
-            ))
-            .chain(crate::model::check_model_set(norm, base, views.plain()))
-            .chain(norm.iter().flat_map(crate::formal::admission::check))
-            .collect(),
     )
 }
 

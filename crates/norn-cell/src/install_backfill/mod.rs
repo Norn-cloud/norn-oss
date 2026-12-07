@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, ArtifactPayload, JsonValue, RuleRoot};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
-    ActionAuthorizer, ActionCall, ActionOutcome, DecisionBinding, DecisionTurn, FactEvent,
-    LogicalTime, SynchronousRule, World, commit_action,
+    ActionAuthorizer, ActionCall, ActionOutcome, ActionSliceExtensions, DecisionBinding,
+    DecisionTurn, FactEvent, LogicalTime, SynchronousRule, World, commit_action,
 };
 
 use crate::admitted::AdmittedDefinitions;
@@ -739,6 +739,8 @@ fn load_backfill_rules(
         profile_id: profile_id.into(),
         environment_hash: environment_hash.into(),
     };
+    let extensions = ActionSliceExtensions::from_artifacts(envelopes)
+        .map_err(CellError::DefinitionReceiptInvalid)?;
     let mut roots: BTreeMap<String, RuleRoot> = BTreeMap::new();
     for envelope in envelopes {
         if envelope.kind() == ArtifactKind::Rule {
@@ -773,7 +775,7 @@ fn load_backfill_rules(
         .map_err(|err| {
             CellError::DefinitionMigrationRefused(format!("synchronous writer refused: {err}"))
         })?;
-        rules.push(rule);
+        rules.push(rule.with_slice_extensions(extensions.clone()));
     }
     Ok(rules)
 }

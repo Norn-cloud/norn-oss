@@ -1525,7 +1525,7 @@ declare module "@norn/authoring" {
     type PackHandleTag =
       | "NornType" | "NornInterface" | "NornVocabulary" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
       | "NornTransform" | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
-      | "NornOntologyPack" | "NornPackLink" | "NornPack"
+      | "NornOntologyPack" | "NornPackLink" | "NornPack" | "NornLedger"
     type PackMember = { readonly _tag: PackHandleTag } | PackPin
     interface PackSpec {
       readonly id: string

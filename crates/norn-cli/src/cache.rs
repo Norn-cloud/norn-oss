@@ -1,0 +1,380 @@
+//! Best-effort, invocation-scoped cache shared by CLI processes and worktrees.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use clap::Args;
+pub(crate) use norn_api::uploads::sha256_hex;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const SCHEMA: &str = "v1";
+const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Args)]
+pub(crate) struct CacheArgs {
+    /// Bypass the local compilation and checker caches.
+    #[arg(long, global = true)]
+    no_cache: bool,
+    /// Override the directory used for local cache entries.
+    #[arg(long, global = true)]
+    cache_dir: Option<PathBuf>,
+}
+
+struct Invocation {
+    args: CacheArgs,
+    cache: OnceCell<Option<Cache>>,
+    stages: Option<BTreeMap<&'static str, StageStats>>,
+}
+
+#[derive(Default)]
+struct StageStats {
+    elapsed: Duration,
+    hits: usize,
+    misses: usize,
+}
+
+thread_local! {
+    static INVOCATION: RefCell<Option<Invocation>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn begin(args: CacheArgs, timings: bool) {
+    let stages = (timings || enabled("NORN_TIMINGS")).then(BTreeMap::new);
+    INVOCATION.with_borrow_mut(|current| {
+        *current = Some(Invocation {
+            args,
+            cache: OnceCell::new(),
+            stages,
+        });
+    });
+}
+
+pub(crate) fn finish() {
+    let invocation = INVOCATION.with_borrow_mut(Option::take);
+    if let Some(stages) = invocation.and_then(|invocation| invocation.stages) {
+        let mut stderr = io::stderr().lock();
+        for (stage, stats) in stages {
+            let _written = writeln!(
+                stderr,
+                "timings {stage}: {:.3}ms (hits={} misses={})",
+                stats.elapsed.as_secs_f64() * 1_000.0,
+                stats.hits,
+                stats.misses,
+            );
+        }
+    }
+}
+
+fn enabled(name: &str) -> bool {
+    env::var(name).as_deref() == Ok("1")
+}
+
+fn stats(stage: &'static str, update: impl FnOnce(&mut StageStats)) {
+    INVOCATION.with_borrow_mut(|current| {
+        if let Some(stages) = current.as_mut().and_then(|current| current.stages.as_mut()) {
+            update(stages.entry(stage).or_default());
+        }
+    });
+}
+
+pub(crate) struct Stage {
+    name: &'static str,
+    start: Option<Instant>,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if let Some(start) = self.start {
+            stats(self.name, |stats| {
+                stats.elapsed = stats.elapsed.saturating_add(start.elapsed());
+            });
+        }
+    }
+}
+
+pub(crate) fn stage(name: &'static str) -> Stage {
+    let active = INVOCATION.with_borrow(|current| {
+        current
+            .as_ref()
+            .is_some_and(|current| current.stages.is_some())
+    });
+    Stage {
+        name,
+        start: active.then(Instant::now),
+    }
+}
+
+struct Cache {
+    dir: PathBuf,
+    fingerprint: String,
+}
+
+impl Cache {
+    fn new(args: &CacheArgs) -> Option<Self> {
+        if args.no_cache || enabled("NORN_NO_CACHE") {
+            return None;
+        }
+        let dir = args
+            .cache_dir
+            .clone()
+            .or_else(|| env_path("NORN_CACHE_DIR"))
+            .or_else(|| git_common_dir().map(|dir| dir.join("norn-cli-cache").join(SCHEMA)))
+            .or_else(|| {
+                env_path("XDG_CACHE_HOME")
+                    .or_else(|| env_path("HOME").map(|dir| dir.join(".cache")))
+                    .map(|dir| dir.join("norn").join("cli-cache").join(SCHEMA))
+            })?;
+        Some(Self {
+            dir,
+            fingerprint: binary_fingerprint()?,
+        })
+    }
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "resolves the shared Git directory for a worktree"
+)]
+fn git_common_dir() -> Option<PathBuf> {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim_end_matches(['\n', '\r']),
+    );
+    path.is_absolute().then_some(path)
+}
+
+/// On Linux, stat the running image even when a new binary replaced its pathname.
+fn binary_fingerprint() -> Option<String> {
+    let exe = env::current_exe().ok()?;
+    #[cfg(target_os = "linux")]
+    let stat = fs::metadata("/proc/self/exe").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let stat = fs::metadata(&exe).ok()?;
+    let modified = stat.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt as _;
+        (stat.dev(), stat.ino(), stat.ctime(), stat.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let identity = ();
+    let inputs = (
+        SCHEMA,
+        exe.as_os_str().as_encoded_bytes(),
+        modified.as_nanos(),
+        stat.len(),
+        identity,
+        sha256_hex(norn_authoring::PROFILE_JSON.as_bytes()),
+    );
+    Some(sha256_hex(serde_json::to_string(&inputs).ok()?.as_bytes()))
+}
+
+pub(crate) fn active() -> bool {
+    with_cache(|_| ()).is_some()
+}
+
+fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {
+    INVOCATION.with_borrow(|current| {
+        let current = current.as_ref()?;
+        current
+            .cache
+            .get_or_init(|| Cache::new(&current.args))
+            .as_ref()
+            .map(f)
+    })
+}
+
+pub(crate) struct Entry {
+    path: PathBuf,
+    stage: &'static str,
+}
+
+impl Entry {
+    pub(crate) fn new(stage: &'static str, inputs: impl Serialize) -> Option<Self> {
+        with_cache(|cache| {
+            let key = serde_json::to_string(&(&cache.fingerprint, inputs)).ok()?;
+            let digest = sha256_hex(key.as_bytes());
+            Some(Self {
+                path: cache.dir.join(stage).join(digest),
+                stage,
+            })
+        })
+        .flatten()
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(&self) -> Option<T> {
+        let value = self.read_checked();
+        stats(self.stage, |stats| {
+            if value.is_some() {
+                stats.hits = stats.hits.saturating_add(1);
+            } else {
+                stats.misses = stats.misses.saturating_add(1);
+            }
+        });
+        value
+    }
+
+    fn read_checked<T: DeserializeOwned>(&self) -> Option<T> {
+        let record = crate::cell::read_regular_file_bounded(
+            &self.path,
+            MAX_ENTRY_BYTES,
+            "cache entry size limit",
+        )
+        .ok()?;
+        let (checksum, payload) = record.split_once('\n')?;
+        (self.checksum(payload)? == checksum)
+            .then(|| serde_json::from_str(payload).ok())
+            .flatten()
+    }
+
+    pub(crate) fn write(&self, value: &impl Serialize) {
+        if let Ok(payload) = serde_json::to_string(value)
+            && let Some(checksum) = self.checksum(&payload)
+            && let Some(parent) = self.path.parent()
+            && create_private_dir(parent).is_ok()
+        {
+            drop(crate::authoring::atomic_io::write_file_atomic(
+                &self.path,
+                &format!("{checksum}\n{payload}"),
+            ));
+        }
+    }
+
+    /// Bind payload integrity to its key in case an entry is copied over another entry.
+    fn checksum(&self, payload: &str) -> Option<String> {
+        if u64::try_from(payload.len()).ok()?.saturating_add(65) > MAX_ENTRY_BYTES {
+            return None;
+        }
+        let digest = sha256_hex(payload.as_bytes());
+        let key = self.path.file_name()?.to_str()?;
+        Some(sha256_hex(format!("{key}{digest}").as_bytes()))
+    }
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)
+}
+
+/// Retain exact JSON spelling. Some checker inputs include exact numeric tokens and diagnostics
+/// whose output depends on the original envelope, so a lossy Value hash is insufficient.
+pub(crate) fn json_key(text: &str) -> Option<String> {
+    let size = u64::try_from(text.len()).ok()?;
+    (size <= MAX_ENTRY_BYTES).then(|| sha256_hex(text.as_bytes()))
+}
+
+pub(crate) fn report<T, E, K: Serialize>(
+    stage_name: &'static str,
+    inputs: impl FnOnce() -> Option<K>,
+    compute: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E>
+where
+    T: Serialize + DeserializeOwned,
+{
+    let _stage = stage(stage_name);
+    let entry = active()
+        .then(inputs)
+        .flatten()
+        .and_then(|key| Entry::new(stage_name, key));
+    if let Some(report) = entry.as_ref().and_then(Entry::read) {
+        return Ok(report);
+    }
+    let report = compute()?;
+    if let Some(entry) = entry {
+        entry.write(&report);
+    }
+    Ok(report)
+}
+
+static SNAPSHOT_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) struct SnapshotEntry {
+    meta: Entry,
+    sqlite_path: PathBuf,
+}
+
+impl SnapshotEntry {
+    pub(crate) fn new(stage: &'static str, inputs: impl Serialize) -> Option<Self> {
+        let meta = Entry::new(stage, inputs)?;
+        let sqlite_path = meta.path.with_extension("sqlite");
+        Some(Self { meta, sqlite_path })
+    }
+
+    pub(crate) fn try_open<T>(&self, open: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+        let opened = self.verified_path().and_then(open);
+        stats(self.meta.stage, |stats| {
+            if opened.is_some() {
+                stats.hits = stats.hits.saturating_add(1);
+            } else {
+                stats.misses = stats.misses.saturating_add(1);
+            }
+        });
+        opened
+    }
+
+    fn verified_path(&self) -> Option<&Path> {
+        let expected_sha: String = self.meta.read_checked()?;
+        let meta = fs::symlink_metadata(&self.sqlite_path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_ENTRY_BYTES {
+            return None;
+        }
+        let bytes = fs::read(&self.sqlite_path).ok()?;
+        (sha256_hex(&bytes) == expected_sha).then_some(self.sqlite_path.as_path())
+    }
+
+    pub(crate) fn save(&self, write_snapshot: impl FnOnce(&Path) -> bool) {
+        let Some(parent) = self.sqlite_path.parent() else {
+            return;
+        };
+        if create_private_dir(parent).is_err() {
+            return;
+        }
+        let Some(name) = self.sqlite_path.file_name().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let seq = SNAPSHOT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        if !write_snapshot(&tmp_path) {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        }
+        let Ok(bytes) = fs::read(&tmp_path) else {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        };
+        if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_ENTRY_BYTES) {
+            drop(fs::remove_file(&tmp_path));
+            return;
+        }
+        let digest = sha256_hex(&bytes);
+        if fs::rename(&tmp_path, &self.sqlite_path).is_ok() {
+            self.meta.write(&digest);
+        } else {
+            drop(fs::remove_file(&tmp_path));
+        }
+    }
+}

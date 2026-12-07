@@ -3,7 +3,7 @@
 use crate::{refusal::Refusal, scope::CellScope};
 use norn_cell::InstalledDefinitionSet;
 use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, RuleRoot, RuntimeValue};
-use norn_kernel::{DecisionBinding, SynchronousRule};
+use norn_kernel::{ActionSliceExtensions, DecisionBinding, SynchronousRule};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Add kernel-owned receipt and owned-row schemas before provisioning the store.
@@ -355,6 +355,8 @@ impl RetainedActions {
             }
         }
         let binding = retained_binding(set)?;
+        let extensions =
+            ActionSliceExtensions::from_artifacts(&artifacts).map_err(Refusal::host)?;
         let mut rules = Vec::new();
         let digests = action_digests(&actions, &action_sources, &artifacts, &sources, &roots)?;
         let mut loaded = BTreeSet::new();
@@ -377,7 +379,8 @@ impl RetainedActions {
             let helpers = helper_closure(writer, &artifacts, &roots)?;
             rules.push(
                 SynchronousRule::admit(pin.clone(), root, &helpers, binding.clone())
-                    .map_err(Refusal::host)?,
+                    .map_err(Refusal::host)?
+                    .with_slice_extensions(extensions.clone()),
             );
         }
         Ok(Self {

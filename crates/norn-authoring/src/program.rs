@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tsrs_ast::{Diagnostic, Kind, Node, SourceFile, SymbolFlags, get_source_file_of_node};
 use tsrs_compiler::{Program, ProgramOptions, ProgramRegions, new_compiler_host, new_program};
@@ -187,6 +187,7 @@ pub struct AuthoringProgram {
     vfs: Arc<BoundedVfs>,
     profile: Profile,
     effect_dist_prefix: Option<String>,
+    pub(crate) file_checks: OnceLock<crate::checker::batch::FileChecks>,
     _regions: Arc<ProgramRegions>,
     _config_region: Region,
 }
@@ -195,7 +196,8 @@ impl AuthoringProgram {
     /// Builds a new `tsrs` program over `vfs` with the given `root_files`.
     ///
     /// Automatically includes [`INTRINSICS_VIRTUAL_PATH`] as a root file so
-    /// ambient `@norn/authoring` declarations are always available.
+    /// ambient `@norn/authoring` declarations are always available. Mounted
+    /// Effect declarations load through TypeScript module resolution.
     ///
     /// # Errors
     ///
@@ -227,6 +229,7 @@ impl AuthoringProgram {
                 roots.push(file.to_owned());
             }
         }
+        let worker_count = crate::workers::count(root_files.len());
         let vfs_arc = Arc::new(vfs);
         let vfs_for_host = Arc::clone(&vfs_arc);
         let fs_dyn: Arc<dyn FS> = vfs_for_host;
@@ -235,7 +238,9 @@ impl AuthoringProgram {
         let config_region = Region::new_scratch(64_usize.saturating_mul(1_024));
         let parsed_command_line = {
             let _scope = config_region.enter();
-            let options_ptr = P::new(default_compiler_options());
+            let mut options = default_compiler_options();
+            options.checkers = Some(i64::try_from(worker_count).unwrap_or(1));
+            let options_ptr = P::new(options);
             let compare_paths = ComparePathsOptions {
                 use_case_sensitive_file_names: true,
                 current_directory: "/".to_owned(),
@@ -250,7 +255,11 @@ impl AuthoringProgram {
 
         let regions = Arc::new(ProgramRegions::default());
         let mut program_options = ProgramOptions::new(parsed_command_line, host);
-        program_options.single_threaded = Tristate::True;
+        program_options.single_threaded = if worker_count == 1 {
+            Tristate::True
+        } else {
+            Tristate::False
+        };
         program_options.checker_regions = true;
         program_options.regions = Some(Arc::clone(&regions));
 
@@ -267,6 +276,7 @@ impl AuthoringProgram {
             vfs: vfs_arc,
             profile,
             effect_dist_prefix: None,
+            file_checks: OnceLock::new(),
             _regions: regions,
             _config_region: config_region,
         })
@@ -286,7 +296,10 @@ impl AuthoringProgram {
         if !prefix.ends_with('/') {
             prefix.push('/');
         }
-        self.effect_dist_prefix = Some(prefix);
+        if self.effect_dist_prefix.as_ref() != Some(&prefix) {
+            self.file_checks = OnceLock::new();
+            self.effect_dist_prefix = Some(prefix);
+        }
         self
     }
 

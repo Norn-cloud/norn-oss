@@ -46,10 +46,10 @@ fn reference_action(
         && action.commands.is_empty()
         && action.synchronous_rule.is_none()
         && (!patch || action.aggregates.is_empty())
-        && norn_expr::schema::first_slice_derivation_index(action).is_none()
         && (patch || !action.slice.is_empty())
         && (!patch
-            || (action.create_links.is_empty()
+            || (norn_expr::schema::first_slice_derivation_index(action).is_none()
+                && action.create_links.is_empty()
                 && action.quantity_effect.is_none()
                 && catalog.lifecycles(&target.object_type).is_empty()
                 && catalog
@@ -167,7 +167,7 @@ pub(super) fn reference_read_proof<E, C, I>(
             action,
             target,
             effective_input,
-            &references,
+            &mut references,
             &predicate_members,
         )?
     };
@@ -191,6 +191,7 @@ pub(super) struct LoadedActionSlice {
     pub(super) facts: FactSlice,
     pub(super) reference_only: bool,
     pub(super) values: JsonObject,
+    pub(super) entry_keys: BTreeMap<String, Option<FactKey>>,
     pub(super) link_reads: Vec<LinkReadExpectation>,
     pub(super) precondition_keys: BTreeSet<FactKey>,
     /// Folded aggregate inputs, by declared name.
@@ -652,29 +653,19 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         context.effective_input,
         &mut reference_only,
     );
-    let facts = FactSlice::new();
-    let values = JsonObject::new();
-    let link_reads = Vec::new();
-    let precondition_keys = BTreeSet::new();
-    let entry_keys = BTreeMap::<String, Option<FactKey>>::new();
-    let entry_list_keys = BTreeMap::<String, Vec<FactKey>>::new();
-    let entry_depths = BTreeMap::<String, u32>::new();
-    let parameter_pins = Vec::new();
-    let observed_records = meter.records();
-    let read_types = BTreeSet::<ObjectTypeName>::new();
     let mut state = ActionSliceState {
-        facts,
-        values,
-        link_reads,
+        facts: FactSlice::new(),
+        values: JsonObject::new(),
+        link_reads: Vec::new(),
         predicate_snapshots: Vec::new(),
-        precondition_keys,
-        entry_keys,
-        entry_list_keys,
-        entry_depths,
-        parameter_pins,
-        observed_records,
+        precondition_keys: BTreeSet::new(),
+        entry_keys: BTreeMap::new(),
+        entry_list_keys: BTreeMap::new(),
+        entry_depths: BTreeMap::new(),
+        parameter_pins: Vec::new(),
+        observed_records: meter.records(),
         meter,
-        read_types,
+        read_types: BTreeSet::new(),
         limits,
     };
     for (index, entry) in call.action.slice.iter().enumerate() {
@@ -691,6 +682,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
     let ActionSliceState {
         mut facts,
         values,
+        entry_keys,
         link_reads,
         precondition_keys,
         parameter_pins,
@@ -726,6 +718,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         facts,
         reference_only,
         values,
+        entry_keys,
         link_reads,
         precondition_keys,
         aggregates,

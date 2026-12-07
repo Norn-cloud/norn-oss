@@ -124,8 +124,9 @@ pub use action_set::{check_action_firing, check_action_set};
 pub use agent::{AgentContext, check_agent};
 pub use anchoring::{ANCHORING_FORMAT, AnchoringFinding, AnchoringReport, analyze_anchoring};
 pub use artifact_set::{
-    ResolvedArtifactSet, Ring0ArtifactSetPhases, check_artifact_set,
-    check_artifact_set_ring0_phases, may_reference, resolve_artifact_set, scope_conflict,
+    CheckObserver, CheckPhase, CheckPhaseEvent, ResolvedArtifactSet, Ring0ArtifactSetPhases,
+    check_artifact_set, check_artifact_set_observed, check_artifact_set_ring0_phases,
+    check_artifact_set_ring0_phases_observed, may_reference, resolve_artifact_set, scope_conflict,
 };
 pub use codes::{CodeEntry, Tier, conformance_manifest};
 pub use core_preservation::check_core_preservation_set;
@@ -225,15 +226,25 @@ pub use typed_roots::decode_artifact_json;
 /// `norn-ui-checker`.
 #[must_use]
 pub fn check_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Vec<Diagnostic> {
+    use std::borrow::Cow;
+
     if let Some(finding) = definition_catalog::catalog_write(artifact) {
         return vec![finding];
     }
-    let (normalized, findings) = match crate::layout::normalize_artifact(artifact) {
-        Ok((normalized, _layout)) => (normalized, Vec::new()),
-        Err(findings) => (artifact.clone(), findings),
+    let (normalized, findings) = if matches!(artifact.payload, norn_ir::ArtifactPayload::Rule(_)) {
+        match crate::layout::normalize_artifact(artifact) {
+            Ok((normalized, _layout)) => (Cow::Owned(normalized), Vec::new()),
+            Err(findings) => (Cow::Borrowed(artifact), findings),
+        }
+    } else {
+        (Cow::Borrowed(artifact), Vec::new())
     };
     let (legacy, locations) = crate::envelope::collect_artifact_diagnostics(&normalized);
-    let document = serde_json::to_value(artifact).ok();
+    let document = if legacy.is_empty() {
+        None
+    } else {
+        serde_json::to_value(artifact).ok()
+    };
     let mut checked =
         expression_diagnostics::convert(artifact, legacy, locations, document.as_ref());
     for finding in findings {

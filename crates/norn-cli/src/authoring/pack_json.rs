@@ -35,6 +35,7 @@ use super::ts::{
 };
 use super::{AuthoringFailure, CommandOutput, CompileArgs};
 
+#[derive(serde::Serialize)]
 struct ModuleEnvelope {
     file: String,
     scope: BTreeMap<String, String>,
@@ -697,8 +698,39 @@ fn compile_pack_json_inner(
 ) -> Result<(String, bool), AuthoringFailure> {
     let mut budget = InvocationBudget::new();
     let base_scope = default_scope(args)?;
-    let limits = build_limits(args);
     let (mounted, envelopes) = mount_target_context(args, &base_scope, boundary_root, &mut budget)?;
+    let key = mounted.closure_hash.as_ref().and_then(|closure| {
+        let options = (
+            closure,
+            &envelopes,
+            &mounted.source_paths,
+            &base_scope,
+            &args.metadata.registry,
+            args.metadata
+                .root
+                .as_deref()
+                .map(|root| root.as_os_str().as_encoded_bytes()),
+            args.scope.forbid_unsafe_zen,
+            args.allow_empty,
+            args.max_expansion_work,
+        );
+        serde_json::to_string(&options).ok()
+    });
+    crate::cache::report(
+        "ts_pack_compile",
+        || key,
+        || compile_mounted_pack(args, &base_scope, mounted, &envelopes, &mut budget),
+    )
+}
+
+fn compile_mounted_pack(
+    args: &CompileArgs,
+    base_scope: &BTreeMap<String, String>,
+    mounted: MountedTsContext,
+    envelopes: &BTreeMap<String, ModuleEnvelope>,
+    budget: &mut InvocationBudget,
+) -> Result<(String, bool), AuthoringFailure> {
+    let limits = build_limits(args);
     let profile_name = mounted.profile.profile.clone();
 
     if mounted.root_vpaths.is_empty() {
@@ -772,9 +804,9 @@ fn compile_pack_json_inner(
         collect_questions(
             &ctx,
             &mounted.root_vpaths,
-            &envelopes,
+            envelopes,
             &mut collector,
-            &mut budget,
+            budget,
         )?;
     }
 

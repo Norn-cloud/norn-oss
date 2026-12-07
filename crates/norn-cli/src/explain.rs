@@ -96,10 +96,16 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
             .unwrap_or_default(),
     };
     let options = serde_json::to_string(&options).map_err(|error| error.to_string())?;
-    let output = norn_checker_wasm::explain_artifact_set_json(
-        &artifacts, &context, &args.kind, id, &options,
-    )
-    .map_err(|error| error.to_string())?;
+    let output = crate::cache::report(
+        "checker_explain",
+        || Some((cache_key(&artifacts, &context, &options)?, &args.kind, id)),
+        || {
+            norn_checker_wasm::explain_artifact_set_json(
+                &artifacts, &context, &args.kind, id, &options,
+            )
+            .map_err(|error| error.to_string())
+        },
+    )?;
     let value: serde_json::Value =
         serde_json::from_str(&output).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(serde_json::Value::as_bool) == Some(true);
@@ -114,6 +120,19 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
             .map_err(|error| error.to_string())?;
     let law_honesty = crate::explain_support::load_law_honesty(&artifacts, &context)?;
     Ok((render(&report, &law_honesty, args.verbose), true))
+}
+
+fn cache_key(artifacts: &str, context: &str, options: &str) -> Option<(String, String, String)> {
+    use crate::cache::json_key;
+    if artifacts
+        .len()
+        .saturating_add(context.len())
+        .saturating_add(options.len())
+        > EXPLAIN_LIMIT.try_into().ok()?
+    {
+        return None;
+    }
+    Some((json_key(artifacts)?, json_key(context)?, json_key(options)?))
 }
 
 fn diagnostic_text(value: &serde_json::Value) -> String {

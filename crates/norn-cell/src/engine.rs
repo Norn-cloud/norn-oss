@@ -482,7 +482,7 @@ impl SqlEngine for NoEngine {
 #[cfg(feature = "native")]
 #[derive(Debug)]
 pub struct NativeEngine {
-    conn: rusqlite::Connection,
+    pub(crate) conn: rusqlite::Connection,
     user_sql: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set only inside [`SqlEngine::definition_writes`]: the retained
     /// definitions are writable while it is.
@@ -559,7 +559,7 @@ impl NativeEngine {
         Self::configured(conn)
     }
 
-    fn configured(mut conn: rusqlite::Connection) -> Result<Self, CellError> {
+    pub(crate) fn configured(mut conn: rusqlite::Connection) -> Result<Self, CellError> {
         use rusqlite::config::DbConfig;
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         use std::sync::Arc;
@@ -697,25 +697,6 @@ impl crate::fork::ForkEngine for NativeEngine {
         }
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
         Ok(Self::configured(conn)?.with_checkpoint_key(self.checkpoint_key))
-    }
-}
-
-/// Test support: copy committed state to a file, as a fork copies it.
-#[cfg(all(test, feature = "native"))]
-impl NativeEngine {
-    pub(crate) fn backup_to_file(&self, path: &std::path::Path) -> Result<(), CellError> {
-        let mut file = rusqlite::Connection::open(path)?;
-        let done = {
-            let backup = rusqlite::backup::Backup::new(&self.conn, &mut file)?;
-            backup.step(-1)?
-        };
-        if done == rusqlite::backup::StepResult::Done {
-            Ok(())
-        } else {
-            Err(CellError::Engine(
-                "backup did not complete in one step".to_owned(),
-            ))
-        }
     }
 }
 

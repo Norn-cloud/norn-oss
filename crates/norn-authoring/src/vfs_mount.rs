@@ -292,25 +292,16 @@ pub(crate) fn stage_file_content(
 
 fn read_opened_regular_file_bounded(
     opened: File,
+    file_len: u64,
     display_path: &Path,
     max_bytes: usize,
 ) -> Result<String, AuthoringError> {
-    let meta = opened.metadata().map_err(|err| AuthoringError::Io {
-        path: display_path.display().to_string(),
-        reason: err.to_string(),
-    })?;
-    if !meta.file_type().is_file() {
-        return Err(AuthoringError::Io {
-            path: display_path.display().to_string(),
-            reason: "expected regular file inside pinned package".to_owned(),
-        });
-    }
     let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if meta.len() > max_u64 {
+    if file_len > max_u64 {
         return Err(AuthoringError::VfsQuotaExceeded(format!(
             "pinned file `{}` is {} bytes, exceeding pinned cap ({max_bytes})",
             display_path.display(),
-            meta.len()
+            file_len
         )));
     }
     let limit = max_u64.saturating_add(1);
@@ -455,15 +446,13 @@ fn visit_unix_entry(
     if name == "node_modules" {
         return Ok(());
     }
-    let child_display = ctx.display.join(name);
-    let next_virtual = format!("{}/{name}", ctx.virtual_prefix);
     let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file_flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
 
     let resolved_type = if entry_type == FileType::Unknown {
         let st = statat(ctx.fd, entry_name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| {
             AuthoringError::Io {
-                path: child_display.display().to_string(),
+                path: ctx.display.join(name).display().to_string(),
                 reason: err.to_string(),
             }
         })?;
@@ -483,6 +472,7 @@ fn visit_unix_entry(
             if !is_declaration_or_manifest(name) {
                 return Ok(());
             }
+            let child_display = ctx.display.join(name);
             let Some(opened) = open_unix_or_skip(ctx.fd, entry_name, file_flags, &child_display)?
             else {
                 return Ok(());
@@ -494,32 +484,29 @@ fn visit_unix_entry(
             if meta.file_type().is_file() {
                 let content = read_opened_regular_file_bounded(
                     opened,
+                    meta.len(),
                     &child_display,
                     MAX_PINNED_FILE_BYTES,
                 )?;
+                let next_virtual = format!("{}/{name}", ctx.virtual_prefix);
                 stage_file_content(&next_virtual, content, staged)?;
             }
             Ok(())
         }
         FileType::Directory => {
+            let child_display = ctx.display.join(name);
             let Some(opened) = open_unix_or_skip(ctx.fd, entry_name, dir_flags, &child_display)?
             else {
                 return Ok(());
             };
-            let meta = opened.metadata().map_err(|err| AuthoringError::Io {
-                path: child_display.display().to_string(),
-                reason: err.to_string(),
-            })?;
-            if meta.file_type().is_dir() {
-                walk_unix_dir(
-                    &opened,
-                    &child_display,
-                    &next_virtual,
-                    ctx.depth.saturating_add(1),
-                    staged,
-                )?;
-            }
-            Ok(())
+            let next_virtual = format!("{}/{name}", ctx.virtual_prefix);
+            walk_unix_dir(
+                &opened,
+                &child_display,
+                &next_virtual,
+                ctx.depth.saturating_add(1),
+                staged,
+            )
         }
     }
 }
@@ -663,8 +650,12 @@ fn walk_non_unix_root(
                         reason: err.to_string(),
                     })?;
                 verify_same_regular_file(&full_path, &lstat, &opened)?;
-                let content =
-                    read_opened_regular_file_bounded(opened, &full_path, MAX_PINNED_FILE_BYTES)?;
+                let content = read_opened_regular_file_bounded(
+                    opened,
+                    lstat.len(),
+                    &full_path,
+                    MAX_PINNED_FILE_BYTES,
+                )?;
                 stage_file_content(&next_virtual, content, staged)?;
             }
         }

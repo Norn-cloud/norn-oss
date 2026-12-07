@@ -214,6 +214,39 @@ impl ScenarioCell {
         })
     }
 
+    /// Save this committed scenario cell's SQLite state to a standalone snapshot file.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when the cell lock or SQLite backup fails.
+    pub fn save_snapshot(&self, dest: &std::path::Path) -> Result<(), Refusal> {
+        let cell = self.host.cell()?;
+        cell.store().backup_to_file(dest).map_err(Refusal::host)
+    }
+
+    /// Boot an isolated in-memory scenario cell from a pre-provisioned SQLite snapshot.
+    ///
+    /// The active definition set's model hash, receipt digest, and scope are re-verified
+    /// fail-closed before serving any action or read.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when the snapshot is unreadable, unprovisioned, or fails verification.
+    pub fn open_in_memory_from_snapshot(
+        src: &std::path::Path,
+        scope: CellScope,
+        clock_ms: u64,
+    ) -> Result<Self, Refusal> {
+        let answers = Answers::default();
+        let responder = answers.clone();
+        Ok(Self {
+            cell: LocalCell::reopen_in_memory_answering(src, scope, clock_ms, move |command| {
+                responder.respond(command)
+            })?,
+            answers,
+            function_grants: RwLock::new(BTreeSet::new()),
+            upload_objects: Mutex::default(),
+        })
+    }
+
     pub fn grant_function_authorities(&self, authorities: &[String]) -> Result<(), Refusal> {
         let granted: BTreeSet<String> = authorities.iter().cloned().collect();
         let mut slot = self.function_grants.write().map_err(Refusal::host)?;

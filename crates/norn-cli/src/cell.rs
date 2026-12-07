@@ -802,6 +802,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
             let resolved = crate::cell_source::resolve_target(target)?;
             let pack = load_pack(target, &resolved)?;
             let client = Client::new(&resolved)?;
+            let _stage = crate::cache::stage("hosted_plan");
             let (status, plan) =
                 client.post(norn_api::cell_definitions::PLAN_PATH, &body(&pack, None)?)?;
             Ok(answer(target.json, status, &plan, plan_summary))

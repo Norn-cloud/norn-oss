@@ -1,14 +1,10 @@
-use std::collections::{HashMap, HashSet};
-
 use tsrs_ast::{Kind, Node, SourceFile, get_source_file_of_node};
-use tsrs_compiler::Program;
 use tsrs_core::P;
-use tsrs_core::context::Context;
 
-use crate::{BoundedVfs, INTRINSICS_VIRTUAL_PATH};
+use crate::INTRINSICS_VIRTUAL_PATH;
 
-use super::resolve::{display_file_path, node_end, node_start, node_text, pos_of};
-use super::{FileReport, FileWalk, ProfileChecker, ProfileDiagnostic};
+use super::FileWalk;
+use super::resolve::{display_file_path, node_end, node_start};
 
 impl FileWalk<'_> {
     /// Import allowlist (`allowedImports`): the pinned `effect` package and its
@@ -37,6 +33,24 @@ impl FileWalk<'_> {
             return;
         }
         let name = specifier.text();
+        let relative = name.starts_with("./") || name.starts_with("../");
+        let target = if relative || !is_side_effect_import {
+            self.checker
+                .get_symbol_at_location_exported(specifier)
+                .and_then(|sym| sym.declarations().first().copied())
+                .and_then(get_source_file_of_node)
+        } else {
+            None
+        };
+        if relative
+            && let Some(target) = target
+            && !target.is_declaration_file()
+            && !self.program.is_source_file_from_external_library(target)
+            && !target.file_name().contains("/node_modules/")
+            && !target.file_name().contains("\\node_modules\\")
+        {
+            self.local_imports.push((specifier, target));
+        }
         if is_side_effect_import {
             self.report(
                 stmt,
@@ -45,17 +59,12 @@ impl FileWalk<'_> {
             );
             return;
         }
-        let target = self
-            .checker
-            .get_symbol_at_location_exported(specifier)
-            .and_then(|sym| sym.declarations().first().copied())
-            .and_then(get_source_file_of_node);
 
         if self.is_listed_import(name) {
             self.check_listed_import(specifier, name, target);
             return;
         }
-        if name.starts_with("./") || name.starts_with("../") {
+        if relative {
             self.check_relative_import(specifier, name, target);
             return;
         }
@@ -177,131 +186,4 @@ impl FileWalk<'_> {
             );
         }
     }
-}
-
-/// Local TypeScript source modules imported or re-exported by `sf`.
-pub(crate) fn local_imports(
-    program: &'static Program,
-    sf: P<SourceFile>,
-) -> Vec<(P<Node>, P<SourceFile>)> {
-    let mut specifiers = Vec::new();
-    for &stmt in sf.statements.nodes() {
-        let specifier = if stmt.kind() == Kind::ImportDeclaration {
-            Some(stmt.as_import_declaration().module_specifier)
-        } else if stmt.kind() == Kind::ExportDeclaration {
-            stmt.as_export_declaration().module_specifier
-        } else {
-            None
-        };
-        let Some(specifier) = specifier else {
-            continue;
-        };
-        if specifier.kind() == Kind::StringLiteral {
-            let text = specifier.text();
-            if text.starts_with("./") || text.starts_with("../") {
-                specifiers.push(specifier);
-            }
-        }
-    }
-    if specifiers.is_empty() {
-        return Vec::new();
-    }
-    let ctx = Context::default();
-    let mut checker = program.get_type_checker_for_file_exclusive(&ctx, sf);
-    let mut out = Vec::new();
-    for specifier in specifiers {
-        let Some(target) = checker
-            .get_symbol_at_location_exported(specifier)
-            .and_then(|sym| sym.declarations().first().copied())
-            .and_then(get_source_file_of_node)
-        else {
-            continue;
-        };
-        if target.is_declaration_file() || program.is_source_file_from_external_library(target) {
-            continue;
-        }
-        let file = target.file_name();
-        if file.contains("/node_modules/") || file.contains("\\node_modules\\") {
-            continue;
-        }
-        out.push((specifier, target));
-    }
-    out
-}
-
-/// Checks the transitive local import closure of `root`, emitting
-/// `NORN-FLOW-IMPORT` at any direct import specifier whose target closure fails.
-pub(super) fn import_diagnostics(
-    owner: &ProfileChecker,
-    program: &'static Program,
-    vfs: &BoundedVfs,
-    effect_dist_prefix: Option<&str>,
-    root: P<SourceFile>,
-    walked: &mut HashMap<P<SourceFile>, FileReport>,
-) -> Vec<ProfileDiagnostic> {
-    let mut out = Vec::new();
-    let fix = owner
-        .profile
-        .diagnostics
-        .get("NORN-FLOW-IMPORT")
-        .map_or("", |doc| doc.fix.as_str());
-    for (specifier, target) in local_imports(program, root) {
-        let mut seen = HashSet::new();
-        seen.insert(root);
-        let Some(found) = first_failure(
-            owner,
-            program,
-            vfs,
-            effect_dist_prefix,
-            target,
-            &mut seen,
-            walked,
-        ) else {
-            continue;
-        };
-        let start = pos_of(root, node_start(root, specifier));
-        let end = pos_of(root, node_end(specifier));
-        out.push(ProfileDiagnostic {
-            code: "NORN-FLOW-IMPORT".to_owned(),
-            start,
-            end,
-            construct: node_text(root, specifier),
-            message: format!(
-                "imported module fails the profile: {found} — {fix} [{}]",
-                owner.profile.profile
-            ),
-        });
-    }
-    out
-}
-
-fn first_failure(
-    owner: &ProfileChecker,
-    program: &'static Program,
-    vfs: &BoundedVfs,
-    effect_dist_prefix: Option<&str>,
-    sf: P<SourceFile>,
-    seen: &mut HashSet<P<SourceFile>>,
-    walked: &mut HashMap<P<SourceFile>, FileReport>,
-) -> Option<String> {
-    if !seen.insert(sf) {
-        return None;
-    }
-    let report = walked
-        .entry(sf)
-        .or_insert_with(|| owner.walk_source_file(program, vfs, effect_dist_prefix, sf));
-    if let Some(diag) = report.diagnostics.first() {
-        return Some(format!(
-            "{}:{}:{} {} ({})",
-            report.file, diag.start.line, diag.start.column, diag.code, diag.construct
-        ));
-    }
-    for (_, dep) in local_imports(program, sf) {
-        if let Some(found) =
-            first_failure(owner, program, vfs, effect_dist_prefix, dep, seen, walked)
-        {
-            return Some(found);
-        }
-    }
-    None
 }

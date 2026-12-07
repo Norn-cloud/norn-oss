@@ -1,8 +1,9 @@
 mod admitted;
+pub(crate) mod batch;
 mod calls;
 pub(crate) mod cfg;
 mod expressions;
-pub(crate) mod imports;
+mod imports;
 pub(crate) mod resolve;
 mod statements;
 
@@ -182,36 +183,11 @@ impl ProfileChecker {
         program: &AuthoringProgram,
         files: &[&str],
     ) -> Result<Vec<FileReport>, AuthoringError> {
-        let raw_program = program.raw_program();
-        let vfs = program.vfs();
-        let effect_dist_prefix = program.effect_dist_prefix();
-        let mut source_files = Vec::with_capacity(files.len());
-        for &file in files {
-            source_files.push(program.source_file(file)?);
-        }
-
-        let mut walked: HashMap<P<SourceFile>, FileReport> = HashMap::new();
-        let mut reports = Vec::with_capacity(source_files.len());
-        for sf in source_files {
-            let mut own = walked
-                .entry(sf)
-                .or_insert_with(|| self.walk_source_file(raw_program, vfs, effect_dist_prefix, sf))
-                .clone();
-            let import_diags = imports::import_diagnostics(
-                self,
-                raw_program,
-                vfs,
-                effect_dist_prefix,
-                sf,
-                &mut walked,
-            );
-            if !import_diags.is_empty() {
-                own.diagnostics.extend(import_diags);
-                sort_diagnostics(&mut own.diagnostics);
-            }
-            reports.push(own);
-        }
-        Ok(reports)
+        let sources = files
+            .iter()
+            .map(|file| program.source_file(file))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(batch::CheckedProgram::new(self, program).reports(&sources))
     }
 
     /// Compiles `vfs` with `files` as roots and checks all of them.
@@ -286,29 +262,34 @@ impl ProfileChecker {
         Ok(out)
     }
 
-    pub(super) fn walk_source_file(
+    fn walk_source_file(
         &self,
+        ctx: &Context,
+        checker: &mut Checker,
         program: &'static Program,
         vfs: &BoundedVfs,
         effect_dist_prefix: Option<&str>,
         sf: P<SourceFile>,
-    ) -> FileReport {
-        let ctx = Context::default();
-        let mut checker = program.get_type_checker_for_file_exclusive(&ctx, sf);
+    ) -> batch::CheckedFile {
         let mut walk = FileWalk {
             owner: self,
             program,
-            checker: &mut checker,
+            checker,
             sf,
             vfs,
             effect_dist_prefix,
+            local_imports: Vec::new(),
             diagnostics: Vec::new(),
             uses: Vec::new(),
             json_data: HashMap::new(),
             bounded_json_data: HashSet::new(),
             json_data_depth_exceeded: false,
         };
-        walk.run(&ctx)
+        let report = walk.run(ctx);
+        batch::CheckedFile {
+            report,
+            imports: walk.local_imports,
+        }
     }
 }
 
@@ -430,6 +411,7 @@ pub(super) struct FileWalk<'a> {
     pub(super) sf: P<SourceFile>,
     pub(super) vfs: &'a BoundedVfs,
     pub(super) effect_dist_prefix: Option<&'a str>,
+    pub(super) local_imports: Vec<(P<Node>, P<SourceFile>)>,
     pub(super) diagnostics: Vec<ProfileDiagnostic>,
     pub(super) uses: Vec<SymbolUse>,
     pub(super) json_data: HashMap<P<Node>, bool>,

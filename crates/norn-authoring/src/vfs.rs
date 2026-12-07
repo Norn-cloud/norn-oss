@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -124,41 +125,46 @@ pub fn normalize_virtual_path(path: &str) -> Result<String, AuthoringError> {
     Ok(normalized)
 }
 
-fn normalize_lookup_path(path: &str) -> Option<String> {
-    if path.is_empty() || path.bytes().any(|byte| byte == 0) {
+fn normalize_lookup_path(path: &str) -> Option<Cow<'_, str>> {
+    if path.is_empty() || path.as_bytes().contains(&0) {
         return None;
     }
-    let replaced = path.replace('\\', "/");
-    let mut parts: Vec<&str> = Vec::new();
-    for segment in replaced.split('/') {
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        if segment == ".." {
-            return None;
-        }
-        parts.push(segment);
-    }
-    if parts.is_empty() {
-        return Some("/".to_owned());
+    if path == "/"
+        || path.strip_prefix('/').is_some_and(|tail| {
+            !tail.contains('\\')
+                && tail
+                    .split('/')
+                    .all(|segment| !matches!(segment, "" | "." | ".."))
+        })
+    {
+        return Some(Cow::Borrowed(path));
     }
     let mut normalized = String::new();
-    for part in parts {
-        normalized.push('/');
-        normalized.push_str(part);
+    for segment in path.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return None,
+            segment => {
+                normalized.push('/');
+                normalized.push_str(segment);
+            }
+        }
     }
-    Some(normalized)
+    if normalized.is_empty() {
+        Some(Cow::Borrowed("/"))
+    } else {
+        Some(Cow::Owned(normalized))
+    }
 }
 
+/// Records unindexed ancestors. Existing entries already have their parents indexed.
 pub(crate) fn record_ancestor_dirs(path: &str, dirs: &mut BTreeSet<String>) {
-    dirs.insert("/".to_owned());
     let mut current = path;
     while let Some((parent, _)) = current.rsplit_once('/') {
-        if parent.is_empty() {
-            dirs.insert("/".to_owned());
+        let parent = if parent.is_empty() { "/" } else { parent };
+        if !dirs.insert(parent.to_owned()) || parent == "/" {
             break;
         }
-        dirs.insert(parent.to_owned());
         current = parent;
     }
 }
@@ -294,7 +300,7 @@ impl BoundedVfs {
         }
         normalize_lookup_path(path).is_some_and(|norm| {
             (self.include_intrinsics && norm == INTRINSICS_VIRTUAL_PATH)
-                || self.pinned_files.contains_key(&norm)
+                || self.pinned_files.contains_key(norm.as_ref())
         })
     }
 
@@ -578,7 +584,7 @@ impl FS for BoundedVfs {
         if let Some(rest) = path.strip_prefix(BUNDLED_SCHEME) {
             return rest.is_empty() || rest == "libs";
         }
-        normalize_lookup_path(path).is_some_and(|norm| self.directories.contains(&norm))
+        normalize_lookup_path(path).is_some_and(|norm| self.directories.contains(norm.as_ref()))
     }
 
     fn get_accessible_entries(&self, path: &str) -> Entries {
@@ -602,7 +608,7 @@ impl FS for BoundedVfs {
         let Some(dir) = normalize_lookup_path(path) else {
             return Entries::default();
         };
-        if !self.directories.contains(&dir) {
+        if !self.directories.contains(dir.as_ref()) {
             return Entries::default();
         }
 
@@ -678,7 +684,7 @@ impl FS for BoundedVfs {
                 mod_time: None,
             });
         }
-        if self.directories.contains(&norm) {
+        if self.directories.contains(norm.as_ref()) {
             return Some(FileInfo {
                 name: file_basename(&norm).to_owned(),
                 size: 0,
@@ -693,6 +699,6 @@ impl FS for BoundedVfs {
         if bundled::is_bundled(path) {
             return path.to_owned();
         }
-        normalize_lookup_path(path).unwrap_or_else(|| path.to_owned())
+        normalize_lookup_path(path).map_or_else(|| path.to_owned(), Cow::into_owned)
     }
 }

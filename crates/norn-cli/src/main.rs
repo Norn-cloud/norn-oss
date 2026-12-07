@@ -1,6 +1,7 @@
 //! Native entrypoint for the same checker ABI used by typed TypeScript authoring.
 use std::io::{BufRead as _, Read as _, Write as _};
 mod authoring;
+mod cache;
 mod cell;
 mod cell_ops;
 mod cell_render;
@@ -38,6 +39,11 @@ const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Parser)]
 #[command(name = "norn", version, about = "Norn core checker")]
 pub(crate) struct Cli {
+    #[command(flatten)]
+    cache: cache::CacheArgs,
+    /// Print stage durations and cache statistics to stderr.
+    #[arg(long, global = true)]
+    timings: bool,
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -345,25 +351,29 @@ fn run_check_args_with_boundary(
         )
         .into();
     }
-    let mut run = if let Some(source_path) = &args.source_input.source {
+    let policy = red_team::CheckPolicy::from(args);
+    if let Some(source_path) = &args.source_input.source {
         if args.artifact_input.artifacts.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
                 "--artifacts and --source cannot be combined",
             )
             .into();
         }
-        authoring::execute_check_source_run(&authoring::CheckSourceRequest {
-            source: source_path,
-            context: args.artifact_input.context.as_deref(),
-            base: &args.artifact_input.base,
-            scope: crate::authoring::ExplicitScope {
-                org: args.scope.org.as_deref(),
-                env: args.scope.env.as_deref(),
+        authoring::execute_check_source_run(
+            &authoring::CheckSourceRequest {
+                source: source_path,
+                context: args.artifact_input.context.as_deref(),
+                base: &args.artifact_input.base,
+                scope: crate::authoring::ExplicitScope {
+                    org: args.scope.org.as_deref(),
+                    env: args.scope.env.as_deref(),
+                },
+                forbid_unsafe_zen: args.source_input.forbid_unsafe_zen,
+                tool_root: args.source_input.tool_root.as_deref(),
+                boundary_root,
             },
-            forbid_unsafe_zen: args.source_input.forbid_unsafe_zen,
-            tool_root: args.source_input.tool_root.as_deref(),
-            boundary_root,
-        })
+            policy,
+        )
     } else {
         let Some(artifacts_path) = &args.artifact_input.artifacts else {
             return authoring::CommandOutput::usage_or_io_error(
@@ -377,30 +387,20 @@ fn run_check_args_with_boundary(
             )
             .into();
         }
-        authoring::execute_check_artifacts(&authoring::CheckArtifactsRequest {
-            artifacts: artifacts_path,
-            context: args.artifact_input.context.as_deref(),
-            base: &args.artifact_input.base,
-            scope: crate::authoring::ExplicitScope {
-                org: args.scope.org.as_deref(),
-                env: args.scope.env.as_deref(),
+        authoring::execute_check_artifacts(
+            &authoring::CheckArtifactsRequest {
+                artifacts: artifacts_path,
+                context: args.artifact_input.context.as_deref(),
+                base: &args.artifact_input.base,
+                scope: crate::authoring::ExplicitScope {
+                    org: args.scope.org.as_deref(),
+                    env: args.scope.env.as_deref(),
+                },
+                boundary_root,
             },
-            boundary_root,
-        })
-    };
-    let strict_anchoring = args.strict_anchoring || run.strict_anchoring;
-    let forbid_structural_duplicates =
-        args.artifact_input.forbid_structural_duplicates || strict_anchoring;
-    if args.scope.forbid_unscoped_reads {
-        run = red_team::enforce_scoped_reads(run);
+            policy,
+        )
     }
-    if strict_anchoring {
-        run = red_team::enforce_strict_anchoring(run);
-    }
-    if forbid_structural_duplicates {
-        run = red_team::enforce_structural_duplicates(run);
-    }
-    run
 }
 
 fn legacy_to_output(result: Result<(String, bool), String>) -> authoring::CommandOutput {
@@ -739,7 +739,25 @@ fn source_digest(root: &Path) -> Result<String, String> {
 }
 
 fn main() -> ExitCode {
-    let output = run(Cli::parse().command);
+    let Cli {
+        cache,
+        timings,
+        command,
+    } = Cli::parse();
+    if matches!(
+        command,
+        Command::Check(_)
+            | Command::Compile(_)
+            | Command::Test(_)
+            | Command::Cell(_)
+            | Command::Explain(_)
+    ) {
+        cache::begin(cache, timings);
+    }
+    let total = cache::stage("total");
+    let output = run(command);
+    drop(total);
+    cache::finish();
     if !output.stderr.is_empty() {
         let _written = writeln!(std::io::stderr().lock(), "{}", output.stderr);
     }

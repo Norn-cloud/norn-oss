@@ -30,6 +30,7 @@ mod profile;
 mod program;
 mod vfs;
 mod vfs_mount;
+mod workers;
 
 pub use checker::{FileReport, Position, ProfileChecker, ProfileDiagnostic, SymbolUse};
 pub use compiler::{

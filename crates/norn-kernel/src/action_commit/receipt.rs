@@ -497,31 +497,40 @@ fn collect_create_law_property_reads<'a>(
                 if !non_computed_property(catalog, &entry.object_type, property) {
                     return None;
                 }
-                alias_properties
-                    .get_mut(entry.name.as_str())?
-                    .insert(property.clone());
+                if let Some(properties) = alias_properties.get_mut(entry.name.as_str()) {
+                    properties.insert(property.clone());
+                }
             }
         }
     }
     Some(())
 }
 
-/// Exact non-computed point-slice property operands read ONLY by `action.preconditions`,
-/// keyed by slice alias. Predicate slice entries remain under full whole-object lineage.
-pub(super) fn precondition_alias_reads<'a>(
+/// Exact stored operands for each point slice. An omitted alias retains full
+/// lineage. Predicate slices have their own lineage proof.
+/// Links, quantity effects and upserts bind input fields, so their slice
+/// dependencies enter through derive. Command expressions are input-only.
+fn action_alias_reads<'a>(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     action: &'a ActionRoot,
 ) -> Option<BTreeMap<&'a str, BTreeSet<String>>> {
     let mut entries: BTreeMap<&str, &SliceDeclaration> = BTreeMap::new();
     let mut predicate_aliases: BTreeSet<&str> = BTreeSet::new();
     let mut alias_properties: BTreeMap<&'a str, BTreeSet<String>> = BTreeMap::new();
+    let post_slice_fields: BTreeSet<_> = norn_expr::schema::first_slice_derivation_index(action)
+        .and_then(|split| action.derive.get(split..))
+        .into_iter()
+        .flatten()
+        .map(|step| step.field.as_str())
+        .collect();
     for entry in &action.slice {
         if entry.optional {
             return None;
         }
         match &entry.key {
-            SliceKey::Property { from, .. } if from == "input" => {
-                if entries.insert(entry.name.as_str(), entry).is_some()
+            SliceKey::Property { from, property } if from == "input" => {
+                if post_slice_fields.contains(property.as_str())
+                    || entries.insert(entry.name.as_str(), entry).is_some()
                     || predicate_aliases.contains(entry.name.as_str())
                 {
                     return None;
@@ -544,60 +553,46 @@ pub(super) fn precondition_alias_reads<'a>(
             | SliceKey::TriggerChanges => return None,
         }
     }
-    for expression in &action.preconditions {
-        if norn_expr::expression_reads(&expression.0, "slice")
-            .ok()?
-            .whole_root
+    let expressions = action
+        .preconditions
+        .iter()
+        .chain(action.derive.iter().map(|step| &step.expression));
+    for expression in expressions {
+        for path in
+            norn_expr::expression_read_paths_with_closures(expression.as_str(), "slice").ok()?
         {
-            return None;
-        }
-        let elements = norn_expr::expression_element_paths(&expression.0, "slice").ok()?;
-        if elements.keys().any(|collection| {
-            collection
-                .first()
-                .is_none_or(|head| !predicate_aliases.contains(head.as_str()))
-        }) {
-            return None;
-        }
-        for path in norn_expr::expression_read_paths_with_closures(&expression.0, "slice").ok()? {
             let head = path.first()?;
             if predicate_aliases.contains(head.as_str()) {
                 continue;
             }
-            let [alias, property] = path.as_slice() else {
-                return None;
-            };
-            let entry = entries.get(alias.as_str())?;
-            if !non_computed_property(catalog, &entry.object_type, property) {
-                return None;
+            let entry = entries.get(head.as_str())?;
+            if let Some(property) = path.get(1)
+                && non_computed_property(catalog, &entry.object_type, property)
+            {
+                if let Some(properties) = alias_properties.get_mut(head.as_str()) {
+                    properties.insert(property.clone());
+                }
+            } else {
+                alias_properties.remove(head.as_str());
             }
-            alias_properties
-                .get_mut(alias.as_str())?
-                .insert(property.clone());
         }
     }
     Some(alias_properties)
 }
 
 /// Exact non-computed slice property operands read by a closed `CreateOnly`
-/// action's preconditions and `LAW-LINK-1` governing laws, keyed by slice alias.
-/// Returns `None` (fail closed to whole-object lineage) for any unproved read.
-pub(super) fn create_slice_property_reads(
+/// action's expressions and `LAW-LINK-1` governing laws, keyed by slice alias.
+pub(super) fn create_slice_property_reads<'a>(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
-    action: &ActionRoot,
+    action: &'a ActionRoot,
     target: &FactKey,
-) -> Option<BTreeMap<String, Vec<String>>> {
-    let mut alias_properties = precondition_alias_reads(catalog, action)?;
+) -> Option<BTreeMap<&'a str, BTreeSet<String>>> {
+    let mut alias_properties = action_alias_reads(catalog, action)?;
     if alias_properties.is_empty() {
         return None;
     }
     collect_create_law_property_reads(catalog, action, target, &mut alias_properties)?;
-    Some(
-        alias_properties
-            .into_iter()
-            .map(|(alias, props)| (alias.to_owned(), props.into_iter().collect()))
-            .collect(),
-    )
+    Some(alias_properties)
 }
 
 /// Stored target operands that determine patch admission. External dependencies
@@ -608,10 +603,11 @@ pub(super) fn patch_read_properties(
     target: &FactKey,
 ) -> Option<Vec<String>> {
     let effective = catalog.effective_type(&target.object_type)?;
-    let mut properties: BTreeSet<_> = precondition_alias_reads(catalog, action)?
-        .into_values()
-        .flatten()
-        .collect();
+    let aliases = action_alias_reads(catalog, action)?;
+    if aliases.len() != action.slice.len() {
+        return None;
+    }
+    let mut properties: BTreeSet<_> = aliases.into_values().flatten().collect();
     let index = crate::governing_laws::shared_link_law_index(catalog).ok()?;
     if index
         .forward
@@ -760,28 +756,25 @@ pub(super) fn overlaps_predicate_or_aggregate_type(
         })
 }
 
-/// Plan the projected precondition properties per slice entry (merged by
-/// canonical key across duplicate aliases) and confirm `host` can project every
-/// non-empty property set without metering unread classified columns.
-fn plan_projected_slice<H: CellHost + ?Sized>(
-    host: &H,
-    catalog: &crate::decision_commit::TypeCatalog<'_>,
-    action: &ActionRoot,
+/// Merge aliases for the same fact. One opaque alias makes every read of that
+/// fact full, so a projected snapshot cannot satisfy a later whole-row read.
+fn canonical_slice_properties<'a>(
+    catalog: &TypeCatalog<'_>,
+    action: &'a ActionRoot,
     effective_input: &JsonObject,
-) -> Option<Vec<Option<Vec<String>>>> {
-    let by_alias = precondition_alias_reads(catalog, action)?;
+    by_alias: &BTreeMap<&str, BTreeSet<String>>,
+) -> Option<CanonicalSliceProperties<'a>> {
     let model = crate::CommitModel::new(catalog);
-    let mut by_canonical: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
-    let mut entry_canonicals: Vec<Option<(&SliceDeclaration, FactKey)>> =
-        Vec::with_capacity(action.slice.len());
+    let mut by_key: BTreeMap<FactKey, Option<BTreeSet<String>>> = BTreeMap::new();
+    let mut entries = Vec::with_capacity(action.slice.len());
     for entry in &action.slice {
         match &entry.key {
             SliceKey::Predicate { .. } => {
-                entry_canonicals.push(None);
+                entries.push(None);
             }
             SliceKey::Property { from, property } if from == "input" => {
                 if overlaps_predicate_or_aggregate_type(catalog, action, &entry.object_type) {
-                    entry_canonicals.push(None);
+                    entries.push(None);
                     continue;
                 }
                 let key = effective_input
@@ -789,12 +782,15 @@ fn plan_projected_slice<H: CellHost + ?Sized>(
                     .and_then(RuntimeValue::as_str)
                     .filter(|value| !value.trim().is_empty())?;
                 let canonical = model.canonical(&FactKey::new(entry.object_type.as_str(), key));
-                let props = by_alias.get(entry.name.as_str())?;
-                by_canonical
+                let merged = by_key
                     .entry(canonical.clone())
-                    .or_default()
-                    .extend(props.iter().cloned());
-                entry_canonicals.push(Some((entry, canonical)));
+                    .or_insert_with(|| Some(BTreeSet::new()));
+                match (merged.as_mut(), by_alias.get(entry.name.as_str())) {
+                    (Some(merged), Some(props)) => merged.extend(props.iter().cloned()),
+                    (_, None) => *merged = None,
+                    (None, Some(_)) => {}
+                }
+                entries.push(Some((entry, canonical)));
             }
             SliceKey::Property { .. }
             | SliceKey::Link { .. }
@@ -805,13 +801,34 @@ fn plan_projected_slice<H: CellHost + ?Sized>(
             | SliceKey::TriggerChanges => return None,
         }
     }
-    let mut per_entry = Vec::with_capacity(entry_canonicals.len());
-    for slot in entry_canonicals {
+    Some(CanonicalSliceProperties { by_key, entries })
+}
+
+struct CanonicalSliceProperties<'a> {
+    by_key: BTreeMap<FactKey, Option<BTreeSet<String>>>,
+    entries: Vec<Option<(&'a SliceDeclaration, FactKey)>>,
+}
+
+/// Confirm the host can project the operands used during slice evaluation.
+fn plan_projected_slice<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    effective_input: &JsonObject,
+) -> Option<Vec<Option<Vec<String>>>> {
+    let by_alias = action_alias_reads(catalog, action)?;
+    let CanonicalSliceProperties { by_key, entries } =
+        canonical_slice_properties(catalog, action, effective_input, &by_alias)?;
+    let mut per_entry = Vec::with_capacity(entries.len());
+    for slot in entries {
         let Some((entry, canonical)) = slot else {
             per_entry.push(None);
             continue;
         };
-        let props = by_canonical.get(&canonical)?;
+        let Some(props) = by_key.get(&canonical)? else {
+            per_entry.push(None);
+            continue;
+        };
         if !props
             .iter()
             .all(|prop| non_computed_property(catalog, &entry.object_type, prop))
@@ -830,67 +847,36 @@ fn plan_projected_slice<H: CellHost + ?Sized>(
     Some(per_entry)
 }
 
-/// Bind each proved `CreateOnly` point-slice alias's read properties onto its exact
-/// canonical `FactExpectation` in `references`, merging duplicate aliases, skipping
-/// facts already covered by full predicate-read lineage, and refusing if any
-/// reference is unaccounted for.
+/// Bind proved operands to exact versions and leave opaque reads on the
+/// host's ordinary whole-row lineage path.
 pub(super) fn create_reference_property_reads(
     catalog: &crate::decision_commit::TypeCatalog<'_>,
     action: &ActionRoot,
     target: &FactKey,
     effective_input: &JsonObject,
-    references: &[FactExpectation],
+    references: &mut Vec<FactExpectation>,
     predicate_members: &BTreeSet<FactKey>,
 ) -> Option<Vec<(FactExpectation, Vec<String>)>> {
     let by_alias = create_slice_property_reads(catalog, action, target)?;
+    let CanonicalSliceProperties { mut by_key, .. } =
+        canonical_slice_properties(catalog, action, effective_input, &by_alias)?;
     let model = crate::CommitModel::new(catalog);
-    let mut matched = vec![false; references.len()];
-    let mut merged: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    for entry in &action.slice {
-        let SliceKey::Property { from, property } = &entry.key else {
-            if matches!(&entry.key, SliceKey::Predicate { .. }) {
-                continue;
-            }
-            return None;
-        };
-        if from != "input" {
-            return None;
-        }
-        if overlaps_predicate_or_aggregate_type(catalog, action, &entry.object_type) {
-            continue;
-        }
-        let key = effective_input
-            .get(property.as_str())
-            .and_then(RuntimeValue::as_str)
-            .filter(|value| !value.trim().is_empty())?;
-        let canonical = model.canonical(&FactKey::new(entry.object_type.as_str(), key));
+    let mut property_reads = Vec::new();
+    for read in std::mem::take(references) {
+        let canonical = model.canonical(&read.key);
         if predicate_members.contains(&canonical) {
             continue;
         }
-        let mut candidates = references
-            .iter()
-            .enumerate()
-            .filter(|(_, reference)| model.canonical(&reference.key) == canonical);
-        let (index, reference) = candidates.next()?;
-        if candidates.next().is_some() || reference.expected.0 == 0 {
+        let Some(properties) = by_key.remove(&canonical)? else {
+            continue;
+        };
+        if read.expected.0 == 0 {
             return None;
         }
-        *matched.get_mut(index)? = true;
-        let properties = by_alias.get(&entry.name)?;
         if !properties.is_empty() {
-            merged
-                .entry(index)
-                .or_default()
-                .extend(properties.iter().cloned());
+            property_reads.push((read.clone(), properties.into_iter().collect()));
         }
+        references.push(read);
     }
-    if !matched.iter().all(|seen| *seen) {
-        return None;
-    }
-    let mut property_reads = Vec::with_capacity(merged.len());
-    for (index, properties) in merged {
-        let reference = references.get(index)?.clone();
-        property_reads.push((reference, properties.into_iter().collect()));
-    }
-    Some(property_reads)
+    (!references.is_empty()).then_some(property_reads)
 }

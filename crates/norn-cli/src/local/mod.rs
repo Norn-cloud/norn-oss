@@ -76,19 +76,56 @@ pub(crate) fn boot_local_cell_bounded(
     boundary_root: Option<&Path>,
 ) -> Result<ScenarioCell, BootFailure> {
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
+    let _stage = crate::cache::stage("scenario_setup");
+    let scope = local_scope(org, env);
+    let start_ms = clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS);
+    let snapshot = crate::cache::active()
+        .then(|| {
+            let base_hashes: Vec<String> = loaded
+                .base_artifacts
+                .iter()
+                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
+                .collect();
+            let app_hashes: Vec<String> = loaded
+                .app_artifacts
+                .iter()
+                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
+                .collect();
+            let question_hashes: Vec<(&str, String)> = loaded
+                .questions
+                .iter()
+                .map(|question| {
+                    (
+                        question.id.as_str(),
+                        crate::cache::sha256_hex(question.payload.to_string().as_bytes()),
+                    )
+                })
+                .collect();
+            crate::cache::SnapshotEntry::new(
+                "scenario_cell",
+                (org, env, start_ms, base_hashes, app_hashes, question_hashes),
+            )
+        })
+        .flatten();
+    if let Some(cell) = snapshot.as_ref().and_then(|entry| {
+        entry.try_open(|path| {
+            ScenarioCell::open_in_memory_from_snapshot(path, scope.clone(), start_ms).ok()
+        })
+    }) {
+        return Ok(cell);
+    }
     let packs = LocalCellPacks {
         base_artifacts: &loaded.base_artifacts,
         app_artifacts: &loaded.app_artifacts,
     };
-    let cell = ScenarioCell::open_in_memory(
-        local_scope(org, env),
-        clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS),
-        &packs,
-    )
-    .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+    let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
+        .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
     for question in loaded.questions {
         cell.install_question(&question.id, &question.payload.to_string())
             .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
+    }
+    if let Some(entry) = snapshot {
+        entry.save(|tmp| cell.save_snapshot(tmp).is_ok());
     }
     Ok(cell)
 }

@@ -54,7 +54,9 @@ pub struct PinnedMember {
 /// of inline editor-only graph fields.
 #[must_use]
 pub fn member_digest(artifact: &ArtifactEnvelope) -> Option<String> {
-    if let Ok((normalized, _)) = crate::layout::normalize_artifact(artifact) {
+    if matches!(artifact.payload, ArtifactPayload::Rule(_))
+        && let Ok((normalized, _)) = crate::layout::normalize_artifact(artifact)
+    {
         crate::obligations::exact_artifact_digest(&normalized).ok()
     } else {
         crate::obligations::exact_artifact_digest(artifact).ok()

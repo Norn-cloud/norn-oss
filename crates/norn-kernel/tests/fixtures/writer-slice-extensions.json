@@ -1,0 +1,324 @@
+{
+  "types": [
+    {
+      "name": "test.Order",
+      "properties": [
+        {"id": "status", "type": {"kind": "enum", "values": [{"value": "promised"}, {"value": "fulfilled"}]}},
+        {"id": "stage", "type": {"kind": "enum", "values": [{"value": "active"}, {"value": "completed"}]}}
+      ],
+      "lifecycles": [
+        {
+          "property": "status",
+          "initial": ["promised"],
+          "terminal": ["fulfilled"],
+          "transitions": [{"id": "fulfil", "from": ["promised"], "to": "fulfilled"}]
+        },
+        {
+          "property": "stage",
+          "initial": ["active"],
+          "terminal": ["completed"],
+          "transitions": [{"id": "complete", "from": ["active"], "to": "completed"}]
+        }
+      ]
+    },
+    {"name": "norn.ActionCall", "properties": []}
+  ],
+  "extension": {
+    "artifactId": "tenant.score.entity",
+    "version": "1.0.0",
+    "irVersion": "0.1",
+    "kind": "entity",
+    "name": "Score extension",
+    "namespace": "tenant",
+    "lifecycle": "draft",
+    "dependencies": [],
+    "scope": {"orgId": "org_demo", "environmentId": "dev"},
+    "provenance": {"source": "system"},
+    "payload": {
+      "entityVersion": "2.0",
+      "objectTypeExtension": {
+        "namespace": "tenant",
+        "target": "test.Score",
+        "properties": [{"id": "tenant__grade", "type": {"kind": "text"}}, {"id": "tenant__note", "type": {"kind": "text"}}]
+      }
+    }
+  },
+  "action": {
+    "actionId": "test.order.complete",
+    "title": "Complete",
+    "scopeRequired": ["orgId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {"id": {"type": "string"}}
+    },
+    "outputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+    "writes": [{"entityKind": "test.Order", "change": "modified"}],
+    "synchronousRule": {"artifactId": "r.coord", "version": "1.0.0"},
+    "effectProgram": {
+      "kind": "fire_transition",
+      "objectKind": "test.Order",
+      "entityArtifactId": "test.Order.entity",
+      "entityArtifactVersion": "1.0.0",
+      "objectIdField": "id",
+      "lifecycle": "stage",
+      "transition": "complete"
+    },
+    "slice": [{"name": "score", "objectType": "test.Score", "key": {"property": {"from": "input", "property": "id"}}}]
+  },
+  "rule": {
+    "ruleVersion": "2.0",
+    "ruleId": "r.coord",
+    "contract": "decide",
+    "scopeRequired": ["orgId"],
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slice", "event"],
+      "properties": {
+        "slice": {"type": "object", "additionalProperties": false, "properties": {}},
+        "event": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["input", "actor", "operationId"],
+          "properties": {
+            "actor": {"type": "string"},
+            "operationId": {"type": "string"},
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id"],
+              "properties": {"id": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["facts", "commands", "timers"],
+      "properties": {
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "objectType", "key", "lifecycle", "transition"],
+            "properties": {
+              "op": {"type": "string", "enum": ["transition"]},
+              "objectType": {"type": "string", "enum": ["test.Order"]},
+              "key": {"type": "string"},
+              "lifecycle": {"type": "string", "enum": ["status", "stage"]},
+              "transition": {"type": "string", "enum": ["fulfil", "complete"]}
+            }
+          }
+        },
+        "commands": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}},
+        "timers": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {}}}
+      }
+    },
+    "graph": {
+      "contentType": "application/vnd.gorules.decision",
+      "nodes": [
+        {"id": "in", "name": "input", "type": "inputNode"},
+        {
+          "id": "d",
+          "name": "decision",
+          "type": "decisionTableNode",
+          "content": {
+            "hitPolicy": "first",
+            "inputs": [{"id": "c", "name": "condition", "type": "expression"}],
+            "outputs": [
+              {"id": "f", "field": "facts", "name": "facts"},
+              {"id": "cm", "field": "commands", "name": "commands"},
+              {"id": "t", "field": "timers", "name": "timers"}
+            ],
+            "rules": [
+              {
+                "_id": "r0",
+                "condition": "",
+                "f": "[{op: 'transition', objectType: 'test.Order', key: event.input.id, lifecycle: 'status', transition: 'fulfil'}]",
+                "cm": "[]",
+                "t": "[]"
+              }
+            ]
+          }
+        },
+        {"id": "out", "name": "output", "type": "outputNode"}
+      ],
+      "edges": [
+        {"id": "e0", "sourceId": "in", "targetId": "d", "type": "edge"},
+        {"id": "e1", "sourceId": "d", "targetId": "out", "type": "edge"}
+      ]
+    }
+  },
+  "cases": {
+    "base": {
+      "record": {"id": "o1", "status": "ready", "amount": 42},
+      "input": {"id": "o1"},
+      "refusal": null,
+      "model": "base",
+      "schema": "base",
+      "writer": "base",
+      "result": {"status": "fulfilled", "stage": "completed"}
+    },
+    "upstream writer": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1"},
+      "refusal": null,
+      "model": "extended",
+      "schema": "base",
+      "writer": "base",
+      "result": {"status": "fulfilled", "stage": "completed"}
+    },
+    "extension writer": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1"},
+      "refusal": null,
+      "model": "extended",
+      "schema": "extension",
+      "writer": "extension",
+      "result": {"status": "fulfilled", "stage": "completed"}
+    },
+    "extra caller input": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1", "extra": 0},
+      "refusal": "action.invalid_input",
+      "model": "extended",
+      "schema": "base",
+      "writer": "base",
+      "result": {"status": "promised", "stage": "active"}
+    },
+    "extra ordinary property": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1"},
+      "refusal": "core.txn.unchecked_writer",
+      "model": "ordinary",
+      "schema": "base",
+      "writer": "base",
+      "result": {"status": "promised", "stage": "active"}
+    },
+    "wrong amount type": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1"},
+      "refusal": "core.txn.unchecked_writer",
+      "model": "extended",
+      "schema": "wrong amount type",
+      "writer": "base",
+      "result": {"status": "promised", "stage": "active"}
+    },
+    "missing required property": {
+      "record": {"id": "o1", "status": "ready", "amount": 42, "tenant__grade": "A-17"},
+      "input": {"id": "o1"},
+      "refusal": "core.txn.unchecked_writer",
+      "model": "extended",
+      "schema": "missing required property",
+      "writer": "base",
+      "result": {"status": "promised", "stage": "active"}
+    }
+  },
+  "scoreTypes": {
+    "base": {
+      "name": "test.Score",
+      "properties": [
+        {"id": "id", "type": {"kind": "text"}},
+        {"id": "status", "type": {"kind": "text"}},
+        {"id": "amount", "type": {"kind": "integer"}}
+      ]
+    },
+    "extended": {
+      "name": "test.Score",
+      "properties": [
+        {"id": "id", "type": {"kind": "text"}},
+        {"id": "status", "type": {"kind": "text"}},
+        {"id": "amount", "type": {"kind": "integer"}},
+        {"id": "tenant__grade", "type": {"kind": "text"}},
+        {"id": "tenant__note", "type": {"kind": "text"}}
+      ]
+    },
+    "ordinary": {
+      "name": "test.Score",
+      "properties": [
+        {"id": "id", "type": {"kind": "text"}},
+        {"id": "status", "type": {"kind": "text"}},
+        {"id": "amount", "type": {"kind": "integer"}},
+        {"id": "tenant__grade", "type": {"kind": "text"}},
+        {"id": "tenant__note", "type": {"kind": "text"}},
+        {"id": "ordinary", "type": {"kind": "text"}}
+      ]
+    }
+  },
+  "initial": {"status": "promised", "stage": "active"},
+  "slices": {
+    "base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score"],
+      "properties": {
+        "score": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "status", "amount"],
+          "properties": {"id": {"type": "string"}, "status": {"type": "string"}, "amount": {"type": "integer"}}
+        }
+      }
+    },
+    "extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score"],
+      "properties": {
+        "score": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "status", "amount", "tenant__grade"],
+          "properties": {
+            "id": {"type": "string"},
+            "status": {"type": "string"},
+            "amount": {"type": "integer"},
+            "tenant__grade": {"type": "string"}
+          }
+        }
+      }
+    },
+    "wrong amount type": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score"],
+      "properties": {
+        "score": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "status", "amount"],
+          "properties": {"id": {"type": "string"}, "status": {"type": "string"}, "amount": {"type": "string"}}
+        }
+      }
+    },
+    "missing required property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score"],
+      "properties": {
+        "score": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "status", "amount", "missing"],
+          "properties": {
+            "id": {"type": "string"},
+            "status": {"type": "string"},
+            "amount": {"type": "integer"},
+            "missing": {"type": "string"}
+          }
+        }
+      }
+    }
+  },
+  "writers": {
+    "base": "[{op: 'transition', objectType: 'test.Order', key: event.input.id, lifecycle: 'status', transition: 'fulfil'}]",
+    "extension": "slice.score.tenant__grade == 'A-17' ? [{op: 'transition', objectType: 'test.Order', key: event.input.id, lifecycle: 'status', transition: 'fulfil'}] : []"
+  }
+}

@@ -42,6 +42,7 @@ pub use path_mapping::{
 pub use theory::{
     Atom, Dependency, Egd, RuleOrigin, Term, Tgd, Theory, TheoryError, lower_path_equations,
 };
+pub(crate) use theory::{declares_path_equations, path_equation_declaration};
 
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 

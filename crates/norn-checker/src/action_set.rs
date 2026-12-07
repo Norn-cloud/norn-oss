@@ -240,7 +240,14 @@ pub(crate) fn check_action_set_in<'a>(
         .iter()
         .filter_map(|artifact| decode_action(artifact).map(|root| (artifact, root)))
         .collect();
-    let mut findings = Model::inventory(artifacts, base).duplicate_findings();
+    let mut findings = if artifacts
+        .iter()
+        .any(|artifact| artifact.kind() == ArtifactKind::Entity)
+    {
+        Model::inventory(artifacts, base).duplicate_findings()
+    } else {
+        Vec::new()
+    };
     findings.extend(set_fields::approval_clock_conflict_findings(
         artifacts, base,
     ));

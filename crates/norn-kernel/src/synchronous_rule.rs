@@ -2,8 +2,49 @@
 
 use crate::{ActionCall, ActionRefusal, FactKey, TypeCatalog, cell_host::JsonObject};
 use norn_decisions::{AdmittedDecision, DecisionBinding};
-use norn_ir::{ActionRuleRef, DecisionOutput, RuleRoot, RuntimeValue};
-use std::collections::BTreeMap;
+use norn_ir::{
+    ActionRuleRef, ArtifactEnvelope, ArtifactPayload, DecisionOutput, ObjectTypeExtension,
+    ObjectTypeName, RuleRoot, RuntimeValue,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Property origins from the admitted set, before cell projection flattens
+/// extensions into the object type definitions.
+#[derive(Clone, Debug, Default)]
+pub struct ActionSliceExtensions(Arc<BTreeMap<ObjectTypeName, BTreeSet<String>>>);
+
+impl ActionSliceExtensions {
+    /// Collect declared extension properties once for the set's writers.
+    ///
+    /// # Errors
+    /// An extension payload could not be decoded.
+    pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+        let mut properties = BTreeMap::<_, BTreeSet<_>>::new();
+        for artifact in artifacts {
+            if let ArtifactPayload::Entity(entity) = &artifact.payload
+                && let Some(value) = entity.object_type_extension.as_value()
+            {
+                let extension: ObjectTypeExtension = value.decode()?;
+                properties.entry(extension.target).or_default().extend(
+                    extension
+                        .properties
+                        .into_iter()
+                        .map(|property| property.id.0),
+                );
+            }
+        }
+        Ok(Self(Arc::new(properties)))
+    }
+
+    fn contains(&self, catalog: &TypeCatalog<'_>, object: &FactKey, property: &str) -> bool {
+        catalog.ancestry(&object.object_type).iter().any(|owner| {
+            self.0
+                .get(&owner.name)
+                .is_some_and(|properties| properties.contains(property))
+        })
+    }
+}
 
 /// A checked `RuleIR` graph and its exact helper closure, sealed against mutation.
 #[derive(Debug)]
@@ -12,6 +53,7 @@ pub struct SynchronousRule {
     decision: AdmittedDecision,
     digest: String,
     scopes: Vec<String>,
+    extensions: ActionSliceExtensions,
 }
 
 /// A synchronous writer could not be loaded or fingerprinted.
@@ -57,7 +99,15 @@ impl SynchronousRule {
             decision: AdmittedDecision::admit(root, helpers, binding)?,
             digest,
             scopes: root.scope_required.clone(),
+            extensions: ActionSliceExtensions::default(),
         })
+    }
+
+    /// Bind extension origins from the same admitted environment as the rule.
+    #[must_use]
+    pub fn with_slice_extensions(mut self, extensions: ActionSliceExtensions) -> Self {
+        self.extensions = extensions;
+        self
     }
 
     pub(crate) fn binding<X>(&self, call: &ActionCall<'_>) -> Result<String, ActionRefusal<X>> {
@@ -82,11 +132,17 @@ impl SynchronousRule {
 
     /// TXN-RULE-1: evaluate only the captured action slice, the trusted actor
     /// and the host-resolved principal inputs (PRINCIPAL-INPUT-1).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the writer also binds captured slice identities to admitted property origins"
+    )]
     pub(crate) fn evaluate<X>(
         &self,
+        catalog: &TypeCatalog<'_>,
         call: &ActionCall<'_>,
         input: &JsonObject,
         slice: &JsonObject,
+        slice_keys: &BTreeMap<String, Option<FactKey>>,
         principal: Option<&crate::principal_inputs::ActionPrincipalInputs>,
         fuel: &mut norn_expr::TurnFuel,
     ) -> Result<DecisionOutput, ActionRefusal<X>> {
@@ -105,8 +161,18 @@ impl SynchronousRule {
                 RuntimeValue::String(call.idempotency_key.clone()),
             ),
         ]));
-        let values = crate::decision_commit::expr_value(&RuntimeValue::Object(slice.clone()))
-            .map_err(refused)?;
+        let mut slice = slice.clone();
+        if !self.extensions.0.is_empty() {
+            self.decision
+                .project_slice_extensions(&mut slice, |binding, property| {
+                    slice_keys
+                        .get(binding)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|object| self.extensions.contains(catalog, object, property))
+                });
+        }
+        let values =
+            crate::decision_commit::expr_value(&RuntimeValue::Object(slice)).map_err(refused)?;
         let event = crate::decision_commit::expr_value(&event).map_err(refused)?;
         let slice = self
             .decision

@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use tsrs_ast::{Kind, Node, SourceFile, SymbolFlags, get_source_file_of_node};
 use tsrs_checker::{Checker, LiteralValue, SignatureKind, Type, TypeFlags, is_tuple_type_exported};
-use tsrs_compiler::Program;
 use tsrs_core::P;
 
 use crate::ProfileDiagnostic;
@@ -276,9 +275,9 @@ pub(crate) fn build_envelope_checked(
 
 /// Checks `source`'s transitive local import closure for module count,
 /// source bytes, AST node count, and nesting depth without charging unrelated
-/// modules loaded into the same [`Program`].
+/// modules loaded into the same authoring program.
 pub(crate) fn check_closure(
-    program: &'static Program,
+    checked: &crate::checker::batch::CheckedProgram<'_>,
     source: P<SourceFile>,
     limits: CompilerLimits,
 ) -> Result<(), CompileError> {
@@ -305,7 +304,7 @@ pub(crate) fn check_closure(
             ));
         }
         count_ast_nodes(sf.as_node(), 0, &mut nodes, limits)?;
-        for (_, target) in crate::checker::imports::local_imports(program, sf) {
+        for target in checked.dependencies(sf) {
             if visited.insert(target) {
                 if visited.len() > limits.max_modules {
                     return Err(CompileError::new(

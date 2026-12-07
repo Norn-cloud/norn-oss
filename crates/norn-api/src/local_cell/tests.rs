@@ -730,8 +730,15 @@ fn lineage_documents(case: &str, explicit: bool) -> Result<Vec<serde_json::Value
         if name == "link" {
             payload["createLinks"] =
                 json!([{"link":"parent","targetType":"demo.Item","targetIdField":"parent_id"}]);
-            if case == "guard" {
-                payload["preconditions"] = json!(["slice.row.email != null"]);
+            match case {
+                "public-guard" => payload["preconditions"] = json!(["slice.row.active == true"]),
+                "public-derive" => {
+                    payload["derive"] =
+                        json!([{"field":"active","expression":"slice.row.active == true"}]);
+                }
+                "guard" => payload["preconditions"] = json!(["slice.row.email != null"]),
+                "whole" => payload["preconditions"] = json!(["len([slice.row]) > 0"]),
+                _ => {}
             }
         }
         docs.push(action);
@@ -753,7 +760,10 @@ fn local_action_link_and_patch_lineage() -> TestResult {
         ("public", "second@example.test", false),
         ("public", "first@example.test", true),
         ("public", "second@example.test", true),
+        ("public-guard", "private", false),
+        ("public-derive", "private", false),
         ("guard", "private", false),
+        ("whole", "private", false),
         ("identity", "private", false),
         ("occurrence", "private", false),
         ("row-policy", "private", false),
@@ -801,11 +811,11 @@ fn local_action_link_and_patch_lineage() -> TestResult {
                 json!({"item_id":"child","active":true,"parent_id":"person"}),
             )
         };
-        if case != "public" {
+        if !case.starts_with("public") {
             let refusal = link().err().ok_or("classified link was accepted")?;
             assert_eq!(
-                refusal.code,
-                "commit.classified_link_mutation",
+                (refusal.status, refusal.code.as_str()),
+                (422, "commit.classified_link_mutation"),
                 "{case}: {}",
                 refusal_err(&refusal)
             );
@@ -866,14 +876,10 @@ fn verify_restored_patch(cell: &LocalCell, directory: &std::path::Path, email: &
     let person = reader
         .object("main", "demo.Item", "person")?
         .ok_or("person")?;
-    assert_eq!(
-        person.values.get("email").and_then(RuntimeValue::as_str),
-        Some(email)
-    );
-    assert_eq!(
-        person.values.get("active").and_then(RuntimeValue::as_bool),
-        Some(false)
-    );
+    let expected_email = RuntimeValue::String(email.to_owned());
+    let inactive = RuntimeValue::Bool(false);
+    assert_eq!(person.values.get("email"), Some(&expected_email));
+    assert_eq!(person.values.get("active"), Some(&inactive));
     let links = reader.links("main", "demo.Item", "parent", "child")?;
     assert_eq!(links.len(), 1);
     assert!(links.first().is_some_and(|link| link.target == "person"));

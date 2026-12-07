@@ -233,15 +233,11 @@ fn check_installed_writers(
     }
     let base = context.base;
     let interfaces = collect_interfaces(base, &[]);
-    let base_laws: Vec<(&ArtifactEnvelope, LawIR)> = base
-        .iter()
-        .filter_map(|artifact| decode_law(artifact).map(|law| (artifact, law)))
-        .collect();
     let mut ignored = Vec::new();
     let protected = profile::protection(base, &[], &mut ignored);
     let before_laws = InForce {
         interfaces: &interfaces,
-        base_laws: &base_laws,
+        base_laws: laws.base_laws,
         candidate_laws: &[],
         protected: &protected,
     };
