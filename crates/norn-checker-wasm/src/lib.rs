@@ -63,3 +63,6 @@ pub use evaluate::{EVALUATION_FORMAT, evaluate_expression_json};
 
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
+
+#[cfg(feature = "checker")]
+pub mod optimize;

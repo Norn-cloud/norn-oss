@@ -65,7 +65,7 @@ pub(super) fn solve_request(
         .with_category(RefusalCategory::Invalid)
     })?;
 
-    receipt_to_response(&receipt)
+    receipt_to_response(&receipt, None)
 }
 
 fn enforce_http_limits(request: &OptimizeRequest) -> Result<(), Refusal> {
@@ -107,7 +107,7 @@ fn enforce_http_limits(request: &OptimizeRequest) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn limit_refusal(explanation: impl Into<String>) -> Refusal {
+pub(super) fn limit_refusal(explanation: impl Into<String>) -> Refusal {
     Refusal::new(
         StatusCode::PAYLOAD_TOO_LARGE,
         "optimize.limits.exceeded",
@@ -165,7 +165,7 @@ fn validate_tolerance(name: &str, value: f64) -> Result<f64, Refusal> {
     Ok(value)
 }
 
-fn invalid_problem(explanation: impl Into<String>) -> Refusal {
+pub(super) fn invalid_problem(explanation: impl Into<String>) -> Refusal {
     Refusal::new(
         StatusCode::BAD_REQUEST,
         "optimize.problem.invalid",
@@ -563,7 +563,10 @@ fn standalone_economics_response(
     })
 }
 
-fn receipt_to_response(receipt: &OptimizationReceipt) -> Result<NornOptimizationResponse, Refusal> {
+pub(super) fn receipt_to_response(
+    receipt: &OptimizationReceipt,
+    session_json: Option<String>,
+) -> Result<NornOptimizationResponse, Refusal> {
     if receipt.status != SolveStatus::Optimal {
         let (code, category) = match receipt.status {
             SolveStatus::Infeasible => {
@@ -591,10 +594,12 @@ fn receipt_to_response(receipt: &OptimizationReceipt) -> Result<NornOptimization
         .with_category(category));
     }
 
-    let bytes = receipt
-        .to_canonical_json_bytes()
-        .map_err(|err| Refusal::host(err.to_string()))?;
-    let canonical = String::from_utf8(bytes).map_err(Refusal::host)?;
+    let canonical = if let Some(json) = session_json {
+        json
+    } else {
+        let bytes = receipt.to_canonical_json_bytes().map_err(Refusal::host)?;
+        String::from_utf8(bytes).map_err(Refusal::host)?
+    };
     Ok(NornOptimizationResponse {
         status: receipt.status.as_str().to_owned(),
         problem_sha256: Some(receipt.problem_sha256.clone()),

@@ -201,7 +201,7 @@ impl OptimizationReceipt {
             .map_err(|err| SolveError::Canonicalization(err.to_string()))
     }
 
-    fn from_single_stage(
+    pub(super) fn from_single_stage(
         problem_sha256: String,
         tier: PriorityTier,
         label: String,

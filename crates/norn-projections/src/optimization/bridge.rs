@@ -334,30 +334,7 @@ pub(super) fn problem_to_json(
             .collect(),
     );
 
-    let constraints_json = JsonValue::Array(
-        constraints
-            .iter()
-            .map(|c| {
-                let mut obj = BTreeMap::new();
-                obj.insert("name".to_owned(), JsonValue::String(c.name.clone()));
-                obj.insert(
-                    "sense".to_owned(),
-                    JsonValue::String(c.sense.as_str().to_owned()),
-                );
-                obj.insert("rhs".to_owned(), JsonValue::Number(normalize_float(c.rhs)));
-                obj.insert(
-                    "terms".to_owned(),
-                    JsonValue::Object(
-                        c.terms
-                            .iter()
-                            .map(|(k, &v)| (k.clone(), JsonValue::Number(normalize_float(v))))
-                            .collect(),
-                    ),
-                );
-                JsonValue::Object(obj)
-            })
-            .collect(),
-    );
+    let constraints_json = JsonValue::Array(constraints.iter().map(constraint_to_json).collect());
 
     let stages_json = JsonValue::Array(
         stages
@@ -402,6 +379,26 @@ pub(super) fn problem_to_json(
     root.insert("constraints".to_owned(), constraints_json);
     root.insert("stages".to_owned(), stages_json);
     JsonValue::Object(root)
+}
+
+pub(super) fn constraint_to_json(c: &LinearConstraint) -> JsonValue {
+    let mut obj = BTreeMap::new();
+    obj.insert("name".to_owned(), JsonValue::String(c.name.clone()));
+    obj.insert(
+        "sense".to_owned(),
+        JsonValue::String(c.sense.as_str().to_owned()),
+    );
+    obj.insert("rhs".to_owned(), JsonValue::Number(normalize_float(c.rhs)));
+    obj.insert(
+        "terms".to_owned(),
+        JsonValue::Object(
+            c.terms
+                .iter()
+                .map(|(k, &v)| (k.clone(), JsonValue::Number(normalize_float(v))))
+                .collect(),
+        ),
+    );
+    JsonValue::Object(obj)
 }
 
 pub(super) fn hash_problem_json(value: &JsonValue) -> Result<String, SolveError> {

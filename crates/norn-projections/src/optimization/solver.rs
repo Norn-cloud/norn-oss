@@ -16,6 +16,9 @@ use super::bridge::{hash_problem_json, problem_to_json};
 pub use super::bridge::{lower_spec_to_lexicographic, solve_optimization_spec};
 use super::microlp_backend::solve_with_microlp;
 
+#[path = "fork.rs"]
+pub mod fork;
+
 const LOCK_NUMERICAL_MARGIN: f64 = 1e-9;
 const ZERO_SNAP_TOL: f64 = 1e-13;
 const MAX_INTEGRALITY_TOLERANCE: f64 = 1e-2;

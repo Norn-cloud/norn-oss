@@ -2,6 +2,7 @@
 //! lexicographic multi-tier, `CVaR` tail-risk, and asymmetric decision-economics
 //! execution returning canonical receipts or structured refusals.
 
+mod session;
 mod solver;
 
 use std::collections::BTreeMap;
@@ -305,6 +306,22 @@ pub struct OptimizeSolverConfig {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OptimizeRequest {
+    /// Register a standalone LP or MILP base plan and return its session digest and receipt.
+    /// The plan uses variables, constraints and an objective with optional
+    /// `objectVariables` and `objectConstraints` maps from object IDs to names.
+    /// Session clients submit these fields as raw JSON alongside the ordinary generated SDK contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub base_plan: Option<norn_ir::JsonValue>,
+    /// Retained base plan digest from an earlier request in the same scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub base_plan_sha256: Option<String>,
+    /// Sparse fork delta with optional rhsOverrides, boundOverrides, weightOverrides,
+    /// extraConstraints and maskedObjectIds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub overlay: Option<norn_ir::JsonValue>,
     /// Problem kind: `"lp"`, `"milp"`, `"lexicographic"`, `"lexicographic_milp"`,
     /// or `"economics"` (inferred when omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,7 +558,8 @@ pub struct NornOptimizationResponse {
 }
 
 impl NornOptimizationResponse {
-    /// Return the exact canonical Norn1 JSON document matching `receiptSha256`.
+    /// Return the canonical wire document. Session replies envelope the exact
+    /// canonical receipt under `receipt` alongside the base digest and optional diff.
     pub fn to_canonical_json(&self) -> Result<String, Refusal> {
         if let Some(cached) = &self.canonical_json {
             return Ok(cached.clone());
@@ -591,5 +609,11 @@ pub fn run_optimization<E: SqlEngine>(
     request: &OptimizeRequest,
 ) -> Result<NornOptimizationResponse, Refusal> {
     let _epoch = authorize_optimize(host, scope, actor)?;
+    if request.base_plan.is_some()
+        || request.base_plan_sha256.is_some()
+        || request.overlay.is_some()
+    {
+        return session::run(host, request);
+    }
     solver::solve_request(request)
 }
