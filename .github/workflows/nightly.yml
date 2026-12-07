@@ -82,18 +82,192 @@ jobs:
           NORN_MBX_MODE: read-only
         run: bash scripts/ci/moon-group.sh "$NORN_CI_TASK" --summary detailed
 
+  deep-property-dst:
+    name: nightly (deep-property-dst)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out main to run high-budget property and DST suites.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+      PROPTEST_CASES: "2000"
+      PROPTEST_DISABLE_FAILURE_PERSISTENCE: "1"
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,mold@3.0.0
+          fallback: none
+      - name: Run high-budget kernel and cell property and DST suites
+        run: |
+          set -euo pipefail
+          cargo nextest --profile ci run --locked --no-fail-fast \
+            -p norn-kernel -p norn-cell --test suites \
+            -E 'test(/^psm_/) | test(/^cell_host/) | test(/^mapping_links::/) | test(/^action_commit::/) | test(/^decision_commit::/) | test(/^invariant_commit::/) | test(/^snapshot_observe::/) | test(/^result_reconciliation::/) | test(/^location_hierarchy::/) | test(/^outbox_/) | test(/^read_envelope::/)'
+
+  verus-proofs:
+    name: nightly (verus-proofs)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read # Check out main to verify inline Verus proof modules.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain for Verus
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Install checksum-pinned Verus
+        run: |
+          set -euo pipefail
+          version=0.2026.11.22.1ce6a59
+          digest=c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db
+          asset="verus-$version-x86-linux.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/$asset" \
+            -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$asset" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/verus"
+          rm -rf -- "$RUNNER_TEMP/verus/verus-x86-linux"
+          unzip -q "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/verus"
+          rm -f -- "$RUNNER_TEMP/$asset"
+      - name: Verify inline Verus proof modules
+        run: |
+          set -euo pipefail
+          export VERUS_ROOT="$RUNNER_TEMP/verus/verus-x86-linux"
+          export VERUS_Z3_PATH="$VERUS_ROOT/z3"
+          export VERUS_USE_RUSTUP=1
+          "$VERUS_ROOT/verus" --version
+          mapfile -t modules < <(grep -rl 'verus!' crates/ --include='*.rs' | grep -v '^crates/norn-skeleton-guard/' | LC_ALL=C sort)
+          if (( ${#modules[@]} < 13 )); then
+            echo "::error::expected at least 13 Verus proof modules, found ${#modules[@]}"
+            exit 1
+          fi
+          failed=0
+          for module in "${modules[@]}"; do
+            echo "::group::Verus: $module"
+            if ! "$VERUS_ROOT/verus" --crate-type=lib --edition=2024 --no-cheating --num-threads 1 -Zcrate-attr=verus::untrusted "$module"; then
+              echo "::error file=$module::Verus verification failed for $module"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
+
+  mutants-kernel-authz:
+    name: nightly (mutants-kernel-authz)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ${{ vars.NORN_MAIN_RUNNER != '' && (github.event_name == 'schedule' || (contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.actor) && contains(fromJSON(vars.NORN_FAST_RUNNER_USERS || '[]'), github.triggering_actor))) && vars.NORN_MAIN_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read # Check out main to run targeted mutation testing on kernel and authz modules.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
+    steps:
+      - name: Reclaim runner disk space
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          wait
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.152,cargo-mutants@27.1.0,mold@3.0.0
+          fallback: none
+      - name: Run targeted mutation testing on core kernel and authz modules
+        run: |
+          set -euo pipefail
+          cargo mutants \
+            --no-times \
+            --test-tool=nextest \
+            --timeout 120 \
+            --jobs 2 \
+            --cargo-arg=--locked \
+            --output "$RUNNER_TEMP/mutants" \
+            -p norn-kernel \
+            -p norn-authz \
+            -f crates/norn-kernel/src/timer_schedule.rs \
+            -f crates/norn-kernel/src/version_check.rs \
+            -f crates/norn-kernel/src/read_token_check.rs \
+            -f crates/norn-kernel/src/world/outbox.rs \
+            -f crates/norn-authz/src/scope_core.rs
+      - name: Upload mutation testing report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-kernel-authz
+          path: ${{ runner.temp }}/mutants
+          retention-days: 7
+          if-no-files-found: ignore
+
   nightly:
     name: nightly
-    needs: [group]
+    needs: [group, deep-property-dst, verus-proofs, mutants-kernel-authz]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Every group passed
+      - name: Every nightly job passed
         env:
-          RESULT: ${{ needs.group.result }}
+          GROUP_RESULT: ${{ needs.group.result }}
+          DEEP_PROPERTY_DST_RESULT: ${{ needs.deep-property-dst.result }}
+          VERUS_PROOFS_RESULT: ${{ needs.verus-proofs.result }}
+          MUTANTS_KERNEL_AUTHZ_RESULT: ${{ needs.mutants-kernel-authz.result }}
         run: |
           set -euo pipefail
-          [ "$RESULT" = success ] || { echo "::error::a nightly task group ended $RESULT"; exit 1; }
-          echo "Every task group passed on main"
+          failed=0
+          for pair in \
+            "group:$GROUP_RESULT" \
+            "deep-property-dst:$DEEP_PROPERTY_DST_RESULT" \
+            "verus-proofs:$VERUS_PROOFS_RESULT" \
+            "mutants-kernel-authz:$MUTANTS_KERNEL_AUTHZ_RESULT"; do
+            job="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != success ]; then
+              echo "::error::nightly job $job ended $result"
+              failed=1
+            fi
+          done
+          [ "$failed" -eq 0 ] || exit 1
+          echo "Every nightly task group and deep-verification job passed on main"
