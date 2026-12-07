@@ -11,7 +11,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use datafox::{InMemoryStorage, Value, evaluate, parse_program};
 use serde::Deserialize;
@@ -49,7 +50,41 @@ fn direct_deps(manifest: &toml::Value) -> Vec<String> {
     deps.into_iter().collect()
 }
 
-fn load_crate_facts(root: &Path, storage: &mut InMemoryStorage) -> Result<(), String> {
+fn normal_dep_keys(manifest: &toml::Value) -> Vec<String> {
+    let mut deps = BTreeSet::new();
+    if let Some(table) = manifest.get("dependencies").and_then(toml::Value::as_table) {
+        for key in table.keys() {
+            deps.insert(key.clone());
+        }
+    }
+    deps.into_iter().collect()
+}
+
+fn contains_ident(source: &str, ident: &str) -> bool {
+    let bytes = source.as_bytes();
+    let ident_len = ident.len();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut offset = 0;
+    while let Some(pos) = source.get(offset..).and_then(|s| s.find(ident)) {
+        let start = offset.saturating_add(pos);
+        let end = start.saturating_add(ident_len);
+        let left_ok = start == 0
+            || bytes
+                .get(start.saturating_sub(1))
+                .is_none_or(|&b| !is_word(b));
+        let right_ok = bytes.get(end).is_none_or(|&b| !is_word(b));
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start.saturating_add(1);
+    }
+    false
+}
+
+fn load_crate_facts(
+    root: &Path,
+    storage: &mut InMemoryStorage,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
     let crates_dir = root.join("crates");
     let entries =
         fs::read_dir(&crates_dir).map_err(|err| format!("read {}: {err}", crates_dir.display()))?;
@@ -67,6 +102,7 @@ fn load_crate_facts(root: &Path, storage: &mut InMemoryStorage) -> Result<(), St
     }
     dirs.sort();
 
+    let mut normal_deps = BTreeMap::new();
     for dir in dirs {
         let boundary_path = dir.join("boundary.toml");
         let boundary: BoundaryManifest = toml::from_str(&read(&boundary_path)?)
@@ -102,8 +138,18 @@ fn load_crate_facts(root: &Path, storage: &mut InMemoryStorage) -> Result<(), St
                 vec![Value::string(name.as_str()), Value::string(dep.as_str())],
             );
         }
+        let keys = normal_dep_keys(&manifest);
+        for key in &keys {
+            storage.insert(
+                "crate_normal_dep",
+                vec![Value::string(name.as_str()), Value::string(key.as_str())],
+            );
+        }
+        if let Some(dir_name) = dir.file_name().and_then(|s| s.to_str()) {
+            normal_deps.insert(dir_name.to_owned(), keys);
+        }
     }
-    Ok(())
+    Ok(normal_deps)
 }
 
 fn variant_from_path(
@@ -437,25 +483,116 @@ impl<'ast> Visit<'ast> for OutboxSqlVisitor {
     }
 }
 
-fn extract_outbox_sql_writes_from_file(
-    rel_path: &str,
-    source: &str,
-    storage: &mut InMemoryStorage,
-) -> Result<(), String> {
+fn has_outbox_sql_write(rel_path: &str, source: &str) -> Result<bool, String> {
     if !source.contains("_norn_outbox") && !source.contains("{OUTBOX}") {
-        return Ok(());
+        return Ok(false);
     }
     let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
     let mut visitor = OutboxSqlVisitor { found: false };
     visitor.visit_file(&file);
-    if visitor.found {
-        storage.insert("outbox_sql_write", vec![Value::string(rel_path)]);
+    Ok(visitor.found)
+}
+
+struct AmbientEnvVisitor {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for AmbientEnvVisitor {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !self.found && node_is_production(item) {
+            visit::visit_item(self, item);
+        }
+    }
+    fn visit_expr_path(&mut self, node: &'ast syn::ExprPath) {
+        if !self.found {
+            let segs: Vec<_> = node
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            let len = segs.len();
+            if len >= 2
+                && segs.get(len.saturating_sub(2)).map(String::as_str) == Some("env")
+                && matches!(
+                    segs.get(len.saturating_sub(1)).map(String::as_str),
+                    Some("var" | "var_os" | "vars" | "vars_os")
+                )
+            {
+                self.found = true;
+            }
+        }
+        visit::visit_expr_path(self, node);
+    }
+}
+
+fn has_ambient_env_read(rel_path: &str, source: &str) -> Result<bool, String> {
+    if !source.contains("env::var") {
+        return Ok(false);
+    }
+    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
+    let mut visitor = AmbientEnvVisitor { found: false };
+    visitor.visit_file(&file);
+    Ok(visitor.found)
+}
+
+#[derive(Default)]
+struct FileScanResult {
+    sm_sources: Vec<(String, String)>,
+    outbox_sql_writes: Vec<String>,
+    ambient_env: Vec<String>,
+    used_deps: BTreeSet<(String, String)>,
+}
+
+fn scan_source_file(
+    rel_str: &str,
+    path: &Path,
+    normal_deps: &BTreeMap<String, Vec<String>>,
+    out: &mut FileScanResult,
+) -> Result<(), String> {
+    let source = read(path)?;
+    if let Some(crate_dir) = rel_str
+        .strip_prefix("crates/")
+        .and_then(|rest| rest.split('/').next())
+        && let Some(deps) = normal_deps.get(crate_dir)
+    {
+        for dep in deps {
+            let ident = dep.replace('-', "_");
+            if contains_ident(&source, &ident) {
+                out.used_deps.insert((crate_dir.to_owned(), dep.clone()));
+            }
+            if dep == "hegeltest" && contains_ident(&source, "hegel") {
+                out.used_deps
+                    .insert((crate_dir.to_owned(), "hegel".to_owned()));
+            }
+        }
+    }
+    if rel_str.contains("/src/")
+        && !rel_str.starts_with("crates/norn-skeleton-guard/")
+        && !rel_str.ends_with("_tests.rs")
+        && !rel_str.ends_with("_test.rs")
+        && !rel_str.ends_with("/tests.rs")
+    {
+        if source.contains("fn is_terminal") {
+            out.sm_sources.push((rel_str.to_owned(), source.clone()));
+        }
+        if has_outbox_sql_write(rel_str, &source)? {
+            out.outbox_sql_writes.push(rel_str.to_owned());
+        }
+        if has_ambient_env_read(rel_str, &source)? {
+            out.ambient_env.push(rel_str.to_owned());
+        }
     }
     Ok(())
 }
 
-fn load_state_machine_facts(root: &Path, storage: &mut InMemoryStorage) -> Result<(), String> {
+fn load_source_facts(
+    root: &Path,
+    normal_deps: &BTreeMap<String, Vec<String>>,
+    storage: &mut InMemoryStorage,
+) -> Result<(), String> {
     let crates_dir = root.join("crates");
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
     for entry in WalkDir::new(&crates_dir).into_iter().filter_map(Result::ok) {
         let path = entry.path();
         if !path.is_file() || path.extension().is_none_or(|ext| ext != "rs") {
@@ -465,12 +602,63 @@ fn load_state_machine_facts(root: &Path, storage: &mut InMemoryStorage) -> Resul
             continue;
         };
         let rel_str = rel.display().to_string();
-        if !rel_str.contains("/src/") || rel_str.starts_with("crates/norn-skeleton-guard/") {
-            continue;
+        if rel_str.contains("/src/") || rel_str.ends_with("/build.rs") {
+            files.push((rel_str, path.to_path_buf()));
         }
-        let source = read(path)?;
-        extract_state_machines_from_file(&rel_str, &source, storage)?;
-        extract_outbox_sql_writes_from_file(&rel_str, &source, storage)?;
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(files.len().max(1));
+    let next_idx = AtomicUsize::new(0);
+    let results: Result<Vec<FileScanResult>, String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| -> Result<FileScanResult, String> {
+                    let mut local = FileScanResult::default();
+                    loop {
+                        let start = next_idx.fetch_add(32, Ordering::Relaxed);
+                        if start >= files.len() {
+                            break;
+                        }
+                        let end = start.saturating_add(32).min(files.len());
+                        for (rel_str, path) in files.get(start..end).unwrap_or_default() {
+                            scan_source_file(rel_str, path, normal_deps, &mut local)?;
+                        }
+                    }
+                    Ok(local)
+                })
+            })
+            .collect();
+        let mut all = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let chunk = handle
+                .join()
+                .map_err(|_panic| "datalog_laws worker panicked".to_owned())??;
+            all.push(chunk);
+        }
+        Ok(all)
+    });
+
+    for chunk in results? {
+        for (rel_str, source) in chunk.sm_sources {
+            extract_state_machines_from_file(&rel_str, &source, storage)?;
+        }
+        for file in chunk.outbox_sql_writes {
+            storage.insert("outbox_sql_write", vec![Value::string(file.as_str())]);
+        }
+        for file in chunk.ambient_env {
+            storage.insert("ambient_env_read", vec![Value::string(file.as_str())]);
+        }
+        for (crate_name, ident) in chunk.used_deps {
+            storage.insert(
+                "crate_ident_ref",
+                vec![
+                    Value::string(crate_name.as_str()),
+                    Value::string(ident.as_str()),
+                ],
+            );
+        }
     }
     Ok(())
 }
@@ -491,6 +679,8 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-sm-unreachable" => "datalog-sm-unreachable",
         "datalog-sm-deadlock" => "datalog-sm-deadlock",
         "datalog-outbox-write-boundary" => "datalog-outbox-write-boundary",
+        "datalog-ambient-env" => "datalog-ambient-env",
+        "datalog-unused-dep" => "datalog-unused-dep",
         _ => "datalog-law-violation",
     }
 }
@@ -505,8 +695,8 @@ pub(crate) fn check(root: &Path) -> Result<Vec<Violation>, String> {
         toml::from_str(&read(&root.join(MANIFEST))?).map_err(|err| format!("{MANIFEST}: {err}"))?;
 
     let mut storage = InMemoryStorage::new();
-    load_crate_facts(root, &mut storage)?;
-    load_state_machine_facts(root, &mut storage)?;
+    let normal_deps = load_crate_facts(root, &mut storage)?;
+    load_source_facts(root, &normal_deps, &mut storage)?;
 
     let mut violations = Vec::new();
     for law in &manifest.datalog_law {

@@ -1,8 +1,9 @@
 //! Normalized Rust function shingles and exact Jaccard matching.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use ra_ap_rustc_lexer::{Cursor, FrontmatterAllowed, TokenKind};
 use serde::{Deserialize, Serialize};
@@ -226,22 +227,27 @@ pub(super) struct CloneReport {
     top_pairs: Vec<Pair>,
 }
 
-fn prefix(features: &[u64], threshold: f64) -> impl Iterator<Item = &u64> {
-    let minimum = threshold * as_float(features.len());
-    features
-        .iter()
-        .enumerate()
-        .take_while(move |(offset, _)| {
-            as_float(features.len().saturating_sub(*offset)) >= minimum.floor()
-        })
-        .map(|(_, feature)| feature)
+fn prefix_len(len: usize, threshold: f64) -> usize {
+    if threshold <= 0.0 {
+        return len;
+    }
+    let minimum = (threshold * as_float(len)).floor();
+    let mut keep = 0_usize;
+    while keep < len && as_float(len.saturating_sub(keep)) >= minimum {
+        keep = keep.saturating_add(1);
+    }
+    keep
 }
 
-fn jaccard(mut a: &[u64], mut b: &[u64]) -> f64 {
+fn jaccard_u32(mut a: &[u32], mut b: &[u32], threshold: f64) -> f64 {
     let total = a.len().saturating_add(b.len());
+    let min_inter = ((threshold / (1.0 + threshold)) * as_float(total)).floor();
     let mut intersection = 0_usize;
-    while let (Some((left, tail_a)), Some((right, tail_b))) = (a.split_first(), b.split_first()) {
-        match left.cmp(right) {
+    while let (Some((&left, tail_a)), Some((&right, tail_b))) = (a.split_first(), b.split_first()) {
+        if as_float(intersection.saturating_add(a.len().min(b.len()))) < min_inter {
+            return 0.0;
+        }
+        match left.cmp(&right) {
             Ordering::Less => a = tail_a,
             Ordering::Greater => b = tail_b,
             Ordering::Equal => {
@@ -256,6 +262,164 @@ fn jaccard(mut a: &[u64], mut b: &[u64]) -> f64 {
         0.0
     } else {
         ratio(intersection, union)
+    }
+}
+
+fn rank_features(functions: &[Candidate<'_>]) -> (Vec<Vec<u32>>, usize) {
+    let mut frequency = HashMap::<u64, u32>::new();
+    for candidate in functions {
+        for &feature in &candidate.fingerprint.features {
+            let count = frequency.entry(feature).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+    let mut vocabulary: Vec<_> = frequency
+        .into_iter()
+        .map(|(feature, count)| (count, feature))
+        .collect();
+    vocabulary.sort_unstable();
+    let vocab_len = vocabulary.len();
+    let ranks: HashMap<u64, u32> = (0_u32..)
+        .zip(vocabulary)
+        .map(|(rank, (_, feature))| (feature, rank))
+        .collect();
+    let ranked = functions
+        .iter()
+        .map(|candidate| {
+            let mut out: Vec<u32> = candidate
+                .fingerprint
+                .features
+                .iter()
+                .filter_map(|feature| ranks.get(feature).copied())
+                .collect();
+            out.sort_unstable();
+            out
+        })
+        .collect();
+    (ranked, vocab_len)
+}
+
+fn build_postings(ranked: &[Vec<u32>], vocab_len: usize, threshold: f64) -> Vec<Vec<u32>> {
+    let mut postings = vec![Vec::<u32>::new(); vocab_len];
+    for (idx, features) in ranked.iter().enumerate() {
+        let Ok(doc_id) = u32::try_from(idx) else {
+            continue;
+        };
+        let pref = prefix_len(features.len(), threshold);
+        for &rank in features.iter().take(pref) {
+            if let Ok(slot) = usize::try_from(rank)
+                && let Some(list) = postings.get_mut(slot)
+            {
+                list.push(doc_id);
+            }
+        }
+    }
+    postings
+}
+
+type TopKey = (u64, Reverse<usize>, Reverse<usize>);
+
+fn push_top(top: &mut BinaryHeap<Reverse<TopKey>>, key: TopKey, top_limit: usize) {
+    if top.len() < top_limit {
+        top.push(Reverse(key));
+    } else if let Some(mut worst) = top.peek_mut()
+        && key > worst.0
+    {
+        *worst = Reverse(key);
+    }
+}
+
+struct WorkerState {
+    matches: usize,
+    heap: BinaryHeap<Reverse<TopKey>>,
+    stamps: Vec<u32>,
+    stamp: u32,
+    cands: Vec<usize>,
+}
+
+fn collect_candidates(
+    functions: &[Candidate<'_>],
+    ranked: &[Vec<u32>],
+    postings: &[Vec<u32>],
+    right: usize,
+    threshold: f64,
+    state: &mut WorkerState,
+) {
+    let Some(r_feats) = ranked.get(right) else {
+        return;
+    };
+    state.stamp = state.stamp.wrapping_add(1);
+    if state.stamp == 0 {
+        state.stamps.fill(0);
+        state.stamp = 1;
+    }
+    state.cands.clear();
+    let min_left = if threshold > 0.0 {
+        functions.partition_point(|other| {
+            ratio(other.fingerprint.features.len(), r_feats.len()) < threshold
+        })
+    } else {
+        0
+    };
+    if threshold <= 0.0 {
+        state.cands.extend(min_left..right);
+        return;
+    }
+    let min_left_u32 = u32::try_from(min_left).unwrap_or(u32::MAX);
+    let right_u32 = u32::try_from(right).unwrap_or(u32::MAX);
+    let pref = prefix_len(r_feats.len(), threshold);
+    for &rank in r_feats.iter().take(pref) {
+        let Ok(rank_idx) = usize::try_from(rank) else {
+            continue;
+        };
+        let Some(list) = postings.get(rank_idx) else {
+            continue;
+        };
+        let lo = list.partition_point(|&id| id < min_left_u32);
+        let hi = list.partition_point(|&id| id < right_u32);
+        for &doc_id in list.get(lo..hi).unwrap_or_default() {
+            if let Ok(left) = usize::try_from(doc_id)
+                && let Some(slot) = state.stamps.get_mut(left)
+                && *slot != state.stamp
+            {
+                *slot = state.stamp;
+                state.cands.push(left);
+            }
+        }
+    }
+}
+
+fn score_candidates(
+    functions: &[Candidate<'_>],
+    ranked: &[Vec<u32>],
+    right: usize,
+    config: &Clones,
+    top_limit: usize,
+    state: &mut WorkerState,
+) {
+    let (Some(candidate), Some(r_feats)) = (functions.get(right), ranked.get(right)) else {
+        return;
+    };
+    let threshold = config.similarity_threshold;
+    for &left in &state.cands {
+        let (Some(other), Some(l_feats)) = (functions.get(left), ranked.get(left)) else {
+            continue;
+        };
+        if config.cross_file == (candidate.path == other.path) {
+            continue;
+        }
+        if ratio(l_feats.len(), r_feats.len()) < threshold {
+            continue;
+        }
+        let score = jaccard_u32(l_feats, r_feats, threshold);
+        if score >= threshold {
+            state.matches = state.matches.saturating_add(1);
+            push_top(
+                &mut state.heap,
+                (score.to_bits(), Reverse(left), Reverse(right)),
+                top_limit,
+            );
+        }
     }
 }
 
@@ -274,77 +438,67 @@ impl CloneReport {
             candidate.fingerprint.tokens >= config.min_tokens
                 && !candidate.fingerprint.features.is_empty()
         });
-        let mut frequency = HashMap::<u64, u64>::new();
-        for candidate in &functions {
-            for &feature in &candidate.fingerprint.features {
-                let count = frequency.entry(feature).or_default();
-                *count = count.saturating_add(1);
-            }
-        }
-        let mut vocabulary: Vec<_> = frequency
-            .into_iter()
-            .map(|(feature, count)| (count, feature))
-            .collect();
-        vocabulary.sort_unstable();
-        let ranks: HashMap<_, _> = (0_u64..)
-            .zip(vocabulary)
-            .map(|(rank, (_, feature))| (feature, rank))
-            .collect();
-        for candidate in &mut functions {
-            let features = &mut candidate.fingerprint.features;
-            for feature in &mut *features {
-                if let Some(rank) = ranks.get(feature) {
-                    *feature = *rank;
-                }
-            }
-            features.sort_unstable();
-        }
-        let mut index = HashMap::<u64, Vec<usize>>::new();
-        let mut candidates = HashSet::new();
-        let mut matching_pairs = 0_usize;
-        let mut top = BinaryHeap::new();
+        functions.sort_unstable_by(|a, b| {
+            a.fingerprint
+                .features
+                .len()
+                .cmp(&b.fingerprint.features.len())
+                .then_with(|| a.path.cmp(b.path))
+                .then_with(|| a.line.cmp(&b.line))
+                .then_with(|| a.name.cmp(b.name))
+        });
+        let (ranked, vocab_len) = rank_features(&functions);
         let threshold = config.similarity_threshold;
-        for (right, candidate) in functions.iter().enumerate() {
-            let features = &candidate.fingerprint.features;
-            candidates.clear();
-            if threshold > 0.0 {
-                for &feature in prefix(features, threshold) {
-                    let posting = index.entry(feature).or_default();
-                    candidates.extend(posting.iter().copied());
-                    posting.push(right);
-                }
-            } else {
-                candidates.extend(0..right);
-            }
-            for &left in &candidates {
-                let Some(other) = functions.get(left) else {
-                    continue;
-                };
-                if config.cross_file == (candidate.path == other.path) {
-                    continue;
-                }
-                let other_features = &other.fingerprint.features;
-                if ratio(
-                    features.len().min(other_features.len()),
-                    features.len().max(other_features.len()),
-                ) < threshold
-                {
-                    continue;
-                }
-                let score = jaccard(features, other_features);
-                if score >= threshold {
-                    matching_pairs = matching_pairs.saturating_add(1);
-                    let key = (score.to_bits(), Reverse(left), Reverse(right));
-                    if top.len() < top_limit {
-                        top.push(Reverse(key));
-                    } else if let Some(mut worst) = top.peek_mut()
-                        && key > worst.0
-                    {
-                        *worst = Reverse(key);
+        let postings = build_postings(&ranked, vocab_len, threshold);
+        let total_fns = functions.len();
+
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(total_fns.max(1));
+        let next_idx = AtomicUsize::new(0);
+        let (matching_pairs, top) = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut state = WorkerState {
+                            matches: 0,
+                            heap: BinaryHeap::new(),
+                            stamps: vec![0_u32; total_fns],
+                            stamp: 0,
+                            cands: Vec::new(),
+                        };
+                        loop {
+                            let start = next_idx.fetch_add(64, AtomicOrdering::Relaxed);
+                            if start >= total_fns {
+                                break;
+                            }
+                            let end = start.saturating_add(64).min(total_fns);
+                            for right in start..end {
+                                collect_candidates(
+                                    &functions, &ranked, &postings, right, threshold, &mut state,
+                                );
+                                score_candidates(
+                                    &functions, &ranked, right, config, top_limit, &mut state,
+                                );
+                            }
+                        }
+                        (state.matches, state.heap)
+                    })
+                })
+                .collect();
+            let mut total_matches = 0_usize;
+            let mut merged = BinaryHeap::new();
+            for handle in handles {
+                if let Ok((m, h)) = handle.join() {
+                    total_matches = total_matches.saturating_add(m);
+                    for Reverse(key) in h {
+                        push_top(&mut merged, key, top_limit);
                     }
                 }
             }
-        }
+            (total_matches, merged)
+        });
+
         let top_pairs = top
             .into_sorted_vec()
             .into_iter()

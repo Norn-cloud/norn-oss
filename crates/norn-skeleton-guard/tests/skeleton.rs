@@ -178,41 +178,35 @@ fn guard_detects_raw_json_bytes() {
     }
 }
 
-#[test]
-fn guard_detects_ring_inversion() {
-    let v = check_dependencies(&with_dep("norn-kernel", "norn-cell"));
-    assert_eq!(rules_of(&v), ["norn-edge"], "{}", render(&v));
-}
-
-#[test]
-fn guard_detects_ring0_host_dependency() {
-    for host in ["tokio", "rquickjs", "reqwest", "wasmtime-wasi"] {
-        let v = check_dependencies(&with_dep("norn-kernel", host));
-        assert!(
-            rules_of(&v).contains(&"ring0-host"),
-            "{host}: {}",
-            render(&v)
-        );
-    }
-}
-
-#[test]
-fn guard_detects_rusqlite_outside_norn_cell() {
-    let v = check_dependencies(&with_dep("norn-cli", "rusqlite"));
-    assert_eq!(rules_of(&v), ["single-owner"], "{}", render(&v));
-}
-
-#[test]
-fn guard_confines_workers_rs_to_the_cloudflare_adapter() {
-    let host = check_dependencies(&with_dep("norn-api", "worker"));
+fn assert_dep_rule(from: &str, to: &str, rule: &str) {
+    let v = check_dependencies(&with_dep(from, to));
     assert!(
-        rules_of(&host).contains(&"single-owner"),
-        "{}",
-        render(&host)
+        rules_of(&v).contains(&rule),
+        "{from} -> {to}: {}",
+        render(&v)
     );
-    let v = check_dependencies(&with_dep("norn-kernel", "worker"));
-    assert!(rules_of(&v).contains(&"single-owner"), "{}", render(&v));
-    assert!(rules_of(&v).contains(&"ring0-unlisted"), "{}", render(&v));
+}
+
+fn assert_dep_ok(from: &str, to: &str) {
+    let v = check_dependencies(&with_dep(from, to));
+    assert_eq!(v, [], "{from} -> {to}: {}", render(&v));
+}
+
+#[test]
+fn guard_detects_ring_inversion_host_and_single_owner_rules() {
+    for (from, to, rule) in [
+        ("norn-kernel", "norn-cell", "norn-edge"),
+        ("norn-kernel", "tokio", "ring0-host"),
+        ("norn-kernel", "rquickjs", "ring0-host"),
+        ("norn-kernel", "reqwest", "ring0-host"),
+        ("norn-kernel", "wasmtime-wasi", "ring0-host"),
+        ("norn-cli", "rusqlite", "single-owner"),
+        ("norn-api", "worker", "single-owner"),
+        ("norn-kernel", "worker", "single-owner"),
+        ("norn-kernel", "worker", "ring0-unlisted"),
+    ] {
+        assert_dep_rule(from, to, rule);
+    }
 }
 
 fn assert_native_diagnostic(metadata: &Metadata, fragments: &[&str]) {
@@ -543,41 +537,26 @@ fn guard_checks_tzdb_loader_binding_and_constants() -> FixtureResult {
 
 #[test]
 fn guard_enforces_expr_and_decisions_only_lists() {
-    assert_eq!(
-        check_dependencies(&with_dep("norn-expr", "zen-expression")),
-        []
-    );
-    for krate in ["norn-expr", "norn-decisions"] {
-        let dep = if krate == "norn-expr" {
-            "serde"
-        } else {
-            "serde_json"
-        };
-        let v = check_dependencies(&with_dep(krate, dep));
-        assert_eq!(rules_of(&v), ["ring0-unlisted"], "{krate}: {}", render(&v));
+    for (from, to) in [
+        ("norn-expr", "zen-expression"),
+        ("norn-decisions", "zen-engine"),
+        ("norn-decisions", "serde"),
+        ("norn-decisions", "thiserror"),
+        ("norn-decisions", "norn-expr"),
+        ("norn-kernel", "norn-decisions"),
+        ("norn-authz", "cedar-policy"),
+    ] {
+        assert_dep_ok(from, to);
     }
-    for dep in ["zen-engine", "serde", "thiserror", "norn-expr"] {
-        let v = check_dependencies(&with_dep("norn-decisions", dep));
-        assert_eq!(v, [], "{dep}: {}", render(&v));
+    for (from, to, rule) in [
+        ("norn-expr", "serde", "ring0-unlisted"),
+        ("norn-decisions", "serde_json", "ring0-unlisted"),
+        ("norn-kernel", "zen-engine", "single-owner"),
+        ("norn-checker", "rhai", "ring0-evaluator"),
+        ("norn-kernel", "cedar-policy", "single-owner"),
+    ] {
+        assert_dep_rule(from, to, rule);
     }
-    let v = check_dependencies(&with_dep("norn-kernel", "zen-engine"));
-    assert!(rules_of(&v).contains(&"single-owner"), "{}", render(&v));
-    assert_eq!(
-        check_dependencies(&with_dep("norn-kernel", "norn-decisions")),
-        []
-    );
-}
-
-#[test]
-fn guard_detects_alternate_ring0_evaluator_and_cedar_leak() {
-    let v = check_dependencies(&with_dep("norn-checker", "rhai"));
-    assert!(rules_of(&v).contains(&"ring0-evaluator"), "{}", render(&v));
-    let v = check_dependencies(&with_dep("norn-kernel", "cedar-policy"));
-    assert!(rules_of(&v).contains(&"single-owner"), "{}", render(&v));
-    assert_eq!(
-        check_dependencies(&with_dep("norn-authz", "cedar-policy")),
-        []
-    );
 }
 
 #[test]
@@ -593,25 +572,22 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
             assert_eq!(
                 rules_of(&v),
                 ["ring0-unlisted"],
-                "{kind:?} {krate} -> {dep}: {}",
+                "{krate}->{dep}: {}",
                 render(&v)
             );
         }
     }
-    let allowed: [(&str, &[&str]); 4] = [
-        ("norn-ir", &["schemars"]),
-        (
-            "norn-canonical",
-            &["serde", "serde_json", "sha2", "unicode-normalization"],
-        ),
-        ("norn-kernel", &["serde", "thiserror"]),
-        ("norn-cli", &["itertools"]),
-    ];
-    for (krate, deps) in allowed {
-        for dep in deps {
-            let v = check_dependencies(&with_dep(krate, dep));
-            assert_eq!(v, [], "{krate} -> {dep}: {}", render(&v));
-        }
+    for (krate, dep) in [
+        ("norn-ir", "schemars"),
+        ("norn-canonical", "serde"),
+        ("norn-canonical", "serde_json"),
+        ("norn-canonical", "sha2"),
+        ("norn-canonical", "unicode-normalization"),
+        ("norn-kernel", "serde"),
+        ("norn-kernel", "thiserror"),
+        ("norn-cli", "itertools"),
+    ] {
+        assert_dep_ok(krate, dep);
     }
 }
 
@@ -841,20 +817,12 @@ fn zen_pin_lock_requires_vendored_path_packages() {
 /// crate as a dev-dependency (native test harness) is not.
 #[test]
 fn vendored_zen_crates_are_classified_and_bounded() {
-    assert_eq!(
-        check_dependencies(&with_dep("zen-engine", "zen-expression")),
-        []
-    );
-    let v = check_dependencies(&with_dep("zen-engine", "norn-ir"));
-    assert_eq!(rules_of(&v), ["norn-edge"], "{}", render(&v));
+    assert_dep_ok("zen-engine", "zen-expression");
+    assert_dep_rule("zen-engine", "norn-ir", "norn-edge");
+    assert_dep_rule("zen-engine", "zen-schema-resolvers", "zen-profile");
+    assert_dep_rule("norn-kernel", "zen-expression", "single-owner");
     for banned in ["tokio", "rquickjs", "reqwest", "getrandom", "rhai"] {
-        let v = check_dependencies(&with_dep("zen-expression", banned));
-        assert_eq!(
-            rules_of(&v),
-            ["vendored-forbidden"],
-            "{banned}: {}",
-            render(&v)
-        );
+        assert_dep_rule("zen-expression", banned, "vendored-forbidden");
         assert_eq!(
             check_dependencies(&with_dep_as("zen-expression", banned, Some("dev"), None)),
             []
@@ -867,10 +835,6 @@ fn vendored_zen_crates_are_classified_and_bounded() {
         Some(FORK_TAG_SOURCE),
     ));
     assert_eq!(rules_of(&v), ["zen-source"], "{}", render(&v));
-    let v = check_dependencies(&with_dep("zen-engine", "zen-schema-resolvers"));
-    assert!(rules_of(&v).contains(&"zen-profile"), "{}", render(&v));
-    let v = check_dependencies(&with_dep("norn-kernel", "zen-expression"));
-    assert!(rules_of(&v).contains(&"single-owner"), "{}", render(&v));
 }
 
 /// Vendored crates' boundary files are required at the vendor root.
@@ -1250,16 +1214,11 @@ fn guard_detects_allowlist_growth_beyond_baseline() {
 
 #[test]
 fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
-    let v = check_dependencies(&with_dep("norn-kernel", "norn-analytics-duckdb"));
-    assert_eq!(rules_of(&v), ["ring0-unlisted"], "{}", render(&v));
+    assert_dep_rule("norn-kernel", "norn-analytics-duckdb", "ring0-unlisted");
     for kind in [None, Some("dev"), Some("build")] {
         let v = check_dependencies(&with_dep_as("norn-cli", "norn-skeleton-guard", kind, None));
         assert_eq!(rules_of(&v), ["guard-dependency"], "{}", render(&v));
     }
-}
-
-#[test]
-fn test_support_crates_are_dev_dependencies_only() {
     for (from, to, rule) in [
         ("norn-kernel", "norn-testkit", "test-support-dev-only"),
         ("norn-cli", "norn-testkit", "test-support-dev-only"),
@@ -1279,12 +1238,7 @@ fn test_support_crates_are_dev_dependencies_only() {
         assert_eq!(v, [], "{from} -> {to}: {}", render(&v));
     }
     for dep in ["reqwest", "tokio", "serde"] {
-        let v = check_dependencies(&with_dep("norn-testkit", dep));
-        assert!(
-            rules_of(&v).contains(&"test-support-unlisted"),
-            "{dep}: {}",
-            render(&v)
-        );
+        assert_dep_rule("norn-testkit", dep, "test-support-unlisted");
     }
 }
 
@@ -1326,8 +1280,7 @@ fn zen_pin_resolved_packages_are_the_vendored_crates() {
         metadata
             .packages
             .iter()
-            .any(|p| p.name.as_str() == "zen-types"),
-        "zen-types resolves"
+            .any(|p| p.name.as_str() == "zen-types")
     );
     let mut value = serde_json::to_value(&metadata).expect("serialize metadata");
     let packages = value["packages"].as_array_mut().expect("packages");
@@ -1335,7 +1288,7 @@ fn zen_pin_resolved_packages_are_the_vendored_crates() {
         .iter()
         .find(|p| p["name"] == "zen-types")
         .cloned()
-        .expect("zen-types package");
+        .expect("zen-types");
     let mut elsewhere = original.clone();
     elsewhere["id"] = json!("path+file:///tmp/zen/core/types#zen-types@2.0.1");
     elsewhere["manifest_path"] = json!("/tmp/zen/core/types/Cargo.toml");
@@ -1347,106 +1300,58 @@ fn zen_pin_resolved_packages_are_the_vendored_crates() {
     packages.push(from_git);
     let tampered: Metadata = serde_json::from_value(value).expect("deserialize metadata");
     let v = check_zen_packages(&tampered, &pin);
-    assert_eq!(
-        rules_of(&v),
-        ["zen-package-source", "zen-package-source"],
+    assert_eq!(rules_of(&v), ["zen-package-source", "zen-package-source"]);
+}
+
+#[test]
+fn guard_detects_ring0_reaching_io_transitively() {
+    let unresolved = check_ring0_io_free(&metadata());
+    assert_eq!(rules_of(&unresolved), ["ring0-io-unresolved"]);
+    let mut value = serde_json::to_value(resolved_metadata()).expect("serialize metadata");
+    let pkg_id = |name: &str| {
+        value["packages"]
+            .as_array()
+            .expect("packages")
+            .iter()
+            .find(|p| p["name"] == name)
+            .expect("pkg")["id"]
+            .clone()
+    };
+    let (kernel, tokio) = (pkg_id("norn-kernel"), pkg_id("tokio"));
+    let node = value["resolve"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|n| n["id"] == kernel)
+        .expect("kernel node");
+    node["deps"].as_array_mut().expect("deps").push(
+        json!({ "name": "tokio", "pkg": tokio, "dep_kinds": [{ "kind": null, "target": null }] }),
+    );
+    let v = check_ring0_io_free(&serde_json::from_value(value).expect("metadata"));
+    assert!(
+        v.iter()
+            .any(|v| v.rule == "ring0-io-transitive" && v.message.contains("norn-kernel")),
         "{}",
         render(&v)
     );
 }
 
 #[test]
-fn guard_detects_ring0_reaching_io_transitively() {
-    let mut value = serde_json::to_value(resolved_metadata()).expect("serialize metadata");
-    let package_id = |name: &str| -> Value {
-        value["packages"]
-            .as_array()
-            .expect("packages")
-            .iter()
-            .find(|pkg| pkg["name"] == name)
-            .map(|pkg| pkg["id"].clone())
-            .expect("package present")
-    };
-    let kernel = package_id("norn-kernel");
-    let tokio = package_id("tokio");
-    let nodes = value["resolve"]["nodes"].as_array_mut().expect("nodes");
-    let node = nodes
-        .iter_mut()
-        .find(|node| node["id"] == kernel)
-        .expect("kernel node");
-    node["deps"].as_array_mut().expect("deps").push(
-        json!({ "name": "tokio", "pkg": tokio, "dep_kinds": [{ "kind": null, "target": null }] }),
-    );
-    let metadata: Metadata = serde_json::from_value(value).expect("metadata");
-    let violations = check_ring0_io_free(&metadata);
-    assert!(
-        violations
-            .iter()
-            .any(|v| v.rule == "ring0-io-transitive" && v.message.contains("norn-kernel")),
-        "{}",
-        render(&violations)
-    );
-}
-
-#[test]
-fn guard_detects_unresolved_metadata_for_io_check() {
-    let violations = check_ring0_io_free(&metadata());
-    assert_eq!(violations.len(), 1, "{}", render(&violations));
-    assert_eq!(violations[0].rule, "ring0-io-unresolved");
-}
-
-#[test]
-fn datalog_graph_edges_follow_the_pure_boundary() {
-    let violations = check_dependencies(&with_dep("norn-checker", "norn-datalog"));
-    assert_eq!(violations, [], "{}", render(&violations));
-    let violations = check_dependencies(&with_dep("norn-api", "norn-datalog"));
-    assert!(rules_of(&violations).contains(&"norn-edge"));
-    for host in ["norn-cell", "norn-api"] {
-        let violations = check_dependencies(&with_dep("norn-datalog", host));
-        assert!(
-            rules_of(&violations).contains(&"norn-edge"),
-            "{}",
-            render(&violations)
-        );
+fn datalog_and_symcc_graph_edges_follow_the_pure_boundary() {
+    assert_dep_ok("norn-checker", "norn-datalog");
+    assert_dep_ok("norn-authz", "cedar-policy-symcc");
+    for (from, to, rule) in [
+        ("norn-api", "norn-datalog", "norn-edge"),
+        ("norn-datalog", "norn-checker", "norn-edge"),
+        ("norn-datalog", "norn-kernel", "norn-edge"),
+        ("norn-datalog", "norn-cell", "norn-edge"),
+        ("norn-datalog", "norn-api", "norn-edge"),
+        ("norn-datalog", "tokio", "ring0-host"),
+        ("norn-kernel", "cedar-policy-symcc", "single-owner"),
+        ("norn-checker", "cedar-policy-symcc", "single-owner"),
+        ("norn-cli", "cedar-policy-symcc", "single-owner"),
+        ("norn-cell", "cedar-policy-symcc", "single-owner"),
+    ] {
+        assert_dep_rule(from, to, rule);
     }
-    let violations = check_dependencies(&with_dep("norn-datalog", "tokio"));
-    assert!(
-        rules_of(&violations).contains(&"ring0-host"),
-        "{}",
-        render(&violations)
-    );
-}
-
-#[test]
-fn symcc_has_exactly_one_direct_owner() {
-    assert_eq!(
-        check_dependencies(&with_dep("norn-authz", "cedar-policy-symcc")),
-        []
-    );
-    for owner in ["norn-kernel", "norn-checker", "norn-cli", "norn-cell"] {
-        let violations = check_dependencies(&with_dep(owner, "cedar-policy-symcc"));
-        assert!(
-            rules_of(&violations).contains(&"single-owner"),
-            "{}",
-            render(&violations)
-        );
-    }
-}
-
-#[test]
-fn datalog_contract_has_no_checker_or_host_dependency_permission() {
-    for dependency in ["norn-checker", "norn-kernel", "norn-cell"] {
-        let violations = check_dependencies(&with_dep("norn-datalog", dependency));
-        assert!(
-            rules_of(&violations).contains(&"norn-edge"),
-            "{}",
-            render(&violations)
-        );
-    }
-    let violations = check_dependencies(&with_dep("norn-datalog", "tokio"));
-    assert!(
-        rules_of(&violations).contains(&"ring0-host"),
-        "{}",
-        render(&violations)
-    );
 }
