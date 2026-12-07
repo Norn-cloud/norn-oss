@@ -100,6 +100,7 @@ tasks:
   native-2:
     command: "noop"
     deps:
+      - "rust:tests-2"
       - "rivet-rust:check"
       - "rust:features"
     options:

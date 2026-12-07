@@ -161,6 +161,7 @@ impl<'ast> Visit<'ast> for Structure {
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Fingerprint {
     tokens: usize,
+    lines: usize,
     features: Vec<u64>,
 }
 
@@ -170,6 +171,11 @@ impl Fingerprint {
         let body = source
             .get(span.open().byte_range().start..span.close().byte_range().end)
             .unwrap_or_default();
+        let inner = body
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+            .unwrap_or(body);
+        let lines = inner.lines().filter(|line| !line.trim().is_empty()).count();
         let tokens = normalized_tokens(body);
         let mut structure = Structure::default();
         structure.visit_block(block);
@@ -200,6 +206,7 @@ impl Fingerprint {
         features.dedup();
         Self {
             tokens: tokens.len(),
+            lines,
             features,
         }
     }
@@ -436,6 +443,7 @@ impl CloneReport {
         };
         functions.retain(|candidate| {
             candidate.fingerprint.tokens >= config.min_tokens
+                && candidate.fingerprint.lines >= config.min_lines
                 && !candidate.fingerprint.features.is_empty()
         });
         functions.sort_unstable_by(|a, b| {
@@ -547,10 +555,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compares_renamed_bodies_and_respects_file_scope() -> Result<(), Box<dyn std::error::Error>> {
-        let first = "fn source() { let naïve = read(3); if naïve.is_ok() { trace(naïve); } else { abort(); } }";
-        let renamed = "\nfn renamed() { let result = get(4); if result.is_ok() { log(result); } else { fail(); } }";
-        let candidate = |path: &'static str, text: &str| -> syn::Result<Candidate<'static>> {
+    fn compares_renamed_bodies_skips_tiny_helpers_and_checks_threshold()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let first = "fn source() {\n    let naïve = read(3);\n    let status = check(naïve, 1);\n    let summary = format_item(naïve, status, 2);\n    if status.is_ok() {\n        trace(naïve, summary);\n    } else {\n        abort(naïve, summary, 0);\n    }\n}";
+        let renamed = "\nfn renamed() {\n    let result = get(4);\n    let flag = verify(result, 2);\n    let report = render_item(result, flag, 5);\n    if flag.is_ok() {\n        log(result, report);\n    } else {\n        fail(result, report, 9);\n    }\n}";
+        let tiny_a = "fn omit_empty_cursor(&self) -> bool {\n    matches!(self, Self::LastItem { .. } | Self::Token { .. })\n}";
+        let tiny_b = "fn is_numeric(&self) -> bool {\n    matches!(self, Self::Integer { .. } | Self::Number { .. })\n}";
+        let cand = |path: &'static str, text: &str| -> syn::Result<Candidate<'static>> {
             let item = syn::parse_str::<syn::ItemFn>(text)?;
             Ok(Candidate {
                 path: Path::new(path),
@@ -562,16 +573,17 @@ mod tests {
         for (cross_file, right, expected) in
             [(true, "b.rs", 1), (false, "b.rs", 0), (false, "a.rs", 1)]
         {
-            let config = Clones {
+            let cfg = Clones {
                 cross_file,
                 ..Clones::default()
             };
-            let functions = vec![
-                candidate("a.rs", first)?,
-                candidate(right, renamed)?,
-                candidate("c.rs", "fn short() { done(); }")?,
+            let fns = vec![
+                cand("a.rs", first)?,
+                cand(right, renamed)?,
+                cand("c.rs", tiny_a)?,
+                cand("d.rs", tiny_b)?,
             ];
-            let report = CloneReport::compare(functions, &config, 10);
+            let report = CloneReport::compare(fns, &cfg, 10);
             assert_eq!(report.functions_compared, 2);
             assert_eq!(report.matching_pairs, expected);
             if let Some(pair) = report.top_pairs.first() {
@@ -582,35 +594,28 @@ mod tests {
                 assert!((pair.similarity_percent - 100.0).abs() < f64::EPSILON);
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn keeps_pairs_at_the_jaccard_threshold() {
-        let functions = [
+        let synth = [
             ("a", vec![1, 2, 3, 4]),
             ("b", vec![1, 2, 3]),
             ("c", vec![3, 5, 6, 7]),
-        ];
-        let candidates = functions
-            .into_iter()
-            .map(|(path, features)| Candidate {
-                path: Path::new(path),
-                name: "function",
-                line: 1,
-                fingerprint: Fingerprint {
-                    tokens: 25,
-                    features,
-                },
-            })
-            .collect();
-        let config = Clones {
+        ]
+        .into_iter()
+        .map(|(p, features)| Candidate {
+            path: Path::new(p),
+            name: "function",
+            line: 1,
+            fingerprint: Fingerprint {
+                tokens: 50,
+                lines: 5,
+                features,
+            },
+        })
+        .collect();
+        let cfg = Clones {
             similarity_threshold: 0.75,
             ..Clones::default()
         };
-        assert_eq!(
-            CloneReport::compare(candidates, &config, 10).matching_pairs,
-            1
-        );
+        assert_eq!(CloneReport::compare(synth, &cfg, 10).matching_pairs, 1);
+        Ok(())
     }
 }
