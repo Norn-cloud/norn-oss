@@ -295,3 +295,43 @@ fn pack_rejects_unbounded_term_refs_and_incompatible_hierarchy() {
             .any(|diagnostic| diagnostic.message.contains("cannot be a child"))
     );
 }
+
+#[test]
+fn foundation_quantity_units_pack_is_active_and_pinned() {
+    const ACTIVE_PACK: &str = include_str!(
+        "../../../registry/packs/quantity-units/artifacts/norn.ontology-pack.quantity-units.json"
+    );
+    let envelope: norn_ir::ArtifactEnvelope =
+        serde_json::from_str(ACTIVE_PACK).expect("active quantity-units envelope must decode");
+    assert_eq!(envelope.lifecycle, norn_ir::ArtifactLifecycle::Active);
+    assert_eq!(envelope.version, "1.0.0");
+    let digest = norn_checker::receipt::ArtifactRef::of(&envelope)
+        .expect("receipt ref")
+        .sha256;
+    assert_eq!(
+        digest,
+        "ab42376ed854d79755c6ade956957b445924131eb10bb0e9f5a5c80f11880101"
+    );
+    let payload = envelope_payload(ACTIVE_PACK);
+    validate_ontology_pack(&payload).expect("active quantity-units must validate");
+    let packs = [payload];
+    for (term, parent) in [
+        ("norn.measure.unit.gram", "norn.measure.unit"),
+        ("norn.measure.unit.milligram", "norn.measure.unit"),
+        ("norn.measure.unit.day", "norn.measure.unit"),
+        ("norn.measure.unit.hour", "norn.measure.unit"),
+        ("norn.measure.unit.minute", "norn.measure.unit"),
+        ("norn.measure.unit.count", "norn.measure.unit"),
+        ("norn.measure.unit.currency", "norn.measure.unit"),
+        (
+            "norn.measure.quantity-kind.currency",
+            "norn.measure.quantity-kind",
+        ),
+    ] {
+        assert_eq!(
+            ontology_term_is_a(&packs, term, parent),
+            Ok(true),
+            "{term} must be a {parent}"
+        );
+    }
+}

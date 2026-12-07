@@ -117,6 +117,17 @@ pub(crate) fn bearer(
     subject: &str,
     accountable_person: bool,
 ) -> String {
+    bearer_with_attributes(kind, org, role, subject, accountable_person, None)
+}
+
+pub(crate) fn bearer_with_attributes(
+    kind: &str,
+    org: &str,
+    role: &str,
+    subject: &str,
+    accountable_person: bool,
+    attributes: Option<serde_json::Value>,
+) -> String {
     let amr = if kind == "service" {
         "api_key"
     } else {
@@ -130,6 +141,9 @@ pub(crate) fn bearer(
     ]);
     if accountable_person {
         claims.insert("accountablePerson".into(), json!(subject));
+    }
+    if let Some(attrs) = attributes {
+        claims.insert("attributes".into(), attrs);
     }
     sign_bearer(&json!({
         "iss": ISSUER, "aud": "norn-host", "sub": subject,

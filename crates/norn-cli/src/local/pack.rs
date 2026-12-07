@@ -444,6 +444,8 @@ struct CompiledPackBundle {
     artifacts: Vec<Box<RawValue>>,
     #[serde(default)]
     retained: Vec<norn_authoring::RetainedDefinitionDoc>,
+    #[serde(default)]
+    questions: Vec<serde_json::Value>,
 }
 
 fn push_unique_question(
@@ -471,6 +473,29 @@ fn classify_bundle_item(
         for doc in bundle.retained {
             if doc.kind == "question" {
                 push_unique_question(questions, doc);
+            }
+        }
+        for entry in bundle.questions {
+            let payload = entry
+                .as_object()
+                .and_then(|obj| obj.get("payload"))
+                .cloned()
+                .unwrap_or(entry);
+            if let Some(id) = payload
+                .as_object()
+                .and_then(|obj| obj.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+            {
+                push_unique_question(
+                    questions,
+                    norn_authoring::RetainedDefinitionDoc {
+                        kind: "question".to_owned(),
+                        id,
+                        payload,
+                    },
+                );
             }
         }
         for item in bundle.artifacts {

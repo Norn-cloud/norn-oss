@@ -52,6 +52,7 @@ fn caller(subject: &str) -> Option<Caller> {
             actor_kind: "user",
             role_table: "fixtures/1",
             accountable_person: Some((*name).to_owned()),
+            attributes: std::collections::BTreeMap::new(),
         })
 }
 
@@ -111,6 +112,23 @@ fn gate(host: &Demo, access: &AccessRequest, capability: ReadCapability) -> Opti
         .map(|refusal| refusal.status)
 }
 
+fn read_err_status(
+    host: &Demo,
+    scope: &CellScope,
+    cap: ReadCapability,
+    access: &AccessRequest,
+) -> Option<u16> {
+    host.read_access(
+        &explicit(scope),
+        &ReadRequest {
+            capability: cap,
+            access,
+        },
+    )
+    .err()
+    .map(|r| r.status)
+}
+
 #[test]
 fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
     let host = host();
@@ -119,64 +137,42 @@ fn foreign_scope_and_undeclared_types_are_denied_with_one_document() {
         org_id: "org_other".into(),
         environment_id: "dev".into(),
     };
-    let request = access("admin@demo", ReadCapability::Values, &foreign);
-    let denied = |access: &AccessRequest| {
-        host.as_caller(&access.principal().subject_id);
+    let v = ReadCapability::Values;
+    let denied = |req_scope: &CellScope, acc: &AccessRequest| {
+        host.as_caller(&acc.principal().subject_id);
         host.read_access(
-            &explicit(&scope),
+            &explicit(req_scope),
             &ReadRequest {
-                capability: ReadCapability::Values,
-                access,
+                capability: v,
+                access: acc,
             },
         )
         .err()
-        .map(|refusal| serde_json::to_string(&refusal).unwrap())
+        .map(|r| serde_json::to_string(&r).unwrap())
     };
-    let baseline = denied(&access("stranger@demo", ReadCapability::Values, &scope)).unwrap();
-    assert_eq!(denied(&request).as_deref(), Some(baseline.as_str()));
-    let mut undeclared = access("admin@demo", ReadCapability::Values, &scope);
+    let baseline = denied(&scope, &access("stranger@demo", v, &scope)).unwrap();
+    let mut undeclared = access("admin@demo", v, &scope);
     undeclared.resource_mut().object_type = "canon.Undeclared".into();
-    assert_eq!(denied(&undeclared).as_deref(), Some(baseline.as_str()));
-    host.as_caller("admin@demo");
-    let mismatched = host.read_access(
-        &explicit(&foreign),
-        &ReadRequest {
-            capability: ReadCapability::Values,
-            access: &access("admin@demo", ReadCapability::Values, &scope),
-        },
-    );
-    assert_eq!(
-        serde_json::to_string(&mismatched.unwrap_err()).unwrap(),
-        baseline
-    );
+    for (req_scope, acc) in [
+        (&scope, access("admin@demo", v, &foreign)),
+        (&scope, undeclared),
+        (&foreign, access("admin@demo", v, &scope)),
+    ] {
+        assert_eq!(denied(req_scope, &acc).as_deref(), Some(baseline.as_str()));
+    }
 }
 
-/// The grant is the caller's as a user; a request presenting the same subject
-/// as a service is not that caller's grant.
 #[test]
-fn a_service_request_does_not_borrow_a_user_grant() {
+fn a_kept_grant_is_never_another_caller_s_or_borrowed_by_a_service() {
+    use norn_cell_do::{principal::FixturePrincipals, server};
     let host = host();
     let scope = host.scope().clone();
-    let request = access_as(
-        "admin@demo",
-        ActorKind::Service,
-        (ReadCapability::Values, READ_ACTION),
-        &scope,
-    );
-    assert_eq!(gate(&host, &request, ReadCapability::Values), Some(403));
-}
-
-/// A verified caller ends with its request: afterwards a direct read naming
-/// that subject is denied. Fails if the request guard is removed.
-#[test]
-fn a_request_s_caller_is_forgotten_when_the_request_ends() {
-    use norn_cell_do::principal::FixturePrincipals;
-    use norn_cell_do::server;
-    let host = host();
-    let scope = host.scope().clone();
+    let v = ReadCapability::Values;
+    let svc = access_as("admin@demo", ActorKind::Service, (v, READ_ACTION), &scope);
+    assert_eq!(gate(&host, &svc, v), Some(403));
     let principals = FixturePrincipals::new(DEMO_FIXTURES, Arc::clone(&host.slot));
     for path in ["/v1/definitions", "/v1/not-a-route"] {
-        let request = http_request(
+        let req = http_request(
             "GET",
             path,
             "orgId=org_demo&environmentId=dev",
@@ -184,74 +180,26 @@ fn a_request_s_caller_is_forgotten_when_the_request_ends() {
             0,
             "",
         );
-        let _ = server::handle(&host.host, &principals, &request);
-        assert!(
-            host.slot.current().is_none(),
-            "{path}: the caller outlived its request"
+        let _ = server::handle(&host.host, &principals, &req);
+        assert!(host.slot.current().is_none(), "{path}");
+        assert_eq!(
+            read_err_status(&host, &scope, v, &access("admin@demo", v, &scope)),
+            Some(403),
+            "{path}"
         );
-        let after = access("admin@demo", ReadCapability::Values, &scope);
-        let denied = host.read_access(
-            &explicit(&scope),
-            &ReadRequest {
-                capability: ReadCapability::Values,
-                access: &after,
-            },
-        );
-        assert_eq!(denied.err().map(|r| r.status), Some(403), "{path}");
     }
-}
-
-/// The policy keeps one PDP per grant; a kept PDP decides exactly as a
-/// fresh one. Another subject, or the same subject with other roles, never
-/// reuses it: each is decided by its own grant.
-#[test]
-fn a_kept_grant_is_never_another_caller_s() {
-    let host = host();
-    let scope = host.scope().clone();
-    let values = ReadCapability::Values;
     for _round in 0..3 {
-        assert_eq!(
-            gate(&host, &access("admin@demo", values, &scope), values),
-            None
-        );
-        assert_eq!(
-            gate(&host, &access("guest@demo", values, &scope), values),
-            Some(403)
-        );
-        host.slot.record(Some(Caller {
-            subject_id: "admin@demo".into(),
-            roles: vec!["viewer".into()],
-            actor_kind: "user",
-            role_table: "fixtures/1",
-            accountable_person: Some("admin@demo".into()),
-        }));
-        let request = ReadRequest {
-            capability: values,
-            access: &access("admin@demo", values, &scope),
-        };
-        assert_eq!(
-            host.read_access(&explicit(&scope), &request)
-                .err()
-                .map(|refusal| refusal.status),
-            Some(403)
-        );
+        assert_eq!(gate(&host, &access("admin@demo", v, &scope), v), None);
+        assert_eq!(gate(&host, &access("guest@demo", v, &scope), v), Some(403));
+        host.slot
+            .record(Some(Caller::for_role("admin@demo", "viewer", "fixtures/1")));
+        let admin = access("admin@demo", v, &scope);
+        assert_eq!(read_err_status(&host, &scope, v, &admin), Some(403));
         host.as_caller("guest@demo");
-        let request = ReadRequest {
-            capability: values,
-            access: &access("admin@demo", values, &scope),
-        };
-        assert_eq!(
-            host.read_access(&explicit(&scope), &request)
-                .err()
-                .map(|refusal| refusal.status),
-            Some(403)
-        );
+        assert_eq!(read_err_status(&host, &scope, v, &admin), Some(403));
     }
 }
 
-/// An install that changes the model replaces the kept PDPs with the new
-/// rules: a type added is readable at once, and a type removed is
-/// denied even to a caller whose PDP was kept before the change.
 #[test]
 fn a_model_change_replaces_every_kept_grant() {
     use norn_api::authz::Authorizer;
@@ -260,60 +208,52 @@ fn a_model_change_replaces_every_kept_grant() {
     let types: Vec<_> = store.model().object_types().cloned().collect();
     let policy = ReadPolicy::compile(&types, &scope, &DEMO_GRANTS).unwrap();
     policy.caller().record(caller("admin@demo"));
-    let reads = |object_type: &str| {
-        let mut request = access("admin@demo", ReadCapability::Values, &scope);
-        let resource = request.resource_mut();
-        object_type.clone_into(&mut resource.object_type);
-        object_type.clone_into(&mut resource.id);
+    let reads = |ty: &str| {
+        let mut req = access("admin@demo", ReadCapability::Values, &scope);
+        ty.clone_into(&mut req.resource_mut().object_type);
+        ty.clone_into(&mut req.resource_mut().id);
         policy
             .read(&ReadRequest {
                 capability: ReadCapability::Values,
-                access: &request,
+                access: &req,
             })
             .is_ok()
     };
     let mut added = types
         .iter()
-        .find(|object_type| object_type.name.as_str() == "canon.Item")
+        .find(|t| t.name.as_str() == "canon.Item")
         .cloned()
         .unwrap();
     added.name = norn_ir::ObjectTypeName("canon.Added".into());
-    assert!(reads("canon.Item"));
-    assert!(!reads("canon.Added"));
+    assert!(reads("canon.Item") && !reads("canon.Added"));
     let mut grown = types.clone();
     grown.push(added);
     policy.model_changed(&grown);
-    assert!(reads("canon.Added"));
-    assert!(reads("canon.Item"));
+    assert!(reads("canon.Added") && reads("canon.Item"));
     policy.model_changed(&types);
-    assert!(!reads("canon.Added"));
-    assert!(reads("canon.Item"));
+    assert!(!reads("canon.Added") && reads("canon.Item"));
 }
 
-/// RECEIPT-CONSUME-1: production `ReadPolicy` (used by both `norn-cell-do` and
-/// `norn-cell-rivet`) fails closed on Function command-authority rechecks even
-/// when an admin caller is verified, and `Tenant::seeded` exposes the cell's
-/// `set_result_authorizer` hook cleanly.
 #[test]
 fn production_read_policy_and_tenant_wire_fail_closed_result_authorizer() {
-    use norn_api::authz::Authorizer;
+    use norn_api::authz::{Authorizer, DenyAll, HostResultAuthorizer};
     use norn_cell_do::tenant::Tenant;
     use norn_ir::function::{Authority, AuthorityKind, Digest};
-    use norn_kernel::LogicalTime;
-    use norn_kernel::result_reconciliation::{ResultAuthzRequest, ResultDenial};
-
+    use norn_kernel::{
+        LogicalTime,
+        result_reconciliation::{ResultAuthzRequest, ResultDenial},
+    };
     let scope = seed::demo_scope();
     let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
     let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
     policy.caller().record(caller("admin@demo"));
-
     let authority = Authority {
         kind: AuthorityKind::Service,
         id: "svc.demo-worker".to_owned(),
     };
     let manifest = Digest(format!("sha256:{}", "a".repeat(64)));
     let tenant_key = scope.key();
-    let request = ResultAuthzRequest {
+    let req = ResultAuthzRequest {
         tenant: &tenant_key,
         authority: &authority,
         command: "cmd-1",
@@ -322,18 +262,19 @@ fn production_read_policy_and_tenant_wire_fail_closed_result_authorizer() {
         now: LogicalTime::from_millis(1_000),
     };
     assert_eq!(
-        policy.result(&request),
+        policy.result(&req),
         Err(ResultDenial {
-            reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
+            reason: norn_api::refusal::codes::AUTHZ_DENIED.into()
         })
     );
-
     let tenant = Tenant::seeded(scope, &DEMO_GRANTS, store, None).unwrap();
     let serving = tenant.serving_host().expect("seeded tenant serves");
-    let result_authz: norn_cell::ResultAuthority =
-        Box::new(norn_api::authz::HostResultAuthorizer::new(
-            tenant_key,
-            std::sync::Arc::new(norn_api::authz::DenyAll),
-        ));
-    assert!(serving.set_result_authorizer(result_authz).is_ok());
+    assert!(
+        serving
+            .set_result_authorizer(Box::new(HostResultAuthorizer::new(
+                tenant_key,
+                Arc::new(DenyAll)
+            )))
+            .is_ok()
+    );
 }

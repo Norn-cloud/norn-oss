@@ -15,9 +15,21 @@ use super::def_helpers::{DefinitionCompiler, LoweredDef};
 use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
 use super::value_schema::ExpansionBudget;
 
-/// Receipt digest of the active quantity-units 0.1.0 envelope.
+/// Receipt digest of the active `registry/packs/quantity-units` 1.0.0 envelope.
+const QUANTITY_UNITS_VERSION: &str = "1.0.0";
 const QUANTITY_UNITS_SHA256: &str =
+    "ab42376ed854d79755c6ade956957b445924131eb10bb0e9f5a5c80f11880101";
+/// Receipt digest of the legacy v0 `quantity-units` 0.1.0 envelope.
+const QUANTITY_UNITS_V0_SHA256: &str =
     "48964af0723b9f01a72429a6f910618a9aec071d8c8f52c99c531ec775948a94";
+
+fn default_quantity_units_pin() -> LedgerOntologyArtifactPin {
+    LedgerOntologyArtifactPin {
+        artifact_id: "norn.ontology-pack.quantity-units".to_owned(),
+        artifact_version: QUANTITY_UNITS_VERSION.to_owned(),
+        artifact_sha256: QUANTITY_UNITS_SHA256.to_owned(),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -120,7 +132,16 @@ impl DefinitionCompiler<'_> {
             "accountLimit",
             "unrestrictedAccounts",
         ];
-        let m = self.closed_record(checker, *spec, keys, keys)?;
+        let required = &[
+            "version",
+            "units",
+            "layers",
+            "templates",
+            "accounts",
+            "accountLimit",
+            "unrestrictedAccounts",
+        ];
+        let m = self.closed_record(checker, *spec, keys, required)?;
         let field = |key| Self::member(&m, key, call);
         let units: Vec<LedgerUnitIr> = self.ledger_literal(checker, expansion, field("units")?)?;
         let precisions = units
@@ -131,32 +152,40 @@ impl DefinitionCompiler<'_> {
         for (key, node) in self.record(checker, field("templates")?)?.iter() {
             templates.push(self.ledger_template(checker, expansion, key, node, &precisions)?);
         }
-        let ontology_node = field("ontologyArtifact")?;
-        let ontology = self.json(checker, expansion, ontology_node, 0)?;
-        let ontology_artifact = match ontology {
-            serde_json::Value::String(shorthand) if shorthand == "quantity-units" => {
-                LedgerOntologyArtifactPin {
-                    artifact_id: "norn.ontology-pack.quantity-units".to_owned(),
-                    artifact_version: "0.1.0".to_owned(),
-                    artifact_sha256: QUANTITY_UNITS_SHA256.to_owned(),
+        let ontology_artifact = if let Some(ontology_node) = m.get("ontologyArtifact") {
+            let ontology = self.json(checker, expansion, ontology_node, 0)?;
+            match ontology {
+                serde_json::Value::String(shorthand) if shorthand == "quantity-units" => {
+                    default_quantity_units_pin()
+                }
+                serde_json::Value::String(shorthand) if shorthand == "quantity-units@0.1.0" => {
+                    LedgerOntologyArtifactPin {
+                        artifact_id: "norn.ontology-pack.quantity-units".to_owned(),
+                        artifact_version: "0.1.0".to_owned(),
+                        artifact_sha256: QUANTITY_UNITS_V0_SHA256.to_owned(),
+                    }
+                }
+                serde_json::Value::String(shorthand) => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!(
+                            "unknown ontologyArtifact shorthand {shorthand:?}; expected \"quantity-units\", \"quantity-units@0.1.0\", or {{ artifactId, artifactVersion, artifactSha256 }}"
+                        ),
+                        ontology_node,
+                    ));
+                }
+                other @ (serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_)) => {
+                    serde_json::from_value(other).map_err(|error| {
+                        CompileError::new("NORN-FLOW-LITERAL", error.to_string(), ontology_node)
+                    })?
                 }
             }
-            serde_json::Value::String(shorthand) => {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    format!(
-                        "unknown ontologyArtifact shorthand {shorthand:?}; expected \"quantity-units\" or {{ artifactId, artifactVersion, artifactSha256 }}"
-                    ),
-                    ontology_node,
-                ));
-            }
-            other @ (serde_json::Value::Null
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-            | serde_json::Value::Array(_)
-            | serde_json::Value::Object(_)) => serde_json::from_value(other).map_err(|error| {
-                CompileError::new("NORN-FLOW-LITERAL", error.to_string(), ontology_node)
-            })?,
+        } else {
+            default_quantity_units_pin()
         };
         let ledger = LedgerPackIr {
             ir_version: LEDGER_PACK_IR_VERSION.to_owned(),

@@ -92,6 +92,7 @@ fn caller(subject: &str, roles: &[&str]) -> Caller {
         actor_kind: "user",
         role_table: "test",
         accountable_person: Some(subject.to_owned()),
+        attributes: std::collections::BTreeMap::new(),
     }
 }
 
@@ -189,7 +190,64 @@ fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
         );
         request.resource_mut().id = id.to_owned();
         request.resource_mut().attributes = attributes;
-        assert_eq!(reads.permits_request(&cashier, &request), allowed, "{id}");
+        assert!(reads.permits_request(&cashier, &request) == allowed, "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_principal_attributes_scope_declared_reads() -> TestResult {
+    let mut entity = till_entity();
+    entity["payload"]["objectType"]["properties"]
+        .as_array_mut()
+        .ok_or("props")?
+        .push(json!({"id":"branch_code","type":{"kind":"text"}}));
+    let rules = json!([
+        read_rule(
+            "branch_mgr",
+            &json!([{"role":{"anyOf":["branch_manager"]}},{"resource":{"name":"branch_code","op":"eq","value":{"principalAttribute":"branch_code"}}}])
+        ),
+        read_rule(
+            "region_mgr",
+            &json!([{"role":{"anyOf":["regional_manager"]}},{"resource":{"name":"branch_code","op":"in","value":{"principalAttribute":"branch_codes"}}}])
+        )
+    ]);
+    let reads = compiled(&[entity, policy("hr.till.branch.policy", &rules, &json!([]))])?;
+    let mut north = caller("user:mgr-n", &["branch_manager"]);
+    north
+        .attributes
+        .insert("branch_code".into(), AttrValue::String("north".into()));
+    let mut multi = caller("user:mgr-r", &["regional_manager"]);
+    multi.attributes.insert(
+        "branch_codes".into(),
+        AttrValue::Set(vec![
+            AttrValue::String("north".into()),
+            AttrValue::String("east".into()),
+        ]),
+    );
+    let unclaimed = caller("user:mgr-none", &["branch_manager"]);
+    for (label, who, branch, allowed) in [
+        ("eq match", &north, "north", true),
+        ("eq mismatch", &north, "south", false),
+        ("missing claim", &unclaimed, "north", false),
+        ("in match", &multi, "east", true),
+        ("in mismatch", &multi, "west", false),
+    ] {
+        let row = row_attributes(&RuntimeObject::from([
+            ("id".into(), RuntimeValue::from("s1")),
+            ("branch_code".into(), RuntimeValue::from(branch)),
+        ]));
+        assert_eq!(
+            reads.permits(
+                who,
+                Some(&key()),
+                (TILL, "s1", &key()),
+                VALUES,
+                ReadStage::Row(&row)
+            ),
+            allowed,
+            "{label}"
+        );
     }
     Ok(())
 }

@@ -409,9 +409,9 @@ fn a_resource_condition_decides_on_the_target_values() {
     assert_eq!(cell.melts()["records"].as_array().map(Vec::len), Some(1));
 }
 
-/// ACTION-RESOURCE-1: a principal attribute other than the verified `id` is
-/// one this host cannot vouch for, so a policy that reads one serves no
-/// action, and the operator is told why.
+/// ACTION-RESOURCE-1: custom `principalAttribute` rules admit only callers
+/// carrying a matching verified JWT `norn.attributes` claim; missing or
+/// mismatched claims fail closed, and reserved host attributes refuse to compile.
 #[test]
 fn an_unverified_principal_attribute_never_permits() {
     let directory = tempfile::tempdir().unwrap();
@@ -425,9 +425,43 @@ fn an_unverified_principal_attribute_never_permits() {
     let (mut cell, provisioned) = provision(&directory.path().join("a.sqlite"), &artifacts);
     assert_eq!(provisioned.status, 200, "{}", provisioned.body);
     let denied = denial(&mut cell);
-    assert_eq!(cell.melt(MELT_ACTION, Some(&user("admin")), "m"), denied);
-    let reason = cell.tenant.action_policy_error().unwrap_or_default();
-    assert!(reason.contains("principal attribute \"team\""), "{reason}");
+    let with_team = |team: &str| {
+        crate::hosted::bearer_with_attributes(
+            "user",
+            "org_a",
+            "admin",
+            "user-admin-of-org_a",
+            false,
+            Some(json!({ "team": team })),
+        )
+    };
+    for (label, auth, expected_ok) in [
+        ("missing claim", user("admin"), false),
+        ("mismatched claim", with_team("other"), false),
+        ("matching claim", with_team("m"), true),
+    ] {
+        let reply = cell.melt(MELT_ACTION, Some(&auth), "m");
+        if expected_ok {
+            assert_eq!(reply.status, 200, "{label}: {}", reply.body);
+        } else {
+            assert_eq!(reply, denied, "{label}");
+        }
+    }
+
+    let mut bad_artifacts = melt(Some(&access()));
+    let mut bad_gated = policy(POLICY, &[MELT_ACTION], &["admin"]);
+    bad_gated["payload"]["rules"][0]["allOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "resource": { "name": "id", "op": "eq", "value": { "principalAttribute": "org" } } }));
+    bad_artifacts.push(bad_gated);
+    let (mut bad_cell, _) = provision(&directory.path().join("b.sqlite"), &bad_artifacts);
+    assert_eq!(
+        bad_cell.melt(MELT_ACTION, Some(&user("admin")), "m"),
+        denied
+    );
+    let reason = bad_cell.tenant.action_policy_error().unwrap_or_default();
+    assert!(reason.contains("principal attribute \"org\""), "{reason}");
 }
 
 /// A tenant concept that derives metrics: additive amounts at a timestamp.

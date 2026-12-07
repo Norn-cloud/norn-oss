@@ -357,6 +357,7 @@ fn local_caller(actor: &str, named: &BTreeMap<String, Vec<String>>) -> Caller {
         actor_kind: "user",
         role_table: DEMO_GRANTS.version,
         accountable_person: Some(actor.to_owned()),
+        attributes: std::collections::BTreeMap::new(),
     }
 }
 

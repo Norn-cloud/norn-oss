@@ -6,6 +6,7 @@ use super::{
 };
 use norn_api::local_cell::{FixtureDispatch, FixtureFault};
 use norn_api::uploads::PinnedIngestRequest;
+use norn_ir::RuntimeValue;
 pub(super) fn parse_upload_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
     reject_unknown_keys(
         obj,
@@ -198,4 +199,60 @@ fn parse_pins(obj: &RuntimeObject, ctx: &str) -> Result<Vec<(String, String)>, S
             ))
         })
         .collect()
+}
+
+pub(super) fn parse_actor_attributes(
+    val: &RuntimeValue,
+    actor_ctx: &str,
+) -> Result<std::collections::BTreeMap<String, norn_api::principal::AttrValue>, String> {
+    use norn_api::principal::AttrValue;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| format!("{actor_ctx}.attributes: must be a JSON object"))?;
+    if obj.len() > norn_api::principal::MAX_PRINCIPAL_ATTRIBUTES {
+        return Err(format!(
+            "{actor_ctx}.attributes: exceeds maximum of {} attributes",
+            norn_api::principal::MAX_PRINCIPAL_ATTRIBUTES
+        ));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (key, item) in obj {
+        if !norn_api::principal::is_valid_principal_attribute_name(key) {
+            return Err(format!(
+                "{actor_ctx}.attributes.{key}: invalid or reserved principal attribute name"
+            ));
+        }
+        let attr = match item {
+            RuntimeValue::Bool(flag) => AttrValue::Bool(*flag),
+            RuntimeValue::Number(num) => {
+                let parsed = item.as_i64().filter(|_| num.is_integer()).ok_or_else(|| {
+                    format!("{actor_ctx}.attributes.{key}: numeric attribute must be an integer")
+                })?;
+                AttrValue::Long(parsed)
+            }
+            RuntimeValue::String(text) => AttrValue::String(text.clone()),
+            RuntimeValue::Array(items) => {
+                let mut strings = Vec::with_capacity(items.len());
+                for (idx, elem) in items.iter().enumerate() {
+                    let s = elem.as_str().ok_or_else(|| {
+                        format!("{actor_ctx}.attributes.{key}[{idx}]: set elements must be strings")
+                    })?;
+                    strings.push(AttrValue::String(s.to_owned()));
+                }
+                AttrValue::Set(strings)
+            }
+            RuntimeValue::Null | RuntimeValue::Object(_) => {
+                return Err(format!(
+                    "{actor_ctx}.attributes.{key}: must be a string, integer, boolean, or string array"
+                ));
+            }
+        };
+        if !norn_api::principal::is_valid_principal_attribute_value(&attr) {
+            return Err(format!(
+                "{actor_ctx}.attributes.{key}: attribute value exceeds bounds or contains control characters"
+            ));
+        }
+        out.insert(key.to_owned(), attr);
+    }
+    Ok(out)
 }

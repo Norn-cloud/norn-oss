@@ -433,6 +433,7 @@ pub(super) fn assert_dispatched<E: SqlEngine>(
         actor_kind: "user",
         role_table,
         accountable_person: Some(subject.to_owned()),
+        attributes: std::collections::BTreeMap::new(),
     };
     let approver = "approver@steps";
     cell.caller
@@ -575,6 +576,7 @@ fn the_requesters_subject_under_another_kind_or_role_table_reads_nothing() {
         actor_kind: kind,
         role_table: table,
         accountable_person: Some("operator@steps".to_owned()),
+        attributes: std::collections::BTreeMap::new(),
     };
     let own = requested_as(
         &cell,

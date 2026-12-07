@@ -187,16 +187,18 @@ impl ScenarioCell {
             signoff: None,
         };
         with_authority(Some(&owner), &self.policies, &snapshot, || {
-            self.with_question_runtime(Arc::clone(&snapshot), |runtime| {
-                crate::definition_routes::install_definition(
-                    &self.host,
-                    &scope,
-                    Some(&owner.user_id),
-                    &self.kinds,
-                    Some(runtime),
-                    &request,
-                    self.clock_ms(),
-                )
+            super::policy::with_pack_question_bootstrap(|| {
+                self.with_question_runtime(Arc::clone(&snapshot), |runtime| {
+                    crate::definition_routes::install_definition(
+                        &self.host,
+                        &scope,
+                        Some(&owner.user_id),
+                        &self.kinds,
+                        Some(runtime),
+                        &request,
+                        self.clock_ms(),
+                    )
+                })
             })
         })?;
         Ok(())

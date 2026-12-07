@@ -277,6 +277,7 @@ mod tests {
                     actor_kind: "user",
                     role_table: DEMO_GRANTS.version,
                     accountable_person: None,
+                    attributes: std::collections::BTreeMap::new(),
                 }));
                 GRANT_COMPILATIONS.with(|count| count.set(0));
                 let page = get_object_page(

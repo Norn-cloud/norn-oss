@@ -116,8 +116,8 @@ pub enum ReadStage<'a> {
 /// One compiled rule set and what its requests carry.
 struct Stage {
     base: Pdp,
-    /// Whether the rules read the principal's `id`.
-    principal_id: bool,
+    /// The verified principal attributes the rules read (`id` plus verified JWT claims).
+    principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
     /// The projected scalar attributes of each resource type.
     attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
 }
@@ -133,14 +133,22 @@ impl Stage {
         let principal = authz::infer_principal_attributes(documents, &plain)
             .map_err(|error| SeedError(format!("declared read policy: {error}")))?;
         if let Some((name, _)) = principal.iter().find(|(name, kind)| {
-            !matches!(
+            let supported_custom = norn_api::principal::is_valid_principal_attribute_name(name)
+                && matches!(
+                    kind,
+                    CedarPrincipalAttribute::Bool
+                        | CedarPrincipalAttribute::Long
+                        | CedarPrincipalAttribute::String
+                        | CedarPrincipalAttribute::StringSet
+                );
+            !(matches!(
                 (name.as_str(), kind),
                 (PRINCIPAL_ID, CedarPrincipalAttribute::String)
                     | (ENTITLEMENT_KINDS, CedarPrincipalAttribute::StringSet)
-            )
+            ) || supported_custom)
         }) {
             return Err(SeedError(format!(
-                "declared read policy: principal attribute {name:?} is not one this host verifies; only `{PRINCIPAL_ID}` (the caller's subject id) is"
+                "declared read policy: principal attribute {name:?} is reserved or has an unsupported type"
             )));
         }
         let projection = project_cedar_schema_with_catalog_and_principal_attributes(
@@ -176,7 +184,7 @@ impl Stage {
             .collect();
         Ok(Self {
             base,
-            principal_id: principal.contains_key(PRINCIPAL_ID),
+            principal_attributes: principal,
             attributes,
         })
     }
@@ -659,14 +667,7 @@ impl DeclaredReads {
         ) else {
             return false;
         };
-        let principal = if policy.principal_id {
-            BTreeMap::from([(
-                PRINCIPAL_ID.to_owned(),
-                AttrValue::String(caller.subject_id.clone()),
-            )])
-        } else {
-            BTreeMap::new()
-        };
+        let principal = caller.projected_attributes(&policy.principal_attributes);
         let request = AccessRequest::new(
             &VerifiedPrincipal::new(
                 caller.subject_id.clone(),

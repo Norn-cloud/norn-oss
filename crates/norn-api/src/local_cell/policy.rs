@@ -38,6 +38,8 @@ pub struct LocalActor {
     /// A concrete ontology identity established by the trusted local transport.
     /// It is never inferred from an untyped subject id or role name.
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
+    /// Verified custom caller attributes (e.g. `branch_code`, `party_id`).
+    pub attributes: BTreeMap<String, norn_kernel::authz::AttrValue>,
 }
 
 impl LocalActor {
@@ -48,6 +50,7 @@ impl LocalActor {
             user_id: user_id.into(),
             roles,
             represents: None,
+            attributes: BTreeMap::new(),
         }
     }
 
@@ -58,6 +61,7 @@ impl LocalActor {
             user_id: user_id.into(),
             roles: vec!["owner".to_owned()],
             represents: None,
+            attributes: BTreeMap::new(),
         }
     }
 
@@ -68,6 +72,16 @@ impl LocalActor {
         self
     }
 
+    /// Attach verified custom caller attributes established by the local authentication boundary.
+    #[must_use]
+    pub fn with_attributes(
+        mut self,
+        attributes: BTreeMap<String, norn_kernel::authz::AttrValue>,
+    ) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
     pub(super) fn is_valid(&self) -> bool {
         !matches!(self.user_id.trim(), "" | "*")
             && self.represents.as_ref().is_none_or(|resource| {
@@ -75,6 +89,11 @@ impl LocalActor {
             })
             && !self.roles.is_empty()
             && self.roles.iter().all(|role| !role.trim().is_empty())
+            && self.attributes.len() <= crate::principal::MAX_PRINCIPAL_ATTRIBUTES
+            && self.attributes.iter().all(|(key, value)| {
+                crate::principal::is_valid_principal_attribute_name(key)
+                    && crate::principal::is_valid_principal_attribute_value(value)
+            })
     }
 
     pub(super) fn has_any(&self, allowed: &[&str]) -> bool {
@@ -102,6 +121,32 @@ struct BoundAuthority {
 thread_local! {
     static ACTIVE_ACTOR: RefCell<Option<LocalActor>> = const { RefCell::new(None) };
     static ACTIVE_AUTHORITY: RefCell<Option<BoundAuthority>> = const { RefCell::new(None) };
+    #[cfg(feature = "scenario-harness")]
+    static PACK_QUESTION_BOOTSTRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "scenario-harness")]
+struct BootstrapGuard(bool);
+
+#[cfg(feature = "scenario-harness")]
+impl Drop for BootstrapGuard {
+    fn drop(&mut self) {
+        PACK_QUESTION_BOOTSTRAP.with(|flag| flag.set(self.0));
+    }
+}
+
+#[cfg(feature = "scenario-harness")]
+pub(super) fn with_pack_question_bootstrap<T>(run: impl FnOnce() -> T) -> T {
+    let previous = PACK_QUESTION_BOOTSTRAP.with(|flag| flag.replace(true));
+    let _guard = BootstrapGuard(previous);
+    run()
+}
+
+#[cfg(feature = "scenario-harness")]
+fn is_pack_question_bootstrap(actor: &LocalActor) -> bool {
+    PACK_QUESTION_BOOTSTRAP.with(std::cell::Cell::get)
+        && actor.user_id == super::LOCAL_OWNER_ACTOR
+        && actor.has_any(&["owner"])
 }
 
 struct ActorGuard(Option<LocalActor>);
@@ -289,15 +334,27 @@ impl Authorizer for LocalPolicy {
             );
             return Err(read_denied());
         }
-        let declared = self.snapshot().authorize_read(
-            &actor,
-            &resource.object_type,
-            &EvalStage::ReadCollection {
-                scope: &self.scope,
-                target_type: &resource.object_type,
-                defer_relations: true,
-            },
-        )?;
+        #[cfg(feature = "scenario-harness")]
+        let bootstrap = is_pack_question_bootstrap(&actor)
+            && matches!(
+                request.capability,
+                ReadCapability::Population | ReadCapability::Values
+            );
+        #[cfg(not(feature = "scenario-harness"))]
+        let bootstrap = false;
+        let declared = if bootstrap {
+            true
+        } else {
+            self.snapshot().authorize_read(
+                &actor,
+                &resource.object_type,
+                &EvalStage::ReadCollection {
+                    scope: &self.scope,
+                    target_type: &resource.object_type,
+                    defer_relations: true,
+                },
+            )?
+        };
         let allowed = match request.capability {
             ReadCapability::Population | ReadCapability::Values if declared => true,
             ReadCapability::Population => actor.has_any(&STANDARD_ROLES),
@@ -729,7 +786,11 @@ impl crate::question_routes::revision::RevisionAccess for ScenarioReadPolicy {
                 relations: None,
             },
         );
-        let verdict = self.0.authorize_read(&active, ty, &stage);
+        let verdict = if values.is_none() && is_pack_question_bootstrap(&active) {
+            Ok(true)
+        } else {
+            self.0.authorize_read(&active, ty, &stage)
+        };
         let mut context = BTreeMap::new();
         if values.is_some() && verdict.is_err() {
             context.insert(
@@ -765,5 +826,76 @@ impl crate::question_routes::revision::RevisionAccess for ScenarioReadPolicy {
                 values: None,
             },
         )
+    }
+}
+
+pub(super) fn eval_resource_principal_attr(
+    prop: &str,
+    op: norn_ir::access::ResourceCompareOp,
+    attr: &str,
+    actor: &LocalActor,
+    stage: &EvalStage<'_>,
+) -> Result<(), &'static str> {
+    use norn_ir::access::{AccessLiteral, ResourceCompareOp};
+    use norn_kernel::authz::AttrValue;
+    let id_val;
+    let value = if attr == "id" {
+        id_val = AttrValue::String(actor.user_id.clone());
+        &id_val
+    } else {
+        actor
+            .attributes
+            .get(attr)
+            .ok_or("principalAttribute is missing on actor")?
+    };
+    let target_values = match stage {
+        EvalStage::PreStorage { .. } | EvalStage::ReadCollection { .. } => {
+            return match (op, value) {
+                (ResourceCompareOp::In, AttrValue::Set(items))
+                    if items.iter().all(|i| matches!(i, AttrValue::String(_))) =>
+                {
+                    Ok(())
+                }
+                (
+                    ResourceCompareOp::Eq | ResourceCompareOp::Ne,
+                    AttrValue::Bool(_) | AttrValue::Long(_) | AttrValue::String(_),
+                )
+                | (
+                    ResourceCompareOp::Lt
+                    | ResourceCompareOp::Le
+                    | ResourceCompareOp::Gt
+                    | ResourceCompareOp::Ge,
+                    AttrValue::Long(_),
+                ) => Ok(()),
+                _ => Err("principalAttribute type does not match resource operator"),
+            };
+        }
+        EvalStage::Kernel { target_values, .. } | EvalStage::Read { target_values, .. } => {
+            target_values.ok_or("resource predicate requires target values")?
+        }
+    };
+    let actual = target_values
+        .get(prop)
+        .ok_or("resource property missing on target")?;
+    match (op, value) {
+        (ResourceCompareOp::In, AttrValue::Set(set)) => actual
+            .as_str()
+            .ok_or("`in` resource predicate requires a string property")
+            .and_then(|s| {
+                set.iter()
+                    .any(|item| matches!(item, AttrValue::String(v) if v == s))
+                    .then_some(())
+                    .ok_or("resource predicate not satisfied")
+            }),
+        (_, AttrValue::Bool(v)) => {
+            super::access_eval::eval_resource_literal(actual, op, &AccessLiteral::Bool(*v))
+        }
+        (_, AttrValue::Long(v)) => {
+            super::access_eval::eval_resource_literal(actual, op, &AccessLiteral::Long(*v))
+        }
+        (_, AttrValue::String(v)) => {
+            super::access_eval::eval_resource_literal(actual, op, &AccessLiteral::String(v.clone()))
+        }
+        _ => Err("principalAttribute type does not match resource operator"),
     }
 }

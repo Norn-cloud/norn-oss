@@ -221,6 +221,7 @@ fn starter_caller(starter: &norn_cell::flow_run::RunStarter) -> norn_cell_do::po
         actor_kind,
         role_table,
         accountable_person: starter.accountable_person.clone(),
+        attributes: std::collections::BTreeMap::new(),
     }
 }
 
@@ -263,6 +264,7 @@ fn decide_as_approver(
         actor_kind: "user",
         role_table: norn_cell_do::principal::FIXTURE_ROLES,
         accountable_person: Some("approver@steps".to_owned()),
+        attributes: std::collections::BTreeMap::new(),
     }));
     let decided = norn_api::decisions::decide(
         &cell.host,

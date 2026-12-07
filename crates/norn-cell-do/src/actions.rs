@@ -60,8 +60,8 @@ struct CompiledCore {
     /// The projected scalar attributes of each resource type
     /// (ACTION-RESOURCE-1): the target values the PDP sees.
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
-    /// Whether the rules read the principal's `id`.
-    principal_id: bool,
+    /// The verified principal attributes the rules read (`id` plus verified JWT claims).
+    principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
     /// PRINCIPAL-INPUT-1: this revision's principal input resolver.
     principal: crate::principal_inputs::PrincipalResolver,
     /// Each callable action's target type and title, for
@@ -227,7 +227,6 @@ fn narrowed(
 struct Compiled {
     base: Pdp,
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
-    principal_id: bool,
     /// The principal attributes the rules read, as inferred.
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
 }
@@ -280,10 +279,21 @@ fn compiled(
     let principal = authz::infer_principal_attributes(std::slice::from_ref(&policy), &plain)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
     if let Some((name, _)) = principal.iter().find(|(name, kind)| {
-        name.as_str() != PRINCIPAL_ID_ATTRIBUTE || !matches!(kind, CedarPrincipalAttribute::String)
+        let supported_custom = norn_api::principal::is_valid_principal_attribute_name(name)
+            && matches!(
+                kind,
+                CedarPrincipalAttribute::Bool
+                    | CedarPrincipalAttribute::Long
+                    | CedarPrincipalAttribute::String
+                    | CedarPrincipalAttribute::StringSet
+            );
+        !(matches!(
+            (name.as_str(), kind),
+            (PRINCIPAL_ID_ATTRIBUTE, CedarPrincipalAttribute::String)
+        ) || supported_custom)
     }) {
         return Err(SeedError(format!(
-            "action policy: principal attribute {name:?} is not one this host verifies; only `{PRINCIPAL_ID_ATTRIBUTE}` (the caller's subject id, a string) is"
+            "action policy: principal attribute {name:?} is reserved or has an unsupported type"
         )));
     }
     let projection = if principal.is_empty() {
@@ -327,7 +337,6 @@ fn compiled(
     Ok(Compiled {
         base,
         resource_attributes,
-        principal_id: principal.contains_key(PRINCIPAL_ID_ATTRIBUTE),
         principal_attributes: principal,
     })
 }
@@ -497,7 +506,6 @@ impl ActionPolicy {
         let Compiled {
             base,
             resource_attributes,
-            principal_id,
             principal_attributes,
         } = compiled(&types, &interfaces, &roots, rules)?;
         let principal = crate::principal_inputs::PrincipalResolver::compile(
@@ -510,7 +518,7 @@ impl ActionPolicy {
             callable,
             key,
             resource_attributes,
-            principal_id,
+            principal_attributes,
             principal,
             targets,
             conditional,
@@ -673,14 +681,7 @@ impl ActionPolicy {
         let pdp = self
             .caller_pdp(&caller.subject_id, caller.actor_kind, actor_kind)
             .ok()?;
-        let principal_attributes = if self.core.principal_id {
-            BTreeMap::from([(
-                PRINCIPAL_ID_ATTRIBUTE.to_owned(),
-                AttrValue::String(caller.subject_id.clone()),
-            )])
-        } else {
-            BTreeMap::new()
-        };
+        let principal_attributes = caller.projected_attributes(&self.core.principal_attributes);
         let mut parent_grant_ids = BTreeSet::new();
         for resource_type in matched_types {
             let principal = VerifiedPrincipal::new(
@@ -777,14 +778,7 @@ impl ActionPolicy {
         let pdp = self.caller_pdp(&caller.subject_id, caller.actor_kind, actor_kind)?;
         let key = self.core.key.clone();
         let roles = caller.roles.clone();
-        let principal_attributes = if self.core.principal_id {
-            BTreeMap::from([(
-                PRINCIPAL_ID_ATTRIBUTE.to_owned(),
-                AttrValue::String(caller.subject_id.clone()),
-            )])
-        } else {
-            BTreeMap::new()
-        };
+        let principal_attributes = caller.projected_attributes(&self.core.principal_attributes);
         PdpActionAuthorizer::new(pdp, move |call: &ActionAuthzRequest<'_>| {
             let principal = VerifiedPrincipal::new(
                 call.actor,

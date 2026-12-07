@@ -69,6 +69,7 @@ fn a_signed_session_token_maps_through_the_declared_role_table() {
             auth_method: "password".into(),
             role_table: "studio-roles/1",
             accountable_person: None,
+            attributes: BTreeMap::new(),
         }
     );
     let link = resolve(&token(&claims("user", "admin", "magic_link"))).unwrap();
@@ -258,5 +259,71 @@ fn verified_domain_roles_are_bounded_and_non_escalating() {
         body["norn"]["domainRoles"] = json!([escalated]);
         let err = custom.principal(&token(&body), &cell(), NOW).unwrap_err();
         assert_eq!(err.code, codes::AUTHZ_DENIED, "{escalated}");
+    }
+}
+
+#[test]
+fn verified_principal_attributes_are_bounded_and_non_escalating() {
+    let with_attrs = |kind: &str, role: &str, amr: &str, attrs: serde_json::Value| {
+        let mut body = claims(kind, role, amr);
+        body["norn"]["attributes"] = attrs;
+        resolve(&token(&body))
+    };
+    let ok = with_attrs(
+        "user",
+        "member",
+        "password",
+        json!({
+            "branch_code": "north",
+            "party_id": "emp-42",
+            "branch_codes": ["north", "east"],
+            "level": 3,
+            "is_manager": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        ok.attributes,
+        BTreeMap::from([
+            ("branch_code".into(), AttrValue::String("north".into())),
+            (
+                "branch_codes".into(),
+                AttrValue::Set(vec![
+                    AttrValue::String("north".into()),
+                    AttrValue::String("east".into()),
+                ]),
+            ),
+            ("is_manager".into(), AttrValue::Bool(true)),
+            ("level".into(), AttrValue::Long(3)),
+            ("party_id".into(), AttrValue::String("emp-42".into())),
+        ])
+    );
+    let too_many: serde_json::Map<String, serde_json::Value> = (0..=MAX_PRINCIPAL_ATTRIBUTES)
+        .map(|i| (format!("a_{i}"), json!("v")))
+        .collect();
+    for bad in [
+        with_attrs("user", "member", "password", json!({"id": "forged"})),
+        with_attrs(
+            "user",
+            "member",
+            "password",
+            json!({"entitlement_roles": ["admin"]}),
+        ),
+        with_attrs("user", "member", "password", json!({"bad-key": "x"})),
+        with_attrs("user", "member", "password", json!({"branch_code": "a\nb"})),
+        with_attrs(
+            "service",
+            "viewer",
+            "api_key",
+            json!({"branch_code": "north"}),
+        ),
+        with_attrs(
+            "user",
+            "member",
+            "password",
+            serde_json::Value::Object(too_many),
+        ),
+    ] {
+        assert_eq!(bad.unwrap_err().code, codes::AUTHZ_DENIED);
     }
 }

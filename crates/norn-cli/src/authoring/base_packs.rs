@@ -404,6 +404,17 @@ fn push_json_artifacts(
         return Ok(());
     }
     if trimmed.starts_with('{') {
+        #[derive(serde::Deserialize)]
+        struct PackJsonBaseBundle {
+            artifacts: Vec<Box<RawValue>>,
+        }
+        if let Ok(bundle) = serde_json::from_str::<PackJsonBaseBundle>(trimmed) {
+            for item in bundle.artifacts {
+                validate_base_artifact_envelope(display_path, item.get())?;
+                out.push(item);
+            }
+            return Ok(());
+        }
         let item: Box<RawValue> = serde_json::from_str(trimmed)
             .map_err(|err| format!("{}: invalid JSON artifact: {err}", display_path.display()))?;
         validate_base_artifact_envelope(display_path, item.get())?;

@@ -48,6 +48,18 @@ pub(crate) fn scenario_json_schema() -> String {
                             "objectType": { "type": "string", "minLength": 1, "pattern": "\\S" },
                             "key": { "type": "string", "minLength": 1, "pattern": "\\S" }
                         }
+                    },
+                    "attributes": {
+                        "type": "object",
+                        "description": "Verified custom caller attributes (e.g. branch_code, party_id) for principalAttribute access rules.",
+                        "additionalProperties": {
+                            "oneOf": [
+                                { "type": "string" },
+                                { "type": "integer" },
+                                { "type": "boolean" },
+                                { "type": "array", "items": { "type": "string" } }
+                            ]
+                        }
                     }
                 }
             },

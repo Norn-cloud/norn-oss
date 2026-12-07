@@ -400,7 +400,8 @@ impl CellCore {
             } else {
                 Some(None)
             };
-            let share = independent && shareable && markings.is_some();
+            let share =
+                independent && shareable && markings.is_some() && caller.attributes.is_empty();
             if share {
                 caller.roles.sort_unstable();
                 caller.roles.dedup();

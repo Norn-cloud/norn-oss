@@ -1,7 +1,11 @@
 //! The principal a cell's policy decides for: the one the current request
 //! verified, or a recorded principal acting in its place.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
+
+use norn_kernel::authz::AttrValue;
+use norn_projections::CedarPrincipalAttribute;
 
 use crate::reveal::{RequestReveals, RevealPolicy};
 
@@ -19,6 +23,59 @@ pub struct Caller {
     /// AUTH-INDEPENDENT-PERSON: the accountable person the verified
     /// token names, if it names one.
     pub accountable_person: Option<String>,
+    /// Verified custom caller attributes from the signed token (`norn.attributes`).
+    pub attributes: BTreeMap<String, AttrValue>,
+}
+
+impl Caller {
+    /// Synthetic caller holding a single role for capability-probe checks.
+    #[must_use]
+    pub fn for_role(
+        subject_id: impl Into<String>,
+        role: impl Into<String>,
+        role_table: &'static str,
+    ) -> Self {
+        Self {
+            subject_id: subject_id.into(),
+            roles: vec![role.into()],
+            actor_kind: "user",
+            role_table,
+            accountable_person: None,
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Project verified attributes matching `expected` Cedar principal schema types.
+    /// `"id"` always comes exclusively from `self.subject_id`; missing or
+    /// mismatched attributes are omitted so Cedar fails closed.
+    #[must_use]
+    pub(crate) fn projected_attributes(
+        &self,
+        expected: &BTreeMap<String, CedarPrincipalAttribute>,
+    ) -> BTreeMap<String, AttrValue> {
+        let mut out = BTreeMap::new();
+        for (name, kind) in expected {
+            if name == "id" && matches!(kind, CedarPrincipalAttribute::String) {
+                out.insert(name.clone(), AttrValue::String(self.subject_id.clone()));
+                continue;
+            }
+            if let Some(value) = self.attributes.get(name) {
+                let matches_kind = match (kind, value) {
+                    (CedarPrincipalAttribute::Bool, AttrValue::Bool(_))
+                    | (CedarPrincipalAttribute::Long, AttrValue::Long(_))
+                    | (CedarPrincipalAttribute::String, AttrValue::String(_)) => true,
+                    (CedarPrincipalAttribute::StringSet, AttrValue::Set(items)) => items
+                        .iter()
+                        .all(|item| matches!(item, AttrValue::String(_))),
+                    _ => false,
+                };
+                if matches_kind {
+                    out.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        out
+    }
 }
 
 /// One thread's caller, and whether it is a recorded principal acting.

@@ -812,6 +812,7 @@ fn drive_racing_approval(
             actor_kind: "user",
             role_table: norn_cell_do::principal::FIXTURE_ROLES,
             accountable_person: starter.accountable_person.clone(),
+            attributes: std::collections::BTreeMap::new(),
         }));
         let answer = dispatch();
         cell.caller.record(None);

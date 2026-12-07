@@ -333,168 +333,104 @@ fn admin_at(seed: u8, kid: &str, now: u64) -> String {
     sign(seed, kid, &claims)
 }
 
-/// S3: a key the issuer removed stops verifying at the next max-age refetch,
-/// with no new key id ever appearing: the unknown-kid path never fires.
+fn admin_status(demo: &Demo, seed: u8, kid: &str, now: u64) -> u16 {
+    defs_at(demo, Some(&admin_at(seed, kid, now)), now).status
+}
+
+/// S3: key removal, stale-bound refusal, and shared retry intervals.
 #[test]
-fn a_removed_key_stops_verifying_at_the_max_age_refetch() {
+fn jwks_refresh_expiry_and_retry_intervals_enforce_s3() {
     let demo = demo_with(&[(1, "k1"), (2, "k2")]);
     let early = NOW + JWKS_MAX_AGE_SECS - 1;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(2, "k2", early)), early).status,
-        200
-    );
+    assert_eq!(admin_status(&demo, 2, "k2", early), 200);
     assert!(!demo.tokens.refresh_due(early));
     let due = NOW + JWKS_MAX_AGE_SECS;
-    assert!(demo.tokens.refresh_due(due));
-    assert!(!demo.tokens.refresh_due(due), "one attempt per interval");
+    assert!(demo.tokens.refresh_due(due) && !demo.tokens.refresh_due(due));
     let revoked = admin_at(2, "k2", due);
     assert_eq!(defs_at(&demo, Some(&revoked), due).status, 200);
     demo.tokens.replace_jwks(&jwks(&[(1, "k1")]), due).unwrap();
     assert_eq!(defs_at(&demo, Some(&revoked), due).status, 403);
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", due)), due).status,
-        200
-    );
+    assert_eq!(admin_status(&demo, 1, "k1", due), 200);
     assert!(!demo.tokens.refresh_due(due + JWKS_MAX_AGE_SECS - 1));
     assert!(demo.tokens.refresh_due(due + JWKS_MAX_AGE_SECS));
-}
 
-/// S3: when refetches keep failing, keys past the stale bound are refused,
-/// even for a validly signed fresh token, until a refetch succeeds.
-#[test]
-fn keys_past_the_stale_bound_are_refused_until_a_refetch_succeeds() {
-    let demo = demo();
+    let stale_demo = self::demo();
     let stale_edge = NOW + JWKS_MAX_STALE_SECS;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", stale_edge)), stale_edge).status,
-        200,
-        "at the bound the keys still verify"
-    );
+    assert_eq!(admin_status(&stale_demo, 1, "k1", stale_edge), 200);
     let stale = stale_edge + 1;
     let token = admin_at(1, "k1", stale);
-    let anonymous = defs_at(&demo, None, stale);
-    let refused = defs_at(&demo, Some(&token), stale);
-    assert_eq!((refused.status, &refused.body), (403, &anonymous.body));
-    assert!(demo.tokens.refresh_due(stale));
-    assert!(demo.tokens.replace_jwks("{\"keys\":[]}", stale).is_err());
-    assert!(!demo.tokens.refresh_due(stale + JWKS_RETRY_SECS - 1));
-    assert!(demo.tokens.refresh_due(stale + JWKS_RETRY_SECS));
-    assert_eq!(defs_at(&demo, Some(&token), stale).status, 403);
-    demo.tokens
+    let anon = defs_at(&stale_demo, None, stale);
+    let refused = defs_at(&stale_demo, Some(&token), stale);
+    assert_eq!((refused.status, &refused.body), (403, &anon.body));
+    assert!(stale_demo.tokens.refresh_due(stale));
+    assert!(
+        stale_demo
+            .tokens
+            .replace_jwks("{\"keys\":[]}", stale)
+            .is_err()
+    );
+    assert!(!stale_demo.tokens.refresh_due(stale + JWKS_RETRY_SECS - 1));
+    assert!(stale_demo.tokens.refresh_due(stale + JWKS_RETRY_SECS));
+    assert_eq!(defs_at(&stale_demo, Some(&token), stale).status, 403);
+    stale_demo
+        .tokens
         .replace_jwks(&jwks(&[(1, "k1")]), stale)
         .unwrap();
-    assert_eq!(defs_at(&demo, Some(&token), stale).status, 200);
-}
+    assert_eq!(defs_at(&stale_demo, Some(&token), stale).status, 200);
 
-/// Tokens naming unknown key ids ask for a refetch at most once per retry
-/// interval, and a max-age attempt counts against the same interval.
-#[test]
-fn unknown_key_ids_and_age_share_one_retry_interval() {
-    let demo = demo();
+    let retry_demo = self::demo();
     let unknown = admin_at(9, "k9", NOW);
-    assert_eq!(defs(&demo, Some(&unknown)).status, 403);
-    assert!(demo.tokens.take_unknown_kid(NOW));
-    let soon = NOW + JWKS_RETRY_SECS - 1;
-    assert_eq!(defs_at(&demo, Some(&unknown), soon).status, 403);
-    assert!(!demo.tokens.take_unknown_kid(soon), "inside the interval");
-    let later = NOW + JWKS_RETRY_SECS;
-    assert_eq!(defs_at(&demo, Some(&unknown), later).status, 403);
-    assert!(demo.tokens.take_unknown_kid(later));
+    for (at, want_flag) in [
+        (NOW, true),
+        (NOW + JWKS_RETRY_SECS - 1, false),
+        (NOW + JWKS_RETRY_SECS, true),
+    ] {
+        assert_eq!(defs_at(&retry_demo, Some(&unknown), at).status, 403);
+        assert_eq!(retry_demo.tokens.take_unknown_kid(at), want_flag);
+    }
 }
 
-/// S3 (non-monotonic time): a stale denial followed by a clock rollback
-/// without a replacement stays denied. The rolled-back clock must not make
-/// the removed key "fresh" again.
+/// S3 (non-monotonic time): clock rollbacks stay denied without a refetch,
+/// cannot extend the stale bound, and recover only after a fresh JWKS load.
 #[test]
-fn a_clock_rollback_after_stale_denial_stays_denied_without_a_refetch() {
+fn clock_rollbacks_stay_denied_until_a_fresh_jwks_refetch() {
     let demo = demo();
     let stale = NOW + JWKS_MAX_STALE_SECS + 1;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", stale)), stale).status,
-        403
-    );
+    assert_eq!(admin_status(&demo, 1, "k1", stale), 403);
     let back = NOW + 100;
     let token = admin_at(1, "k1", back);
-    assert_eq!(defs_at(&demo, Some(&token), back).status, 403);
-    assert_eq!(defs_at(&demo, Some(&token), back + 1).status, 403);
-    assert_eq!(defs_at(&demo, Some(&token), NOW).status, 403);
+    for at in [back, back + 1, NOW] {
+        assert_eq!(defs_at(&demo, Some(&token), at).status, 403);
+    }
     assert!(demo.tokens.refresh_due(back));
     assert!(!demo.tokens.refresh_due(back + JWKS_RETRY_SECS - 1));
     assert!(demo.tokens.replace_jwks("{\"keys\":[]}", back).is_err());
     assert_eq!(defs_at(&demo, Some(&token), back).status, 403);
-}
 
-/// S3 (non-monotonic time): a rollback that stays above `fetched` cannot
-/// extend the stale bound, with or without an earlier denial.
-#[test]
-fn a_clock_rollback_above_fetched_does_not_extend_the_stale_bound() {
-    let demo = demo();
+    let bounded = self::demo();
     let edge = NOW + JWKS_MAX_STALE_SECS;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", edge)), edge).status,
-        200
-    );
-    let back = edge - 120;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", back)), back).status,
-        403
-    );
-    let past = NOW + JWKS_MAX_STALE_SECS + 60;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", past)), past).status,
-        403
-    );
+    for (at, want) in [(edge, 200), (edge - 120, 403), (edge + 60, 403)] {
+        assert_eq!(admin_status(&bounded, 1, "k1", at), want);
+    }
     let probe = self::demo();
     assert!(!probe.tokens.refresh_due(NOW + 200));
-    assert!(
-        probe.tokens.refresh_due(NOW + 100),
-        "regression forces a refetch"
-    );
-    let at = NOW + 100;
-    assert_eq!(
-        defs_at(&probe, Some(&admin_at(1, "k1", at)), at).status,
-        403
-    );
-}
+    assert!(probe.tokens.refresh_due(NOW + 100));
+    assert_eq!(admin_status(&probe, 1, "k1", NOW + 100), 403);
 
-/// S3 (non-monotonic time): after a clock regression, a successful refetch
-/// is the only thing that restores verification, and ages from the refetch.
-#[test]
-fn a_successful_refetch_recovers_verification_after_a_clock_regression() {
-    let demo = demo_with(&[(1, "k1"), (2, "k2")]);
-    let ahead = NOW + 200;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(2, "k2", ahead)), ahead).status,
-        200
-    );
-    let back = NOW + 50;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(2, "k2", back)), back).status,
-        403
-    );
-    assert!(demo.tokens.refresh_due(back));
-    demo.tokens.replace_jwks(&jwks(&[(1, "k1")]), back).unwrap();
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", back)), back).status,
-        200
-    );
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(2, "k2", back)), back).status,
-        403,
-        "the removed key stays removed"
-    );
-    let later = back + JWKS_MAX_AGE_SECS;
-    assert!(!demo.tokens.refresh_due(later - 1));
-    assert!(demo.tokens.refresh_due(later));
-    let edge = back + JWKS_MAX_STALE_SECS;
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", edge)), edge).status,
-        200
-    );
-    assert_eq!(
-        defs_at(&demo, Some(&admin_at(1, "k1", edge + 1)), edge + 1).status,
-        403
-    );
+    let rec = demo_with(&[(1, "k1"), (2, "k2")]);
+    assert_eq!(admin_status(&rec, 2, "k2", NOW + 200), 200);
+    let rback = NOW + 50;
+    assert_eq!(admin_status(&rec, 2, "k2", rback), 403);
+    assert!(rec.tokens.refresh_due(rback));
+    rec.tokens.replace_jwks(&jwks(&[(1, "k1")]), rback).unwrap();
+    assert_eq!(admin_status(&rec, 1, "k1", rback), 200);
+    assert_eq!(admin_status(&rec, 2, "k2", rback), 403);
+    let later = rback + JWKS_MAX_AGE_SECS;
+    assert!(!rec.tokens.refresh_due(later - 1) && rec.tokens.refresh_due(later));
+    let redge = rback + JWKS_MAX_STALE_SECS;
+    for (at, want) in [(redge, 200), (redge + 1, 403)] {
+        assert_eq!(admin_status(&rec, 1, "k1", at), want);
+    }
 }
 
 /// `POST /v1/cell:provision` on a cell the dispatch already serves: an owner

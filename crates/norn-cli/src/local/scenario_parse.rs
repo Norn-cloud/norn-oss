@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use norn_api::local_cell::LocalActor;
 mod fixtures;
-use fixtures::{parse_retain_step, parse_upload_step};
+use fixtures::{parse_actor_attributes, parse_retain_step, parse_upload_step};
 use norn_ir::{RuntimeObject, RuntimeValue};
 
 use super::pack::{MAX_PACK_BYTES, PackInput};
@@ -622,7 +622,11 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
     let actor_obj = val
         .as_object()
         .ok_or_else(|| format!("{ctx}: `actor` must be a JSON object"))?;
-    reject_unknown_keys(actor_obj, &["userId", "roles", "represents"], &actor_ctx)?;
+    reject_unknown_keys(
+        actor_obj,
+        &["userId", "roles", "represents", "attributes"],
+        &actor_ctx,
+    )?;
     let user_id = req_string(actor_obj, "userId", &actor_ctx)?;
     let roles_val = actor_obj
         .get("roles")
@@ -649,6 +653,11 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
             ));
         }
         actor.representing(resource)
+    } else {
+        actor
+    };
+    let actor = if let Some(attrs_val) = actor_obj.get("attributes") {
+        actor.with_attributes(parse_actor_attributes(attrs_val, &actor_ctx)?)
     } else {
         actor
     };
