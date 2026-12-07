@@ -125,7 +125,7 @@ pub(crate) fn boot_local_cell_bounded(
             .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
     }
     if let Some(entry) = snapshot {
-        entry.save(|tmp| cell.save_snapshot(tmp).map_err(|_| ()));
+        entry.save(|tmp| cell.save_snapshot(tmp).is_ok());
     }
     Ok(cell)
 }

@@ -346,7 +346,7 @@ impl SnapshotEntry {
         (sha256_hex(&bytes) == expected_sha).then_some(self.sqlite_path.as_path())
     }
 
-    pub(crate) fn save(&self, write_snapshot: impl FnOnce(&Path) -> Result<(), ()>) {
+    pub(crate) fn save(&self, write_snapshot: impl FnOnce(&Path) -> bool) {
         let Some(parent) = self.sqlite_path.parent() else {
             return;
         };
@@ -358,8 +358,7 @@ impl SnapshotEntry {
         };
         let seq = SNAPSHOT_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_path = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-        let saved = write_snapshot(&tmp_path).is_ok();
-        if !saved {
+        if !write_snapshot(&tmp_path) {
             drop(fs::remove_file(&tmp_path));
             return;
         }
