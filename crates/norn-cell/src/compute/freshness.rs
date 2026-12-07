@@ -15,6 +15,7 @@
 mod mapping_bindings;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use norn_checker::metric::compute::QuestionPlan;
 use norn_ir::mapping::MappingDocument;
@@ -216,80 +217,150 @@ pub fn mapping_binding_key(artifact: &ArtifactEnvelope) -> Result<String, CellEr
     ))
 }
 
-fn mapping_datasets_for_plan(
-    model: &crate::Model,
-    artifacts: &[ArtifactEnvelope],
-    plan: &QuestionPlan,
-) -> Result<BTreeMap<String, (String, BTreeSet<String>)>, CellError> {
-    let mut entity_types = BTreeMap::new();
-    for artifact in artifacts
-        .iter()
-        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
-    {
-        if let Ok(wire) = serde_json::to_value(artifact.payload.to_json_value())
-            && let Ok(EntityRoot::V2(root)) = serde_json::from_value::<EntityRoot>(wire)
-        {
-            entity_types.insert(
-                artifact.artifact_id.clone(),
-                root.object_type.name.as_str().to_owned(),
-            );
-        }
-    }
-    let grain = plan.grain().as_str();
-    let link_targets: Vec<&str> = plan
-        .sums()
-        .iter()
-        .filter_map(|sum| sum.time_link.as_ref().map(|link| link.target_type.as_str()))
-        .collect();
-    let related = |a: &str, b: &str| model.is_a(a, b) || model.is_a(b, a);
-    let touches_plan = |target_type: &str| {
-        related(target_type, grain)
-            || link_targets
-                .iter()
-                .any(|link_target| related(target_type, link_target))
-    };
+type PlanDatasets = BTreeMap<String, (String, BTreeSet<String>)>;
 
-    let mut required: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
-    for artifact in artifacts.iter().filter(|artifact| {
-        artifact.kind() == ArtifactKind::Mapping && artifact.artifact_id != HOST_REPORT_MAPPING
-    }) {
-        let Ok(wire) = serde_json::to_value(artifact.payload.to_json_value()) else {
-            continue;
+/// Cache only the latest set used by this model. Historical reads can replace
+/// it. Verify the actual retained bytes before reusing a parsed set.
+#[derive(Debug, Default)]
+pub(crate) struct MappingDatasetCache(Mutex<Option<Arc<MappingDatasets>>>);
+
+#[derive(Debug)]
+struct MappingDatasets {
+    version: u64,
+    receipt: String,
+    canonical_set: String,
+    mappings: Vec<MappingTargets>,
+}
+
+#[derive(Debug)]
+struct MappingTargets {
+    artifact: ArtifactEnvelope,
+    targets: Vec<(String, String)>,
+    binding_key: OnceLock<String>,
+}
+
+impl MappingDatasetCache {
+    fn for_plan(
+        &self,
+        installed: crate::InstalledDefinitionSet,
+        model: &crate::Model,
+        plan: &QuestionPlan,
+    ) -> Result<PlanDatasets, CellError> {
+        let datasets = {
+            let mut cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(hit) = cached.as_ref().filter(|hit| {
+                hit.version == installed.version
+                    && hit.receipt == installed.receipt_sha256
+                    && hit.canonical_set == installed.canonical_set
+            }) {
+                Arc::clone(hit)
+            } else {
+                let datasets = Arc::new(MappingDatasets::parse(installed)?);
+                *cached = Some(Arc::clone(&datasets));
+                datasets
+            }
         };
-        let Ok(MappingDocument::SourceRecord(mapping)) =
-            serde_json::from_value::<MappingDocument>(wire)
-        else {
-            continue;
-        };
-        let mut binding_key: Option<String> = None;
-        for map in &mapping.maps {
-            let Some(target_type) = entity_types.get(&map.target.entity) else {
-                continue;
-            };
-            if touches_plan(target_type) {
-                let dataset = map
-                    .source
-                    .nested_in
-                    .as_ref()
-                    .map_or(map.source.dataset.as_str(), |nested| {
-                        nested.dataset.as_str()
-                    });
-                let key = if let Some(existing) = &binding_key {
-                    existing.clone()
-                } else {
-                    let computed = mapping_binding_key(artifact)?;
-                    binding_key = Some(computed.clone());
-                    computed
-                };
-                required
-                    .entry(artifact.artifact_id.clone())
-                    .or_insert_with(|| (key, BTreeSet::new()))
-                    .1
-                    .insert(dataset.to_owned());
+        datasets.for_plan(model, plan)
+    }
+}
+
+impl MappingDatasets {
+    fn parse(installed: crate::InstalledDefinitionSet) -> Result<Self, CellError> {
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&installed.canonical_set)?;
+        let mut entity_types = BTreeMap::new();
+        for artifact in artifacts
+            .iter()
+            .filter(|a| a.kind() == ArtifactKind::Entity)
+        {
+            if let Ok(wire) = serde_json::to_value(artifact.payload.to_json_value())
+                && let Ok(EntityRoot::V2(root)) = serde_json::from_value::<EntityRoot>(wire)
+            {
+                entity_types.insert(artifact.artifact_id.clone(), root.object_type.name.0);
             }
         }
+        let mut mappings = Vec::new();
+        for artifact in artifacts.into_iter().filter(|artifact| {
+            artifact.kind() == ArtifactKind::Mapping && artifact.artifact_id != HOST_REPORT_MAPPING
+        }) {
+            let Ok(wire) = serde_json::to_value(artifact.payload.to_json_value()) else {
+                continue;
+            };
+            let Ok(MappingDocument::SourceRecord(mapping)) = serde_json::from_value(wire) else {
+                continue;
+            };
+            let targets = mapping
+                .maps
+                .iter()
+                .filter_map(|map| {
+                    let target = entity_types.get(&map.target.entity)?;
+                    let dataset = map.source.nested_in.as_ref().map_or_else(
+                        || map.source.dataset.as_str(),
+                        |nested| nested.dataset.as_str(),
+                    );
+                    Some((target.clone(), dataset.to_owned()))
+                })
+                .collect();
+            mappings.push(MappingTargets {
+                artifact,
+                targets,
+                binding_key: OnceLock::new(),
+            });
+        }
+        Ok(Self {
+            version: installed.version,
+            receipt: installed.receipt_sha256,
+            canonical_set: installed.canonical_set,
+            mappings,
+        })
     }
-    Ok(required)
+
+    fn for_plan(
+        &self,
+        model: &crate::Model,
+        plan: &QuestionPlan,
+    ) -> Result<PlanDatasets, CellError> {
+        let grain = plan.grain().as_str();
+        let link_targets: Vec<_> = plan
+            .sums()
+            .iter()
+            .filter_map(|sum| sum.time_link.as_ref().map(|link| link.target_type.as_str()))
+            .collect();
+        let related = |a: &str, b: &str| model.is_a(a, b) || model.is_a(b, a);
+        let touches_question = |target: &str| {
+            related(target, grain) || link_targets.iter().any(|link| related(target, link))
+        };
+
+        let mut related_types = BTreeMap::new();
+        let mut required = BTreeMap::new();
+        for mapping in &self.mappings {
+            for (target, dataset) in &mapping.targets {
+                if *related_types
+                    .entry(target.as_str())
+                    .or_insert_with(|| touches_question(target))
+                {
+                    let key = mapping.binding_key()?;
+                    required
+                        .entry(mapping.artifact.artifact_id.clone())
+                        .or_insert_with(|| (key.to_owned(), BTreeSet::new()))
+                        .1
+                        .insert(dataset.clone());
+                }
+            }
+        }
+        Ok(required)
+    }
+}
+
+impl MappingTargets {
+    /// Resolve a key when the question first reaches its mapping. Invalid
+    /// mappings outside the question's grain never affect its result.
+    fn binding_key(&self) -> Result<&str, CellError> {
+        if let Some(key) = self.binding_key.get() {
+            return Ok(key);
+        }
+        let key = mapping_binding_key(&self.artifact)?;
+        Ok(self.binding_key.get_or_init(|| key))
+    }
 }
 
 struct ConnectedBinding {
@@ -573,8 +644,10 @@ impl<E: SqlEngine> CellStore<E> {
         let Some(active) = self.definitions_at(cutoff)? else {
             return Ok((RequiredBindings::default(), Vec::new()));
         };
-        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(&active.canonical_set)?;
-        let mapping_datasets = mapping_datasets_for_plan(self.model(), &artifacts, plan)?;
+        let mapping_datasets =
+            self.model()
+                .freshness_mapping_datasets()
+                .for_plan(active, self.model(), plan)?;
         if mapping_datasets.is_empty() {
             return Ok((RequiredBindings::default(), Vec::new()));
         }

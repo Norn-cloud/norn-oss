@@ -674,13 +674,13 @@ impl<E: SqlEngine> CellStore<E> {
     }
     pub(crate) fn current_definition_pin(&self) -> Result<String, CellError> {
         let reader = self.read();
-        match reader.active_definitions_version()? {
-            Some(version) => Ok(reader
-                .installed_definitions(Some(version))?
-                .ok_or_else(|| refused("core.compute.stale_input"))?
-                .receipt_sha256),
-            None => Ok(self.model().model_hash().to_owned()),
+        let Some((version, receipt_sha256)) = reader.active_definitions_identity()? else {
+            return Ok(self.model().model_hash().to_owned());
+        };
+        if !reader.check_definition_pin_fields(version)? {
+            return Err(refused("core.compute.stale_input"));
         }
+        Ok(receipt_sha256)
     }
     pub(crate) fn question_pins(
         &self,

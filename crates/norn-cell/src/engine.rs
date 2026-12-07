@@ -250,6 +250,19 @@ pub trait SqlEngine {
         Ok(None)
     }
 
+    /// Optional epoch and per-table write stamps in the current snapshot.
+    /// Equal stamps within an epoch prove unchanged table contents. Proofs
+    /// taken inside a transaction may be reused only after it commits.
+    ///
+    /// # Errors
+    /// Backend revision-read failures refuse cached validation.
+    fn table_write_revisions(
+        &self,
+        _tables: &[&str],
+    ) -> Result<Option<(u64, Vec<u64>)>, CellError> {
+        Ok(None)
+    }
+
     /// External-writer revision of the database (`PRAGMA data_version` on
     /// native SQLite, constant `Some(0)` on exclusive single-connection
     /// engines such as Durable Objects and Rivet), readable both inside and
@@ -482,6 +495,7 @@ impl SqlEngine for NoEngine {
 #[cfg(feature = "native")]
 #[derive(Debug)]
 pub struct NativeEngine {
+    table_revisions: table_revisions::TableRevisions,
     pub(crate) conn: rusqlite::Connection,
     user_sql: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set only inside [`SqlEngine::definition_writes`]: the retained
@@ -557,76 +571,6 @@ impl NativeEngine {
         let conn = rusqlite::Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys = ON")?;
         Self::configured(conn)
-    }
-
-    pub(crate) fn configured(mut conn: rusqlite::Connection) -> Result<Self, CellError> {
-        use rusqlite::config::DbConfig;
-        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-        conn.set_prepared_statement_cache_capacity(512);
-        let user_sql = Arc::new(AtomicBool::new(false));
-        let authorizer_flag = Arc::clone(&user_sql);
-        let definitions = Arc::new(AtomicBool::new(false));
-        let installing = Arc::clone(&definitions);
-        let target = Arc::new(std::sync::Mutex::new(None::<String>));
-        let statement_target = Arc::clone(&target);
-        conn.authorizer(Some(move |context: AuthContext<'_>| {
-            let written = if let AuthAction::Insert { table_name }
-            | AuthAction::Update { table_name, .. }
-            | AuthAction::Delete { table_name } = context.action
-            {
-                Some(table_name)
-            } else {
-                None
-            };
-            let refused_write = written.is_some_and(|table| {
-                if !installing.load(Ordering::Relaxed) {
-                    return retained_table(table);
-                }
-                if context.accessor.is_some() {
-                    return true;
-                }
-                if table
-                    .get(..7)
-                    .is_some_and(|head| head.eq_ignore_ascii_case("sqlite_"))
-                {
-                    return false;
-                }
-                let Ok(mut target) = statement_target.lock() else {
-                    return true;
-                };
-                match target.as_deref() {
-                    None => {
-                        *target = Some(table.to_owned());
-                        false
-                    }
-                    Some(own) => !own.eq_ignore_ascii_case(table),
-                }
-            });
-            if refused_write
-                || (authorizer_flag.load(Ordering::Relaxed)
-                    && matches!(
-                        context.action,
-                        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. }
-                    ))
-            {
-                Authorization::Deny
-            } else {
-                Authorization::Allow
-            }
-        }))?;
-        Ok(Self {
-            conn,
-            user_sql,
-            definitions,
-            target,
-            journal_mode: std::cell::Cell::new(None),
-            checkpoint_key: None,
-        })
     }
 
     /// The same engine holding the host's open-checkpoint key (an in-memory
@@ -895,6 +839,10 @@ impl SqlEngine for NativeEngine {
         Ok(Some((self.conn.total_changes(), external)))
     }
 
+    fn table_write_revisions(&self, tables: &[&str]) -> Result<Option<(u64, Vec<u64>)>, CellError> {
+        self.table_revisions(tables)
+    }
+
     fn external_data_version(&self) -> Result<Option<u64>, CellError> {
         let _counted = StatementCount::start(&self.conn, &[]);
         let external: i64 = self
@@ -990,6 +938,9 @@ impl SqlEngine for NativeEngine {
         }
     }
 }
+
+#[cfg(feature = "native")]
+mod table_revisions;
 
 #[cfg(feature = "fault-injection")]
 mod fault;

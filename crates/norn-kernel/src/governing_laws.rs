@@ -812,7 +812,7 @@ pub(crate) fn classify(
     catalog: &TypeCatalog<'_>,
     rule_ref: &DataQualityRuleRef,
 ) -> DataQualityRuleClassification {
-    for artifact in &catalog.law_artifacts {
+    for artifact in catalog.law_artifacts {
         let Ok(law) = decode(catalog, artifact) else {
             continue;
         };
@@ -826,7 +826,7 @@ pub(crate) fn classify(
         let governs = |subject: &ObjectTypeName| {
             catalog.governing_laws(subject).is_ok_and(|laws| {
                 laws.iter()
-                    .any(|retained| std::ptr::eq(*retained, *artifact))
+                    .any(|retained| std::ptr::eq(*retained, artifact))
             }) && invariant_binding(catalog, subject, law).is_ok()
         };
         if catalog.object_type_names().iter().any(governs) {

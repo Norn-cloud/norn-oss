@@ -1,5 +1,7 @@
 //! ID-UNIQUE-1: bounded normalized-key equality in the shared store transaction.
+mod commit;
 pub(crate) mod subtype;
+pub(crate) use commit::{IdentityCache, validate_for_commit};
 
 use std::collections::BTreeMap;
 
@@ -64,17 +66,20 @@ pub(crate) fn validate_model<'a>(
     Ok(())
 }
 
+fn keys(object: &EffectiveObjectType) -> impl Iterator<Item = &EffectiveKey> {
+    object
+        .keys
+        .iter()
+        .filter(|key| key.declared_by == object.name && !key.normalize.is_empty())
+}
+
 /// A complete scan is required. Scope/world belong to stored rows, never business fields.
 pub(crate) fn validate<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), CellError> {
     let mut rows = MAX_ROWS;
     let mut keys_left = MAX_ROWS;
     let mut bytes = MAX_BYTES;
     for object in reader.model().identity_objects() {
-        for key in object
-            .keys
-            .iter()
-            .filter(|key| key.declared_by == object.name && !key.normalize.is_empty())
-        {
+        for key in keys(object) {
             keys_left = keys_left
                 .checked_sub(1)
                 .ok_or(CellError::OutOfRange("normalized identity scan keys"))?;
@@ -99,11 +104,7 @@ pub(crate) fn preflight<E: SqlEngine>(
     let mut keys_left = MAX_ROWS;
     for object in candidate.identity_objects() {
         let old = previous.schema().object_table(object.name.as_str());
-        for key in object
-            .keys
-            .iter()
-            .filter(|key| key.declared_by == object.name && !key.normalize.is_empty())
-        {
+        for key in keys(object) {
             keys_left = keys_left
                 .checked_sub(1)
                 .ok_or(CellError::OutOfRange("normalized identity scan keys"))?;

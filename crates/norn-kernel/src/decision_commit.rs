@@ -84,6 +84,11 @@ pub(crate) use lifecycle_admission::{
 /// Stable platform rule for an exact retained property-domain declaration.
 pub const PROPERTY_DOMAIN_RULE_ID: &str = "norn.values.property_validity";
 
+mod expression_work;
+mod object_index;
+
+use object_index::ObjectTypeIndex;
+
 /// The object types a cell knows, for resolving effective lifecycles and
 /// property defaults along `extends`.
 #[derive(Debug, Clone, Default)]
@@ -91,10 +96,10 @@ pub struct TypeCatalog<'a> {
     pub(crate) observer: Option<&'a dyn crate::action_commit::trace::DecisionObserver>,
     pub(crate) action_rules: &'a [crate::SynchronousRule],
     pub(crate) transition_guards: crate::independence::TransitionGuardBinding<'a>,
-    pub(crate) law_artifacts: Vec<&'a norn_ir::ArtifactEnvelope>,
+    pub(crate) law_artifacts: &'a [norn_ir::ArtifactEnvelope],
     pub(crate) path_equations:
         Option<&'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>>,
-    types: BTreeMap<&'a str, &'a ObjectTypeDef>,
+    types: ObjectTypeIndex<'a>,
     interfaces: BTreeMap<&'a str, &'a InterfaceDef>,
     extensions: Vec<&'a ObjectTypeExtension>,
     property_types: &'a [PropertyTypeDef],
@@ -122,8 +127,20 @@ pub struct DefinitionWork {
     base_environment: OnceLock<Result<Arc<norn_expr::ZenTypeEnv>, String>>,
     environments: Mutex<BTreeMap<ObjectTypeName, Result<Arc<norn_expr::ZenTypeEnv>, String>>>,
     admissions: Mutex<BTreeMap<(ObjectTypeName, String), Arc<norn_expr::PreparedAdmission>>>,
+    actions: crate::action_commit::work::ActionWork,
     /// ADMIT-CACHE-2: the plan of each law set bound over these definitions.
     laws: crate::governing_laws::LawWork,
+}
+
+impl DefinitionWork {
+    /// Share the immutable allocation of the model's admitted law artifacts.
+    #[must_use]
+    pub fn with_retained_laws(artifacts: Arc<[norn_ir::ArtifactEnvelope]>) -> Self {
+        Self {
+            laws: crate::governing_laws::LawWork::with_retained(artifacts),
+            ..Self::default()
+        }
+    }
 }
 
 /// The checker-derived effective object and link contracts for one catalog.
@@ -155,17 +172,28 @@ impl<'a> TypeCatalog<'a> {
             observer: None,
             action_rules: &[],
             transition_guards: crate::independence::TransitionGuardBinding::Unbound,
-            types: types
-                .into_iter()
-                .map(|object_type| (object_type.name.as_str(), object_type))
-                .collect(),
+            types: ObjectTypeIndex::Built(
+                types
+                    .into_iter()
+                    .map(|object_type| (object_type.name.as_str(), object_type))
+                    .collect(),
+            ),
             path_equations: None,
-            law_artifacts: Vec::new(),
+            law_artifacts: &[],
             interfaces: BTreeMap::new(),
             extensions: Vec::new(),
             property_types: &[],
             work: Arc::default(),
             laws: crate::governing_laws::LawMemo::default(),
+        }
+    }
+
+    /// Reuse an immutable object type index whose keys are the definitions' names.
+    #[must_use]
+    pub fn from_indexed_types(types: &'a BTreeMap<String, ObjectTypeDef>) -> Self {
+        Self {
+            types: ObjectTypeIndex::Borrowed(types),
+            ..Self::default()
         }
     }
 
@@ -197,6 +225,10 @@ impl<'a> TypeCatalog<'a> {
         self.work = work;
         self.laws = crate::governing_laws::LawMemo::default();
         self
+    }
+
+    pub(crate) fn action_work(&self) -> &crate::action_commit::work::ActionWork {
+        &self.work.actions
     }
 
     /// ADMIT-CACHE-2: the law work of this catalog's definitions.
@@ -247,7 +279,7 @@ impl<'a> TypeCatalog<'a> {
     /// OBS-EVIDENCE-1: bind the retained law artifacts of this definition snapshot.
     #[must_use]
     pub fn with_governing_laws(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
-        self.law_artifacts = artifacts.iter().collect();
+        self.law_artifacts = artifacts;
         self.laws = crate::governing_laws::LawMemo::default();
         self
     }
@@ -344,70 +376,6 @@ impl<'a> TypeCatalog<'a> {
         Ok(values)
     }
 
-    /// VAL-EXACT-1: derive invariant operand types from the same catalog as values.
-    pub(crate) fn expression_environment(
-        &self,
-        object_type: &ObjectTypeName,
-    ) -> Result<norn_expr::ZenTypeEnv, String> {
-        self.shared_expression_environment(object_type)
-            .map(|environment| (*environment).clone())
-    }
-
-    /// [`Self::expression_environment`], derived once per catalog and type.
-    pub(crate) fn shared_expression_environment(
-        &self,
-        object_type: &ObjectTypeName,
-    ) -> Result<Arc<norn_expr::ZenTypeEnv>, String> {
-        let mut environments = self
-            .work
-            .environments
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        environments
-            .entry(object_type.clone())
-            .or_insert_with(|| {
-                self.shared_base_expression_environment()
-                    .and_then(|base| {
-                        (*base)
-                            .clone()
-                            .bind_self(object_type)
-                            .map_err(|error| error.to_string())
-                    })
-                    .map(Arc::new)
-            })
-            .clone()
-    }
-
-    pub(crate) fn base_expression_environment(&self) -> Result<norn_expr::ZenTypeEnv, String> {
-        self.shared_base_expression_environment()
-            .map(|environment| (*environment).clone())
-    }
-
-    fn shared_base_expression_environment(&self) -> Result<Arc<norn_expr::ZenTypeEnv>, String> {
-        self.work
-            .base_environment
-            .get_or_init(|| self.derive_base_expression_environment().map(Arc::new))
-            .clone()
-    }
-
-    /// The compiled form of `source`, compiled once per catalog. The error is
-    /// the compile error's display text.
-    pub(crate) fn compiled_expression(&self, source: &str) -> Result<Arc<Expression>, String> {
-        let mut expressions = self
-            .work
-            .expressions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(compiled) = expressions.get(source) {
-            return compiled.clone();
-        }
-        let compiled = Expression::compile(source)
-            .map(Arc::new)
-            .map_err(|error| error.to_string());
-        expressions.insert(source.to_owned(), compiled.clone());
-        compiled
-    }
-
     /// How the invariant `expression` on `object_type` runs as a Boolean in
     /// `env` (that type's [`Self::shared_expression_environment`]), decided
     /// once per catalog.
@@ -433,7 +401,7 @@ impl<'a> TypeCatalog<'a> {
 
     fn derive_base_expression_environment(&self) -> Result<norn_expr::ZenTypeEnv, String> {
         norn_ir::counters::bump(norn_ir::counters::Counter::ExpressionEnvironmentBuilds);
-        let objects: Vec<_> = self.types.values().map(|d| (*d).clone()).collect();
+        let objects: Vec<_> = self.types.values().cloned().collect();
         let interfaces: Vec<_> = self.interfaces.values().map(|d| (*d).clone()).collect();
         let extensions: Vec<_> = self.extensions.iter().map(|d| (*d).clone()).collect();
         let definitions = norn_expr::EntityDefinitions {
@@ -598,7 +566,6 @@ impl<'a> TypeCatalog<'a> {
         let mut links: Vec<_> = self
             .types
             .get(owner.as_str())
-            .copied()
             .into_iter()
             .flat_map(|definition| &definition.links)
             .collect();
@@ -665,11 +632,7 @@ impl<'a> TypeCatalog<'a> {
 
     fn derive_effective_model(&self) -> Result<EffectiveModel, norn_checker::EffectiveViewRefused> {
         norn_ir::counters::bump(norn_ir::counters::Counter::EffectiveModelBuilds);
-        let object_types: Vec<_> = self
-            .types
-            .values()
-            .map(|object_type| (**object_type).clone())
-            .collect();
+        let object_types: Vec<_> = self.types.values().cloned().collect();
         let interfaces: Vec<_> = self
             .interfaces
             .values()
@@ -724,7 +687,7 @@ impl<'a> TypeCatalog<'a> {
     /// Whether `object_type` is known.
     #[must_use]
     pub fn contains(&self, object_type: &ObjectTypeName) -> bool {
-        self.types.contains_key(object_type.as_str())
+        self.types.get(object_type.as_str()).is_some()
     }
 
     /// Whether `object_type` has effective invariants of its own, from a
@@ -771,7 +734,7 @@ impl<'a> TypeCatalog<'a> {
     /// cannot loop.
     pub(crate) fn ancestry(&self, object_type: &ObjectTypeName) -> Vec<&'a ObjectTypeDef> {
         let mut chain = Vec::new();
-        let mut next = self.types.get(object_type.as_str()).copied();
+        let mut next = self.types.get(object_type.as_str());
         while let Some(current) = next {
             if chain.len() >= self.types.len() {
                 break;
@@ -780,7 +743,7 @@ impl<'a> TypeCatalog<'a> {
             next = current
                 .extends
                 .as_ref()
-                .and_then(|parent| self.types.get(parent.as_str()).copied());
+                .and_then(|parent| self.types.get(parent.as_str()));
         }
         chain
     }
@@ -884,7 +847,7 @@ impl<'a> TypeCatalog<'a> {
         name: &str,
         id: &str,
     ) -> Result<Vec<InvariantOwner>, ObjectTypeName> {
-        if self.types.contains_key(name) {
+        if self.types.get(name).is_some() {
             return Ok(self
                 .invariants(&ObjectTypeName(name.to_owned()))?
                 .into_iter()
@@ -911,8 +874,8 @@ impl<'a> TypeCatalog<'a> {
     /// Every retained object type name.
     pub(crate) fn object_type_names(&self) -> Vec<ObjectTypeName> {
         self.types
-            .keys()
-            .map(|name| ObjectTypeName((*name).to_owned()))
+            .values()
+            .map(|definition| definition.name.clone())
             .collect()
     }
 
@@ -931,7 +894,7 @@ impl<'a> TypeCatalog<'a> {
             InvariantOwner::Object(name) => self
                 .types
                 .get(name.as_str())
-                .map(|definition| norn_ir::canonical::canonical_json_of(*definition))
+                .map(norn_ir::canonical::canonical_json_of)
                 .transpose()?,
             InvariantOwner::Interface(name) => self
                 .interfaces
@@ -1155,7 +1118,7 @@ impl<'a> TypeCatalog<'a> {
     /// redeclarations with conjoined guards).
     #[must_use]
     pub fn lifecycles(&self, object_type: &ObjectTypeName) -> BTreeMap<PropertyId, Lifecycle> {
-        let lookup = |name: &str| self.types.get(name).copied();
+        let lookup = |name: &str| self.types.get(name);
         let interfaces = |name: &str| self.interfaces.get(name).copied();
         effective_lifecycles_with_interfaces(
             &lookup,
@@ -1172,7 +1135,7 @@ impl<'a> TypeCatalog<'a> {
     /// effective lifecycle refuses every create and transition (fail closed).
     #[must_use]
     pub fn lifecycle_properties(&self, object_type: &ObjectTypeName) -> BTreeSet<PropertyId> {
-        let lookup = |name: &str| self.types.get(name).copied();
+        let lookup = |name: &str| self.types.get(name);
         let interfaces = |name: &str| self.interfaces.get(name).copied();
         declared_lifecycle_properties_with_interfaces(&lookup, &interfaces, object_type.as_str())
     }

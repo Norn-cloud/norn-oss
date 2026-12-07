@@ -294,6 +294,7 @@ pub struct ActionPreconditionOutcome {
 /// The result of applying ordered derivations and validating the final input.
 #[derive(Debug, PartialEq)]
 pub struct ActionInputPreparation<'a> {
+    pub(super) schema: norn_expr::schema::Schema,
     pub(super) action: &'a ActionRoot,
     pub(super) raw_input: &'a JsonObject,
     pub(super) action_artifact_id: Option<&'a str>,

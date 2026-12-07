@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use norn_expr::schema::Schema;
 use norn_expr::{Expression, TurnFuel, Value as ExprValue};
 use norn_ir::{
     ActionCommand, ActionCommandOperation, ActionEffectProgram, ActionRoot, Decimal,
@@ -7,27 +9,32 @@ use norn_ir::{
 };
 
 use crate::cell_host::JsonObject;
-use crate::decision_commit::{DecisionRefusal, expr_value};
+use crate::decision_commit::{DecisionRefusal, TypeCatalog, expr_value};
 use crate::limits::EnvelopeLimits;
 use crate::observations::LogicalTime;
 
+use super::input_schema::{parse_input_schema, validate_parsed_input};
 use super::post_slice::{clock_derived_fields, validate_pre_slice_partial};
 use super::slice::LoadedActionSlice;
 use super::types::{
-    ActionCallRecord, ActionDerivedValue, ActionDerivedValueRef, ActionInputPreparation,
-    ActionRefusal,
+    ActionCall, ActionCallRecord, ActionDerivedValue, ActionDerivedValueRef,
+    ActionInputPreparation, ActionRefusal,
 };
+
+use super::work::Environment;
 
 /// Evaluates the declared outbound commands over the action input. The
 /// expressions remain inert IR until this admitted action is actually
 /// committed; the returned records are then converted by the shared decision
 /// path into `perform` effects in the same commit as the transition.
-struct ActionExpressionContext {
+struct ActionExpressionContext<'a> {
+    catalog: &'a TypeCatalog<'a>,
     value: ExprValue,
-    environment: norn_expr::ZenTypeEnv,
+    environment: Arc<norn_expr::ZenTypeEnv>,
 }
 
 pub(super) fn build_action_commands<X>(
+    catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
     input: &JsonObject,
     action_call: &str,
@@ -47,8 +54,10 @@ pub(super) fn build_action_commands<X>(
         .collect::<Result<BTreeMap<_, _>, _>>()
         .map_err(invalid)?;
     let context = ActionExpressionContext {
+        catalog,
         value: ExprValue::object([("input", ExprValue::Object(input))]),
-        environment: norn_expr::schema::action_environment(action, None, action.derive.len())
+        environment: catalog
+            .action_environment(action, Environment::Command, None)
             .map_err(&invalid)?,
     };
     action
@@ -144,7 +153,7 @@ fn action_command_operation_name(operation: ActionCommandOperation) -> &'static 
 fn evaluate_action_expected_modified<X>(
     command_index: usize,
     source: Option<&str>,
-    context: &ActionExpressionContext,
+    context: &ActionExpressionContext<'_>,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<Option<RuntimeValue>, ActionRefusal<X>> {
     let Some(source) = source else {
@@ -168,7 +177,7 @@ fn evaluate_action_expected_modified<X>(
 fn build_action_child_merges<X>(
     command_index: usize,
     command: &ActionCommand,
-    context: &ActionExpressionContext,
+    context: &ActionExpressionContext<'_>,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<Option<RuntimeValue>, ActionRefusal<X>> {
     if command.child_merges.is_empty() {
@@ -233,10 +242,10 @@ fn build_action_child_merges<X>(
 /// Evaluates one action command expression with the input under `input`.
 fn evaluate_action_expression(
     source: &str,
-    context: &ActionExpressionContext,
+    context: &ActionExpressionContext<'_>,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<RuntimeValue, String> {
-    let expression = Expression::compile(source).map_err(|error| error.to_string())?;
+    let expression = context.catalog.compiled_expression(source)?;
     let attempt = remaining_fuel.spend(|budget| {
         expression.evaluate_admitted_metered(
             &context.value,
@@ -247,33 +256,6 @@ fn evaluate_action_expression(
     });
     let evaluated = attempt.result.map_err(|error| error.to_string())?;
     expression_value_to_runtime(evaluated.value())
-}
-
-/// Checks the action input against the closed schema admitted on its action
-/// artifact. The public action route is one caller, but this check stays in
-/// the kernel so direct `commit_action` callers cannot smuggle undeclared
-/// properties into an upsert.
-pub(super) fn validate_action_input<X>(
-    action: &ActionRoot,
-    input: &JsonObject,
-) -> Result<(), ActionRefusal<X>> {
-    let schema = norn_ir::JsonValue::Object(action.input_schema.clone());
-    let value = norn_expr::Value::try_from(&RuntimeValue::Object(input.clone())).map_err(
-        |_conversion| ActionRefusal::InvalidInput {
-            field: "$input".to_owned(),
-        },
-    )?;
-    let parsed =
-        norn_expr::schema::Schema::parse_action(&schema, "$input").map_err(|violation| {
-            ActionRefusal::InvalidInput {
-                field: violation.path,
-            }
-        })?;
-    parsed
-        .check(&value, "$input")
-        .map_err(|violation| ActionRefusal::InvalidInput {
-            field: violation.path,
-        })
 }
 
 /// Runs declarative input derivations in order, then validates the exact
@@ -290,7 +272,7 @@ pub fn prepare_action_input<'a, X>(
     action: &'a ActionRoot,
     raw_input: &'a JsonObject,
 ) -> Result<ActionInputPreparation<'a>, ActionRefusal<X>> {
-    prepare_action_input_inner(action, raw_input, None, None, None, None)
+    prepare_action_input_inner(action, raw_input, None, None, None, None, None)
 }
 
 /// Prepares one action call's input, binding the opaque result to the action
@@ -316,6 +298,7 @@ pub fn prepare_action_input_for_call<'a, X>(
         Some(action_version),
         Some(actor),
         None,
+        None,
     )
 }
 
@@ -328,34 +311,25 @@ pub fn prepare_action_input_for_call<'a, X>(
 /// Refuses missing required input, spoofed actor/clock fields, invalid derived
 /// values or final input, expression failures, and size limits.
 pub(super) fn prepare_action_input_for_call_at<'a, X>(
-    action: &'a ActionRoot,
-    raw_input: &'a JsonObject,
-    action_artifact_id: &'a str,
-    action_version: &'a str,
-    actor: &str,
-    now: LogicalTime,
+    catalog: &TypeCatalog<'_>,
+    call: &'a ActionCall<'_>,
 ) -> Result<ActionInputPreparation<'a>, ActionRefusal<X>> {
     prepare_action_input_inner(
-        action,
-        raw_input,
-        Some(action_artifact_id),
-        Some(action_version),
-        Some(actor),
-        Some(now),
+        call.action,
+        &call.input,
+        Some(call.action_artifact_id),
+        Some(call.action_version),
+        Some(&call.actor),
+        Some(call.turn.now),
+        Some(catalog),
     )
 }
 
 fn normalize_action_input<X>(
     action: &ActionRoot,
+    schema: &Schema,
     raw_input: &JsonObject,
 ) -> Result<JsonObject, ActionRefusal<X>> {
-    let schema = norn_expr::schema::Schema::parse_action(
-        &norn_ir::JsonValue::Object(action.input_schema.clone()),
-        "$input",
-    )
-    .map_err(|violation| ActionRefusal::InvalidInput {
-        field: violation.path,
-    })?;
     if let Some(field) = actor_derived_fields(action)
         .into_iter()
         .chain(clock_derived_fields(action))
@@ -395,16 +369,19 @@ fn prepare_action_input_inner<'a, X>(
     action_version: Option<&'a str>,
     actor: Option<&str>,
     now: Option<LogicalTime>,
+    catalog: Option<&TypeCatalog<'_>>,
 ) -> Result<ActionInputPreparation<'a>, ActionRefusal<X>> {
     let profile = ResourceLimitProfile::norn_limits_v1();
     let max_input_bytes = usize::try_from(profile.slice.max_canonical_bytes).unwrap_or(usize::MAX);
     check_action_identity_input::<X>(action, raw_input, actor, max_input_bytes)?;
     let has_preparation = has_action_preparation_features(action);
-    let normalized = normalize_action_input::<X>(action, raw_input)?;
+    let schema = parse_input_schema::<X>(action)?;
+    let normalized = normalize_action_input::<X>(action, &schema, raw_input)?;
     if !receipt_input_bound_applies(action, raw_input, &normalized) {
-        validate_action_input(action, &normalized)?;
+        validate_parsed_input(&schema, &normalized)?;
         return Ok(ActionInputPreparation {
             action,
+            schema,
             raw_input,
             action_artifact_id,
             action_version,
@@ -439,6 +416,7 @@ fn prepare_action_input_inner<'a, X>(
     for (index, derivation) in action.derive.iter().take(pre_slice_limit).enumerate() {
         let (value, next_receipt_bytes) = prepare_action_derivation(
             &DerivationEvalEnv {
+                catalog,
                 action,
                 effective_input: &effective_input,
                 stage: DerivationStage::PreSlice { actor, now },
@@ -465,12 +443,13 @@ fn prepare_action_input_inner<'a, X>(
     }
 
     if pre_slice_limit == action.derive.len() {
-        validate_action_input(action, &effective_input)?;
+        validate_parsed_input(&schema, &effective_input)?;
     } else {
-        validate_pre_slice_partial(action, pre_slice_limit, &mut effective_input)?;
+        validate_pre_slice_partial(action, &schema, pre_slice_limit, &mut effective_input)?;
     }
     Ok(ActionInputPreparation {
         action,
+        schema,
         raw_input,
         action_artifact_id,
         action_version,
@@ -656,6 +635,7 @@ fn action_derivation_context<X>(
 }
 
 /// Phase of ordered action-input derivation evaluation.
+#[derive(Clone, Copy)]
 pub(super) enum DerivationStage<'a> {
     /// Pre-slice input preparation: no loaded slice or catalog environment.
     PreSlice {
@@ -672,6 +652,7 @@ pub(super) enum DerivationStage<'a> {
 }
 
 pub(super) struct DerivationEvalEnv<'a> {
+    pub(super) catalog: Option<&'a TypeCatalog<'a>>,
     pub(super) action: &'a ActionRoot,
     pub(super) effective_input: &'a JsonObject,
     pub(super) stage: DerivationStage<'a>,
@@ -703,18 +684,35 @@ pub(super) fn prepare_action_derivation<X>(
         slice,
         derivation,
     )?;
-    let expression =
-        Expression::compile(derivation.expression.as_str()).map_err(|e| fail(e.to_string()))?;
-    let env = match eval_env.stage {
-        DerivationStage::PreSlice { .. } => {
-            norn_expr::schema::action_derivation_environment(eval_env.action, completed)
+    let source = derivation.expression.as_str();
+    let expression = match eval_env.catalog {
+        Some(catalog) => catalog.compiled_expression(source),
+        None => Expression::compile(source)
+            .map(Arc::new)
+            .map_err(|error| error.to_string()),
+    }
+    .map_err(&fail)?;
+    let env = match (eval_env.catalog, eval_env.stage) {
+        (Some(catalog), DerivationStage::PreSlice { .. }) => {
+            catalog.action_environment(eval_env.action, Environment::DeriveInput(completed), None)
         }
-        DerivationStage::PostSlice { catalog_env, .. } => {
+        (Some(catalog), DerivationStage::PostSlice { catalog_env, .. }) => catalog
+            .action_environment(
+                eval_env.action,
+                Environment::DeriveSlice(completed),
+                catalog_env,
+            ),
+        (None, DerivationStage::PreSlice { .. }) => {
+            norn_expr::schema::action_derivation_environment(eval_env.action, completed)
+                .map(Arc::new)
+        }
+        (None, DerivationStage::PostSlice { catalog_env, .. }) => {
             norn_expr::schema::action_slice_derivation_environment(
                 eval_env.action,
                 catalog_env,
                 completed,
             )
+            .map(Arc::new)
         }
     }
     .map_err(&fail)?;
@@ -857,7 +855,8 @@ pub(super) fn check_call_receipt_input<X>(
     raw_input: &JsonObject,
 ) -> Result<(), ActionRefusal<X>> {
     if !has_action_preparation_features(action) {
-        let normalized = normalize_action_input::<X>(action, raw_input)?;
+        let normalized =
+            normalize_action_input::<X>(action, &parse_input_schema::<X>(action)?, raw_input)?;
         if !receipt_input_bound_applies(action, raw_input, &normalized) {
             return Ok(());
         }

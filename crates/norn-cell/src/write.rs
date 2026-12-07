@@ -644,8 +644,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 "pending records require exactly one intent".to_owned(),
             ));
         }
-        let catalog = TypeCatalog::new(self.model.object_types());
-        let model = norn_kernel::CommitModel::new(&catalog);
+        let catalog = self.catalog.get_or_init(|| self.model.type_catalog());
+        let model = norn_kernel::CommitModel::new(catalog);
         let mut sources = std::collections::BTreeSet::new();
         for entry in links {
             let field = |name| {

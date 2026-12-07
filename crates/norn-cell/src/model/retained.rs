@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, LawIR, ObjectTypeDef, PropertyTypeDef,
 };
+use norn_projections::sqlite_ddl::SqliteDdlInput;
 use serde::Serialize;
 
 use super::BindingIndexSpec;
@@ -91,4 +92,57 @@ pub(super) struct ReplayDefinitions<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) path_equations:
         BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
+}
+
+impl super::Model {
+    /// OBS-EVIDENCE-1: retain laws from the admitted artifact set, never an observation payload.
+    /// Install admission checks this exact set against the canonical definition version.
+    ///
+    /// # Errors
+    /// Malformed/duplicate laws or an invalid entity projection.
+    pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
+        Self::new_with_binding_indexes(
+            &SqliteDdlInput {
+                object_types: &self.object_types().cloned().collect::<Vec<_>>(),
+                property_types: &self.inner.property_types,
+            },
+            &self.inner.interfaces,
+            &self.inner.binding_indexes,
+            artifacts,
+            &retained_path_equations(artifacts)?,
+        )
+    }
+
+    /// Exact retained law envelopes, available to effective-instance resolution.
+    #[must_use]
+    pub fn law_artifacts(&self) -> &[ArtifactEnvelope] {
+        &self.inner.law_artifacts
+    }
+
+    /// Retained PATH-EQ-1 declarations, by declaring object type.
+    pub(crate) fn path_equations(
+        &self,
+    ) -> &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>> {
+        &self.inner.path_equations
+    }
+
+    /// OBS-LEGACY-1: missing historical law retention cannot borrow current authority.
+    pub(crate) fn check_governing_laws(&self, canonical_set: &str) -> Result<(), CellError> {
+        let artifacts = serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?;
+        if self.inner.path_equations != retained_path_equations(&artifacts)? {
+            return Err(CellError::DefinitionReceiptInvalid(
+                "retained path equations differ from installed definitions".into(),
+            ));
+        }
+        let expected = canonical_law_artifacts(&artifacts)?;
+        if self.inner.law_artifacts.is_empty() && !expected.is_empty() {
+            return Err(CellError::LegacyLawSnapshot);
+        }
+        if self.law_artifacts() != expected {
+            return Err(CellError::DefinitionReceiptInvalid(
+                "retained governing laws differ from the installed artifact set".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }

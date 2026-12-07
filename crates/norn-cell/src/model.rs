@@ -3,11 +3,14 @@
 //! store needs (supertype chains, column owners, defaults, lifecycles).
 
 mod binding_index;
+mod export;
 mod retained;
+mod retained_install;
 
 pub use binding_index::{BindingIndexMode, BindingIndexSpec};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_checker::{
     ComputedInputs, EffectiveLink, EffectiveObjectType, EntityContext, EntityModel,
@@ -25,16 +28,10 @@ use norn_projections::{SqliteSchema, project_logical_sqlite_ddl, project_sqlite_
 use serde::{Deserialize, Serialize};
 
 use crate::codec::hash_json;
+use crate::compute::freshness::MappingDatasetCache;
 use crate::error::CellError;
-use retained::{ReplayDefinitions, canonical_law_artifacts, retained_path_equations};
-
-/// One object type with its supertype chain resolved.
-#[derive(Debug, Clone)]
-struct TypeEntry {
-    def: ObjectTypeDef,
-    /// Root first, this type last.
-    chain: Vec<String>,
-}
+use crate::identity::IdentityCache;
+use retained::{ReplayDefinitions, canonical_law_artifacts};
 
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
     let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
@@ -100,7 +97,7 @@ fn binding_property_index_statement(
 
 fn append_binding_indexes(
     schema: &mut SqliteSchema,
-    types: &BTreeMap<String, TypeEntry>,
+    chains: &BTreeMap<String, Vec<String>>,
     indexes: &[BindingIndexSpec],
 ) -> Result<(), CellError> {
     let mut created = BTreeSet::new();
@@ -108,15 +105,14 @@ fn append_binding_indexes(
         if !index.sorts() && !index.filters() {
             continue;
         }
-        let entry = types
+        let chain = chains
             .get(&index.object_type)
             .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
-        let root = entry
-            .chain
+        let root = chain
             .first()
             .ok_or_else(|| CellError::UnknownObjectType(index.object_type.clone()))?;
         let mut owner = None;
-        for owner_name in entry.chain.iter().rev() {
+        for owner_name in chain.iter().rev() {
             if let Some(table) = schema
                 .object_tables
                 .iter()
@@ -215,8 +211,14 @@ pub(crate) struct ColumnRef<'a> {
 /// The projected object model of one store.
 #[derive(Debug, Clone)]
 pub struct Model {
+    inner: Arc<ModelInner>,
+}
+
+#[derive(Debug)]
+struct ModelInner {
     schema: SqliteSchema,
-    types: BTreeMap<String, TypeEntry>,
+    types: BTreeMap<String, ObjectTypeDef>,
+    chains: BTreeMap<String, Vec<String>>,
     property_types: Vec<PropertyTypeDef>,
     interfaces: Vec<InterfaceDef>,
     binding_indexes: Vec<BindingIndexSpec>,
@@ -228,7 +230,12 @@ pub struct Model {
     ddl_sql: String,
     ddl_hash: String,
     definitions_hash: String,
-    law_artifacts: Vec<ArtifactEnvelope>,
+    law_artifacts: Arc<[ArtifactEnvelope]>,
+    export_ddl: OnceLock<String>,
+    freshness: MappingDatasetCache,
+    identity: IdentityCache,
+    retained_install: Mutex<Option<retained_install::RetainedInstall>>,
+    export_context: Mutex<Option<Arc<crate::export_journal_residue::PreparedContext>>>,
     path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     /// ADMIT-CACHE-1: the kernel's definition work over this model's
     /// object types, interfaces and property types, shared by every catalog
@@ -273,7 +280,7 @@ impl Model {
             law_artifacts,
             path_equations,
         )?;
-        crate::identity::validate_model(&model.effective_objects, input.object_types)?;
+        crate::identity::validate_model(&model.inner.effective_objects, input.object_types)?;
         Ok(model)
     }
 
@@ -291,7 +298,7 @@ impl Model {
             .iter()
             .map(|def| (def.name.as_str().to_owned(), def))
             .collect();
-        let mut types = BTreeMap::new();
+        let mut chains = BTreeMap::new();
         for (name, def) in &defs {
             let mut chain = vec![name.clone()];
             let mut current = *def;
@@ -303,18 +310,12 @@ impl Model {
                 }
             }
             chain.reverse();
-            types.insert(
-                name.clone(),
-                TypeEntry {
-                    def: (*def).clone(),
-                    chain,
-                },
-            );
+            chains.insert(name.clone(), chain);
         }
         let binding_indexes = canonical_binding_indexes(binding_indexes);
-        append_binding_indexes(&mut schema, &types, &binding_indexes)?;
+        append_binding_indexes(&mut schema, &chains, &binding_indexes)?;
         let mut logical = project_logical_sqlite_ddl(input)?;
-        append_binding_indexes(&mut logical, &types, &binding_indexes)?;
+        append_binding_indexes(&mut logical, &chains, &binding_indexes)?;
         let ddl_sql = logical.to_sql();
         let ddl_hash = hash_json(&ddl_sql)?;
         let definitions_hash = hash_json(&ReplayDefinitions {
@@ -365,20 +366,35 @@ impl Model {
                         (objects, links)
                     },
                 );
+        let law_artifacts = Arc::from(law_artifacts);
+        let definition_work = Arc::new(norn_kernel::DefinitionWork::with_retained_laws(
+            Arc::clone(&law_artifacts),
+        ));
         Ok(Self {
-            schema,
-            types,
-            property_types: input.property_types.to_vec(),
-            interfaces: interfaces.to_vec(),
-            binding_indexes,
-            effective_objects,
-            effective_links,
-            ddl_sql,
-            ddl_hash,
-            definitions_hash,
-            law_artifacts,
-            path_equations: path_equations.clone(),
-            definition_work: std::sync::Arc::default(),
+            inner: Arc::new(ModelInner {
+                schema,
+                types: defs
+                    .into_iter()
+                    .map(|(name, def)| (name, def.clone()))
+                    .collect(),
+                chains,
+                property_types: input.property_types.to_vec(),
+                interfaces: interfaces.to_vec(),
+                binding_indexes,
+                effective_objects,
+                effective_links,
+                ddl_sql,
+                ddl_hash,
+                definitions_hash,
+                law_artifacts,
+                export_ddl: OnceLock::new(),
+                freshness: MappingDatasetCache::default(),
+                identity: IdentityCache::default(),
+                retained_install: Mutex::default(),
+                export_context: Mutex::default(),
+                path_equations: path_equations.clone(),
+                definition_work,
+            }),
         })
     }
 
@@ -443,68 +459,17 @@ impl Model {
         )
     }
 
-    /// OBS-EVIDENCE-1: retain laws from the admitted artifact set, never an observation payload.
-    /// Install admission checks this exact set against the canonical definition version.
-    ///
-    /// # Errors
-    /// Malformed/duplicate laws or an invalid entity projection.
-    pub fn with_governing_laws(self, artifacts: &[ArtifactEnvelope]) -> Result<Self, CellError> {
-        Self::new_with_binding_indexes(
-            &SqliteDdlInput {
-                object_types: &self.object_types().cloned().collect::<Vec<_>>(),
-                property_types: &self.property_types,
-            },
-            &self.interfaces,
-            &self.binding_indexes,
-            artifacts,
-            &retained_path_equations(artifacts)?,
-        )
-    }
-
-    /// Exact retained law envelopes, available to effective-instance resolution.
-    #[must_use]
-    pub fn law_artifacts(&self) -> &[ArtifactEnvelope] {
-        &self.law_artifacts
-    }
-
-    /// Retained PATH-EQ-1 declarations, by declaring object type.
-    pub(crate) fn path_equations(
-        &self,
-    ) -> &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>> {
-        &self.path_equations
-    }
-
-    /// OBS-LEGACY-1: missing historical law retention cannot borrow current authority.
-    pub(crate) fn check_governing_laws(&self, canonical_set: &str) -> Result<(), CellError> {
-        let artifacts = serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?;
-        if self.path_equations != retained_path_equations(&artifacts)? {
-            return Err(CellError::DefinitionReceiptInvalid(
-                "retained path equations differ from installed definitions".into(),
-            ));
-        }
-        let expected = canonical_law_artifacts(&artifacts)?;
-        if self.law_artifacts.is_empty() && !expected.is_empty() {
-            return Err(CellError::LegacyLawSnapshot);
-        }
-        if self.law_artifacts != expected {
-            return Err(CellError::DefinitionReceiptInvalid(
-                "retained governing laws differ from the installed artifact set".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
     /// ADMIT-CACHE-1: the kernel catalog over this model's object
     /// types, interfaces and property types, sharing this model's definition
     /// work. Bind laws or action rules after it as needed; another
     /// definition builder starts its own work.
     #[must_use]
     pub fn type_catalog(&self) -> norn_kernel::TypeCatalog<'_> {
-        norn_kernel::TypeCatalog::new(self.object_types())
+        norn_kernel::TypeCatalog::from_indexed_types(&self.inner.types)
             .with_interfaces(self.interfaces())
             .with_property_types(self.property_types())
-            .with_path_equations(&self.path_equations)
-            .with_definition_work(std::sync::Arc::clone(&self.definition_work))
+            .with_path_equations(&self.inner.path_equations)
+            .with_definition_work(std::sync::Arc::clone(&self.inner.definition_work))
     }
 
     /// LAW-COMPLETE-1 / LAW-SUPPORTED-1: CP2 resolves exact direct entity laws only.
@@ -515,7 +480,7 @@ impl Model {
         self.entry(object_type)?;
         norn_kernel::TypeCatalog::new(self.object_types())
             .with_interfaces(self.interfaces())
-            .with_governing_laws(&self.law_artifacts)
+            .with_governing_laws(&self.inner.law_artifacts)
             .governing_laws(&norn_ir::ObjectTypeName(object_type.to_owned()))
             .map(|laws| laws.into_iter().cloned().collect())
             .map_err(|error| match error {
@@ -562,8 +527,8 @@ impl Model {
 
     /// The projected schema.
     #[must_use]
-    pub const fn schema(&self) -> &SqliteSchema {
-        &self.schema
+    pub fn schema(&self) -> &SqliteSchema {
+        &self.inner.schema
     }
 
     /// The logical DDL ([`project_logical_sqlite_ddl`] plus binding
@@ -571,14 +536,18 @@ impl Model {
     /// [`Self::schema`] holds the physical statements.
     #[must_use]
     pub fn ddl_sql(&self) -> &str {
-        &self.ddl_sql
+        &self.inner.ddl_sql
+    }
+
+    pub(crate) fn freshness_mapping_datasets(&self) -> &MappingDatasetCache {
+        &self.inner.freshness
     }
 
     /// Norn1 hash of [`Self::ddl_sql`]; recorded in the file and checked on
     /// reopen.
     #[must_use]
     pub fn ddl_hash(&self) -> &str {
-        &self.ddl_hash
+        &self.inner.ddl_hash
     }
 
     /// Norn1 hash of object, property-type, and invariant-bearing interface
@@ -589,36 +558,42 @@ impl Model {
     /// within definitions is retained.
     #[must_use]
     pub fn model_hash(&self) -> &str {
-        &self.definitions_hash
+        &self.inner.definitions_hash
     }
 
     /// Whether `object_type` is in the model.
     #[must_use]
     pub fn has_type(&self, object_type: &str) -> bool {
-        self.types.contains_key(object_type)
+        self.inner.types.contains_key(object_type)
     }
 
-    fn entry(&self, object_type: &str) -> Result<&TypeEntry, CellError> {
-        self.types
+    fn entry(&self, object_type: &str) -> Result<&ObjectTypeDef, CellError> {
+        self.inner
+            .types
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
 
     /// The definition of `object_type`.
     pub(crate) fn def(&self, object_type: &str) -> Result<&ObjectTypeDef, CellError> {
-        Ok(&self.entry(object_type)?.def)
+        self.entry(object_type)
+    }
+
+    pub(crate) fn identity_cache(&self) -> &IdentityCache {
+        &self.inner.identity
     }
 
     pub(crate) fn identity_objects(&self) -> impl Iterator<Item = &EffectiveObjectType> {
-        self.effective_objects.values()
+        self.inner.effective_objects.values()
     }
 
     pub(crate) fn validate_identity_profile(&self) -> Result<(), CellError> {
-        crate::identity::validate_model(&self.effective_objects, self.object_types())
+        crate::identity::validate_model(&self.inner.effective_objects, self.object_types())
     }
 
     pub(crate) fn query_contract(&self, name: &str) -> Result<&EffectiveObjectType, CellError> {
-        self.effective_objects
+        self.inner
+            .effective_objects
             .get(name)
             .ok_or_else(|| CellError::UnknownObjectType(name.to_owned()))
     }
@@ -651,19 +626,19 @@ impl Model {
     /// Every object type of the model (the kernel's `TypeCatalog`
     /// over this store is built from them).
     pub fn object_types(&self) -> impl Iterator<Item = &ObjectTypeDef> {
-        self.types.values().map(|entry| &entry.def)
+        self.inner.types.values()
     }
 
     /// The shared property types used to resolve exact runtime defaults.
     #[must_use]
     pub fn property_types(&self) -> &[PropertyTypeDef] {
-        &self.property_types
+        &self.inner.property_types
     }
 
     /// The interface definitions retained with this model for shared kernel
     /// admission.
     pub fn interfaces(&self) -> impl Iterator<Item = &InterfaceDef> {
-        self.interfaces.iter()
+        self.inner.interfaces.iter()
     }
 
     /// Effective declared markings for every property of `object_type`.
@@ -672,6 +647,7 @@ impl Model {
     /// model-owned declaration floor used to classify each new fact version.
     pub(crate) fn object_markings(&self, object_type: &str) -> Result<BTreeSet<String>, CellError> {
         let object = self
+            .inner
             .effective_objects
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
@@ -705,6 +681,7 @@ impl Model {
         object_type: &str,
     ) -> Result<BTreeMap<String, Vec<String>>, CellError> {
         let object = self
+            .inner
             .effective_objects
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
@@ -733,6 +710,7 @@ impl Model {
         object_type: &str,
     ) -> Result<BTreeMap<String, (Vec<String>, bool)>, CellError> {
         let object = self
+            .inner
             .effective_objects
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
@@ -832,7 +810,7 @@ impl Model {
     ) -> Option<BTreeSet<String>> {
         let mut matched = false;
         let mut markings = BTreeSet::new();
-        for object in self.effective_objects.values() {
+        for object in self.inner.effective_objects.values() {
             for key in &object.keys {
                 let [component] = key.components.as_slice() else {
                     continue;
@@ -875,6 +853,7 @@ impl Model {
         object_type: &str,
     ) -> Result<std::collections::BTreeSet<String>, CellError> {
         let object = self
+            .inner
             .effective_objects
             .get(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))?;
@@ -894,11 +873,11 @@ impl Model {
     pub fn definitions_snapshot(&self) -> ModelDefinitionSnapshot {
         ModelDefinitionSnapshot {
             object_types: self.object_types().cloned().collect(),
-            property_types: self.property_types.clone(),
-            interfaces: self.interfaces.clone(),
-            binding_indexes: self.binding_indexes.clone(),
-            law_artifacts: self.law_artifacts.clone(),
-            path_equations: self.path_equations.clone(),
+            property_types: self.inner.property_types.clone(),
+            interfaces: self.inner.interfaces.clone(),
+            binding_indexes: self.inner.binding_indexes.clone(),
+            law_artifacts: self.law_artifacts().to_vec(),
+            path_equations: self.inner.path_equations.clone(),
         }
     }
 
@@ -943,7 +922,7 @@ impl Model {
         property_id: &str,
         descending: bool,
     ) -> Result<String, CellError> {
-        if !self.binding_indexes.iter().any(|index| {
+        if !self.inner.binding_indexes.iter().any(|index| {
             index.object_type == object_type && index.property_id == property_id && index.sorts()
         }) {
             return Err(CellError::OutOfRange(
@@ -977,7 +956,11 @@ impl Model {
 
     /// The supertype chain of `object_type`, root first, itself last.
     pub(crate) fn chain(&self, object_type: &str) -> Result<&[String], CellError> {
-        Ok(&self.entry(object_type)?.chain)
+        self.inner
+            .chains
+            .get(object_type)
+            .map(Vec::as_slice)
+            .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
 
     /// Whether the admitted `object_type` is `ancestor` or a subtype of it.
@@ -989,15 +972,16 @@ impl Model {
     /// it does not check record existence, scope, or authorization.
     #[must_use]
     pub fn is_a(&self, object_type: &str, ancestor: &str) -> bool {
-        self.types.get(object_type).is_some_and(|entry| {
-            entry.chain.iter().any(|name| name.as_str() == ancestor)
+        self.inner.chains.get(object_type).is_some_and(|chain| {
+            chain.iter().any(|name| name.as_str() == ancestor)
                 || self.interface_aliases(object_type).contains(&ancestor)
         })
     }
 
     /// Interface aliases of the checker-admitted effective contract.
     pub(crate) fn interface_aliases(&self, object_type: &str) -> Vec<&str> {
-        self.effective_objects
+        self.inner
+            .effective_objects
             .get(object_type)
             .into_iter()
             .flat_map(|definition| {
@@ -1011,7 +995,8 @@ impl Model {
 
     /// The table of `object_type`.
     pub(crate) fn table(&self, object_type: &str) -> Result<&ObjectTable, CellError> {
-        self.schema
+        self.inner
+            .schema
             .object_table(object_type)
             .ok_or_else(|| CellError::UnknownObjectType(object_type.to_owned()))
     }
@@ -1111,7 +1096,8 @@ impl Model {
         property: &str,
         value: &norn_ir::RuntimeValue,
     ) -> norn_ir::RuntimeValue {
-        self.effective_objects
+        self.inner
+            .effective_objects
             .get(object_type)
             .and_then(|object_type| object_type.property(property))
             .map_or_else(
@@ -1130,7 +1116,8 @@ impl Model {
         property: &str,
         value: &norn_ir::RuntimeValue,
     ) -> norn_ir::RuntimeValue {
-        self.effective_links
+        self.inner
+            .effective_links
             .get(object_type)
             .and_then(|links| links.iter().find(|candidate| candidate.id.as_str() == link))
             .and_then(|link| {
@@ -1157,7 +1144,7 @@ impl Model {
                 .links
                 .iter()
                 .find(|candidate| candidate.id.as_str() == link)
-                && let Some(table) = self.schema.link_table(name, link)
+                && let Some(table) = self.inner.schema.link_table(name, link)
             {
                 return Ok((found, table));
             }
@@ -1261,6 +1248,7 @@ mod tests {
     fn naming_counter_attribution_unions_effective_scope_labels_and_keeps_public_counters_empty() {
         let model = naming_model();
         let invoice = model
+            .inner
             .effective_objects
             .get("marking.Invoice")
             .expect("base invoice is projected");
@@ -1287,6 +1275,7 @@ mod tests {
         );
 
         let public = model
+            .inner
             .effective_objects
             .get("marking.PublicInvoice")
             .expect("public invoice is projected");

@@ -129,6 +129,72 @@ impl<'a> ContextRef<'a> {
     }
 }
 
+/// A model's context for one exact set of cell bindings.
+#[derive(Debug)]
+pub(crate) struct PreparedContext {
+    store_format: String,
+    bindings: BTreeMap<String, String>,
+    canonical: String,
+    hash: String,
+    context: Arc<Context>,
+    canonical_bindings: String,
+}
+
+impl PreparedContext {
+    pub(crate) fn new(record: &ExportRecordRef<'_>) -> Result<Self, CellError> {
+        let canonical = canonical_json(&ContextRef::of(record))?;
+        let hash = HashProfile::Norn1.hash_canonical_bytes(canonical.as_bytes());
+        let context: Context = serde_json::from_str(&canonical)?;
+        let canonical_bindings = canonical_json(&context.bindings)?;
+        Ok(Self {
+            store_format: record.store_format.to_owned(),
+            bindings: record.bindings.clone(),
+            canonical,
+            hash,
+            context: Arc::new(context),
+            canonical_bindings,
+        })
+    }
+
+    pub(crate) fn matches(&self, record: &ExportRecordRef<'_>) -> bool {
+        self.store_format == record.store_format && &self.bindings == record.bindings
+    }
+
+    fn columns(&self) -> [crate::engine::SqlValue; 6] {
+        [
+            self.hash.as_str(),
+            self.context.store_format.as_str(),
+            self.context.ddl_hash.as_str(),
+            self.context.model_hash.as_str(),
+            self.context.ddl_sql.as_str(),
+            self.canonical_bindings.as_str(),
+        ]
+        .map(crate::engine::SqlValue::from)
+    }
+
+    /// Recheck the stored columns on every write. For an older equivalent
+    /// spelling, use the full address check and preserve its refusal.
+    fn load(
+        &self,
+        engine: &impl SqlEngine,
+        commit_seq: u64,
+    ) -> Result<Option<Arc<Context>>, CellError> {
+        let equal: Option<i64> = engine.query_optional(
+            r#"SELECT CASE WHEN "store_format" COLLATE BINARY = ?2
+                AND "ddl_hash" COLLATE BINARY = ?3 AND "model_hash" COLLATE BINARY = ?4
+                AND "ddl_sql" COLLATE BINARY = ?5 AND "bindings" COLLATE BINARY = ?6
+                THEN 1 ELSE 0 END FROM "_norn_export_context" WHERE "hash"=?1"#,
+            self.columns().as_ref(),
+            |row| row.get(0),
+        )?;
+        match equal {
+            Some(1) => Ok(Some(Arc::clone(&self.context))),
+            None => Ok(None),
+            Some(_) => load_context(engine, &self.hash, commit_seq).map(|row| row.map(Arc::new)),
+        }
+    }
+}
+
 /// Whether `record` is a steady-state main-world commit the residue
 /// reconstructs exactly from its receipt, ledger span and context.
 pub(crate) fn eligible(record: &ExportRecordRef<'_>) -> bool {
@@ -157,36 +223,30 @@ pub(crate) fn eligible(record: &ExportRecordRef<'_>) -> bool {
 pub(crate) fn encode(
     engine: &impl SqlEngine,
     record: &ExportRecordRef<'_>,
+    prepared: &PreparedContext,
     canonical: &str,
+    quoted_ddl: &str,
 ) -> Result<String, CellError> {
     let commit_seq = record.receipt.body.commit_seq;
     crate::payload_storage::check_batch_scope(engine, &record.batch.scope)?;
-    let preimage = canonical_json(&ContextRef::of(record))?;
-    let hash = HashProfile::Norn1.hash_canonical_bytes(preimage.as_bytes());
-    if let Some(stored) = load_context(engine, &hash, commit_seq)? {
-        if canonical_json(&stored)? != preimage {
+    if let Some(stored) = prepared.load(engine, commit_seq)? {
+        if !Arc::ptr_eq(&stored, &prepared.context)
+            && canonical_json(&*stored)? != prepared.canonical
+        {
             return Err(corrupt(
                 commit_seq,
                 "a context row disagrees with its address",
             ));
         }
     } else {
-        let normal: Context = serde_json::from_str(&preimage)?;
         engine.execute(
-                r#"INSERT INTO "_norn_export_context" ("hash","store_format","ddl_hash","model_hash","ddl_sql","bindings") VALUES (?1,?2,?3,?4,?5,?6)"#,
-                params![
-                    hash,
-                    normal.store_format,
-                    normal.ddl_hash,
-                    normal.model_hash,
-                    normal.ddl_sql,
-                    canonical_json(&normal.bindings)?
-                ],
-            )?;
+            r#"INSERT INTO "_norn_export_context" ("hash","store_format","ddl_hash","model_hash","ddl_sql","bindings") VALUES (?1,?2,?3,?4,?5,?6)"#,
+            prepared.columns().as_ref(),
+        )?;
     }
     let residue = ResidueRef {
         commit_seq,
-        context: &hash,
+        context: &prepared.hash,
         previous: record.previous,
         batch: record.batch,
         storage_version: record.storage_version,
@@ -194,12 +254,17 @@ pub(crate) fn encode(
     let text = format!("{PREFIX}{}", canonical_json(&residue)?);
     #[cfg(debug_assertions)]
     {
-        let rebuilt = decode(
-            engine,
-            text.get(PREFIX.len()..).unwrap_or_default(),
-            commit_seq,
-        )?;
-        if canonical_json(&rebuilt)? != canonical {
+        let mut cursor =
+            ResidueCursor::open(text.get(PREFIX.len()..).unwrap_or_default(), commit_seq)?;
+        let mut rebuilt = cursor
+            .step_with_context(engine, &mut RowBudget::new(usize::MAX), Some(prepared))?
+            .ok_or_else(|| corrupt(commit_seq, "an unbounded read yielded"))?;
+        if crate::export_journal::canonical_ddl::for_rebuilt(
+            &mut rebuilt,
+            &prepared.context.ddl_sql,
+            quoted_ddl,
+        )? != canonical
+        {
             return Err(corrupt(
                 commit_seq,
                 "the rebuilt record differs from the written one",
@@ -207,7 +272,7 @@ pub(crate) fn encode(
         }
     }
     #[cfg(not(debug_assertions))]
-    let _ = canonical;
+    let _ = (canonical, quoted_ddl);
     Ok(text)
 }
 
@@ -307,6 +372,15 @@ impl ResidueCursor {
         engine: &impl SqlEngine,
         budget: &mut RowBudget,
     ) -> Result<Option<ExportRecord>, CellError> {
+        self.step_with_context(engine, budget, None)
+    }
+
+    fn step_with_context(
+        &mut self,
+        engine: &impl SqlEngine,
+        budget: &mut RowBudget,
+        prepared: Option<&PreparedContext>,
+    ) -> Result<Option<ExportRecord>, CellError> {
         let commit_seq = self.residue.commit_seq;
         loop {
             match &mut self.stage {
@@ -322,12 +396,16 @@ impl ResidueCursor {
                     if budget.exhausted() {
                         return Ok(None);
                     }
-                    let context = load_context(engine, &self.residue.context, commit_seq)?
-                        .ok_or_else(|| corrupt(commit_seq, "the context row is missing"))?;
+                    let context = if let Some(prepared) =
+                        prepared.filter(|prepared| prepared.hash == self.residue.context)
+                    {
+                        prepared.load(engine, commit_seq)?
+                    } else {
+                        load_context(engine, &self.residue.context, commit_seq)?.map(Arc::new)
+                    }
+                    .ok_or_else(|| corrupt(commit_seq, "the context row is missing"))?;
                     budget.charge(1);
-                    self.stage = ResidueStage::LoadReceipt {
-                        context: Arc::new(context),
-                    };
+                    self.stage = ResidueStage::LoadReceipt { context };
                 }
                 ResidueStage::LoadReceipt { context } => {
                     if budget.exhausted() {

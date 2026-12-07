@@ -1,4 +1,4 @@
-use norn_expr::{Expression, TurnFuel, Value as ExprValue};
+use norn_expr::{TurnFuel, Value as ExprValue};
 use norn_ir::ActionRoot;
 
 use crate::cell_host::JsonObject;
@@ -7,6 +7,7 @@ use crate::decision_commit::TypeCatalog;
 use super::input::action_expression_context;
 use super::slice::LoadedActionSlice;
 use super::types::{ActionPreconditionOutcome, ActionPreconditionOutcomeRef, ActionRefusal};
+use super::work::Environment;
 
 /// Evaluates every declared action precondition over the derived input and the
 /// authorized slice, carrying forward the derivations' remaining fuel.
@@ -30,28 +31,18 @@ pub(super) fn check_action_preconditions<X>(
                 reason: Some(reason),
             }
         })?;
-    let catalog_env = action
-        .slice
-        .first()
-        .map(|entry| &entry.object_type)
-        .or_else(|| {
-            action
-                .aggregates
-                .first()
-                .map(|aggregate| &aggregate.object_type)
-        })
-        .map(|object_type| catalog.expression_environment(object_type))
-        .transpose()
+    let catalog_env = catalog
+        .action_catalog_environment(action)
         .map_err(|reason| ActionRefusal::PreconditionFailed {
             precondition: String::new(),
             reason: Some(reason),
         })?;
-    let env =
-        norn_expr::schema::action_environment(action, catalog_env.as_ref(), action.derive.len())
-            .map_err(|reason| ActionRefusal::PreconditionFailed {
-                precondition: String::new(),
-                reason: Some(reason),
-            })?;
+    let env = catalog
+        .action_environment(action, Environment::Precondition, catalog_env.as_deref())
+        .map_err(|reason| ActionRefusal::PreconditionFailed {
+            precondition: String::new(),
+            reason: Some(reason),
+        })?;
     let mut outcomes = Vec::with_capacity(action.preconditions.len());
     for (index, precondition) in action.preconditions.iter().enumerate() {
         let source = precondition.as_str();
@@ -59,8 +50,9 @@ pub(super) fn check_action_preconditions<X>(
             precondition: source.to_owned(),
             reason,
         };
-        let expression =
-            Expression::compile(source).map_err(|error| refusal(Some(error.to_string())))?;
+        let expression = catalog
+            .compiled_expression(source)
+            .map_err(|error| refusal(Some(error)))?;
         let attempt = remaining_fuel.spend(|budget| {
             expression.evaluate_admitted_metered(&context, budget, &env, &norn_expr::Type::Bool)
         });

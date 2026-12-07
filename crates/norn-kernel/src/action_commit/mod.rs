@@ -33,6 +33,7 @@
 mod approval;
 mod automation_input;
 mod input;
+mod input_schema;
 mod owned_rows;
 mod parameter;
 mod post_slice;
@@ -44,6 +45,7 @@ mod series;
 mod slice;
 pub mod trace;
 mod transition;
+pub(crate) mod work;
 pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
@@ -270,14 +272,7 @@ where
                 field: "$prepared_input".to_owned(),
             });
         }
-        None => input::prepare_action_input_for_call_at::<H::Error>(
-            action,
-            &call.input,
-            call.action_artifact_id,
-            call.action_version,
-            &call.actor,
-            call.turn.now,
-        )?,
+        None => input::prepare_action_input_for_call_at::<H::Error>(catalog, call)?,
     };
     match action.effect_program.as_ref() {
         None => Err(ActionRefusal::UnsupportedEffect {
@@ -490,6 +485,7 @@ where
     let mut counts =
         check_action_envelope::<H::Error>(limits, fact_event_count, call.action.commands.len())?;
     let commands = build_action_commands::<H::Error>(
+        catalog,
         call.action,
         &effective_input,
         &format!("{}/{}", call.action.action_id, call.idempotency_key),
