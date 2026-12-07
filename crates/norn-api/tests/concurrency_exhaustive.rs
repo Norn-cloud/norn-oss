@@ -1,6 +1,5 @@
 //! Boundary schedules for the live authority cache and definition epoch.
 //! Every schedule has explicit synchronization and a bounded progress check.
-#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Barrier, mpsc};
@@ -227,8 +226,16 @@ fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
                     ready.wait();
                     wait.recv_timeout(WAIT).expect("scheduled operation");
                     if who < 2 {
-                        let body = json!({"expectedVersion": 1, "artifacts": [object_artifact(names[who])]}).to_string();
-                        let result = apply_definitions(host, request_scope, Some("writer"), kinds, &body, 10);
+                        let art = object_artifact(names[who]);
+                        let body = json!({"expectedVersion": 1, "artifacts": [art]}).to_string();
+                        let result = apply_definitions(
+                            host,
+                            request_scope,
+                            Some("writer"),
+                            kinds,
+                            &body,
+                            10,
+                        );
                         done.send((who, Some(result), None)).expect("writer completed");
                     } else {
                         let _epoch = host.definition_read().expect("pinned definition epoch");

@@ -92,7 +92,7 @@ impl CallerAuthority {
                 .grants
                 .roles
                 .get(&role)
-                .is_some_and(|scopes| !scopes.is_empty())
+                .is_some_and(|scopes| scopes.iter().any(|scope| !scope.trim().is_empty()))
         {
             Ok(())
         } else {
@@ -101,10 +101,12 @@ impl CallerAuthority {
     }
 
     pub(super) fn permits_scope(&self, role: DisclosureRole, scope: &str) -> bool {
-        self.grants
-            .roles
-            .get(&role)
-            .is_some_and(|scopes| scopes.contains(scope))
+        !scope.trim().is_empty()
+            && self
+                .grants
+                .roles
+                .get(&role)
+                .is_some_and(|scopes| scopes.contains(scope))
     }
 
     pub(super) fn permits_label(&self, role: DisclosureRole, label: &ClassificationLabel) -> bool {
@@ -137,7 +139,7 @@ impl<E, C, I, S: SqlEngine> crate::SqliteCell<E, C, I, S> {
     ) -> Result<(), DisclosureError> {
         let store = self.store();
         authority.check(store, DisclosureRole::Declassify)?;
-        if !authority.permits_declassification(&change) {
+        if idempotency_key.trim().is_empty() || !authority.permits_declassification(&change) {
             return Err(DisclosureError::Unavailable);
         }
         let permitted = store.conn.read_snapshot(|| {
@@ -146,9 +148,28 @@ impl<E, C, I, S: SqlEngine> crate::SqliteCell<E, C, I, S> {
                 return Ok(false);
             };
             let catalog = super::catalog(&reader)?;
+            let Some(occurrence) =
+                reader.fact_occurrence_markings(MAIN_WORLD, &row.object_type, &row.id, None)?
+            else {
+                return Ok(false);
+            };
+            let Some(effective) =
+                reader.effective_markings(MAIN_WORLD, &row.object_type, &row.id, None)?
+            else {
+                return Ok(false);
+            };
+            let property_has_markings = effective.get(&change.property).is_some_and(|current| {
+                change
+                    .markings
+                    .iter()
+                    .all(|marking| current.contains(marking))
+            });
             Ok(row.version == change.expected_version
                 && row.object_type == change.object_type
                 && authority.permits_scope(DisclosureRole::Declassify, &row.scope)
+                && property_has_markings
+                && super::label(&catalog, occurrence.iter().map(String::as_str))
+                    .is_some_and(|label| !label.local_only())
                 && super::label(&catalog, change.markings.iter().map(String::as_str))
                     .is_some_and(|label| !label.local_only()))
         })?;

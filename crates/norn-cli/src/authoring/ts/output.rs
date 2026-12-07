@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use norn_authoring::RetainedDefinitionDoc;
+use norn_authoring::{
+    AuthoringProgram, CompilerLimits, ProfileChecker, QuestionsCompileOutcome,
+    RetainedDefinitionDoc, compile_questions_program,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 
@@ -102,8 +105,49 @@ pub(super) fn retain_question(
             .charge_output_bytes(source_path, bytes.len())
             .map_err(AuthoringFailure::Io)?;
         if let Some(list) = &mut sink.budget.questions {
-            list.push(doc.clone());
+            if let Some(existing) = list.iter_mut().find(|q| q.id == doc.id) {
+                *existing = doc.clone();
+            } else {
+                list.push(doc.clone());
+            }
         }
     }
     Ok(())
+}
+
+/// Compile standalone `Norn.question` declarations in `vpath` and emit them as
+/// retained question definitions alongside projection-owned questions.
+pub(super) fn collect_standalone_questions(
+    checker: &ProfileChecker,
+    program: &AuthoringProgram,
+    vpath: &str,
+    source_path: &str,
+    already_retained: &BTreeSet<String>,
+    sink: &mut ArtifactSink<'_>,
+) -> Result<bool, AuthoringFailure> {
+    let outcome = compile_questions_program(checker, program, vpath, CompilerLimits::default(), true)
+        .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+    let QuestionsCompileOutcome::Ok { questions } = outcome else {
+        return Ok(false);
+    };
+    let mut added = false;
+    for payload in questions {
+        let Some(name) = payload.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if already_retained.get(name).is_some() {
+            continue;
+        }
+        let doc = RetainedDefinitionDoc {
+            kind: "question".to_owned(),
+            id: name.to_owned(),
+            payload,
+        };
+        retain_question(source_path, &doc, sink)?;
+        if let Some(emissions) = &mut sink.emissions {
+            emissions.push(Emission::Retained(source_path.to_owned(), doc));
+        }
+        added = true;
+    }
+    Ok(added)
 }

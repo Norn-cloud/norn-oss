@@ -185,6 +185,7 @@ impl ExploreRunner for Runner {
                 ));
             }
             ScenarioStep::Action(_)
+            | ScenarioStep::Seed(_)
             | ScenarioStep::AdvanceClock { .. }
             | ScenarioStep::GetObject(_)
             | ScenarioStep::ListObjects(_)
@@ -312,6 +313,7 @@ fn run_step(
             .map_err(Refusal::host)
         }
         ScenarioStep::Fork { .. }
+        | ScenarioStep::Seed(_)
         | ScenarioStep::Question(_)
         | ScenarioStep::Defs(_)
         | ScenarioStep::RetainFunctionReceipt(_)

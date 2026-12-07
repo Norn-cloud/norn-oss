@@ -104,17 +104,41 @@ fn lifecycle_and_enum_diagnostics() {
         object(
             "demo.Refund",
             json!({
-                "properties": [{"id": "state", "type": {"kind": "enum", "values": [{"value":"open"},{"value":"paid"},{"value":"orphan"},{"value":"retired"}]}}],
-                "lifecycles": [{"property": "state", "initial": ["open"], "terminal": ["paid", "retired"],
-                    "transitions": [{"id": "pay", "from": ["open"], "to": "paid"}]}]
+                "properties": [{
+                    "id": "state",
+                    "type": {
+                        "kind": "enum",
+                        "values": [
+                            {"value": "open"}, {"value": "paid"},
+                            {"value": "orphan"}, {"value": "retired"},
+                            {"value": "ghost_a"}, {"value": "ghost_b"}
+                        ]
+                    }
+                }],
+                "lifecycles": [{
+                    "property": "state",
+                    "initial": ["open"],
+                    "terminal": ["paid", "retired"],
+                    "transitions": [
+                        {"id": "pay", "from": ["open"], "to": "paid"},
+                        {"id": "loop_ab", "from": ["ghost_a"], "to": "ghost_b"},
+                        {"id": "loop_ba", "from": ["ghost_b"], "to": "ghost_a"}
+                    ]
+                }]
             }),
         ),
         artifact(
             "action",
             "demo.pay",
-            json!({"actionId": "pay", "effectProgram": {
-                "kind": "fire_transition", "objectKind": "demo.Refund", "lifecycle": "state", "transition": "pay"
-            }}),
+            json!({
+                "actionId": "pay",
+                "effectProgram": {
+                    "kind": "fire_transition",
+                    "objectKind": "demo.Refund",
+                    "lifecycle": "state",
+                    "transition": "pay"
+                }
+            }),
         ),
         artifact(
             "law",
@@ -124,9 +148,9 @@ fn lifecycle_and_enum_diagnostics() {
     ];
     let report = analyze_ontology_hygiene(&docs, &cell());
     for (code, count) in [
-        ("UNREACHABLE-STATE", 2),
+        ("UNREACHABLE-STATE", 4),
         ("DEAD-END-STATE", 1),
-        ("DEAD-LITERAL", 1),
+        ("DEAD-LITERAL", 3),
     ] {
         let findings = by_code(&report, code);
         assert_eq!(findings.len(), count, "{findings:?}");
@@ -136,32 +160,87 @@ fn lifecycle_and_enum_diagnostics() {
                 .any(|finding| finding.message.contains("`orphan`"))
         );
     }
+    let unreachable = by_code(&report, "UNREACHABLE-STATE");
+    assert!(unreachable.iter().any(|f| f.message.contains("`ghost_a`")));
+    assert!(unreachable.iter().any(|f| f.message.contains("`ghost_b`")));
 }
 
 #[test]
 fn detects_missing_guard_law_and_access_slots() {
-    let docs = [("approveRefund", true), ("approveUrgentRefund", false), ("updateInvoice", false)].map(|(id, guarded)| {
-        let object = if id == "updateInvoice" { "demo.Invoice" } else { "demo.Refund" };
+    let make = |id: &str, guarded: bool, distinct: Value| {
+        let object = if id == "updateInvoice" {
+            "demo.Invoice"
+        } else {
+            "demo.Refund"
+        };
         let mut payload = json!({
-            "actionId": id, "effectProgram": {"kind": "upsert_input_object", "objectKind": object, "objectIdField": "key"},
-            "inputSchema": {"properties": {"key": {}, "approved": {}, "amount": {}}}
+            "actionId": id,
+            "effectProgram": {
+                "kind": "upsert_input_object",
+                "objectKind": object,
+                "objectIdField": "key"
+            },
+            "inputSchema": {"properties": {"key": {}, "approved": {}, "amount": {}}},
+            "distinctFrom": distinct
         });
         if guarded {
             payload["preconditions"] = json!(["supervisorSigned"]);
             payload["lawChecks"] = json!(["demo.refundLimit"]);
             payload["access"] = json!({"artifactId": "demo.approval"});
+            payload["approval"] = json!(true);
         }
         artifact("action", id, payload)
-    });
+    };
+    let docs = [
+        make("approveRefund", true, json!([])),
+        make("approveUrgentRefund", false, json!([])),
+        make("updateInvoice", false, json!([])),
+    ];
     let report = analyze_ontology_hygiene(&docs, &HygieneConfig::default());
     let findings = by_code(&report, "MISSING-GUARD");
     assert_eq!(findings.len(), 1);
     let finding = findings[0];
     assert!(finding.is_error());
     assert_eq!(finding.artifact_id.as_deref(), Some("approveUrgentRefund"));
-    for gate in ["supervisorSigned", "demo.refundLimit", "demo.approval"] {
+    for gate in [
+        "supervisorSigned",
+        "demo.refundLimit",
+        "demo.approval",
+        "approval `required`",
+    ] {
         assert!(finding.message.contains(gate));
     }
+    let waived = [
+        make("approveRefund", true, json!([])),
+        make(
+            "approveUrgentRefund",
+            false,
+            json!([{"target": "approveRefund", "reason": "emergency fast-path"}]),
+        ),
+    ];
+    assert!(
+        by_code(
+            &analyze_ontology_hygiene(&waived, &HygieneConfig::default()),
+            "MISSING-GUARD"
+        )
+        .is_empty()
+    );
+    let blank_reason = [
+        make("approveRefund", true, json!([])),
+        make(
+            "approveUrgentRefund",
+            false,
+            json!([{"target": "approveRefund", "reason": "   "}]),
+        ),
+    ];
+    assert_eq!(
+        by_code(
+            &analyze_ontology_hygiene(&blank_reason, &HygieneConfig::default()),
+            "MISSING-GUARD"
+        )
+        .len(),
+        1
+    );
 }
 
 #[test]
@@ -197,11 +276,17 @@ fn compares_decision_and_flow_branches_by_slot() {
             "rule",
             "demo.rule",
             json!({
-                "ruleId": rule, "graph": {"nodes": [{"type":"decisionTableNode","content": {
-                    "inputs":[{"id":"guard","field":"order"}], "outputs":[{"id":"choice","field":"outcome"}],
-                    "rules":[{"_id":"a","guard":"self.amount > 0 && self.active","choice":"'approved'"},
-                             {"_id":"b","guard":"self.amount > 1 && self.active","choice":"'approved'"},
-                             {"_id":"c","guard":"false","choice":"'declined'"}]
+                "ruleId": rule,
+                "graph": {"nodes": [{"type": "decisionTableNode", "content": {
+                    "inputs": [{"id": "guard", "field": "order"}],
+                    "outputs": [{"id": "choice", "field": "outcome"}],
+                    "rules": [
+                        {"_id": "a", "guard": "self.amount > 0 && self.active",
+                         "choice": "'approved'"},
+                        {"_id": "b", "guard": "self.amount > 1 && self.active",
+                         "choice": "'approved'"},
+                        {"_id": "c", "guard": "false", "choice": "'declined'"}
+                    ]
                 }}]}
             }),
         )];
@@ -225,27 +310,42 @@ fn egress_registry_owns_the_canonical_host() {
         artifact(
             "connector",
             "demo.certified",
-            json!({"resources": [{"endpoint":"https://api.example.test/v1"}]}),
+            json!({"certified": true, "resources": [{"endpoint": "https://api.example.test/v1"}]}),
         ),
         artifact(
             "action",
             "demo.custom",
-            json!({"effect": {"kind":"http","url":"HTTPS://user@API.EXAMPLE.TEST.:8443/a"}}),
+            json!({"effect": {"kind": "HTTP", "url": "HTTPS://user@API.EXAMPLE.TEST.:8443/a"}}),
+        ),
+        artifact(
+            "action",
+            "demo.hook",
+            json!({"webhookUrl": "https://api.example.test/hook"}),
         ),
         artifact(
             "action",
             "demo.other",
-            json!({"webhook": {"url":"https://api.example.test.elsewhere.test"}}),
+            json!({"webhook": {"url": "https://api.example.test.elsewhere.test"}}),
         ),
     ];
     let report = analyze_ontology_hygiene(&docs, &config);
     let findings = by_code(&report, "SHADOW-CONNECTOR");
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    assert!(findings[0].is_error());
-    assert_eq!(findings[0].artifact_id.as_deref(), Some("demo.custom"));
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(findings.iter().all(|f| f.is_error()));
+    assert_eq!(
+        by_code(
+            &analyze_ontology_hygiene(&docs, &HygieneConfig::default()),
+            "SHADOW-CONNECTOR"
+        )
+        .len(),
+        2
+    );
     config
         .egress_waivers
-        .insert(("demo.custom".into(), "api.example.test".into()));
+        .insert(("demo.custom".into(), "API.EXAMPLE.TEST.".into()));
+    config
+        .egress_waivers
+        .insert(("demo.hook".into(), "api.example.test".into()));
     assert!(
         by_code(
             &analyze_ontology_hygiene(&docs, &config),
@@ -306,6 +406,15 @@ fn reports_health_and_unused_pack_deterministically() {
     }
     docs.reverse();
     assert_eq!(report, analyze_ontology_hygiene(&docs, &config));
+    let wire = report.to_json_value();
+    assert_eq!(wire["format"], HYGIENE_FORMAT);
+    assert_eq!(wire["health"]["artifactCount"], 4);
+    let scopes =
+        crate::admission_analysis::scope_reports(&docs, &[], &std::collections::BTreeSet::new());
+    assert_eq!(
+        scopes[0]["checks"]["ontologyHygiene"]["format"],
+        HYGIENE_FORMAT
+    );
 }
 
 #[test]

@@ -24,6 +24,7 @@ use crate::{
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
         DisclosedQueriedObject,
+        cell_disclosure::governed_object_disclosed,
         disclosure::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page, project_queried_object,
@@ -527,13 +528,19 @@ pub fn get_object<E: SqlEngine>(
     }
     let catalog = host.marking_catalog(&reader)?;
     let markings = privacy::row_markings(&reader, &catalog, &row)?;
-    Ok(project_object(
-        host,
-        &actor,
-        &catalog,
-        markings.as_ref(),
-        row,
-    ))
+    let visible = markings.is_none()
+        || governed_object_disclosed(
+            host,
+            cell.store(),
+            &actor,
+            &catalog,
+            &row.object_type,
+            &row.id,
+        );
+    if !visible {
+        return Err(not_found());
+    }
+    Ok(project_object(host, &actor, &catalog, markings.as_ref(), row))
 }
 
 /// Maximum visible rows retained for a residual sort or summary. Indexed

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::ObjectTypeName;
@@ -139,16 +140,14 @@ fn subject_bound(
             && assigned
                 .iter()
                 .all(|boundary| topology.cell_for(boundary).is_some())
-            && graph
-                .objects()
-                .get(subject)
-                .and_then(|object| object.extends.as_ref())
-                .is_none_or(|parent| {
+            && graph.objects().get(subject).is_some_and(|object| {
+                object.extends.as_ref().is_none_or(|parent| {
                     constraints
                         .subjects
                         .get(parent)
                         .is_some_and(|scopes| assigned.is_subset(scopes))
                 })
+            })
     })
 }
 
@@ -333,11 +332,21 @@ pub fn pareto_frontier(
         .map(|candidate| evaluate(graph, candidate, constraints))
         .filter(|score| score.violations.is_empty())
         .collect();
-    scores
+    let mut frontier: Vec<_> = scores
         .iter()
         .filter(|score| scores.iter().all(|other| !dominates(other, score)))
         .cloned()
-        .collect()
+        .collect();
+    frontier.sort_by_key(|score| {
+        (
+            Reverse(score.local_write_ratio.weight),
+            score.cross_cell_commitment_rate.weight,
+            score.max_cell_load,
+            score.cell_count,
+            score.escrowed_law_count,
+        )
+    });
+    frontier
 }
 
 fn allows_commitment(allowed: &BTreeSet<String>, id: &str) -> bool {

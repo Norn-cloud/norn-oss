@@ -21,6 +21,7 @@
 //! the caller may reveal it; the reveal itself is a governed action with a
 //! ledger receipt ([`reveal`](crate::privacy::reveal)). Nothing here trusts the client.
 
+pub(crate) mod cell_disclosure;
 pub mod disclosure;
 pub(crate) mod source_grants;
 

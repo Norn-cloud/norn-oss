@@ -432,7 +432,9 @@ impl<'a> SchemaProjection<'a> {
                 let lit = Self::read_string_enum_literal(arg(0)?)?;
                 Ok(self.mk_node(SchemaNodeKind::Literals(vec![lit]), call))
             }
-            Some("effect/Schema#Literals") => self.read_literals_call(checker, call, arg(0)?),
+            Some("effect/Schema#Literals" | "@norn/authoring#Norn.literals") => {
+                self.read_literals_call(checker, call, arg(0)?)
+            }
             Some("effect/Schema#NullOr") => {
                 let inner = self.read_at(checker, arg(0)?, next_depth)?;
                 let null_node = self.mk_node(SchemaNodeKind::Null, call);

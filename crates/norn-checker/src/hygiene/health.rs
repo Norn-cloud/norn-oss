@@ -20,6 +20,19 @@ pub enum HealthFindingKind {
     DependencyCycle,
 }
 
+impl HealthFindingKind {
+    /// Stable wire identifier for JSON reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GodObject => "god_object",
+            Self::DeepDependencyChain => "deep_dependency_chain",
+            Self::HighCoupling => "high_coupling",
+            Self::DependencyCycle => "dependency_cycle",
+        }
+    }
+}
+
 /// Evidence for a size, depth, or coupling threshold.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HealthFinding {
@@ -35,6 +48,20 @@ pub struct HealthFinding {
     pub related_artifacts: Vec<String>,
 }
 
+impl HealthFinding {
+    /// Serialize this finding into deterministic JSON for advisory reports.
+    #[must_use]
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "artifactId": self.artifact_id,
+            "kind": self.kind.as_str(),
+            "observed": self.observed,
+            "limit": self.limit,
+            "relatedArtifacts": self.related_artifacts,
+        })
+    }
+}
+
 /// Deterministic bundle-level health score and its inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OntologyHealthScore {
@@ -46,6 +73,23 @@ pub struct OntologyHealthScore {
     pub diagnostic_counts: BTreeMap<String, usize>,
     /// Size, dependency depth, and coupling evidence.
     pub findings: Vec<HealthFinding>,
+}
+
+impl OntologyHealthScore {
+    /// Serialize this health score into deterministic JSON for advisory reports.
+    #[must_use]
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "score": self.score,
+            "artifactCount": self.artifact_count,
+            "diagnosticCounts": self.diagnostic_counts,
+            "findings": self
+                .findings
+                .iter()
+                .map(HealthFinding::to_json_value)
+                .collect::<Vec<_>>(),
+        })
+    }
 }
 
 type Edges = BTreeMap<usize, BTreeSet<usize>>;

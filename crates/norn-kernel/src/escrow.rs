@@ -107,7 +107,7 @@ impl EscrowBudget {
         global_cap: u64,
         allocations: BTreeMap<CellId, u64>,
     ) -> Result<Self, EscrowError> {
-        if name.is_empty()
+        if name.trim().is_empty()
             || allocations.is_empty()
             || allocations
                 .values()
@@ -140,6 +140,36 @@ impl EscrowBudget {
     /// Content address used in storage and transfer messages.
     pub fn id(&self) -> Result<EscrowId, norn_ir::canonical::CanonicalJsonError> {
         norn_ir::canonical::domain_hash_hex(b"norn.escrow.budget.v1\0", self).map(EscrowId)
+    }
+
+    /// Verify conservation across observed allocations and in-flight reservations:
+    /// `sum(allocated) + in_flight <= global_cap`, `sum(used) <= global_cap`, and
+    /// `used <= allocated` for every participant.
+    #[must_use]
+    pub fn conserves<'a>(
+        &self,
+        observed: impl IntoIterator<Item = &'a EscrowAllocation>,
+        in_flight: u128,
+    ) -> bool {
+        let cap = u128::from(self.global_cap);
+        let mut total_allocated = in_flight;
+        let mut total_used = 0_u128;
+        for allocation in observed {
+            if allocation.used > allocation.allocated {
+                return false;
+            }
+            let allocated = u128::from(allocation.allocated);
+            let used = u128::from(allocation.used);
+            let Some(next_allocated) = total_allocated.checked_add(allocated) else {
+                return false;
+            };
+            let Some(next_used) = total_used.checked_add(used) else {
+                return false;
+            };
+            total_allocated = next_allocated;
+            total_used = next_used;
+        }
+        total_allocated <= cap && total_used <= cap
     }
 }
 

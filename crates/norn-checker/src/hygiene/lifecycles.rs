@@ -87,17 +87,30 @@ fn check_states(
         let Some(property) = string(machine, "property") else {
             continue;
         };
-        let mut initial = strings(items(machine, "initial"));
+        let initial = strings(items(machine, "initial"));
         let terminal = strings(items(machine, "terminal"));
         let mut incoming = BTreeSet::new();
         let mut outgoing = BTreeSet::new();
+        let mut edges = BTreeMap::<&str, BTreeSet<&str>>::new();
         for transition in items(machine, "transitions") {
             let from = strings(items(transition, "from"));
             if !from.is_empty()
                 && let Some(to) = string(transition, "to")
             {
                 incoming.insert(to);
-                outgoing.extend(from);
+                for source in from {
+                    outgoing.insert(source);
+                    edges.entry(source).or_default().insert(to);
+                }
+            }
+        }
+        let mut reachable = initial.clone();
+        let mut pending: Vec<&str> = initial.iter().copied().collect();
+        while let Some(state) = pending.pop() {
+            for &next in edges.get(state).into_iter().flatten() {
+                if reachable.insert(next) {
+                    pending.push(next);
+                }
             }
         }
         let mut declared = BTreeSet::new();
@@ -120,22 +133,34 @@ fn check_states(
                 .chain(&outgoing),
         );
         let path = format!("{}/lifecycles/{index}", object.path);
-        initial.append(&mut incoming);
         for state in declared {
-            if !has(&initial, state) {
+            if !has(&reachable, state) {
+                let detail = if !has(&incoming, state) {
+                    "has no incoming transition"
+                } else {
+                    "is unreachable from initial states"
+                };
                 diagnostics.push(warning(
                     artifact_id,
                     "NORN-HYGIENE-UNREACHABLE-STATE",
                     &path,
                     format!(
-                        "Lifecycle `{}.{property}` state `{state}` has no incoming transition",
+                        "Lifecycle `{}.{property}` state `{state}` {detail}",
                         object.name
                     ),
                 ));
             }
             if !has(&terminal, state) && !has(&outgoing, state) {
-                diagnostics.push(warning(artifact_id, "NORN-HYGIENE-DEAD-END-STATE", &path,
-                        format!("Lifecycle `{}.{property}` state `{state}` is non-terminal and has no outgoing transition", object.name)));
+                diagnostics.push(warning(
+                    artifact_id,
+                    "NORN-HYGIENE-DEAD-END-STATE",
+                    &path,
+                    format!(
+                        "Lifecycle `{}.{property}` state `{state}` is non-terminal \
+                         and has no outgoing transition",
+                        object.name
+                    ),
+                ));
             }
         }
     }

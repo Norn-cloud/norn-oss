@@ -70,6 +70,7 @@ impl DefinitionCompiler<'_> {
                 "access",
                 "fromCaller",
                 "independentOf",
+                "distinctFrom",
                 "interval",
                 "label",
                 "localizedDescription",

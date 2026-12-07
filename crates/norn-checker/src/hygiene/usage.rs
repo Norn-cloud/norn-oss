@@ -615,6 +615,11 @@ impl Uses {
                 self.compared(owner, right);
             }
             RowExpr::Not(inner) => self.compared(owner, inner),
+            RowExpr::Conditional(condition, then_branch, else_branch) => {
+                self.compared(owner, condition);
+                self.compared(owner, then_branch);
+                self.compared(owner, else_branch);
+            }
             RowExpr::Null
             | RowExpr::Bool(_)
             | RowExpr::Number(_)
@@ -622,8 +627,7 @@ impl Uses {
             | RowExpr::Column(_)
             | RowExpr::Negate(_)
             | RowExpr::Arithmetic(..)
-            | RowExpr::Coalesce(..)
-            | RowExpr::Conditional(..) => {}
+            | RowExpr::Coalesce(..) => {}
         }
     }
 }

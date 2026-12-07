@@ -92,37 +92,54 @@ pub(super) fn gates<'a>(
                 .as_array()
                 .unwrap_or_else(|| std::slice::from_ref(value))
             {
-                if let Some(name) = entry
+                let name = entry
                     .as_string()
                     .or_else(|| string(entry, "id"))
                     .or_else(|| string(entry, "artifactId"))
                     .or_else(|| string(entry, "expression"))
-                    .filter(|name| !name.trim().is_empty())
-                {
+                    .or_else(|| string(entry, "policy"))
+                    .or_else(|| string(entry, "role"))
+                    .or_else(|| string(entry, "name"))
+                    .filter(|name| !name.trim().is_empty());
+                if let Some(name) = name {
                     gates.insert(format!("{label} `{}`", name.trim()), slot);
+                } else if matches!(entry, JsonValue::Bool(true)) {
+                    gates.insert(format!("{label} `required`"), slot);
                 }
             }
         }
     }
     if let Some(effect) = get(action, "effectProgram")
         && let Some(lifecycle) = string(effect, "lifecycle")
-        && let Some(object) = target(action).and_then(|name| objects.get(name))
     {
-        for machine in items(object, "lifecycles")
-            .iter()
-            .filter(|machine| string(machine, "property") == Some(lifecycle))
-        {
-            for transition in items(machine, "transitions")
+        let mut current = target(action);
+        for _ in 0..=objects.len() {
+            let Some(&object) = current.and_then(|name| objects.get(name)) else {
+                break;
+            };
+            let mut matched = false;
+            for machine in items(object, "lifecycles")
                 .iter()
-                .filter(|transition| string(transition, "id") == string(effect, "transition"))
+                .filter(|machine| string(machine, "property") == Some(lifecycle))
             {
-                for guard in items(transition, "guards")
+                matched = true;
+                for transition in items(machine, "transitions")
                     .iter()
-                    .filter_map(JsonValue::as_string)
+                    .filter(|transition| string(transition, "id") == string(effect, "transition"))
                 {
-                    gates.insert(format!("guard `{}`", guard.trim()), "effectProgram");
+                    for guard in items(transition, "guards")
+                        .iter()
+                        .filter_map(JsonValue::as_string)
+                        .filter(|guard| !guard.trim().is_empty())
+                    {
+                        gates.insert(format!("guard `{}`", guard.trim()), "effectProgram");
+                    }
                 }
             }
+            if matched {
+                break;
+            }
+            current = string(object, "extends");
         }
     }
     gates

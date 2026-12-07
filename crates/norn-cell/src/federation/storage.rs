@@ -79,13 +79,25 @@ impl Decision {
 pub(super) fn initialize<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<(), FederationError> {
     let sql = reader.conn;
     sql.execute_batch(
-        "CREATE TABLE IF NOT EXISTS _norn_actor_meta (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS _norn_actor_peer (id TEXT PRIMARY KEY, generation TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS _norn_actor_quota (id TEXT PRIMARY KEY, body TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS _norn_actor_reservation (id TEXT PRIMARY KEY, pending INTEGER NOT NULL, body TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS _norn_actor_meta (
+             id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS _norn_actor_peer (
+             id TEXT PRIMARY KEY, generation TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS _norn_actor_quota (
+             id TEXT PRIMARY KEY, body TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS _norn_actor_reservation (
+             id TEXT PRIMARY KEY, pending INTEGER NOT NULL, body TEXT NOT NULL
+         );
          CREATE INDEX IF NOT EXISTS _norn_actor_pending ON _norn_actor_reservation (pending);
-         CREATE TABLE IF NOT EXISTS _norn_actor_inbox (id TEXT PRIMARY KEY, input TEXT NOT NULL, receipt TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS _norn_actor_outbox (seq INTEGER PRIMARY KEY, pending INTEGER NOT NULL, body TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS _norn_actor_inbox (
+             id TEXT PRIMARY KEY, input TEXT NOT NULL, receipt TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS _norn_actor_outbox (
+             seq INTEGER PRIMARY KEY, pending INTEGER NOT NULL, body TEXT NOT NULL
+         );
          CREATE INDEX IF NOT EXISTS _norn_actor_unsent ON _norn_actor_outbox (pending, seq);",
     )?;
     if get_lease(sql)?.is_some() {
@@ -153,6 +165,21 @@ fn validate_decision(
     {
         return Err(actor_corrupt(seq));
     }
+    if let Mutation::Lease(lease) = &decision.mutation
+        && lease.generation < decision.receipt.owner.generation
+    {
+        return Err(actor_corrupt(seq));
+    }
+    if let Mutation::Reservation { record, .. } = &decision.mutation {
+        if record.reserve.validate().is_err() {
+            return Err(actor_corrupt(seq));
+        }
+        if let Some(message) = &decision.receipt.outgoing
+            && (message.commitment != record.reserve.commitment || message.state != record.state)
+        {
+            return Err(actor_corrupt(seq));
+        }
+    }
     Ok(())
 }
 
@@ -180,7 +207,8 @@ pub(super) fn lease(sql: &impl SqlEngine) -> Result<Lease, CellError> {
 
 fn write_lease(sql: &impl SqlEngine, lease: &Lease) -> Result<(), CellError> {
     sql.execute(
-        "INSERT INTO _norn_actor_meta VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        "INSERT INTO _norn_actor_meta VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         params![encode(lease)?],
     )?;
     Ok(())
@@ -289,7 +317,13 @@ pub(super) fn apply(sql: &impl SqlEngine, decision: &Decision) -> Result<(), Cel
             quota,
             peer,
         } => {
-            apply_reservation(sql, record, *quota, peer.as_ref())?;
+            apply_reservation(
+                sql,
+                decision.receipt.commit_seq,
+                record,
+                *quota,
+                peer.as_ref(),
+            )?;
         }
         Mutation::Acknowledge(seq) => {
             sql.execute(
@@ -320,20 +354,26 @@ fn write_quota(
     allocation: EscrowAllocation,
 ) -> Result<(), CellError> {
     sql.execute(
-        "INSERT INTO _norn_actor_quota VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        "INSERT INTO _norn_actor_quota VALUES (?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body",
         params![id.as_str(), encode(&allocation)?],
     )
 }
 
 fn apply_reservation(
     sql: &impl SqlEngine,
+    commit_seq: u64,
     record: &Reservation,
     quota: Option<EscrowAllocation>,
     peer: Option<&(super::CellId, OwnershipGeneration)>,
 ) -> Result<(), CellError> {
     if let Some((cell, generation)) = peer {
+        if peer_generation(sql, cell)?.is_some_and(|existing| *generation < existing) {
+            return Err(actor_corrupt(commit_seq));
+        }
         sql.execute(
-            "INSERT INTO _norn_actor_peer VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation",
+            "INSERT INTO _norn_actor_peer VALUES (?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation",
             params![cell.as_str(), encode(generation)?],
         )?;
     }

@@ -1,7 +1,6 @@
 //! Exhaustive orderings of two read-version/commit actors and placements of a
 //! pinned SQLite read around a concurrent commit. The scheduler gates only
 //! operation boundaries. SQLite still executes the real transactions.
-#![cfg(feature = "native")]
 
 use std::collections::BTreeMap;
 use std::path::Path;

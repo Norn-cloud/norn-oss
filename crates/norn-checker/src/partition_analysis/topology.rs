@@ -49,7 +49,7 @@ impl PartitionTopology {
         placements: BTreeMap<AuthorityBoundary, PartitionPlacement>,
     ) -> Result<Self, AuthorityBoundary> {
         for (boundary, placement) in &placements {
-            if boundary.scope.is_empty()
+            if boundary.scope.trim().is_empty()
                 || placement
                     .offline_pinned
                     .as_ref()

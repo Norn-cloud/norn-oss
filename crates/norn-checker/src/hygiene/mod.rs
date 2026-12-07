@@ -22,6 +22,9 @@ use crate::{Diagnostic, DiagnosticCode, DiagnosticSeverity, RemediationHint, Spa
 
 pub use health::{HealthFinding, HealthFindingKind, OntologyHealthScore};
 
+/// Format tag of [`HygieneReport::to_json_value`].
+pub const HYGIENE_FORMAT: &str = "norn-checker/ontology-hygiene@1";
+
 /// Whether the artifacts form a complete system or a reusable library.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BundleMode {
@@ -49,7 +52,7 @@ pub struct HygieneConfig {
     pub egress_waivers: BTreeSet<(String, String)>,
     /// Audit-only property overrides keyed by (object type, property id).
     pub audit_only: BTreeSet<(String, String)>,
-    /// Additional intentional object distinctions keyed by either order of the type pair.
+    /// Additional intentional object or action distinctions keyed by either order of the pair.
     pub distinct_from: BTreeSet<(String, String)>,
     /// Field count above which an object is flagged.
     pub max_object_fields: usize,
@@ -84,6 +87,29 @@ pub struct HygieneReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Health score, counts by diagnostic code, and structural findings.
     pub health: OntologyHealthScore,
+}
+
+impl HygieneReport {
+    /// Whether this scan emitted no hygiene diagnostics and no structural health findings.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.diagnostics.is_empty() && self.health.findings.is_empty()
+    }
+
+    /// Serialize this report into the stable `norn-checker/ontology-hygiene@1` JSON envelope.
+    #[must_use]
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "format": HYGIENE_FORMAT,
+            "count": self.diagnostics.len(),
+            "diagnostics": self
+                .diagnostics
+                .iter()
+                .map(Diagnostic::to_json)
+                .collect::<Vec<_>>(),
+            "health": self.health.to_json_value(),
+        })
+    }
 }
 
 /// Analyze one ontology bundle without evaluating rules or contacting connectors.

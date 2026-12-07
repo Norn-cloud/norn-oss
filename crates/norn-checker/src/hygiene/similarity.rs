@@ -14,7 +14,7 @@ pub(super) fn check(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     objects(bundle, config, diagnostics);
-    actions(bundle, threshold(config.mutation_similarity), diagnostics);
+    actions(bundle, config, diagnostics);
     branches(bundle, threshold(config.branch_similarity), diagnostics);
 }
 
@@ -54,7 +54,7 @@ fn candidates<K: Ord>(
             for &(left, other) in posting.iter() {
                 let small = numeric_size(set.len().min(other.len()));
                 let large = numeric_size(set.len().max(other.len()));
-                if small < minimum * large || !seen.insert(left) {
+                if small / large < minimum || !seen.insert(left) {
                     continue;
                 }
                 let shared = set.intersection(other).count();
@@ -120,29 +120,77 @@ fn objects(bundle: &Bundle<'_>, config: &HygieneConfig, diagnostics: &mut Vec<Di
             else {
                 return;
             };
-            let distinct = |object: &JsonValue, other: &str| {
-                items(object, "distinctFrom").iter().any(|waiver| {
-                    string(waiver, "target") == Some(other)
-                        && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
-                })
-            };
+            let left_names = [left.name, left_doc.id];
+            let right_names = [right.name, right_doc.id];
             if left.name == right.name
-                || distinct(left.root, right.name)
-                || distinct(right.root, left.name)
-                || config
-                    .distinct_from
-                    .contains(&(left.name.to_owned(), right.name.to_owned()))
-                || config
-                    .distinct_from
-                    .contains(&(right.name.to_owned(), left.name.to_owned()))
+                || is_distinct_pair(
+                    left.root,
+                    &left_doc.payload,
+                    &left_names,
+                    right.root,
+                    &right_doc.payload,
+                    &right_names,
+                    &config.distinct_from,
+                )
             {
                 return;
             }
-            diagnostics.push(warning(left_doc.id, "NORN-HYGIENE-NEAR-DUPLICATE-OBJECT", left.path,
-            format!("Object types `{}` and `{}` (`{}`) share {:.0}% typed property overlap. Consider unifying them or using an ObjectTypeExtension.",
-                left.name, right.name, right_doc.id, score * 100.0)));
+            diagnostics.push(warning(
+                left_doc.id,
+                "NORN-HYGIENE-NEAR-DUPLICATE-OBJECT",
+                left.path,
+                format!(
+                    "Object types `{}` and `{}` (`{}`) share {:.0}% typed property overlap. \
+                     Consider unifying them or using an ObjectTypeExtension.",
+                    left.name,
+                    right.name,
+                    right_doc.id,
+                    score * 100.0
+                ),
+            ));
         },
     );
+}
+
+fn has_hygiene_waiver(container: &JsonValue, targets: &[&str]) -> bool {
+    get(container, "extensions")
+        .and_then(|ext| get(ext, "hygiene/1.0.0"))
+        .is_some_and(|hygiene| {
+            items(hygiene, "distinctFrom").iter().any(|waiver| {
+                string(waiver, "target").is_some_and(|target| targets.contains(&target))
+                    && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
+            })
+        })
+}
+
+fn has_distinct_waiver(root: &JsonValue, payload: &JsonValue, targets: &[&str]) -> bool {
+    let direct = items(root, "distinctFrom").iter().any(|waiver| {
+        string(waiver, "target").is_some_and(|target| targets.contains(&target))
+            && string(waiver, "reason").is_some_and(|reason| !reason.trim().is_empty())
+    });
+    direct || has_hygiene_waiver(root, targets) || has_hygiene_waiver(payload, targets)
+}
+
+fn is_distinct_pair(
+    left_root: &JsonValue,
+    left_payload: &JsonValue,
+    left_names: &[&str],
+    right_root: &JsonValue,
+    right_payload: &JsonValue,
+    right_names: &[&str],
+    configured: &BTreeSet<(String, String)>,
+) -> bool {
+    if has_distinct_waiver(left_root, left_payload, right_names)
+        || has_distinct_waiver(right_root, right_payload, left_names)
+    {
+        return true;
+    }
+    left_names.iter().any(|&left| {
+        right_names.iter().any(|&right| {
+            configured.contains(&(left.to_owned(), right.to_owned()))
+                || configured.contains(&(right.to_owned(), left.to_owned()))
+        })
+    })
 }
 
 fn property_type_key(declaration: &JsonValue) -> Option<String> {
@@ -168,7 +216,8 @@ fn property_type_key(declaration: &JsonValue) -> Option<String> {
     serde_json::to_string(&normalized).ok()
 }
 
-fn actions(bundle: &Bundle<'_>, minimum: f64, diagnostics: &mut Vec<Diagnostic>) {
+fn actions(bundle: &Bundle<'_>, config: &HygieneConfig, diagnostics: &mut Vec<Diagnostic>) {
+    let minimum = threshold(config.mutation_similarity);
     let objects = super::actions::objects(bundle);
     let mut targets = BTreeMap::<&str, Vec<_>>::new();
     for document in &bundle.documents {
@@ -191,6 +240,25 @@ fn actions(bundle: &Bundle<'_>, minimum: f64, diagnostics: &mut Vec<Diagnostic>)
             continue;
         }
         candidates(&features, minimum, |left, right, score| {
+            let (Some(left_doc), Some(right_doc)) = (documents.get(left), documents.get(right))
+            else {
+                return;
+            };
+            let left_names = [left_doc.id, left_doc.action_id().unwrap_or(left_doc.id)];
+            let right_names = [right_doc.id, right_doc.action_id().unwrap_or(right_doc.id)];
+            if left_doc.id == right_doc.id
+                || is_distinct_pair(
+                    &left_doc.payload,
+                    &left_doc.payload,
+                    &left_names,
+                    &right_doc.payload,
+                    &right_doc.payload,
+                    &right_names,
+                    &config.distinct_from,
+                )
+            {
+                return;
+            }
             for (weak, strong) in [(left, right), (right, left)] {
                 let (Some(weak_gates), Some(strong_gates), Some(weak), Some(strong)) = (
                     gates.get(weak),
@@ -208,9 +276,20 @@ fn actions(bundle: &Bundle<'_>, minimum: f64, diagnostics: &mut Vec<Diagnostic>)
                 if missing.is_empty() {
                     continue;
                 }
-                diagnostics.push(finding(weak.id, "NORN-HYGIENE-MISSING-GUARD", DiagnosticSeverity::Error,
-                    Span::pointer("/payload"), format!("Action `{}` overlaps `{}` on {:.0}% of mutation fields on `{target}` and omits {}",
-                        weak.action_id().unwrap_or(weak.id), strong.action_id().unwrap_or(strong.id), score * 100.0, missing.join(", "))));
+                diagnostics.push(finding(
+                    weak.id,
+                    "NORN-HYGIENE-MISSING-GUARD",
+                    DiagnosticSeverity::Error,
+                    Span::pointer("/payload"),
+                    format!(
+                        "Action `{}` overlaps `{}` on {:.0}% of mutation fields on `{target}` \
+                         and omits {}",
+                        weak.action_id().unwrap_or(weak.id),
+                        strong.action_id().unwrap_or(strong.id),
+                        score * 100.0,
+                        missing.join(", ")
+                    ),
+                ));
             }
         });
     }
@@ -308,7 +387,8 @@ fn branches(bundle: &Bundle<'_>, minimum: f64, diagnostics: &mut Vec<Diagnostic>
 
 fn report_branch_group(group: &[Branch<'_>], minimum: f64, diagnostics: &mut Vec<Diagnostic>) {
     let features: Vec<_> = group.iter().map(|branch| branch.tree.features()).collect();
-    candidates(&features, minimum / (2.0 - minimum), |left, right, _| {
+    let lower_bound = (minimum / (2.0 - minimum)).next_down().max(0.0);
+    candidates(&features, lower_bound, |left, right, _| {
         let (Some(left), Some(right)) = (group.get(left), group.get(right)) else {
             return;
         };

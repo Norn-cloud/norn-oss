@@ -1,9 +1,4 @@
-//! L1-CONSTITUTION-1 (decision 2026-11-29; #1450 item 9): the constitution
-//! concepts are generated from their kernel and IR contracts
-//! (`registry/core/src/constitution.rs`) and the committed artifacts are
-//! exactly that output. The test lives here because this is the lowest crate
-//! that sees both the kernel contracts and the checker.
-//!
+//! L1-CONSTITUTION-1: committed constitution artifacts match `registry/core/src/constitution.rs`.
 //! Regenerate with `NORN_CORE_UPDATE_GOLDENS=1`.
 
 #[allow(
@@ -14,63 +9,70 @@
 #[path = "../../../registry/core/src/constitution.rs"]
 mod generator;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use norn_checker::{EntityArtifactSetContext, check_artifact_set};
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::function::Digest;
+use norn_ir::{ArtifactEnvelope, PropertyTypeName, RuntimeValue};
+use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
+use norn_kernel::cell_host::JsonObject;
+use norn_kernel::constitution::{
+    CommitAttribution, ConstitutionError, EvidenceRef, ObservationTimeRoles, PhenomenonInterval,
+    PhenomenonTime, VerifiedDelegation,
+};
+use norn_kernel::snapshot_observe::ObservationEvent;
+use norn_kernel::{
+    CellCommit, CellHost, Command, CommitError, FactKey, FactMutation, FactVersion, FactWrite,
+    LogicalTime,
+};
+use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
 
+const MARKINGS_JSON: &str = r#"{"irVersion":"0.1","artifactId":"constitution.markings.entity","kind":"entity","namespace":"constitution","name":"Constitution markings","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.financial","label":"Financial PII","severity":"high","category":"pii.financial","mask":{"kind":"redacted"}},{"id":"pii.personal","label":"Personal PII","severity":"high","category":"pii.personal","mask":{"kind":"redacted"}},{"id":"pii.health","label":"Health PII","severity":"high","category":"pii.health","mask":{"kind":"redacted"}},{"id":"confidential.finance","label":"Confidential finance","severity":"high","category":"confidential.finance","mask":{"kind":"redacted"}}]}}"#;
+const BYPASS_DUALITY_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bypass_duality.law","kind":"law","namespace":"witness","name":"Bypass duality","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"lawVersion":"0.1","id":"witness.bypass_duality","owner":"witness","severity":"error","rationale":"attempt to except pinned REA duality law","provenance":{"source":"authoring_sdk","sourcePath":"witness.ts"},"subject":"core.DualityExchange","scope":{"root":{"kind":"entity","id":"core.DualityExchange"},"objectTypes":["core.DualityExchange"]},"modality":{"kind":"always"},"response":{"kind":"predicate","expression":"true"},"exceptions":[{"id":"witness.skip_duality","overrides":"core.DualityExchange.duality_transfers","condition":"true","rationale":"defeat attempt","source":{"artifactId":"witness.bypass_duality.law","pointer":"/payload/exceptions/0"}}]}}"#;
+const BAD_SITE_JSON: &str = r#"{"irVersion":"0.1","artifactId":"witness.bad_site.action","kind":"action","namespace":"witness","name":"Create invalid site","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"witness.bad_site","title":"Create invalid site","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"},"display_name":{"type":"string"},"latitude":{"type":"number"},"longitude":{"type":"number"},"accuracy_m":{"type":"number"}},"required":["site_code","display_name"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"site_code":{"type":"string"}},"required":["site_code"]},"writes":[{"entityKind":"location.Site","change":"created"}],"derive":[{"field":"latitude","expression":"95","inputRequired":false},{"field":"longitude","expression":"31","inputRequired":false},{"field":"accuracy_m","expression":"5","inputRequired":false}],"effectProgram":{"kind":"upsert_input_object","objectKind":"location.Site","entityArtifactId":"location.Site.entity","entityArtifactVersion":"0.1.0","objectIdField":"site_code","writeMode":{"kind":"create_only"}}}}"#;
+const MEMBERSHIP_TMPL: &str = r#"{"irVersion":"0.1","artifactId":"witness.membership.record.action","kind":"action","namespace":"witness","name":"Record membership","version":"0.1.0","lifecycle":"active","scope":{},"dependencies":[],"provenance":{"source":"system"},"payload":{"actionId":"witness.membership.record","title":"Record membership","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"role":{"type":"string"},"valid_from":{"type":"string"},"valid_to":{"type":"string"}},"required":["id","role"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}},"required":["id"]},"writes":[{"entityKind":"org.Membership","change":"created"},{"entityKind":"org.Membership","change":"modified"}],"derive":[],"effectProgram":{"kind":"upsert_input_object","objectKind":"org.Membership","entityArtifactId":"org.Membership.entity","entityArtifactVersion":"0.1.0","objectIdField":"id"}}}"#;
+const OBS_PROPS_JSON: &str = r#"[{"id":"observation_id","type":{"kind":"text"}},{"id":"source_system","type":{"kind":"text"}},{"id":"source_record","type":{"kind":"text"}},{"id":"phenomenon_time","type":{"kind":"json-ext"},"constraints":{"nullable":true}},{"id":"result_time","type":{"kind":"integer"},"constraints":{"nullable":true}},{"id":"knowledge_frontier","type":{"kind":"integer"},"constraints":{"nullable":true}}]"#;
+const CHANGE_PROPS_JSON: &str = r#"[{"id":"key","type":{"kind":"json-ext"}},{"id":"expected","type":{"kind":"integer"}},{"id":"mutation","type":{"kind":"json-ext"}}]"#;
+const NULL_ROLES_JSON: &str = r#"{"op":"observed_recreated","key":{"objectType":"t.O","key":"1"},"provenance":{"source":{"system":"S","record":"R"},"mappingVersion":"m@1","recordedAt":"2026-10-01T00:00:00Z"},"timeRoles":null}"#;
+
+fn root_rel(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
 fn core_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/core/artifacts")
+    root_rel("../../registry/core/artifacts")
 }
-
 fn pack_dir(pack: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registry/packs")
-        .join(pack)
-        .join("artifacts")
+    root_rel("../../registry/packs").join(pack).join("artifacts")
 }
-
 fn profile_dir(profile: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../registry/profiles")
-        .join(profile)
+    root_rel("../../registry/profiles").join(profile)
 }
-
 fn privacy_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry/privacy/artifacts")
+    root_rel("../../registry/privacy/artifacts")
 }
-
 #[track_caller]
 fn ok<T, E: std::fmt::Debug>(res: Result<T, E>) -> T {
     res.unwrap_or_else(|e| unreachable!("{e:?}"))
 }
-
-fn decode(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
-    values
-        .into_iter()
-        .map(|v| ok(serde_json::from_value(v)))
-        .collect()
+fn parse(raw: &str) -> Value {
+    ok(serde_json::from_str(raw))
 }
-
+fn decode(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
+    values.into_iter().map(|v| ok(serde_json::from_value(v))).collect()
+}
 fn check(base: Vec<Value>, candidates: Vec<Value>) -> Vec<String> {
     let registry = BTreeSet::<PropertyTypeName>::new();
-    check_artifact_set(
-        &decode(candidates),
-        &EntityArtifactSetContext {
-            registry: &registry,
-            base: &decode(base),
-            tenant: None,
-        },
-    )
-    .into_iter()
-    .filter(norn_checker::Diagnostic::is_error)
-    .map(|d| format!("{}|{}", d.code.as_str(), d.artifact_id.unwrap_or_default()))
-    .collect()
+    let base = decode(base);
+    let ctx = EntityArtifactSetContext { registry: &registry, base: &base, tenant: None };
+    check_artifact_set(&decode(candidates), &ctx)
+        .into_iter()
+        .filter(norn_checker::Diagnostic::is_error)
+        .map(|d| format!("{}|{}", d.code.as_str(), d.artifact_id.unwrap_or_default()))
+        .collect()
 }
-
 fn generated() -> Vec<Value> {
     generator::artifacts().into_iter().map(|(_, v)| v).collect()
 }
@@ -80,21 +82,16 @@ fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
     for (file, value) in generator::artifacts() {
         let path = core_dir().join(file);
         if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-            let committed: Option<Value> = fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| serde_json::from_str(&text).ok());
-            if committed.as_ref() != Some(&value) {
+            let cur: Option<Value> =
+                fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+            if cur.as_ref() != Some(&value) {
                 let text = serde_json::to_string_pretty(&value).expect("serializes");
                 fs::write(&path, format!("{text}\n")).expect("regenerate");
             }
         }
-        let text = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{file} is generated and committed: {error}"));
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file} committed: {e}"));
         let committed: Value = serde_json::from_str(&text).expect("committed JSON");
-        assert_eq!(
-            committed, value,
-            "{file} drifted from its contract; regenerate with NORN_CORE_UPDATE_GOLDENS=1"
-        );
+        assert_eq!(committed, value, "{file} drifted; regenerate with NORN_CORE_UPDATE_GOLDENS=1");
     }
 }
 
@@ -109,86 +106,36 @@ fn dir_json_paths(dir: &Path, exclude_file: &str) -> Vec<PathBuf> {
     paths.sort();
     paths
 }
-
-/// Every committed JSON artifact in `dir` except `exclude_file`.
 fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
     dir_json_paths(dir, exclude_file)
         .iter()
         .map(|p| ok(serde_json::from_str(&ok(fs::read_to_string(p)))))
         .collect()
 }
-
 fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     let path = dir.join(pin_file);
     if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-        ok(fs::write(
-            &path,
-            format!("{}\n", ok(serde_json::to_string_pretty(value))),
-        ));
+        ok(fs::write(&path, format!("{}\n", ok(serde_json::to_string_pretty(value)))));
     }
     let committed: Value = ok(serde_json::from_str(&ok(fs::read_to_string(&path))));
-    assert_eq!(
-        &committed,
-        value,
-        "{pin_file} drifted from {}; regenerate with NORN_CORE_UPDATE_GOLDENS=1",
-        dir.display()
-    );
+    assert_eq!(&committed, value, "{pin_file} drifted from {}", dir.display());
 }
 
-type PinSpec = (
-    PathBuf,
-    &'static str,
-    PathBuf,
-    &'static str,
-    fn(&[ArtifactEnvelope]) -> Value,
-);
+type PinSpec = (PathBuf, &'static str, PathBuf, &'static str, fn(&[ArtifactEnvelope]) -> Value);
 
-/// PROFILE-PIN-1: the generated profile pins cover exactly their committed artifacts.
 #[test]
 fn committed_core_profile_pins_every_core_artifact() {
+    use generator as g;
+    let same = |dir: PathBuf, file: &'static str, build: fn(&[ArtifactEnvelope]) -> Value| {
+        (dir.clone(), file, dir, file, build)
+    };
     let pins: [PinSpec; 6] = [
-        (
-            core_dir(),
-            generator::CORE_PROFILE_FILE,
-            core_dir(),
-            generator::CORE_PROFILE_FILE,
-            generator::core_profile,
-        ),
-        (
-            pack_dir("rea"),
-            generator::REA_PROFILE_FILE,
-            pack_dir("rea"),
-            generator::REA_PROFILE_FILE,
-            generator::rea_profile,
-        ),
-        (
-            pack_dir("place"),
-            generator::PLACE_PROFILE_FILE,
-            pack_dir("place"),
-            generator::PLACE_PROFILE_FILE,
-            generator::place_profile,
-        ),
-        (
-            pack_dir("time"),
-            generator::TIME_PROFILE_FILE,
-            pack_dir("time"),
-            generator::TIME_PROFILE_FILE,
-            generator::time_profile,
-        ),
-        (
-            profile_dir("roles"),
-            generator::ROLES_PROFILE_FILE,
-            pack_dir("org"),
-            "",
-            generator::roles_profile,
-        ),
-        (
-            profile_dir("lineage"),
-            generator::LINEAGE_PROFILE_FILE,
-            pack_dir("data"),
-            "",
-            generator::lineage_profile,
-        ),
+        same(core_dir(), g::CORE_PROFILE_FILE, g::core_profile),
+        same(pack_dir("rea"), g::REA_PROFILE_FILE, g::rea_profile),
+        same(pack_dir("place"), g::PLACE_PROFILE_FILE, g::place_profile),
+        same(pack_dir("time"), g::TIME_PROFILE_FILE, g::time_profile),
+        (profile_dir("roles"), g::ROLES_PROFILE_FILE, pack_dir("org"), "", g::roles_profile),
+        (profile_dir("lineage"), g::LINEAGE_PROFILE_FILE, pack_dir("data"), "", g::lineage_profile),
     ];
     for (pin_dir, pin_file, src_dir, exclude, build) in pins {
         assert_committed_pin(&pin_dir, pin_file, &build(&dir_members(&src_dir, exclude)));
@@ -201,62 +148,34 @@ fn load_dir_values(dir: &Path) -> Vec<Value> {
         .map(|p| ok(serde_json::from_str(&ok(fs::read_to_string(p)))))
         .collect()
 }
-
+fn privacy_base() -> Vec<Value> {
+    let mut base = load_dir_values(&privacy_dir());
+    base.push(parse(MARKINGS_JSON));
+    base
+}
 fn core_base() -> Vec<Value> {
     let mut base = privacy_base();
     base.extend(load_dir_values(&core_dir()));
     base
 }
-
 fn rea_base() -> Vec<Value> {
     let mut base = core_base();
     base.extend(load_dir_values(&pack_dir("rea")));
     base
 }
 
-fn privacy_base() -> Vec<Value> {
-    let mut base = load_dir_values(&privacy_dir());
-    let m = |id: &str, label: &str| json!({"id": id, "label": label, "severity": "high", "category": id, "mask": {"kind": "redacted"}});
-    base.push(json!({
-        "irVersion": "0.1", "artifactId": "constitution.markings.entity", "kind": "entity",
-        "namespace": "constitution", "name": "Constitution markings", "version": "0.1.0",
-        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": {"source": "system"},
-        "payload": { "entityVersion": "2.0", "markings": [
-            m("pii.financial", "Financial PII"),
-            m("pii.personal", "Personal PII"),
-            m("pii.health", "Health PII"),
-            m("confidential.finance", "Confidential finance")
-        ]}
-    }));
-    base
-}
-
-/// Domain-neutral L1 `registry/core` admits cleanly on its own (0 errors).
 #[test]
 fn registry_core_admits_standalone_with_zero_errors() {
     let errors = check(privacy_base(), load_dir_values(&core_dir()));
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "registry/core errors: {errors:#?}"
-    );
+    assert_eq!(errors, Vec::<String>::new(), "registry/core errors: {errors:#?}");
 }
 
-/// L2 REA profile (#1237, #1949): admits cleanly over domain-neutral core and
-/// exports duality, participation, and conversion laws via `rea.profile`.
 #[test]
 fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
     let rea = load_dir_values(&pack_dir("rea"));
     let errors = check(core_base(), rea.clone());
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "L2 REA profile errors: {errors:#?}"
-    );
-    let pin = rea
-        .iter()
-        .find(|v| v["artifactId"] == "rea.profile")
-        .expect("rea.profile");
+    assert_eq!(errors, Vec::<String>::new(), "L2 REA profile errors: {errors:#?}");
+    let pin = rea.iter().find(|v| v["artifactId"] == "rea.profile").expect("rea.profile");
     let exported: BTreeSet<&str> = pin["payload"]["extensions"]["norn.profile/1.0.0"]["laws"]
         .as_array()
         .expect("laws array")
@@ -274,41 +193,22 @@ fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
     }
 }
 
-fn bypass_duality_law() -> Value {
-    json!({
-        "irVersion": "0.1", "artifactId": "witness.bypass_duality.law", "kind": "law",
-        "namespace": "witness", "name": "Bypass duality", "version": "0.1.0",
-        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
-            "lawVersion": "0.1", "id": "witness.bypass_duality", "owner": "witness",
-            "severity": "error", "rationale": "attempt to except pinned REA duality law",
-            "provenance": { "source": "authoring_sdk", "sourcePath": "witness.ts" },
-            "subject": "core.DualityExchange",
-            "scope": { "root": { "kind": "entity", "id": "core.DualityExchange" }, "objectTypes": ["core.DualityExchange"] },
-            "modality": { "kind": "always" }, "response": { "kind": "predicate", "expression": "true" },
-            "exceptions": [{
-                "id": "witness.skip_duality", "overrides": "core.DualityExchange.duality_transfers",
-                "condition": "true", "rationale": "defeat attempt",
-                "source": { "artifactId": "witness.bypass_duality.law", "pointer": "/payload/exceptions/0" }
-            }]
-        }
-    })
-}
-
 #[test]
 fn rea_profile_enforces_duality_participation_and_conversion() {
     let base = rea_base();
-    let req_link = |id: &str, target: &str| json!({ "id": id, "target": target, "cardinality": { "to": "one", "from": "many", "required": true } });
+    let req_link = |id: &str, target: &str| {
+        let card = json!({"to": "one", "from": "many", "required": true});
+        json!({"id": id, "target": target, "cardinality": card})
+    };
     let entity = |name: &str, iface: &str, links: Vec<Value>| {
         json!({
             "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
             "namespace": "witness", "name": name, "version": "0.1.0", "lifecycle": "active",
-            "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-            "payload": { "entityVersion": "2.0", "objectType": {
+            "scope": {}, "dependencies": [], "provenance": {"source": "system"},
+            "payload": {"entityVersion": "2.0", "objectType": {
                 "name": name, "role": "happening", "implements": [iface],
-                "identity": [{ "name": "primary", "properties": ["id"] }],
-                "properties": [{ "id": "id", "type": { "kind": "text" } }],
-                "links": links
+                "identity": [{"name": "primary", "properties": ["id"]}],
+                "properties": [{"id": "id", "type": {"kind": "text"}}], "links": links
             }}
         })
     };
@@ -330,17 +230,10 @@ fn rea_profile_enforces_duality_participation_and_conversion() {
             req_link("output_event", "core.EconomicEvent"),
         ],
     );
-    assert_eq!(
-        check(base.clone(), vec![exchange, conversion]),
-        Vec::<String>::new()
-    );
-    let refused = check(base, vec![bypass_duality_law()]);
-    assert!(
-        refused
-            .iter()
-            .any(|l| l.starts_with(norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT)),
-        "{refused:#?}"
-    );
+    assert_eq!(check(base.clone(), vec![exchange, conversion]), Vec::<String>::new());
+    let refused = check(base, vec![parse(BYPASS_DUALITY_JSON)]);
+    let defeat = norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
+    assert!(refused.iter().any(|l| l.starts_with(defeat)), "{refused:#?}");
 }
 
 #[test]
@@ -349,36 +242,9 @@ fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
     let place = load_dir_values(&pack_dir("place"));
     assert_eq!(check(base.clone(), place.clone()), Vec::<String>::new());
     base.extend(place);
-    let bad_site_action = json!({
-        "irVersion": "0.1", "artifactId": "witness.bad_site.action", "kind": "action",
-        "namespace": "witness", "name": "Create invalid site", "version": "0.1.0",
-        "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-        "payload": {
-            "actionId": "witness.bad_site", "title": "Create invalid site",
-            "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
-            "inputSchema": {
-                "type": "object", "additionalProperties": false,
-                "properties": {
-                    "site_code": { "type": "string" }, "display_name": { "type": "string" },
-                    "latitude": { "type": "number" }, "longitude": { "type": "number" }, "accuracy_m": { "type": "number" }
-                },
-                "required": ["site_code", "display_name"]
-            },
-            "outputSchema": { "type": "object", "additionalProperties": false, "properties": { "site_code": { "type": "string" } }, "required": ["site_code"] },
-            "writes": [{ "entityKind": "location.Site", "change": "created" }],
-            "derive": [
-                { "field": "latitude", "expression": "95", "inputRequired": false },
-                { "field": "longitude", "expression": "31", "inputRequired": false },
-                { "field": "accuracy_m", "expression": "5", "inputRequired": false }
-            ],
-            "effectProgram": { "kind": "upsert_input_object", "objectKind": "location.Site", "entityArtifactId": "location.Site.entity", "entityArtifactVersion": "0.1.0", "objectIdField": "site_code", "writeMode": { "kind": "create_only" } }
-        }
-    });
-    assert!(refused_as_violation(&check(base, vec![bad_site_action])));
+    assert!(refused_as_violation(&check(base, vec![parse(BAD_SITE_JSON)])));
 }
 
-/// `artifact_id` from `values`, with `edit` applied and renamed into the
-/// `witness` namespace so it installs beside the original.
 #[allow(clippy::expect_used, clippy::indexing_slicing, reason = "test fixture")]
 fn witness_copy(values: &[Value], artifact_id: &str, edit: impl FnOnce(&mut Value)) -> Value {
     let mut copy = values
@@ -388,63 +254,39 @@ fn witness_copy(values: &[Value], artifact_id: &str, edit: impl FnOnce(&mut Valu
         .clone();
     copy["artifactId"] = json!(format!("witness.{artifact_id}"));
     copy["namespace"] = json!("witness");
-    copy["payload"]["actionId"] = json!(format!(
-        "witness.{}",
-        copy["payload"]["actionId"].as_str().unwrap_or_default()
-    ));
+    let act_id = copy["payload"]["actionId"].as_str().unwrap_or_default();
+    copy["payload"]["actionId"] = json!(format!("witness.{act_id}"));
     edit(&mut copy);
     copy
 }
-
 fn refused_as_violation(errors: &[String]) -> bool {
-    errors
-        .iter()
-        .any(|line| line.starts_with(norn_checker::core_preservation::codes::PRESERVATION_VIOLATED))
+    let code = norn_checker::core_preservation::codes::PRESERVATION_VIOLATED;
+    errors.iter().any(|line| line.starts_with(code))
 }
 
-/// The L2 Lineage profile (`registry/packs/data` pinned by
-/// `registry/profiles/lineage`, PROV-O / DCAT / DQV) admits over L1 core and
-/// the REA profile, and its pin protects `data.QualityFinding.non_empty_offending_path`:
-/// a copy of the pack's own `open` action admits while the path comes from
-/// its input, and is refused once it fixes the path to the empty string.
 #[test]
 fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
     let mut base = rea_base();
     let mut data = load_dir_values(&pack_dir("data"));
     data.extend(load_dir_values(&profile_dir("lineage")));
     let errors = check(base.clone(), data.clone());
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "L2 Lineage profile must admit over L1 core and REA: {errors:#?}"
-    );
+    assert_eq!(errors, Vec::<String>::new(), "L2 Lineage errors: {errors:#?}");
     base.extend(data.iter().cloned());
-
     let holds = witness_copy(&data, "data.quality_case.open.action", |_| {});
-    let errors = check(base.clone(), vec![holds]);
-    assert_eq!(
-        errors,
-        Vec::<String>::new(),
-        "an input path preserves the law: {errors:#?}"
-    );
-
+    assert_eq!(check(base.clone(), vec![holds]), Vec::<String>::new());
     let breaks = witness_copy(&data, "data.quality_case.open.action", |action| {
         let payload = &mut action["payload"];
-        if let Some(properties) = payload["inputSchema"]["properties"].as_object_mut() {
-            properties.remove("offending_path");
+        if let Some(props) = payload["inputSchema"]["properties"].as_object_mut() {
+            props.remove("offending_path");
         }
-        if let Some(required) = payload["inputSchema"]["required"].as_array_mut() {
-            required.retain(|field| field != "offending_path");
+        if let Some(req) = payload["inputSchema"]["required"].as_array_mut() {
+            req.retain(|field| field != "offending_path");
         }
-        payload["derive"] = json!([
-            { "field": "offending_path", "expression": "''", "inputRequired": false }
-        ]);
+        payload["derive"] =
+            parse(r#"[{"field":"offending_path","expression":"''","inputRequired":false}]"#);
     });
     let refused = check(base, vec![breaks]);
-    assert!(
-        refused_as_violation(&refused),
-        "a writer fixing an empty offending path must be refused: {refused:#?}"
-    );
+    assert!(refused_as_violation(&refused), "{refused:#?}");
 }
 
 #[test]
@@ -454,42 +296,23 @@ fn roles_profile_admits_over_core_and_enforces_membership_dates() {
     org.extend(load_dir_values(&profile_dir("roles")));
     assert_eq!(check(base.clone(), org.clone()), Vec::<String>::new());
     base.extend(org);
-    let membership = |derive: Value| {
-        json!({
-            "irVersion": "0.1", "artifactId": "witness.membership.record.action", "kind": "action",
-            "namespace": "witness", "name": "Record membership", "version": "0.1.0",
-            "lifecycle": "active", "scope": {}, "dependencies": [], "provenance": { "source": "system" },
-            "payload": {
-                "actionId": "witness.membership.record", "title": "Record membership",
-                "idempotent": true, "ledgered": true, "scopeRequired": ["orgId", "environmentId"],
-                "inputSchema": {
-                    "type": "object", "additionalProperties": false,
-                    "properties": { "id": { "type": "string" }, "role": { "type": "string" }, "valid_from": { "type": "string" }, "valid_to": { "type": "string" } },
-                    "required": ["id", "role"]
-                },
-                "outputSchema": { "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" } }, "required": ["id"] },
-                "writes": [{ "entityKind": "org.Membership", "change": "created" }, { "entityKind": "org.Membership", "change": "modified" }],
-                "derive": derive,
-                "effectProgram": { "kind": "upsert_input_object", "objectKind": "org.Membership", "entityArtifactId": "org.Membership.entity", "entityArtifactVersion": "0.1.0", "objectIdField": "id" }
-            }
-        })
+    let membership = |from: &str, to: &str| {
+        let mut doc = parse(MEMBERSHIP_TMPL);
+        doc["payload"]["derive"] = json!([
+            {"field": "valid_from", "expression": from, "inputRequired": false},
+            {"field": "valid_to", "expression": to, "inputRequired": false}
+        ]);
+        doc
     };
-    let ordered = membership(json!([
-        { "field": "valid_from", "expression": "'2026-01-01'", "inputRequired": false },
-        { "field": "valid_to", "expression": "'2026-12-31'", "inputRequired": false }
-    ]));
+    let ordered = membership("'2026-01-01'", "'2026-12-31'");
     assert_eq!(check(base.clone(), vec![ordered]), Vec::<String>::new());
-    let reversed = membership(json!([
-        { "field": "valid_from", "expression": "'2026-12-31'", "inputRequired": false },
-        { "field": "valid_to", "expression": "'2026-01-01'", "inputRequired": false }
-    ]));
+    let reversed = membership("'2026-12-31'", "'2026-01-01'");
     assert!(refused_as_violation(&check(base, vec![reversed])));
 }
 
 #[test]
 fn constitution_concepts_admit_on_their_own() {
-    let errors = check(Vec::new(), generated());
-    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(check(Vec::new(), generated()), Vec::<String>::new());
 }
 
 fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
@@ -497,97 +320,52 @@ fn implementing(name: &str, interfaces: &[&str], properties: &Value) -> Value {
         "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
         "namespace": "witness", "name": name, "version": "0.1.0", "lifecycle": "active",
         "scope": {}, "dependencies": [],
-        "provenance": { "source": "system", "sourcePath": "crates/norn-cell/tests/constitution.rs" },
-        "payload": { "entityVersion": "2.0", "objectType": {
+        "provenance": {"source": "system", "sourcePath": "crates/norn-cell/tests/constitution.rs"},
+        "payload": {"entityVersion": "2.0", "objectType": {
             "name": name, "role": "happening", "implements": interfaces,
-            "identity": [{ "name": "primary", "properties": ["observation_id"] }],
+            "identity": [{"name": "primary", "properties": ["observation_id"]}],
             "properties": properties
         }}
     })
 }
 
-/// C1 joint witness: Observation admits; Observation + Change is refused.
 #[test]
 fn c1_observation_is_never_a_change() {
-    let text = json!({ "kind": "text" });
-    let nullable = json!({ "nullable": true });
-    let props = json!([
-        { "id": "observation_id", "type": text },
-        { "id": "source_system", "type": text },
-        { "id": "source_record", "type": text },
-        { "id": "phenomenon_time", "type": { "kind": "json-ext" }, "constraints": nullable },
-        { "id": "result_time", "type": { "kind": "integer" }, "constraints": nullable },
-        { "id": "knowledge_frontier", "type": { "kind": "integer" }, "constraints": nullable },
-    ]);
-    let ok = implementing("witness.Reading", &["core.Observation"], &props);
-    assert_eq!(check(generated(), vec![ok]), Vec::<String>::new());
+    let props = parse(OBS_PROPS_JSON);
+    let ok_ent = implementing("witness.Reading", &["core.Observation"], &props);
+    assert_eq!(check(generated(), vec![ok_ent]), Vec::<String>::new());
     let mut both = props;
-    both.as_array_mut().expect("properties").extend([
-        json!({ "id": "key", "type": { "kind": "json-ext" } }),
-        json!({ "id": "expected", "type": { "kind": "integer" } }),
-        json!({ "id": "mutation", "type": { "kind": "json-ext" } }),
-    ]);
-    let bad = implementing(
-        "witness.Reading",
-        &["core.Observation", "core.Change"],
-        &both,
-    );
+    let extra = parse(CHANGE_PROPS_JSON).as_array().expect("extra").clone();
+    both.as_array_mut().expect("properties").extend(extra);
+    let bad = implementing("witness.Reading", &["core.Observation", "core.Change"], &both);
     let refused = check(generated(), vec![bad]);
-    assert!(
-        refused
-            .iter()
-            .any(|l| l.starts_with(norn_checker::interfaces::codes::DISJOINT_VIOLATION)),
-        "{refused:#?}"
-    );
+    let code = norn_checker::interfaces::codes::DISJOINT_VIOLATION;
+    assert!(refused.iter().any(|l| l.starts_with(code)), "{refused:#?}");
 }
 
-/// C7 joint witness: a correction advances the fact version monotonically and a
-/// deletion leaves a tombstone so superseded versions can never be overwritten
-/// or erased.
 #[test]
 fn c7_supersede_never_erase() {
-    use norn_ir::RuntimeValue;
-    use norn_kernel::cell_host::JsonObject;
-    use norn_kernel::{
-        CellCommit, CellHost, Command, CommitError, FactKey, FactMutation, FactVersion, FactWrite,
-    };
-    use norn_testkit::cell_host::MemoryCell;
-
-    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
-        c.payload.clone()
-    });
+    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(
+        |c: &Command<JsonObject>| c.payload.clone(),
+    );
     let key = FactKey::new("witness.Record", "rec-1");
-    let put = |expected: FactVersion, rev: &str| CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected,
-            mutation: FactMutation::Put {
-                values: JsonObject::from([(
-                    "rev".to_owned(),
-                    RuntimeValue::String(rev.to_owned()),
-                )]),
-            },
-        }],
-        ..CellCommit::empty()
+    let put = |expected: FactVersion, rev: &str| {
+        let values = JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
+        CellCommit {
+            writes: vec![FactWrite {
+                key: key.clone(),
+                expected,
+                mutation: FactMutation::Put { values },
+            }],
+            ..CellCommit::empty()
+        }
     };
-    let v1 = cell
-        .commit(put(FactVersion::ABSENT, "v1"))
-        .expect("v1")
-        .written[0]
-        .version;
+    let v1 = cell.commit(put(FactVersion::ABSENT, "v1")).expect("v1").written[0].version;
     let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
     assert!(v2 > v1, "superseding correction must advance version");
-    assert!(matches!(
-        cell.commit(put(v1, "overwrite-v1")),
-        Err(CommitError::Conflict { .. })
-    ));
-
+    assert!(matches!(cell.commit(put(v1, "overwrite-v1")), Err(CommitError::Conflict { .. })));
     let del = CellCommit {
-        writes: vec![FactWrite {
-            key: key.clone(),
-            expected: v2,
-            mutation: FactMutation::Delete,
-        }],
+        writes: vec![FactWrite { key: key.clone(), expected: v2, mutation: FactMutation::Delete }],
         ..CellCommit::empty()
     };
     let v3 = cell.commit(del).expect("delete tombstone").written[0].version;
@@ -596,21 +374,11 @@ fn c7_supersede_never_erase() {
         cell.commit(put(FactVersion::ABSENT, "erased")),
         Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
     ));
-    assert!(matches!(
-        cell.commit(put(v3, "reused")),
-        Err(CommitError::IdentityReuse)
-    ));
+    assert!(matches!(cell.commit(put(v3, "reused")), Err(CommitError::IdentityReuse)));
 }
 
-/// C2 joint witness: separate phenomenon/result/knowledge-frontier times admit
-/// (including future forecast targets); improper intervals and null timeRoles refuse.
 #[test]
 fn c2_time_roles_stay_separate_and_allow_forecasts() {
-    use norn_kernel::LogicalTime;
-    use norn_kernel::constitution::{
-        ConstitutionError, ObservationTimeRoles, PhenomenonInterval, PhenomenonTime,
-    };
-    use norn_kernel::snapshot_observe::ObservationEvent;
     let at = LogicalTime::from_millis;
     let forecast = ObservationTimeRoles::new(PhenomenonTime::Instant(at(900)), at(100), at(200));
     let span = PhenomenonInterval::new(at(10), at(20)).expect("proper interval");
@@ -620,38 +388,26 @@ fn c2_time_roles_stay_separate_and_allow_forecasts() {
     assert_eq!((span.start(), span.end()), (at(10), at(20)));
     assert_eq!(
         PhenomenonInterval::new(at(20), at(10)),
-        Err(ConstitutionError::ImproperInterval {
-            start: at(20),
-            end: at(10)
-        })
+        Err(ConstitutionError::ImproperInterval { start: at(20), end: at(10) })
     );
     assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
-    let null_roles = r#"{"op":"observed_recreated","key":{"objectType":"t.O","key":"1"},"provenance":{"source":{"system":"S","record":"R"},"mappingVersion":"m@1","recordedAt":"2026-10-01T00:00:00Z"},"timeRoles":null}"#;
-    assert!(serde_json::from_str::<ObservationEvent>(null_roles).is_err());
+    assert!(serde_json::from_str::<ObservationEvent>(NULL_ROLES_JSON).is_err());
 }
 
-/// C3 joint witness: verified direct attribution admits; unverified Biscuit
-/// delegation and malformed accountable delegator refuse.
 #[test]
 fn c3_commit_attribution_requires_verified_delegation() {
-    use norn_kernel::authz::{ActorKind, Delegation, VerifiedPrincipal};
-    use norn_kernel::constitution::{CommitAttribution, ConstitutionError, VerifiedDelegation};
     let principal = VerifiedPrincipal::new(
         "agent:planner",
         ActorKind::Agent,
         Some("s-1".into()),
         Vec::new(),
-        std::collections::BTreeMap::new(),
+        BTreeMap::new(),
     );
     let direct = VerifiedDelegation::try_from(&Delegation::Direct).expect("direct");
     let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
     assert_eq!(
         (attr.principal(), attr.actor_kind(), attr.delegation()),
-        (
-            "agent:planner",
-            ActorKind::Agent,
-            VerifiedDelegation::Direct
-        )
+        ("agent:planner", ActorKind::Agent, VerifiedDelegation::Direct)
     );
     assert_eq!(
         VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
@@ -663,32 +419,16 @@ fn c3_commit_attribution_requires_verified_delegation() {
     );
 }
 
-/// C4 joint witness: foreign evidence bound to issuer, source version, digest
-/// and acceptance frontier admits; missing issuer/version or bad digest refuse.
 #[test]
 fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
-    use norn_ir::function::Digest;
-    use norn_kernel::LogicalTime;
-    use norn_kernel::constitution::{ConstitutionError, EvidenceRef};
     let good = Digest::from_hex(&"ab".repeat(32));
-    let ev =
-        EvidenceRef::new("bank", "v1", good.clone(), LogicalTime::from_millis(10)).expect("ok");
+    let (t1, t10) = (LogicalTime::from_millis(1), LogicalTime::from_millis(10));
+    let ev = EvidenceRef::new("bank", "v1", good.clone(), t10).expect("ok");
     assert_eq!((ev.issuer(), ev.source_version()), ("bank", "v1"));
-    assert_eq!(
-        EvidenceRef::new("", "v1", good.clone(), LogicalTime::from_millis(1)),
-        Err(ConstitutionError::EmptyIssuer)
-    );
-    assert_eq!(
-        EvidenceRef::new("bank", "", good, LogicalTime::from_millis(1)),
-        Err(ConstitutionError::EmptySourceVersion)
-    );
+    assert_eq!(EvidenceRef::new("", "v1", good.clone(), t1), Err(ConstitutionError::EmptyIssuer));
+    assert_eq!(EvidenceRef::new("bank", "", good, t1), Err(ConstitutionError::EmptySourceVersion));
     assert!(matches!(
-        EvidenceRef::new(
-            "bank",
-            "v1",
-            Digest("bad".into()),
-            LogicalTime::from_millis(1)
-        ),
+        EvidenceRef::new("bank", "v1", Digest("bad".into()), t1),
         Err(ConstitutionError::MalformedDigest(_))
     ));
 }

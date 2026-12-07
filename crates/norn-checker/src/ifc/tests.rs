@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use norn_ir::ArtifactEnvelope;
 use serde_json::{Value, json};
 
-use super::check;
+use super::{DECLASSIFICATION_SLOT, check};
 use crate::entity_scopes::ScopedViews;
 
 const DOSSIER: &str = include_str!(
@@ -95,4 +95,82 @@ fn flow_branch_pc_reaches_a_downstream_output() {
         }
     });
     assert_eq!(run(rule), ["/payload/graph/nodes/3"]);
+}
+
+#[test]
+fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
+    let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
+    let payload = action
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("action root");
+    payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
+    payload.insert("ledgerCategory".into(), json!("ifc.declassification"));
+    payload.insert(
+        "derive".into(),
+        json!([
+            {"field":"alpha_note","expression":"(slice.dossier.alpha_brief)"},
+            {"field":"summary","expression":"input.alpha_note"}
+        ]),
+    );
+    let contract = json!({
+        "justification": "Reviewed summary omits raw alpha brief",
+        "rules": [{"sink": "/payload/derive/1", "fromMarkings": ["compartment.alpha"]}]
+    });
+    payload.insert("extensions".into(), json!({ DECLASSIFICATION_SLOT: contract }));
+    assert_eq!(run(action.clone()), Vec::<String>::new());
+
+    let mut unaudited = action.clone();
+    unaudited
+        .pointer_mut("/payload")
+        .and_then(Value::as_object_mut)
+        .expect("root")
+        .remove("ledgerCategory");
+    assert_eq!(
+        run(unaudited),
+        ["/payload/derive/1", "/payload/ledgerCategory"]
+    );
+
+    let mut residual = action.clone();
+    residual
+        .pointer_mut("/payload/derive/1")
+        .and_then(Value::as_object_mut)
+        .expect("derive")
+        .insert(
+            "expression".into(),
+            json!("input.alpha_note + slice.dossier.beta_brief"),
+        );
+    assert_eq!(run(residual), ["/payload/derive/1"]);
+
+    let mut implicit_pc = action;
+    let pc_payload = implicit_pc
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("root");
+    pc_payload.insert(
+        "preconditions".into(),
+        json!(["slice.dossier.alpha_brief != ''"]),
+    );
+    pc_payload.insert(
+        "commands".into(),
+        json!([{
+            "connector": "example",
+            "operation": "create",
+            "doctype": "Dispatch",
+            "fields": {"name": "'ok'"}
+        }]),
+    );
+    pc_payload.insert(
+        "extensions".into(),
+        json!({
+            DECLASSIFICATION_SLOT: {
+                "justification": "Attempted pc waiver",
+                "rules": [
+                    {"sink": "/payload/derive/1", "fromMarkings": ["compartment.alpha"]},
+                    {"sink": "/payload/commands/0", "fromMarkings": ["compartment.alpha"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
 }

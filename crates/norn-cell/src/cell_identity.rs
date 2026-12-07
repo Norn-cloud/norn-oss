@@ -206,15 +206,7 @@ fn verify_record_names(
             reason: "retained journal record disappeared during admission".to_owned(),
         }
     })?;
-    let retained = from_bindings(&record.bindings)?;
-    if retained.as_ref() != current {
-        return Err(CellError::BindingMismatch {
-            key: KEY.to_owned(),
-            expected: current.map_or_else(String::new, |id| id.as_str().to_owned()),
-            found: retained.map_or_else(String::new, String::from),
-        });
-    }
-    Ok(())
+    check_export_record_identity(&record, current)
 }
 
 pub(crate) fn generate(engine: &impl SqlEngine) -> Result<CellId, CellError> {

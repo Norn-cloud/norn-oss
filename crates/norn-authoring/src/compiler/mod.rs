@@ -19,6 +19,7 @@ mod def_decision_cb;
 mod def_decisions;
 mod def_entities;
 mod def_expr_helpers;
+mod def_extensions;
 mod def_fields;
 mod def_helpers;
 mod def_laws;

@@ -50,6 +50,7 @@ const ACTION_ALLOWED: &[&str] = &[
     "access",
     "fromCaller",
     "independentOf",
+    "distinctFrom",
     "interval",
     "label",
     "localizedDescription",
@@ -218,7 +219,8 @@ impl DefinitionCompiler<'_> {
         let Some(effect_node) = members.get("effect") else {
             return Ok(None);
         };
-        let (eff, row_ops_field) = self.compile_action_effect(checker, expansion, effect_node)?;
+        let (eff, row_ops_field) =
+            self.compile_action_effect(checker, expansion, effect_node, members)?;
         if let Some(field_name) = row_ops_field {
             let is_array = matches!(
                 input_schema.properties.get(&field_name),
@@ -237,14 +239,13 @@ impl DefinitionCompiler<'_> {
                 .properties
                 .insert(field_name, ValueSchema::array(ValueSchema::json_value()));
             let eff_members = self.record(checker, effect_node)?;
-            let parent = self.referenced(
-                checker,
-                Self::member(&eff_members, "type", effect_node)?,
-                OBJECT_TYPES,
-                "a Norn.type definition",
-            )?;
-            let mut seen = HashSet::new();
-            self.collect_owned_child_deps(checker, parent, &mut seen, extra_deps)?;
+            let target_node = Self::member(&eff_members, "type", effect_node)?;
+            if let Ok(parent) =
+                self.referenced(checker, target_node, OBJECT_TYPES, "a Norn.type definition")
+            {
+                let mut seen = HashSet::new();
+                self.collect_owned_child_deps(checker, parent, &mut seen, extra_deps)?;
+            }
         }
         Ok(Some(eff))
     }
@@ -432,7 +433,46 @@ impl DefinitionCompiler<'_> {
                 self.compile_action_interval(checker, interval)?,
             );
         }
+        if let Some(waivers_node) = spec.members.get("distinctFrom") {
+            let waivers = self.compile_action_distinct_from_waivers(checker, waivers_node)?;
+            if !waivers.is_empty() {
+                let mut structural = Map::new();
+                structural.insert("distinctFrom".to_owned(), Value::Array(waivers));
+                let mut extensions = Map::new();
+                extensions.insert("norn.structural/1".to_owned(), Value::Object(structural));
+                payload.insert("extensions".to_owned(), Value::Object(extensions));
+            }
+        }
         Ok(Value::Object(payload))
+    }
+
+    fn compile_action_distinct_from_waivers(
+        &self,
+        checker: &mut Checker,
+        waivers_node: P<Node>,
+    ) -> Result<Vec<Value>, CompileError> {
+        let mut waivers = Vec::new();
+        for item in self.list(checker, waivers_node)? {
+            let m =
+                self.closed_record(checker, item, &["target", "reason"], &["target", "reason"])?;
+            let reason_node = Self::member(&m, "reason", item)?;
+            let reason = self.string(checker, reason_node)?;
+            if reason.trim().is_empty() {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "distinctFrom waiver reason must be non-empty",
+                    reason_node,
+                ));
+            }
+            let mut obj = Map::new();
+            obj.insert(
+                "target".to_owned(),
+                Value::String(self.action_id(checker, Self::member(&m, "target", item)?)?),
+            );
+            obj.insert("reason".to_owned(), Value::String(reason));
+            waivers.push(Value::Object(obj));
+        }
+        Ok(waivers)
     }
 
     fn compile_action_interval(

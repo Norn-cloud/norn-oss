@@ -8,6 +8,7 @@ use super::ClassificationLabel;
 use super::analysis::{
     Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels,
 };
+use super::declassify;
 use crate::Diagnostic;
 use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
 
@@ -19,6 +20,7 @@ pub(super) fn check(
     catalog: &EffectiveCatalog,
     markings: &Markings,
 ) -> Vec<Diagnostic> {
+    let declassifications = declassify::validate(artifact, action, markings);
     let mut analysis = ActionAnalysis {
         catalog,
         markings,
@@ -36,7 +38,9 @@ pub(super) fn check(
     }
     analysis.local_effect();
     analysis.outbound_effects();
-    analysis.flow.findings(artifact, markings)
+    analysis
+        .flow
+        .findings_with_declassifications(artifact, markings, declassifications)
 }
 
 struct ActionAnalysis<'a> {
@@ -143,7 +147,7 @@ impl ActionAnalysis<'_> {
                     object,
                     target.object_id_field,
                 ) {
-                    self.flow.edge(PC, "/payload/effectProgram");
+                    self.flow.pc_edge(PC, "/payload/effectProgram");
                     self.flow.sink(
                         "/payload/effectProgram".into(),
                         occurrence.clone(),
@@ -183,7 +187,7 @@ impl ActionAnalysis<'_> {
                 {
                     self.flow.seed(PC, guards_labels(&step.guards, object));
                 }
-                self.flow.edge(PC, pointer);
+                self.flow.pc_edge(PC, pointer);
                 self.flow.sink(
                     pointer.into(),
                     property_label(lifecycle.as_str()),
@@ -197,7 +201,7 @@ impl ActionAnalysis<'_> {
                         field.as_str(),
                     ])
                     .pointer;
-                    self.flow.edge(PC, &pointer);
+                    self.flow.pc_edge(PC, &pointer);
                     if let Some(source) = self.inputs.get(input.as_str()) {
                         self.flow.edge(source, &pointer);
                     }
@@ -212,7 +216,7 @@ impl ActionAnalysis<'_> {
                 let pointer = "/payload/effectProgram";
                 let occurrence =
                     lattice(self.markings, object.markings.iter().cloned()).unwrap_or_default();
-                self.flow.edge(PC, pointer);
+                self.flow.pc_edge(PC, pointer);
                 for source in self.inputs.values() {
                     self.flow.edge(source, pointer);
                 }
@@ -253,7 +257,7 @@ impl ActionAnalysis<'_> {
     }
 
     fn public_sink(&mut self, pointer: String, description: &'static str) {
-        self.flow.edge(PC, &pointer);
+        self.flow.pc_edge(PC, &pointer);
         self.flow
             .sink(pointer, ClassificationLabel::default(), description);
     }

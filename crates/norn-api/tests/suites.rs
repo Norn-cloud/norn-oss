@@ -31,7 +31,9 @@ mod catalog_counts;
 
 #[path = "compartmented_disclosure.rs"]
 mod compartmented_disclosure;
-
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "concurrency_exhaustive.rs"]
+mod concurrency_exhaustive;
 #[path = "feed_mode_patch.rs"]
 mod feed_mode_patch;
 #[path = "host_perimeter.rs"]

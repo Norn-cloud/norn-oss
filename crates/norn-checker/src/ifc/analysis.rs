@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::{ArtifactEnvelope, MarkingId, MarkingIr, SliceDeclaration, ZenExpression};
 
 use super::ClassificationLabel;
+use super::declassify::ValidatedDeclassifications;
 use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
 use crate::{Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, Span};
 
@@ -14,6 +15,7 @@ const UNKNOWN: &str = "norn.unknown-lineage";
 pub(super) struct Dependencies {
     seeds: BTreeSet<(String, MarkingId)>,
     edges: BTreeSet<(String, String)>,
+    pc_edges: BTreeSet<(String, String)>,
     sinks: BTreeMap<String, (ClassificationLabel, &'static str)>,
 }
 
@@ -25,6 +27,10 @@ impl Dependencies {
 
     pub(super) fn edge(&mut self, from: &str, to: &str) {
         self.edges.insert((from.to_owned(), to.to_owned()));
+    }
+
+    pub(super) fn pc_edge(&mut self, from: &str, to: &str) {
+        self.pc_edges.insert((from.to_owned(), to.to_owned()));
     }
 
     pub(super) fn sink(
@@ -41,8 +47,33 @@ impl Dependencies {
         artifact: &ArtifactEnvelope,
         markings: &Markings,
     ) -> Vec<Diagnostic> {
+        self.findings_with_declassifications(
+            artifact,
+            markings,
+            ValidatedDeclassifications::default(),
+        )
+    }
+
+    pub(super) fn findings_with_declassifications(
+        self,
+        artifact: &ArtifactEnvelope,
+        markings: &Markings,
+        declassifications: ValidatedDeclassifications,
+    ) -> Vec<Diagnostic> {
+        let mut out = declassifications.diagnostics;
+        for (sink, release) in &declassifications.by_sink {
+            if !self.sinks.contains_key(sink) {
+                out.push(finding(
+                    artifact,
+                    &release.pointer,
+                    format!(
+                        "Declassification rule targets `{sink}`, which is not an analyzed sink."
+                    ),
+                ));
+            }
+        }
         if self.seeds.is_empty() || self.sinks.is_empty() {
-            return Vec::new();
+            return out;
         }
         let propagated = norn_datalog::dataflow::propagate(
             self.seeds
@@ -54,31 +85,107 @@ impl Dependencies {
             norn_datalog::ExecBudget::default(),
         );
         let Ok(propagated) = propagated else {
-            return vec![finding(
+            out.push(finding(
                 artifact,
                 "/payload",
                 "Information-flow analysis exceeded its evaluation budget".to_owned(),
-            )];
+            ));
+            return out;
         };
-        self.sinks.into_iter().filter_map(|(pointer, (destination, description))| {
-            let origins = propagated.get(&pointer)?;
-            let source = lattice(markings, origins.iter().cloned().map(MarkingId));
-            if source.is_some_and(|label| label.flows_to(&destination)) {
-                return None;
+        for (pointer, (destination, description)) in self.sinks {
+            let mut pc_origins = BTreeSet::new();
+            for (pc_node, sink) in &self.pc_edges {
+                if sink == &pointer
+                    && let Some(labels) = propagated.get(pc_node)
+                {
+                    pc_origins.extend(labels.iter().cloned());
+                }
             }
-            Some(finding(
+            let explicit_origins = propagated.get(&pointer).cloned().unwrap_or_default();
+            if let Some(diagnostic) = evaluate_sink(
                 artifact,
-                &pointer,
-                format!(
-                    "{description} is influenced by protected markings [{}]. Preserve their classification at the destination or remove the protected dependency.",
-                    origins.iter().cloned().collect::<Vec<_>>().join(", ")
-                ),
-            ))
-        }).collect()
+                markings,
+                (&pointer, &destination, description),
+                (explicit_origins, pc_origins),
+                declassifications.by_sink.get(&pointer),
+            ) {
+                out.push(diagnostic);
+            }
+        }
+        out
     }
 }
 
-fn finding(artifact: &ArtifactEnvelope, pointer: &str, message: String) -> Diagnostic {
+fn evaluate_sink(
+    artifact: &ArtifactEnvelope,
+    markings: &Markings,
+    (pointer, destination, description): (&str, &ClassificationLabel, &'static str),
+    (explicit_origins, pc_origins): (BTreeSet<String>, BTreeSet<String>),
+    release: Option<&super::declassify::ApprovedSinkRelease>,
+) -> Option<Diagnostic> {
+    if let Some(release) = release {
+        if !pc_origins.is_empty()
+            && !lattice(markings, pc_origins.iter().cloned().map(MarkingId))
+                .is_some_and(|label| label.flows_to(destination))
+        {
+            let listed = pc_origins.into_iter().collect::<Vec<_>>().join(", ");
+            return Some(finding(
+                artifact,
+                pointer,
+                format!(
+                    "{description} has an implicit control-flow dependency on protected \
+                     markings [{listed}], which cannot be declassified."
+                ),
+            ));
+        }
+        if !release.target.flows_to(destination) {
+            return Some(finding(
+                artifact,
+                &release.pointer,
+                format!("Declassification target for `{pointer}` exceeds the sink label."),
+            ));
+        }
+        let residual: BTreeSet<_> = explicit_origins
+            .difference(&release.released)
+            .cloned()
+            .collect();
+        if !residual.is_empty()
+            && !lattice(markings, residual.iter().cloned().map(MarkingId))
+                .is_some_and(|label| label.flows_to(destination))
+        {
+            let listed = residual.into_iter().collect::<Vec<_>>().join(", ");
+            return Some(finding(
+                artifact,
+                pointer,
+                format!(
+                    "{description} is influenced by undeclassified protected markings \
+                     [{listed}]. Preserve their classification or declare their release."
+                ),
+            ));
+        }
+        return None;
+    }
+    let mut origins = explicit_origins;
+    origins.extend(pc_origins);
+    if origins.is_empty() {
+        return None;
+    }
+    let source = lattice(markings, origins.iter().cloned().map(MarkingId));
+    if source.is_some_and(|label| label.flows_to(destination)) {
+        return None;
+    }
+    let listed = origins.into_iter().collect::<Vec<_>>().join(", ");
+    Some(finding(
+        artifact,
+        pointer,
+        format!(
+            "{description} is influenced by protected markings [{listed}]. Preserve \
+             their classification at the destination or remove the protected dependency."
+        ),
+    ))
+}
+
+pub(super) fn finding(artifact: &ArtifactEnvelope, pointer: &str, message: String) -> Diagnostic {
     Diagnostic {
         code: DiagnosticCode::new("verification.analysis.refused"),
         severity: DiagnosticSeverity::Error,

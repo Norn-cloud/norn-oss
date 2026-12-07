@@ -80,11 +80,25 @@ pub(crate) fn boot_local_cell_bounded(
     app_pack: Option<&PackInput>,
     boundary_root: Option<&Path>,
 ) -> Result<ScenarioCell, BootFailure> {
+    boot_local_cell_with_seeds(org, env, clock_ms, base_paths, app_pack, boundary_root, &[])
+}
+
+/// Boot an isolated in-memory [`ScenarioCell`] with synthesized governed seed
+/// actions for any declarative `seed` scenario steps.
+pub(super) fn boot_local_cell_with_seeds(
+    org: &str,
+    env: &str,
+    clock_ms: Option<u64>,
+    base_paths: &[PathBuf],
+    app_pack: Option<&PackInput>,
+    boundary_root: Option<&Path>,
+    seed_targets: &[scenario::seed::SeedTargetKey],
+) -> Result<ScenarioCell, BootFailure> {
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
     let _stage = crate::cache::stage("scenario_setup");
     let start_ms = scenario_start_ms(clock_ms);
-    let snapshot = scenario_snapshot(org, env, start_ms, &loaded);
-    open_scenario_cell(org, env, start_ms, &loaded, snapshot.as_ref())
+    let snapshot = scenario_snapshot(org, env, start_ms, &loaded, seed_targets);
+    open_scenario_cell(org, env, start_ms, &loaded, seed_targets, snapshot.as_ref())
 }
 
 fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
@@ -96,6 +110,7 @@ fn scenario_snapshot(
     env: &str,
     start_ms: u64,
     loaded: &LoadedPacks,
+    seed_targets: &[scenario::seed::SeedTargetKey],
 ) -> Option<crate::cache::SnapshotEntry> {
     use crate::cache::{self, SnapshotEntry, sha256_hex};
 
@@ -122,10 +137,25 @@ fn scenario_snapshot(
             )
         })
         .collect();
-    SnapshotEntry::new(
-        "scenario_cell",
-        (org, env, start_ms, base_hashes, app_hashes, question_hashes),
-    )
+    if seed_targets.is_empty() {
+        SnapshotEntry::new(
+            "scenario_cell",
+            (org, env, start_ms, base_hashes, app_hashes, question_hashes),
+        )
+    } else {
+        SnapshotEntry::new(
+            "scenario_cell",
+            (
+                org,
+                env,
+                start_ms,
+                base_hashes,
+                app_hashes,
+                question_hashes,
+                seed_targets,
+            ),
+        )
+    }
 }
 
 fn open_scenario_cell(
@@ -133,6 +163,7 @@ fn open_scenario_cell(
     env: &str,
     start_ms: u64,
     loaded: &LoadedPacks,
+    seed_targets: &[scenario::seed::SeedTargetKey],
     snapshot: Option<&crate::cache::SnapshotEntry>,
 ) -> Result<ScenarioCell, BootFailure> {
     let scope = local_scope(org, env);
@@ -143,9 +174,30 @@ fn open_scenario_cell(
     }) {
         return Ok(cell);
     }
+    let extra_seeds = if seed_targets.is_empty() {
+        Vec::new()
+    } else {
+        scenario::seed::synthesize_seed_artifacts(
+            org,
+            env,
+            &loaded.base_artifacts,
+            &loaded.app_artifacts,
+            seed_targets,
+        )
+        .map_err(BootFailure::Io)?
+    };
+    let merged_app;
+    let app_slice = if extra_seeds.is_empty() {
+        loaded.app_artifacts.as_slice()
+    } else {
+        let mut combined = loaded.app_artifacts.clone();
+        combined.extend(extra_seeds);
+        merged_app = combined;
+        merged_app.as_slice()
+    };
     let packs = LocalCellPacks {
         base_artifacts: &loaded.base_artifacts,
-        app_artifacts: &loaded.app_artifacts,
+        app_artifacts: app_slice,
     };
     let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
         .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;

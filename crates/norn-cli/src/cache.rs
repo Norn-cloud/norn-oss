@@ -37,6 +37,10 @@ struct Invocation {
 #[derive(Default)]
 struct StageStats {
     elapsed: Duration,
+    wall: Duration,
+    active: usize,
+    active_since: Option<Instant>,
+    parallel: bool,
     hits: usize,
     misses: usize,
 }
@@ -85,14 +89,27 @@ pub(crate) fn finish() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stderr = io::stderr().lock();
         for (stage, stats) in stages.iter() {
-            let _written = writeln!(
-                stderr,
-                "timings {stage}: {:.3}ms (hits={} misses={})",
-                stats.elapsed.as_secs_f64() * 1_000.0,
-                stats.hits,
-                stats.misses,
-            );
+            let _written = writeln!(stderr, "{}", format_stage_timing(stage, stats));
         }
+    }
+}
+
+fn format_stage_timing(stage: &str, stats: &StageStats) -> String {
+    if stats.parallel {
+        format!(
+            "timings {stage}: {:.3}ms wall, {:.3}ms (cpu-sum) (hits={} misses={})",
+            stats.wall.as_secs_f64() * 1_000.0,
+            stats.elapsed.as_secs_f64() * 1_000.0,
+            stats.hits,
+            stats.misses,
+        )
+    } else {
+        format!(
+            "timings {stage}: {:.3}ms (hits={} misses={})",
+            stats.elapsed.as_secs_f64() * 1_000.0,
+            stats.hits,
+            stats.misses,
+        )
     }
 }
 
@@ -126,9 +143,23 @@ impl Drop for Stage {
             let elapsed = start.elapsed();
             stats(self.name, |stats| {
                 stats.elapsed = stats.elapsed.saturating_add(elapsed);
+                stats.active = stats.active.saturating_sub(1);
+                if stats.active == 0
+                    && let Some(since) = stats.active_since.take()
+                {
+                    stats.wall = stats.wall.saturating_add(since.elapsed());
+                }
             });
         }
     }
+}
+
+/// Mark a timing stage as executed across parallel workers so `--timings`
+/// labels its cumulative worker time clearly as `(cpu-sum)` alongside wall time.
+pub(crate) fn mark_parallel(name: &'static str) {
+    stats(name, |stats| {
+        stats.parallel = true;
+    });
 }
 
 pub(crate) fn stage(name: &'static str) -> Stage {
@@ -138,10 +169,18 @@ pub(crate) fn stage(name: &'static str) -> Stage {
             .as_ref()
             .is_some_and(|current| current.stages.is_some())
     });
-    Stage {
-        name,
-        start: active.then(Instant::now),
+    let start = active.then(Instant::now);
+    if start.is_some() {
+        stats(name, |stats| {
+            if stats.active == 0 {
+                stats.active_since = Some(Instant::now());
+            } else {
+                stats.parallel = true;
+            }
+            stats.active = stats.active.saturating_add(1);
+        });
     }
+    Stage { name, start }
 }
 
 struct Cache {

@@ -243,7 +243,7 @@ pub(super) struct NornAppManifest {
 
 enum JsonSourceEntry {
     Artifact(Value),
-    RetainedDefinition,
+    RetainedDefinition(Option<norn_authoring::RetainedDefinitionDoc>),
 }
 
 pub(super) struct CompileDirOptions<'a> {
@@ -374,7 +374,11 @@ fn classify_json_source(
         && matches!(kind, "approval" | "question" | "dashboard")
     {
         validate_retained_definition(&shown, obj, kind, seen_retained_ids)?;
-        return Ok(JsonSourceEntry::RetainedDefinition);
+        let is_question = kind == "question";
+        let doc = is_question
+            .then(|| serde_json::from_value::<norn_authoring::RetainedDefinitionDoc>(parsed).ok())
+            .flatten();
+        return Ok(JsonSourceEntry::RetainedDefinition(doc));
     }
     Err(AuthoringFailure::Io(format!(
         "{shown}: unsupported JSON source (expected an artifact envelope with `artifactId`/`irVersion` or a retained definition with `kind`/`id`/`payload`)"
@@ -451,7 +455,10 @@ fn compile_source_dir_entries(
                 let label = display_posix_path(&json_file.display_path);
                 stream_unique_json_artifact(&val, &label, state.seen_ids, state.out, state.budget)?;
             }
-            JsonSourceEntry::RetainedDefinition => {
+            JsonSourceEntry::RetainedDefinition(doc) => {
+                if let (Some(doc), Some(questions)) = (doc, state.budget.questions.as_mut()) {
+                    questions.push(doc);
+                }
                 retained_count = retained_count.saturating_add(1);
             }
         }

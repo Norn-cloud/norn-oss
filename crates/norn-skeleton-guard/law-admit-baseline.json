@@ -41,7 +41,7 @@
   "crates/norn-cell/tests/fork_questions.rs": 1,
   "crates/norn-cell/tests/fork_scenarios.rs": 1,
   "crates/norn-cell/tests/governed_create.rs": 1,
-  "crates/norn-cell/tests/linked_time_question.rs": 5,
+  "crates/norn-cell/tests/linked_time_question.rs": 4,
   "crates/norn-cell/tests/principal_inputs.rs": 1,
   "crates/norn-cell/tests/query_support/mod.rs": 4,
   "crates/norn-cell/tests/rea_inventory.rs": 1,

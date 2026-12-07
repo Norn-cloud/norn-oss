@@ -47,9 +47,10 @@ impl<E: SqlEngine> GovernedReadView<'_, E> {
             let Some(row) = reader.object(MAIN_WORLD, object_type, id)? else {
                 return Ok(None);
             };
+            let catalog = catalog(&reader)?;
             let projection = Projection {
                 reader,
-                catalog: catalog(&self.store.read())?,
+                catalog,
                 authority: self.authority,
                 role: DisclosureRole::Read,
             };
@@ -170,6 +171,9 @@ impl<E: SqlEngine> Projection<'_, E> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<DisclosedRow>, CellError> {
+        if !self.reader.model().has_type(object_type) {
+            return Err(CellError::UnknownObjectType(object_type.to_owned()));
+        }
         let mut rows = Vec::new();
         let mut cursor = after.map(str::to_owned);
         while rows.len() < limit {

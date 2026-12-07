@@ -72,8 +72,7 @@ describe("Norn.type / action / access goldens", () => {
     const contact = E.objectType({
       name: "crm.Contact",
       title: "Contact",
-      version: "0.1.0",
-      description: "A person at an account.",
+      version: "0.1.0", description: "A person at an account.",
       properties: [
         E.property("contact_id", E.text()),
         E.property("email", E.text(), { nullable: true }),
@@ -81,76 +80,23 @@ describe("Norn.type / action / access goldens", () => {
       ],
       links: [{ id: "account", description: "The account the contact works for.", target: account.name, cardinality: { to: "one", from: "many" }, inverse: "contacts" }],
       identity: [{ name: "primary", properties: ["contact_id"] }],
-      lifecycles: [
-        {
-          property: "status",
-          initial: ["active"],
-          transitions: [
-            { id: "archive", from: ["active"], to: "archived" },
-            { id: "restore", from: ["archived"], to: "active" },
-          ],
-        },
-      ],
+      lifecycles: [{ property: "status", initial: ["active"], transitions: [{ id: "archive", from: ["active"], to: "archived" }, { id: "restore", from: ["archived"], to: "active" }] }],
     })
     const ref = S.record({ contact_id: S.text() })
     const common = { version: "0.1.0", scopeRequired: ["orgId", "environmentId"], ledgered: true, input: ref, output: ref }
-    const upsert = A.action({
-      ...common,
-      id: "crm.contact.upsert",
-      title: "Upsert contact",
-      idempotent: true,
-      input: S.record({ contact_id: S.text(), email: S.text() }, ["email"]),
-      writes: [
-        { entityKind: contact.name, change: "created" },
-        { entityKind: contact.name, change: "modified" },
-      ],
-      effect: A.upsertInputObject(contact, "contact_id"),
-    })
-    const restore = A.action({
-      ...common,
-      id: "crm.contact.restore",
-      title: "Restore contact",
-      idempotent: false,
-      writes: [{ entityKind: contact.name, change: "modified" }],
-      effect: A.fireTransition(contact, "contact_id", "status", "restore"),
-    })
-    const archive = A.action({
-      ...common,
-      id: "crm.contact.archive",
-      title: "Archive contact",
-      description: "Archive a contact; restoring it compensates.",
-      idempotent: false,
-      ledgerCategory: "crm.contact",
-      preconditions: ["len(contact_id) > 0"],
-      writes: [{ entityKind: contact.name, change: "modified" }],
-      effect: A.fireTransition(contact, "contact_id", "status", "archive"),
-      compensation: restore.id,
-    })
+    const upsert = A.action({ ...common, id: "crm.contact.upsert", title: "Upsert contact", idempotent: true, input: S.record({ contact_id: S.text(), email: S.text() }, ["email"]), writes: [{ entityKind: contact.name, change: "created" }, { entityKind: contact.name, change: "modified" }], effect: A.upsertInputObject(contact, "contact_id") })
+    const restore = A.action({ ...common, id: "crm.contact.restore", title: "Restore contact", idempotent: false, writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "restore") })
+    const archive = A.action({ ...common, id: "crm.contact.archive", title: "Archive contact", description: "Archive a contact; restoring it compensates.", idempotent: false, ledgerCategory: "crm.contact", preconditions: ["len(contact_id) > 0"], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "archive"), compensation: restore.id })
     const tenant = { dimensions: ["org", "environment"] } as const
     const policy = P.access({
-      id: "crm.contact.access",
-      title: "Contact access",
-      version: "0.1.0",
+      id: "crm.contact.access", title: "Contact access", version: "0.1.0",
       rules: [
         { ruleId: "staff_manage_contacts", actions: [upsert.id, archive.id, restore.id], resourceType: contact.name, scope: tenant, allOf: [{ role: { anyOf: ["Staff"] } }] },
-        {
-          ruleId: "owners_read_contacts",
-          actions: ["norn.read"],
-          resourceType: contact.name,
-          scope: tenant,
-          allOf: [{ role: { anyOf: ["Staff"] } }, { rel: { from: "resource", role: "account" } }],
-        },
+        { ruleId: "owners_read_contacts", actions: ["norn.read"], resourceType: contact.name, scope: tenant, allOf: [{ role: { anyOf: ["Staff"] } }, { rel: { from: "resource", role: "account" } }] },
       ],
     })
     const artifacts: Json[] = []
-    for (const built of [
-      E.lowerEntity(account, options),
-      E.lowerEntity(contact, options),
-      A.lowerAction(upsert, options),
-      A.lowerAction(restore, options),
-      A.lowerAction(archive, options),
-      P.lowerAccess(policy, options),
-    ]) {
+    for (const built of [E.lowerEntity(account, options), E.lowerEntity(contact, options), A.lowerAction(upsert, options), A.lowerAction(restore, options), A.lowerAction(archive, options), P.lowerAccess(policy, options)]) {
       if (!built.ok) throw new Error(JSON.stringify(built.diagnostics))
       artifacts.push(built.artifact)
     }
@@ -158,79 +104,29 @@ describe("Norn.type / action / access goldens", () => {
   })
 
   test("the syntax compiler preserves principal attribute resource operands", () => {
-    const result = compileDefinitions(
-      join(dir, "access-principal-attribute.source.ts"),
-      options,
-    )
+    const result = compileDefinitions(join(dir, "access-principal-attribute.source.ts"), options)
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics, null, 2))
-    const isJsonObject = (
-      value: Json | undefined,
-    ): value is { readonly [key: string]: Json } =>
-      value !== undefined &&
-      value !== null &&
-      typeof value === "object" &&
-      !Array.isArray(value)
-    const policy = result.artifacts.find(
-      (artifact) => isJsonObject(artifact) && artifact.kind === "policy",
-    )
-    if (!isJsonObject(policy)) throw new Error("access policy artifact is missing")
-    const payload = policy.payload
-    if (!isJsonObject(payload)) throw new Error("access policy payload is malformed")
-    const rules = payload.rules
-    if (!Array.isArray(rules) || !isJsonObject(rules[0])) {
-      throw new Error("access policy rules are missing or malformed")
-    }
-    expect(rules[0].allOf).toEqual([
-      {
-        resource: {
-          name: "business_unit",
-          op: "in",
-          value: { principalAttribute: "business_units" },
-        },
-      },
-    ])
+    const isJsonObject = (v: Json | undefined): v is { readonly [key: string]: Json } =>
+      v !== undefined && v !== null && typeof v === "object" && !Array.isArray(v)
+    const policy = result.artifacts.find((artifact) => isJsonObject(artifact) && artifact.kind === "policy")
+    if (!isJsonObject(policy) || !isJsonObject(policy.payload)) throw new Error("access policy artifact is missing or malformed")
+    const rules = policy.payload.rules
+    if (!Array.isArray(rules) || !isJsonObject(rules[0])) throw new Error("access policy rules are missing or malformed")
+    expect(rules[0].allOf).toEqual([{ resource: { name: "business_unit", op: "in", value: { principalAttribute: "business_units" } } }])
   })
 })
 
 test("interface invariants lower from authoring syntax and empty lists stay omitted", () => {
-  const dir = join(TOOL_ROOT, "fixtures/definitions")
-  const file = join(dir, "interface-invariant.source.ts")
-  const result = compileDefinitions(file, {
-    scope,
-    sourcePath: "tools/norn-ts/fixtures/definitions/interface-invariant.source.ts",
-  })
+  const file = join(TOOL_ROOT, "fixtures/definitions/interface-invariant.source.ts")
+  const result = compileDefinitions(file, { scope, sourcePath: "tools/norn-ts/fixtures/definitions/interface-invariant.source.ts" })
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics, null, 2))
-  const interfacePayload = (artifact: Json) =>
-    (artifact as unknown as { payload: { interface: { invariants?: unknown } } }).payload.interface
-
-  expect(interfacePayload(result.artifacts[0]!)).toMatchObject({
-    invariants: [{
-      id: "non_negative_total",
-      classification: "quality",
-      expression: "self.total >= 0",
-      message: "total must be non-negative",
-    }],
-  })
-  expect(interfacePayload(result.artifacts[1]!)).toMatchObject({
-    invariants: [
-      {
-        id: "name_present_default_integrity",
-        expression: 'self.name != ""',
-        message: "name must not be empty",
-      },
-      {
-        id: "name_present_explicit_integrity",
-        expression: 'self.name != ""',
-        message: "name must not be empty",
-      },
-    ],
-  })
-  const legacyInvariants = (
-    interfacePayload(result.artifacts[1]!) as { invariants: ReadonlyArray<Record<string, unknown>> }
-  ).invariants
-  for (const invariant of legacyInvariants) {
-    expect(invariant).not.toHaveProperty("classification")
-  }
+  const interfacePayload = (artifact: Json) => (artifact as unknown as { payload: { interface: { invariants?: unknown } } }).payload.interface
+  expect(interfacePayload(result.artifacts[0]!)).toMatchObject({ invariants: [{ id: "non_negative_total", classification: "quality", expression: "self.total >= 0", message: "total must be non-negative" }] })
+  expect(interfacePayload(result.artifacts[1]!)).toMatchObject({ invariants: [
+    { id: "name_present_default_integrity", expression: 'self.name != ""', message: "name must not be empty" },
+    { id: "name_present_explicit_integrity", expression: 'self.name != ""', message: "name must not be empty" },
+  ] })
+  for (const inv of (interfacePayload(result.artifacts[1]!) as { invariants: ReadonlyArray<Record<string, unknown>> }).invariants) expect(inv).not.toHaveProperty("classification")
   expect(interfacePayload(result.artifacts[2]!)).not.toHaveProperty("invariants")
   if (checker) {
     const admitted = checker.checkArtifactSet(result.artifacts)
@@ -241,22 +137,11 @@ test("interface invariants lower from authoring syntax and empty lists stay omit
 
 test("the direct entity builder omits default and explicit integrity classifications", () => {
   const built = E.lowerEntity(E.interfaceType({
-    name: "commerce.ConstraintBearing",
-    title: "Constraint bearing",
-    version: "0.1.0",
+    name: "commerce.ConstraintBearing", title: "Constraint bearing", version: "0.1.0",
     properties: [E.property("name", E.text())],
     invariants: [
-      {
-        id: "quality",
-        classification: "quality",
-        expression: 'self.name != ""',
-        message: "name must not be empty",
-      },
-      {
-        id: "default_integrity",
-        expression: 'self.name != ""',
-        message: "name must not be empty",
-      },
+      { id: "quality", classification: "quality", expression: 'self.name != ""', message: "name must not be empty" },
+      { id: "default_integrity", expression: 'self.name != ""', message: "name must not be empty" },
       {
         id: "explicit_integrity",
         classification: "integrity",

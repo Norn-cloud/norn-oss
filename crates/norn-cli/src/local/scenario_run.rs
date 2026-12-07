@@ -8,6 +8,7 @@ use std::thread;
 use norn_api::local_cell::ScenarioCell;
 
 use super::pack::{LoadedBaseLayers, LoadedPacks, PackInput};
+use super::scenario::seed::{SeedTargetKey, collect_seed_targets};
 use super::scenario::{
     Scenario, ScenarioOutcome, ScenarioStep, UploadFixture, run_started_scenario,
 };
@@ -36,12 +37,13 @@ struct PackKey<'a> {
 
 struct SharedPacks {
     loaded: Arc<LoadedPacks>,
-    snapshots: BTreeMap<u64, Option<SnapshotEntry>>,
+    snapshots: BTreeMap<(u64, Vec<SeedTargetKey>), Option<SnapshotEntry>>,
 }
 
 struct PreparedBoot {
     packs: Arc<LoadedPacks>,
     start_ms: u64,
+    seed_targets: Vec<SeedTargetKey>,
     snapshot: Option<SnapshotEntry>,
     warmed: Option<Result<ScenarioCell, BootFailure>>,
 }
@@ -54,6 +56,7 @@ impl PreparedBoot {
             &scenario.env,
             self.start_ms,
             &self.packs,
+            &self.seed_targets,
             self.snapshot.as_ref(),
         )
     }
@@ -125,13 +128,24 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
                 .as_mut()
                 .map_err(|failure| failure.clone())?;
             let start_ms = scenario_start_ms(scenario.clock_ms);
-            let snapshot = shared.snapshots.entry(start_ms).or_insert_with(|| {
-                let _stage = cache::stage("scenario_setup");
-                scenario_snapshot(&scenario.org, &scenario.env, start_ms, &shared.loaded)
-            });
+            let seed_targets = collect_seed_targets(&scenario.steps);
+            let snapshot = shared
+                .snapshots
+                .entry((start_ms, seed_targets.clone()))
+                .or_insert_with(|| {
+                    let _stage = cache::stage("scenario_setup");
+                    scenario_snapshot(
+                        &scenario.org,
+                        &scenario.env,
+                        start_ms,
+                        &shared.loaded,
+                        &seed_targets,
+                    )
+                });
             Ok(PreparedBoot {
                 packs: Arc::clone(&shared.loaded),
                 start_ms,
+                seed_targets,
                 snapshot: snapshot.clone(),
                 warmed: None,
             })
@@ -140,7 +154,7 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
 }
 
 fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
-    let mut groups: BTreeMap<(PackKey<'_>, u64), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(PackKey<'_>, u64, Vec<SeedTargetKey>), Vec<usize>> = BTreeMap::new();
     for (idx, (scenario, plan)) in scenarios.iter().zip(plans.iter()).enumerate() {
         let Ok(prepared) = plan else { continue };
         let key = PackKey {
@@ -151,11 +165,11 @@ fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
             boundary: scenario.boundary_root.as_deref(),
         };
         groups
-            .entry((key, prepared.start_ms))
+            .entry((key, prepared.start_ms, prepared.seed_targets.clone()))
             .or_default()
             .push(idx);
     }
-    for ((_, start_ms), indices) in groups {
+    for ((_, start_ms, _), indices) in groups {
         let Some((&first, rest)) = indices.split_first() else {
             continue;
         };
@@ -243,6 +257,7 @@ pub(super) fn run_scenarios(scenarios: &[Scenario]) -> Result<Vec<ScenarioOutcom
 }
 
 fn run_parallel(scenarios: &[Scenario], plans: &mut [BootPlan], outcomes: &mut [Option<Outcome>]) {
+    cache::mark_parallel("scenario_steps");
     let workers = thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(scenarios.len());

@@ -76,16 +76,17 @@ impl CommitmentState {
 
     /// Admit the target's terminal decision exactly once, at its recorded logical time.
     pub fn complete(self, next: Self, now: u64, deadline: u64) -> Result<Self, CommitmentError> {
-        next.check_deadline(now, deadline)?;
-        match (self, next) {
-            (Self::Reserved, Self::Accepted) => Ok(Self::Accepted),
-            (Self::Reserved, Self::Expired) => Ok(Self::Expired),
-            (Self::Reserved, Self::Released) => Ok(Self::Released),
+        let terminal = match (self, next) {
+            (Self::Reserved, Self::Accepted) => Self::Accepted,
+            (Self::Reserved, Self::Expired) => Self::Expired,
+            (Self::Reserved, Self::Released) => Self::Released,
             (Self::Reserved, Self::Reserved)
             | (Self::Accepted | Self::Expired | Self::Released, _) => {
-                Err(CommitmentError::InvalidTransition)
+                return Err(CommitmentError::InvalidTransition);
             }
-        }
+        };
+        terminal.check_deadline(now, deadline)?;
+        Ok(terminal)
     }
 
     /// The stable v1 state spelling used in the durable dedupe key.

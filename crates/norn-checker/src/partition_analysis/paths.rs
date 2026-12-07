@@ -40,7 +40,9 @@ impl<'a> PathCatalog<'a> {
                 links
                     .entry(definition.name.clone())
                     .or_default()
-                    .insert(link.id.as_str().to_owned(), destinations.clone());
+                    .entry(link.id.as_str().to_owned())
+                    .or_default()
+                    .extend(destinations.iter().cloned());
                 if let Some(inverse) = &link.inverse {
                     for destination in destinations {
                         links

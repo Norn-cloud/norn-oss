@@ -34,13 +34,16 @@ pub(super) fn check(
                 ));
             }
             for property in &object.properties {
-                let audit = ["auditOnly", "audit_only"]
-                    .into_iter()
-                    .any(|key| flag(property.declaration, key))
-                    || audit_only(&document.payload, property.id)
+                let audit = is_audit_only_flag(property.declaration)
+                    || audit_only_list(object.root, property.id)
+                    || audit_only_list(&document.payload, property.id)
                     || has(
                         &config.audit_only,
                         &(object.name.to_owned(), property.id.to_owned()),
+                    )
+                    || has(
+                        &config.audit_only,
+                        &(document.id.to_owned(), property.id.to_owned()),
                     );
                 let read = marked(&uses.read, object.name, property.id);
                 let written = marked(&uses.written, object.name, property.id);
@@ -93,8 +96,24 @@ pub(super) fn check(
     }
 }
 
-fn audit_only(payload: &JsonValue, property: &str) -> bool {
-    let Some(extensions) = get(payload, "extensions") else {
+fn is_audit_only_flag(declaration: &JsonValue) -> bool {
+    let direct = ["auditOnly", "audit_only"]
+        .into_iter()
+        .any(|key| flag(declaration, key));
+    if direct {
+        return true;
+    }
+    get(declaration, "extensions")
+        .and_then(|ext| get(ext, "hygiene/1.0.0"))
+        .is_some_and(|hygiene| {
+            ["auditOnly", "audit_only"]
+                .into_iter()
+                .any(|key| flag(hygiene, key))
+        })
+}
+
+fn audit_only_list(container: &JsonValue, property: &str) -> bool {
+    let Some(extensions) = get(container, "extensions") else {
         return false;
     };
     let Some(hygiene) = get(extensions, "hygiene/1.0.0") else {

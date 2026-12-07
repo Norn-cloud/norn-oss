@@ -712,8 +712,7 @@ fn stored_values_leave<E: SqlEngine>(
 }
 
 /// Issue a sealed export permit after bracketing `stored_values_leave`,
-/// inherited Run question source grants, and `store.analytics_source` at one
-/// cell snapshot.
+/// inherited Run question source grants, Cell disclosure, and `analytics_source`.
 pub(crate) fn admit_export<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,
@@ -727,11 +726,10 @@ pub(crate) fn admit_export<E: SqlEngine>(
         let start = crate::object_routes::version_of(&reader)?;
         let leave = stored_values_leave(host, &reader, object_type)?
             && crate::object_routes::inherited_type_permitted(
-                host,
-                &reader,
-                access,
-                actor,
-                object_type,
+                host, &reader, access, actor, object_type,
+            )?
+            && super::cell_disclosure::governed_export_admitted(
+                store, &reader, &scope_key, actor, object_type,
             )?;
         let (source, snapshot) = store
             .analytics_source(MAIN_WORLD, &scope_key, object_type)

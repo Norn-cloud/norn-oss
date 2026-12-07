@@ -1,12 +1,13 @@
 //! Classification lattice and static information-flow analysis.
 
-mod label;
-
-pub use label::{ClassificationLabel, ClassificationLevel};
-
 mod action;
 mod analysis;
+mod declassify;
 mod flow;
+mod label;
+
+pub use declassify::{DECLASSIFICATION_SLOT, DeclassificationContract, DeclassificationRule};
+pub use label::{ClassificationLabel, ClassificationLevel};
 
 use norn_ir::{ArtifactEnvelope, ArtifactPayload};
 

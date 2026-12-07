@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 
 use crate::cache::{self, Entry, sha256_hex};
 
-use self::output::{ArtifactSink, Emission, emit_artifact, retain_question};
+use self::output::{
+    ArtifactSink, Emission, collect_standalone_questions, emit_artifact, retain_question,
+};
 use super::AuthoringFailure;
 use super::atomic_io::write_file_atomic;
 use super::fs_io::{
@@ -592,12 +594,26 @@ fn collect_module_artifacts(
             failures.push(json!({ "file": source_path, "diagnostics": diagnostics }));
         }
         DefinitionsCompileOutcome::Ok(out) => {
-            let has_retained = !out.retained.is_empty();
+            let mut has_retained = !out.retained.is_empty();
+            let mut retained_ids = BTreeSet::new();
             for doc in out.retained {
+                retained_ids.insert(doc.id.clone());
                 retain_question(source_path, &doc, sink)?;
                 if let Some(emissions) = &mut sink.emissions {
                     emissions.push(Emission::Retained(source_path.to_owned(), doc));
                 }
+            }
+            if out.warnings.iter().any(|w| w.message.contains("Norn.question"))
+                && collect_standalone_questions(
+                    cfg.checker,
+                    cfg.program,
+                    vpath,
+                    source_path,
+                    &retained_ids,
+                    sink,
+                )?
+            {
+                has_retained = true;
             }
             let before_count = sink.out.len();
             for artifact in &out.artifacts {

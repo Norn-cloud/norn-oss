@@ -14,8 +14,8 @@ use norn_ir::{RuntimeObject, RuntimeValue};
 use super::pack::{MAX_PACK_BYTES, PackInput};
 use super::scenario::{
     ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
-    PlanStep, RetainReceiptStep, Scenario, ScenarioSource, ScenarioStep, StepScope, TestArgs,
-    UploadFixture, UploadStep,
+    PlanStep, RetainReceiptStep, Scenario, ScenarioSource, ScenarioStep, SeedLink, SeedStep,
+    StepScope, TestArgs, UploadFixture, UploadStep,
 };
 use super::scenario_assert::StepExpect;
 
@@ -30,6 +30,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "plan",
     "apply",
     "action",
+    "seed",
     "get_object",
     "list_objects",
     "retain_function_receipt",
@@ -279,6 +280,7 @@ pub(super) fn parse_step(
         "plan" => parse_plan_step(obj, base_dir, ctx),
         "apply" => parse_apply_step(obj, base_dir, ctx),
         "action" => parse_action_step(obj, ctx).map(ScenarioStep::Action),
+        "seed" => parse_seed_step(obj, ctx),
         "get_object" => parse_get_object_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
         "retain_function_receipt" => parse_retain_step(obj, ctx),
@@ -449,6 +451,81 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, 
         upload_inputs,
         expect: parse_expect(obj, &expect_keys, ctx)?,
     }))
+}
+
+fn parse_seed_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
+    reject_unknown_keys(
+        obj,
+        &[
+            "op",
+            "type",
+            "id",
+            "idField",
+            "values",
+            "links",
+            "idempotencyKey",
+            "org",
+            "env",
+            "expect",
+        ],
+        ctx,
+    )?;
+    let object_type = req_string(obj, "type", ctx)?;
+    let id = opt_string(obj, "id", ctx)?;
+    let id_field = opt_string(obj, "idField", ctx)?;
+    let values = match obj.get("values") {
+        Some(RuntimeValue::Object(map)) => map.clone(),
+        Some(_) => return Err(format!("{ctx}: `values` must be a JSON object")),
+        None => RuntimeObject::new(),
+    };
+    if id.is_none() {
+        if let Some(field) = id_field.as_deref() {
+            if !values.contains_key(field) {
+                return Err(format!("{ctx}: `seed` requires `id` or `values.{field}`"));
+            }
+        } else if values.is_empty() {
+            return Err(format!("{ctx}: `seed` requires `id` or `values`"));
+        }
+    }
+    let mut links = Vec::new();
+    if let Some(raw_links) = obj.get("links") {
+        let items = raw_links
+            .as_array()
+            .ok_or_else(|| format!("{ctx}: `links` must be an array"))?;
+        for (idx, item) in items.iter().enumerate() {
+            let link_ctx = format!("{ctx}.links[{idx}]");
+            let map = item
+                .as_object()
+                .ok_or_else(|| format!("{link_ctx}: link entry must be an object"))?;
+            reject_unknown_keys(map, &["link", "targetType", "targetId"], &link_ctx)?;
+            links.push(SeedLink {
+                link: req_string(map, "link", &link_ctx)?,
+                target_type: req_string(map, "targetType", &link_ctx)?,
+                target_id: req_string(map, "targetId", &link_ctx)?,
+            });
+        }
+    }
+    let expect_keys = [
+        "ok",
+        "refusalCode",
+        "diagnosticCode",
+        "assertReceipt",
+        "replayed",
+        "objectType",
+        "objectId",
+        "version",
+        "outputContains",
+    ];
+    Ok(ScenarioStep::Seed(Box::new(SeedStep {
+        object_type,
+        id,
+        id_field,
+        values,
+        links,
+        idempotency_key: opt_string(obj, "idempotencyKey", ctx)?,
+        scope: parse_step_scope(obj, ctx)?,
+        expect: parse_expect(obj, &expect_keys, ctx)?,
+    })))
 }
 
 fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
