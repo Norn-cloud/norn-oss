@@ -175,24 +175,66 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "resolves the shared Git directory for a worktree"
-)]
 fn git_common_dir() -> Option<PathBuf> {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    let cwd = env::current_dir().ok()?;
+    if let Some(common) = env_path("GIT_COMMON_DIR") {
+        let resolved = if common.is_absolute() {
+            common
+        } else {
+            cwd.join(common)
+        };
+        return fs::canonicalize(&resolved).ok().or(Some(resolved));
     }
-    let path = PathBuf::from(
-        std::str::from_utf8(&output.stdout)
-            .ok()?
-            .trim_end_matches(['\n', '\r']),
-    );
-    path.is_absolute().then_some(path)
+    let git_dir = if let Some(explicit) = env_path("GIT_DIR") {
+        if explicit.is_absolute() {
+            explicit
+        } else {
+            cwd.join(explicit)
+        }
+    } else {
+        find_git_dir(&cwd)?
+    };
+    let commondir_file = git_dir.join("commondir");
+    if let Ok(raw) = fs::read_to_string(&commondir_file) {
+        let rel = raw.trim();
+        if !rel.is_empty() {
+            let candidate = Path::new(rel);
+            let joined = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                git_dir.join(candidate)
+            };
+            return fs::canonicalize(&joined).ok().or(Some(joined));
+        }
+    }
+    fs::canonicalize(&git_dir).ok().or(Some(git_dir))
+}
+
+fn find_git_dir(start: &Path) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        let dot_git = ancestor.join(".git");
+        let Ok(meta) = fs::metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            return Some(dot_git);
+        }
+        if meta.is_file() {
+            let content = fs::read_to_string(&dot_git).ok()?;
+            let first = content.lines().next()?.trim();
+            let raw = first.strip_prefix("gitdir:")?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let target = Path::new(raw);
+            return Some(if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                ancestor.join(target)
+            });
+        }
+    }
+    None
 }
 
 /// On Linux, stat the running image even when a new binary replaced its pathname.

@@ -10,7 +10,8 @@ use norn_api::local_cell::ScenarioCell;
 use super::pack::{LoadedPacks, PackInput};
 use super::scenario::{Scenario, ScenarioOutcome, run_started_scenario};
 use super::{
-    BootFailure, load_boot_packs, open_scenario_cell, scenario_snapshot, scenario_start_ms,
+    BootFailure, format_refusal, load_boot_packs, open_scenario_cell, scenario_snapshot,
+    scenario_start_ms,
 };
 use crate::cache::{self, SnapshotEntry};
 
@@ -91,22 +92,54 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
 }
 
 fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
-    let mut uses = BTreeMap::new();
-    for prepared in plans.iter().filter_map(|plan| plan.as_ref().ok()) {
-        if let Some(snapshot) = &prepared.snapshot {
-            let count = uses.entry(snapshot.clone()).or_insert(0usize);
-            *count = count.saturating_add(1);
-        }
-    }
-    for (scenario, plan) in scenarios.iter().zip(plans) {
+    let mut groups: BTreeMap<(PackKey<'_>, u64), Vec<usize>> = BTreeMap::new();
+    for (idx, (scenario, plan)) in scenarios.iter().zip(plans.iter()).enumerate() {
         let Ok(prepared) = plan else { continue };
-        if prepared
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| uses.remove(snapshot))
-            .is_some_and(|count| count > 1)
-        {
-            prepared.warmed = Some(prepared.open(scenario));
+        let key = PackKey {
+            org: &scenario.org,
+            env: &scenario.env,
+            base: &scenario.base_packs,
+            app: scenario.pack.as_ref(),
+            boundary: scenario.boundary_root.as_deref(),
+        };
+        groups
+            .entry((key, prepared.start_ms))
+            .or_default()
+            .push(idx);
+    }
+    for ((_, start_ms), indices) in groups {
+        let Some((&first, rest)) = indices.split_first() else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        let template = match (plans.get(first), scenarios.get(first)) {
+            (Some(Ok(prepared)), Some(scenario)) => prepared.open(scenario),
+            _ => continue,
+        };
+        match template {
+            Ok(cell) => {
+                for &idx in rest {
+                    if let Some(Ok(prepared)) = plans.get_mut(idx) {
+                        let _stage = cache::stage("scenario_setup");
+                        let cloned = cell
+                            .clone_fresh_in_memory(start_ms)
+                            .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)));
+                        prepared.warmed = Some(cloned);
+                    }
+                }
+                if let Some(Ok(prepared)) = plans.get_mut(first) {
+                    prepared.warmed = Some(Ok(cell));
+                }
+            }
+            Err(failure) => {
+                for &idx in &indices {
+                    if let Some(Ok(prepared)) = plans.get_mut(idx) {
+                        prepared.warmed = Some(Err(failure.clone()));
+                    }
+                }
+            }
         }
     }
 }
