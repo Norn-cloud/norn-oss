@@ -615,7 +615,7 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     };
     let gov_json = canonical_json(&Value::Array(gov.artifacts.clone()))?;
     for needle in [
-        r#""default":"0""#,
+        r#""default":0"#,
         r#""extends":"demo.Parent""#,
         r#""implements":["demo.Anchor"]"#,
         r#""consumption":"affine""#,
