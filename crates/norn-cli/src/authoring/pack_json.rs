@@ -4,7 +4,7 @@
 //! `warnings`, `examples`, `retained`, `flows`, `flowSourceMap`, and per-module
 //! outcomes) from a single in-process `norn-authoring` [`AuthoringProgram`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use norn_authoring::{
@@ -300,7 +300,7 @@ fn mount_directory_target(
                 scope: base_scope.clone(),
                 source_path: file,
                 registry_package_path: args.metadata.registry.clone(),
-                include_questions: false,
+                include_questions: true,
             },
         );
     }
@@ -373,7 +373,7 @@ fn mount_target_context(
                     scope: base_scope.clone(),
                     source_path,
                     registry_package_path: args.metadata.registry.clone(),
-                    include_questions: false,
+                    include_questions: true,
                 },
             )]);
             let envelopes = bind_envelopes_by_vpath(&mounted, envelopes_by_rel)?;
@@ -551,35 +551,9 @@ fn process_module_outcome(
             for artifact in out.artifacts {
                 collector.push_artifact(artifact, &env.file);
             }
-            let mut mod_retained = out.retained.clone();
-            let mut seen_mod_retained: BTreeSet<String> =
-                mod_retained.iter().map(|doc| doc.id.clone()).collect();
+            let mod_retained = out.retained.clone();
             for doc in out.retained {
                 collector.push_retained(doc, &env.file);
-            }
-            if out
-                .warnings
-                .iter()
-                .any(|w| w.message.contains("Norn.question"))
-                && let QuestionsCompileOutcome::Ok { questions } =
-                    compile_questions_program(ctx.checker, ctx.program, vpath, ctx.limits, true)
-                        .map_err(|error| AuthoringFailure::Io(error.to_string()))?
-            {
-                for payload in questions {
-                    let Some(name) = payload.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if !seen_mod_retained.insert(name.to_owned()) {
-                        continue;
-                    }
-                    let doc = RetainedDefinitionDoc {
-                        kind: "question".to_owned(),
-                        id: name.to_owned(),
-                        payload,
-                    };
-                    mod_retained.push(doc.clone());
-                    collector.push_retained(doc, &env.file);
-                }
             }
             collector.source_map.extend(out.source_map.clone());
             collector.examples.extend(out.examples.clone());
