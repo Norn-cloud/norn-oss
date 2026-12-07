@@ -18,6 +18,7 @@ jobs:
     permissions: { contents: read }
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
     env:
       NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}
       NORN_CI_SCOPE: ${{ github.event_name == 'pull_request' && 'affected' || 'full' }}
@@ -35,7 +36,9 @@ jobs:
         run: |
           set -euo pipefail
           groups=$(python3 -I scripts/ci/affected.py groups --summary "$GITHUB_STEP_SUMMARY")
+          docs_only=$(python3 -I scripts/ci/affected.py docs-only)
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   core:
     name: core
@@ -59,23 +62,29 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Install the pinned Rust toolchain
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         with:
           bun-version: 1.4.5
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         with:
           tool: nextest@0.9.152,cargo-deny@0.22.2,wasm-bindgen@0.2.129,uv@0.13.10,mold@3.0.0
           fallback: none
       - name: Install checksum-pinned Moon
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: |
           bash scripts/ci/install-moon.sh "$RUNNER_TEMP/moon-bin"
           echo "$RUNNER_TEMP/moon-bin" >> "$GITHUB_PATH"
       - name: Fingerprint the native toolchain
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         run: |
           identity=$(bash scripts/ci/tool-identity.sh)
           echo "NORN_CI_TOOLCHAIN=$identity" >> "$GITHUB_ENV"
       - name: Restore Moon task cache
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -84,6 +93,7 @@ jobs:
           key: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-core-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: moon-2.6.8-${{ env.NORN_CI_TOOLCHAIN }}-core-
       - name: Restore the skeleton guard build
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         id: guard-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -93,9 +103,38 @@ jobs:
           key: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**', '.cargo/**', 'clippy.toml', 'rustfmt.toml', 'scripts/ci/guard-suite.sh') }}
           restore-keys: skeleton-guard-${{ env.NORN_CI_TOOLCHAIN }}-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-
       - name: Run the core task group
+        if: ${{ needs.plan.outputs.docs_only != 'true' }}
         env:
           NORN_GUARD_CACHE_HIT: ${{ steps.guard-cache.outputs.cache-hit }}
         run: bash scripts/ci/moon-group.sh core --summary detailed
+      - name: Restore the skeleton guard binary for docs-only PR
+        if: ${{ needs.plan.outputs.docs_only == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/norn-skeleton-guard/target
+            ~/.cargo/registry/cache
+          key: skeleton-guard-docs-only-${{ hashFiles('crates/norn-skeleton-guard/Cargo.lock') }}-${{ hashFiles('crates/norn-skeleton-guard/**', '!crates/norn-skeleton-guard/target/**') }}
+          restore-keys: skeleton-guard-
+      - name: Run docs-only checks
+        if: ${{ needs.plan.outputs.docs_only == 'true' }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/secret-scan.sh
+          base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}")"
+          head_sha="$(git rev-parse --verify HEAD^{commit})"
+          if [[ $base_sha == "$head_sha" ]]; then
+            printf 'docs-only: comparison base %s resolves to HEAD (%s); refusing self-comparison\n' "$NORN_CI_BASE" "$head_sha" >&2
+            exit 1
+          fi
+          norn_guard="$PWD/crates/norn-skeleton-guard/target/release/norn-guard"
+          if [[ ! -x $norn_guard ]]; then
+            echo "::notice title=docs-only guard cache miss::building norn-guard from source"
+            unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+            cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --target-dir crates/norn-skeleton-guard/target --bin norn-guard
+          fi
+          "$norn_guard" check --root "$PWD" --base "$base_sha" --no-cargo
       - name: Publish the skeleton guard build from main
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.guard-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

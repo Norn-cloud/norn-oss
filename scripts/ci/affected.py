@@ -16,6 +16,7 @@ shared Rust input outside the crates (the lockfile, Cargo config, vendored or pa
 sources, fixtures, generators: `rust:shared`) selects every crate.
 
     affected.py groups          JSON list of the task groups that have work, for the matrix
+    affected.py docs-only       "true" iff NORN_CI_SCOPE=affected and every changed file is a Markdown doc
     affected.py targets GROUP   the Moon targets GROUP runs, one per line
     affected.py selection GROUP selected crates on the first line, followed by the group's targets
     affected.py crates          the selected Cargo packages, space-separated ("" = all, "none")
@@ -51,6 +52,12 @@ CRATE_SCOPED = frozenset({
 # Packages required by `scripts:runnable-status` (in `native-1`); every other
 # workspace package runs in `rust:tests-2` (`native-2`).
 SHARD_1_CRATES = frozenset({"norn-cell", "norn-checker", "norn-ir"})
+DOCS_ONLY_EXCLUDED_PREFIXES = (
+    "crates/norn-skeleton-guard/",
+    "scripts/",
+    ".github/",
+    ".moon/",
+)
 
 
 class Plan:
@@ -169,6 +176,39 @@ def load() -> Plan:
     return Plan(tasks, projects, affected_tasks, affected_projects)
 
 
+def is_docs_only(paths: list[str] | tuple[str, ...] | set[str]) -> bool:
+    """True iff there is at least one changed file and every file is a Markdown doc
+    outside guard, script, workflow, and Moon directories."""
+    cleaned = [path.strip() for path in paths if path.strip()]
+    if not cleaned:
+        return False
+    for path in cleaned:
+        normalized = path.replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        if not normalized.endswith(".md"):
+            return False
+        if normalized.startswith(DOCS_ONLY_EXCLUDED_PREFIXES):
+            return False
+    return True
+
+
+def docs_only(root: Path = REPO) -> bool:
+    scope = os.environ.get("NORN_CI_SCOPE", "full")
+    if scope not in {"full", "affected"}:
+        raise SystemExit(f"NORN_CI_SCOPE must be full or affected, not {scope!r}")
+    if scope != "affected":
+        return False
+    base = os.environ.get("NORN_CI_BASE", "")
+    if not base:
+        raise SystemExit("NORN_CI_BASE must name the pull request's base commit")
+    merge_base = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=root, check=True,
+                                stdout=subprocess.PIPE, text=True).stdout.strip()
+    diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", merge_base, "HEAD"],
+                          cwd=root, check=True, stdout=subprocess.PIPE, text=True).stdout
+    return is_docs_only(diff.splitlines())
+
+
 def workspace_packages(root: Path = REPO) -> list[str]:
     with (root / "Cargo.toml").open("rb") as source:
         members = tomllib.load(source)["workspace"]["members"]
@@ -217,6 +257,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("groups").add_argument("--summary", type=Path)
+    sub.add_parser("docs-only")
     sub.add_parser("targets").add_argument("group")
     sub.add_parser("selection").add_argument("group")
     sub.add_parser("crates")
@@ -228,6 +269,9 @@ def main(argv=None) -> int:
         out = cargo_args(os.environ.get("NORN_CI_CRATES", ""), shard=args.shard)
         if out:
             print("\n".join(out))
+        return 0
+    if args.command == "docs-only":
+        print("true" if docs_only() else "false")
         return 0
     plan = load()
     if args.command == "groups":

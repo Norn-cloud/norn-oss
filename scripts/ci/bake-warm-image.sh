@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-  echo "usage: NORN_VM_CLI=<runner VM CLI> bake-warm-image.sh --from <base snapshot> [--name norn-ci-warm] [--type default] [--verification-tools <dir holding bootstrap-verification-tools.sh and check-verification-tools.sh>]" >&2
+  echo "usage: NORN_VM_CLI=<runner VM CLI> bake-warm-image.sh --from <base snapshot> [--name norn-ci-warm] [--type default] [--warm-mbx] [--verification-tools <dir holding bootstrap-verification-tools.sh and check-verification-tools.sh>]" >&2
   exit 2
 }
 cli=${NORN_VM_CLI:-}
-from="" name=norn-ci-warm type=default verification=""
+from="" name=norn-ci-warm type=default verification="" warm_mbx=0
 while (($#)); do
   case $1 in
     --from) from=${2:?}; shift 2 ;;
     --name) name=${2:?}; shift 2 ;;
     --type) type=${2:?}; shift 2 ;;
+    --warm-mbx) warm_mbx=1; shift ;;
     --verification-tools) verification=${2:?}; shift 2 ;;
     *) usage ;;
   esac
@@ -29,15 +30,43 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$stage/bake/scripts/ci" "$stage/bake/src"
-cp "$root/scripts/ci/install-moon.sh" "$root/scripts/ci/install-mbx.sh" "$root/scripts/ci/install-public-api.sh" "$stage/bake/scripts/ci/"
+cp "$root/scripts/ci/install-moon.sh" \
+  "$root/scripts/ci/install-mbx.sh" \
+  "$root/scripts/ci/install-public-api.sh" \
+  "$root/scripts/ci/install-python-tools.sh" \
+  "$stage/bake/scripts/ci/"
 if [[ -n $verification ]]; then
   cp "$verification/bootstrap-verification-tools.sh" "$verification/check-verification-tools.sh" "$stage/bake/scripts/"
 fi
-git -C "$root" archive --format=tar HEAD Cargo.toml Cargo.lock crates vendor third_party | tar -xf - -C "$stage/bake/src"
+if ((warm_mbx)); then
+  git -C "$root" archive --format=tar HEAD | tar -xf - -C "$stage/bake/src"
+else
+  archive_paths=(Cargo.toml Cargo.lock crates vendor third_party)
+  for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
+    if [[ -f "$root/$pkg_dir/package.json" && -f "$root/$pkg_dir/bun.lock" ]]; then
+      archive_paths+=("$pkg_dir/package.json" "$pkg_dir/bun.lock")
+    fi
+  done
+  git -C "$root" archive --format=tar HEAD "${archive_paths[@]}" | tar -xf - -C "$stage/bake/src"
+fi
 
 cat > "$stage/bake/provision.sh" << 'PROVISION'
 #!/usr/bin/env bash
 set -euo pipefail
+warm_mbx=0
+warm_mbx_bucket=""
+warm_mbx_endpoint=""
+warm_aws_key_id=""
+warm_aws_secret=""
+if [[ ${1:-} == --warm-mbx ]]; then
+  warm_mbx=1
+  IFS= read -r warm_mbx_bucket || true
+  IFS= read -r warm_mbx_endpoint || true
+  IFS= read -r warm_aws_key_id || true
+  IFS= read -r warm_aws_secret || true
+fi
+exec < /dev/null
+
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$HOME/.local/bin
 mkdir -p "$bin"
@@ -65,6 +94,8 @@ fetch nextest.tar.gz https://github.com/nextest-rs/nextest/releases/download/car
   521c5f790ed07ee69d0a88403d9d86a8c8ab27977f12fc73f22aa4e7e14a0f71 cargo-nextest
 fetch cargo-deny.tar.gz https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz \
   9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf cargo-deny-0.22.2-x86_64-unknown-linux-musl/cargo-deny
+fetch cargo-mutants.tar.gz https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz \
+  dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e cargo-mutants
 fetch wasm-bindgen.tar.gz https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz \
   82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen
 fetch uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-musl.tar.gz \
@@ -77,6 +108,10 @@ fetch bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-li
 bash "$here/scripts/ci/install-moon.sh" "$bin"
 bash "$here/scripts/ci/install-mbx.sh" "$bin"
 bash "$here/scripts/ci/install-public-api.sh" "$bin"
+bash "$here/scripts/ci/install-python-tools.sh" "$bin"
+
+uv venv --quiet --python python3 "$work/uv-warm"
+uv pip install --quiet --python "$work/uv-warm/bin/python3" jsonschema==4.25.1 PyYAML==6.0.3
 
 if [[ -f $here/scripts/bootstrap-verification-tools.sh ]]; then
   export NORN_VERIFICATION_TOOL_ROOT=$HOME/norn-verification-tools
@@ -87,12 +122,57 @@ fi
 (cd "$here/src" && cargo fetch --locked)
 (cd "$here/src" && cargo fetch --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml)
 (cd "$here/src/crates/norn-cell-rivet" && cargo fetch --locked)
-rm -rf -- "$here/src"
+
+for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
+  if [[ -f "$here/src/$pkg_dir/package.json" && -f "$here/src/$pkg_dir/bun.lock" ]]; then
+    (cd "$here/src/$pkg_dir" && bun install --frozen-lockfile)
+  fi
+done
+
+if ((warm_mbx)); then
+  (
+    export MBX_TARGET_VIEWS="false"
+    export MBX_GC_MAX_SIZE="20GiB"
+    export MBX_GC_MIN_FREE_SIZE="4GiB"
+    export MBX_DISPLAY="plain"
+    export MBX_SUMMARY="short"
+    export CARGO_PROFILE_DEV_DEBUG="0"
+    export CARGO_PROFILE_TEST_DEBUG="0"
+    unset CARGO_INCREMENTAL
+    if [[ -n $warm_mbx_bucket && -n $warm_mbx_endpoint && -n $warm_aws_key_id && -n $warm_aws_secret ]]; then
+      export MBX_REMOTE_URL="s3://${warm_mbx_bucket}/mbx-oss"
+      export MBX_REMOTE_NAMESPACE="norn-oss"
+      export MBX_REMOTE_MODE="read-only"
+      export MBX_REMOTE_S3_ENDPOINT="${warm_mbx_endpoint}"
+      export MBX_REMOTE_S3_REGION="auto"
+      export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
+      export AWS_ACCESS_KEY_ID="${warm_aws_key_id}"
+      export AWS_SECRET_ACCESS_KEY="${warm_aws_secret}"
+      export AWS_EC2_METADATA_DISABLED="true"
+    fi
+    mbx setup --yes > /dev/null
+    mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+    export PATH="$mbx_shim_dir:$PATH"
+    export CARGO="$mbx_shim_dir/cargo"
+    (cd "$here/src" && cargo check --locked --workspace --all-targets)
+    (cd "$here/src" && cargo check --locked -p norn-checker-wasm --target wasm32-unknown-unknown)
+    (cd "$here/src" && cargo build --locked --release --manifest-path crates/norn-skeleton-guard/Cargo.toml --bin norn-guard)
+  )
+fi
+
+unset warm_mbx_bucket warm_mbx_endpoint warm_aws_key_id warm_aws_secret \
+  NORN_MBX_BUCKET NORN_MBX_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
+  MBX_REMOTE_URL MBX_REMOTE_NAMESPACE MBX_REMOTE_MODE MBX_REMOTE_S3_ENDPOINT \
+  MBX_REMOTE_S3_REGION MBX_REMOTE_S3_FORCE_PATH_STYLE
+rm -rf -- "$here/src" "$HOME/.aws"
 
 cargo nextest --version | head -n 1
 cargo-deny --version
+cargo-mutants --version
 wasm-bindgen --version
 uv --version
+ruff --version
+ty --version
 mold --version
 bun --version
 moon --version
@@ -106,7 +186,16 @@ started=$("$cli" new --from "$from" --type "$type" --ttl 7200 --no-env --fail-fa
 vm=$(jq -r 'select(.event == "ready") | .id' <<< "$started" | tail -n 1)
 [[ -n $vm && $vm != null ]] || { echo "bake: no VM became ready" >&2; exit 1; }
 "$cli" push "$vm" "$stage/bake" --to /home/user/bake
-"$cli" exec "$vm" --timeout 0 -- bash /home/user/bake/provision.sh
+if ((warm_mbx)); then
+  printf '%s\n%s\n%s\n%s\n' \
+    "${NORN_MBX_BUCKET:-}" \
+    "${NORN_MBX_ENDPOINT:-}" \
+    "${AWS_ACCESS_KEY_ID:-}" \
+    "${AWS_SECRET_ACCESS_KEY:-}" | \
+    "$cli" exec "$vm" --timeout 0 -- bash /home/user/bake/provision.sh --warm-mbx
+else
+  "$cli" exec "$vm" --timeout 0 -- bash /home/user/bake/provision.sh
+fi
 "$cli" exec "$vm" --timeout 60 -- rm -rf /home/user/bake
 "$cli" snapshot "$vm" "$name"
 echo "bake: saved $name from $vm"
