@@ -43,19 +43,44 @@ impl DefinitionCompiler<'_> {
             &[
                 "id",
                 "title",
+                "description",
+                "scopeRequired",
+                "idempotent",
+                "ledgered",
+                "ledgerCategory",
                 "input",
                 "output",
+                "inputLabels",
+                "inputGroups",
                 "objectIdField",
                 "lifecycle",
                 "transition",
+                "setFields",
+                "slice",
+                "aggregates",
+                "derive",
+                "preconditions",
+                "createLinks",
+                "commands",
+                "synchronousRule",
+                "writes",
+                "quantityEffect",
+                "compensation",
+                "dependencies",
+                "access",
+                "fromCaller",
+                "independentOf",
+                "interval",
                 "label",
                 "localizedDescription",
                 "needsReview",
             ],
         )?;
-        if mode != "fire_transition" && (members.has("lifecycle") || members.has("transition")) {
+        if mode != "fire_transition"
+            && (members.has("lifecycle") || members.has("transition") || members.has("setFields"))
+        {
             return Err(field_error(
-                "lifecycle and transition belong to a transition action",
+                "lifecycle, transition and setFields belong to a transition action",
                 node,
             ));
         }
@@ -86,12 +111,22 @@ impl DefinitionCompiler<'_> {
             .map(|n| self.string(checker, n))
             .transpose()?
             .unwrap_or_else(|| "id".to_owned());
-        let props = self.project_members(checker, expansion, &object, owner)?;
-        let key_schema = select_fields(&props, std::slice::from_ref(&key), node, false)?;
+        let props = self.effective_object_properties(checker, expansion, &object, owner)?;
+        let key_schema =
+            select_fields(&props, std::slice::from_ref(&key), node, false).or_else(|err| {
+                if object.has("extends") {
+                    Ok(ObjectSchema::record_ordered(
+                        vec![(key.clone(), ValueSchema::text())],
+                        &[],
+                    ))
+                } else {
+                    Err(err)
+                }
+            })?;
         let transition = mode == "fire_transition";
-        let input = if members.has("input") {
+        let mut input = if members.has("input") {
             self.read_action_schema(checker, expansion, &members, node, "input", true)?
-        } else if transition {
+        } else if transition || (props.is_empty() && object.has("extends")) {
             key_schema.clone()
         } else {
             let names = props.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
@@ -108,14 +143,28 @@ impl DefinitionCompiler<'_> {
         } else {
             key_schema
         };
+        self.apply_action_input_ui(checker, &members, &mut input)?;
+        let (env_deps, sync_rule) =
+            self.collect_action_deps_and_sync_rule(checker, &members, Vec::new())?;
         let effect = if transition {
             let lifecycle = self.string(checker, Self::member(&members, "lifecycle", node)?)?;
             let movement = self.string(checker, Self::member(&members, "transition", node)?)?;
-            json!({"kind":"fire_transition","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"lifecycle":lifecycle,"transition":movement})
+            let mut obj = json!({"kind":"fire_transition","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"lifecycle":lifecycle,"transition":movement});
+            if let Some(set_fields) = members.get("setFields") {
+                let map = self.string_map(checker, set_fields)?;
+                if !map.is_empty()
+                    && let Some(record) = obj.as_object_mut()
+                {
+                    record.insert("setFields".to_owned(), serde_json::Value::Object(map));
+                }
+            }
+            obj
         } else {
             json!({"kind":"upsert_input_object","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"writeMode":{"kind":mode}})
         };
-        let access = if let Some(sec) = object.get("security") {
+        let access = if members.has("access") {
+            None
+        } else if let Some(sec) = object.get("security") {
             let spec = self.record(checker, sec)?;
             let policy = self.owned_id(checker, &spec, &object_name, "access", sec)?;
             Some(json!({"artifactId":format!("{policy}.policy"),"version":version}))
@@ -136,8 +185,8 @@ impl DefinitionCompiler<'_> {
                 output_schema: output,
                 effect_json: Some(effect),
                 owned_child_deps: Vec::new(),
-                env_deps: Vec::new(),
-                sync_rule: None,
+                env_deps,
+                sync_rule,
                 access,
             },
         )
@@ -158,7 +207,7 @@ impl DefinitionCompiler<'_> {
         };
         let (object, members) =
             self.referenced(checker, *handle, OBJECT_TYPES, "an object handle")?;
-        let props = self.project_members(checker, expansion, &members, object)?;
+        let props = self.effective_object_properties(checker, expansion, &members, object)?;
         let list = Self::unwrap(*keys);
         if list.kind() != Kind::ArrayLiteralExpression
             || !list

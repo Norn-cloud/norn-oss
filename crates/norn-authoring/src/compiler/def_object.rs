@@ -1,14 +1,14 @@
 //! Object-owned definitions use the same lowering and exact version as explicit definitions.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tsrs_ast::{Kind, Node, SourceFile, get_source_file_of_node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
-use super::def_fields::field_error;
-use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT};
-use super::schema::ProjectedProperty;
-use super::types::{CompileError, EnvelopeOptions};
+use super::def_fields::{ObjectFields, field_error};
+use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT, OBJECT_TYPES};
+use super::schema::{MAX_SCHEMA_DEPTH, ProjectedProperty};
+use super::types::{CompileError, EnvelopeOptions, is_string_literal_like};
 use super::value_schema::ExpansionBudget;
 
 pub(super) type PackVersions = HashMap<P<SourceFile>, HashMap<P<Node>, BTreeSet<String>>>;
@@ -40,24 +40,62 @@ impl DefinitionCompiler<'_> {
             &[
                 "title",
                 "version",
+                "description",
+                "role",
+                "consumption",
                 "fields",
+                "properties",
+                "extends",
                 "implements",
+                "traits",
+                "distinctFrom",
+                "links",
+                "ownedCollections",
+                "accountingLeg",
+                "identity",
+                "defaults",
                 "states",
+                "lifecycles",
+                "markings",
+                "propertyMarkings",
+                "dependencies",
+                "pathEquations",
+                "protected",
+                "origins",
+                "immutableAfterCreate",
+                "immutable",
                 "laws",
                 "actions",
                 "security",
                 "label",
                 "localizedDescription",
                 "needsReview",
+                "propertyLabels",
+                "valueLabels",
             ],
-            &["title", "fields"],
+            &["title"],
         )?;
+        if raw.has("fields") && raw.has("properties") {
+            return Err(field_error(
+                "declare either fields or properties, not both",
+                call,
+            ));
+        }
+        if !raw.has("fields") && !raw.has("properties") && !raw.has("extends") {
+            return Err(field_error(
+                "an object needs fields unless it extends another object",
+                call,
+            ));
+        }
+        if raw.has("states") && raw.has("lifecycles") {
+            return Err(field_error(
+                "declare either states or lifecycles, not both",
+                call,
+            ));
+        }
         let mut members = Members::default();
         for (key, value) in raw.iter() {
-            members.insert(
-                if key == "implements" { "traits" } else { key }.to_owned(),
-                value,
-            );
+            members.insert(key.to_owned(), value);
         }
         members.insert("name".to_owned(), *name);
         Ok(members)
@@ -164,15 +202,162 @@ impl DefinitionCompiler<'_> {
         members: &Members,
         call: P<Node>,
     ) -> Result<Vec<ProjectedProperty>, CompileError> {
+        if members.has("fields") && members.has("properties") {
+            return Err(field_error(
+                "declare either fields or properties, not both",
+                call,
+            ));
+        }
         if let Some(fields) = members.get("fields") {
             return Ok(self
                 .object_fields(checker, expansion, fields)?
                 .projected
                 .clone());
         }
-        let props = Self::member(members, "properties", call)?;
-        let schema = self.schemas.read(checker, props)?;
-        self.schemas.properties(&schema, expansion)
+        if let Some(props) = members.get("properties") {
+            let schema = self.schemas.read(checker, props)?;
+            return self.schemas.properties(&schema, expansion);
+        }
+        if members.has("extends") {
+            return Ok(Vec::new());
+        }
+        Err(field_error("expected fields or properties", call))
+    }
+
+    fn object_lineage(
+        &self,
+        checker: &mut Checker,
+        members: &Members,
+        call: P<Node>,
+    ) -> Result<Vec<(P<Node>, Members)>, CompileError> {
+        let mut chain = Vec::new();
+        let mut seen = HashSet::from([call]);
+        let mut current = members.get("extends");
+        for _ in 0..MAX_SCHEMA_DEPTH {
+            let Some(ext) = current else {
+                break;
+            };
+            let resolved = self.deref(checker, ext)?;
+            if is_string_literal_like(resolved) {
+                break;
+            }
+            let (parent_call, parent_members) =
+                self.referenced(checker, ext, OBJECT_TYPES, "a parent object type")?;
+            if !seen.insert(parent_call) {
+                break;
+            }
+            current = parent_members.get("extends");
+            chain.push((parent_call, parent_members));
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
+    pub(super) fn effective_object_properties(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        call: P<Node>,
+    ) -> Result<Vec<ProjectedProperty>, CompileError> {
+        let ancestors = self.object_lineage(checker, members, call)?;
+        let mut merged = Vec::new();
+        let mut index = HashMap::new();
+        for (node, node_members) in ancestors {
+            let props = self.project_members(checker, expansion, &node_members, node)?;
+            merge_projected_props(props, &mut merged, &mut index);
+        }
+        let local = self.project_members(checker, expansion, members, call)?;
+        merge_projected_props(local, &mut merged, &mut index);
+        Ok(merged)
+    }
+
+    fn effective_object_fields(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        call: P<Node>,
+    ) -> Result<ObjectFields, CompileError> {
+        let ancestors = self.object_lineage(checker, members, call)?;
+        let mut merged = ObjectFields::default();
+        let mut prop_index = HashMap::new();
+        let mut link_index = HashMap::new();
+        let mut found_any = false;
+        for (_, node_members) in ancestors {
+            found_any |= self.merge_member_fields(
+                checker,
+                expansion,
+                &node_members,
+                &mut merged,
+                &mut prop_index,
+                &mut link_index,
+            )?;
+        }
+        found_any |= self.merge_member_fields(
+            checker,
+            expansion,
+            members,
+            &mut merged,
+            &mut prop_index,
+            &mut link_index,
+        )?;
+        if !found_any {
+            return Err(field_error("a definition needs fields", call));
+        }
+        Ok(merged)
+    }
+
+    fn merge_member_fields(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        merged: &mut ObjectFields,
+        prop_index: &mut HashMap<String, usize>,
+        link_index: &mut HashMap<String, usize>,
+    ) -> Result<bool, CompileError> {
+        if let Some(fields_node) = members.get("fields") {
+            let fields = self.object_fields(checker, expansion, fields_node)?;
+            merge_projected_props(fields.projected.clone(), &mut merged.projected, prop_index);
+            for (k, v) in &fields.defaults {
+                merged.defaults.insert(k.clone(), v.clone());
+            }
+            for (k, marks) in &fields.marks {
+                let combined: BTreeSet<String> = merged
+                    .marks
+                    .get(k)
+                    .into_iter()
+                    .flatten()
+                    .chain(marks.iter())
+                    .cloned()
+                    .collect();
+                merged
+                    .marks
+                    .insert(k.clone(), combined.into_iter().collect());
+            }
+            for link in &fields.links {
+                if let Some(id) = link.get("id").and_then(serde_json::Value::as_str) {
+                    if let Some(&pos) = link_index.get(id) {
+                        if let Some(slot) = merged.links.get_mut(pos) {
+                            *slot = link.clone();
+                        }
+                    } else {
+                        let pos = merged.links.len();
+                        link_index.insert(id.to_owned(), pos);
+                        merged.links.push(link.clone());
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        if let Some(props_node) = members.get("properties") {
+            let schema = self.schemas.read(checker, props_node)?;
+            let props = self.schemas.properties(&schema, expansion)?;
+            merge_projected_props(props, &mut merged.projected, prop_index);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(super) fn nested_members(
@@ -279,6 +464,44 @@ impl DefinitionCompiler<'_> {
         Ok(id)
     }
 
+    pub(super) fn is_trait_handle(
+        &self,
+        checker: &mut Checker,
+        node: P<Node>,
+    ) -> Result<bool, CompileError> {
+        let call = self.deref(checker, node)?;
+        Ok(call.kind() == Kind::CallExpression
+            && self.call_id(checker, call).as_deref() == Some(TRAIT))
+    }
+
+    pub(super) fn apply_object_states(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        obj_type: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), CompileError> {
+        let Some(states) = members.get("states") else {
+            return Ok(());
+        };
+        let states = if self.deref(checker, states)?.kind() == Kind::ArrayLiteralExpression {
+            self.list(checker, states)?
+        } else {
+            vec![states]
+        };
+        let lifecycles = states
+            .into_iter()
+            .map(|state| self.compile_lifecycle(checker, expansion, state))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !lifecycles.is_empty() {
+            obj_type.insert(
+                "lifecycles".to_owned(),
+                serde_json::Value::Array(lifecycles),
+            );
+        }
+        Ok(())
+    }
+
     fn trait_spec(
         &self,
         checker: &mut Checker,
@@ -337,11 +560,21 @@ impl DefinitionCompiler<'_> {
         actions: &Members,
         call: P<Node>,
     ) -> Result<(), CompileError> {
-        let Some(traits) = members.get("traits") else {
+        let mut trait_handles = Vec::new();
+        if let Some(traits) = members.get("traits") {
+            trait_handles.extend(self.list(checker, traits)?);
+        }
+        if let Some(impls) = members.get("implements") {
+            for handle in self.list(checker, impls)? {
+                if self.is_trait_handle(checker, handle)? {
+                    trait_handles.push(handle);
+                }
+            }
+        }
+        if trait_handles.is_empty() {
             return Ok(());
-        };
-        let actual =
-            self.object_fields(checker, expansion, Self::member(members, "fields", call)?)?;
+        }
+        let actual = self.effective_object_fields(checker, expansion, members, call)?;
         let actual_types: std::collections::BTreeMap<_, _> = actual
             .projected
             .iter()
@@ -352,7 +585,7 @@ impl DefinitionCompiler<'_> {
             .iter()
             .filter_map(|l| Some((l.get("id")?.as_str()?, l)))
             .collect();
-        for handle in self.list(checker, traits)? {
+        for handle in trait_handles {
             let contract = self.trait_spec(checker, handle)?.members;
             let required = self.object_fields(
                 checker,
@@ -464,4 +697,81 @@ fn selected_member(node: P<Node>, group: &str) -> Option<(P<Node>, String)> {
     }
     let slot = access.as_property_access_expression();
     (slot.name().text() == group).then(|| (slot.expression(), member.name().text().to_owned()))
+}
+
+pub(super) fn merge_field_extras(
+    fields: &super::def_fields::ObjectFields,
+    defaults: &mut std::collections::BTreeMap<String, serde_json::Value>,
+    prop_markings: &mut std::collections::BTreeMap<String, Vec<String>>,
+    call: P<Node>,
+) -> Result<(), CompileError> {
+    for (key, value) in &fields.defaults {
+        if defaults.insert(key.clone(), value.clone()).is_some() {
+            return Err(field_error("duplicate default for field", call));
+        }
+    }
+    for (key, marks) in &fields.marks {
+        let merged: BTreeSet<String> = prop_markings
+            .get(key)
+            .into_iter()
+            .flatten()
+            .chain(marks.iter())
+            .cloned()
+            .collect();
+        prop_markings.insert(key.clone(), merged.into_iter().collect());
+    }
+    Ok(())
+}
+
+pub(super) fn merge_field_links(
+    fields: &super::def_fields::ObjectFields,
+    obj_type: &mut serde_json::Map<String, serde_json::Value>,
+    call: P<Node>,
+) -> Result<(), CompileError> {
+    if fields.links.is_empty() {
+        return Ok(());
+    }
+    let mut merged = match obj_type.remove("links") {
+        Some(serde_json::Value::Array(existing)) => existing,
+        _ => Vec::new(),
+    };
+    let mut seen: BTreeSet<String> = merged
+        .iter()
+        .filter_map(|link| {
+            link.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    for link in &fields.links {
+        if let Some(id) = link.get("id").and_then(serde_json::Value::as_str)
+            && !seen.insert(id.to_owned())
+        {
+            return Err(field_error(
+                "duplicate link id declared in both fields and links",
+                call,
+            ));
+        }
+        merged.push(link.clone());
+    }
+    obj_type.insert("links".to_owned(), serde_json::Value::Array(merged));
+    Ok(())
+}
+
+fn merge_projected_props(
+    incoming: Vec<ProjectedProperty>,
+    merged: &mut Vec<ProjectedProperty>,
+    index: &mut HashMap<String, usize>,
+) {
+    for prop in incoming {
+        if let Some(&pos) = index.get(&prop.id) {
+            if let Some(slot) = merged.get_mut(pos) {
+                *slot = prop;
+            }
+        } else {
+            let pos = merged.len();
+            index.insert(prop.id.clone(), pos);
+            merged.push(prop);
+        }
+    }
 }

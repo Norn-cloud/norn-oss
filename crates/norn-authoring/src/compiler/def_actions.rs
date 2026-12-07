@@ -249,7 +249,7 @@ impl DefinitionCompiler<'_> {
         Ok(Some(eff))
     }
 
-    fn apply_action_input_ui(
+    pub(super) fn apply_action_input_ui(
         &self,
         checker: &mut Checker,
         members: &Members,
@@ -279,7 +279,7 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    fn collect_action_deps_and_sync_rule(
+    pub(super) fn collect_action_deps_and_sync_rule(
         &self,
         checker: &mut Checker,
         members: &Members,
@@ -828,10 +828,36 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         input: P<Node>,
     ) -> Result<Value, CompileError> {
-        if self.deref(checker, input)?.kind() == Kind::CallExpression {
+        let mut target = input;
+        let unwrapped = Self::unwrap(input);
+        if unwrapped.kind() == Kind::ArrowFunction {
+            let arrow = unwrapped.as_arrow_function();
+            let is_async = arrow
+                .modifiers()
+                .is_some_and(|m| m.nodes().iter().any(|n| n.kind() == Kind::AsyncKeyword));
+            let has_params = arrow
+                .parameters()
+                .is_some_and(|params| !params.nodes().is_empty());
+            let Some(body) = arrow.body() else {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "access thunk must return a Norn.access definition",
+                    input,
+                ));
+            };
+            if is_async || has_params || body.kind() == Kind::Block {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    "access thunk must be a zero-argument arrow returning a Norn.access definition",
+                    input,
+                ));
+            }
+            target = body;
+        }
+        if self.deref(checker, target)?.kind() == Kind::CallExpression {
             let (call, members) = self.referenced(
                 checker,
-                input,
+                target,
                 &[ACCESS],
                 "a Norn.access definition (or { artifactId, version? })",
             )?;
@@ -849,8 +875,8 @@ impl DefinitionCompiler<'_> {
             );
             return Ok(Value::Object(obj));
         }
-        let m = self.closed_record(checker, input, &["artifactId", "version"], &["artifactId"])?;
-        let aid_node = Self::member(&m, "artifactId", input)?;
+        let m = self.closed_record(checker, target, &["artifactId", "version"], &["artifactId"])?;
+        let aid_node = Self::member(&m, "artifactId", target)?;
         let artifact_id = self.string(checker, aid_node)?;
         if artifact_id.strip_suffix(".policy").is_none() {
             return Err(CompileError::new(

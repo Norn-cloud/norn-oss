@@ -2,7 +2,7 @@ use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
 use super::calls::unwrap_expr;
-use super::resolve::is_js_integer_literal;
+use super::resolve::{is_js_integer_literal, list_nodes};
 use super::{Ctx, FileWalk};
 
 impl FileWalk<'_> {
@@ -50,7 +50,10 @@ impl FileWalk<'_> {
                 self.perform_call(call, args, ctx);
                 true
             }
-            "@norn/authoring#Norn.action" => {
+            "@norn/authoring#Norn.action"
+            | "@norn/authoring#Norn.create"
+            | "@norn/authoring#Norn.update"
+            | "@norn/authoring#Norn.transition" => {
                 self.action_call(call, ctx);
                 true
             }
@@ -237,9 +240,42 @@ impl FileWalk<'_> {
                 Some("slice") => self.action_slice_entries(init, call, ctx),
                 Some("preconditions") => self.action_preconditions(init, call, ctx),
                 Some("derive") => self.action_derive_entries(init, call, ctx),
+                Some("access") => self.action_access_arg(init, ctx),
                 _ => self.expr(init, ctx),
             }
         }
+    }
+
+    fn action_access_arg(&mut self, node: P<Node>, ctx: Ctx) {
+        let inner = unwrap_expr(node);
+        if inner.kind() != Kind::ArrowFunction {
+            self.expr(node, ctx);
+            return;
+        }
+        let arrow = inner.as_arrow_function();
+        let is_async = arrow
+            .modifiers()
+            .is_some_and(|m| m.nodes().iter().any(|n| n.kind() == Kind::AsyncKeyword));
+        if is_async || !list_nodes(arrow.parameters()).is_empty() {
+            self.report(
+                inner,
+                "NORN-FLOW-LITERAL",
+                "access thunk must be a zero-argument synchronous arrow returning a policy reference",
+            );
+            return;
+        }
+        let Some(body) = arrow.body() else {
+            return;
+        };
+        if body.kind() == Kind::Block {
+            self.report(
+                body,
+                "NORN-FLOW-LITERAL",
+                "access thunk body must be a single policy reference expression",
+            );
+            return;
+        }
+        self.expr(body, ctx);
     }
 
     fn object_property_fallback(&mut self, prop: P<Node>, ctx: Ctx) {

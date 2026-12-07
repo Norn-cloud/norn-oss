@@ -82,30 +82,71 @@ declare module "@norn/authoring" {
       readonly when?: (self: T) => boolean
       readonly severity?: "error" | "warning"
     }
-    interface ObjectAction extends Localized {
+    type ObjectImplementsItem = import("@norn/traits").Trait | InterfaceDefinition<unknown, any> | string
+    type ExtractInterfaceItems<I extends ReadonlyArray<ObjectImplementsItem>> =
+      I extends readonly []
+        ? readonly []
+        : I extends readonly [infer H, ...infer R extends ReadonlyArray<ObjectImplementsItem>]
+          ? H extends InterfaceDefinition<unknown, any> | string
+            ? readonly [H, ...ExtractInterfaceItems<R>]
+            : ExtractInterfaceItems<R>
+          : I extends ReadonlyArray<infer U>
+            ? ReadonlyArray<Extract<U, InterfaceDefinition<unknown, any> | string>>
+            : readonly []
+    interface ObjectAction<
+      I extends Schema.Top = Schema.Top,
+      O extends Schema.Top = Schema.Top,
+      S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    > extends Omit<ActionMeta<I, O, S, A>, "id" | "title" | "version" | "input" | "output" | "effect"> {
       readonly id?: string
       readonly title?: string
       readonly objectIdField?: string
-      readonly input?: Schema.Top
-      readonly output?: Schema.Top
+      readonly input?: I
+      readonly output?: O
     }
     function pick<T, const K extends keyof T & string>(target: TypeDefinition<T>, keys: ReadonlyArray<K>): Schema.Top
-    function create(spec: ObjectAction): ActionDefinition<unknown>
-    function update(spec: ObjectAction): ActionDefinition<unknown>
-    function transition(spec: ObjectAction & { readonly lifecycle: string; readonly transition: string }): ActionDefinition<unknown>
-    interface ObjectDefinition<T,A> extends TypeDefinition<T> { readonly actions: { readonly [K in keyof A]: A[K] & string } }
-    function object<const F extends Fields, const A extends Readonly<Record<string, ActionDefinition<unknown>>>>(
-      name: string, spec: Localized & {
-        readonly title: string
+    function create<
+      I extends Schema.Top = Schema.Top,
+      O extends Schema.Top = Schema.Top,
+      const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      const A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    >(spec: ObjectAction<I, O, S, A>): ActionDefinition<I["Type"]>
+    function update<
+      I extends Schema.Top = Schema.Top,
+      O extends Schema.Top = Schema.Top,
+      const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      const A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    >(spec: ObjectAction<I, O, S, A>): ActionDefinition<I["Type"]>
+    function transition<
+      I extends Schema.Top = Schema.Top,
+      O extends Schema.Top = Schema.Top,
+      const S extends ReadonlyArray<ActionSliceSpec<NoInfer<I["Type"]>>> = readonly [],
+      const A extends ReadonlyArray<ActionAggregateSpec> = readonly [],
+    >(spec: ObjectAction<I, O, S, A> & { readonly lifecycle: string; readonly transition: string; readonly setFields?: Readonly<Record<string, string>> }): ActionDefinition<I["Type"]>
+    interface ObjectDefinition<T, A, L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>, Key extends string = never> extends TypeDefinition<T, L, Key> {
+      readonly actions: { readonly [K in keyof A]: A[K] & string }
+    }
+    function object<
+      const F extends Fields = Record<never, never>,
+      const A extends Readonly<Record<string, ActionDefinition<unknown>>> = Record<never, never>,
+      const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      const I extends ReadonlyArray<ObjectImplementsItem> = readonly [],
+      const L extends ReadonlyArray<LinkSpec> = readonly [],
+      const Key extends string = never,
+    >(
+      name: string,
+      spec: Omit<TypeMeta<ActionShape<FieldValues<F>>, E, ExtractInterfaceItems<I>, L>, "name" | "version" | "properties" | "implements"> & WithIdentity<Key> & {
         readonly version?: string
-        readonly fields: F
-        readonly implements?: ReadonlyArray<import("@norn/traits").Trait>
-        readonly states?: LifecycleSpec<FieldValues<F>> | ReadonlyArray<LifecycleSpec<FieldValues<F>>>
-        readonly laws?: Readonly<Record<string, ObjectLaw<FieldValues<F>>>>
+        readonly fields?: F
+        readonly implements?: I
+        readonly traits?: ReadonlyArray<import("@norn/traits").Trait>
+        readonly states?: LifecycleSpec<EffectiveProperties<E, ExtractInterfaceItems<I>, FieldValues<F>>> | ReadonlyArray<LifecycleSpec<EffectiveProperties<E, ExtractInterfaceItems<I>, FieldValues<F>>>>
+        readonly laws?: Readonly<Record<string, ObjectLaw<EffectiveProperties<E, ExtractInterfaceItems<I>, FieldValues<F>>>>>
         readonly actions?: A
         readonly security?: { readonly id?: string; readonly title?: string; readonly allow: ReadonlyArray<Omit<AccessRuleSpec, "resourceType">> }
       }
-    ): ObjectDefinition<FieldValues<F>, A>
+    ): ObjectDefinition<EffectiveProperties<E, ExtractInterfaceItems<I>, FieldValues<F>>, A, L, Key>
 
     type PropertyAdditivity =
       | { readonly kind: "undeclared" | "additive" | "semi_additive" | "non_additive" }
@@ -503,66 +544,86 @@ declare module "@norn/authoring" {
       readonly immutable?: boolean
     }
 
+    type TypeProps<S extends Schema.Top, F extends Fields | undefined> =
+      [F] extends [Fields] ? FieldValues<F> : S["Type"]
+
+    type TypeMetaWithFields<
+      S extends Schema.Top,
+      F extends Fields | undefined,
+      E extends TypeDefinition<unknown, any> | string | undefined = undefined,
+      I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
+      L extends ReadonlyArray<LinkSpec> = ReadonlyArray<LinkSpec>,
+    > = Omit<TypeMeta<ActionShape<TypeProps<S, F>>, E, I, L>, "properties"> & {
+      readonly properties?: S
+      readonly fields?: F
+    }
+
     /** An EntityIR v2 object type. */
     function type<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
       const Key extends string = never,
     >(
-      meta: TypeMeta<S, E, I, L> & WithIdentity<Key>,
-    ): TypeDefinition<EffectiveProperties<E, I, S["Type"]>, L, Key>
+      meta: TypeMetaWithFields<S, F, E, I, L> & WithIdentity<Key>,
+    ): TypeDefinition<EffectiveProperties<E, I, TypeProps<S, F>>, L, Key>
 
     /** Typed L1 observation Object constructor: automatically implements `core.Observation`. */
     function observation<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Observation", ...I], S["Type"]>, L>
+      meta: TypeMetaWithFields<S, F, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Observation", ...I], TypeProps<S, F>>, L>
 
     /** Typed L2 REA economic event Object constructor: automatically implements `core.EconomicEvent`. */
     function economicEvent<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, readonly ["core.EconomicEvent", ...I], S["Type"]>, L>
+      meta: TypeMetaWithFields<S, F, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.EconomicEvent", ...I], TypeProps<S, F>>, L>
 
     /** Typed L2 REA commitment Object constructor: automatically implements `core.Commitment`. */
     function commitment<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Commitment", ...I], S["Type"]>, L>
+      meta: TypeMetaWithFields<S, F, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Commitment", ...I], TypeProps<S, F>>, L>
 
     /** Typed L2 REA resource Object constructor: automatically implements `core.Resource`. */
     function resource<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Resource", ...I], S["Type"]>, L>
+      meta: TypeMetaWithFields<S, F, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Resource", ...I], TypeProps<S, F>>, L>
 
     /** Typed L2 REA agent Object constructor: automatically implements `core.Agent`. */
     function agent<
-      S extends Schema.Top,
+      S extends Schema.Top = Schema.Top,
+      const F extends Fields | undefined = undefined,
       const E extends TypeDefinition<unknown, any> | string | undefined = undefined,
       const I extends ReadonlyArray<InterfaceDefinition<unknown, any> | string> = readonly [],
       const L extends ReadonlyArray<LinkSpec> = readonly [],
     >(
-      meta: TypeMeta<S, E, I, L>,
-    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Agent", ...I], S["Type"]>, L>
+      meta: TypeMetaWithFields<S, F, E, I, L>,
+    ): TypeDefinition<EffectiveProperties<E, readonly ["core.Agent", ...I], TypeProps<S, F>>, L>
 
     /** Opaque vocabulary definition; lowers to a shared `PropertyTypeCatalogRootV2` enum property type. */
     interface VocabularyDefinition {

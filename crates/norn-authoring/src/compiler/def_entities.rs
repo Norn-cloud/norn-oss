@@ -33,6 +33,7 @@ const OBJECT_TYPE_ALLOWED: &[&str] = &[
     "role",
     "consumption",
     "properties",
+    "fields",
     "extends",
     "implements",
     "distinctFrom",
@@ -121,10 +122,12 @@ impl DefinitionCompiler<'_> {
         let immutable_ids =
             self.collect_declared_prop_set(checker, members, &prop_ids, "immutableAfterCreate")?;
         let mut defaults = self.collect_defaults(checker, members, &prop_ids)?;
-        if let Some(fields) = members.get("fields") {
-            let fields = self.object_fields(checker, expansion, fields)?;
-            defaults.extend(fields.defaults.clone());
-            prop_markings.extend(fields.marks.clone());
+        let object_fields = members
+            .get("fields")
+            .map(|fields| self.object_fields(checker, expansion, fields))
+            .transpose()?;
+        if let Some(fields) = &object_fields {
+            super::def_object::merge_field_extras(fields, &mut defaults, &mut prop_markings, call)?;
         }
         let localized = self.localized(checker, members)?;
         let member_labels = self.member_labels(checker, members, &prop_ids)?;
@@ -150,27 +153,10 @@ impl DefinitionCompiler<'_> {
             props_json,
             auto_interface,
         )?;
-        if let Some(fields) = members.get("fields") {
-            let fields = self.object_fields(checker, expansion, fields)?;
-            if !fields.links.is_empty() {
-                obj_type.insert("links".to_owned(), Value::Array(fields.links.clone()));
-            }
+        if let Some(fields) = &object_fields {
+            super::def_object::merge_field_links(fields, &mut obj_type, call)?;
         }
-        if let Some(states) = members.get("states") {
-            let states =
-                if self.deref(checker, states)?.kind() == tsrs_ast::Kind::ArrayLiteralExpression {
-                    self.list(checker, states)?
-                } else {
-                    vec![states]
-                };
-            let lifecycles = states
-                .into_iter()
-                .map(|state| self.compile_lifecycle(checker, expansion, state))
-                .collect::<Result<Vec<_>, _>>()?;
-            if !lifecycles.is_empty() {
-                obj_type.insert("lifecycles".to_owned(), Value::Array(lifecycles));
-            }
-        }
+        self.apply_object_states(checker, expansion, members, &mut obj_type)?;
         let extensions = self.build_object_extensions(checker, expansion, call, members)?;
 
         let mut payload = Map::new();
@@ -304,9 +290,11 @@ impl DefinitionCompiler<'_> {
         }
         if let Some(impls_node) = members.get("implements") {
             for item in self.list(checker, impls_node)? {
-                let name = self.type_name(checker, item, INTERFACES)?;
-                if auto_interface != Some(name.as_str()) {
-                    impls.push(Value::String(name));
+                if !self.is_trait_handle(checker, item)? {
+                    let name = self.type_name(checker, item, INTERFACES)?;
+                    if auto_interface != Some(name.as_str()) {
+                        impls.push(Value::String(name));
+                    }
                 }
             }
         }
