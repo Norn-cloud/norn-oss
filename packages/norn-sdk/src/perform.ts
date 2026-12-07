@@ -341,16 +341,23 @@ export interface PerformerRegistry {
   readonly hasManifest: (manifest: Digest) => boolean
 }
 
+export interface RegisteredPerformer {
+  readonly id: string
+  readonly version: string
+  readonly manifest: Digest
+  run(input: RuntimeObject, ctx: PerformerContext): Promise<PerformerReturn<RuntimeObject>>
+}
+
 /**
  * Creates the single durable dispatcher for a set of performers.
  * Every invocation goes through the same world, manifest, deadline, and receipt
  * contract; there is no ephemeral/non-durable execution mode.
  */
 export function createPerformerRegistry(
-  performers: readonly Performer<any, any>[],
+  performers: readonly RegisteredPerformer[],
   options: PerformerRegistryOptions,
 ): PerformerRegistry {
-  const byManifest = new Map<Digest, Performer<any, any>>()
+  const byManifest = new Map<Digest, RegisteredPerformer>()
   for (const performer of performers) {
     if (byManifest.has(performer.manifest)) {
       throw new Error(`duplicate performer registered for manifest ${performer.manifest}`)

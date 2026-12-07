@@ -831,7 +831,9 @@ export async function withPublishLock<T>(
         if (Date.now() >= deadline) {
           throw new Error(`timed out waiting for runtime publish lock ${lockPath}`)
         }
-        await new Promise((wake) => setTimeout(wake, backoffMs))
+        await new Promise<void>((wake) => {
+          setTimeout(wake, backoffMs)
+        })
         backoffMs = Math.min(backoffMs * 2, 100)
         continue
       }

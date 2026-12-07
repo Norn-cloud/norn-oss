@@ -18,11 +18,26 @@
         "name": "@effect/language-service",
         "diagnostics": true,
         "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "catchUnfailableEffect": "error",
+          "cryptoRandomUUIDInEffect": "error",
           "floatingEffect": "error",
-          "missingEffectError": "error",
+          "globalConsoleInEffect": "error",
+          "globalDateInEffect": "error",
+          "globalFetchInEffect": "error",
+          "globalRandomInEffect": "error",
+          "globalTimersInEffect": "error",
+          "leakingRequirements": "error",
           "missingEffectContext": "error",
+          "missingEffectError": "error",
+          "missingEffectServiceDependency": "error",
+          "nestedEffectGenYield": "error",
+          "processEnvInEffect": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
+          "tryCatchInEffectGen": "error",
           "unnecessaryEffectGen": "error",
-          "returnEffectInGen": "error"
+          "unsafeEffectTypeAssertion": "error"
         }
       }
     ]

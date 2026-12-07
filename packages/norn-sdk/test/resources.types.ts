@@ -56,5 +56,5 @@ void async function checkTypes(parcel: ActionMap["tracking.parcel.register"]["in
     return (yield* effect.call("tracking.parcel.register", parcel, options)).kind
   })
   // @ts-expect-error The native Effect adapter preserves the generated actions map.
-  effect.scenarios.call("fork", "tracking.unknown", parcel, options)
+  void effect.scenarios.call("fork", "tracking.unknown", parcel, options)
 }
