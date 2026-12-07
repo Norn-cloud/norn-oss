@@ -79,33 +79,34 @@ pub(crate) fn boot_local_cell_bounded(
     let _stage = crate::cache::stage("scenario_setup");
     let scope = local_scope(org, env);
     let start_ms = clock_ms.unwrap_or(DEFAULT_LOCAL_CLOCK_MS);
-    let snapshot = crate::cache::active().then(|| {
-        let base_hashes: Vec<String> = loaded
-            .base_artifacts
-            .iter()
-            .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
-            .collect();
-        let app_hashes: Vec<String> = loaded
-            .app_artifacts
-            .iter()
-            .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
-            .collect();
-        let question_hashes: Vec<(&str, String)> = loaded
-            .questions
-            .iter()
-            .map(|question| {
-                (
-                    question.id.as_str(),
-                    crate::cache::sha256_hex(question.payload.to_string().as_bytes()),
-                )
-            })
-            .collect();
-        crate::cache::SnapshotEntry::new(
-            "scenario_cell",
-            (org, env, start_ms, base_hashes, app_hashes, question_hashes),
-        )
-    })
-    .flatten();
+    let snapshot = crate::cache::active()
+        .then(|| {
+            let base_hashes: Vec<String> = loaded
+                .base_artifacts
+                .iter()
+                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
+                .collect();
+            let app_hashes: Vec<String> = loaded
+                .app_artifacts
+                .iter()
+                .map(|raw| crate::cache::sha256_hex(raw.get().as_bytes()))
+                .collect();
+            let question_hashes: Vec<(&str, String)> = loaded
+                .questions
+                .iter()
+                .map(|question| {
+                    (
+                        question.id.as_str(),
+                        crate::cache::sha256_hex(question.payload.to_string().as_bytes()),
+                    )
+                })
+                .collect();
+            crate::cache::SnapshotEntry::new(
+                "scenario_cell",
+                (org, env, start_ms, base_hashes, app_hashes, question_hashes),
+            )
+        })
+        .flatten();
     if let Some(cell) = snapshot.as_ref().and_then(|entry| {
         entry.try_open(|path| {
             ScenarioCell::open_in_memory_from_snapshot(path, scope.clone(), start_ms).ok()

@@ -155,9 +155,7 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
                 })
         });
         let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
-        let obligations = obligations_task
-            .join()
-            .unwrap_or_else(|_| Value::Null);
+        let obligations = obligations_task.join().unwrap_or_else(|_| Value::Null);
         let red_team = red_team_task
             .join()
             .unwrap_or_else(|_| Err("red-team analysis worker panicked".to_owned()));
