@@ -57,6 +57,7 @@ pub mod export;
 mod export_evidence;
 mod export_journal;
 mod export_journal_residue;
+pub mod federation;
 pub mod flow_run;
 pub mod fork;
 pub mod fork_evidence;
@@ -219,3 +220,7 @@ mod read_envelope;
 mod sqlite_introspect;
 #[cfg(feature = "native")]
 pub use sqlite_introspect::{SqliteColumn, SqliteForeignKey, SqliteTable, inspect_sqlite};
+
+#[cfg(all(test, feature = "native"))]
+#[path = "../tests/multi_cell_commitment.rs"]
+mod multi_cell_commitment;

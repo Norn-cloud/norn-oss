@@ -78,6 +78,7 @@ pub mod metric;
 pub mod metric_interchange;
 mod model;
 mod model_privacy;
+pub mod partition_analysis;
 pub mod posting;
 pub mod soundness;
 pub mod source_agreement;
