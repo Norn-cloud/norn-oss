@@ -23,10 +23,11 @@ fn env_with(
     payload: Value,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let mut doc: Value = serde_json::from_str(ENV_TMPL)?;
-    doc["artifactId"] = json!(id);
-    doc["name"] = json!(name);
-    doc["scope"] = scope.clone();
-    doc["payload"] = payload;
+    let map = doc.as_object_mut().ok_or("env object")?;
+    map.insert("artifactId".to_owned(), json!(id));
+    map.insert("name".to_owned(), json!(name));
+    map.insert("scope".to_owned(), scope.clone());
+    map.insert("payload".to_owned(), payload);
     Ok(serde_json::from_value(doc)?)
 }
 fn entity_envelope(
@@ -36,8 +37,9 @@ fn entity_envelope(
     extends: Option<&str>,
 ) -> Result<ArtifactEnvelope, Box<dyn std::error::Error>> {
     let mut object_type: Value = serde_json::from_str(ITEM_DEF)?;
-    object_type["name"] = json!(name);
-    if let (Some(parent), Some(map)) = (extends, object_type.as_object_mut()) {
+    let map = object_type.as_object_mut().ok_or("item object")?;
+    map.insert("name".to_owned(), json!(name));
+    if let Some(parent) = extends {
         map.insert("extends".to_owned(), json!(parent));
         map.insert("properties".to_owned(), json!([]));
         map.remove("identity");

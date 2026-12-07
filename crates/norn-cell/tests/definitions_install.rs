@@ -910,7 +910,7 @@ fn law_scope_and_modality_are_checked_before_rows() {
     s.install_definitions(base, base_in, Some(0), SCOPE)
         .expect("v1");
     let patches: [fn(&mut Json); 2] = [app_root, |l| {
-        l["payload"]["modality"] = json!({"kind": "eventually"})
+        l["payload"]["modality"] = json!({"kind": "eventually"});
     }];
     for patch in patches {
         let (cand, mut inp) = governing_law_input("self.name != 'bad'", 2);

@@ -135,7 +135,9 @@ fn every_two_actor_cas_schedule_matches_serial_oracle() {
     }
 }
 
-fn counts(engine: &NativeEngine) -> Result<(Vec<Vec<SqlValue>>, Vec<Vec<SqlValue>>), CellError> {
+type CountRows = (Vec<Vec<SqlValue>>, Vec<Vec<SqlValue>>);
+
+fn counts(engine: &NativeEngine) -> Result<CountRows, CellError> {
     Ok((
         engine.query("SELECT COUNT(*) FROM _norn_receipt", &[])?,
         engine.query("SELECT COUNT(*) FROM _norn_ledger", &[])?,

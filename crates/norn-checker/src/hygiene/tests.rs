@@ -94,7 +94,7 @@ fn dead_declarations_and_closed_world_mode() {
     }
     assert_eq!(
         analyze_ontology_hygiene(&docs, &HygieneConfig::default()).diagnostics,
-        [] as [Diagnostic; 0]
+        Vec::<Diagnostic>::new()
     );
 }
 
@@ -223,7 +223,7 @@ fn detects_missing_guard_law_and_access_slots() {
             &analyze_ontology_hygiene(&waived, &HygieneConfig::default()),
             "MISSING-GUARD"
         ),
-        [] as [&Diagnostic; 0]
+        Vec::<&Diagnostic>::new()
     );
     let blank_reason = [
         make("approveRefund", true, json!([])),
@@ -351,7 +351,7 @@ fn egress_registry_owns_the_canonical_host() {
             &analyze_ontology_hygiene(&docs, &config),
             "SHADOW-CONNECTOR"
         ),
-        [] as [&Diagnostic; 0]
+        Vec::<&Diagnostic>::new()
     );
 }
 

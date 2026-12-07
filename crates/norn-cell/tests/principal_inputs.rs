@@ -72,6 +72,11 @@ fn types() -> TestResult<Vec<ObjectTypeDef>> {
     ])
 }
 
+fn set_ptr(doc: &mut Value, ptr: &str, val: Value) -> TestResult<()> {
+    *doc.pointer_mut(ptr).ok_or(ptr)? = val;
+    Ok(())
+}
+
 fn decide_root(
     rule_id: &str,
     object_type: &str,
@@ -79,18 +84,35 @@ fn decide_root(
     property: &str,
 ) -> TestResult<RuleRoot> {
     let mut doc: Value = serde_json::from_str(DECIDE_TMPL)?;
-    doc["ruleId"] = json!(rule_id);
-    let ev_in = &mut doc["inputSchema"]["properties"]["event"]["properties"]["input"];
-    ev_in["required"] = json!([id_field]);
-    ev_in["properties"] = json!({id_field: {"type": "string"}});
-    doc["outputSchema"]["properties"]["facts"]["items"]["properties"]["objectType"]["enum"] =
-        json!([object_type]);
-    doc["outputSchema"]["properties"]["facts"]["items"]["properties"]["property"]["enum"] =
-        json!([property]);
-    doc["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"] = json!(format!(
-        "[{{op: 'set', objectType: '{object_type}', key: event.input.{id_field}, \
-         property: '{property}', value: principal.isApprover}}]"
-    ));
+    set_ptr(&mut doc, "/ruleId", json!(rule_id))?;
+    if let Some(ev) = doc
+        .pointer_mut("/inputSchema/properties/event/properties/input")
+        .and_then(Value::as_object_mut)
+    {
+        ev.insert("required".to_owned(), json!([id_field]));
+        ev.insert(
+            "properties".to_owned(),
+            json!({id_field: {"type": "string"}}),
+        );
+    }
+    set_ptr(
+        &mut doc,
+        "/outputSchema/properties/facts/items/properties/objectType/enum",
+        json!([object_type]),
+    )?;
+    set_ptr(
+        &mut doc,
+        "/outputSchema/properties/facts/items/properties/property/enum",
+        json!([property]),
+    )?;
+    set_ptr(
+        &mut doc,
+        "/graph/nodes/1/content/rules/0/out_facts",
+        json!(format!(
+            "[{{op: 'set', objectType: '{object_type}', key: event.input.{id_field}, \
+             property: '{property}', value: principal.isApprover}}]"
+        )),
+    )?;
     Ok(serde_json::from_value(doc)?)
 }
 

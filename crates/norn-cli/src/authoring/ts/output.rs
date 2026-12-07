@@ -148,7 +148,7 @@ pub(super) fn collect_retained_questions(
         let Some(name) = payload.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if already_retained.get(name).is_some() {
+        if matches!(already_retained.get(name), Some(_)) {
             continue;
         }
         let doc = RetainedDefinitionDoc {

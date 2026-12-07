@@ -70,19 +70,6 @@ pub(crate) fn boot_local_cell(
     open_local_cell(org, env, clock_ms, db_path, &packs)
 }
 
-/// Boot an isolated in-memory [`ScenarioCell`] for `norn test`, whose authoring
-/// packs compile confined inside `boundary_root` when it is set (MCP `norn.test`).
-pub(crate) fn boot_local_cell_bounded(
-    org: &str,
-    env: &str,
-    clock_ms: Option<u64>,
-    base_paths: &[PathBuf],
-    app_pack: Option<&PackInput>,
-    boundary_root: Option<&Path>,
-) -> Result<ScenarioCell, BootFailure> {
-    boot_local_cell_with_seeds(org, env, clock_ms, base_paths, app_pack, boundary_root, &[])
-}
-
 /// Boot an isolated in-memory [`ScenarioCell`] with synthesized governed seed
 /// actions for any declarative `seed` scenario steps.
 pub(super) fn boot_local_cell_with_seeds(

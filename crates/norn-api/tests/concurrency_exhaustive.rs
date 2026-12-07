@@ -267,7 +267,7 @@ fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
                         winner = Some(who);
                     }
                     (Some(result), Some(_)) => {
-                        assert_eq!(result.expect_err("stale writer").code, "defs.stale")
+                        assert_eq!(result.expect_err("stale writer").code, "defs.stale");
                     }
                     (None, _) => assert_eq!(revision, Some(if winner.is_some() { 2 } else { 1 })),
                 }

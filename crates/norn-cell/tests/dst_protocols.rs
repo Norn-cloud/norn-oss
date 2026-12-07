@@ -58,14 +58,17 @@ fn flag(name: &'static str, ok: bool) -> Check {
 
 struct DstHarness(u64);
 impl DstHarness {
-    /// SplitMix64 supports seed zero.
+    /// `SplitMix64` supports seed zero.
     #[allow(clippy::expect_used, reason = "bounded test inputs")]
     fn choose(&mut self, bound: u32) -> u32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut word = self.0;
         word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        u32::try_from((word ^ (word >> 31)) % u64::from(bound)).expect("bounded choice")
+        let rem = (word ^ (word >> 31))
+            .checked_rem(u64::from(bound))
+            .expect("non-zero bound");
+        u32::try_from(rem).expect("bounded choice")
     }
     fn trace<T>(&mut self, steps: usize, generate: fn(&mut Self) -> T) -> Vec<T> {
         (0..steps).map(|_| generate(self)).collect()
@@ -116,8 +119,12 @@ fn assert_trace<T: Copy + std::fmt::Debug>(seed: u64, trace: &[T], run: impl Fn(
 #[test]
 fn shrinks_to_same_failure_with_order_and_duplicates_intact() {
     let trace = [0, 7, 0, 7, 5, 0, 8, 0];
-    let fails =
-        |ops: &[u8]| ops.iter().filter(|&&op| op == 7).count() >= 2 && ops.last() == Some(&8);
+    let fails = |ops: &[u8]| {
+        let sevens = ops
+            .iter()
+            .fold(0_usize, |acc, &op| acc.saturating_add(usize::from(op == 7)));
+        sevens >= 2 && ops.last() == Some(&8)
+    };
     assert_eq!(shrink(&trace, fails), [7, 7, 8]);
 }
 
@@ -807,7 +814,7 @@ impl EscrowCluster {
             self.take_key(),
             self.now,
             self.quota.clone(),
-            self.owners[1 - node].cell.clone(),
+            self.owners[1_usize.saturating_sub(node)].cell.clone(),
         );
         if let Some(at_statement) = crash_at {
             self.switches[node].arm(EngineFault {
@@ -865,7 +872,8 @@ impl EscrowCluster {
         if self.partitioned || self.network.is_empty() {
             return Ok(());
         }
-        let msg = self.network[idx % self.network.len()].clone();
+        let pos = idx.checked_rem(self.network.len()).unwrap_or(0);
+        let msg = self.network[pos].clone();
         let sender = self.owners[self.node_of(msg.sender())].clone();
         let recipient = self.node_of(msg.recipient());
         let now = self.now;
@@ -882,8 +890,9 @@ impl EscrowCluster {
         if self.tracked.is_empty() {
             return Ok(());
         }
-        let id = self.tracked[idx % self.tracked.len()].clone();
-        let target = 1 - self.node_of(&id.origin);
+        let pos = idx.checked_rem(self.tracked.len()).unwrap_or(0);
+        let id = self.tracked[pos].clone();
+        let target = 1_usize.saturating_sub(self.node_of(&id.origin));
         let (key, now) = (self.take_key(), self.now);
         match self
             .actor(target)

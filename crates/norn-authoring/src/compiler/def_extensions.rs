@@ -727,13 +727,13 @@ fn build_extension_properties(
     let mut props_json = Vec::with_capacity(projected.len());
     for p in projected {
         let mut obj = Map::new();
-        if extras.protected_ids.get(&p.id).is_some() {
+        if matches!(extras.protected_ids.get(&p.id), Some(_)) {
             obj.insert("protected".to_owned(), Value::Bool(true));
         }
         if let Some(origin) = extras.origins.get(&p.id) {
             obj.insert("origin".to_owned(), Value::String(origin.clone()));
         }
-        if extras.immutable_after_create_ids.get(&p.id).is_some() {
+        if matches!(extras.immutable_after_create_ids.get(&p.id), Some(_)) {
             obj.insert("immutableAfterCreate".to_owned(), Value::Bool(true));
         }
         obj.insert("id".to_owned(), Value::String(p.id.clone()));

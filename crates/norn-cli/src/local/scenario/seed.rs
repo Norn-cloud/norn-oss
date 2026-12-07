@@ -9,7 +9,7 @@ use norn_api::local_cell::{LocalActor, ScenarioCell};
 use norn_api::routes::DefinitionsQuery;
 use norn_ir::{
     EntityRoot, InterfaceDef, ObjectTypeDef, ObjectTypeExtension, Property, PropertyOrigin,
-    PropertyType, PropertyTypeDef, RuntimeObject, RuntimeValue,
+    PropertyType, PropertyTypeDef, PropertyUpdatePolicy, RuntimeObject, RuntimeValue,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
@@ -195,7 +195,7 @@ impl EntityIndex {
                                 .or_insert_with(|| Property {
                                     protected: false,
                                     origin: None,
-                                    immutable_after_create: Default::default(),
+                                    immutable_after_create: PropertyUpdatePolicy::default(),
                                     id: prop.id.clone(),
                                     description: prop.description.clone(),
                                     property_type: prop.property_type.clone(),
@@ -350,7 +350,7 @@ pub(crate) fn synthesize_seed_artifacts(
 
         let mut input_props = Map::new();
         for (prop_id, prop) in &effective.properties {
-            if effective.lifecycle_props.get(prop_id).is_some()
+            if matches!(effective.lifecycle_props.get(prop_id), Some(_))
                 || prop.computed.is_some()
                 || prop.protected
                 || matches!(
@@ -452,7 +452,7 @@ pub(crate) fn synthesize_seed_artifacts(
         let mut dep_keys: BTreeSet<(String, String, &str)> = BTreeSet::new();
         dep_keys.insert((
             effective.entity_artifact_id.clone(),
-            effective.entity_version.clone(),
+            effective.entity_version,
             "entity",
         ));
         for (_, target_type) in &key.links {
@@ -562,8 +562,8 @@ pub(super) fn run_seed_step(
         .unwrap_or_else(|| format!("__norn_seed:{step_idx}:{}", step.object_type));
     let body = encode_action_body(&input, &idem_key)?;
     let query = ActionQuery {
-        org_id: sq.org_id.clone(),
-        environment_id: sq.environment_id.clone(),
+        org_id: sq.org_id,
+        environment_id: sq.environment_id,
         version: None,
     };
     let actor = LocalActor::new(SEED_ROLE, vec![SEED_ROLE.to_owned()]);
@@ -621,7 +621,10 @@ fn prepare_seed_call(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-        if id.as_deref().is_some_and(|id| base_ids.get(id).is_some()) {
+        if id
+            .as_deref()
+            .is_some_and(|id| matches!(base_ids.get(id), Some(_)))
+        {
             base_artifacts.push(raw);
         } else if !id.as_deref().is_some_and(|id| id.starts_with(&seed_prefix)) {
             app_artifacts.push(raw);

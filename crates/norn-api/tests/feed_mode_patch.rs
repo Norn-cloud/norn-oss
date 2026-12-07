@@ -453,7 +453,7 @@ mod tests {
         let v100 =
             json!({"name": "WLB-DECL-1", "seq": 100, "custom_norn_ref": key, "owner_ref": null});
         assert_eq!(ingest_tick(&host, &bound, &v100, 3), MappingOutcome::Landed);
-        assert!(holding_links(&host, key, "owner").is_empty());
+        assert_eq!(holding_links(&host, key, "owner"), Vec::<String>::new());
     }
 
     #[test]
