@@ -215,8 +215,17 @@ pub(crate) fn build_context_json(
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_),
         ) => return Err("explain context.base must be a JSON array".to_owned()),
     };
+    let mut loaded_foundation = false;
     for base_path in base_paths {
-        let raw_base = read_defs(base_path)?;
+        let raw_base = if crate::authoring::base_packs::is_foundation_alias(base_path) {
+            if loaded_foundation {
+                continue;
+            }
+            loaded_foundation = true;
+            crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON.to_owned()
+        } else {
+            read_defs(base_path)?
+        };
         let parsed: Value = serde_json::from_str(&raw_base)
             .map_err(|error| format!("{}: {error}", base_path.display()))?;
         match parsed {

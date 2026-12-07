@@ -132,20 +132,49 @@ fn drafts_compile_check_and_report_deterministically() -> Result<()> {
         }
         let warn = report["warnings"].to_string().contains("Decimal");
         assert_eq!(warn, !matches!(input, "schema.yaml" | "pg.sql"));
+        assert!(
+            ts.contains("implements: [\"core.Observation\"]") && ts.contains("role: \"happening\"")
+        );
         cli(path, &[args.as_slice(), &["--out", "draft.ts"]].concat())?;
         assert_eq!(fs::read_to_string(path.join("draft.ts"))?, ts);
         cli(path, &["fmt", "--check", "draft.ts"])?;
         let scope = ["--org", "org_demo", "--env", "dev"];
         cli(path, &[["compile", "draft.ts"].as_slice(), &scope].concat())?;
-        let check = ["check", "--source", "draft.ts", "--format", "compact"];
+        let check = [
+            "check",
+            "--source",
+            "draft.ts",
+            "--base",
+            "std",
+            "--strict-anchoring",
+            "--format",
+            "compact",
+        ];
         let checked: Value =
             serde_json::from_str(&cli(path, &[check.as_slice(), &scope].concat())?)?;
-        assert_eq!(checked["admitted"].as_bool(), Some(true));
-        let ok = checked["diagnostics"]
-            .as_array()
-            .is_some_and(|d| d.iter().all(|f| f["severity"] != "error"));
-        assert!(ok);
+        assert_eq!(checked["admitted"].as_bool(), Some(true), "{checked}");
+        assert!(
+            checked["diagnostics"]
+                .as_array()
+                .is_some_and(|d| d.iter().all(|f| f["severity"] != "error")),
+            "{checked}"
+        );
     }
+    let ext = tempfile::tempdir()?;
+    let ext_out = ext.path().join("external_draft.ts");
+    cli(
+        path,
+        &[
+            "source",
+            "introspect",
+            "schema.sql",
+            "--namespace",
+            "brownfield",
+            "--out",
+            ext_out.to_str().ok_or("utf8")?,
+        ],
+    )?;
+    assert!(fs::read_to_string(&ext_out)?.contains("implements: [\"core.Observation\"]"));
     assert_eq!(fs::read(path.join("source.sqlite"))?, sqlite_before);
     Ok(())
 }

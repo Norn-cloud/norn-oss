@@ -65,8 +65,20 @@ fn unique(base: &str, separator: &str, used: &mut BTreeSet<String>) -> String {
     value
 }
 
+const OBSERVATION_PROPERTIES: &[(&str, &str)] = &[
+    ("observation_id", "Schema.String"),
+    ("source_system", "Schema.String"),
+    ("source_record", "Schema.String"),
+    ("phenomenon_time", "Schema.NullOr(Norn.json())"),
+    ("result_time", "Schema.NullOr(Schema.Int)"),
+    ("knowledge_frontier", "Schema.NullOr(Schema.Int)"),
+];
+
 fn properties(table: &Table) -> BTreeMap<String, String> {
-    let mut used = BTreeSet::new();
+    let mut used: BTreeSet<String> = OBSERVATION_PROPERTIES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
     table
         .columns
         .iter()
@@ -167,6 +179,7 @@ pub(in crate::source) fn draft(
     });
     let mut warnings = vec![
         "Review inferred keys, enums and link targets before using the mapping drafts.".into(),
+        "Drafted types implement core.Observation; check with --base std (or --foundation) and --strict-anchoring.".into(),
     ];
     if has_decimal {
         warnings.push(
@@ -219,7 +232,11 @@ fn emit(
         })
         .collect();
     let synthesized_identity = if identity.is_empty() || identity.len() != table.primary_key.len() {
-        let mut used = properties.values().cloned().collect();
+        let mut used: BTreeSet<String> = OBSERVATION_PROPERTIES
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .chain(properties.values().cloned())
+            .collect();
         let key = unique("id", "_", &mut used);
         identity = vec![key.clone()];
         table
@@ -234,9 +251,15 @@ fn emit(
     } else {
         &table.name
     })?;
-    let description = literal(&format!("Drafted from source dataset {}.", table.name))?;
+    let description = literal(&format!(
+        "Observed source record drafted from dataset {}.",
+        table.name
+    ))?;
     let write = |error: std::fmt::Error| error.to_string();
-    writeln!(ts, "\nexport const {entity} = Norn.type({{\n  name: \"{qualified}\",\n  role: \"thing\",\n  title: {title},\n  version: \"0.1.0\",\n  description: {description},\n  properties: Schema.Struct({{").map_err(write)?;
+    writeln!(ts, "\nexport const {entity} = Norn.type({{\n  name: \"{qualified}\",\n  role: \"happening\",\n  immutable: true,\n  title: {title},\n  version: \"0.1.0\",\n  description: {description},\n  implements: [\"core.Observation\"],\n  properties: Schema.Struct({{").map_err(write)?;
+    for (name, ty) in OBSERVATION_PROPERTIES {
+        writeln!(ts, "    {name}: {ty},").map_err(write)?;
+    }
     for column in &table.columns {
         let property = properties
             .get(&column.name)
@@ -266,9 +289,10 @@ fn emit(
         objects: BTreeMap::from([(qualified.clone(), table.name.clone())]),
         links: Vec::new(),
     };
-    let used = properties
-        .values()
-        .cloned()
+    let used = OBSERVATION_PROPERTIES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .chain(properties.values().cloned())
         .chain(synthesized_identity.iter().cloned())
         .collect();
     let links = emit_links(

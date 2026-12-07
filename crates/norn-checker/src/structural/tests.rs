@@ -494,4 +494,127 @@ mod suite {
             Some((false, None))
         );
     }
+
+    #[test]
+    fn distinct_schemas_and_contracts_do_not_false_positive_against_foundation_base() {
+        let obj =
+            |id: &str, role: Option<&str>, imm: bool, ifaces: &[&str], props: Value, pk: bool| {
+                let mut def = json!({"name": id, "properties": props});
+                if let Some(r) = role {
+                    def["role"] = json!(r);
+                }
+                if imm {
+                    def["immutable"] = json!(true);
+                }
+                if !ifaces.is_empty() {
+                    def["implements"] = json!(ifaces);
+                }
+                if pk {
+                    def["identity"] = json!([{"name": "primary", "properties": ["id"]}]);
+                }
+                envelope(
+                    "demo",
+                    id,
+                    "entity",
+                    &json!({"entityVersion": "2.0", "objectType": def}),
+                )
+            };
+        let ntext = |id: &str| json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}});
+        let attestation = obj(
+            "gov.Attestation",
+            Some("thing"),
+            false,
+            &[],
+            json!([
+                prop("id", "text"),
+                prop("subject_ref", "text"),
+                prop("attestor_principal", "text"),
+                prop("evidence_digest", "text")
+            ]),
+            true,
+        );
+        let link_claim = obj(
+            "norn.ObservedLinkClaim",
+            None,
+            false,
+            &[],
+            json!([
+                prop("observation_id", "text"),
+                prop("source_scope", "text"),
+                prop("source_type", "text"),
+                prop("source_key", "text"),
+                prop("role", "text"),
+                ntext("target_type"),
+                ntext("target_key"),
+                prop("evidence", "text")
+            ]),
+            false,
+        );
+        let employee = obj(
+            "erp.Employee",
+            Some("thing"),
+            false,
+            &[],
+            json!([
+                prop("id", "text"),
+                prop("code", "text"),
+                prop("full_name", "text"),
+                prop("email", "text"),
+                prop("dept", "text"),
+                prop("hire_date", "date"),
+                json!({"id": "salary", "type": {"kind": "decimal", "scale": 2}}),
+                prop("currency", "text"),
+                prop("active", "boolean")
+            ]),
+            true,
+        );
+        let measure_posting = obj(
+            "erp.CostPosting",
+            Some("happening"),
+            true,
+            &["core.Measure"],
+            json!([
+                prop("p1", "text"),
+                prop("p2", "text"),
+                prop("p3", "text"),
+                prop("p4", "text"),
+                prop("p5", "text"),
+                ntext("o1"),
+                ntext("o2"),
+                prop("p6", "text")
+            ]),
+            false,
+        );
+        let attestation_clone = obj(
+            "erp.SignedProof",
+            Some("thing"),
+            false,
+            &[],
+            json!([
+                prop("id", "text"),
+                prop("target_ref", "text"),
+                prop("signer", "text"),
+                prop("digest", "text")
+            ]),
+            true,
+        );
+        let base = [attestation, link_claim];
+        let report =
+            analyze_structural_with_base(&[employee, measure_posting, attestation_clone], &base);
+        for (cand, target, expect_dup, expect_bps) in [
+            ("erp.Employee", "gov.Attestation", false, 0),
+            ("erp.CostPosting", "norn.ObservedLinkClaim", false, 0),
+            ("erp.SignedProof", "gov.Attestation", true, 10_000),
+        ] {
+            let found = report.non_trivial_duplicates.iter().find(|d| {
+                d.kind == NonTrivialDuplicateKind::BaseDuplicate
+                    && d.left_id == cand
+                    && d.right_id == target
+            });
+            assert_eq!(found.is_some(), expect_dup, "{cand} vs {target}: {found:?}");
+            if let Some(dup) = found {
+                assert_eq!(dup.similarity_bps, expect_bps, "{dup:?}");
+            }
+        }
+    }
 }

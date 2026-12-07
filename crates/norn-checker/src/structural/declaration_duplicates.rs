@@ -181,6 +181,7 @@ pub(super) fn findings(
     for m in base.iter().filter(|m| {
         included(m.surface)
             && m.candidate_id != m.base_id
+            && m.similarity_bps >= NON_TRIVIAL_NEAR_DUPLICATE_BPS
             && m.base_coverage_bps >= NON_TRIVIAL_NEAR_DUPLICATE_BPS
     }) {
         add(
@@ -188,7 +189,7 @@ pub(super) fn findings(
             Kind::BaseDuplicate,
             &m.candidate_id,
             &m.base_id,
-            m.base_coverage_bps,
+            m.similarity_bps,
         );
     }
     out

@@ -294,6 +294,7 @@ pub(super) fn read_norn_manifest_from_dir(
     let _validated_base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
     let _validated_strict_anchoring =
         base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    let _validated_foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
     let org_id = parsed
         .pointer("/scope/orgId")
         .and_then(Value::as_str)

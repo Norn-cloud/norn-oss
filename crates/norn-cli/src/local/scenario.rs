@@ -300,9 +300,11 @@ pub(crate) struct TestPack {
     /// Default compiled JSON artifact file or directory when a scenario omits `pack`.
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Base pack(s) (JSON or `TypeScript`) installed before the app pack.
+    /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -515,7 +517,9 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
         confine_pack_input(pack, workspace_root)?;
     }
     for base_path in &mut scenario.base_packs {
-        *base_path = confine(base_path, workspace_root)?;
+        if !crate::authoring::base_packs::is_foundation_alias(base_path) {
+            *base_path = confine(base_path, workspace_root)?;
+        }
     }
     for step in &mut scenario.steps {
         match step {

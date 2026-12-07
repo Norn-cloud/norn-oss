@@ -479,6 +479,18 @@ pub(super) fn synthetic_refusal(
     message: &str,
     explanation: &str,
 ) -> HttpResponse {
+    synthetic_refusal_with_hint(status, code, category, message, explanation, None)
+}
+
+/// Construct a `norn/refusal@2` response with an optional actionable `hint`.
+pub(super) fn synthetic_refusal_with_hint(
+    status: u16,
+    code: &str,
+    category: &str,
+    message: &str,
+    explanation: &str,
+    hint: Option<&str>,
+) -> HttpResponse {
     let mut obj = Map::new();
     obj.insert("format".to_owned(), Value::from("norn/refusal@2"));
     obj.insert("retryable".to_owned(), Value::Bool(false));
@@ -487,8 +499,38 @@ pub(super) fn synthetic_refusal(
     obj.insert("category".to_owned(), Value::from(category));
     obj.insert("message".to_owned(), Value::from(message));
     obj.insert("explanation".to_owned(), Value::from(explanation));
+    if let Some(hint) = hint {
+        obj.insert("hint".to_owned(), Value::from(hint));
+    }
     HttpResponse {
         status,
         body: Value::Object(obj).to_string(),
     }
+}
+
+/// Return a `400 Bad Request` refusal carrying an actionable `hint`.
+pub(super) fn bad_request_with_hint(code: &str, explanation: &str, hint: &str) -> HttpResponse {
+    synthetic_refusal_with_hint(
+        400,
+        code,
+        "invalid",
+        "the request is malformed",
+        explanation,
+        Some(hint),
+    )
+}
+
+/// Attach an actionable `hint` ONLY to `400 Bad Request` responses, keeping `403`/`404` denials opaque.
+pub(super) fn attach_bad_request_hint(mut response: HttpResponse, hint: &str) -> HttpResponse {
+    if response.status != 400 {
+        return response;
+    }
+    if let Ok(mut parsed) = serde_json::from_str::<Value>(&response.body)
+        && let Some(obj) = parsed.as_object_mut()
+    {
+        obj.entry("hint".to_owned())
+            .or_insert_with(|| Value::from(hint));
+        response.body = parsed.to_string();
+    }
+    response
 }

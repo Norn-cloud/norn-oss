@@ -71,11 +71,19 @@ fn object_shape(
             "lifecycles",
             "invariants",
             "immutable",
+            "implements",
             "distinctFrom",
         ],
     );
     let owner = graph.add_node("objectType");
-    attach_root_attrs(&mut graph, owner, &head, def.immutable, mutation_authority);
+    attach_root_attrs(
+        &mut graph,
+        owner,
+        &head,
+        def.immutable,
+        &def.implements,
+        mutation_authority,
+    );
     let lifecycle_props: BTreeSet<&PropertyId> =
         def.lifecycles.iter().map(|lc| &lc.property).collect();
     let properties = members(&mut graph, owner, &def.properties, |p| {
@@ -187,7 +195,7 @@ fn interface_shape(def: InterfaceDef) -> (String, EntityShape) {
         ],
     );
     let owner = graph.add_node("interface");
-    attach_root_attrs(&mut graph, owner, &head, false, None);
+    attach_root_attrs(&mut graph, owner, &head, false, &[], None);
     let lifecycle_props: BTreeSet<&PropertyId> =
         def.lifecycles.iter().map(|lc| &lc.property).collect();
     let properties = members(&mut graph, owner, &def.properties, |p| {
@@ -248,10 +256,21 @@ fn attach_root_attrs(
     owner: usize,
     head: &Value,
     immutable: bool,
+    implements: &[norn_ir::InterfaceName],
     mutation_authority: Option<&norn_ir::EntityMutationAuthority>,
 ) {
     if immutable {
         let node = graph.add_node("attr:immutable=true");
+        graph.add_edge(owner, node, "has_attr");
+    }
+    let mut sorted_ifaces: Vec<&str> = implements
+        .iter()
+        .map(norn_ir::InterfaceName::as_str)
+        .collect();
+    sorted_ifaces.sort_unstable();
+    sorted_ifaces.dedup();
+    for iface in sorted_ifaces {
+        let node = graph.add_node(format!("attr:implements={iface}"));
         graph.add_edge(owner, node, "has_attr");
     }
     if let Some(authority) = mutation_authority {

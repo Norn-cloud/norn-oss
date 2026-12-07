@@ -13,9 +13,11 @@ pub(crate) struct ExplainArgs {
     /// A JSON artifact array or directory of artifact envelopes.
     #[arg(long)]
     pub(crate) defs: Option<PathBuf>,
-    /// Installed base layer artifact JSON file or directory (repeatable).
+    /// Installed base layer artifact JSON file, directory, or `std`/`foundation` (repeatable).
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
     /// Installed base, registry and tenant checker context.
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
@@ -76,9 +78,13 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
         .as_deref()
         .ok_or_else(|| format!("--defs <PATH> is required for `norn explain {}`", args.kind))?;
     let artifacts = definitions(defs_path)?;
+    let effective_base = crate::authoring::base_packs::expand_foundation_base(
+        args.foundation.foundation,
+        &args.base,
+    );
     let context = crate::explain_support::build_context_json(
         args.context.as_deref(),
-        &args.base,
+        &effective_base,
         read,
         definitions,
     )?;

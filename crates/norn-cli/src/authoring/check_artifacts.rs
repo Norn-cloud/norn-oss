@@ -121,10 +121,11 @@ fn check_artifacts(
         explicit.is_none(),
         &mut budget,
     );
-    let (project_scope, strict_anchoring, manifest_hash) = match options {
+    let (project_scope, strict_anchoring, manifest_foundation, manifest_hash) = match options {
         Ok(options) => options,
         Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
     };
+    let effective_base = base_packs::expand_foundation_base(manifest_foundation, req.base);
     let scope = explicit.or(project_scope);
     let raw_context = read_context(req.context, scope.is_some());
     let snapshot = match (&raw_context, format) {
@@ -136,7 +137,7 @@ fn check_artifacts(
             manifest_hash: manifest_hash.as_deref(),
             context,
         }
-        .snapshot(req, &candidates, budget.clone()),
+        .snapshot(req, &effective_base, &candidates, budget.clone()),
         _ => None,
     };
     if let Some(output) = snapshot
@@ -150,6 +151,7 @@ fn check_artifacts(
     let run = run_artifact_check(
         &ArtifactCheckMiss {
             req,
+            base: &effective_base,
             policy: policy.with_manifest(strict_anchoring),
             format,
             legacy_input,
@@ -168,6 +170,7 @@ fn check_artifacts(
 
 struct ArtifactCheckMiss<'a, 'r> {
     req: &'a CheckArtifactsRequest<'r>,
+    base: &'a [PathBuf],
     policy: CheckPolicy,
     format: Option<CheckFormat>,
     legacy_input: bool,
@@ -208,7 +211,7 @@ fn run_artifact_check(
             &raw_context,
             None,
             &[],
-            miss.req.base,
+            miss.base,
             &base_scope,
             budget,
         )?,
@@ -287,11 +290,11 @@ impl RawInputs<'_> {
     fn snapshot(
         &self,
         req: &CheckArtifactsRequest<'_>,
+        base: &[PathBuf],
         candidates: &Candidates,
         mut budget: InvocationBudget,
     ) -> Option<(Entry, Vec<base_packs::JsonBasePack>)> {
-        let packs = req
-            .base
+        let packs = base
             .iter()
             .map(|path| {
                 base_packs::JsonBasePack::read(path, &mut budget)
@@ -352,7 +355,7 @@ fn load_candidates(
     }
 }
 
-type ProjectCheckOptions = (CheckScope, bool, Option<String>);
+type ProjectCheckOptions = (CheckScope, bool, bool, Option<String>);
 
 fn read_project_options(
     start_dir: &TrustedDir,
@@ -361,11 +364,11 @@ fn read_project_options(
     budget: &mut InvocationBudget,
 ) -> Result<ProjectCheckOptions, String> {
     let Some(app_root) = find_norn_app_root_from_dir(start_dir, boundary_root)? else {
-        return Ok((None, false, None));
+        return Ok((None, false, false, None));
     };
     let dir = app_root.as_dir(start_dir);
     let Some(raw) = dir.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok((None, false, None));
+        return Ok((None, false, false, None));
     };
     let manifest_display = dir.display_path().join("norn.json");
     let parsed: Value = serde_json::from_str(&raw)
@@ -374,7 +377,13 @@ fn read_project_options(
         .then(|| super::parse_norn_scope(&parsed))
         .flatten();
     let strict_anchoring = base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
-    Ok((project_scope, strict_anchoring, cache::json_key(&raw)))
+    let foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
+    Ok((
+        project_scope,
+        strict_anchoring,
+        foundation,
+        cache::json_key(&raw),
+    ))
 }
 
 /// Reads one artifact file exactly (its bytes are the receipt's source text).

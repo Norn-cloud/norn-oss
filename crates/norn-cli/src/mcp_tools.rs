@@ -612,7 +612,9 @@ fn confine_opt_path(slot: &mut Option<PathBuf>, workspace_root: &Path) -> Result
 
 fn confine_all(paths: &mut [PathBuf], workspace_root: &Path) -> Result<(), Refusal> {
     for path in paths {
-        *path = confine_path(path, workspace_root)?;
+        if !crate::authoring::base_packs::is_foundation_alias(path) {
+            *path = confine_path(path, workspace_root)?;
+        }
     }
     Ok(())
 }
