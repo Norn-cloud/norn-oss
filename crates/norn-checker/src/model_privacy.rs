@@ -469,7 +469,7 @@ fn input_reads(expression: &str) -> norn_expr::ExpressionReads {
 /// read through the registry-free `views` of its set.
 pub(crate) fn check(
     models: &[(&ArtifactEnvelope, ModelRoot)],
-    views: &mut crate::entity_scopes::ScopedViews<'_>,
+    views: &crate::entity_scopes::ScopedViews<'_>,
     finding: impl Fn(&str, String, String, &ArtifactEnvelope) -> Diagnostic,
 ) -> Vec<Diagnostic> {
     let mut scope_cache = BTreeMap::new();
@@ -477,12 +477,13 @@ pub(crate) fn check(
     for (artifact, root) in models {
         let key = crate::entity_scopes::scope_key(&artifact.scope);
         let (lineage, catalog) = &*scope_cache.entry(key).or_insert_with(|| {
-            let pool = views.of(artifact).pool();
-            let lineage = Lineage::of(&pool.iter().collect::<Vec<_>>());
-            let catalog: BTreeMap<String, MarkingIr> = crate::marking_catalog_from_artifacts(pool)
-                .into_iter()
-                .map(|(id, marking)| (id.0, marking))
-                .collect();
+            let pool = views.known(artifact).pool();
+            let lineage = Lineage::of(pool);
+            let catalog: BTreeMap<String, MarkingIr> =
+                crate::markings::marking_catalog(pool.iter().copied())
+                    .into_iter()
+                    .map(|(id, marking)| (id.0, marking))
+                    .collect();
             (lineage, catalog)
         });
         let input = root.input.object_type().as_str();

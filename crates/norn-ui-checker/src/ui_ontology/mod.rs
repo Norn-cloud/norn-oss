@@ -422,6 +422,14 @@ pub fn check(
     ux: &WidgetUx,
     pool: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
+    check_in(owner, ux, pool.iter())
+}
+
+pub(crate) fn check_in<'a>(
+    owner: &ArtifactEnvelope,
+    ux: &WidgetUx,
+    pool: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+) -> Vec<Diagnostic> {
     let ontology = OntologyPool::build(pool);
     let mut ctx = CheckCtx {
         owner,

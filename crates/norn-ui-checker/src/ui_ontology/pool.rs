@@ -37,8 +37,9 @@ pub(super) struct OntologyPool {
 }
 
 impl OntologyPool {
-    pub(super) fn build(pool: &[ArtifactEnvelope]) -> Self {
-        let consumption = ConsumptionIndex::build(pool, &[]);
+    pub(super) fn build<'a>(pool: impl IntoIterator<Item = &'a ArtifactEnvelope>) -> Self {
+        let pool: Vec<_> = pool.into_iter().collect();
+        let consumption = ConsumptionIndex::from_artifacts(pool.iter().copied());
         let mut object_by_artifact = BTreeMap::new();
         let mut property_types = BTreeMap::new();
         let mut actions_by_version = BTreeMap::new();

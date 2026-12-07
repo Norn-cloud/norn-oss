@@ -58,9 +58,12 @@ use norn_ir::{
     PropertyTypeName, ScopeRef,
 };
 
-use crate::entity_model::{EntityContext, EntityModel, check_entity_model};
+use crate::entity_model::{
+    EffectiveObjects, EffectiveViewRefused, EntityContext, EntityModel, check_entity_model,
+    check_with_effective_objects,
+};
 use crate::entity_scopes::{
-    ScopeKey, check_cross_scope_duplicates, check_decoded_entity_reference_scopes,
+    ScopeKey, ScopedViews, check_cross_scope_duplicates, check_decoded_entity_reference_scopes,
     is_redundant_unknown_after_scope, scope_key, scope_visible, scoped_path_equation_findings,
 };
 use crate::{Diagnostic, DiagnosticCode, Span};
@@ -108,33 +111,48 @@ pub fn check_artifact_set_entity_model(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
 ) -> Vec<Diagnostic> {
+    let artifacts: Vec<_> = artifacts.iter().collect();
+    check_decoded_model(&artifacts, context, None).0
+}
+
+type EffectiveResult = Result<EffectiveObjects, EffectiveViewRefused>;
+
+pub(crate) fn check_catalog_model(
+    artifacts: &[&ArtifactEnvelope],
+    layer: &Layer,
+    registry: &BTreeSet<PropertyTypeName>,
+) -> (Vec<Diagnostic>, EffectiveResult) {
+    let context = EntityArtifactSetContext {
+        registry,
+        base: &[],
+        tenant: None,
+    };
+    let (findings, effective) = check_decoded_model(artifacts, &context, Some(layer));
+    let effective = effective.unwrap_or_else(|| {
+        let catalog: Vec<_> = layer.catalog.iter().map(|(_, def)| def.clone()).collect();
+        crate::entity_model::effective_object_types(
+            &layer.as_model(),
+            &EntityContext {
+                catalog: &catalog,
+                registry,
+                base: EntityModel::EMPTY,
+                tenant: None,
+            },
+        )
+    });
+    (findings, effective)
+}
+
+fn check_decoded_model(
+    artifacts: &[&ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    catalog_layer: Option<&Layer>,
+) -> (Vec<Diagnostic>, Option<EffectiveResult>) {
     let mut out = check_layer_scopes(artifacts, context.tenant.map(|tenant| tenant.tenant_id));
-    let mut findings = Vec::new();
-    let mut decoded_local: Vec<(usize, EntityRoot)> = Vec::new();
-    let mut scope_groups: BTreeMap<ScopeKey, (&ScopeRef, BTreeSet<&str>)> = BTreeMap::new();
-    for (index, artifact) in artifacts.iter().enumerate() {
-        match decode_v2(artifact) {
-            Decoded::NotV2 => {}
-            Decoded::Invalid => {
-                findings.push(finding(
-                INVALID_PAYLOAD,
-                "EntityIR v2 payload does not decode into one definition, so it takes no part in the artifact-set check; see its per-artifact findings"
-                    .to_owned(),
-                artifact,
-                "/payload",
-                ));
-            }
-            Decoded::Root(root) => {
-                decoded_local.push((index, *root));
-                let entry = scope_groups
-                    .entry(scope_key(&artifact.scope))
-                    .or_insert_with(|| (&artifact.scope, BTreeSet::new()));
-                entry.1.insert(artifact.artifact_id.as_str());
-            }
-        }
-    }
+    let (decoded_local, scope_groups, mut findings) = decode_candidates(artifacts);
     let mut scopes = artifacts
         .iter()
+        .copied()
         .chain(context.base)
         .filter(|artifact| is_v2(artifact));
     let mixed = scopes
@@ -142,7 +160,7 @@ pub fn check_artifact_set_entity_model(
         .is_some_and(|first| scopes.any(|a| a.scope != first.scope));
     if decoded_local.is_empty() && !mixed {
         out.extend(findings);
-        return out;
+        return (out, None);
     }
     let decoded_base: Vec<(usize, EntityRoot)> = context
         .base
@@ -166,8 +184,23 @@ pub fn check_artifact_set_entity_model(
         BTreeSet::new()
     };
 
+    let mut effective = None;
+    let mut full_findings = None;
     for (consumer_scope, owned_ids) in scope_groups.into_values() {
-        let local = visible_layer(artifacts, &decoded_local, consumer_scope);
+        let full = catalog_layer.filter(|_| {
+            decoded_local.iter().all(|(index, _)| {
+                artifacts
+                    .get(*index)
+                    .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.scope))
+            })
+        });
+        let local_layer;
+        let local = if let Some(full) = full {
+            full
+        } else {
+            local_layer = visible_layer(artifacts, &decoded_local, consumer_scope);
+            &local_layer
+        };
         let base = visible_layer(context.base, &decoded_base, consumer_scope);
 
         let catalog: Vec<PropertyTypeDef> = base
@@ -182,25 +215,88 @@ pub fn check_artifact_set_entity_model(
             base: base.as_model(),
             tenant: context.tenant.map(|tenant| tenant.namespace),
         };
-        let group_findings = catalog_findings(&catalog, context, &base, &local, artifacts)
-            .into_iter()
-            .chain(model_findings(&entity_context, &local, artifacts))
-            .filter(|diagnostic| {
-                let belongs_here = diagnostic
-                    .artifact_id
-                    .as_deref()
-                    .is_none_or(|id| owned_ids.contains(id));
-                belongs_here && !is_redundant_unknown_after_scope(diagnostic, &scope_sites)
-            });
-        findings.extend(group_findings);
+        let group_findings = if full.is_some() {
+            full_findings.get_or_insert_with(|| {
+                let (model, objects) =
+                    check_with_effective_objects(&local.as_model(), &entity_context);
+                effective = Some(objects);
+                group_findings(&catalog, context, &base, local, artifacts, model)
+            })
+        } else {
+            &group_findings(
+                &catalog,
+                context,
+                &base,
+                local,
+                artifacts,
+                check_entity_model(&local.as_model(), &entity_context),
+            )
+        };
+        findings.extend(
+            group_findings
+                .iter()
+                .filter(|diagnostic| {
+                    let belongs_here = diagnostic
+                        .artifact_id
+                        .as_deref()
+                        .is_none_or(|id| owned_ids.contains(id));
+                    belongs_here && !is_redundant_unknown_after_scope(diagnostic, &scope_sites)
+                })
+                .cloned(),
+        );
     }
 
     out.extend(findings);
-    out
+    (out, effective)
+}
+
+type ScopeGroups<'a> = BTreeMap<ScopeKey, (&'a ScopeRef, BTreeSet<&'a str>)>;
+
+fn decode_candidates<'a>(
+    artifacts: &[&'a ArtifactEnvelope],
+) -> (Vec<(usize, EntityRoot)>, ScopeGroups<'a>, Vec<Diagnostic>) {
+    let mut findings = Vec::new();
+    let mut decoded_local: Vec<(usize, EntityRoot)> = Vec::new();
+    let mut scope_groups: ScopeGroups<'_> = BTreeMap::new();
+    for (index, artifact) in artifacts.iter().enumerate() {
+        match decode_v2(artifact) {
+            Decoded::NotV2 => {}
+            Decoded::Invalid => {
+                findings.push(finding(
+                INVALID_PAYLOAD,
+                "EntityIR v2 payload does not decode into one definition, so it takes no part in the artifact-set check; see its per-artifact findings"
+                    .to_owned(),
+                artifact,
+                "/payload",
+                ));
+            }
+            Decoded::Root(root) => {
+                decoded_local.push((index, *root));
+                let entry = scope_groups
+                    .entry(scope_key(&artifact.scope))
+                    .or_insert_with(|| (&artifact.scope, BTreeSet::new()));
+                entry.1.insert(artifact.artifact_id.as_str());
+            }
+        }
+    }
+    (decoded_local, scope_groups, findings)
+}
+
+fn group_findings(
+    catalog: &[PropertyTypeDef],
+    context: &EntityArtifactSetContext<'_>,
+    base: &Layer,
+    local: &Layer,
+    artifacts: &[&ArtifactEnvelope],
+    model: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let mut findings = catalog_findings(catalog, context, base, local, artifacts);
+    findings.extend(model_findings(local, artifacts, model));
+    findings
 }
 
 fn visible_layer(
-    envelopes: &[ArtifactEnvelope],
+    envelopes: &[impl std::borrow::Borrow<ArtifactEnvelope>],
     decoded: &[(usize, EntityRoot)],
     consumer_scope: &ScopeRef,
 ) -> Layer {
@@ -208,7 +304,7 @@ fn visible_layer(
     for (index, root) in decoded {
         if envelopes
             .get(*index)
-            .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.scope))
+            .is_some_and(|artifact| scope_visible(consumer_scope, &artifact.borrow().scope))
         {
             layer.push(*index, root.clone());
         }
@@ -217,7 +313,7 @@ fn visible_layer(
 }
 
 fn append_scope_findings(
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
     base: &[ArtifactEnvelope],
     local_roots: &[(usize, EntityRoot)],
     base_roots: &[(usize, EntityRoot)],
@@ -225,11 +321,14 @@ fn append_scope_findings(
 ) -> BTreeSet<(String, String)> {
     let artifacts_with_roots = local_roots
         .iter()
-        .filter_map(|(index, root)| Some((artifacts.get(*index)?, root)));
+        .filter_map(|(index, root)| Some((*artifacts.get(*index)?, root)));
     let base_with_roots = base_roots
         .iter()
         .filter_map(|(index, root)| Some((base.get(*index)?, root)));
-    let errors = check_decoded_entity_reference_scopes(artifacts_with_roots, base_with_roots);
+    let errors = check_decoded_entity_reference_scopes(
+        artifacts_with_roots.clone(),
+        base_with_roots.clone(),
+    );
     let scope_sites = errors
         .iter()
         .filter_map(|diagnostic| {
@@ -240,7 +339,10 @@ fn append_scope_findings(
         })
         .collect();
     findings.extend(errors);
-    findings.extend(check_cross_scope_duplicates(artifacts, base));
+    findings.extend(check_cross_scope_duplicates(
+        artifacts_with_roots,
+        base_with_roots,
+    ));
     scope_sites
 }
 
@@ -267,6 +369,7 @@ pub(crate) fn check_entity_layer_set_findings(
         artifacts,
         context,
         crate::markings::check_references(artifacts, context.base),
+        &ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
@@ -274,9 +377,12 @@ pub(crate) fn check_entity_layer_with_markings(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
     markings: Vec<Diagnostic>,
+    views: &ScopedViews<'_>,
 ) -> Vec<Diagnostic> {
-    let path_findings = scoped_path_equation_findings(artifacts, context.base, context.registry);
-    let slice_access_findings = crate::slice_access::check_slice_read_admission(artifacts, context);
+    let path_findings =
+        scoped_path_equation_findings(artifacts, context.base, context.registry, views);
+    let slice_access_findings =
+        crate::slice_access::check_slice_read_admission(artifacts, context, views);
     check_artifact_set_entity_model(artifacts, context)
         .into_iter()
         .chain(markings)
@@ -361,7 +467,7 @@ fn catalog_findings(
     context: &EntityArtifactSetContext<'_>,
     base: &Layer,
     local: &Layer,
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
     let base_catalog = base.catalog.len();
     let mut findings = Vec::new();
@@ -390,7 +496,7 @@ fn catalog_findings(
                 Some(first) => local
                     .catalog
                     .get(first)
-                    .and_then(|((artifact, _), _)| artifacts.get(*artifact)),
+                    .and_then(|((artifact, _), _)| artifacts.get(*artifact).copied()),
             };
             if let Some(owner) = owner {
                 diagnostic.message = format!(
@@ -413,12 +519,12 @@ fn catalog_findings(
 
 /// Findings of the model check, located in the artifacts that own them.
 fn model_findings(
-    entity_context: &EntityContext<'_>,
     local: &Layer,
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
+    model: Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
-    for mut diagnostic in check_entity_model(&local.as_model(), entity_context) {
+    for mut diagnostic in model {
         let target = diagnostic.span.as_ref().and_then(|span| {
             let (root, rest) = span.pointer.strip_prefix('/')?.split_once('/')?;
             let (position, rest) = split_index(&format!("/{rest}"))
@@ -458,7 +564,7 @@ pub fn check_property_type_catalog_local(defs: &[PropertyTypeDef]) -> Vec<Diagno
 /// `scope.tenantId` of every `EntityIR` v2 artifact against the layer's
 /// tenant id (`None` for a registry layer).
 fn check_layer_scopes(
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
     layer_tenant: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
@@ -507,6 +613,16 @@ pub(crate) struct Layer {
 }
 
 impl Layer {
+    pub(crate) fn decode<'a>(artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>) -> Self {
+        let mut layer = Self::default();
+        for (index, artifact) in artifacts.into_iter().enumerate() {
+            if let Decoded::Root(root) = decode_v2(artifact) {
+                layer.push(index, *root);
+            }
+        }
+        layer
+    }
+
     pub(crate) fn push(&mut self, artifact: usize, root: EntityRoot) {
         match root {
             EntityRoot::V2(root) => {

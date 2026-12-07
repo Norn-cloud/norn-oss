@@ -77,7 +77,7 @@ struct Finding {
 pub(crate) fn check(
     owner: &ArtifactEnvelope,
     ux: &WidgetUx,
-    combined: &[ArtifactEnvelope],
+    combined: &[&ArtifactEnvelope],
     model: &Model<'_>,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
@@ -123,7 +123,7 @@ struct Page<'p> {
     machine: &'p WidgetMachine,
     lifecycle: &'p WidgetMachineLifecycle,
     base: &'p str,
-    combined: &'p [ArtifactEnvelope],
+    combined: &'p [&'p ArtifactEnvelope],
 }
 
 /// The backend side: the effective lifecycle as a machine and a net.
@@ -466,7 +466,7 @@ impl Page<'_> {
             .iter()
             .find(|artifact| artifact.artifact_id == rule_id && artifact.version == rule_version)
             .ok_or_else(|| format!("decision `{rule_id}` is not in the artifact set"))?;
-        let decisions = fact_decisions([decision]);
+        let decisions = fact_decisions([*decision]);
         let Some((_, output)) = decisions.first() else {
             return Err(format!("decision `{rule_id}` emits no fact changes"));
         };

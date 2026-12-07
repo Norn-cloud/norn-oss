@@ -64,9 +64,9 @@ pub fn project(
             candidate: index < artifacts.len(),
         });
     }
-    let mut views = ScopedViews::new(artifacts, base, registry);
+    let views = ScopedViews::new(artifacts, base, registry);
     for artifact in &all {
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         rows.property_types = view
             .layer()
             .catalog
@@ -77,7 +77,7 @@ pub fn project(
         rows.depends_on(artifact, &all);
     }
     for artifact in &all {
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         if matches!(artifact.payload, ArtifactPayload::Action(_)) {
             rows.action(artifact, view);
         }
@@ -90,7 +90,7 @@ pub fn project(
     }
     for (artifact, output) in fact_decisions(all.iter().copied()) {
         if let Some(schema) = FactSchema::of(&output) {
-            rows.fact_writes(artifact, &schema, views.of(artifact));
+            rows.fact_writes(artifact, &schema, views.known(artifact));
         }
     }
     Ok(rows.finish())

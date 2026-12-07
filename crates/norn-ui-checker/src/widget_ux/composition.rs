@@ -198,27 +198,18 @@ impl UxChecker<'_, '_, '_, '_> {
         }
         let selected_ids = composed_page_semantic_ids(self.all, artifact, &ux, page_id);
         let composed = self.composed;
-        let Some(view) = composed.of_borrowing(artifact) else {
+        let Some(view) = composed.get(artifact) else {
             self.error(
                 path,
                 "composed widget's scope has no view of the artifact set",
             );
             return;
         };
-        let (mut nested_findings, catalog) = match &view {
-            Ok(shared) => (
-                page_findings(artifact, &ux, page_id, shared),
-                shared.catalog(),
-            ),
-            Err(local) => (
-                page_findings(artifact, &ux, page_id, local),
-                local.catalog(),
-            ),
-        };
+        let mut nested_findings = page_findings(artifact, &ux, page_id, view);
         let mut nested = UxChecker::new(
             artifact,
             self.all,
-            catalog,
+            view.catalog(),
             self.registry,
             composed,
             &ux,
@@ -352,7 +343,7 @@ impl UxChecker<'_, '_, '_, '_> {
 /// The semantic ids of a composed page and of every page it references,
 /// collected from a fresh recursion stack and expansion budget.
 fn composed_page_semantic_ids(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     artifact: &ArtifactEnvelope,
     ux: &WidgetUx,
     page_id: &str,
@@ -373,7 +364,7 @@ fn composed_page_semantic_ids(
 }
 
 fn collect_composed_page_semantic_ids(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     artifact: &ArtifactEnvelope,
     ux: &WidgetUx,
     page_id: &str,
@@ -400,7 +391,7 @@ fn collect_composed_page_semantic_ids(
 }
 
 fn collect_tree_semantic_ids(
-    all: &[ArtifactEnvelope],
+    all: &[&ArtifactEnvelope],
     owner: &ArtifactEnvelope,
     ux: &WidgetUx,
     node: &WidgetNode,
@@ -505,7 +496,7 @@ fn page_findings(
             .is_some_and(|machine| machine.lifecycle.is_some())
     });
     let lifecycle = if names_lifecycle {
-        crate::ui_lifecycle::check(widget, ux, view.pool(), view.model())
+        crate::ui_lifecycle::check(widget, ux, view.pool(), view.installed_model())
     } else {
         Vec::new()
     };

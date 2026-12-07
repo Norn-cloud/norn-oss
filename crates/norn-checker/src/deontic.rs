@@ -770,6 +770,34 @@ pub(crate) fn check_declared_order_set(
     findings
 }
 
+fn normative_extensions(
+    payload: &norn_ir::ArtifactPayload,
+) -> Option<&std::collections::BTreeMap<String, norn_ir::JsonValue>> {
+    use norn_ir::ArtifactPayload;
+    let extensions = match payload {
+        ArtifactPayload::Entity(payload) => &payload.extensions,
+        ArtifactPayload::Relation(payload) => &payload.extensions,
+        ArtifactPayload::Action(payload) => &payload.extensions,
+        ArtifactPayload::Rule(payload) => &payload.extensions,
+        ArtifactPayload::Connector(payload) => &payload.extensions,
+        ArtifactPayload::Widget(payload) => &payload.extensions,
+        ArtifactPayload::Customization(payload) => &payload.extensions,
+        ArtifactPayload::Setting(payload) => &payload.extensions,
+        ArtifactPayload::BusinessPack(payload) => &payload.extensions,
+        ArtifactPayload::Policy(payload) => &payload.extensions,
+        ArtifactPayload::Derived(payload) => &payload.extensions,
+        ArtifactPayload::SourceSchema(payload) => &payload.extensions,
+        ArtifactPayload::Mapping(payload) => &payload.extensions,
+        ArtifactPayload::Law(payload) => &payload.extensions,
+        ArtifactPayload::DefinedConcept(payload) => &payload.extensions,
+        ArtifactPayload::Labels(payload) => &payload.extensions,
+        ArtifactPayload::Model(payload) => &payload.extensions,
+    };
+    extensions
+        .as_ref()
+        .filter(|entries| entries.keys().any(|key| key.starts_with("norn.normative/")))
+}
+
 fn admission_order(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
@@ -785,20 +813,9 @@ fn admission_order(
         .map(|a| (a, true))
         .chain(artifacts.iter().map(|a| (a, false)))
     {
-        let payload =
-            serde_json::to_value(artifact.payload.to_json_value()).map_err(|e| e.to_string())?;
-        let Some(extensions) = payload
-            .get("extensions")
-            .and_then(serde_json::Value::as_object)
-        else {
+        let Some(extensions) = normative_extensions(&artifact.payload) else {
             continue;
         };
-        if !extensions
-            .keys()
-            .any(|key| key.starts_with("norn.normative/"))
-        {
-            continue;
-        }
         if extensions
             .keys()
             .any(|key| key.starts_with("norn.normative/") && key != NORMATIVE_SLOT)
@@ -813,11 +830,11 @@ fn admission_order(
         if !matches!(*root, norn_ir::EntityRoot::V2(_)) {
             return Err("normative carrier kind is unsupported".into());
         }
-        let declared = decode_slot(
-            extensions
-                .get(NORMATIVE_SLOT)
-                .ok_or("missing normative declaration slot")?,
-        )?;
+        let slot = extensions
+            .get(NORMATIVE_SLOT)
+            .ok_or("missing normative declaration slot")?;
+        let slot = serde_json::to_value(slot).map_err(|error| error.to_string())?;
+        let declared = decode_slot(&slot)?;
         if rules.len().saturating_add(declared.len())
             > crate::consistency::diagnosis::MAX_DECLARATIONS
         {

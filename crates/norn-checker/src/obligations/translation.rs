@@ -85,7 +85,7 @@ impl ApprovedContract {
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
     ) -> Result<Batch, ChallengeError> {
         let challenge = self.challenge(source, registry)?;
-        let mut views = ScopedViews::new(&source.artifacts, &source.base, registry);
+        let views = ScopedViews::new(&source.artifacts, &source.base, registry);
         let laws = challenge.body().get("lawStatements");
         let goals = challenge
             .body()
@@ -113,7 +113,7 @@ impl ApprovedContract {
                     });
                 let lowered = law.map_or_else(
                     || Err("governing law artifact absent".into()),
-                    |law| lower(views.of(law), id),
+                    |law| lower(views.known(law), id),
                 );
                 Ok((id.to_owned(), lowered))
             })
@@ -223,7 +223,7 @@ fn property_domain(property: &EffectiveProperty) -> Lowered<PropertyDomain> {
 
 /// Integrity invariants of a whole lineage; a missing owner refuses.
 fn invariants(
-    pool: &[ArtifactEnvelope],
+    pool: &[&ArtifactEnvelope],
     object: &EffectiveObjectType,
 ) -> Lowered<Vec<ZenExpression>> {
     if !object.invariants.is_declared() {

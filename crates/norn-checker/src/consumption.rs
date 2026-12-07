@@ -63,11 +63,17 @@ impl ConsumptionIndex {
     /// Build a deterministic lookup index over installed `base` and candidate `artifacts`.
     #[must_use]
     pub fn build(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Self {
+        Self::from_artifacts(base.iter().chain(artifacts))
+    }
+
+    /// Build the effective consumption index from definitions in layer order.
+    #[must_use]
+    pub fn from_artifacts<'a>(pool: impl IntoIterator<Item = &'a ArtifactEnvelope>) -> Self {
         let mut objects = BTreeMap::new();
         let mut interfaces = BTreeMap::new();
         let mut extensions = Vec::new();
         let mut property_types = BTreeMap::new();
-        for artifact in base.iter().chain(artifacts) {
+        for artifact in pool {
             if let Decoded::Root(root) = decode_v2(artifact) {
                 match *root {
                     EntityRoot::V2(entity) => {
@@ -420,6 +426,9 @@ pub fn check_consumption_set(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Vec<Diagnostic> {
+    if !base.iter().chain(artifacts).any(declares_consumption) {
+        return Vec::new();
+    }
     let index = ConsumptionIndex::build(artifacts, base);
     let wired = WiredTransitions::collect(artifacts, base);
     let mut findings = Vec::new();
@@ -455,6 +464,19 @@ pub fn check_consumption_set(
         }
     }
     findings
+}
+
+fn declares_consumption(artifact: &ArtifactEnvelope) -> bool {
+    let ArtifactPayload::Entity(payload) = &artifact.payload else {
+        return false;
+    };
+    [payload.object_type.as_value(), payload.interface.as_value()]
+        .into_iter()
+        .any(|field| {
+            field
+                .and_then(norn_ir::JsonValue::as_object)
+                .is_some_and(|object| object.contains_key("consumption"))
+        })
 }
 
 fn is_consuming_action(root: &ActionRoot, object_kind: &str, index: &ConsumptionIndex) -> bool {

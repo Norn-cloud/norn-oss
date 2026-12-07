@@ -24,7 +24,7 @@ use norn_ir::{
     PropertyTypeName, ResourceLimitProfile, RuntimeValue,
 };
 
-use crate::entity_artifacts::{Decoded, EntityArtifactSetContext, Layer, decode_v2};
+use crate::entity_artifacts::{EntityArtifactSetContext, Layer};
 use crate::{Diagnostic, DiagnosticCode, diagnostics_to_json};
 
 mod stored;
@@ -322,6 +322,12 @@ impl ReceiptSources {
     #[must_use]
     pub fn artifacts(&self) -> &[ArtifactEnvelope] {
         &self.artifacts
+    }
+
+    /// The installed semantic base bound by this source set.
+    #[must_use]
+    pub fn base(&self) -> &[ArtifactEnvelope] {
+        &self.base
     }
 
     /// Canonical artifact-set identity of these prepared sources.
@@ -959,14 +965,9 @@ pub(crate) fn derive_type_env(
     base: &[ArtifactEnvelope],
     limits: &ResourceLimitProfile,
 ) -> Result<ZenTypeEnv, Vec<norn_expr::EnvError>> {
-    let pool: Vec<ArtifactEnvelope> = base.iter().chain(artifacts).cloned().collect();
-    let mut layer = Layer::default();
-    for (index, artifact) in pool.iter().enumerate() {
-        if let Decoded::Root(root) = decode_v2(artifact) {
-            layer.push(index, *root);
-        }
-    }
-    crate::entity_scopes::definitions_env(&layer, &pool, limits)
+    let pool = base.iter().chain(artifacts);
+    let layer = Layer::decode(pool.clone());
+    crate::entity_scopes::definitions_env(&layer, pool, limits)
 }
 
 /// The environment reference a stored receipt must match: the current

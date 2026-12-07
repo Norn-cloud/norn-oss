@@ -53,13 +53,13 @@ pub fn validate_flow_source_map(
         .map(|artifact| (artifact.artifact_id.as_str(), artifact))
         .collect::<BTreeMap<_, _>>();
     let mut artifact_hashes = BTreeMap::<&str, Result<crate::receipt::ArtifactRef, String>>::new();
-    let mut views = crate::entity_scopes::ScopedViews::new(candidates, base, &BTreeSet::new());
+    let views = crate::entity_scopes::ScopedViews::new(candidates, base, &BTreeSet::new());
 
     let mut artifacts_by_state = BTreeMap::<String, BTreeSet<String>>::new();
     let mut artifacts_by_row = BTreeMap::<String, BTreeSet<String>>::new();
     for artifact in base.iter().chain(candidates) {
         if matches!(artifact.payload, ArtifactPayload::Entity(_)) {
-            let catalog = views.of(artifact).catalog();
+            let catalog = views.known(artifact).catalog();
             if let Some(Ok(object_type)) = catalog.object_type(&artifact.artifact_id) {
                 for state in object_type
                     .lifecycles

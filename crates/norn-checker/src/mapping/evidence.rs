@@ -25,13 +25,20 @@ const IDENTITY_CHUNK_KEYS: usize = 16;
 ///
 /// # Errors
 /// Reject malformed reserved evidence rather than treating it as absent.
+pub fn evidence_impacts(
+    mapping: &MappingIr,
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Vec<String>, String> {
+    evidence_impacts_in(mapping, &artifacts.iter().collect::<Vec<_>>())
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one evidence admission pass keeps hash, source-node and target impact validation coherent"
 )]
-pub fn evidence_impacts(
+pub(crate) fn evidence_impacts_in(
     mapping: &MappingIr,
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
 ) -> Result<Vec<String>, String> {
     let Some(evidence) = read_evidence(mapping)? else {
         return Ok(Vec::new());
@@ -538,7 +545,7 @@ fn validate_reviewed_identity_maps(
     mapping: &MappingIr,
     evidence: &MappingEvidence,
     source: &SourceSchemaIr,
-    artifacts: &[ArtifactEnvelope],
+    artifacts: &[&ArtifactEnvelope],
 ) -> Result<(), String> {
     let identities: BTreeSet<_> = evidence
         .edges

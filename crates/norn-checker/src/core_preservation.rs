@@ -25,6 +25,7 @@ pub use closure::{Analyzer, CommitCheck, Grade, LawGrade, WriterCoverage};
 use closure::{Decided, InForce};
 use profile::Protection;
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{Expression, Type};
@@ -39,7 +40,7 @@ use crate::entity_artifacts::{Decoded, EntityArtifactSetContext, decode_v2};
 use crate::entity_scopes::ScopedViews;
 use crate::{
     Diagnostic, DiagnosticCode, DiagnosticRemediation, DiagnosticSeverity, DiagnosticWitness,
-    EffectiveCatalog, EffectiveObjectType, Span,
+    EffectiveObjectType, Span,
 };
 
 /// Stable `core.laws.*` preservation and constitutional-integrity codes.
@@ -107,6 +108,9 @@ pub(crate) struct GoverningCoreRule {
     pub(crate) expression: String,
     /// `true` for `always` laws and integrity invariants; `false` for `never`.
     pub(crate) expected: bool,
+    compiled_condition: OnceCell<Option<Expression>>,
+    compiled_response: OnceCell<Option<Expression>>,
+    single_hop_fields: OnceCell<Option<BTreeSet<String>>>,
 }
 
 /// Check core constitutional non-defeasibility, effective core-law enrollment,
@@ -121,7 +125,7 @@ pub fn check_core_preservation_set(
         artifacts,
         context,
         (context.base, artifacts),
-        &mut ScopedViews::new(artifacts, context.base, context.registry),
+        &ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
@@ -135,7 +139,7 @@ pub(crate) fn check_core_preservation_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
     raw_pins: (&'a [ArtifactEnvelope], &'a [ArtifactEnvelope]),
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
     let base = context.base;
@@ -173,9 +177,10 @@ pub(crate) fn check_core_preservation_set_in<'a>(
         base_laws: &base_laws,
         candidate_laws: &candidate_laws,
         protected: &protected,
+        rule_index: RefCell::default(),
     };
     check_writers(
-        artifacts,
+        &artifacts.iter().collect::<Vec<_>>(),
         &laws,
         views,
         &mut findings,
@@ -188,9 +193,9 @@ pub(crate) fn check_core_preservation_set_in<'a>(
 
 /// Every writer analyzer over `writers` (PINNED-PRESERVATION-1).
 fn check_writers(
-    writers: &[ArtifactEnvelope],
+    writers: &[&ArtifactEnvelope],
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
     decided: &mut Decided,
 ) {
@@ -216,13 +221,14 @@ fn check_installed_writers(
     artifacts: &[ArtifactEnvelope],
     context: &EntityArtifactSetContext<'_>,
     laws: &InForce<'_, '_>,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     if !closure::candidates_reach_base(artifacts) {
         return;
     }
-    let installed = closure::base_writers(context.base);
+    let mut installed = closure::base_writers(context.base);
+    installed.retain(|artifact| can_report_in_view(artifact, views));
     if installed.is_empty() {
         return;
     }
@@ -240,13 +246,14 @@ fn check_installed_writers(
         base_laws: laws.base_laws,
         candidate_laws: &[],
         protected: &protected,
+        rule_index: RefCell::default(),
     };
-    let mut before_views = ScopedViews::new(&[], base, context.registry);
+    let before_views = ScopedViews::new(&[], base, context.registry);
     let mut before = Vec::new();
     check_writers(
         &installed,
         &before_laws,
-        &mut before_views,
+        &before_views,
         &mut before,
         &mut Decided::default(),
     );
@@ -255,6 +262,20 @@ fn check_installed_writers(
             .into_iter()
             .filter(|finding| !before.contains(finding)),
     );
+}
+
+/// Installed object types report preservation findings for effective lifecycle writers.
+fn can_report_in_view(artifact: &ArtifactEnvelope, views: &ScopedViews<'_>) -> bool {
+    let Decoded::Root(root) = decode_v2(artifact) else {
+        return true;
+    };
+    let EntityRoot::V2(entity) = *root else {
+        return true;
+    };
+    matches!(
+        views.known(artifact).catalog().object_type_named(entity.object_type.name.as_str()),
+        Some(Ok(object)) if !object.lifecycles.is_empty()
+    )
 }
 
 /// Every writer of the installed and candidate closure that targets a type a
@@ -287,13 +308,14 @@ pub fn protected_writer_inventory(
         base_laws: &base_laws,
         candidate_laws: &candidate_laws,
         protected: &protected,
+        rule_index: RefCell::default(),
     };
-    let mut views = ScopedViews::new(artifacts, base, context.registry);
+    let views = ScopedViews::new(artifacts, base, context.registry);
     let mut writers = closure::base_writers(base);
-    writers.extend(artifacts.iter().cloned());
-    let mut inventory = closure::inventory(&writers, &laws, &mut views);
+    writers.extend(artifacts);
+    let mut inventory = closure::inventory(&writers, &laws, &views);
     let mut decided = Decided::default();
-    check_writers(&writers, &laws, &mut views, &mut Vec::new(), &mut decided);
+    check_writers(&writers, &laws, &views, &mut Vec::new(), &mut decided);
     decided.grade(&mut inventory);
     inventory
 }
@@ -338,10 +360,8 @@ pub(crate) fn interface_lineage<'a>(
 
 pub(crate) fn governing_core_rules(
     object_type: &EffectiveObjectType,
-    catalog: &EffectiveCatalog,
     interfaces: &BTreeMap<InterfaceName, InterfaceDef>,
-    base_laws: &[(&ArtifactEnvelope, LawIR)],
-    candidate_laws: &[(&ArtifactEnvelope, LawIR)],
+    applicable_laws: &[&LawIR],
     protected: &Protection,
 ) -> Vec<GoverningCoreRule> {
     let mut rules = Vec::new();
@@ -361,17 +381,7 @@ pub(crate) fn governing_core_rules(
         }
     }
 
-    let type_name = object_type.name.as_str();
-    for (_, law) in base_laws.iter().chain(candidate_laws.iter()) {
-        if !protected.law(&law.id) && !protected.name(&law.subject) {
-            continue;
-        }
-        let applies = catalog
-            .target_types(&law.subject)
-            .is_some_and(|targets| targets.contains(type_name));
-        if !applies {
-            continue;
-        }
+    for &law in applicable_laws {
         let expected = match law.modality {
             LawModality::Always {} => true,
             LawModality::Never {} => false,
@@ -385,6 +395,9 @@ pub(crate) fn governing_core_rules(
                 condition: law.condition.as_ref().map(|c| c.as_str().to_owned()),
                 expression: expression.as_str().to_owned(),
                 expected,
+                compiled_condition: OnceCell::new(),
+                compiled_response: OnceCell::new(),
+                single_hop_fields: OnceCell::new(),
             });
         }
     }
@@ -405,6 +418,9 @@ fn push_core_invariant(
             condition: None,
             expression: invariant.expression.as_str().to_owned(),
             expected: true,
+            compiled_condition: OnceCell::new(),
+            compiled_response: OnceCell::new(),
+            single_hop_fields: OnceCell::new(),
         });
     }
 }
@@ -416,7 +432,7 @@ fn check_constitutional_non_defeasibility(
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
     protected: &Protection,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let core_laws_by_id: BTreeMap<&str, &LawIR> = base_laws
@@ -454,7 +470,7 @@ fn check_candidate_law_defeat(
     core_laws_by_id: &BTreeMap<&str, &LawIR>,
     all_core_laws: &[&LawIR],
     protected: &Protection,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let is_core_artifact = protected.member(&artifact.artifact_id);
@@ -515,7 +531,7 @@ fn check_candidate_law_defeat(
     }
 
     if !is_core_artifact {
-        let catalog = views.of(artifact).catalog();
+        let catalog = views.known(artifact).catalog();
         let candidate_targets = catalog.target_types(&law.subject);
         for core_law in all_core_laws {
             if core_law.id == law.id || !contradicts_core_modality(core_law, law) {
@@ -780,7 +796,7 @@ fn check_core_law_enrollment(
     base_laws: &[(&ArtifactEnvelope, LawIR)],
     candidate_laws: &[(&ArtifactEnvelope, LawIR)],
     protected: &Protection,
-    views: &mut ScopedViews<'_>,
+    views: &ScopedViews<'_>,
     findings: &mut Vec<Diagnostic>,
 ) {
     let core_laws: Vec<&LawIR> = base_laws
@@ -801,7 +817,7 @@ fn check_core_law_enrollment(
             continue;
         };
         let type_name = object_root.object_type.name.as_str();
-        let view = views.of(artifact);
+        let view = views.known(artifact);
         let catalog = view.catalog();
         let Some(Ok(effective)) = catalog.object_type_named(type_name) else {
             continue;

@@ -95,6 +95,12 @@ pub(crate) fn check_references(
 pub fn marking_catalog_from_artifacts(
     artifacts: &[ArtifactEnvelope],
 ) -> std::collections::BTreeMap<MarkingId, MarkingIr> {
+    marking_catalog(artifacts)
+}
+
+pub(crate) fn marking_catalog<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+) -> std::collections::BTreeMap<MarkingId, MarkingIr> {
     let mut catalog = std::collections::BTreeMap::new();
     for artifact in artifacts {
         let Some(EntityRoot::V2Markings(root)) = entity_root(artifact) else {
@@ -108,6 +114,10 @@ pub fn marking_catalog_from_artifacts(
 }
 
 fn catalog_ids(artifact: &ArtifactEnvelope) -> Vec<(String, usize)> {
+    if !matches!(&artifact.payload, ArtifactPayload::Entity(payload) if !payload.markings.is_absent())
+    {
+        return Vec::new();
+    }
     let Some(EntityRoot::V2Markings(root)) = entity_root(artifact) else {
         return Vec::new();
     };

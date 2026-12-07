@@ -616,7 +616,7 @@ impl JsonPayload {
 pub(crate) fn check_label_set<'a>(
     artifacts: &'a [ArtifactEnvelope],
     base: &'a [ArtifactEnvelope],
-    views: &mut crate::entity_scopes::ScopedViews<'a>,
+    views: &crate::entity_scopes::ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, base, &BTreeSet::new()));
     let decoded = |set: &'a [ArtifactEnvelope]| -> Vec<(&'a ArtifactEnvelope, LabelCatalogRoot)> {
@@ -644,7 +644,7 @@ pub(crate) fn check_label_set<'a>(
     lint_lexicon(&installed, &catalogs, &mut findings);
     let mut owners: BTreeMap<(&LabelTarget, String), &str> = BTreeMap::new();
     for (artifact, root) in &catalogs {
-        let visible = declared_targets(views.of(artifact).pool().iter());
+        let visible = declared_targets(views.known(artifact).pool().iter().copied());
         for (index, entry) in root.entries.iter().enumerate() {
             let key = entry.target.key();
             if !matches!(entry.target, LabelTarget::UiString { .. })

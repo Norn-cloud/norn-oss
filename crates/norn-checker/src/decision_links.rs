@@ -146,7 +146,7 @@ pub fn check_decision_links_set(
     check_decision_links_set_in(
         artifacts,
         context,
-        &mut ScopedViews::new(artifacts, context.base, context.registry),
+        &ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
@@ -154,7 +154,7 @@ pub fn check_decision_links_set(
 pub(crate) fn check_decision_links_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
     let decisions: Vec<(&ArtifactEnvelope, JsonValue)> = artifacts
@@ -177,7 +177,7 @@ pub(crate) fn check_decision_links_set_in<'a>(
     let mut findings = Vec::new();
     for (artifact, output) in &decisions {
         if let Some(schema) = link_schema(output) {
-            let model = views.of(artifact).model();
+            let model = views.known(artifact).model();
             findings.extend(decision_links_findings(artifact, &schema, model));
         }
     }

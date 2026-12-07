@@ -328,7 +328,14 @@ pub fn check_artifact_set_observed(
     observer: &CheckObserver<'_>,
 ) -> Vec<Diagnostic> {
     let observe = Observe(Some(observer));
-    let phases = check_phases(artifacts, context, &mut crate::check_artifact, observe);
+    let phases = check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        observe,
+        |_, _, _, _| (),
+    )
+    .0;
     observe.run(CheckPhase::Deduplicate, || merge_phases(phases))
 }
 
@@ -360,6 +367,30 @@ pub fn check_artifact_set_ring0_phases(
         context,
         &mut crate::check_artifact,
         Observe(None),
+        |_, _, _, _| (),
+    )
+    .0
+}
+
+/// Run Ring-0 admission, then pass its shared scoped views to a higher ring
+/// while the normalized input set is still available.
+#[must_use]
+pub fn check_artifact_set_ring0_phases_with<T: Default>(
+    artifacts: &[ArtifactEnvelope],
+    context: &EntityArtifactSetContext<'_>,
+    higher_ring: impl for<'a> FnOnce(
+        &'a [ArtifactEnvelope],
+        &EntityArtifactSetContext<'a>,
+        &crate::entity_scopes::ScopedViews<'a>,
+        bool,
+    ) -> T,
+) -> (Ring0ArtifactSetPhases, T) {
+    check_phases(
+        artifacts,
+        context,
+        &mut crate::check_artifact,
+        Observe(None),
+        higher_ring,
     )
 }
 
@@ -375,7 +406,9 @@ pub fn check_artifact_set_ring0_phases_observed(
         context,
         &mut crate::check_artifact,
         Observe(Some(observer)),
+        |_, _, _, _| (),
     )
+    .0
 }
 
 pub(crate) fn check_artifact_set_using(
@@ -383,7 +416,7 @@ pub(crate) fn check_artifact_set_using(
     context: &EntityArtifactSetContext<'_>,
     local: &mut impl FnMut(&ArtifactEnvelope) -> Vec<Diagnostic>,
 ) -> Vec<Diagnostic> {
-    merge_phases(check_phases(artifacts, context, local, Observe(None)))
+    merge_phases(check_phases(artifacts, context, local, Observe(None), |_, _, _, _| ()).0)
 }
 
 fn merge_phases(phases: Ring0ArtifactSetPhases) -> Vec<Diagnostic> {

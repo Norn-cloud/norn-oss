@@ -365,7 +365,7 @@ pub fn check_lifecycle_write_set(
     check_lifecycle_write_set_in(
         artifacts,
         context,
-        &mut ScopedViews::new(artifacts, context.base, context.registry),
+        &ScopedViews::new(artifacts, context.base, context.registry),
     )
 }
 
@@ -373,7 +373,7 @@ pub fn check_lifecycle_write_set(
 pub(crate) fn check_lifecycle_write_set_in<'a>(
     artifacts: &'a [ArtifactEnvelope],
     context: &EntityArtifactSetContext<'a>,
-    views: &mut ScopedViews<'a>,
+    views: &ScopedViews<'a>,
 ) -> Vec<Diagnostic> {
     debug_assert!(views.serves(artifacts, context.base, context.registry));
     let decisions = fact_decisions(artifacts);
@@ -385,7 +385,7 @@ pub(crate) fn check_lifecycle_write_set_in<'a>(
         let Some(schema) = FactSchema::of(output) else {
             continue;
         };
-        let model = views.of(artifact).model();
+        let model = views.known(artifact).model();
         check_decision_lifecycle_writes(artifact, &schema, model, &mut findings);
     }
     findings

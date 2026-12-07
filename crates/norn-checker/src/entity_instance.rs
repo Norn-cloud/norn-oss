@@ -54,11 +54,8 @@ use norn_ir::{
 };
 use serde_json::Value;
 
-use crate::entity_artifacts::{
-    EntityArtifactSetContext, Layer, check_artifact_set_entity_model, codes as set_codes,
-};
+use crate::entity_artifacts::{Layer, codes as set_codes};
 use crate::entity_lowering::{EntityForm, entity_object_type};
-use crate::entity_model::{EntityContext, EntityModel, effective_object_types};
 use crate::object_types::{Resolved, UUID_GRAMMAR, codes as object_codes};
 use crate::property_types::{Decimal, PATTERN_SIZE_LIMIT, TypeResolution, matches_grammar};
 use crate::{Diagnostic, DiagnosticSeverity};
@@ -1657,7 +1654,7 @@ fn collapse_whitespace(text: &str) -> String {
 ///
 /// `EntityIR` v2 artifacts use the whole-model checker; v1 object roots are
 /// lowered to standalone effective contracts. The set is
-/// checked as one registry layer with [`check_artifact_set_entity_model`];
+/// checked as one registry layer with [`crate::check_artifact_set_entity_model`];
 /// findings that depend on the layer an artifact is installed in
 /// (`scope.tenantId`, member namespaces) are ignored, because a store scope
 /// is not a declared layer (so an extension may sit beside its target).
@@ -1713,49 +1710,28 @@ impl EffectiveCatalog {
     }
 
     pub(crate) fn build_single_layer(
-        artifacts: &[ArtifactEnvelope],
+        artifacts: &[&ArtifactEnvelope],
+        layer: &Layer,
         registry: &BTreeSet<PropertyTypeName>,
     ) -> Self {
-        let mut findings: Vec<Diagnostic> = check_artifact_set_entity_model(
-            artifacts,
-            &EntityArtifactSetContext {
-                registry,
-                base: &[],
-                tenant: None,
-            },
-        )
-        .into_iter()
-        .filter(|finding| {
-            finding.severity == DiagnosticSeverity::Error
-                && !LAYER_DEPENDENT.contains(&finding.code.as_str())
-                && finding.code.as_str() != crate::codes::IDENTIFIER_TOO_LONG
-        })
-        .collect();
-
-        let mut layer = Layer::default();
-        for (index, artifact) in artifacts.iter().enumerate() {
-            if let crate::entity_artifacts::Decoded::Root(root) =
-                crate::entity_artifacts::decode_v2(artifact)
-            {
-                layer.push(index, *root);
-            }
-        }
-        let catalog: Vec<PropertyTypeDef> =
-            layer.catalog.iter().map(|(_, def)| def.clone()).collect();
-        let context = EntityContext {
-            catalog: &catalog,
-            registry,
-            base: EntityModel::EMPTY,
-            tenant: None,
-        };
-        let mut effective = match effective_object_types(&layer.as_model(), &context) {
+        let (findings, effective) =
+            crate::entity_artifacts::check_catalog_model(artifacts, layer, registry);
+        let mut findings: Vec<_> = findings
+            .into_iter()
+            .filter(|finding| {
+                finding.severity == DiagnosticSeverity::Error
+                    && !LAYER_DEPENDENT.contains(&finding.code.as_str())
+                    && finding.code.as_str() != crate::codes::IDENTIFIER_TOO_LONG
+            })
+            .collect();
+        let mut effective = match effective {
             Ok(effective) => effective,
             Err(refusal) => {
                 findings.push(refusal.diagnostic());
                 BTreeMap::new()
             }
         };
-        let owners = Owners::new(&layer, artifacts);
+        let owners = Owners::new(layer, artifacts);
         let blocking = |dependencies: &BTreeSet<&str>| {
             findings.iter().find(|finding| {
                 finding
@@ -1811,11 +1787,14 @@ impl EffectiveCatalog {
                 .or_insert_with(|| own_id.to_owned());
             out.by_artifact.entry(own_id.to_owned()).or_insert(result);
         }
-        out.add_v1_artifacts(artifacts);
+        out.add_v1_artifacts(artifacts.iter().copied());
         out
     }
 
-    pub(crate) fn add_v1_artifacts(&mut self, artifacts: &[ArtifactEnvelope]) {
+    pub(crate) fn add_v1_artifacts<'a>(
+        &mut self,
+        artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+    ) {
         for artifact in artifacts {
             let ArtifactPayload::Entity(payload) = &artifact.payload else {
                 continue;
@@ -1944,7 +1923,7 @@ struct Owners<'s> {
 }
 
 impl<'s> Owners<'s> {
-    fn new(layer: &'s Layer, artifacts: &'s [ArtifactEnvelope]) -> Self {
+    fn new(layer: &'s Layer, artifacts: &'s [&ArtifactEnvelope]) -> Self {
         let id = |index: &usize| {
             artifacts
                 .get(*index)

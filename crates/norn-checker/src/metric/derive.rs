@@ -144,13 +144,17 @@ pub fn derive_metric_space(
     view: &ScopedView<'_>,
     scope: &LawRoot,
 ) -> Result<MetricSpace, Vec<Diagnostic>> {
-    let artifacts = view.pool();
-    let findings = crate::verification::check_law_set(artifacts, &[], view.registry());
+    let pool: Vec<_> = view
+        .pool()
+        .iter()
+        .map(|artifact| (**artifact).clone())
+        .collect();
+    let findings = crate::verification::check_law_set(&pool, &[], view.registry());
     if !findings.is_empty() {
         return Err(findings);
     }
     let mut catalog = view.catalog().clone();
-    let laws = conservation_laws(artifacts, scope);
+    let laws = conservation_laws(&pool, scope);
     let mut evidence: BTreeMap<String, Vec<ConservationSource>> = BTreeMap::new();
     for name in catalog.object_type_names() {
         let Some(Ok(object)) = catalog.object_type_named(name) else {

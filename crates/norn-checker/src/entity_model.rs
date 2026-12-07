@@ -64,10 +64,11 @@ use crate::object_types::{
     check_property_default, check_property_shape, codes, unsatisfiable, valid_date,
 };
 use crate::property_types::{
-    ResolvedType, TypeResolution, error, matches_grammar, resolve_type, span_at, with_contract,
+    ResolvedType, TypeIndex, TypeResolution, error, matches_grammar, span_at, with_contract,
 };
 use crate::{Diagnostic, interfaces};
 
+mod effective;
 mod interface_checks;
 mod lifecycles;
 mod link_witness;
@@ -338,34 +339,40 @@ fn budget_exhausted_diagnostic(dimension: &str, limit: usize, span: crate::Span)
 pub fn effective_object_types(
     model: &EntityModel<'_>,
     context: &EntityContext<'_>,
-) -> Result<
-    BTreeMap<
-        usize,
-        (
-            crate::entity_instance::EffectiveObjectType,
-            Vec<crate::entity_instance::EffectiveLink>,
-        ),
-    >,
-    EffectiveViewRefused,
-> {
+) -> Result<EffectiveObjects, EffectiveViewRefused> {
     let mut checker = Checker::new(model, context, &Roots::DOCUMENT, false);
-    checker.register();
-    checker.classify_cycles()?;
-    checker.expression_env = has_invariants(model, context).then(|| expression_env(model, context));
-    checker.register_inverses();
-    let mut out = BTreeMap::new();
-    for (index, def) in model.object_types.iter().enumerate() {
-        let registered = checker
-            .types
-            .get(&def.name)
-            .is_some_and(|entry| entry.local == Some(index));
-        if registered {
-            let object_type = checker.effective(def);
-            let links = checker.effective_links(&def.name);
-            out.insert(index, (object_type, links));
+    checker.prepare()?;
+    Ok(checker.effective_objects())
+}
+
+pub(crate) type EffectiveObjects = BTreeMap<
+    usize,
+    (
+        crate::entity_instance::EffectiveObjectType,
+        Vec<crate::entity_instance::EffectiveLink>,
+    ),
+>;
+
+pub(crate) fn check_with_effective_objects(
+    model: &EntityModel<'_>,
+    context: &EntityContext<'_>,
+) -> (
+    Vec<Diagnostic>,
+    Result<EffectiveObjects, EffectiveViewRefused>,
+) {
+    let mut checker = Checker::new(model, context, &Roots::DOCUMENT, false);
+    let effective = match checker.prepare() {
+        Ok(()) => {
+            checker.check_registered();
+            let findings = std::mem::take(&mut checker.out);
+            return (findings, Ok(checker.effective_objects()));
         }
-    }
-    Ok(out)
+        Err(refusal) => {
+            checker.out.push(refusal.diagnostic());
+            Err(refusal)
+        }
+    };
+    (checker.out, effective)
 }
 
 impl<'a, 'r> Checker<'a, 'r> {
@@ -381,6 +388,7 @@ impl<'a, 'r> Checker<'a, 'r> {
             local_only,
             expression_env: None,
             property_only_env: OnceCell::new(),
+            property_types: TypeIndex::new(context.catalog),
             roots,
             types: BTreeMap::new(),
             interfaces: BTreeMap::new(),
@@ -445,11 +453,11 @@ impl<'a, 'r> Checker<'a, 'r> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let catalog = self.context.catalog;
         let mut referenced: BTreeSet<PropertyTypeName> = table
             .values()
             .flat_map(|member| {
-                crate::property_types::structured_metadata(&member.property.property_type, catalog)
+                self.property_types
+                    .metadata(&member.property.property_type)
                     .0
             })
             .collect();
@@ -465,9 +473,7 @@ impl<'a, 'r> Checker<'a, 'r> {
             .flat_map(|owner| &owner.properties)
             .chain(extension_properties)
         {
-            referenced.extend(
-                crate::property_types::structured_metadata(&property.property_type, catalog).0,
-            );
+            referenced.extend(self.property_types.metadata(&property.property_type).0);
         }
         let interface_defs: Vec<&'a InterfaceDef> = lineage_defs
             .iter()
@@ -559,11 +565,9 @@ impl<'a, 'r> Checker<'a, 'r> {
         for interface in interface_defs {
             for requirement in self.requirements(interface) {
                 referenced.extend(
-                    crate::property_types::structured_metadata(
-                        &requirement.property.property_type,
-                        catalog,
-                    )
-                    .0,
+                    self.property_types
+                        .metadata(&requirement.property.property_type)
+                        .0,
                 );
             }
         }
@@ -674,6 +678,7 @@ struct Checker<'a, 'r> {
     /// first invariant that needs it; every invariant binds its own `self`
     /// on a copy.
     property_only_env: OnceCell<Result<ZenTypeEnv, Vec<norn_expr::EnvError>>>,
+    property_types: TypeIndex<'a>,
     roots: &'r Roots,
     types: BTreeMap<&'a ObjectTypeName, Entry<'a, ObjectTypeDef>>,
     interfaces: BTreeMap<&'a InterfaceName, Entry<'a, InterfaceDef>>,
@@ -759,68 +764,24 @@ fn expression_env(
 
 impl<'a> Checker<'a, '_> {
     fn run(&mut self) {
-        self.register();
-        if !self.find_cycles() {
+        if let Err(refusal) = self.prepare() {
+            self.out.push(budget_exhausted_diagnostic(
+                refusal.dimension,
+                refusal.limit,
+                crate::Span::from_segments(self.roots.object_types.iter().copied()),
+            ));
             return;
         }
+        self.check_registered();
+    }
+
+    fn prepare(&mut self) -> Result<(), EffectiveViewRefused> {
+        self.register();
+        self.classify_cycles()?;
         self.expression_env = has_invariants(&self.model, &self.context)
             .then(|| expression_env(&self.model, &self.context));
         self.register_inverses();
-        let roles = crate::concept_roles::resolve(self.model, self.context.base);
-        let definitions = self
-            .model
-            .interfaces
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (i, d.name.as_str(), self.roots.interfaces))
-            .chain(
-                self.model
-                    .object_types
-                    .iter()
-                    .enumerate()
-                    .map(|(i, d)| (i, d.name.as_str(), self.roots.object_types)),
-            );
-        for (index, name, root) in definitions {
-            if let Some(Err(conflict)) = roles.get(name) {
-                let (code, field): (_, &[&str]) = match conflict {
-                    norn_ir::RoleConflict::Inherited => ("core.graph.role_conflict", &[]),
-                    norn_ir::RoleConflict::Declared => ("core.graph.role_mismatch", &["role"]),
-                };
-                let mut diagnostic = error(
-                    code,
-                    format!("concept {name} has incompatible declared or inherited roles"),
-                    span_at(&pointer(root, &index.to_string()), field),
-                );
-                let (expected_role, actual_role) = match conflict {
-                    norn_ir::RoleConflict::Inherited => (
-                        "consistent single ontology role across inherited parents/interfaces",
-                        "conflicting inherited roles",
-                    ),
-                    norn_ir::RoleConflict::Declared => (
-                        "declared role matching inherited parent/interface role",
-                        "declared role contradicts inherited role",
-                    ),
-                };
-                diagnostic.witness = Some(crate::DiagnosticWitness::core_link(
-                    name,
-                    "inherited_role_contract",
-                    "role",
-                    expected_role,
-                    actual_role,
-                ));
-                self.out.push(diagnostic);
-            }
-        }
-        for (index, def) in self.model.interfaces.iter().enumerate() {
-            self.check_interface(index, def);
-        }
-        for (index, def) in self.model.object_types.iter().enumerate() {
-            self.check_object_type(index, def);
-        }
-        for (index, extension) in self.model.extensions.iter().enumerate() {
-            self.check_extension(index, extension);
-        }
-        self.check_member_conflicts();
+        Ok(())
     }
 
     fn register(&mut self) {
@@ -1001,20 +962,6 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    fn find_cycles(&mut self) -> bool {
-        match self.classify_cycles() {
-            Ok(()) => true,
-            Err(refusal) => {
-                self.out.push(budget_exhausted_diagnostic(
-                    refusal.dimension,
-                    refusal.limit,
-                    crate::Span::from_segments(self.roots.object_types.iter().copied()),
-                ));
-                false
-            }
-        }
-    }
-
     /// The resolvable, acyclic supertype of a registered type.
     fn parent(&self, name: &ObjectTypeName) -> Option<&'a ObjectTypeName> {
         if self.cyclic.contains(name) {
@@ -1068,11 +1015,9 @@ impl<'a> Checker<'a, '_> {
                     .map(|property| Requirement {
                         interface: &owner.name,
                         property,
-                        resolved: resolve_type(
-                            &property.property_type,
-                            self.context.catalog,
-                            self.context.registry,
-                        ),
+                        resolved: self
+                            .property_types
+                            .resolve(&property.property_type, self.context.registry),
                     })
                     .collect::<Vec<_>>()
             })
