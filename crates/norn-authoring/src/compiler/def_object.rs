@@ -284,7 +284,7 @@ impl DefinitionCompiler<'_> {
         let mut prop_index = HashMap::new();
         let mut link_index = HashMap::new();
         let mut found_any = false;
-        for (node, node_members) in ancestors {
+        for (_, node_members) in ancestors {
             found_any |= self.merge_member_fields(
                 checker,
                 expansion,

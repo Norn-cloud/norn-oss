@@ -126,9 +126,7 @@ impl DefinitionCompiler<'_> {
         let transition = mode == "fire_transition";
         let mut input = if members.has("input") {
             self.read_action_schema(checker, expansion, &members, node, "input", true)?
-        } else if transition {
-            key_schema.clone()
-        } else if props.is_empty() && object.has("extends") {
+        } else if transition || (props.is_empty() && object.has("extends")) {
             key_schema.clone()
         } else {
             let names = props.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
