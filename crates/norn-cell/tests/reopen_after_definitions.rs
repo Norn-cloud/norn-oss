@@ -698,6 +698,13 @@ fn evidence_budget(evidence_bytes: Option<usize>) -> BatchBudgets {
     }
 }
 
+fn bounds(vals: Vec<usize>) -> Vec<Option<usize>> {
+    let mut out = vec![Some(0)];
+    out.extend(vals.into_iter().map(Some));
+    out.push(None);
+    out
+}
+
 /// Batch results match point reads across every evidence and receipt budget threshold.
 #[test]
 fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() {
@@ -713,18 +720,9 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
         .map(|r| read.observation_is_quarantined(W, r).expect("point"))
         .collect();
     assert_eq!(point.iter().filter(|h| **h).count(), 6, "{point:?}");
-    let (evidence, receipts) = evidence_sizes(&path);
+    let (ev, rc) = evidence_sizes(&path);
+    let (ev_b, rc_b) = (bounds(ev), bounds(rc));
     let mut taken = BatchFallbacks::default();
-    let ev_b: Vec<_> = [Some(0)]
-        .into_iter()
-        .chain(evidence.into_iter().map(Some))
-        .chain([None])
-        .collect();
-    let rc_b: Vec<_> = [Some(0)]
-        .into_iter()
-        .chain(receipts.into_iter().map(Some))
-        .chain([None])
-        .collect();
     for &evidence_bytes in &ev_b {
         for &receipt_prefetch_bytes in &rc_b {
             let budgets = BatchBudgets {
@@ -733,8 +731,8 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
             };
             let (batch, fb, st) = quarantine_batch(&read, &rows, budgets);
             assert_eq!(batch.expect("batch"), point, "{budgets:?}");
-            let b = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
-            assert!(st.max_bytes <= b, "{budgets:?}: {st:?}");
+            let lim = evidence_bytes.unwrap_or(RECORD_READ_EVIDENCE_BYTES);
+            assert!(st.max_bytes <= lim, "{budgets:?}: {st:?}");
             if evidence_bytes.is_none() && receipt_prefetch_bytes.is_none() {
                 assert_eq!(fb, BatchFallbacks::default(), "production budgets");
             }
@@ -743,9 +741,10 @@ fn batched_quarantine_matches_point_reads_across_splits_and_receipt_fallbacks() 
             taken.receipt_point_reads += fb.receipt_point_reads;
         }
     }
-    assert!(taken.deferred_records > 0, "defer: {taken:?}");
-    assert!(taken.budget_point_reads > 0, "point: {taken:?}");
-    assert!(taken.receipt_point_reads > 0, "receipt: {taken:?}");
+    assert!(
+        taken.deferred_records > 0 && taken.budget_point_reads > 0 && taken.receipt_point_reads > 0,
+        "fallbacks: {taken:?}"
+    );
 }
 
 /// A missing or altered emitting receipt fails closed on every batch path.
@@ -762,17 +761,14 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
     let unproven: fn(&CellError) -> bool = |e| matches!(e, CellError::HistoricalValueUnproven(_));
     let corrupt: fn(&CellError) -> bool =
         |e| matches!(e, CellError::LedgerCorrupt { reason, .. } if reason.contains("receipt hash"));
+    let alt_sql = "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0";
     let damages = [
         (
             "DELETE FROM _norn_receipt WHERE commit_seq = ?1",
             skipped,
             unproven,
         ),
-        (
-            "UPDATE _norn_receipt SET receipt = replace(receipt, '\"logicalTime\":', '\"logicalTime\":1') WHERE commit_seq = ?1 AND instr(receipt, '\"logicalTime\":') > 0",
-            BatchFallbacks::default(),
-            corrupt,
-        ),
+        (alt_sql, BatchFallbacks::default(), corrupt),
     ];
     for (damage, production, refusal) in damages {
         let dir = tempfile::tempdir().expect("dir");
@@ -793,7 +789,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
         assert_eq!(rows[0].id, "k0");
         let refused = read
             .observation_is_quarantined(W, rows[0])
-            .expect_err("refuse");
+            .expect_err("ref");
         assert!(refusal(&refused), "{damage}: {refused:?}");
         let skip_b = BatchBudgets {
             evidence_bytes: None,
@@ -807,10 +803,7 @@ fn batched_quarantine_refuses_a_missing_or_altered_emitting_receipt() {
             let (batch, fb) =
                 with_batch_budgets(budgets, || read.observations_quarantined_batch(W, &rows));
             assert_eq!(fb, expected, "{damage} {budgets:?}");
-            assert!(
-                batch.as_ref().is_err_and(refusal),
-                "{damage} {budgets:?}: {batch:?}"
-            );
+            assert!(batch.as_ref().is_err_and(refusal), "{damage} {budgets:?}");
         }
     }
 }
