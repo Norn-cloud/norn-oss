@@ -321,6 +321,10 @@ struct EffectiveTarget {
     default_id_field: String,
 }
 
+fn has_key<T: Ord + std::borrow::Borrow<str>>(set: &BTreeSet<T>, key: &str) -> bool {
+    set.contains(key)
+}
+
 /// Synthesize governed upsert actions and a dedicated `norn_seed` access policy
 /// for all `targets` whose `ObjectType` exists in `base_artifacts` or `app_artifacts`.
 pub(crate) fn synthesize_seed_artifacts(
@@ -350,7 +354,7 @@ pub(crate) fn synthesize_seed_artifacts(
 
         let mut input_props = Map::new();
         for (prop_id, prop) in &effective.properties {
-            if matches!(effective.lifecycle_props.get(prop_id), Some(_))
+            if has_key(&effective.lifecycle_props, prop_id)
                 || prop.computed.is_some()
                 || prop.protected
                 || matches!(
@@ -621,10 +625,7 @@ fn prepare_seed_call(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-        if id
-            .as_deref()
-            .is_some_and(|id| matches!(base_ids.get(id), Some(_)))
-        {
+        if id.as_deref().is_some_and(|id| has_key(&base_ids, id)) {
             base_artifacts.push(raw);
         } else if !id.as_deref().is_some_and(|id| id.starts_with(&seed_prefix)) {
             app_artifacts.push(raw);

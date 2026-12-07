@@ -720,6 +720,10 @@ fn normalize_ext_link(mut link: Value, namespace: &str) -> Value {
     link
 }
 
+fn has_member(set: &HashSet<String>, id: &str) -> bool {
+    set.contains(id)
+}
+
 fn build_extension_properties(
     projected: &[ProjectedProperty],
     extras: &ExtensionPropExtras<'_>,
@@ -727,13 +731,13 @@ fn build_extension_properties(
     let mut props_json = Vec::with_capacity(projected.len());
     for p in projected {
         let mut obj = Map::new();
-        if matches!(extras.protected_ids.get(&p.id), Some(_)) {
+        if has_member(extras.protected_ids, &p.id) {
             obj.insert("protected".to_owned(), Value::Bool(true));
         }
         if let Some(origin) = extras.origins.get(&p.id) {
             obj.insert("origin".to_owned(), Value::String(origin.clone()));
         }
-        if matches!(extras.immutable_after_create_ids.get(&p.id), Some(_)) {
+        if has_member(extras.immutable_after_create_ids, &p.id) {
             obj.insert("immutableAfterCreate".to_owned(), Value::Bool(true));
         }
         obj.insert("id".to_owned(), Value::String(p.id.clone()));

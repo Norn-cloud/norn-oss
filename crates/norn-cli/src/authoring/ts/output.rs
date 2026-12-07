@@ -115,6 +115,10 @@ pub(super) fn retain_question(
     Ok(())
 }
 
+fn has_retained(set: &BTreeSet<String>, id: &str) -> bool {
+    set.contains(id)
+}
+
 /// Retain projection-owned questions plus any standalone `Norn.question`
 /// declarations in `vpath`, returning whether at least one question was kept.
 pub(super) fn collect_retained_questions(
@@ -148,7 +152,7 @@ pub(super) fn collect_retained_questions(
         let Some(name) = payload.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if matches!(already_retained.get(name), Some(_)) {
+        if has_retained(&already_retained, name) {
             continue;
         }
         let doc = RetainedDefinitionDoc {
