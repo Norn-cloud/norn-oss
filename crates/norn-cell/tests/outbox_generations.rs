@@ -2,17 +2,18 @@
 //! dispatch-proof evidence attachment, and fail-closed payload divergence.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use norn_cell::engine::{NativeEngine, SqlEngine};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::engine_release::{STAMP_FORMAT, STAMP_KEY};
 use norn_cell::{CellError, CellStore, ClaimOutcome, Model, SqliteCell, StoreOptions};
 use norn_cell::{outbox_outcome_digest as outcome_digest, outbox_payload_digest as payload_digest};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
-use norn_kernel::world::outbox::{OutboxState, Queue};
+use norn_kernel::world::outbox::{OperationKey, OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::{
-    DispatchProof, OperationLedger, OutboxLedgerRefusal, ProviderDedupContract,
-    ReconciliationDecision,
+    ApplyStatus, DispatchProof, OperationLedger, OutboxLedgerRefusal, OutboxRecord,
+    OutboxRecordKind as Kind, OutcomeEvidence, ProviderDedupContract, ReconciliationDecision,
 };
 use norn_kernel::{
     CellCommit, CellHost as _, Command, CommandId, CommitError, Consumed, Effect, FreshnessPolicy,
@@ -23,7 +24,6 @@ use serde_json::json;
 
 pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub(super) type Cell = SqliteCell<RuntimeValue, JsonObject, RuntimeValue>;
-
 pub(super) const SCOPE: &str = "org_d1/dev";
 
 pub(super) fn test_model() -> Result<Model, Box<dyn std::error::Error>> {
@@ -36,41 +36,18 @@ pub(super) fn test_model() -> Result<Model, Box<dyn std::error::Error>> {
     })?)
 }
 
-pub(super) fn open_cell(path: &std::path::Path) -> Result<Cell, Box<dyn std::error::Error>> {
+pub(super) fn open_cell(path: &Path) -> Result<Cell, Box<dyn std::error::Error>> {
     let mut store = CellStore::open(path, test_model()?, StoreOptions::default())?;
     store.bind("scope", SCOPE)?;
-    Ok(SqliteCell::new(store, SCOPE, |_cmd| {
-        RuntimeValue::Object(BTreeMap::from([(
-            "ok".to_owned(),
-            RuntimeValue::Bool(true),
-        )]))
-    })?)
-}
-
-fn temp_cell() -> Result<(tempfile::TempDir, std::path::PathBuf, Cell), Box<dyn std::error::Error>>
-{
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("cell.sqlite");
-    Ok((dir, path.clone(), open_cell(&path)?))
-}
-
-fn consume_cmd(cell: &mut Cell, cmd: &Command<JsonObject>) -> Result<(), CommitError<CellError>> {
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: cmd.id.clone(),
-        generation: cmd.generation,
-    }))
-    .map(|_| ())
+    let ok = RuntimeValue::Object(BTreeMap::from([(
+        "ok".to_owned(),
+        RuntimeValue::Bool(true),
+    )]));
+    Ok(SqliteCell::new(store, SCOPE, move |_| ok.clone())?)
 }
 
 pub(super) fn rv(value: serde_json::Value) -> Result<RuntimeValue, Box<dyn std::error::Error>> {
     Ok(serde_json::from_value(value)?)
-}
-
-fn json_obj(value: serde_json::Value) -> Result<JsonObject, Box<dyn std::error::Error>> {
-    let RuntimeValue::Object(map) = rv(value)? else {
-        return Err("expected JSON object".into());
-    };
-    Ok(map)
 }
 
 pub(super) fn make_command(
@@ -79,23 +56,20 @@ pub(super) fn make_command(
     amount: i64,
     dedup: Option<&str>,
 ) -> Result<Command<JsonObject>, Box<dyn std::error::Error>> {
-    let mut payload =
-        json!({"kind":"perform","function":"billing.charge","functionVersion":"1","amount":amount});
-    if let Some(contract) = dedup
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert(
-            "dedupContract".to_owned(),
-            serde_json::Value::String(contract.to_owned()),
-        );
+    let mut payload = json!({"kind": "perform", "function": "billing.charge", "functionVersion": "1", "amount": amount});
+    if let (Some(c), Some(obj)) = (dedup, payload.as_object_mut()) {
+        obj.insert("dedupContract".to_owned(), json!(c));
     }
+    let RuntimeValue::Object(payload) = rv(payload)? else {
+        return Err("expected JSON object".into());
+    };
     Ok(Command {
         id: CommandId(id.to_owned()),
         generation: Generation(generation),
         idempotency_key: IdempotencyKey(format!("{id}/{generation}")),
         freshness: FreshnessPolicy::AppendOnly,
         deadline: None,
-        payload: json_obj(payload)?,
+        payload,
     })
 }
 
@@ -110,62 +84,120 @@ pub(super) fn enqueue_cmd(
     .map(|_| ())
 }
 
-fn assert_reissue_refused(res: &Result<(), CommitError<CellError>>, generation: u64) {
+pub(super) fn assert_reissue_refused(res: &Result<(), CommitError<CellError>>, generation: u64) {
     assert!(matches!(
         res,
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: g,
-            ..
-        })) if *g == generation
+        Err(CommitError::Host(CellError::OutboxReissueRefused { generation: g, .. })) if *g == generation
     ));
+}
+
+pub(super) fn assert_ledger_refused<T>(res: &Result<T, CellError>, expected: OutboxLedgerRefusal) {
+    assert!(matches!(
+        res,
+        Err(CellError::OutboxLedgerRefused { refusal, .. }) if *refusal == expected
+    ));
+}
+
+pub(super) fn ledger_of(
+    cell: &Cell,
+    id: &str,
+) -> Result<OperationLedger, Box<dyn std::error::Error>> {
+    let l = cell.store().read().outbox_ledger(id)?;
+    Ok(l.ok_or("missing ledger")?)
+}
+
+pub(super) fn proof_of(
+    cell: &Cell,
+    id: &str,
+    generation: u64,
+) -> Result<DispatchProof, Box<dyn std::error::Error>> {
+    let p = cell.store().read().dispatch_proof(id, generation)?;
+    Ok(p.ok_or("missing dispatch proof")?)
+}
+
+pub(super) fn authorize_reissue(
+    cell: &mut Cell,
+    id: &CommandId,
+    generation: u64,
+    next_generation: u64,
+) -> TestResult {
+    let d = ReconciliationDecision::AuthorizeReissue { next_generation };
+    cell.reconcile_outbox(id, Generation(generation), d, None)?;
+    Ok(())
+}
+
+pub(super) fn consume_result(cell: &mut Cell, id: &CommandId, generation: u64) -> TestResult {
+    let c = Consumed::Result {
+        command: id.clone(),
+        generation: Generation(generation),
+    };
+    cell.commit(CellCommit::empty().consuming(c))?;
+    Ok(())
+}
+
+pub(super) fn downgrade_to_v10(path: &Path, fence: Option<(&str, &str)>) -> TestResult {
+    let raw = NativeEngine::open(path, StoreOptions::default())?;
+    raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
+    let stamp = format!(r#"{{"format":"{STAMP_FORMAT}","storage":10,"writer":"v10-fixture"}}"#);
+    let params = [SqlValue::Text(stamp), SqlValue::Text(STAMP_KEY.to_owned())];
+    raw.execute(
+        "UPDATE \"_norn_meta\" SET \"value\" = ?1 WHERE \"key\" = ?2",
+        &params,
+    )?;
+    if let Some((key, val)) = fence {
+        let p = [
+            SqlValue::Text(key.to_owned()),
+            SqlValue::Text(val.to_owned()),
+        ];
+        raw.execute(
+            "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES (?1, ?2)",
+            &p,
+        )?;
+    }
+    Ok(())
+}
+
+fn complete_ok(cell: &mut Cell, cmd: &Command<JsonObject>, val: serde_json::Value) -> TestResult {
+    assert!(cell.complete_perform(cmd, rv(val)?)?.is_some());
+    Ok(())
 }
 
 #[test]
 fn same_generation_payload_divergence_fails_closed_across_active_prior_and_consumed() -> TestResult
 {
-    let (_dir, _path, mut cell) = temp_cell()?;
-
+    let dir = tempfile::tempdir()?;
+    let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let g0 = make_command("charge-1", 0, 100, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     enqueue_cmd(&mut cell, g0.clone())?;
-    assert_reissue_refused(
-        &enqueue_cmd(&mut cell, make_command("charge-1", 0, 200, None)?),
-        0,
+    let r = enqueue_cmd(&mut cell, make_command("charge-1", 0, 200, None)?);
+    assert_reissue_refused(&r, 0);
+    let r = enqueue_cmd(
+        &mut cell,
+        make_command("charge-1", 0, 100, Some("operationKeyIdempotent"))?,
     );
-    assert_reissue_refused(
-        &enqueue_cmd(
-            &mut cell,
-            make_command("charge-1", 0, 100, Some("operationKeyIdempotent"))?,
-        ),
-        0,
-    );
+    assert_reissue_refused(&r, 0);
 
     let g1 = make_command("charge-1", 1, 150, None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
-    assert_reissue_refused(
-        &enqueue_cmd(&mut cell, make_command("charge-1", 0, 999, None)?),
-        0,
-    );
+    let r = enqueue_cmd(&mut cell, make_command("charge-1", 0, 999, None)?);
+    assert_reissue_refused(&r, 0);
     enqueue_cmd(&mut cell, g0)?;
 
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
-    assert!(
-        cell.complete_perform(&g1, rv(json!({ "ok": true }))?)?
-            .is_some()
-    );
-    consume_cmd(&mut cell, &g1)?;
-    assert_reissue_refused(
-        &enqueue_cmd(&mut cell, make_command("charge-1", 1, 151, None)?),
-        1,
-    );
+    complete_ok(&mut cell, &g1, json!({ "ok": true }))?;
+    consume_result(&mut cell, &g1.id, g1.generation.0)?;
+    let r = enqueue_cmd(&mut cell, make_command("charge-1", 1, 151, None)?);
+    assert_reissue_refused(&r, 1);
     enqueue_cmd(&mut cell, g1)?;
     Ok(())
 }
 
 #[test]
 fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -> TestResult {
-    let (_dir, path, mut cell) = temp_cell()?;
-
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("cell.sqlite");
+    let mut cell = open_cell(&path)?;
     let g0 = make_command("pay-1", 0, 50, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
@@ -179,65 +211,41 @@ fn ambiguous_dispatch_requires_durable_reconciliation_or_idempotent_contract() -
     let g1 = make_command("pay-1", 1, 50, None)?;
     assert_reissue_refused(&enqueue_cmd(&mut cell, g1.clone()), 1);
 
-    cell.reconcile_outbox(
-        &g0.id,
-        g0.generation,
-        ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-        None,
-    )?;
+    authorize_reissue(&mut cell, &g0.id, 0, 1)?;
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
-    assert!(
-        cell.complete_perform(&g1, rv(json!({ "ok": true }))?)?
-            .is_some()
-    );
-    consume_cmd(&mut cell, &g1)?;
+    complete_ok(&mut cell, &g1, json!({ "ok": true }))?;
+    consume_result(&mut cell, &g1.id, g1.generation.0)?;
 
     let idem0 = make_command("idem-1", 0, 75, Some("operationKeyIdempotent"))?;
     enqueue_cmd(&mut cell, idem0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem0));
-    let idem1_same = make_command("idem-1", 1, 75, Some("operationKeyIdempotent"))?;
-    enqueue_cmd(&mut cell, idem1_same.clone())?;
-    assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem1_same));
-    assert_reissue_refused(
-        &enqueue_cmd(
-            &mut cell,
-            make_command("idem-1", 2, 76, Some("operationKeyIdempotent"))?,
-        ),
-        2,
+    let idem1 = make_command("idem-1", 1, 75, Some("operationKeyIdempotent"))?;
+    enqueue_cmd(&mut cell, idem1.clone())?;
+    assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(idem1));
+    let r = enqueue_cmd(
+        &mut cell,
+        make_command("idem-1", 2, 76, Some("operationKeyIdempotent"))?,
     );
-    let ledger = cell
-        .store()
-        .read()
-        .outbox_ledger("idem-1")?
-        .ok_or("missing idem-1 ledger")?;
+    assert_reissue_refused(&r, 2);
+    let ledger = ledger_of(&cell, "idem-1")?;
     assert_eq!(
-        ledger.active().dedup_contract,
-        ProviderDedupContract::OperationKeyIdempotent
+        (ledger.active().dedup_contract, ledger.active_generation()),
+        (ProviderDedupContract::OperationKeyIdempotent, 1)
     );
-    assert_eq!(ledger.active_generation(), 1);
     Ok(())
 }
 
 #[test]
 fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> TestResult {
-    let (_dir, _path, mut cell) = temp_cell()?;
-
+    let dir = tempfile::tempdir()?;
+    let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let g0 = make_command("wire-1", 0, 500, None)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
-    let proof0 = cell
-        .store()
-        .read()
-        .dispatch_proof("wire-1", 0)?
-        .ok_or("missing gen-0 dispatch proof")?;
+    let proof0 = proof_of(&cell, "wire-1", 0)?;
 
-    cell.reconcile_outbox(
-        &g0.id,
-        Generation(0),
-        ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-        None,
-    )?;
+    authorize_reissue(&mut cell, &g0.id, 0, 1)?;
     let g1 = make_command("wire-1", 1, 500, None)?;
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
@@ -247,57 +255,35 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
         ..proof0
     };
     let outcome0 = rv(json!({ "ok": true, "providerTx": "tx-0" }))?;
-    let err = cell.record_late_outcome(&g0.id, forged, true, &outcome0);
-    assert!(matches!(
-        err,
-        Err(CellError::OutboxLedgerRefused {
-            refusal: OutboxLedgerRefusal::InvalidDispatchProof,
-            ..
-        })
-    ));
-
+    assert_ledger_refused(
+        &cell.record_late_outcome(&g0.id, forged, true, &outcome0),
+        OutboxLedgerRefusal::InvalidDispatchProof,
+    );
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
-    let count_after_first = cell.store().read().outbox_records("wire-1")?.len();
+    let count = cell.store().read().outbox_records("wire-1")?.len();
     cell.record_late_outcome(&g0.id, proof0, true, &outcome0)?;
-    assert_eq!(
-        cell.store().read().outbox_records("wire-1")?.len(),
-        count_after_first
+    assert_eq!(cell.store().read().outbox_records("wire-1")?.len(), count);
+    let conflict = rv(json!({ "ok": false, "error": "timeout" }))?;
+    assert_ledger_refused(
+        &cell.record_late_outcome(&g0.id, proof0, false, &conflict),
+        OutboxLedgerRefusal::OutcomeDiverged,
     );
 
-    let conflict = rv(json!({ "ok": false, "error": "timeout" }))?;
-    let err = cell.record_late_outcome(&g0.id, proof0, false, &conflict);
-    assert!(matches!(
-        err,
-        Err(CellError::OutboxLedgerRefused {
-            refusal: OutboxLedgerRefusal::OutcomeDiverged,
-            ..
-        })
-    ));
-
     let head = cell.store().read().head_command()?.ok_or("missing head")?;
-    assert_eq!(head.command.generation, 1);
-    assert_eq!(head.result, None);
+    assert_eq!((head.command.generation, head.result), (1, None));
+    let ledger = ledger_of(&cell, "wire-1")?;
+    assert_eq!(
+        (
+            ledger.active_generation(),
+            ledger.head_projection().outcome,
+            ledger.prior_confirmed_successes()
+        ),
+        (1, None, vec![0])
+    );
 
-    let ledger = cell
-        .store()
-        .read()
-        .outbox_ledger("wire-1")?
-        .ok_or("missing wire-1 ledger")?;
-    assert_eq!(ledger.active_generation(), 1);
-    assert_eq!(ledger.head_projection().outcome, None);
-    assert_eq!(ledger.prior_confirmed_successes(), vec![0]);
-
-    let outcome1 = rv(json!({ "ok": true, "providerTx": "tx-1" }))?;
-    assert!(cell.complete_perform(&g1, outcome1)?.is_some());
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: g1.id,
-        generation: g1.generation,
-    }))?;
-    let settled = cell
-        .store()
-        .read()
-        .outbox_ledger("wire-1")?
-        .ok_or("missing settled ledger")?;
+    complete_ok(&mut cell, &g1, json!({ "ok": true, "providerTx": "tx-1" }))?;
+    consume_result(&mut cell, &g1.id, g1.generation.0)?;
+    let settled = ledger_of(&cell, "wire-1")?;
     assert!(settled.is_terminal());
     assert_eq!(settled.prior_confirmed_successes(), vec![0]);
     Ok(())
@@ -305,170 +291,97 @@ fn late_outcome_attaches_via_dispatch_proof_without_settling_active_head() -> Te
 
 #[test]
 fn fork_cannot_reconcile_compensate_or_record_late_outcome() -> TestResult {
-    let (_dir, _path, mut cell) = temp_cell()?;
+    let dir = tempfile::tempdir()?;
+    let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let cmd = make_command("fork-cmd", 0, 10, None)?;
     enqueue_cmd(&mut cell, cmd.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(cmd));
-    let proof = cell
-        .store()
-        .read()
-        .dispatch_proof("fork-cmd", 0)?
-        .ok_or("missing proof")?;
+    let proof = proof_of(&cell, "fork-cmd", 0)?;
 
     let head = cell.store().verified_head()?;
     let mut fork = cell.store().fork("what-if", &head)?;
-    assert!(matches!(
-        fork.reconcile_outbox(
-            SCOPE,
-            10,
-            "fork-cmd",
-            0,
-            ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-            None,
-        ),
-        Err(CellError::WorldPerformForbidden)
-    ));
-    assert!(matches!(
-        fork.record_outbox_compensation(SCOPE, 11, "fork-cmd", 0, true),
-        Err(CellError::WorldPerformForbidden)
-    ));
-    assert!(matches!(
-        fork.record_late_outcome(
-            SCOPE,
-            12,
-            "fork-cmd",
-            proof,
-            true,
-            &rv(json!({ "ok": true }))?,
-        ),
-        Err(CellError::WorldPerformForbidden)
-    ));
+    let dec = ReconciliationDecision::AuthorizeReissue { next_generation: 1 };
+    let r1 = fork.reconcile_outbox(SCOPE, 10, "fork-cmd", 0, dec, None);
+    let r2 = fork.record_outbox_compensation(SCOPE, 11, "fork-cmd", 0, true);
+    let r3 = fork.record_late_outcome(
+        SCOPE,
+        12,
+        "fork-cmd",
+        proof,
+        true,
+        &rv(json!({"ok": true}))?,
+    );
+    assert!(matches!(r1, Err(CellError::WorldPerformForbidden)));
+    assert!(matches!(r2, Err(CellError::WorldPerformForbidden)));
+    assert!(matches!(r3, Err(CellError::WorldPerformForbidden)));
     Ok(())
 }
 
 #[test]
 fn v10_store_upgrades_to_v11_with_validated_outbox_ledgers() -> TestResult {
-    let (_dir, path, mut cell) = temp_cell()?;
-    let consumed = make_command("done-1", 0, 10, None)?;
-    let claimed = make_command("claim-1", 0, 20, None)?;
-    let pending = make_command("wait-1", 0, 30, None)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("upgrade-v10.sqlite");
+    let mut cell = open_cell(&path)?;
+    let (consumed, claimed, pending) = (
+        make_command("done-1", 0, 10, None)?,
+        make_command("claim-1", 0, 20, None)?,
+        make_command("wait-1", 0, 30, None)?,
+    );
     enqueue_cmd(&mut cell, consumed.clone())?;
     enqueue_cmd(&mut cell, claimed.clone())?;
     enqueue_cmd(&mut cell, pending)?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(consumed.clone()));
-    assert!(
-        cell.complete_perform(&consumed, rv(json!({ "ok": true }))?)?
-            .is_some()
-    );
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: consumed.id,
-        generation: Generation(0),
-    }))?;
+    complete_ok(&mut cell, &consumed, json!({ "ok": true }))?;
+    consume_result(&mut cell, &consumed.id, 0)?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(claimed.clone()));
     drop(cell);
 
-    let raw = NativeEngine::open(&path, StoreOptions::default())?;
-    raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
-    raw.execute(
-        "UPDATE \"_norn_meta\" SET \"value\" = ?1 WHERE \"key\" = ?2",
-        &[
-            norn_cell::engine::SqlValue::Text(format!(
-                r#"{{"format":"{STAMP_FORMAT}","storage":10,"writer":"v10-fixture"}}"#
-            )),
-            norn_cell::engine::SqlValue::Text(STAMP_KEY.to_owned()),
-        ],
-    )?;
-    raw.execute(
-        "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES ('restore:perform_fence:wait-1', '0')",
-        &[],
-    )?;
-    drop(raw);
-
+    downgrade_to_v10(&path, Some(("restore:perform_fence:wait-1", "0")))?;
     let mut upgraded = open_cell(&path)?;
-    let done_ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("done-1")?
-        .ok_or("missing done-1 ledger")?;
-    assert!(done_ledger.is_terminal());
-
-    let claim_ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("claim-1")?
-        .ok_or("missing claim-1 ledger")?;
-    assert!(claim_ledger.active().is_ambiguous_dispatch());
+    assert!(ledger_of(&upgraded, "done-1")?.is_terminal());
+    assert!(
+        ledger_of(&upgraded, "claim-1")?
+            .active()
+            .is_ambiguous_dispatch()
+    );
     assert_eq!(
         upgraded.claim_perform()?,
         ClaimOutcome::OutcomeUnknown(claimed)
     );
-
-    let wait_ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("wait-1")?
-        .ok_or("missing wait-1 ledger")?;
     assert_eq!(
-        wait_ledger.head_projection().state,
+        ledger_of(&upgraded, "wait-1")?.head_projection().state,
         OutboxState::ReconciliationRequired { fenced_at: 0 }
     );
-    let err = enqueue_cmd(&mut upgraded, make_command("claim-1", 1, 20, None)?);
-    assert!(matches!(
-        err,
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 1,
-            ..
-        }))
-    ));
+    let r = enqueue_cmd(&mut upgraded, make_command("claim-1", 1, 20, None)?);
+    assert_reissue_refused(&r, 1);
     Ok(())
 }
 
 #[test]
 fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> TestResult {
-    let (_dir, path, mut cell) = temp_cell()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("upgrade-prior.sqlite");
+    let mut cell = open_cell(&path)?;
     let g0 = make_command("multi-1", 0, 40, None)?;
     let g1 = make_command("multi-1", 1, 99, Some("operationKeyIdempotent"))?;
     let expected_g0_digest = payload_digest(&norn_ir::runtime::encode(&g0)?)?;
     enqueue_cmd(&mut cell, g0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g0.clone()));
-    cell.reconcile_outbox(
-        &g0.id,
-        Generation(0),
-        ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-        None,
-    )?;
+    authorize_reissue(&mut cell, &g0.id, 0, 1)?;
     enqueue_cmd(&mut cell, g1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(g1.clone()));
     let saved = rv(json!({ "ok": true, "saved": 1 }))?;
     assert!(cell.complete_perform(&g1, saved.clone())?.is_some());
     drop(cell);
 
-    let raw = NativeEngine::open(&path, StoreOptions::default())?;
-    raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
-    raw.execute(
-        "UPDATE \"_norn_meta\" SET \"value\" = ?1 WHERE \"key\" = ?2",
-        &[
-            norn_cell::engine::SqlValue::Text(format!(
-                r#"{{"format":"{STAMP_FORMAT}","storage":10,"writer":"v10-fixture"}}"#
-            )),
-            norn_cell::engine::SqlValue::Text(STAMP_KEY.to_owned()),
-        ],
-    )?;
-    raw.execute(
-        "INSERT INTO \"_norn_meta\" (\"key\", \"value\") VALUES ('restore:perform_fence:multi-1', '1')",
-        &[],
-    )?;
-    drop(raw);
-
+    downgrade_to_v10(&path, Some(("restore:perform_fence:multi-1", "1")))?;
     let mut upgraded = open_cell(&path)?;
-    let ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("multi-1")?
-        .ok_or("missing upgraded multi-1")?;
+    let ledger = ledger_of(&upgraded, "multi-1")?;
     let gen0 = ledger.generation(0).ok_or("missing upgraded gen 0")?;
-    assert_eq!(gen0.payload_digest, expected_g0_digest);
-    assert_eq!(gen0.dedup_contract, ProviderDedupContract::None);
+    assert_eq!(
+        (gen0.payload_digest, gen0.dedup_contract),
+        (expected_g0_digest, ProviderDedupContract::None)
+    );
     assert_ne!(gen0.payload_digest, ledger.active().payload_digest);
     assert!(
         upgraded
@@ -477,31 +390,17 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
             .pending_result("multi-1", 1)?
             .is_none()
     );
-    let proof0 = upgraded
-        .store()
-        .read()
-        .dispatch_proof("multi-1", 0)?
-        .ok_or("missing upgraded gen-0 proof")?;
+    let proof0 = proof_of(&upgraded, "multi-1", 0)?;
     upgraded.record_late_outcome(&g0.id, proof0, true, &rv(json!({ "ok": true, "late": 0 }))?)?;
     assert_eq!(
-        upgraded
-            .store()
-            .read()
-            .outbox_ledger("multi-1")?
-            .ok_or("missing multi-1")?
-            .prior_confirmed_successes(),
+        ledger_of(&upgraded, "multi-1")?.prior_confirmed_successes(),
         vec![0]
     );
-    let digest = outcome_digest(&saved)?;
-    upgraded.reconcile_outbox(
-        &g1.id,
-        Generation(1),
-        ReconciliationDecision::ConfirmedOutcome {
-            ok: true,
-            outcome_digest: digest,
-        },
-        None,
-    )?;
+    let dec = ReconciliationDecision::ConfirmedOutcome {
+        ok: true,
+        outcome_digest: outcome_digest(&saved)?,
+    };
+    upgraded.reconcile_outbox(&g1.id, Generation(1), dec, None)?;
     assert!(
         upgraded
             .store()
@@ -514,70 +413,54 @@ fn v10_upgrade_preserves_prior_dispatch_proofs_and_masks_fenced_result() -> Test
 
 #[test]
 fn conflicting_complete_perform_on_settled_head_fails_closed() -> TestResult {
-    let (_dir, _path, mut cell) = temp_cell()?;
+    let dir = tempfile::tempdir()?;
+    let mut cell = open_cell(&dir.path().join("cell.sqlite"))?;
     let cmd = make_command("op-conflict", 0, 10, None)?;
     enqueue_cmd(&mut cell, cmd.clone())?;
     let first = rv(json!({ "ok": false, "tag": 0 }))?;
     assert!(cell.complete_perform(&cmd, first.clone())?.is_some());
     assert!(cell.complete_perform(&cmd, first)?.is_none());
-    let err = cell
-        .complete_perform(&cmd, rv(json!({ "ok": false, "tag": 1 }))?)
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        CellError::OutboxLedgerRefused {
-            refusal: OutboxLedgerRefusal::OutcomeDiverged,
-            ..
-        }
-    ));
+    assert_ledger_refused(
+        &cell.complete_perform(&cmd, rv(json!({ "ok": false, "tag": 1 }))?),
+        OutboxLedgerRefusal::OutcomeDiverged,
+    );
     Ok(())
 }
 
 #[derive(Debug, Clone)]
 enum Step {
-    Enqueue {
-        generation: u64,
-        amount: i64,
-        idempotent: bool,
-    },
+    Enqueue(u64, i64, bool),
     Claim,
-    CompleteActive {
-        ok: bool,
-        tag: u8,
-    },
+    CompleteActive(bool, u8),
     AuthorizeNext,
-    AttachLate {
-        generation: u64,
-        ok: bool,
-        tag: u8,
-    },
+    AttachLate(u64, bool, u8),
     ConsumeActive,
     Reopen,
 }
 
 fn step_strategy() -> BoxedStrategy<Step> {
     prop_oneof![
-        3 => (0_u64..4, 1_i64..4, any::<bool>()).prop_map(|(generation, amount, idempotent)| Step::Enqueue { generation, amount, idempotent }),
+        3 => (0_u64..4, 1_i64..4, any::<bool>()).prop_map(|(g, a, i)| Step::Enqueue(g, a, i)),
         2 => Just(Step::Claim),
-        2 => (any::<bool>(), any::<u8>()).prop_map(|(ok, tag)| Step::CompleteActive { ok, tag }),
+        2 => (any::<bool>(), any::<u8>()).prop_map(|(ok, tag)| Step::CompleteActive(ok, tag)),
         2 => Just(Step::AuthorizeNext),
-        2 => (0_u64..4, any::<bool>(), any::<u8>()).prop_map(|(generation, ok, tag)| Step::AttachLate { generation, ok, tag }),
+        2 => (0_u64..4, any::<bool>(), any::<u8>()).prop_map(|(g, o, t)| Step::AttachLate(g, o, t)),
         2 => Just(Step::ConsumeActive),
         1 => Just(Step::Reopen),
-    ].boxed()
+    ]
+    .boxed()
 }
 
 fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCaseError> {
-    let f = |m| TestCaseError::fail(m);
+    let f = TestCaseError::fail;
     let r = cell.store().read();
     let records = r.outbox_records(command_id).map_err(|_err| f("records"))?;
     let Some(ledger) = r.outbox_ledger(command_id).map_err(|_err| f("ledger"))? else {
-        prop_assert!(
-            records.is_empty()
-                && r.outbox_entry(command_id)
-                    .map_err(|_err| f("entry"))?
-                    .is_none()
-        );
+        let none = r
+            .outbox_entry(command_id)
+            .map_err(|_err| f("entry"))?
+            .is_none();
+        prop_assert!(records.is_empty() && none);
         return Ok(());
     };
     let entry = r
@@ -595,15 +478,16 @@ fn check_projection_parity(cell: &Cell, command_id: &str) -> Result<(), TestCase
         head.payload_digest
     );
     prop_assert_eq!(entry.result.is_some(), head.outcome.is_some());
-    let pending = r.pending_command(command_id).map_err(|_err| f("p"))?;
-    prop_assert_eq!(pending.is_none(), ledger.is_terminal());
+    prop_assert_eq!(
+        r.pending_command(command_id)
+            .map_err(|_err| f("p"))?
+            .is_none(),
+        ledger.is_terminal()
+    );
     if !ledger.is_terminal()
-        && !records.iter().any(|x| {
-            matches!(
-                x.kind,
-                norn_kernel::world::outbox_ledger::OutboxRecordKind::Consumed { .. }
-            )
-        })
+        && !records
+            .iter()
+            .any(|x| matches!(x.kind, Kind::Consumed { .. }))
     {
         prop_assert_eq!(
             OperationLedger::replay(&records).map_err(|_err| f("replay"))?,
@@ -620,11 +504,9 @@ proptest! {
     fn proptest_outbox_record_log_replay_equals_projected_head(
         steps in proptest::collection::vec(step_strategy(), 1..20)
     ) {
-        use norn_kernel::world::outbox::OperationKey;
-        use norn_kernel::world::outbox_ledger::{
-            ApplyStatus, OutcomeEvidence, OutboxRecord, OutboxRecordKind as Kind,
-        };
-        let (_dir, path, mut cell) = temp_cell().map_err(|_err| TestCaseError::fail("temp_cell"))?;
+        let dir = tempfile::tempdir().map_err(|_err| TestCaseError::fail("tempdir"))?;
+        let path = dir.path().join("prop.sqlite");
+        let mut cell = open_cell(&path).map_err(|_err| TestCaseError::fail("open_cell"))?;
         let cmd_id = CommandId("op-prop".to_owned());
         let (mut model, mut epochs, mut op_key): (Option<OperationLedger>, Vec<OperationLedger>, Option<OperationKey>) = (None, Vec::new(), None);
         let (mut proofs, mut seq): (BTreeMap<u64, DispatchProof>, u64) = (BTreeMap::new(), 1);
@@ -637,7 +519,7 @@ proptest! {
         for (idx, step) in steps.into_iter().enumerate() {
             seq = seq.saturating_add(1);
             match step {
-                Step::Enqueue { generation, amount, idempotent } => {
+                Step::Enqueue(generation, amount, idempotent) => {
                     let dedup = idempotent.then_some("operationKeyIdempotent");
                     let dc = if idempotent { ProviderDedupContract::OperationKeyIdempotent } else { ProviderDedupContract::None };
                     let cmd = make_command(&cmd_id.0, generation, amount, dedup).map_err(|_err| TestCaseError::fail("cmd"))?;
@@ -679,7 +561,7 @@ proptest! {
                     let mok = model.as_mut().is_some_and(|m| apply(m, op_key.expect("op"), m.active_generation(), Kind::Dispatched { claim_commit_seq: cseq }).is_ok());
                     prop_assert_eq!(matches!(hc, Ok(ClaimOutcome::Fresh(_))), mok, "claim {}", idx);
                 }
-                Step::CompleteActive { ok, tag } => {
+                Step::CompleteActive(ok, tag) => {
                     if let Some(m) = &mut model
                         && let Ok(cmd) = make_command(&cmd_id.0, m.active_generation(), 1, None)
                         && let Ok(val) = rv(json!({ "ok": ok, "tag": tag }))
@@ -699,10 +581,10 @@ proptest! {
                 Step::AuthorizeNext => if let Some(m) = &mut model {
                     let g = m.active_generation();
                     let decision = ReconciliationDecision::AuthorizeReissue { next_generation: g.saturating_add(1) };
-                    let hr = cell.reconcile_outbox(&cmd_id, Generation(g), decision, None);
+                    let hr = authorize_reissue(&mut cell, &cmd_id, g, g.saturating_add(1));
                     prop_assert_eq!(hr.is_ok(), apply(m, op_key.expect("op"), g, Kind::Reconciliation { decision, commit_seq: seq }).is_ok(), "auth {}", idx);
                 },
-                Step::AttachLate { generation, ok, tag } => if let (Some(m), Some(proof)) = (&mut model, proofs.get(&generation).copied())
+                Step::AttachLate(generation, ok, tag) => if let (Some(m), Some(proof)) = (&mut model, proofs.get(&generation).copied())
                     && let Ok(val) = rv(json!({ "ok": ok, "lateTag": tag }))
                     && let Ok(od) = outcome_digest(&val)
                 {
@@ -711,7 +593,7 @@ proptest! {
                 },
                 Step::ConsumeActive => if let Some(m) = &mut model {
                     let g = m.active_generation();
-                    let hr = cell.commit(CellCommit::empty().consuming(Consumed::Result { command: cmd_id.clone(), generation: Generation(g) }));
+                    let hr = consume_result(&mut cell, &cmd_id, g);
                     prop_assert_eq!(hr.is_ok(), apply(m, op_key.expect("op"), g, Kind::Consumed { commit_seq: seq }).is_ok(), "consume {}", idx);
                 },
                 Step::Reopen => {

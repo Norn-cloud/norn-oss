@@ -50,6 +50,8 @@ mod definition_scope;
 )]
 #[path = "dirty_data_wedge.rs"]
 mod dirty_data_wedge;
+#[path = "dpor_cell_interleavings.rs"]
+mod dpor_cell_interleavings;
 #[path = "fork_evidence.rs"]
 mod fork_evidence;
 #[path = "fork_merge.rs"]

@@ -3,37 +3,33 @@
 //! dispatch-proof evidence.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use norn_cell::engine::{NativeEngine, SqlEngine};
-use norn_cell::engine_release::{STAMP_FORMAT, STAMP_KEY};
+use norn_cell::engine::{NativeEngine, SqlEngine, SqlValue};
 use norn_cell::export::Exporter;
 use norn_cell::outbox_outcome_digest as outcome_digest;
-use norn_cell::{CellError, CellStore, ClaimOutcome, JournalMode, StoreOptions};
+use norn_cell::{CellStore, ClaimOutcome, JournalMode, RestoreReport, StoreOptions};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::world::outbox::{OutboxState, Queue};
-use norn_kernel::world::outbox_ledger::{OutboxLedgerRefusal, ReconciliationDecision};
-use norn_kernel::{
-    CellCommit, CellHost as _, Command, CommandId, CommitError, Consumed, FreshnessPolicy,
-    Generation, IdempotencyKey,
+use norn_kernel::world::outbox_ledger::{
+    OutboxLedgerRefusal, OutboxRecordKind, ReconciliationDecision,
 };
+use norn_kernel::{Command, CommandId, FreshnessPolicy, Generation, IdempotencyKey};
 use serde_json::json;
 
 use super::outbox_generations::{
-    Cell, SCOPE, TestResult, enqueue_cmd, make_command, open_cell, rv, test_model,
+    Cell, SCOPE, TestResult, assert_ledger_refused, assert_reissue_refused, authorize_reissue,
+    consume_result, downgrade_to_v10, enqueue_cmd, ledger_of, make_command, open_cell, proof_of,
+    rv, test_model,
 };
 
 async fn export_cell(
     cell: &Cell,
-    export_dir: &std::path::Path,
+    export_dir: &Path,
 ) -> Result<(Exporter, BTreeMap<String, String>), Box<dyn std::error::Error>> {
-    let cell_id = String::from(
-        cell.store()
-            .cell_id()?
-            .ok_or("source cell missing cell_id")?,
-    );
+    let cell_id = String::from(cell.store().cell_id()?.ok_or("missing cell_id")?);
     let mut exporter = Exporter::local(export_dir)?;
-    let count = cell.store().export_commit_count()?;
-    for seq in 1..=count {
+    for seq in 1..=cell.store().export_commit_count()? {
         if let Some(record) = cell.store().export_record(seq)? {
             exporter.append(&record).await?;
         }
@@ -51,8 +47,17 @@ async fn export_cell(
     Ok((exporter, bindings))
 }
 
+async fn restore_cell(
+    exporter: &mut Exporter,
+    target: &Path,
+    bindings: &BTreeMap<String, String>,
+    options: StoreOptions,
+) -> Result<RestoreReport, Box<dyn std::error::Error>> {
+    Ok(CellStore::restore_from(exporter, target, test_model()?, SCOPE, bindings, options).await?)
+}
+
 async fn export_claimed_pair(
-    dir: &std::path::Path,
+    dir: &Path,
 ) -> Result<
     (
         Exporter,
@@ -62,8 +67,7 @@ async fn export_claimed_pair(
     ),
     Box<dyn std::error::Error>,
 > {
-    let src_path = dir.join("src.sqlite");
-    let mut src = open_cell(&src_path)?;
+    let mut src = open_cell(&dir.join("src.sqlite"))?;
     let c1 = make_command("fence-1", 0, 100, Some("operationKeyIdempotent"))?;
     let c2 = make_command("after-1", 0, 200, None)?;
     enqueue_cmd(&mut src, c1.clone())?;
@@ -79,19 +83,11 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
     let dir = tempfile::tempdir()?;
     let (mut exporter, bindings, c1, _c2) = export_claimed_pair(dir.path()).await?;
     let target = dir.path().join("restored-confirmed.sqlite");
-
-    let report = CellStore::restore_from(
-        &mut exporter,
-        &target,
-        test_model()?,
-        SCOPE,
-        &bindings,
-        StoreOptions {
-            journal_mode: JournalMode::Delete,
-            ..StoreOptions::default()
-        },
-    )
-    .await?;
+    let opts = StoreOptions {
+        journal_mode: JournalMode::Delete,
+        ..StoreOptions::default()
+    };
+    let report = restore_cell(&mut exporter, &target, &bindings, opts).await?;
     assert_eq!(report.fenced_commands, 2);
 
     let mut cell = open_cell(&target)?;
@@ -102,35 +98,27 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
             fenced_at: Generation(0),
         }
     );
-    let blocked = enqueue_cmd(
-        &mut cell,
-        make_command("fence-1", 1, 100, Some("operationKeyIdempotent"))?,
+    assert_reissue_refused(
+        &enqueue_cmd(
+            &mut cell,
+            make_command("fence-1", 1, 100, Some("operationKeyIdempotent"))?,
+        ),
+        1,
     );
-    assert!(matches!(
-        blocked,
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 1,
-            ..
-        }))
-    ));
     let confirmed_val = rv(json!({ "ok": true, "reconciled": "provider-lookup" }))?;
     let wrong_digest = outcome_digest(&rv(json!({ "ok": true, "reconciled": "other" }))?)?;
-    let err = cell.reconcile_outbox(
-        &c1.id,
-        Generation(0),
-        ReconciliationDecision::ConfirmedOutcome {
-            ok: true,
-            outcome_digest: wrong_digest,
-        },
-        Some(&confirmed_val),
+    assert_ledger_refused(
+        &cell.reconcile_outbox(
+            &c1.id,
+            Generation(0),
+            ReconciliationDecision::ConfirmedOutcome {
+                ok: true,
+                outcome_digest: wrong_digest,
+            },
+            Some(&confirmed_val),
+        ),
+        OutboxLedgerRefusal::OutcomeDiverged,
     );
-    assert!(matches!(
-        err,
-        Err(CellError::OutboxLedgerRefused {
-            refusal: OutboxLedgerRefusal::OutcomeDiverged,
-            ..
-        })
-    ));
 
     let good_digest = outcome_digest(&confirmed_val)?;
     cell.reconcile_outbox(
@@ -147,10 +135,7 @@ async fn restore_fence_blocks_idempotent_reissue_and_confirmed_outcome_unmasks_h
         ClaimOutcome::Recorded { ref command, ref performed }
             if command == &c1 && performed.input == confirmed_val
     ));
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: c1.id,
-        generation: Generation(0),
-    }))?;
+    consume_result(&mut cell, &c1.id, 0)?;
     Ok(())
 }
 
@@ -159,54 +144,34 @@ async fn restore_fence_require_compensation_completes_terminal_and_unblocks_fifo
     let dir = tempfile::tempdir()?;
     let (mut exporter, bindings, c1, c2) = export_claimed_pair(dir.path()).await?;
     let target = dir.path().join("restored-compensated.sqlite");
-    CellStore::restore_from(
-        &mut exporter,
-        &target,
-        test_model()?,
-        SCOPE,
-        &bindings,
-        StoreOptions::default(),
-    )
-    .await?;
-    let mut comp_cell = open_cell(&target)?;
-    comp_cell.reconcile_outbox(
+    restore_cell(&mut exporter, &target, &bindings, StoreOptions::default()).await?;
+
+    let mut cell = open_cell(&target)?;
+    cell.reconcile_outbox(
         &c1.id,
         Generation(0),
         ReconciliationDecision::RequireCompensation,
         None,
     )?;
-    comp_cell.record_outbox_compensation(&c1.id, Generation(0), false)?;
-    let mid = comp_cell
-        .store()
-        .read()
-        .outbox_ledger("fence-1")?
-        .ok_or("missing mid ledger")?;
+    cell.record_outbox_compensation(&c1.id, Generation(0), false)?;
     assert_eq!(
-        mid.head_projection().state,
+        ledger_of(&cell, "fence-1")?.head_projection().state,
         OutboxState::CompensationPending { attempts: 1 }
     );
-    comp_cell.record_outbox_compensation(&c1.id, Generation(0), true)?;
-    let done = comp_cell
-        .store()
-        .read()
-        .outbox_ledger("fence-1")?
-        .ok_or("missing compensated ledger")?;
+    cell.record_outbox_compensation(&c1.id, Generation(0), true)?;
+    let done = ledger_of(&cell, "fence-1")?;
     assert_eq!(done.head_projection().state, OutboxState::Compensated);
     assert!(done.is_terminal());
 
-    let err = enqueue_cmd(&mut comp_cell, make_command("fence-1", 1, 100, None)?);
-    assert!(matches!(
-        err,
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 1,
-            ..
-        }))
-    ));
+    assert_reissue_refused(
+        &enqueue_cmd(&mut cell, make_command("fence-1", 1, 100, None)?),
+        1,
+    );
     assert_eq!(
-        comp_cell.claim_perform()?,
+        cell.claim_perform()?,
         ClaimOutcome::HeadFenced {
             command: c2.id,
-            fenced_at: Generation(0),
+            fenced_at: Generation(0)
         }
     );
     Ok(())
@@ -217,46 +182,21 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
     let dir = tempfile::tempdir()?;
     let (mut exp1, bindings, c1, c2) = export_claimed_pair(dir.path()).await?;
     let first_path = dir.path().join("r1.sqlite");
-    CellStore::restore_from(
-        &mut exp1,
-        &first_path,
-        test_model()?,
-        SCOPE,
-        &bindings,
-        StoreOptions::default(),
-    )
-    .await?;
+    restore_cell(&mut exp1, &first_path, &bindings, StoreOptions::default()).await?;
+
     let mut cell = open_cell(&first_path)?;
     let confirmed_val = rv(json!({ "ok": true, "via": "lookup" }))?;
     let digest = outcome_digest(&confirmed_val)?;
-    assert!(matches!(
-        cell.reconcile_outbox(
-            &c1.id,
-            Generation(0),
-            ReconciliationDecision::ConfirmedOutcome {
-                ok: true,
-                outcome_digest: digest,
-            },
-            None,
-        ),
-        Err(CellError::OutboxLedgerRefused {
-            refusal: OutboxLedgerRefusal::NotPending,
-            ..
-        })
-    ));
-    cell.reconcile_outbox(
-        &c1.id,
-        Generation(0),
-        ReconciliationDecision::ConfirmedOutcome {
-            ok: true,
-            outcome_digest: digest,
-        },
-        Some(&confirmed_val),
-    )?;
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: c1.id.clone(),
-        generation: Generation(0),
-    }))?;
+    let decision = ReconciliationDecision::ConfirmedOutcome {
+        ok: true,
+        outcome_digest: digest,
+    };
+    assert_ledger_refused(
+        &cell.reconcile_outbox(&c1.id, Generation(0), decision, None),
+        OutboxLedgerRefusal::NotPending,
+    );
+    cell.reconcile_outbox(&c1.id, Generation(0), decision, Some(&confirmed_val))?;
+    consume_result(&mut cell, &c1.id, 0)?;
     cell.reconcile_outbox(
         &c2.id,
         Generation(0),
@@ -267,33 +207,12 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
 
     let (mut exp2, bindings2) = export_cell(&cell, &dir.path().join("export2")).await?;
     let second_path = dir.path().join("r2.sqlite");
-    let report = CellStore::restore_from(
-        &mut exp2,
-        &second_path,
-        test_model()?,
-        SCOPE,
-        &bindings2,
-        StoreOptions::default(),
-    )
-    .await?;
+    let report = restore_cell(&mut exp2, &second_path, &bindings2, StoreOptions::default()).await?;
     assert_eq!(report.fenced_commands, 0);
     let restored = open_cell(&second_path)?;
-    assert!(
-        restored
-            .store()
-            .read()
-            .outbox_ledger(&c1.id.0)?
-            .ok_or("missing c1")?
-            .is_terminal()
-    );
+    assert!(ledger_of(&restored, &c1.id.0)?.is_terminal());
     assert_eq!(
-        restored
-            .store()
-            .read()
-            .outbox_ledger(&c2.id.0)?
-            .ok_or("missing c2")?
-            .head_projection()
-            .state,
+        ledger_of(&restored, &c2.id.0)?.head_projection().state,
         OutboxState::Compensated
     );
     Ok(())
@@ -303,30 +222,18 @@ async fn second_restore_replays_confirmed_outcome_and_compensation() -> TestResu
 async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut cell = open_cell(&dir.path().join("late-src.sqlite"))?;
-    let m0 = make_command("mixed-3", 0, 10, None)?;
-    let m1 = make_command("mixed-3", 1, 10, None)?;
-    let m2 = make_command("mixed-3", 2, 10, None)?;
+    let (m0, m1, m2) = (
+        make_command("mixed-3", 0, 10, None)?,
+        make_command("mixed-3", 1, 10, None)?,
+        make_command("mixed-3", 2, 10, None)?,
+    );
     enqueue_cmd(&mut cell, m0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(m0.clone()));
-    cell.reconcile_outbox(
-        &m0.id,
-        Generation(0),
-        ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-        None,
-    )?;
+    authorize_reissue(&mut cell, &m0.id, 0, 1)?;
     enqueue_cmd(&mut cell, m1.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(m1.clone()));
-    let proof_m1 = cell
-        .store()
-        .read()
-        .dispatch_proof("mixed-3", 1)?
-        .ok_or("proof_m1")?;
-    cell.reconcile_outbox(
-        &m1.id,
-        Generation(1),
-        ReconciliationDecision::AuthorizeReissue { next_generation: 2 },
-        None,
-    )?;
+    let proof_m1 = proof_of(&cell, "mixed-3", 1)?;
+    authorize_reissue(&mut cell, &m1.id, 1, 2)?;
     enqueue_cmd(&mut cell, m2.clone())?;
     assert!(
         cell.complete_perform(&m0, rv(json!({ "ok": true, "g": 0 }))?)?
@@ -338,21 +245,15 @@ async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestRe
         cell.complete_perform(&m2, rv(json!({ "ok": true, "g": 2 }))?)?
             .is_some()
     );
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: m2.id.clone(),
-        generation: Generation(2),
-    }))?;
+    consume_result(&mut cell, &m2.id, 2)?;
 
-    let p0 = make_command("pending-late", 0, 20, None)?;
-    let p1 = make_command("pending-late", 1, 20, None)?;
+    let (p0, p1) = (
+        make_command("pending-late", 0, 20, None)?,
+        make_command("pending-late", 1, 20, None)?,
+    );
     enqueue_cmd(&mut cell, p0.clone())?;
     assert_eq!(cell.claim_perform()?, ClaimOutcome::Fresh(p0.clone()));
-    cell.reconcile_outbox(
-        &p0.id,
-        Generation(0),
-        ReconciliationDecision::AuthorizeReissue { next_generation: 1 },
-        None,
-    )?;
+    authorize_reissue(&mut cell, &p0.id, 0, 1)?;
     enqueue_cmd(&mut cell, p1)?;
     assert!(
         cell.complete_perform(&p0, rv(json!({ "ok": true, "p": 0 }))?)?
@@ -361,32 +262,14 @@ async fn export_restore_preserves_mixed_and_unconsumed_late_outcomes() -> TestRe
 
     let (mut exp, bindings) = export_cell(&cell, &dir.path().join("late-exp")).await?;
     let restored_path = dir.path().join("late-restored.sqlite");
-    CellStore::restore_from(
-        &mut exp,
-        &restored_path,
-        test_model()?,
-        SCOPE,
-        &bindings,
-        StoreOptions::default(),
-    )
-    .await?;
+    restore_cell(&mut exp, &restored_path, &bindings, StoreOptions::default()).await?;
     let restored = open_cell(&restored_path)?;
     assert_eq!(
-        restored
-            .store()
-            .read()
-            .outbox_ledger("mixed-3")?
-            .ok_or("mixed-3")?
-            .prior_confirmed_successes(),
+        ledger_of(&restored, "mixed-3")?.prior_confirmed_successes(),
         vec![0, 1]
     );
     assert_eq!(
-        restored
-            .store()
-            .read()
-            .outbox_ledger("pending-late")?
-            .ok_or("pending-late")?
-            .prior_confirmed_successes(),
+        ledger_of(&restored, "pending-late")?.prior_confirmed_successes(),
         vec![0]
     );
     Ok(())
@@ -398,76 +281,34 @@ async fn v10_in_place_upgrade_matches_export_restore_for_unclaimed_prior_enqueue
     let src_path = dir.path().join("unclaimed-src.sqlite");
     let mut src = open_cell(&src_path)?;
     let g0 = make_command("unclaimed-1", 0, 10, None)?;
-    let g2 = make_command("unclaimed-1", 2, 20, None)?;
-    let stale_g1 = make_command("unclaimed-1", 1, 15, None)?;
     enqueue_cmd(&mut src, g0.clone())?;
-    enqueue_cmd(&mut src, g2)?;
-    enqueue_cmd(&mut src, stale_g1)?;
+    enqueue_cmd(&mut src, make_command("unclaimed-1", 2, 20, None)?)?;
+    enqueue_cmd(&mut src, make_command("unclaimed-1", 1, 15, None)?)?;
     let (mut exp, bindings) = export_cell(&src, &dir.path().join("unclaimed-exp")).await?;
     drop(src);
 
     let restored_path = dir.path().join("unclaimed-restored.sqlite");
-    CellStore::restore_from(
-        &mut exp,
-        &restored_path,
-        test_model()?,
-        SCOPE,
-        &bindings,
-        StoreOptions::default(),
-    )
-    .await?;
+    restore_cell(&mut exp, &restored_path, &bindings, StoreOptions::default()).await?;
     let mut restored = open_cell(&restored_path)?;
-
-    let raw = NativeEngine::open(&src_path, StoreOptions::default())?;
-    raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
-    raw.execute(
-        "UPDATE \"_norn_meta\" SET \"value\" = ?1 WHERE \"key\" = ?2",
-        &[
-            norn_cell::engine::SqlValue::Text(format!(
-                r#"{{"format":"{STAMP_FORMAT}","storage":10,"writer":"v10-fixture"}}"#
-            )),
-            norn_cell::engine::SqlValue::Text(STAMP_KEY.to_owned()),
-        ],
-    )?;
-    drop(raw);
+    downgrade_to_v10(&src_path, None)?;
     let mut upgraded = open_cell(&src_path)?;
 
-    let restored_ledger = restored
-        .store()
-        .read()
-        .outbox_ledger("unclaimed-1")?
-        .ok_or("restored ledger")?;
-    let upgraded_ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("unclaimed-1")?
-        .ok_or("upgraded ledger")?;
-    assert_eq!(
-        upgraded_ledger.generation(0).map(|r| r.payload_digest),
-        restored_ledger.generation(0).map(|r| r.payload_digest)
+    let (rl, ul) = (
+        ledger_of(&restored, "unclaimed-1")?,
+        ledger_of(&upgraded, "unclaimed-1")?,
     );
-    assert!(upgraded_ledger.generation(0).is_some());
-    assert!(upgraded_ledger.generation(1).is_none());
-    assert!(restored_ledger.generation(1).is_none());
+    assert_eq!(
+        ul.generation(0).map(|r| r.payload_digest),
+        rl.generation(0).map(|r| r.payload_digest)
+    );
+    assert!(ul.generation(0).is_some() && ul.generation(1).is_none() && rl.generation(1).is_none());
 
     let diverged = make_command("unclaimed-1", 0, 999, None)?;
-    assert!(matches!(
-        enqueue_cmd(&mut upgraded, diverged.clone()),
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 0,
-            ..
-        }))
-    ));
-    assert!(matches!(
-        enqueue_cmd(&mut restored, diverged),
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 0,
-            ..
-        }))
-    ));
-    let skipped_replay = make_command("unclaimed-1", 1, 888, None)?;
-    enqueue_cmd(&mut upgraded, skipped_replay.clone())?;
-    enqueue_cmd(&mut restored, skipped_replay)?;
+    assert_reissue_refused(&enqueue_cmd(&mut upgraded, diverged.clone()), 0);
+    assert_reissue_refused(&enqueue_cmd(&mut restored, diverged), 0);
+    let skipped = make_command("unclaimed-1", 1, 888, None)?;
+    enqueue_cmd(&mut upgraded, skipped.clone())?;
+    enqueue_cmd(&mut restored, skipped)?;
     enqueue_cmd(&mut upgraded, g0.clone())?;
     enqueue_cmd(&mut restored, g0)?;
     Ok(())
@@ -485,68 +326,45 @@ fn v11_refuses_queue_change_and_v10_upgrade_preserves_prior_epoch_queue() -> Tes
         cell.complete_perform(&fifo_g0, rv(json!({ "ok": true }))?)?
             .is_some()
     );
-    cell.commit(CellCommit::empty().consuming(Consumed::Result {
-        command: fifo_g0.id,
-        generation: Generation(0),
-    }))?;
+    consume_result(&mut cell, &fifo_g0.id, 0)?;
 
-    let parked_payload = serde_json::from_value(json!({
-        "kind": "perform",
-        "function": "norn.decision",
-        "functionVersion": "1",
-        "step": "approve",
-    }))?;
     let parked_g1 = Command {
         id: CommandId("qflip-1".to_owned()),
         generation: Generation(1),
         idempotency_key: IdempotencyKey("qflip-1/1".to_owned()),
         freshness: FreshnessPolicy::AppendOnly,
         deadline: None,
-        payload: parked_payload,
+        payload: serde_json::from_value(json!({
+            "kind": "perform", "function": "norn.decision", "functionVersion": "1", "step": "approve",
+        }))?,
     };
-    assert!(matches!(
-        enqueue_cmd(&mut cell, parked_g1.clone()),
-        Err(CommitError::Host(CellError::OutboxReissueRefused {
-            generation: 1,
-            ..
-        }))
-    ));
+    assert_reissue_refused(&enqueue_cmd(&mut cell, parked_g1.clone()), 1);
     drop(cell);
 
+    downgrade_to_v10(&path, None)?;
     let raw = NativeEngine::open(&path, StoreOptions::default())?;
-    raw.execute_batch("DROP TABLE \"_norn_outbox_record\";")?;
-    let parked_cmd_json = serde_json::to_string(&parked_g1)?;
     raw.execute(
         "UPDATE \"_norn_outbox\" SET \"generation\" = 1, \"idempotency_key\" = 'qflip-1/1', \"command\" = ?1, \"result\" = NULL, \"consumed_commit_seq\" = NULL, \"queue\" = 'parked' WHERE \"command_id\" = 'qflip-1'",
-        &[norn_cell::engine::SqlValue::Text(parked_cmd_json)],
-    )?;
-    raw.execute(
-        "UPDATE \"_norn_meta\" SET \"value\" = ?1 WHERE \"key\" = ?2",
-        &[
-            norn_cell::engine::SqlValue::Text(format!(
-                r#"{{"format":"{STAMP_FORMAT}","storage":10,"writer":"v10-fixture"}}"#
-            )),
-            norn_cell::engine::SqlValue::Text(STAMP_KEY.to_owned()),
-        ],
+        &[SqlValue::Text(serde_json::to_string(&parked_g1)?)],
     )?;
     drop(raw);
 
     let upgraded = open_cell(&path)?;
     let records = upgraded.store().read().outbox_records("qflip-1")?;
-    assert!(records.iter().any(|r| r.generation == 0
-        && matches!(
-            r.kind,
-            norn_kernel::world::outbox_ledger::OutboxRecordKind::Requested {
-                queue: Queue::Fifo,
-                ..
-            }
-        )));
-    let ledger = upgraded
-        .store()
-        .read()
-        .outbox_ledger("qflip-1")?
-        .ok_or("missing upgraded qflip-1")?;
-    assert_eq!(ledger.active_generation(), 1);
-    assert_eq!(ledger.queue(), Queue::Parked);
+    assert!(records.iter().any(|r| {
+        r.generation == 0
+            && matches!(
+                r.kind,
+                OutboxRecordKind::Requested {
+                    queue: Queue::Fifo,
+                    ..
+                }
+            )
+    }));
+    let ledger = ledger_of(&upgraded, "qflip-1")?;
+    assert_eq!(
+        (ledger.active_generation(), ledger.queue()),
+        (1, Queue::Parked)
+    );
     Ok(())
 }
