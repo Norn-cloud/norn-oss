@@ -1,4 +1,6 @@
 //! GRAPH-CLASS-1: classify a complete authorized base slice at one cell revision.
+pub use norn_checker::ifc::{ClassificationLabel, ClassificationLevel};
+
 use crate::engine::SqlEngine;
 use crate::reactive::{
     self, BudgetedRead, DecodeBudget, DependencySet, ReactiveLimits, SliceItem, SliceQuery,
