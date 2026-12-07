@@ -84,11 +84,15 @@ declare module "@norn/authoring" {
     }
     type ObjectImplementsItem = import("@norn/traits").Trait | InterfaceDefinition<unknown, any> | string
     type ExtractInterfaceItems<I extends ReadonlyArray<ObjectImplementsItem>> =
-      I extends readonly [infer H, ...infer R extends ReadonlyArray<ObjectImplementsItem>]
-        ? H extends InterfaceDefinition<unknown, any> | string
-          ? readonly [H, ...ExtractInterfaceItems<R>]
-          : ExtractInterfaceItems<R>
-        : readonly []
+      I extends readonly []
+        ? readonly []
+        : I extends readonly [infer H, ...infer R extends ReadonlyArray<ObjectImplementsItem>]
+          ? H extends InterfaceDefinition<unknown, any> | string
+            ? readonly [H, ...ExtractInterfaceItems<R>]
+            : ExtractInterfaceItems<R>
+          : I extends ReadonlyArray<infer U>
+            ? ReadonlyArray<Extract<U, InterfaceDefinition<unknown, any> | string>>
+            : readonly []
     interface ObjectAction<
       I extends Schema.Top = Schema.Top,
       O extends Schema.Top = Schema.Top,

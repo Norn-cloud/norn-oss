@@ -111,7 +111,7 @@ impl DefinitionCompiler<'_> {
             .map(|n| self.string(checker, n))
             .transpose()?
             .unwrap_or_else(|| "id".to_owned());
-        let props = self.project_members(checker, expansion, &object, owner)?;
+        let props = self.effective_object_properties(checker, expansion, &object, owner)?;
         let key_schema =
             select_fields(&props, std::slice::from_ref(&key), node, false).or_else(|err| {
                 if object.has("extends") {
@@ -127,6 +127,8 @@ impl DefinitionCompiler<'_> {
         let mut input = if members.has("input") {
             self.read_action_schema(checker, expansion, &members, node, "input", true)?
         } else if transition {
+            key_schema.clone()
+        } else if props.is_empty() && object.has("extends") {
             key_schema.clone()
         } else {
             let names = props.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
@@ -207,7 +209,7 @@ impl DefinitionCompiler<'_> {
         };
         let (object, members) =
             self.referenced(checker, *handle, OBJECT_TYPES, "an object handle")?;
-        let props = self.project_members(checker, expansion, &members, object)?;
+        let props = self.effective_object_properties(checker, expansion, &members, object)?;
         let list = Self::unwrap(*keys);
         if list.kind() != Kind::ArrayLiteralExpression
             || !list

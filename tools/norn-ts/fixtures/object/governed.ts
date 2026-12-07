@@ -78,17 +78,31 @@ const Child = Norn.object("demo.Child", {
     finish: Norn.transition({
       lifecycle: "status",
       transition: "finish",
-      setFields: { reviewer: "input.reviewer" },
+      setFields: { reviewer: "reviewer" },
       input: Schema.Struct({ id: Schema.String, reviewer: Schema.String }),
       fromCaller: ["reviewer"],
       independentOf: ["created_by"],
     }),
   },
 })
+const HasId = defineTrait("demo.HasId", {
+  version: "1.0.0",
+  fields: { id: Norn.string() },
+})
 const Sub = Norn.object("demo.Sub", {
   title: "Sub",
   version: "1.0.0",
   extends: Parent,
+  implements: [HasId],
+  actions: {
+    open: Norn.create({ access: () => GovAccess }),
+  },
+})
+const GovAccess = Norn.access({
+  id: "demo.gov",
+  title: "Gov Access",
+  version: "1.0.0",
+  rules: [{ ruleId: "open", resourceType: Sub, actions: ["norn.read"], scope: { dimensions: ["org", "environment"] } }],
 })
 
-export { Anchor, Parent, Target, Child, Sub }
+export { Anchor, Parent, Target, Child, Sub, GovAccess }
