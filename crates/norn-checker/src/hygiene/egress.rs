@@ -117,7 +117,7 @@ fn is_certified(payload: &JsonValue) -> bool {
 
 fn connector_hosts(payload: &JsonValue) -> BTreeSet<String> {
     let mut destinations = BTreeSet::new();
-    collect_destinations(ArtifactKind::Connector, payload, &mut destinations);
+    collect_destinations(&ArtifactKind::Connector, payload, &mut destinations);
     let mut hosts: BTreeSet<String> = destinations.into_iter().map(|(_, host)| host).collect();
     if let Some(host) = string(payload, "host") {
         let host = canonical_host(host);

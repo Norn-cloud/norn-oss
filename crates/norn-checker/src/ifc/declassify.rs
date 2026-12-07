@@ -90,7 +90,9 @@ fn parse_contract(raw: &JsonValue) -> Result<DeclassificationContract, String> {
         .ok_or_else(|| "expected declassification contract object".to_owned())?;
     for key in obj.keys() {
         if !matches!(key.as_str(), "justification" | "rules") {
-            return Err(format!("unknown field `{key}` in declassification contract"));
+            return Err(format!(
+                "unknown field `{key}` in declassification contract"
+            ));
         }
     }
     let justification = obj

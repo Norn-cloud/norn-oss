@@ -395,9 +395,10 @@ impl DefinitionCompiler<'_> {
             let (t_call, t_members) =
                 self.referenced(checker, target_arg, OBJECT_TYPES, "a Norn.type definition")?;
             let base = self.subject_schema(checker, expansion, t_call, &t_members, false, seen)?;
-            let props = match base.schema {
-                ValueSchema::Object(obj) => obj.properties,
-                _ => BTreeMap::new(),
+            let props = if let ValueSchema::Object(obj) = base.schema {
+                obj.properties
+            } else {
+                BTreeMap::new()
             };
             (props, base.temporal)
         };
