@@ -367,7 +367,7 @@ impl SnapshotEntry {
             drop(fs::remove_file(&tmp_path));
             return;
         };
-        if u64::try_from(bytes.len()).is_err_or(|len| len > MAX_ENTRY_BYTES) {
+        if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_ENTRY_BYTES) {
             drop(fs::remove_file(&tmp_path));
             return;
         }

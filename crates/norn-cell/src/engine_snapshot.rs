@@ -14,13 +14,13 @@ impl NativeEngine {
                 "backup copies committed state; a transaction is open".to_owned(),
             ));
         }
-        let mut dst = rusqlite::Connection::open_with_flags(
+        let mut file = rusqlite::Connection::open_with_flags(
             dest,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
                 | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst)?;
+        let backup = rusqlite::backup::Backup::new(&self.conn, &mut file)?;
         if backup.step(-1)? != rusqlite::backup::StepResult::Done {
             return Err(CellError::Engine(
                 "backup copy did not complete in one step".to_owned(),
