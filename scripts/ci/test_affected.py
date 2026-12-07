@@ -49,13 +49,13 @@ def task(*deps, files=True):
 TASKS = {
     "scripts": {
         "core-checks": task("rust:format", "sdk:test"),
-        "native-2": task(),
     },
     "rust": {"format": task(), "shared": task(), **{name.split(":")[1]: task() for name in affected.CRATE_SCOPED}},
     "sdk": {"test": task()},
 }
 TASKS["scripts"]["native-1"] = task("rust:tests-1")
-TASKS["scripts"]["checks"] = task("rust:clippy", "rust:doc", "rust:doctest", "rust:features")
+TASKS["scripts"]["native-2"] = task("rust:tests-2", "rust:features")
+TASKS["scripts"]["checks"] = task("rust:clippy", "rust:doc", "rust:doctest")
 TASKS["rust"]["features"] = task()
 
 
@@ -87,7 +87,7 @@ class AffectedTests(unittest.TestCase):
 
     def test_full_runs_every_group_whole(self):
         plan = affected.Plan(TASKS, self.projects, None, None, root=self.root)
-        self.assertEqual(plan.groups(), ["native-1", "checks"])
+        self.assertEqual(plan.groups(), ["native-1", "native-2", "checks"])
         self.assertEqual(plan.targets("core"), ["scripts:core"])
         self.assertEqual(plan.targets("native-1"), ["scripts:native-1"])
         self.assertEqual(plan.targets("native-2"), ["scripts:native-2"])
@@ -97,6 +97,7 @@ class AffectedTests(unittest.TestCase):
     def test_an_unrelated_change_runs_only_the_guards(self):
         plan = self.plan([], [])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards"])
+        self.assertEqual(plan.targets("native-2"), [])
         self.assertEqual(plan.targets("checks"), [])
         self.assertEqual(plan.groups(), [])
         self.assertEqual(plan.crates(), [])
@@ -135,12 +136,13 @@ class AffectedTests(unittest.TestCase):
     def test_crate_scoped_tasks_skip_when_no_crate_is_selected(self):
         plan = self.plan(["rust:tests-1", "rust:doctest", "rust:features"], [])
         self.assertEqual(plan.targets("native-1"), [])
-        self.assertEqual(plan.targets("checks"), ["rust:features"])
+        self.assertEqual(plan.targets("native-2"), ["rust:features"])
+        self.assertEqual(plan.targets("checks"), [])
 
     def test_checks_keep_moon_order_when_only_some_tasks_are_affected(self):
-        plan = self.plan(["rust:features", "rust:doctest", "rust:clippy"], ["base"])
+        plan = self.plan(["rust:doctest", "rust:clippy"], ["base"])
         self.assertEqual(plan.groups(), ["checks"])
-        self.assertEqual(plan.targets("checks"), ["rust:clippy", "rust:doctest", "rust:features"])
+        self.assertEqual(plan.targets("checks"), ["rust:clippy", "rust:doctest"])
 
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
@@ -160,6 +162,32 @@ class AffectedTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             affected.cargo_args("none", self.root)
 
+    def test_cargo_args_shards_partition_workspace_packages(self):
+        for name in ("norn-cell", "norn-checker", "norn-ir", "norn-api"):
+            (self.root / "crates" / name).mkdir(parents=True)
+            (self.root / "crates" / name / "Cargo.toml").write_text(f'[package]\nname = "{name}"\n')
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/norn-api", "crates/norn-cell", "crates/norn-checker", "crates/norn-ir"]\n'
+        )
+        self.assertEqual(
+            affected.cargo_args("", self.root, shard="shard-1"),
+            ["--workspace", "--exclude", "norn-api"],
+        )
+        self.assertEqual(
+            affected.cargo_args("", self.root, shard="shard-2"),
+            ["--workspace", "--exclude", "norn-cell", "--exclude", "norn-checker", "--exclude", "norn-ir"],
+        )
+        self.assertEqual(affected.cargo_args("norn-api", self.root, shard="shard-1"), [])
+        self.assertEqual(
+            affected.cargo_args("norn-api", self.root, shard="shard-2"),
+            ["--workspace", "--exclude", "norn-cell", "--exclude", "norn-checker", "--exclude", "norn-ir"],
+        )
+        self.assertEqual(
+            affected.cargo_args("norn-cell", self.root, shard="shard-1"),
+            ["--workspace", "--exclude", "norn-api", "--exclude", "norn-checker", "--exclude", "norn-ir"],
+        )
+        self.assertEqual(affected.cargo_args("norn-cell", self.root, shard="shard-2"), [])
+
 
 class WorkflowTests(unittest.TestCase):
     @classmethod
@@ -173,14 +201,17 @@ class WorkflowTests(unittest.TestCase):
         cache_tasks = self.jobs["cache"]["strategy"]["matrix"]["task"]
         self.assertTrue({"core", *affected.GROUPS}.issubset(cache_tasks))
 
-    def test_nightly_native_2_tasks_are_no_ops(self):
+    def test_native_2_runs_tests_2_features_and_rivet_in_parallel(self):
         nightly = affected.REPO / ".github/workflows/nightly.yml"
         jobs = yaml.safe_load(nightly.read_text(encoding="utf-8"))["jobs"]
         self.assertIn("native-2", jobs["group"]["strategy"]["matrix"]["task"])
-        for path, target in (("moon.yml", "tests-2"), ("scripts/moon.yml", "native-2")):
-            tasks = yaml.safe_load((affected.REPO / path).read_text(encoding="utf-8"))["tasks"]
-            self.assertEqual(tasks[target]["command"], "true")
-            self.assertFalse(tasks[target].get("deps"))
+        rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
+        self.assertEqual(rust_tasks["tests-2"]["deps"], ["scripts:fixtures"])
+        scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
+        native_2 = scripts_tasks["native-2"]
+        self.assertEqual(native_2["deps"], ["rust:tests-2", "rivet-rust:check", "rust:features"])
+        self.assertTrue(native_2["options"]["runDepsInParallel"])
 
     def test_core_and_matrix_depend_on_plan(self):
         test = self.jobs["test"]
@@ -214,7 +245,7 @@ class WorkflowTests(unittest.TestCase):
         native_1 = scripts_tasks["native-1"]
         self.assertEqual(native_1["deps"], ["rust:tests-1", "~:runnable-status"])
         self.assertFalse(native_1["options"]["runDepsInParallel"])
-        self.assertEqual(rust_tasks["tests-1"]["command"], "bash scripts/ci/rust-nextest.sh all")
+        self.assertEqual(rust_tasks["tests-1"]["command"], "bash scripts/ci/rust-nextest.sh shard-1")
         report = scripts_tasks["runnable-status"]["command"].split()[-1]
         self.assertEqual(rust_tasks["tests-1"]["outputs"], [report])
 

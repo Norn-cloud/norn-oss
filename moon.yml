@@ -73,7 +73,7 @@ tasks:
       cache: false
       runInCI: false
   tests-1:
-    command: "bash scripts/ci/rust-nextest.sh all"
+    command: "bash scripts/ci/rust-nextest.sh shard-1"
     inputs:
       - "group://rust"
       - "/scripts/ci/rust-nextest.sh"
@@ -84,7 +84,14 @@ tasks:
     outputs:
       - "target/nextest/ci-rest-1/junit.xml"
   tests-2:
-    command: "true"
+    command: "bash scripts/ci/rust-nextest.sh shard-2"
+    inputs:
+      - "group://rust"
+      - "/scripts/ci/rust-nextest.sh"
+      - "/scripts/ci/affected.py"
+      - "$NORN_CI_CRATES"
+    deps:
+      - "scripts:fixtures"
   doctest:
     script: |
       set -euo pipefail

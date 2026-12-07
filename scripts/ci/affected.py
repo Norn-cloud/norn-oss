@@ -37,17 +37,20 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-GROUPS = ("native-1", "checks")
+GROUPS = ("native-1", "native-2", "checks")
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
-EXPLICIT_GROUPS = ("native-2", "duckdb")
+EXPLICIT_GROUPS = ("duckdb",)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
 CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
 CRATE_TAG = "rust-crate"
 CRATE_SCOPED = frozenset({
-    "rust:tests-1",
+    "rust:tests-1", "rust:tests-2",
     "rust:doctest", "rust:clippy", "rust:doc",
 })
+# Packages required by `scripts:runnable-status` (in `native-1`); every other
+# workspace package runs in `rust:tests-2` (`native-2`).
+SHARD_1_CRATES = frozenset({"norn-cell", "norn-checker", "norn-ir"})
 
 
 class Plan:
@@ -176,18 +179,26 @@ def workspace_packages(root: Path = REPO) -> list[str]:
     return sorted(names)
 
 
-def cargo_args(selected: str, root: Path = REPO) -> list[str]:
-    """`--workspace`, minus every package outside a non-empty NORN_CI_CRATES selection."""
+def cargo_args(selected: str, root: Path = REPO, shard: str = "all") -> list[str]:
+    """`--workspace`, minus every package outside a non-empty NORN_CI_CRATES selection or shard."""
+    if shard not in {"all", "shard-1", "shard-2"}:
+        raise SystemExit(f"unknown cargo-args shard {shard!r}")
     chosen = selected.split()
     packages = workspace_packages(root)
     unknown = sorted(set(chosen) - set(packages))
     if unknown:
         raise SystemExit(f"NORN_CI_CRATES names packages outside the workspace: {' '.join(unknown)}")
+    active = set(chosen) if chosen else set(packages)
+    if shard == "shard-1":
+        active &= SHARD_1_CRATES
+    elif shard == "shard-2":
+        active -= SHARD_1_CRATES
+    if not active:
+        return []
     args = ["--workspace"]
-    if chosen:
-        for package in packages:
-            if package not in chosen:
-                args += ["--exclude", package]
+    for package in packages:
+        if package not in active:
+            args += ["--exclude", package]
     return args
 
 
@@ -209,11 +220,14 @@ def main(argv=None) -> int:
     sub.add_parser("targets").add_argument("group")
     sub.add_parser("selection").add_argument("group")
     sub.add_parser("crates")
-    sub.add_parser("cargo-args")
+    cargo_args_parser = sub.add_parser("cargo-args")
+    cargo_args_parser.add_argument("--shard", choices=("all", "shard-1", "shard-2"), default="all")
     sub.add_parser("report")
     args = parser.parse_args(argv)
     if args.command == "cargo-args":
-        print("\n".join(cargo_args(os.environ.get("NORN_CI_CRATES", ""))))
+        out = cargo_args(os.environ.get("NORN_CI_CRATES", ""), shard=args.shard)
+        if out:
+            print("\n".join(out))
         return 0
     plan = load()
     if args.command == "groups":

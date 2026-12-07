@@ -148,9 +148,9 @@ fn tokens(source: &str) -> Vec<&str> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct LawFacts {
     evidence: Vec<String>,
-    assume: usize,
-    admit: usize,
-    external: usize,
+    pub(crate) assume: usize,
+    pub(crate) admit: usize,
+    pub(crate) external: usize,
 }
 
 fn enabled_evidence(syntax: &syn::File) -> Vec<String> {
@@ -163,6 +163,10 @@ fn enabled_evidence(syntax: &syn::File) -> Vec<String> {
     tests.0
 }
 
+fn is_non_escape_prefix(prev: Option<&&str>) -> bool {
+    matches!(prev.copied(), Some("." | "fn"))
+}
+
 pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
     let mut facts = LawFacts {
         evidence: enabled_evidence(syntax),
@@ -172,11 +176,19 @@ pub(crate) fn summarize(source: &str, syntax: &syn::File) -> LawFacts {
         let tokens = tokens(source);
         facts.assume = tokens
             .windows(2)
-            .filter(|pair| *pair == ["assume", "("])
+            .enumerate()
+            .filter(|(idx, pair)| {
+                *pair == ["assume", "("]
+                    && !is_non_escape_prefix(idx.checked_sub(1).and_then(|i| tokens.get(i)))
+            })
             .count();
         facts.admit = tokens
-            .windows(2)
-            .filter(|pair| *pair == ["admit", "("])
+            .windows(3)
+            .enumerate()
+            .filter(|(idx, triple)| {
+                *triple == ["admit", "(", ")"]
+                    && !is_non_escape_prefix(idx.checked_sub(1).and_then(|i| tokens.get(i)))
+            })
             .count();
         facts.external = tokens
             .windows(4)

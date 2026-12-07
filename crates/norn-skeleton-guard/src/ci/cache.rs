@@ -2,8 +2,8 @@
 //!
 //! Each `.rs` file under `crates/` is keyed by `sha256(file_bytes)` in a shared
 //! cache directory resolved from `git rev-parse --git-common-dir`
-//! (`<git-common-dir>/norn-guard-cache/v3/`, falling back to
-//! `<root>/.norn-guard-cache/v3/`). Cache writes use atomic temp-file rename so
+//! (`<git-common-dir>/norn-guard-cache/v4/`, falling back to
+//! `<root>/.norn-guard-cache/v4/`). Cache writes use atomic temp-file rename so
 //! concurrent worktree processes never observe partial entries.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,8 +97,8 @@ pub struct FileScanSummary {
 /// Resolves the shared content-addressed cache directory for `root`.
 ///
 /// Uses `explicit_dir` when supplied, disables caching when `no_cache` is true,
-/// and otherwise resolves `<git-common-dir>/norn-guard-cache/v3` via
-/// `git rev-parse --git-common-dir` (falling back to `<root>/.norn-guard-cache/v3`).
+/// and otherwise resolves `<git-common-dir>/norn-guard-cache/v4` via
+/// `git rev-parse --git-common-dir` (falling back to `<root>/.norn-guard-cache/v4`).
 #[must_use]
 pub fn resolve_cache_dir(
     root: &Path,
@@ -128,8 +128,8 @@ pub fn resolve_cache_dir_from_common(
         explicit_dir.map_or_else(
             || {
                 common.map_or_else(
-                    || root.join(".norn-guard-cache").join("v3"),
-                    |dir| dir.join("norn-guard-cache").join("v3"),
+                    || root.join(".norn-guard-cache").join("v4"),
+                    |dir| dir.join("norn-guard-cache").join("v4"),
                 )
             },
             Path::to_path_buf,
