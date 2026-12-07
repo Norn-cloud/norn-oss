@@ -14,9 +14,11 @@
   "scripts": {
     "generate": "openapi-typescript ../../sdks/openapi/norn-api.openapi.json -o src/generated/norn-api.ts",
     "typecheck": "tsrs -p tsconfig.json",
+    "lint:effect": "bun ./node_modules/.bin/effect-language-service diagnostics --project tsconfig.json --strict --format text",
     "test": "bun test"
   },
   "devDependencies": {
+    "@effect/language-service": "0.87.5",
     "@types/bun": "1.4.5",
     "effect": "4.2.1",
     "openapi-typescript": "7.13.0",

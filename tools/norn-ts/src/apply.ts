@@ -11,7 +11,68 @@ export const APPLY_PATH = "/v1/cell/definitions:apply"
 export const DEFAULT_HTTP_TIMEOUT_MS = 30_000
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
-type Doc = Record<string, any>
+interface DiagnosticDoc {
+  readonly severity?: string
+  readonly code?: string
+  readonly message?: string
+  readonly span?: { readonly pointer?: string }
+  readonly witness?: unknown
+}
+
+interface RippleItemDoc {
+  readonly impactKind?: string
+  readonly artifactId?: string
+  readonly kind?: string
+  readonly via?: ReadonlyArray<string>
+}
+
+interface RippleReportDoc {
+  readonly status?: string
+  readonly reason?: string
+  readonly budgetExceeded?: { readonly detail?: string }
+  readonly ripples?: ReadonlyArray<RippleItemDoc>
+}
+
+interface PlanArtifactDoc {
+  readonly artifactId?: string
+  readonly kind?: string
+  readonly fromVersion?: string
+  readonly toVersion?: string
+}
+
+interface ApprovalDoc {
+  readonly id?: string
+  readonly unchanged?: boolean
+  readonly fromRevision?: number
+  readonly restatement?: unknown
+  readonly restatementSha256?: string
+}
+
+interface Doc extends Record<string, unknown> {
+  readonly diagnostics?: ReadonlyArray<DiagnosticDoc>
+  readonly ripples?: ReadonlyArray<RippleItemDoc> | RippleReportDoc
+  readonly rippleStatus?: string
+  readonly rippleReason?: string
+  readonly rippleBudgetExceeded?: { readonly detail?: string }
+  readonly baseVersion?: number
+  readonly nextVersion?: number
+  readonly unchanged?: boolean
+  readonly added?: ReadonlyArray<PlanArtifactDoc>
+  readonly changed?: ReadonlyArray<PlanArtifactDoc>
+  readonly same?: ReadonlyArray<string>
+  readonly newObjectTypes?: ReadonlyArray<string>
+  readonly checkedObjects?: number
+  readonly code?: string
+  readonly message?: string
+  readonly explanation?: string
+  readonly outcome?: string
+  readonly definitionsVersion?: number
+  readonly previousVersion?: number
+  readonly receiptSha256?: string
+  readonly commitSeq?: number
+  readonly approvals?: ReadonlyArray<ApprovalDoc>
+  readonly plan?: Doc
+}
 
 export interface Target {
   readonly url: string
@@ -351,19 +412,23 @@ function diagnostics(document: Doc): string[] {
   return out
 }
 
+function isRippleReport(value: ReadonlyArray<RippleItemDoc> | RippleReportDoc | undefined): value is RippleReportDoc {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value))
+}
+
 function rippleLines(plan: Doc): string[] {
-  const renderList = (ripples: ReadonlyArray<Doc>): string[] => {
+  const renderList = (ripples: ReadonlyArray<RippleItemDoc>): string[] => {
     if (ripples.length === 0) return []
     return [
       `  transitive ripples (${ripples.length}):`,
-      ...ripples.map((r: Doc) => {
+      ...ripples.map((r: RippleItemDoc) => {
         const via = Array.isArray(r.via) && r.via.length > 0 ? ` via ${r.via.join(" -> ")}` : ""
         return `    [${r.impactKind}] ${r.artifactId} [${r.kind}]${via}`
       }),
     ]
   }
-  if (plan.ripples && typeof plan.ripples === "object" && !Array.isArray(plan.ripples)) {
-    const report = plan.ripples as Doc
+  if (isRippleReport(plan.ripples)) {
+    const report = plan.ripples
     if (report.status === "unknown") {
       const detail = report.reason ?? report.budgetExceeded?.detail ?? "graph budget exceeded"
       return [`  ripples: UNKNOWN (${detail})`]
@@ -382,7 +447,7 @@ function planSummary(plan: Doc): string {
   for (const a of plan.added ?? []) lines.push(`  + ${a.artifactId} (${a.kind} ${a.toVersion})`)
   for (const a of plan.changed ?? []) lines.push(`  ~ ${a.artifactId} (${a.kind} ${a.fromVersion} -> ${a.toVersion})`)
   for (const id of plan.same ?? []) lines.push(`  = ${id}`)
-  if ((plan.newObjectTypes ?? []).length > 0) lines.push(`  new types: ${plan.newObjectTypes.join(", ")}`)
+  if ((plan.newObjectTypes ?? []).length > 0) lines.push(`  new types: ${(plan.newObjectTypes ?? []).join(", ")}`)
   lines.push(`  checked ${plan.checkedObjects} stored object(s) under the new laws`, ...rippleLines(plan), ...diagnostics(plan))
   return lines.join("\n")
 }
@@ -398,7 +463,7 @@ function appliedSummary(applied: Doc): string {
 
 /** The approval lines of a plan or apply: unchanged, or the words signed. */
 function approvalLines(document: Doc, verb: "signs" | "signed"): string[] {
-  return (document.approvals ?? []).map((a: Doc) => a.unchanged
+  return (document.approvals ?? []).map((a: ApprovalDoc) => a.unchanged
     ? `  = approval ${a.id} (unchanged)`
     : [`  + approval ${a.id}${a.fromRevision === undefined ? "" : ` over revision ${a.fromRevision}`}, ${verb}:`, ...String(a.restatement).split("\n").map((line) => `      ${line}`)].join("\n"))
 }
@@ -411,7 +476,7 @@ export async function change(target: Target, command: "plan" | "apply", artifact
     return ok
   }
   const approvals = definitions.map((definition) => ({ kind: definition.kind, id: definition.id, payload: definition.payload }))
-  const body = (extra: ReadonlyMap<string, Doc>) => ({ artifacts, ...(approvals.length > 0 ? { approvals: approvals.map((approval) => ({ ...approval, ...extra.get(approval.id) })) } : {}) })
+  const body = (extra: ReadonlyMap<string, Record<string, unknown>>) => ({ artifacts, ...(approvals.length > 0 ? { approvals: approvals.map((approval) => ({ ...approval, ...extra.get(approval.id) })) } : {}) })
   let expected = expectedVersion
   let planned: Doc | undefined
   if (command === "plan" || expected === undefined || approvals.length > 0) {
@@ -425,7 +490,7 @@ export async function change(target: Target, command: "plan" | "apply", artifact
     if (typeof expected !== "number") throw new Error("the plan names no base revision")
   }
   // Each approval is signed with the words the plan returned for it.
-  const signed = new Map<string, Doc>((planned?.approvals ?? []).map((a: Doc) =>
+  const signed = new Map<string, Record<string, unknown>>((planned?.approvals ?? []).map((a: ApprovalDoc) =>
     [String(a.id), { expectedVersion: a.fromRevision ?? null, signoff: { restatementSha256: a.restatementSha256 } }]))
   const applied = await post(target, APPLY_PATH, { ...body(signed), expectedVersion: expected })
   return { out, ok: show(applied.status, applied.document, (d) => [appliedSummary(d), ...approvalLines(d.plan ?? {}, "signed")].join("\n")) }
