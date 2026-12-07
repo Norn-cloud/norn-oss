@@ -37,9 +37,9 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-GROUPS = ("native-1", "checks")
+GROUPS = ("native-1", "native-2", "checks")
 # Task groups invoked explicitly (for example by nightly.yml) but excluded from PR matrices.
-EXPLICIT_GROUPS = ("native-2", "duckdb")
+EXPLICIT_GROUPS = ("duckdb",)
 ALWAYS = {"core": ("scripts:secrets", "scripts:guards")}
 CORE_GROUP = "scripts:core-checks"
 SHARED = "rust:shared"
