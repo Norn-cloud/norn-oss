@@ -1285,43 +1285,42 @@ fn load_sync_rule(
 }
 
 #[test]
-fn action_coordinates_dual_lifecycles_atomically() {
-    let coord_types: Vec<ObjectTypeDef> = j(
-        r#"[{"name":"test.Order","properties":[{"id":"status","type":{"kind":"enum","values":[{"value":"promised"},{"value":"fulfilled"}]}},{"id":"stage","type":{"kind":"enum","values":[{"value":"active"},{"value":"completed"}]}}],"lifecycles":[{"property":"status","initial":["promised"],"terminal":["fulfilled"],"transitions":[{"id":"fulfil","from":["promised"],"to":"fulfilled"}]},{"property":"stage","initial":["active"],"terminal":["completed"],"transitions":[{"id":"complete","from":["active"],"to":"completed"}]}]},{"name":"norn.ActionCall","properties":[]}]"#,
-    );
-    let root: norn_ir::RuleRoot = j(
-        r#"{"ruleVersion":"2.0","ruleId":"r.coord","contract":"decide","scopeRequired":["orgId"],"inputSchema":{"type":"object","additionalProperties":false,"required":["slice","event"],"properties":{"slice":{"type":"object","additionalProperties":false,"properties":{}},"event":{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{"actor":{"type":"string"},"operationId":{"type":"string"},"input":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}}}}}},"outputSchema":{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{"facts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","objectType","key","lifecycle","transition"],"properties":{"op":{"type":"string","enum":["transition"]},"objectType":{"type":"string","enum":["test.Order"]},"key":{"type":"string"},"lifecycle":{"type":"string","enum":["status","stage"]},"transition":{"type":"string","enum":["fulfil","complete"]}}}},"commands":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}},"timers":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{}}}}},"graph":{"contentType":"application/vnd.gorules.decision","nodes":[{"id":"in","name":"input","type":"inputNode"},{"id":"d","name":"decision","type":"decisionTableNode","content":{"hitPolicy":"first","inputs":[{"id":"c","name":"condition","type":"expression"}],"outputs":[{"id":"f","field":"facts","name":"facts"},{"id":"cm","field":"commands","name":"commands"},{"id":"t","field":"timers","name":"timers"}],"rules":[{"_id":"r0","condition":"","f":"[{op: 'transition', objectType: 'test.Order', key: event.input.id, lifecycle: 'status', transition: 'fulfil'}]","cm":"[]","t":"[]"}]}},{"id":"out","name":"output","type":"outputNode"}],"edges":[{"id":"e0","sourceId":"in","targetId":"d","type":"edge"},{"id":"e1","sourceId":"d","targetId":"out","type":"edge"}]}}"#,
-    );
-    let act: ActionRoot = j(
-        r#"{"actionId":"test.order.complete","title":"Complete","scopeRequired":["orgId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"}}},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":"test.Order","change":"modified"}],"synchronousRule":{"artifactId":"r.coord","version":"1.0.0"},"effectProgram":{"kind":"fire_transition","objectKind":"test.Order","entityArtifactId":"test.Order.entity","entityArtifactVersion":"1.0.0","objectIdField":"id","lifecycle":"stage","transition":"complete"}}"#,
-    );
-    let rules = [load_sync_rule(
-        act.synchronous_rule.clone().unwrap(),
-        &root,
-        "norn-zen/7",
-        "test",
-    )];
-    let mut acell = new_cell().with_types(coord_types.clone());
-    acell
-        .commit(commit_writes(vec![put_fact(
-            fk("test.Order", "o1"),
-            FV::ABSENT,
-            rec(json!({"status":"promised","stage":"active"})),
-        )]))
-        .unwrap();
-    let catalog = TypeCatalog::new(&coord_types)
-        .with_action_rules(&rules)
-        .with_transition_guards(&[]);
-    let mut req = call(&act, "o1", "k1");
-    req.input = rec(json!({"id":"o1"}));
-    req.object_type = None;
-    commit_action(&mut acell, &catalog, &req, &AllowAll).unwrap();
-    let got = acell.load(&fk("test.Order", "o1")).unwrap().values.unwrap();
-    assert_eq!(
-        (
-            got.get("status").and_then(norn_ir::RuntimeValue::as_str),
-            got.get("stage").and_then(norn_ir::RuntimeValue::as_str)
-        ),
-        (Some("fulfilled"), Some("completed"))
-    );
+fn synchronous_writer_projects_declared_slice_across_extensions() {
+    let fixture: Value = j(include_str!("fixtures/writer-slice-extensions.json"));
+    let action: ActionRoot = jv(fixture["action"].clone());
+    let pin = action.synchronous_rule.clone().unwrap();
+    let artifact: norn_ir::ArtifactEnvelope = jv(fixture["extension"].clone());
+    let (order, score) = (fk("test.Order", "o1"), fk("test.Score", "o1"));
+    for (name, case) in fixture["cases"].as_object().unwrap() {
+        let model = case["model"].as_str().unwrap();
+        let mut types: Vec<ObjectTypeDef> = jv(fixture["types"].clone());
+        types.push(jv(fixture["scoreTypes"][model].clone()));
+        let mut root = fixture["rule"].clone();
+        root["inputSchema"]["properties"]["slice"] =
+            fixture["slices"][case["schema"].as_str().unwrap()].clone();
+        root["graph"]["nodes"][1]["content"]["rules"][0]["f"] =
+            fixture["writers"][case["writer"].as_str().unwrap()].clone();
+        let installed = (model != "base").then(|| artifact.clone());
+        let origins = ActionSliceExtensions::from_artifacts(installed.as_slice()).unwrap();
+        let rules = [load_sync_rule(pin.clone(), &jv(root), "norn-zen/7", "test")
+            .with_slice_extensions(origins)];
+        let mut cell = new_cell().with_types(types.clone());
+        for (key, values) in [(&order, &fixture["initial"]), (&score, &case["record"])] {
+            cell.commit(create_commit(key.clone(), rec(values.clone())))
+                .unwrap();
+        }
+        if installed.is_some() {
+            assert_eq!(fact_value(&cell, &score, "tenant__note"), Some(JV::Null));
+        }
+        let catalog = TypeCatalog::new(&types)
+            .with_action_rules(&rules)
+            .with_transition_guards(&[]);
+        let mut req = call(&action, "o1", "k1");
+        req.input = rec(case["input"].clone());
+        let result = commit_action(&mut cell, &catalog, &req, &AllowAll);
+        let refusal = result.as_ref().err().map(AR::code);
+        assert_eq!(refusal, case["refusal"].as_str(), "{name}: {result:?}");
+        let expected = rec(case["result"].clone());
+        assert_eq!(fact_values(&cell, &order), expected, "{name}");
+    }
 }

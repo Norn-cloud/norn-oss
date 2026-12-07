@@ -89,7 +89,7 @@ pub use norn_decisions::DecisionBinding;
 pub use principal_inputs::{
     ActionPrincipalInputs, PrincipalInputsRequest, UnresolvedPrincipalInput,
 };
-pub use synchronous_rule::{SynchronousRule, SynchronousRuleError};
+pub use synchronous_rule::{ActionSliceExtensions, SynchronousRule, SynchronousRuleError};
 mod observations;
 pub mod quantity;
 pub mod receipt_binding;

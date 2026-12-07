@@ -270,9 +270,11 @@ where
 {
     let action = call.action;
     let output = rule.evaluate(
+        catalog,
         call,
         &preparation.effective_input,
         &slice.values,
+        &slice.entry_keys,
         principal,
         &mut preparation.remaining_fuel,
     )?;

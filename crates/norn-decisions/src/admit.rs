@@ -285,6 +285,16 @@ impl AdmittedDecision {
         ENGINE_TAG
     }
 
+    /// Omit undeclared extension properties from captured slice records.
+    /// The caller identifies extension properties from the admitted definitions.
+    pub fn project_slice_extensions(
+        &self,
+        slice: &mut RuntimeObject,
+        is_extension: impl Fn(&str, &str) -> bool,
+    ) {
+        crate::schema::project_slice_extensions(&self.slice_schema, slice, is_extension);
+    }
+
     /// Validates `slice` against the decide input schema's `slice` record.
     ///
     /// # Errors
