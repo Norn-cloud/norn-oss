@@ -854,7 +854,10 @@ fn declassification_history_refines_current_and_immutable_snapshots() {
                 let rd = store.read();
                 let exp: Vec<_> = marked.then(|| CONTACT.to_owned()).into_iter().collect();
                 assert_eq!(email(&store, "alice", None), exp);
-                assert_eq!(labels(&store, CONTACT_TYPE, "alice", None, "name"), UNMARKED);
+                assert_eq!(
+                    labels(&store, CONTACT_TYPE, "alice", None, "name"),
+                    UNMARKED
+                );
                 let sum = rd.property_marking_summary(MAIN_WORLD, CONTACT_TYPE, "email");
                 assert_eq!(sum.expect("sum"), Some(exp.into_iter().collect()));
                 let hm = rd.property_history_marked(MAIN_WORLD, CONTACT_TYPE, "email");

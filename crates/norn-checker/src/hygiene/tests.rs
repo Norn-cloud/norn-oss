@@ -305,27 +305,27 @@ fn egress_registry_owns_the_canonical_host() {
     let mut config = HygieneConfig::default();
     config
         .certified_connector_hosts
-        .insert("api.example.test".into(), "demo.certified".into());
+        .insert("api-example.test".into(), "demo.certified".into());
     let docs = [
         artifact(
             "connector",
             "demo.certified",
-            json!({"certified": true, "resources": [{"endpoint": "https://api.example.test/v1"}]}),
+            json!({"certified": true, "resources": [{"endpoint": "https://api-example.test/v1"}]}),
         ),
         artifact(
             "action",
             "demo.custom",
-            json!({"effect": {"kind": "HTTP", "url": "HTTPS://user@API.EXAMPLE.TEST.:8443/a"}}),
+            json!({"effect": {"kind": "HTTP", "url": "HTTPS://user@API-EXAMPLE.TEST.:8443/a"}}),
         ),
         artifact(
             "action",
             "demo.hook",
-            json!({"webhookUrl": "https://api.example.test/hook"}),
+            json!({"webhookUrl": "https://api-example.test/hook"}),
         ),
         artifact(
             "action",
             "demo.other",
-            json!({"webhook": {"url": "https://api.example.test.elsewhere.test"}}),
+            json!({"webhook": {"url": "https://other-example.test"}}),
         ),
     ];
     let report = analyze_ontology_hygiene(&docs, &config);
@@ -342,10 +342,10 @@ fn egress_registry_owns_the_canonical_host() {
     );
     config
         .egress_waivers
-        .insert(("demo.custom".into(), "API.EXAMPLE.TEST.".into()));
+        .insert(("demo.custom".into(), "API-EXAMPLE.TEST.".into()));
     config
         .egress_waivers
-        .insert(("demo.hook".into(), "api.example.test".into()));
+        .insert(("demo.hook".into(), "api-example.test".into()));
     assert_eq!(
         by_code(
             &analyze_ontology_hygiene(&docs, &config),
