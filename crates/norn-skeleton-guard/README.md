@@ -14,8 +14,7 @@ relative path.
 `cargo test --locked --manifest-path crates/norn-skeleton-guard/Cargo.toml` runs the boundary and negative
 provenance regressions. `cargo xtask ci provenance` checks the candidate;
 `cargo xtask ci provenance --root PATH --distribution --base-root BASE` checks a
-fully expanded distribution against trusted source facts. The provenance engine
-is unchanged from the private cut's reviewed implementation.
+fully expanded distribution against trusted source facts.
 
 [`md-doc-baseline.json`](md-doc-baseline.json) lists byte ceilings for every
 Markdown path. Update a `shrink_only` entry to the new size when its file
