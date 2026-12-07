@@ -70,32 +70,27 @@ fn analytics_vortex_and_parquet_match_exact_cell_question() {
             let row = exact
                 .rows
                 .values()
-                .find(|row| row.bucket == group)
-                .expect("exact bucket");
-            let totals = bucket
+                .find(|r| r.bucket == group)
+                .expect("row");
+            let totals: Vec<_> = bucket
                 .totals
                 .iter()
-                .map(|term| Decimal::parse(&format!("{term}e-6")).expect("exact coefficient"))
-                .collect::<Vec<_>>();
+                .map(|t| Decimal::parse(&format!("{t}e-6")).expect("coef"))
+                .collect();
             assert_eq!(totals, row.totals);
-            assert_eq!(
-                usize::try_from(bucket.count).expect("count"),
-                row.members.len()
-            );
+            assert_eq!(usize::try_from(bucket.count).expect("n"), row.members.len());
         }
         let start = Instant::now();
         assert_eq!(read(), actual);
         let warm = start.elapsed();
         let bytes = engine
             .with(&request.tenant, |tenant| {
-                let (_, files) =
+                let (_, f) =
                     super::dataset::open_files(tenant, &request.table.name, &request.load)?;
-                Ok(super::file_digest(&files.data).expect("stored data file").1)
+                Ok(super::file_digest(&f.data).expect("stored data file").1)
             })
             .expect("data file");
-        println!(
-            "{format}: {bytes} B / {} input B, first {first:?}, warm {warm:?}",
-            csv.len()
-        );
+        let input_bytes = csv.len();
+        println!("{format}: {bytes} B / {input_bytes} input B, first {first:?}, warm {warm:?}");
     }
 }
