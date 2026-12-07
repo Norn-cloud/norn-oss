@@ -1,15 +1,13 @@
 //! Pure reducer and replay tests for [`norn_kernel::world::outbox_ledger`].
 
-use std::collections::{BTreeSet, VecDeque};
-
 use norn_ir::cell_id::CellId;
 use norn_kernel::CommandId;
 use norn_kernel::world::outbox::{OperationKey, OutboxState, Queue};
 use norn_kernel::world::outbox_ledger::{
     ApplyStatus, CompensationStatus, DispatchProof, OperationLedger, OutboxDigest,
-    OutboxLedgerRefusal, OutboxRecord, OutboxRecordKind, OutcomeEvidence, OutcomeSource,
-    ProviderDedupContract as Dedup, ReconciliationDecision as Decision, RecordedOutcome,
-    ReissueAuthorization,
+    OutboxLedgerRefusal as Refusal, OutboxRecord, OutboxRecordKind as Kind, OutcomeEvidence,
+    OutcomeSource, ProviderDedupContract as Dedup, ReconciliationDecision as Decision,
+    RecordedOutcome, ReissueAuthorization,
 };
 
 #[allow(clippy::unwrap_used, reason = "constant valid test fixture key")]
@@ -23,30 +21,10 @@ const fn digest(byte: u8) -> OutboxDigest {
 }
 
 const APPLIED: Applied = Ok(ApplyStatus::Applied);
-const FENCED: Applied = Err(OutboxLedgerRefusal::Fenced { fenced_at: 1 });
+const FENCED: Applied = Err(Refusal::Fenced { fenced_at: 1 });
+type Applied = Result<ApplyStatus, Refusal>;
 
-type Applied = Result<ApplyStatus, OutboxLedgerRefusal>;
-
-const fn request(
-    op: OperationKey,
-    generation: u64,
-    payload: u8,
-    dedup: Dedup,
-    seq: u64,
-) -> OutboxRecord {
-    record(
-        op,
-        generation,
-        OutboxRecordKind::Requested {
-            queue: Queue::Fifo,
-            payload_digest: digest(payload),
-            dedup_contract: dedup,
-            commit_seq: seq,
-        },
-    )
-}
-
-const fn record(operation: OperationKey, generation: u64, kind: OutboxRecordKind) -> OutboxRecord {
+const fn rec(operation: OperationKey, generation: u64, kind: Kind) -> OutboxRecord {
     OutboxRecord {
         operation,
         generation,
@@ -54,12 +32,18 @@ const fn record(operation: OperationKey, generation: u64, kind: OutboxRecordKind
     }
 }
 
-const fn dispatched(claim_commit_seq: u64) -> OutboxRecordKind {
-    OutboxRecordKind::Dispatched { claim_commit_seq }
+const fn req(op: OperationKey, g: u64, p: u8, dedup: Dedup, seq: u64) -> OutboxRecord {
+    let kind = Kind::Requested {
+        queue: Queue::Fifo,
+        payload_digest: digest(p),
+        dedup_contract: dedup,
+        commit_seq: seq,
+    };
+    rec(op, g, kind)
 }
 
-const fn outcome(proof: DispatchProof, ok: bool, byte: u8, commit_seq: u64) -> OutboxRecordKind {
-    OutboxRecordKind::Outcome {
+const fn outcome(proof: DispatchProof, ok: bool, byte: u8, commit_seq: u64) -> Kind {
+    Kind::Outcome {
         evidence: OutcomeEvidence::DispatchProof { proof },
         ok,
         outcome_digest: digest(byte),
@@ -67,8 +51,8 @@ const fn outcome(proof: DispatchProof, ok: bool, byte: u8, commit_seq: u64) -> O
     }
 }
 
-const fn reconcile(decision: Decision, commit_seq: u64) -> OutboxRecordKind {
-    OutboxRecordKind::Reconciliation {
+const fn reconcile(decision: Decision, commit_seq: u64) -> Kind {
+    Kind::Reconciliation {
         decision,
         commit_seq,
     }
@@ -83,33 +67,34 @@ const fn confirm(ok: bool, byte: u8) -> Decision {
 
 #[track_caller]
 fn assert_applies(ledger: &mut OperationLedger, cases: &[(OutboxRecord, Applied)]) {
-    for (record, expected) in cases {
-        assert_eq!(&ledger.apply(record), expected, "{record:?}");
+    for (r, expected) in cases {
+        assert_eq!(&ledger.apply(r), expected, "{r:?}");
     }
 }
 
 #[test]
 fn old_outcome_attaches_only_to_its_original_dispatch() {
     let op = op_key("pay/1");
-    let first = |kind| record(op, 1, kind);
-    let request = |generation, seq| request(op, generation, 0xaa, Dedup::None, seq);
+    let first = |kind| rec(op, 1, kind);
     let history = [
-        request(1, 10),
-        first(dispatched(11)),
-        first(OutboxRecordKind::CrashObserved),
+        req(op, 1, 0xaa, Dedup::None, 10),
+        first(Kind::Dispatched {
+            claim_commit_seq: 11,
+        }),
+        first(Kind::CrashObserved),
         first(reconcile(
             Decision::AuthorizeReissue { next_generation: 2 },
             12,
         )),
-        request(2, 13),
+        req(op, 2, 0xaa, Dedup::None, 13),
     ];
     let mut ledger = OperationLedger::replay(&history).unwrap();
-    let head = ledger.head_projection();
+    let h = ledger.head_projection();
     assert_eq!(
-        (head.generation, head.state, head.outcome),
+        (h.generation, h.state, h.outcome),
         (2, OutboxState::Requested, None)
     );
-    assert_eq!(ledger.prior_confirmed_successes(), Vec::<u64>::new());
+    assert!(ledger.prior_confirmed_successes().is_empty());
 
     let proof = DispatchProof {
         operation: op,
@@ -120,33 +105,32 @@ fn old_outcome_attaches_only_to_its_original_dispatch() {
         claim_commit_seq: 999,
         ..proof
     };
-    let snapshot = ledger.clone();
-    for (generation, proof) in [(2, proof), (1, forged)] {
+    let snap = ledger.clone();
+    for (g, p) in [(2, proof), (1, forged)] {
         assert_eq!(
-            ledger.apply(&record(op, generation, outcome(proof, true, 0x11, 14))),
-            Err(OutboxLedgerRefusal::InvalidDispatchProof)
+            ledger.apply(&rec(op, g, outcome(p, true, 0x11, 14))),
+            Err(Refusal::InvalidDispatchProof)
         );
-        assert_eq!(ledger, snapshot);
+        assert_eq!(ledger, snap);
     }
 
     let late = first(outcome(proof, true, 0x11, 14));
     assert_eq!(ledger.apply(&late), APPLIED);
-    assert_eq!(
-        ledger.generation(1).unwrap().outcome(),
-        Some(RecordedOutcome {
-            source: OutcomeSource::DispatchProof {
-                claim_commit_seq: 11
-            },
-            ok: true,
-            outcome_digest: digest(0x11),
-            commit_seq: 14
-        })
-    );
-    assert_eq!(ledger.head_projection(), head);
+    let exp = RecordedOutcome {
+        source: OutcomeSource::DispatchProof {
+            claim_commit_seq: 11,
+        },
+        ok: true,
+        outcome_digest: digest(0x11),
+        commit_seq: 14,
+    };
+    assert_eq!(ledger.generation(1).unwrap().outcome(), Some(exp));
     assert_eq!(ledger.prior_confirmed_successes(), vec![1]);
+    assert_eq!(ledger.head_projection().outcome, None);
+    assert_eq!(ledger.apply(&late), Ok(ApplyStatus::IdempotentDuplicate));
     assert_eq!(
-        ledger.apply(&first(OutboxRecordKind::Consumed { commit_seq: 15 })),
-        Err(OutboxLedgerRefusal::StaleGeneration)
+        ledger.apply(&first(outcome(proof, false, 0x22, 15))),
+        Err(Refusal::OutcomeDiverged)
     );
     let mut full = history.to_vec();
     full.push(late);
@@ -156,8 +140,8 @@ fn old_outcome_attaches_only_to_its_original_dispatch() {
 #[test]
 fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
     let op = op_key("restore");
-    let first = |kind| record(op, 1, kind);
-    let consumed = |commit_seq| first(OutboxRecordKind::Consumed { commit_seq });
+    let first = |kind| rec(op, 1, kind);
+    let consumed = |commit_seq| first(Kind::Consumed { commit_seq });
     let proof = DispatchProof {
         operation: op,
         generation: 1,
@@ -165,16 +149,18 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
     };
     let confirmed = confirm(true, 0xfe);
     let reissue = Decision::AuthorizeReissue { next_generation: 3 };
-    let fence = first(OutboxRecordKind::RestoreFenced { commit_seq: 4 });
-    for (dedup, pre_restore) in [
+    let fence = first(Kind::RestoreFenced { commit_seq: 4 });
+    for (dedup, pre) in [
         (Dedup::OperationKeyIdempotent, outcome(proof, true, 0xfe, 3)),
         (Dedup::None, reconcile(confirmed, 3)),
         (Dedup::None, reconcile(reissue, 3)),
     ] {
         let mut ledger = OperationLedger::replay(&[
-            request(op, 1, 0xaa, dedup, 1),
-            first(dispatched(2)),
-            first(pre_restore),
+            req(op, 1, 0xaa, dedup, 1),
+            first(Kind::Dispatched {
+                claim_commit_seq: 2,
+            }),
+            first(pre),
             fence,
         ])
         .unwrap();
@@ -183,16 +169,21 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
             OutboxState::ReconciliationRequired { fenced_at: 1 }
         );
         assert_eq!(ledger.head_projection().outcome, None);
-        if matches!(pre_restore, OutboxRecordKind::Outcome { .. }) {
+        if matches!(pre, Kind::Outcome { .. }) {
             assert_applies(
                 &mut ledger,
                 &[
-                    (first(dispatched(5)), FENCED),
+                    (
+                        first(Kind::Dispatched {
+                            claim_commit_seq: 5,
+                        }),
+                        FENCED,
+                    ),
                     (consumed(5), FENCED),
-                    (request(op, 2, 0xaa, dedup, 5), FENCED),
+                    (req(op, 2, 0xaa, dedup, 5), FENCED),
                     (
                         first(reconcile(confirm(false, 0), 6)),
-                        Err(OutboxLedgerRefusal::OutcomeDiverged),
+                        Err(Refusal::OutcomeDiverged),
                     ),
                     (first(reconcile(confirmed, 6)), APPLIED),
                 ],
@@ -204,11 +195,11 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
                 }
             );
             assert_eq!(ledger.head_projection().state, OutboxState::Succeeded);
-        } else if let OutboxRecordKind::Reconciliation { decision, .. } = pre_restore {
+        } else if let Kind::Reconciliation { decision, .. } = pre {
             assert_eq!(ledger.apply(&first(reconcile(decision, 3))), FENCED);
             if decision == reissue {
                 assert_eq!(ledger.authorized_reissue(), None);
-                assert_eq!(ledger.apply(&request(op, 3, 0xaa, dedup, 5)), FENCED);
+                assert_eq!(ledger.apply(&req(op, 3, 0xaa, dedup, 5)), FENCED);
                 continue;
             }
             assert_applies(
@@ -219,7 +210,7 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
                 ],
             );
         } else {
-            panic!("unexpected evidence fixture: {pre_restore:?}");
+            panic!("unexpected evidence fixture: {pre:?}");
         }
         assert_eq!(ledger.apply(&consumed(7)), APPLIED);
         assert_eq!(
@@ -229,144 +220,180 @@ fn restore_fences_dispatch_outcomes_and_pre_restore_authorizations() {
     }
 }
 
-fn bfs_candidates(op: OperationKey) -> Vec<OutboxRecord> {
-    let mut records = Vec::new();
-    for generation in 0..=2_u64 {
-        for payload in [1, 2] {
-            for dedup in [Dedup::None, Dedup::OperationKeyIdempotent] {
-                records.push(request(op, generation, payload, dedup, 10));
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LedgerWorld(OperationLedger, bool);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::hash::Hash for LedgerWorld {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        serde_json::to_string(&self.0)
+            .unwrap_or_default()
+            .hash(state);
+        self.1.hash(state);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct OperationLedgerModel {
+    op: OperationKey,
+    candidates: Vec<OutboxRecord>,
+    inject_fence_bypass: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl stateright::Model for OperationLedgerModel {
+    type State = LedgerWorld;
+    type Action = OutboxRecord;
+    fn init_states(&self) -> Vec<Self::State> {
+        OperationLedger::start(&req(self.op, 0, 1, Dedup::None, 1))
+            .into_iter()
+            .map(|l| LedgerWorld(l, false))
+            .collect()
+    }
+    fn actions(&self, _state: &Self::State, actions: &mut Vec<Self::Action>) {
+        actions.extend(self.candidates.iter().copied());
+    }
+    fn next_state(&self, world: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let cur = &world.0;
+        let behind = matches!(action.kind, Kind::Dispatched { .. })
+            && cur.fence().is_some_and(|f| action.generation <= f);
+        if self.inject_fence_bypass && behind {
+            return Some(LedgerWorld(cur.clone(), true));
+        }
+        let mut next = cur.clone();
+        if next.apply(&action) != APPLIED {
+            assert_eq!(next, *cur);
+            return None;
+        }
+        assert!(next.active_generation() >= cur.active_generation());
+        for g in 0..=2 {
+            if let Some(old) = cur.generation(g) {
+                let new = next.generation(g).unwrap_or_else(|| unreachable!());
+                assert_eq!(
+                    (new.payload_digest, new.dedup_contract),
+                    (old.payload_digest, old.dedup_contract)
+                );
+                assert!(old.dispatch().is_none_or(|p| new.dispatch() == Some(p)));
+                assert!(old.outcome().is_none_or(|o| new.outcome() == Some(o)));
+                assert!(
+                    old.consumed_commit_seq()
+                        .is_none_or(|s| new.consumed_commit_seq() == Some(s))
+                );
             }
         }
-        let claim_commit_seq = generation.saturating_add(100);
+        if matches!(action.kind, Kind::Dispatched { .. }) {
+            assert!(cur.fence().is_none_or(|f| action.generation > f));
+            assert!(
+                cur.generation(action.generation)
+                    .is_some_and(|e| e.dispatch().is_none())
+            );
+        }
+        if matches!(action.kind, Kind::Requested { .. })
+            && action.generation > cur.active_generation()
+            && cur.active().is_ambiguous_dispatch()
+            && cur.active().dedup_contract == Dedup::None
+        {
+            assert_eq!(
+                cur.authorized_reissue(),
+                Some(ReissueAuthorization {
+                    from_generation: cur.active_generation(),
+                    next_generation: action.generation,
+                })
+            );
+        }
+        if matches!(next.compensation(), Some(CompensationStatus::Pending { attempts, .. }) if attempts > 1)
+        {
+            return None;
+        }
+        Some(LedgerWorld(next, world.1 || behind))
+    }
+    fn properties(&self) -> Vec<stateright::Property<Self>> {
+        use stateright::Property as P;
+        vec![
+            P::always("never-dispatch-behind-fence", |_, s: &Self::State| !s.1),
+            P::sometimes("reaches-reissue", |_, s: &Self::State| {
+                s.0.active_generation() > 0
+            }),
+            P::sometimes("reaches-prior-late-outcome", |_, s: &Self::State| {
+                s.0.prior_generations()
+                    .values()
+                    .any(|g| g.outcome().is_some())
+            }),
+            P::sometimes("reaches-compensated", |_, s: &Self::State| {
+                matches!(
+                    s.0.compensation(),
+                    Some(CompensationStatus::Compensated { .. })
+                )
+            }),
+            P::sometimes("reaches-consumed", |_, s: &Self::State| {
+                s.0.active().consumed_commit_seq().is_some()
+            }),
+        ]
+    }
+}
+
+/// Exhaustive Stateright BFS over `OperationLedger` across generations 0..=2,
+/// verifying step invariants, safety laws, named reachability scenarios, and
+/// a negative fence-bypass check.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stateright_operation_ledger_verifies_invariants_reachability_and_fence_bypass() {
+    use stateright::{Checker, Model};
+    let op = op_key("bfs/1");
+    let mut candidates = Vec::new();
+    for g in 0..=2_u64 {
+        for p in [1, 2] {
+            for d in [Dedup::None, Dedup::OperationKeyIdempotent] {
+                candidates.push(req(op, g, p, d, 10));
+            }
+        }
+        let seq = g.saturating_add(100);
         let proof = DispatchProof {
             operation: op,
-            generation,
-            claim_commit_seq,
+            generation: g,
+            claim_commit_seq: seq,
         };
-        let mut kinds = vec![dispatched(claim_commit_seq)];
-        for (ok, byte) in [(false, 0xa1), (true, 0xa2)] {
+        let mut kinds = vec![
+            Kind::Dispatched {
+                claim_commit_seq: seq,
+            },
+            Kind::CrashObserved,
+            Kind::RestoreFenced { commit_seq: 25 },
+            reconcile(Decision::RequireCompensation, 36),
+            Kind::Consumed { commit_seq: 50 },
+        ];
+        for (ok, b) in [(false, 0xa1), (true, 0xa2)] {
             kinds.extend([
-                outcome(proof, ok, byte, 20),
-                reconcile(confirm(ok, byte), 30),
-                OutboxRecordKind::Compensation { ok, commit_seq: 40 },
+                outcome(proof, ok, b, 20),
+                reconcile(confirm(ok, b), 30),
+                Kind::Compensation { ok, commit_seq: 40 },
             ]);
         }
-        kinds.extend([
-            OutboxRecordKind::CrashObserved,
-            OutboxRecordKind::RestoreFenced { commit_seq: 25 },
-        ]);
-        if generation < 2 {
+        if g < 2 {
             kinds.push(reconcile(
                 Decision::AuthorizeReissue {
-                    next_generation: generation.saturating_add(1),
+                    next_generation: g.saturating_add(1),
                 },
                 35,
             ));
         }
-        kinds.extend([
-            reconcile(Decision::RequireCompensation, 36),
-            OutboxRecordKind::Consumed { commit_seq: 50 },
-        ]);
-        records.extend(kinds.into_iter().map(|kind| record(op, generation, kind)));
+        candidates.extend(kinds.into_iter().map(|kind| rec(op, g, kind)));
     }
-    records
-}
-
-#[expect(
-    clippy::panic,
-    reason = "an absent generation violates the tested invariant"
-)]
-fn assert_step_invariants(
-    current: &OperationLedger,
-    next: &OperationLedger,
-    operation: &OutboxRecord,
-) {
-    assert!(next.active_generation() >= current.active_generation());
-    for generation in 0..=2 {
-        let Some(old) = current.generation(generation) else {
-            continue;
-        };
-        let Some(new) = next.generation(generation) else {
-            panic!("generation {generation} disappeared")
-        };
-        assert_eq!(
-            (new.payload_digest, new.dedup_contract),
-            (old.payload_digest, old.dedup_contract)
-        );
-        assert!(
-            old.dispatch()
-                .is_none_or(|proof| new.dispatch() == Some(proof))
-        );
-        assert!(
-            old.outcome()
-                .is_none_or(|outcome| new.outcome() == Some(outcome))
-        );
-        assert!(
-            old.consumed_commit_seq()
-                .is_none_or(|seq| new.consumed_commit_seq() == Some(seq))
-        );
-    }
-    if matches!(operation.kind, OutboxRecordKind::Dispatched { .. }) {
-        assert!(
-            current
-                .fence()
-                .is_none_or(|fence| operation.generation > fence)
-        );
-        assert!(
-            current
-                .generation(operation.generation)
-                .is_some_and(|entry| entry.dispatch().is_none())
-        );
-    }
-    if matches!(operation.kind, OutboxRecordKind::Requested { .. })
-        && operation.generation > current.active_generation()
-        && current.active().is_ambiguous_dispatch()
-        && current.active().dedup_contract == Dedup::None
-    {
-        assert_eq!(
-            current.authorized_reissue(),
-            Some(ReissueAuthorization {
-                from_generation: current.active_generation(),
-                next_generation: operation.generation,
-            })
-        );
-    }
-}
-
-/// Bounded BFS over reachable `OperationLedger` states across generations
-/// 0..=2 verifying monotonicity, write-once immutability, fence enforcement,
-/// and ambiguous-dispatch reconciliation gating.
-#[test]
-fn bounded_bfs_preserves_all_immutable_generation_invariants() {
-    let op = op_key("bfs/1");
-    let start = OperationLedger::start(&request(op, 0, 1, Dedup::None, 1)).unwrap();
-    let candidates = bfs_candidates(op);
-    let key_of = |ledger: &OperationLedger| serde_json::to_string(ledger).unwrap();
-    let mut seen: BTreeSet<String> = BTreeSet::from([key_of(&start)]);
-    let mut queue: VecDeque<OperationLedger> = VecDeque::from([start]);
-    let mut explored = 0_usize;
-
-    while let Some(current) = queue.pop_front() {
-        explored = explored.saturating_add(1);
-        for record in &candidates {
-            let mut next = current.clone();
-            match next.apply(record) {
-                Err(_) | Ok(ApplyStatus::IdempotentDuplicate) => assert_eq!(next, current),
-                Ok(ApplyStatus::Applied) => {
-                    assert_step_invariants(&current, &next, record);
-                    let under_cap = !matches!(
-                        next.compensation(),
-                        Some(CompensationStatus::Pending { attempts, .. }) if attempts > 2
-                    );
-                    if under_cap && seen.len() < 400 && seen.insert(key_of(&next)) {
-                        queue.push_back(next);
-                    }
-                }
-            }
+    let run = |inject_fence_bypass| {
+        OperationLedgerModel {
+            op,
+            candidates: candidates.clone(),
+            inject_fence_bypass,
         }
-    }
-    assert!(
-        explored >= 50,
-        "expected >= 50 explored states, got {explored}"
-    );
+        .checker()
+        .threads(1)
+        .target_state_count(600)
+        .spawn_bfs()
+        .join()
+    };
+    let checker = run(false);
+    assert!(checker.unique_state_count() >= 50);
+    checker.assert_properties();
+    assert!(run(true).discovery("never-dispatch-behind-fence").is_some());
 }

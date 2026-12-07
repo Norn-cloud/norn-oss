@@ -585,63 +585,59 @@ impl<'de> Deserialize<'de> for OperationKey {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::collections::{BTreeSet, VecDeque};
 
     use super::*;
 
     const GENERATIONS: [u64; 5] = [0, 1, 2, 3, u64::MAX];
 
     fn states() -> Vec<OutboxState> {
-        let mut states = vec![
-            OutboxState::Requested,
-            OutboxState::Succeeded,
-            OutboxState::Failed,
-            OutboxState::Compensated,
-        ];
-        for generation in GENERATIONS {
-            states.push(OutboxState::Dispatched { generation });
-            states.push(OutboxState::OutcomeUnknown { generation });
-            states.push(OutboxState::ReconciliationRequired {
-                fenced_at: generation,
-            });
-            states.push(OutboxState::Consumed {
-                commit_seq: generation,
-            });
+        use OutboxState as S;
+        let mut states = vec![S::Requested, S::Succeeded, S::Failed, S::Compensated];
+        for g in GENERATIONS {
+            states.extend([
+                S::Dispatched { generation: g },
+                S::OutcomeUnknown { generation: g },
+                S::ReconciliationRequired { fenced_at: g },
+                S::Consumed { commit_seq: g },
+            ]);
         }
-        for attempts in [0, 1, u32::MAX] {
-            states.push(OutboxState::CompensationPending { attempts });
-        }
+        states.extend([0, 1, u32::MAX].map(|attempts| S::CompensationPending { attempts }));
         states
     }
 
     fn events() -> Vec<OutboxEvent> {
-        let mut events = vec![OutboxEvent::CrashSeen];
-        for ok in [false, true] {
-            events.push(OutboxEvent::Compensation { ok });
-        }
-        for generation in GENERATIONS {
-            for flag in [false, true] {
-                events.push(OutboxEvent::Reissue {
-                    generation,
-                    same_payload: flag,
-                });
-                events.push(OutboxEvent::Result {
-                    generation,
-                    ok: flag,
-                });
-                events.push(OutboxEvent::Resolved {
-                    generation,
-                    ok: flag,
-                });
+        use OutboxEvent as E;
+        let mut events = vec![
+            E::CrashSeen,
+            E::Compensation { ok: false },
+            E::Compensation { ok: true },
+        ];
+        for g in GENERATIONS {
+            for f in [false, true] {
+                events.extend([
+                    E::Reissue {
+                        generation: g,
+                        same_payload: f,
+                    },
+                    E::Result {
+                        generation: g,
+                        ok: f,
+                    },
+                    E::Resolved {
+                        generation: g,
+                        ok: f,
+                    },
+                ]);
             }
-            events.push(OutboxEvent::Claim { generation });
-            events.push(OutboxEvent::Restored {
-                generation_at_restore: generation,
-            });
-            events.push(OutboxEvent::Reconciled { generation });
-            events.push(OutboxEvent::Consume {
-                commit_seq: generation,
-            });
+            events.extend([
+                E::Claim { generation: g },
+                E::Restored {
+                    generation_at_restore: g,
+                },
+                E::Reconciled { generation: g },
+                E::Consume { commit_seq: g },
+            ]);
         }
         events
     }
@@ -705,11 +701,6 @@ mod tests {
         );
     }
 
-    fn bump(outcomes: &mut BTreeMap<&'static str, usize>, key: &'static str) {
-        let count = outcomes.entry(key).or_default();
-        *count = count.saturating_add(1);
-    }
-
     /// What the exploration tracks beside the row: the generations a claim
     /// succeeded at and the highest generation a restore fenced.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -749,11 +740,10 @@ mod tests {
         };
         let mut seen = BTreeSet::from([start.clone()]);
         let mut queue = VecDeque::from([start]);
-        let mut outcomes: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut claimed_count = 0_usize;
         while let Some(world) = queue.pop_front() {
             for event in &bounded {
                 let Ok((state, generation)) = step(world.state, world.generation, *event) else {
-                    bump(&mut outcomes, "refused");
                     continue;
                 };
                 let mut next = World {
@@ -762,53 +752,31 @@ mod tests {
                     claimed: world.claimed.clone(),
                     fence: world.fence,
                 };
-                if let OutboxEvent::Claim {
-                    generation: claimed,
-                } = *event
-                {
-                    assert!(
-                        next.claimed.insert(claimed),
-                        "generation {claimed} claimed twice from {world:?}"
-                    );
-                    assert!(
-                        world.fence.is_none_or(|fence| claimed > fence),
-                        "claim at {claimed} behind fence {:?}",
-                        world.fence
-                    );
-                    bump(&mut outcomes, "claimed");
+                if let OutboxEvent::Claim { generation: g } = *event {
+                    assert!(next.claimed.insert(g), "gen {g} claimed twice");
+                    assert!(world.fence.is_none_or(|f| g > f), "claim {g} behind fence");
+                    claimed_count = claimed_count.saturating_add(1);
                 }
                 if let OutboxEvent::Restored {
-                    generation_at_restore,
+                    generation_at_restore: g,
                 } = *event
                 {
-                    next.fence = Some(next.fence.map_or(generation_at_restore, |fence| {
-                        fence.max(generation_at_restore)
-                    }));
+                    next.fence = Some(next.fence.map_or(g, |f| f.max(g)));
                 }
-                if next.state == OutboxState::Requested {
-                    assert!(
-                        !next.claimed.contains(&next.generation),
-                        "claimed generation {} returned to Requested",
-                        next.generation
-                    );
-                }
-                let bounded_attempts = !matches!(
-                    next.state,
-                    OutboxState::CompensationPending { attempts } if attempts > 3
+                assert!(
+                    next.state != OutboxState::Requested
+                        || !next.claimed.contains(&next.generation)
                 );
-                if bounded_attempts && seen.insert(next.clone()) {
+                let capped = matches!(next.state, OutboxState::CompensationPending { attempts } if attempts > 3);
+                if !capped && seen.insert(next.clone()) {
                     queue.push_back(next);
                 }
             }
         }
-        assert!(outcomes.get("claimed").copied().unwrap_or(0) > 0);
+        assert!(claimed_count > 0 && seen.iter().any(|w| w.state == OutboxState::Compensated));
         assert!(
             seen.iter()
-                .any(|world| world.state == OutboxState::Compensated)
-        );
-        assert!(
-            seen.iter()
-                .any(|world| matches!(world.state, OutboxState::Consumed { .. }))
+                .any(|w| matches!(w.state, OutboxState::Consumed { .. }))
         );
     }
 
@@ -816,23 +784,20 @@ mod tests {
     fn the_operation_key_ignores_generation_and_separates_cells_and_commands() {
         let cell = CellId::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
         let other = CellId::try_from("fedcba9876543210fedcba9876543210".to_owned()).unwrap();
-        let command = CommandId("charge/42".to_owned());
-        let key = OperationKey::derive(&cell, &command).unwrap();
-        assert_eq!(key, OperationKey::derive(&cell, &command).unwrap());
-        assert_ne!(key, OperationKey::derive(&other, &command).unwrap());
+        let cmd = CommandId("charge/42".to_owned());
+        let key = OperationKey::derive(&cell, &cmd).unwrap();
+        assert_eq!(key, OperationKey::derive(&cell, &cmd).unwrap());
+        assert_ne!(key, OperationKey::derive(&other, &cmd).unwrap());
         assert_ne!(
             key,
             OperationKey::derive(&cell, &CommandId("charge/43".to_owned())).unwrap()
         );
-        assert_eq!(OperationKey::from_hex(&key.to_hex()), Some(key));
-        assert_eq!(key.to_hex().len(), 64);
-        for bad in [
-            String::new(),
-            "00".to_owned(),
-            "g".repeat(64),
-            "A".repeat(64),
-        ] {
-            assert_eq!(OperationKey::from_hex(&bad), None, "{bad:?}");
+        assert_eq!(
+            (OperationKey::from_hex(&key.to_hex()), key.to_hex().len()),
+            (Some(key), 64)
+        );
+        for bad in ["", "00", &"g".repeat(64), &"A".repeat(64)] {
+            assert_eq!(OperationKey::from_hex(bad), None, "{bad:?}");
         }
     }
 }

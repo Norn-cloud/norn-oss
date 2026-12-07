@@ -500,6 +500,10 @@ impl<E: SqlEngine> CellStore<E> {
     }
 
     /// Record `outcome` as the head command's result when it has none.
+    ///
+    /// An exact duplicate outcome for an already-settled head returns
+    /// `Ok(false)` without rewriting projections; a conflicting outcome fails
+    /// closed with `OutboxLedgerRefusal::OutcomeDiverged`.
     pub(crate) fn record_head_result(
         &self,
         command_id: &str,
@@ -511,9 +515,7 @@ impl<E: SqlEngine> CellStore<E> {
                 .with_source_disputes(&self.source_disputes)
                 .head_command()?
                 .filter(|head| {
-                    head.command.command_id == command_id
-                        && head.command.generation == generation
-                        && head.result.is_none()
+                    head.command.command_id == command_id && head.command.generation == generation
                 })
             else {
                 return Ok(false);
@@ -576,11 +578,15 @@ impl<E: SqlEngine> CellStore<E> {
         generation: u64,
         outcome: &Value,
     ) -> Result<bool, CellError> {
-        let _status = crate::outbox_ledger::record_active_outcome(
+        match crate::outbox_ledger::record_active_outcome(
             &self.conn, command_id, generation, outcome,
-        )?;
-        self.project_result(head, command_id, generation, outcome)?;
-        Ok(true)
+        )? {
+            norn_kernel::world::outbox_ledger::ApplyStatus::Applied => {
+                self.project_result(head, command_id, generation, outcome)?;
+                Ok(true)
+            }
+            norn_kernel::world::outbox_ledger::ApplyStatus::IdempotentDuplicate => Ok(false),
+        }
     }
 
     /// Project an already-admitted active-head `outcome` onto `_norn_outbox` and `_norn_run`.

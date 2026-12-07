@@ -411,6 +411,49 @@ fn extract_state_machines_from_file(
     Ok(())
 }
 
+fn is_outbox_sql_write(lit: &str) -> bool {
+    let targets_outbox = lit.contains("_norn_outbox") || lit.contains("{OUTBOX}");
+    if !targets_outbox {
+        return false;
+    }
+    let upper = lit.to_ascii_uppercase();
+    upper.contains("UPDATE ") || upper.contains("INSERT ") || upper.contains("DELETE ")
+}
+
+struct OutboxSqlVisitor {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for OutboxSqlVisitor {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !self.found && node_is_production(item) {
+            visit::visit_item(self, item);
+        }
+    }
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        if !self.found && is_outbox_sql_write(&node.value()) {
+            self.found = true;
+        }
+    }
+}
+
+fn extract_outbox_sql_writes_from_file(
+    rel_path: &str,
+    source: &str,
+    storage: &mut InMemoryStorage,
+) -> Result<(), String> {
+    if !source.contains("_norn_outbox") && !source.contains("{OUTBOX}") {
+        return Ok(());
+    }
+    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
+    let mut visitor = OutboxSqlVisitor { found: false };
+    visitor.visit_file(&file);
+    if visitor.found {
+        storage.insert("outbox_sql_write", vec![Value::string(rel_path)]);
+    }
+    Ok(())
+}
+
 fn load_state_machine_facts(root: &Path, storage: &mut InMemoryStorage) -> Result<(), String> {
     let crates_dir = root.join("crates");
     for entry in WalkDir::new(&crates_dir).into_iter().filter_map(Result::ok) {
@@ -427,6 +470,7 @@ fn load_state_machine_facts(root: &Path, storage: &mut InMemoryStorage) -> Resul
         }
         let source = read(path)?;
         extract_state_machines_from_file(&rel_str, &source, storage)?;
+        extract_outbox_sql_writes_from_file(&rel_str, &source, storage)?;
     }
     Ok(())
 }
@@ -446,6 +490,7 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-undeclared-dep" => "datalog-undeclared-dep",
         "datalog-sm-unreachable" => "datalog-sm-unreachable",
         "datalog-sm-deadlock" => "datalog-sm-deadlock",
+        "datalog-outbox-write-boundary" => "datalog-outbox-write-boundary",
         _ => "datalog-law-violation",
     }
 }
