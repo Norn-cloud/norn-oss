@@ -156,3 +156,41 @@ sm_reachable(M, To) :- sm_reachable(M, From), sm_edge(M, From, To).
 sm_has_exit(M, From) :- sm_edge(M, From, _).
 sm_deadlocked(M, S) :- sm_reachable(M, S), !sm_terminal(M, S), !sm_has_exit(M, S).
 """
+
+[[datalog_law]]
+id = "no-ambient-env"
+rule = "datalog-ambient-env"
+predicate = "unauthorized_env_read"
+statement = "Production Rust modules outside designated CLI/binary/config entry points must not read ambient environment variables via std::env::var*."
+program = """
+allowed_env_reader("crates/norn-api/src/bin/norn-upload-worker.rs").
+allowed_env_reader("crates/norn-cell-do/src/connections/mod.rs").
+allowed_env_reader("crates/norn-cell-do/src/dev.rs").
+allowed_env_reader("crates/norn-cell-do/src/olapd.rs").
+allowed_env_reader("crates/norn-cell-rivet/src/bin/norn-cell-rivet.rs").
+allowed_env_reader("crates/norn-cell-rivet/src/config.rs").
+allowed_env_reader("crates/norn-cell-rivet/src/fork.rs").
+allowed_env_reader("crates/norn-cli/src/cache.rs").
+allowed_env_reader("crates/norn-cli/src/cell.rs").
+allowed_env_reader("crates/norn-cli/src/cli_contract.rs").
+allowed_env_reader("crates/norn-cli/src/intake_cmd.rs").
+allowed_env_reader("crates/norn-cli/src/intelligence_cmd.rs").
+allowed_env_reader("crates/norn-cli/src/local/dev_auth.rs").
+allowed_env_reader("crates/norn-cli/src/pack_lock/upstream.rs").
+allowed_env_reader("crates/norn-cli/src/remote.rs").
+allowed_env_reader("crates/norn-cli/src/source.rs").
+allowed_env_reader("crates/norn-testkit/src/runner.rs").
+unauthorized_env_read(File) :- ambient_env_read(File), !allowed_env_reader(File).
+"""
+
+[[datalog_law]]
+id = "unused-crate-dep"
+rule = "datalog-unused-dep"
+predicate = "unused_crate_dep"
+statement = "Every direct [dependencies] entry in crates/*/Cargo.toml must be referenced in that crate's production sources or build.rs."
+program = """
+dep_lib_alias("hegeltest", "hegel").
+crate_dep_used(C, D) :- crate_ident_ref(C, D).
+crate_dep_used(C, D) :- dep_lib_alias(D, Alias), crate_ident_ref(C, Alias).
+unused_crate_dep(C, D) :- crate_normal_dep(C, D), !crate_dep_used(C, D).
+"""

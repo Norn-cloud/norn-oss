@@ -10,7 +10,6 @@ description = "Cloudflare AI Gateway multimodal WhatsApp group intake with membe
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-authz = { path = "../norn-authz" }
-norn-canonical = { path = "../norn-canonical" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
