@@ -112,6 +112,16 @@ tasks:
       - "rust:duckdb"
     options:
       cache: false
+  docs:
+    command: "noop"
+    deps:
+      - "rust:doc"
+      - "guard:doc"
+      - "rust:doctest"
+      - "guard:doctest"
+    options:
+      cache: false
+      runDepsInParallel: true
   checks:
     command: "noop"
     deps:
@@ -120,10 +130,6 @@ tasks:
       - "~:clients"
       - "rust:clippy"
       - "guard:clippy"
-      - "rust:doc"
-      - "guard:doc"
-      - "rust:doctest"
-      - "guard:doctest"
       - "wasm:target"
     options:
       cache: false

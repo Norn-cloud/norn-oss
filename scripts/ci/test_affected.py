@@ -52,10 +52,12 @@ TASKS = {
     },
     "rust": {"format": task(), "shared": task(), **{name.split(":")[1]: task() for name in affected.CRATE_SCOPED}},
     "sdk": {"test": task()},
+    "wasm": {"target": task()},
 }
 TASKS["scripts"]["native-1"] = task("rust:tests-1")
 TASKS["scripts"]["native-2"] = task("rust:tests-2", "rust:features")
-TASKS["scripts"]["checks"] = task("rust:clippy", "rust:doc", "rust:doctest")
+TASKS["scripts"]["checks"] = task("rust:clippy", "wasm:target")
+TASKS["scripts"]["docs"] = task("rust:doc", "rust:doctest")
 TASKS["rust"]["features"] = task()
 
 
@@ -92,6 +94,7 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(plan.targets("native-1"), ["scripts:native-1"])
         self.assertEqual(plan.targets("native-2"), ["scripts:native-2"])
         self.assertEqual(plan.targets("checks"), ["scripts:checks"])
+        self.assertEqual(plan.targets("docs"), ["scripts:docs"])
         self.assertIsNone(plan.crates())
 
     def test_an_unrelated_change_runs_only_the_guards(self):
@@ -99,14 +102,16 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards"])
         self.assertEqual(plan.targets("native-2"), [])
         self.assertEqual(plan.targets("checks"), [])
+        self.assertEqual(plan.targets("docs"), [])
         self.assertEqual(plan.groups(), [])
         self.assertEqual(plan.crates(), [])
 
     def test_a_crate_change_reaches_its_dependents_and_dev_dependents(self):
-        plan = self.plan(["rust:tests-1", "rust:doctest", "rust:format"], ["mid"])
+        plan = self.plan(["rust:tests-1", "rust:clippy", "rust:doctest", "rust:format"], ["mid"])
         self.assertEqual(plan.crates(), ["pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(plan.targets("native-1"), ["rust:tests-1"])
-        self.assertEqual(plan.targets("checks"), ["rust:doctest"])
+        self.assertEqual(plan.targets("checks"), ["rust:clippy"])
+        self.assertEqual(plan.targets("docs"), ["rust:doctest"])
         self.assertEqual(plan.targets("core"), ["scripts:secrets", "scripts:guards", "rust:format"])
         self.assertEqual(self.plan(["rust:tests-1"], ["base"]).crates(), ["pkg-base", "pkg-leaf", "pkg-mid", "pkg-tester"])
         self.assertEqual(self.plan(["rust:tests-1"], ["leaf"]).crates(), ["pkg-leaf"])
@@ -134,15 +139,16 @@ class AffectedTests(unittest.TestCase):
             affected.Plan(tasks, self.projects, set(), set(), root=self.root).crates()
 
     def test_crate_scoped_tasks_skip_when_no_crate_is_selected(self):
-        plan = self.plan(["rust:tests-1", "rust:doctest", "rust:features"], [])
+        plan = self.plan(["rust:tests-1", "rust:clippy", "rust:doctest", "rust:features"], [])
         self.assertEqual(plan.targets("native-1"), [])
         self.assertEqual(plan.targets("native-2"), ["rust:features"])
         self.assertEqual(plan.targets("checks"), [])
+        self.assertEqual(plan.targets("docs"), [])
 
     def test_checks_keep_moon_order_when_only_some_tasks_are_affected(self):
-        plan = self.plan(["rust:doctest", "rust:clippy"], ["base"])
+        plan = self.plan(["wasm:target", "rust:clippy"], ["base"])
         self.assertEqual(plan.groups(), ["checks"])
-        self.assertEqual(plan.targets("checks"), ["rust:clippy", "rust:doctest"])
+        self.assertEqual(plan.targets("checks"), ["rust:clippy", "wasm:target"])
 
     def test_a_task_without_file_inputs_always_runs(self):
         tasks = {**TASKS, "sdk": {"test": task(files=False)}}
@@ -238,6 +244,21 @@ class WorkflowTests(unittest.TestCase):
         inputs = root_moon["tasks"]["features"]["inputs"]
         self.assertIn("$NORN_CI_FEATURES_MODE", inputs)
         self.assertIn("$GITHUB_EVENT_NAME", inputs)
+
+    def test_docs_and_full_features_run_in_nightly_not_pr_checks(self):
+        scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
+        checks_deps = scripts_tasks["checks"]["deps"]
+        for target in ("rust:clippy", "guard:clippy", "wasm:target", "wasm:parity", "authoring:test", "~:clients"):
+            self.assertIn(target, checks_deps)
+        for target in ("rust:doc", "guard:doc", "rust:doctest", "guard:doctest"):
+            self.assertNotIn(target, checks_deps)
+        self.assertEqual(scripts_tasks["docs"]["deps"], ["rust:doc", "guard:doc", "rust:doctest", "guard:doctest"])
+        self.assertIn("docs", affected.EXPLICIT_GROUPS)
+        self.assertNotIn("docs", affected.GROUPS)
+        self.assertEqual(self.jobs["test"]["env"]["NORN_CI_FEATURES_MODE"], "pr")
+        nightly = yaml.safe_load((affected.REPO / ".github/workflows/nightly.yml").read_text(encoding="utf-8"))["jobs"]
+        self.assertIn("docs", nightly["group"]["strategy"]["matrix"]["task"])
+        self.assertEqual(nightly["group"]["env"]["NORN_CI_FEATURES_MODE"], "full")
 
     def test_native_1_runs_runnable_status_after_tests_1(self):
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
