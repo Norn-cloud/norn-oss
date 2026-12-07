@@ -19,10 +19,10 @@
   },
   "devDependencies": {
     "@effect/language-service": "0.87.5",
-    "@types/bun": "1.4.2",
-    "effect": "4.2.0",
+    "@types/bun": "1.4.5",
+    "effect": "4.2.1",
     "openapi-typescript": "7.13.0",
-    "tsrs": "7.1.0-beta.tsrs9",
+    "tsrs": "7.1.0-rc.1",
     "typescript": "6.0.3"
   },
   "sideEffects": false,
