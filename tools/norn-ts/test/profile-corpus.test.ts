@@ -6,7 +6,13 @@ import { TOOL_ROOT, loadProfile } from "../src/profile.ts"
 const LICENSES = new Set(["MIT", "Apache-2.0"])
 const profile = loadProfile()
 
-type HostPlatform = { platform: string; arch: string }
+type HostPlatform = { platform: string; arch: string; libc?: string | undefined }
+
+function detectHostLibc(): string | undefined {
+  if (process.platform !== "linux") return undefined
+  const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+  return report?.header?.glibcVersionRuntime ? "glibc" : "musl"
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -108,7 +114,9 @@ function classifyLockPackages(
     const segments = splitLockKey(key)
     const info = entry[2]
     const hostCompatible =
-      matchesPlatformConstraint(info.os, host.platform) && matchesPlatformConstraint(info.cpu, host.arch)
+      matchesPlatformConstraint(info.os, host.platform) &&
+      matchesPlatformConstraint(info.cpu, host.arch) &&
+      (host.libc === undefined || matchesPlatformConstraint(info.libc, host.libc))
     metaByKey.set(key, { segments, info, hostCompatible })
     entries.push({ key, segments })
   }
@@ -206,6 +214,7 @@ describe("pins", () => {
     const { entries, excusableIfAbsent } = classifyLockPackages(Bun.JSONC.parse(lock), {
       platform: process.platform,
       arch: process.arch,
+      libc: detectHostLibc(),
     })
     expect(entries.length).toBeGreaterThan(0)
     for (const { key, segments } of entries) {
