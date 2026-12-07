@@ -94,7 +94,7 @@ fn old_outcome_attaches_only_to_its_original_dispatch() {
         (h.generation, h.state, h.outcome),
         (2, OutboxState::Requested, None)
     );
-    assert!(ledger.prior_confirmed_successes().is_empty());
+    assert_eq!(ledger.prior_confirmed_successes(), Vec::<u64>::new());
 
     let proof = DispatchProof {
         operation: op,
