@@ -71,17 +71,21 @@ mod tests {
 
     #[test]
     fn detects_zen_types_and_external_reexports() {
-        assert_eq!(
-            find_violations("pub mod norn_expr\npub fn norn_expr::eval(x: my_zen_types::V)\n"),
-            Ok(Vec::new())
-        );
-        let dirty = "pub fn norn_expr::bad(v: zen_types::Variable)\npub use other::Thing\n";
-        assert_eq!(
-            find_violations(dirty),
-            Ok(vec![
-                "pub fn norn_expr::bad(v: zen_types::Variable)",
-                "pub use other::Thing"
-            ])
-        );
+        let cases: [(&str, &[&str]); 2] = [
+            (
+                "pub mod norn_expr\npub fn norn_expr::eval(x: my_zen_types::V)\n",
+                &[],
+            ),
+            (
+                "pub fn norn_expr::bad(v: zen_types::Variable)\npub use other::Thing\n",
+                &[
+                    "pub fn norn_expr::bad(v: zen_types::Variable)",
+                    "pub use other::Thing",
+                ],
+            ),
+        ];
+        for (api, expected) in cases {
+            assert_eq!(find_violations(api).as_deref(), Ok(expected));
+        }
     }
 }
