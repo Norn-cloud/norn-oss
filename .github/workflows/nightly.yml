@@ -18,9 +18,9 @@ jobs:
       id-token: write # Exchange GitHub OIDC for read-only remote compiler cache credentials.
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 6
       matrix:
-        task: [core, native-1, native-2, checks, duckdb]
+        task: [core, native-1, native-2, checks, docs, duckdb]
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
@@ -29,11 +29,12 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ format('{0}^', github.sha) }}
       NORN_CI_SCOPE: full
+      NORN_CI_FEATURES_MODE: full
       NORN_CI_TASK: ${{ matrix.task }}
       MOON_CACHE: "off"
     steps:
       - name: Reclaim runner disk space
-        if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || matrix.task == 'duckdb' || matrix.task == 'checks') }}
+        if: ${{ runner.environment == 'github-hosted' && (startsWith(matrix.task, 'native-') || matrix.task == 'duckdb' || matrix.task == 'checks' || matrix.task == 'docs') }}
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet &

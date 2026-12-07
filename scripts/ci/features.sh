@@ -37,35 +37,27 @@ else
   features_mode=full
 fi
 case "$features_mode" in
-  pr|full) ;;
+  pr|ci|full) ;;
   *)
-    echo "NORN_CI_FEATURES_MODE must be pr or full, not '$features_mode'" >&2
+    echo "NORN_CI_FEATURES_MODE must be pr, ci, or full, not '$features_mode'" >&2
     exit 2
     ;;
 esac
 
-if [[ $features_mode == pr && -n ${NORN_CI_BASE:-} ]]; then
-  base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
-  if [[ -n $base_sha ]]; then
-    if [[ $run_canonical == true ]]; then
-      canonical_diff="$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
-        crates/norn-canonical/src/ crates/norn-canonical/Cargo.toml \
-        crates/norn-ir/src/ crates/norn-ir/Cargo.toml \
-        crates/norn-checker/src/ crates/norn-checker/Cargo.toml \
-        crates/norn-ui-checker/src/ crates/norn-ui-checker/Cargo.toml \
-        Cargo.toml Cargo.lock scripts/ci/features.sh)"
-      if [[ -z $canonical_diff ]]; then
-        echo "Canonical feature inputs unchanged on PR; skipping canonical feature matrix"
-        run_canonical=false
-      fi
-    fi
-    if [[ $run_datafusion == true ]]; then
+if [[ $features_mode != full ]]; then
+  if [[ $run_canonical == true ]]; then
+    echo "Skipping non-default canonical feature matrix in ${features_mode} mode (covered in nightly.yml)"
+    run_canonical=false
+  fi
+  if [[ -n ${NORN_CI_BASE:-} && $run_datafusion == true ]]; then
+    base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
+    if [[ -n $base_sha ]]; then
       datafusion_diff="$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
         crates/norn-cell/src/analytics/ crates/norn-cell/Cargo.toml \
         crates/norn-cell-do/src/ crates/norn-cell-do/Cargo.toml \
         Cargo.toml Cargo.lock scripts/ci/features.sh)"
       if [[ -z $datafusion_diff ]]; then
-        echo "DataFusion feature inputs unchanged on PR; skipping datafusion feature matrix"
+        echo "DataFusion feature inputs unchanged; skipping datafusion feature matrix"
         run_datafusion=false
       fi
     fi
@@ -74,18 +66,10 @@ fi
 
 if [[ $run_canonical == true ]]; then
   # Default-feature tests for these crates already run in native-1..2; only run
-  # non-default feature combinations here.
-  if [[ $features_mode == pr ]]; then
-    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical --features norn-canonical/preserve-order-probe
-    cargo check --locked --lib -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
-    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir --lib --features serde_json/arbitrary_precision
-    cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
-    cargo check --locked --lib -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
-  else
-    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
-    "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
-    cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
-  fi
+  # non-default feature combinations here (nightly / full mode).
+  "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-checker -p norn-ui-checker --features norn-canonical/preserve-order-probe
+  "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast -p norn-canonical -p norn-ir -p norn-checker -p norn-ui-checker --features serde_json/arbitrary_precision
+  cargo test --locked --doc -p norn-ir --features serde_json/arbitrary_precision
 fi
 
 if [[ $run_datafusion == true ]]; then
