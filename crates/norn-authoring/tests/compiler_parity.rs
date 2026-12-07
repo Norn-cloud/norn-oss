@@ -613,13 +613,13 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     else {
         return Err(format!("{probe:?}").into());
     };
-    let gov_json = canonical_json(&Value::Array(gov.artifacts.clone()))?;
+    let gov_json = compact_canonical_json(&Value::Array(gov.artifacts.clone()))?;
     for needle in [
-        r#""default":0"#,
+        r#""default":"0""#,
         r#""extends":"demo.Parent""#,
         r#""implements":["demo.Anchor"]"#,
         r#""consumption":"affine""#,
-        r#""fromCaller":["created_by"]"#,
+        r#""expression":"actor.subjectId","field":"created_by","inputRequired":false"#,
         r#""independentOf":["created_by"]"#,
         r#""setFields":{"reviewer":"input.reviewer"}"#,
         r#""artifactId":"demo.Sub.entity""#,
