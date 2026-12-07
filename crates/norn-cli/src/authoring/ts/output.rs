@@ -115,7 +115,7 @@ pub(super) fn retain_question(
     Ok(())
 }
 
-fn has_retained(set: &BTreeSet<String>, id: &str) -> bool {
+fn set_contains_id(set: &BTreeSet<String>, id: &str) -> bool {
     set.contains(id)
 }
 
@@ -152,7 +152,7 @@ pub(super) fn collect_retained_questions(
         let Some(name) = payload.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if has_retained(&already_retained, name) {
+        if set_contains_id(&already_retained, name) {
             continue;
         }
         let doc = RetainedDefinitionDoc {
