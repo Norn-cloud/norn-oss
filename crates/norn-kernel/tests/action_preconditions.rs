@@ -4,7 +4,6 @@
     clippy::panic,
     reason = "integration test fixtures and assertions"
 )]
-
 use crate::support::{
     AllowAll, Cell, HookCell, demo_scope, fk, j, jv, main_turn, new_cell, put_commit, rec,
 };
@@ -20,20 +19,16 @@ use norn_testkit::insta;
 use serde_json::json;
 use std::cell::{Cell as Counter, RefCell};
 use std::convert::Infallible;
-
 const SEASON: &str = "fashion.Season";
 const COLLECTION: &str = "fashion.Collection";
 const GUARD: &str = "len(slice.collections) == 0";
-
 type ActionCommit = CellCommit<FactEvent, JsonObject, JsonObject>;
-
 fn types() -> Vec<ObjectTypeDef> {
     jv(json!([
         {"name": "fashion.Season", "properties": [{"id": "code", "type": {"kind": "text"}}, {"id": "brand", "type": {"kind": "text"}}, {"id": "notes", "type": {"kind": "text"}}, {"id": "active", "type": {"kind": "boolean"}}]},
         {"name": "fashion.Collection", "properties": [{"id": "code", "type": {"kind": "text"}}, {"id": "season_code", "type": {"kind": "text"}}, {"id": "brand", "type": {"kind": "text"}}, {"id": "label", "type": {"kind": "text"}}]}
     ]))
 }
-
 fn action() -> ActionRoot {
     jv(json!({
         "actionId": "fashion.collection.create", "scopeRequired": ["orgId", "environmentId"], "idempotent": true, "ledgered": true,
@@ -46,7 +41,6 @@ fn action() -> ActionRoot {
         "effectProgram": {"kind": "upsert_input_object", "objectKind": "fashion.Collection", "objectIdField": "code", "entityArtifactId": "fashion.Collection.entity", "entityArtifactVersion": "0.1.0", "writeMode": {"kind": "create_only"}}
     }))
 }
-
 fn invocation(action: &ActionRoot) -> ActionCall<'_> {
     ActionCall {
         action,
@@ -62,33 +56,27 @@ fn invocation(action: &ActionRoot) -> ActionCall<'_> {
         trace: None,
     }
 }
-
 fn put(cell: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = cell.load(&key).unwrap().version;
     cell.commit(put_commit(key, expected, values)).unwrap();
 }
-
 fn season(active: bool, brand: &str, notes: usize) -> JsonObject {
     rec(json!({"code":"SS26", "brand":brand, "active":active, "notes":"n".repeat(notes)}))
 }
-
 fn seeded(values: JsonObject) -> Cell {
     let mut host = new_cell();
     put(&mut host, fk(SEASON, "SS26"), values);
     host
 }
-
 fn absent(host: &impl CellHost, ty: &str, key: &str) {
     assert!(!host.load(&fk(ty, key)).expect("fact state").exists());
 }
-
 #[derive(Default)]
 struct ReadPolicy {
     hidden: bool,
     deny_collection: bool,
     type_attempts: Counter<usize>,
 }
-
 impl ActionAuthorizer for ReadPolicy {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
@@ -112,7 +100,6 @@ impl ActionAuthorizer for ReadPolicy {
         Ok(())
     }
 }
-
 #[test]
 fn slice_refusals_are_atomic_and_opaque() {
     let types = types();
@@ -155,7 +142,6 @@ fn slice_refusals_are_atomic_and_opaque() {
         absent(&host, COLLECTION, "C26");
     }
 }
-
 struct RacingCell {
     cell: RefCell<Cell>,
     bounded_race: RefCell<Option<JsonObject>>,
@@ -219,7 +205,6 @@ impl CellHost for RacingCell {
         self.cell.get_mut().publish(receipt)
     }
 }
-
 #[test]
 fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
     let types = types();
@@ -272,7 +257,6 @@ fn stale_versions_tombstones_and_target_alias_refuse_atomically() {
         "fashion.collection.create/create-c26",
     );
 }
-
 #[test]
 fn link_slices_check_bounded_snapshots_and_authorize_only_present_sources() {
     let mut types = types();

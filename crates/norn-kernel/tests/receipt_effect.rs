@@ -5,16 +5,11 @@
     clippy::pedantic,
     reason = "integration-test crate: fixture helpers unwrap and index"
 )]
-
 //! RECEIPT-EFFECT-1: a `fire_transition` with `acceptReceipt` consumes one
 //! authenticated, accepted `FunctionReceipt` and fires the run's resolving
 //! transition in one commit. Replay, a receipt of another run or generation,
 //! and a refused transition each leave the run, its delivery and the ledger
 //! unchanged.
-
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-
 use crate::support::{
     AllowAction as Allow, commit_writes, demo_scope as scope, fact_values, j, main_turn, put_fact,
     rec,
@@ -35,77 +30,37 @@ use norn_kernel::{
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
-
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
-
 const RUN: &str = "flow.DecisionRun";
-
 fn manifest() -> Digest {
     Digest(format!("sha256:{}", "d".repeat(64)))
 }
-
 fn run_types() -> Vec<ObjectTypeDef> {
-    vec![serde_json::from_value(json!({
-        "name": RUN,
-        "identity": [{ "name": "primary", "properties": ["run_id"] }],
-        "properties": [
-            { "id": "run_id", "type": { "kind": "text" } },
-            { "id": "status", "type": { "kind": "enum", "values": [
-                { "value": "started" }, { "value": "awaiting_perform_ask" }, { "value": "decided" }
-            ] }, "default": "started" },
-            { "id": "choice", "type": { "kind": "text" }, "constraints": { "nullable": true } },
-            { "id": "receipt", "type": { "kind": "text" }, "constraints": { "nullable": true } }
-        ],
-        "lifecycles": [{ "property": "status", "initial": ["started"], "terminal": ["decided"],
-            "transitions": [
-                { "id": "ask", "from": ["started"], "to": "awaiting_perform_ask" },
-                { "id": "decide", "from": ["awaiting_perform_ask"], "to": "decided" }
-            ] }]
-    }))
-    .unwrap()]
+    vec![j(
+        r#"{"name":"flow.DecisionRun","identity":[{"name":"primary","properties":["run_id"]}],"properties":[{"id":"run_id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"started"},{"value":"awaiting_perform_ask"},{"value":"decided"}]},"default":"started"},{"id":"choice","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"receipt","type":{"kind":"text"},"constraints":{"nullable":true}}],"lifecycles":[{"property":"status","initial":["started"],"terminal":["decided"],"transitions":[{"id":"ask","from":["started"],"to":"awaiting_perform_ask"},{"id":"decide","from":["awaiting_perform_ask"],"to":"decided"}]}]}"#,
+    )]
 }
-
 fn decide_action() -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "flow.decision_run.decide",
-        "title": "Decide",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": false,
-        "ledgered": true,
-        "inputSchema": { "type": "object",
-            "properties": { "run_id": { "type": "string" }, "receipt": { "type": "string" } },
-            "required": ["run_id", "receipt"], "additionalProperties": false },
-        "outputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-        "writes": [{ "entityKind": RUN, "change": "modified" }],
-        "effectProgram": {
-            "kind": "fire_transition", "objectIdField": "run_id", "objectKind": RUN,
-            "entityArtifactId": "flow.DecisionRun.entity", "entityArtifactVersion": "1.0.0",
-            "lifecycle": "status", "transition": "decide",
-            "acceptReceipt": {
-                "referenceField": "receipt", "manifestDigest": manifest().0,
-                "digestProperty": "receipt", "resultBindings": { "choice": "choice" }
-            }
-        }
-    }))
-    .unwrap()
+    j(&format!(
+        r#"{{"actionId":"flow.decision_run.decide","title":"Decide","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{{"type":"object","properties":{{"run_id":{{"type":"string"}},"receipt":{{"type":"string"}}}},"required":["run_id","receipt"],"additionalProperties":false}},"outputSchema":{{"type":"object","properties":{{}},"additionalProperties":false}},"writes":[{{"entityKind":"flow.DecisionRun","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectIdField":"run_id","objectKind":"flow.DecisionRun","entityArtifactId":"flow.DecisionRun.entity","entityArtifactVersion":"1.0.0","lifecycle":"status","transition":"decide","acceptReceipt":{{"referenceField":"receipt","manifestDigest":"{}","digestProperty":"receipt","resultBindings":{{"choice":"choice"}}}}}}}}"#,
+        manifest().0
+    ))
 }
-
 /// The issued receipt and its persisted acceptance, as a host keeps them.
 #[derive(Clone)]
 struct Issued {
     receipt: FunctionReceipt,
     acceptance: Acceptance,
 }
-
 /// A run cell whose receipt store authenticates by digest; consumption is the
 /// cell's own pending-delivery state, never the store's.
 struct ReceiptCell {
     cell: Cell,
     issued: BTreeMap<String, Issued>,
 }
-
 struct Store<'a>(&'a ReceiptCell, &'a Digest);
-
 impl AcceptedReceiptStore for Store<'_> {
     type Error = Infallible;
     fn resolve(&self, reference: &Digest) -> Result<ReceiptResolution<'_>, Infallible> {
@@ -118,13 +73,11 @@ impl AcceptedReceiptStore for Store<'_> {
         })
     }
 }
-
 impl CellHost for ReceiptCell {
     type Event = FactEvent;
     type Command = JsonObject;
     type Input = JsonObject;
     type Error = Infallible;
-
     fn load(&self, key: &FactKey) -> Result<FactState, Infallible> {
         self.cell.load(key)
     }
@@ -157,7 +110,6 @@ impl CellHost for ReceiptCell {
         self.cell.publish(receipt)
     }
 }
-
 fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -173,7 +125,6 @@ fn decide<'a>(action: &'a ActionRoot, run: &str, receipt: &str, key: &str) -> Ac
         trace: None,
     }
 }
-
 /// A run waiting in `awaiting_perform_ask` with its decision command performed
 /// (its result delivery pending) under `generation`.
 fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
@@ -197,13 +148,11 @@ fn waiting_run(cell: &mut ReceiptCell, run: &str, generation: u64) {
         .unwrap();
     assert!(cell.cell.perform().unwrap().is_some());
 }
-
 /// The cell issues an accepted decision receipt for `run`'s command.
 fn issue(cell: &mut ReceiptCell, run: &str, generation: u64, choice: &str) -> String {
     let summary = BTreeMap::from([("choice".to_owned(), RuntimeValue::String(choice.to_owned()))]);
     issue_summary(cell, run, generation, summary)
 }
-
 fn issue_summary(
     cell: &mut ReceiptCell,
     run: &str,
@@ -263,7 +212,6 @@ fn issue_summary(
     );
     digest.0
 }
-
 /// Rewrites `run`'s status directly, outside its lifecycle.
 fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
     let version = cell.load(&FactKey::new(RUN, run)).unwrap().version;
@@ -275,14 +223,12 @@ fn set_status(cell: &mut ReceiptCell, run: &str, status: &str) {
         )]))
         .unwrap();
 }
-
 fn fresh() -> ReceiptCell {
     ReceiptCell {
         cell: Cell::new(|command: &Command<JsonObject>| command.payload.clone()),
         issued: BTreeMap::new(),
     }
 }
-
 fn assert_stationary(cell: &mut ReceiptCell, ledger: usize, status: &str, pending: bool) {
     let values = fact_values(cell, &FactKey::new(RUN, "run-1"));
     assert_eq!(values["status"].as_str(), Some(status));
@@ -290,7 +236,6 @@ fn assert_stationary(cell: &mut ReceiptCell, ledger: usize, status: &str, pendin
     assert_eq!(cell.cell.ledger().len(), ledger);
     assert_eq!(cell.cell.perform().unwrap().is_some(), pending);
 }
-
 #[test]
 fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
     let types = run_types();
@@ -320,7 +265,6 @@ fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
         ActionOutcome::Replayed { .. }
     ));
     assert_eq!(cell.cell.ledger().len(), ledger + 1);
-
     set_status(&mut cell, "run-1", "awaiting_perform_ask");
     let ledger = cell.cell.ledger().len();
     let error = commit_action(
@@ -333,7 +277,6 @@ fn transition_consumes_its_receipt_once_and_fences_prior_delivery() {
     assert_eq!(error.code(), "action.receipt_not_pending");
     assert_stationary(&mut cell, ledger, "awaiting_perform_ask", false);
 }
-
 #[test]
 fn refused_evidence_or_transition_leaves_the_delivery_pending() {
     let types = run_types();
@@ -371,7 +314,6 @@ fn refused_evidence_or_transition_leaves_the_delivery_pending() {
     );
     assert!(commit_action(&mut cell, &catalog, &body, &Allow).is_err());
     assert_stationary(&mut cell, ledger, waiting, true);
-
     for (command, generation, state_generation) in [
         ("run-1/ask", 2, 1),
         ("run-1/other", 1, 1),
@@ -393,7 +335,6 @@ fn refused_evidence_or_transition_leaves_the_delivery_pending() {
         assert_eq!(refused.code(), "action.receipt_binding_mismatch");
         assert_stationary(&mut cell, ledger, waiting, true);
     }
-
     let call = decide(&action, "run-1", &own, "valid");
     set_status(&mut cell, "run-1", "started");
     let ledger = cell.cell.ledger().len();

@@ -13,7 +13,6 @@ use norn_kernel::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
 const AGENT: &str = "schedule.Agent";
 const PLAN: &str = "schedule.Plan";
 const ITEM: &str = "schedule.Commitment";
@@ -23,25 +22,11 @@ const ABSENT: FactVersion = FactVersion::ABSENT;
 const DOCUMENT: &str = "doc.Node";
 const START: &str = "2026-11-23T00:00:00Z";
 const END: &str = "2026-11-24T00:00:00Z";
-
 fn types() -> Vec<ObjectTypeDef> {
-    j(r#"[
-        {"name":"schedule.Agent","properties":[{"id":"agent_id","type":{"kind":"text"}}]},
-        {"name":"schedule.Plan","properties":[{"id":"plan_id","type":{"kind":"text"}},
-            {"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"committed"}]},"default":"draft"}],
-         "lifecycles":[{"property":"status","initial":["draft"],"terminal":["committed"],
-            "transitions":[{"id":"commit_plan","from":["draft"],"to":"committed"}]}]},
-        {"name":"schedule.Commitment","properties":[
-            {"id":"commitment_id","type":{"kind":"text"}},{"id":"agent_id","type":{"kind":"text"}},
-            {"id":"starts_at","type":{"kind":"timestamp","timezone":"utc"}},
-            {"id":"ends_at","type":{"kind":"timestamp","timezone":"utc"}},
-            {"id":"start_min","type":{"kind":"integer"}},{"id":"end_min","type":{"kind":"integer"}},
-            {"id":"hours","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}],
-         "links":[{"id":"for_agent","target":"schedule.Agent","cardinality":{"to":"one","from":"many"}},
-                  {"id":"for_plan","target":"schedule.Plan","cardinality":{"to":"one","from":"many"}}]}
-    ]"#)
+    j(
+        r#"[{"name":"schedule.Agent","properties":[{"id":"agent_id","type":{"kind":"text"}}]},{"name":"schedule.Plan","properties":[{"id":"plan_id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"committed"}]},"default":"draft"}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["committed"],"transitions":[{"id":"commit_plan","from":["draft"],"to":"committed"}]}]},{"name":"schedule.Commitment","properties":[{"id":"commitment_id","type":{"kind":"text"}},{"id":"agent_id","type":{"kind":"text"}},{"id":"starts_at","type":{"kind":"timestamp","timezone":"utc"}},{"id":"ends_at","type":{"kind":"timestamp","timezone":"utc"}},{"id":"start_min","type":{"kind":"integer"}},{"id":"end_min","type":{"kind":"integer"}},{"id":"hours","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}],"links":[{"id":"for_agent","target":"schedule.Agent","cardinality":{"to":"one","from":"many"}},{"id":"for_plan","target":"schedule.Plan","cardinality":{"to":"one","from":"many"}}]}]"#,
+    )
 }
-
 fn plan_input(slots: bool) -> Value {
     let mut fields = vec![
         ("plan_id", "string"),
@@ -59,7 +44,6 @@ fn plan_input(slots: bool) -> Value {
     }
     scalar_schema(&fields)
 }
-
 fn rule(
     facts: &str,
     links: &str,
@@ -151,13 +135,11 @@ fn rule(
     )
     .unwrap()
 }
-
 fn link_expr(op: &str, source: &str, role: &str, ty: &str, target: &str) -> String {
     format!(
         "{{op: '{op}', sourceType: '{ITEM}', sourceKey: {source}, link: '{role}', targetType: '{ty}', targetKey: {target}}}"
     )
 }
-
 fn batch(count: usize, two_roles: bool) -> (String, String) {
     let tags = (1..=count)
         .map(|i| format!("'{i:02}'"))
@@ -183,7 +165,6 @@ fn batch(count: usize, two_roles: bool) -> (String, String) {
     };
     (facts, links)
 }
-
 fn batch_rule(count: usize, two_roles: bool) -> SynchronousRule {
     let (facts, links) = batch(count, two_roles);
     let roles = if two_roles {
@@ -193,11 +174,9 @@ fn batch_rule(count: usize, two_roles: bool) -> SynchronousRule {
     };
     rule(&facts, &links, &["add"], roles, false)
 }
-
 fn window() -> Value {
     json!({"property":"starts_at","start":"window_start","end":"window_end","startInclusive":true,"endInclusive":false})
 }
-
 fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
     let selection = json!({"filter":{"agent_id":"agent_id"},"window":window(),"maxItems":max});
     let empty = closed_schema(json!({}), &[]);
@@ -235,7 +214,6 @@ fn action(max: u32, predicate: bool, aggregate: bool) -> ActionRoot {
     action["preconditions"] = json!(guards);
     jv(action)
 }
-
 fn minutes(stamp: &str) -> i64 {
     let (_, clock) = stamp.split_once('T').unwrap();
     let mut parts = clock.split(':');
@@ -243,7 +221,6 @@ fn minutes(stamp: &str) -> i64 {
     let minute: i64 = parts.next().unwrap().parse().unwrap();
     hour.saturating_mul(60).saturating_add(minute)
 }
-
 fn call<'a>(action: &'a ActionRoot, artifact: &'a str, id: &str, input: Value) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -259,7 +236,6 @@ fn call<'a>(action: &'a ActionRoot, artifact: &'a str, id: &str, input: Value) -
         trace: None,
     }
 }
-
 fn plan_call<'a>(action: &'a ActionRoot, slots: Option<(&str, &str)>) -> ActionCall<'a> {
     let mut input = json!({"plan_id":"P1","agent_id":"A1","window_start":START,"window_end":END});
     let artifact = if let Some((start, end)) = slots {
@@ -273,14 +249,12 @@ fn plan_call<'a>(action: &'a ActionRoot, slots: Option<(&str, &str)>) -> ActionC
     };
     call(action, artifact, "commit-P1", input)
 }
-
 fn standard_call(action: &ActionRoot) -> ActionCall<'_> {
     plan_call(
         action,
         Some(("2026-11-23T11:00:00Z", "2026-11-23T12:00:00Z")),
     )
 }
-
 #[derive(Default)]
 struct Authority {
     hidden: Option<&'static str>,
@@ -309,14 +283,12 @@ impl ActionAuthorizer for Authority {
         Ok(())
     }
 }
-
 fn put(cell: &mut Cell, ty: &str, id: &str, values: Value) {
     let key = fk(ty, id);
     let before = cell.load(&key).unwrap();
     cell.commit(put_commit(key, before.version, rec(values)))
         .unwrap();
 }
-
 fn put_item(cell: &mut Cell, id: &str, date: &str, start: &str, end: &str, bytes: usize) {
     let start = format!("{date}T{start}:00Z");
     let end = format!("{date}T{end}:00Z");
@@ -332,7 +304,6 @@ fn put_item(cell: &mut Cell, id: &str, date: &str, start: &str, end: &str, bytes
     }
     put(cell, ITEM, id, values);
 }
-
 fn seeded(types: &[ObjectTypeDef]) -> Cell {
     let mut cell = new_cell().with_types(types.to_vec());
     put(&mut cell, AGENT, "A1", json!({"agent_id":"A1"}));
@@ -345,7 +316,6 @@ fn seeded(types: &[ObjectTypeDef]) -> Cell {
     put_item(&mut cell, "C0", "2026-11-23", "09:00", "10:00", 0);
     cell
 }
-
 fn assert_batch(cell: &Cell, count: usize, roles: &[(&str, &str, &str)], committed: bool) {
     let status = if committed { "committed" } else { "draft" };
     assert_eq!(
@@ -365,7 +335,6 @@ fn assert_batch(cell: &Cell, count: usize, roles: &[(&str, &str, &str)], committ
         }
     }
 }
-
 #[test]
 fn predicate_slice_phantoms_and_combined_link_budget() {
     let types = types();
@@ -437,7 +406,6 @@ fn predicate_slice_phantoms_and_combined_link_budget() {
         assert_batch(&host.cell(), 3, &endpoints[..1], !stale);
     }
 }
-
 #[test]
 fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
     let types = types();
@@ -509,7 +477,6 @@ fn predicates_and_aggregates_conceal_hidden_members_before_limits() {
         Err(ActionRefusal::TargetNotFound)
     ));
 }
-
 #[test]
 fn hidden_members_past_the_scan_prefix_still_conceal() {
     let types: Vec<ObjectTypeDef> = j(
@@ -550,7 +517,6 @@ fn hidden_members_past_the_scan_prefix_still_conceal() {
         ));
     }
 }
-
 #[test]
 fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
     let types = types();
@@ -614,11 +580,9 @@ fn decision_writer_enforces_target_cardinality_and_source_write_permission() {
         assert_eq!(cell.ledger().len(), ledger);
     }
 }
-
 fn output(links: &[Value]) -> DecisionOutput {
     jv(json!({"facts":[],"links":links,"commands":[],"timers":[]}))
 }
-
 fn change(
     op: &str,
     (ty, source): (&str, &str),
@@ -627,7 +591,6 @@ fn change(
 ) -> Value {
     json!({"op":op,"sourceType":ty,"sourceKey":source,"link":role,"targetType":target_type,"targetKey":target})
 }
-
 #[test]
 fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
     let types: Vec<ObjectTypeDef> = j(r#"[
@@ -708,7 +671,6 @@ fn decision_links_refuse_untrusted_properties_and_uncaptured_endpoints() {
         }
     }
 }
-
 #[test]
 fn approved_intent_binds_predicate_membership() {
     let types = types();

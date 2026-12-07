@@ -4,12 +4,9 @@
     missing_docs,
     reason = "focused generated-key action integration regression"
 )]
-
 //! Generated keys use prepared input and declared reads for both commit and replay.
-
-use crate::support::{demo_scope, main_turn, put_fact};
-
 use super::support::HookCell;
+use crate::support::{demo_scope, j, main_turn, put_fact};
 use norn_ir::{ActionRoot, ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -19,68 +16,20 @@ use norn_kernel::{
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
-
 type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
-
 fn values(value: serde_json::Value) -> JsonObject {
     serde_json::from_value(value).expect("test values")
 }
-
 fn types() -> Vec<ObjectTypeDef> {
-    serde_json::from_value(json!([
-        {"name": "test.Company", "properties": [
-            {"id": "code", "type": {"kind": "text"}},
-            {"id": "active", "type": {"kind": "boolean"}}
-        ]},
-        {"name": "test.NamedOrder", "properties": [
-            {"id": "name", "type": {"kind": "text"}},
-            {"id": "company", "type": {"kind": "text"}}
-        ], "identity": [{
-            "name": "primary", "properties": ["name"],
-            "namingSeries": {
-                "pattern": "SO-{company}-{YYYY}-{#####}",
-                "timezone": "America/New_York",
-                "scopeFields": ["company"],
-                "resetPolicy": "year",
-                "gapPolicy": "gapless_within_commit"
-            }
-        }]}
-    ]))
-    .expect("test types")
+    j(
+        r#"[{"name":"test.Company","properties":[{"id":"code","type":{"kind":"text"}},{"id":"active","type":{"kind":"boolean"}}]},{"name":"test.NamedOrder","properties":[{"id":"name","type":{"kind":"text"}},{"id":"company","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["name"],"namingSeries":{"pattern":"SO-{company}-{YYYY}-{#####}","timezone":"America/New_York","scopeFields":["company"],"resetPolicy":"year","gapPolicy":"gapless_within_commit"}}]}]"#,
+    )
 }
-
 fn action() -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "test.named_order.create",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "properties": {
-                "name": {"type": "string"},
-                "company": {"type": "string"}
-            },
-            "required": ["company"]
-        },
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "derive": [{"field": "company", "expression": "upper(trim(input.company))"}],
-        "slice": [{"name": "company", "objectType": "test.Company",
-                   "key": {"property": {"from": "input", "property": "company"}}}],
-        "preconditions": ["len(name) > 0", "slice.company.active"],
-        "writes": [{"entityKind": "test.NamedOrder", "change": "created"}],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectKind": "test.NamedOrder",
-            "objectIdField": "name",
-            "entityArtifactId": "test.NamedOrder.entity",
-            "entityArtifactVersion": "0.1.0",
-            "writeMode": {"kind": "create_only"}
-        }
-    }))
-    .expect("test action")
+    j(
+        r#"{"actionId":"test.named_order.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"},"company":{"type":"string"}},"required":["company"]},"outputSchema":{"type":"object","properties":{},"additionalProperties":false},"derive":[{"field":"company","expression":"upper(trim(input.company))"}],"slice":[{"name":"company","objectType":"test.Company","key":{"property":{"from":"input","property":"company"}}}],"preconditions":["len(name) > 0","slice.company.active"],"writes":[{"entityKind":"test.NamedOrder","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"test.NamedOrder","objectIdField":"name","entityArtifactId":"test.NamedOrder.entity","entityArtifactVersion":"0.1.0","writeMode":{"kind":"create_only"}}}"#,
+    )
 }
-
 fn call(action: &ActionRoot) -> ActionCall<'_> {
     ActionCall {
         action,
@@ -96,9 +45,7 @@ fn call(action: &ActionRoot) -> ActionCall<'_> {
         trace: None,
     }
 }
-
 struct AllowGenerated;
-
 impl ActionAuthorizer for AllowGenerated {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         if request.input.get("name") == Some(&RuntimeValue::from(request.target.key.as_str()))
@@ -109,11 +56,9 @@ impl ActionAuthorizer for AllowGenerated {
             Err(ActionDenial::Invisible)
         }
     }
-
     fn can_inspect_naming_series(&self, _: &NamingSeriesInspectionRequest<'_>) -> bool {
         true
     }
-
     fn authorize_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         if request.input.get("company") == Some(&RuntimeValue::from("ACME"))
             && request.input.get("name") == Some(&RuntimeValue::from("SO-ACME-2025-00001"))
@@ -123,12 +68,10 @@ impl ActionAuthorizer for AllowGenerated {
             Err(ActionDenial::Invisible)
         }
     }
-
     fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
 }
-
 fn set_company(cell: &mut Cell, active: bool) {
     let key = FactKey::new("test.Company", "ACME");
     let expected = cell.load(&key).expect("company state").version;
@@ -140,7 +83,6 @@ fn set_company(cell: &mut Cell, active: bool) {
     ));
     cell.commit(commit).expect("company update");
 }
-
 #[test]
 fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
     let definitions = types();
@@ -149,7 +91,6 @@ fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
     let invocation = call(&action);
     let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
     set_company(&mut cell, true);
-
     let ActionOutcome::Committed { record, .. } =
         commit_action(&mut cell, &catalog, &invocation, &AllowGenerated).expect("generated create")
     else {
@@ -166,7 +107,6 @@ fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
     );
     assert_eq!(record.derived_values.len(), 1);
     assert_eq!(record.precondition_outcomes.len(), 2);
-
     set_company(&mut cell, false);
     let before_replay = cell.ledger().len();
     assert_eq!(
@@ -176,7 +116,6 @@ fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
         "action.precondition_failed"
     );
     assert_eq!(cell.ledger().len(), before_replay);
-
     set_company(&mut cell, true);
     let before_replay = cell.ledger().len();
     let ActionOutcome::Replayed { record: replayed } =
@@ -187,7 +126,6 @@ fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
     assert_eq!(replayed, record);
     assert_eq!(cell.ledger().len(), before_replay);
 }
-
 #[test]
 fn generated_create_refuses_stale_slice_without_allocating_a_number() {
     let definitions = types();
@@ -198,7 +136,6 @@ fn generated_create_refuses_stale_slice_without_allocating_a_number() {
     set_company(&mut cell, true);
     let mut host = HookCell::on_commit_once(cell, |inner| set_company(inner, false));
     let before = host.cell().ledger().len();
-
     let refusal = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
         .expect_err("slice fact changed before commit");
     assert_eq!(refusal.code(), "action.precondition_stale_read");

@@ -4,13 +4,10 @@
     missing_docs,
     reason = "integration-test fixture and assertion helpers"
 )]
-
 //! aggregate inputs fold over a predicate read during action
 //! preparation, and the commit's read-set recheck keeps the fold valid.
-
-use crate::support::{demo_scope, main_turn, put_fact};
-
 use super::support::HookCell;
+use crate::support::{demo_scope, j, main_turn, put_fact};
 use norn_ir::{ActionRoot, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -20,66 +17,21 @@ use norn_kernel::{
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::{Value, json};
-
 type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
-
 fn object(value: Value) -> JsonObject {
     serde_json::from_value(value).expect("exact fixture object")
 }
-
 fn types() -> Vec<ObjectTypeDef> {
-    serde_json::from_value(json!([
-        {"name": "books.Entry", "properties": [
-            {"id": "account", "type": {"kind": "text"}},
-            {"id": "booked_on", "type": {"kind": "date"}},
-            {"id": "amount", "type": {"kind": "decimal", "scale": 2,
-                "additivity": {"kind": "additive"}}}
-        ]},
-        {"name": "books.Spend", "properties": [
-            {"id": "code", "type": {"kind": "text"}},
-            {"id": "account", "type": {"kind": "text"}}
-        ]}
-    ]))
-    .expect("typed entities")
+    j(
+        r#"[{"name":"books.Entry","properties":[{"id":"account","type":{"kind":"text"}},{"id":"booked_on","type":{"kind":"date"}},{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}}]},{"name":"books.Spend","properties":[{"id":"code","type":{"kind":"text"}},{"id":"account","type":{"kind":"text"}}]}]"#,
+    )
 }
-
 fn action(end_inclusive: bool, max_items: u32, preconditions: &[&str]) -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "books.spend.create",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true, "ledgered": true,
-        "inputSchema": {
-            "type": "object", "additionalProperties": false,
-            "properties": {
-                "code": {"type": "string"}, "account": {"type": "string"},
-                "from": {"type": "string"}, "to": {"type": "string"}
-            },
-            "required": ["code", "account", "from", "to"]
-        },
-        "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        "aggregates": [
-            {"name": "total", "objectType": "books.Entry",
-                "filter": {"account": "account"},
-                "window": {"property": "booked_on", "start": "from", "end": "to",
-                    "startInclusive": true, "endInclusive": end_inclusive},
-                "aggregate": {"kind": "sum", "property": "amount"}, "maxItems": max_items},
-            {"name": "entries", "objectType": "books.Entry",
-                "filter": {"account": "account"},
-                "window": {"property": "booked_on", "start": "from", "end": "to",
-                    "startInclusive": true, "endInclusive": end_inclusive},
-                "aggregate": {"kind": "count"}, "maxItems": max_items}
-        ],
-        "preconditions": preconditions,
-        "writes": [{"entityKind": "books.Spend", "change": "created"}],
-        "effectProgram": {
-            "kind": "upsert_input_object", "objectKind": "books.Spend", "objectIdField": "code",
-            "entityArtifactId": "books.Spend.entity", "entityArtifactVersion": "0.1.0",
-            "writeMode": {"kind": "create_only"}
-        }
-    }))
-    .expect("typed action")
+    let pre = serde_json::to_string(preconditions).expect("preconditions");
+    j(&format!(
+        r#"{{"actionId":"books.spend.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"properties":{{"code":{{"type":"string"}},"account":{{"type":"string"}},"from":{{"type":"string"}},"to":{{"type":"string"}}}},"required":["code","account","from","to"]}},"outputSchema":{{"type":"object","properties":{{}},"additionalProperties":false}},"aggregates":[{{"name":"total","objectType":"books.Entry","filter":{{"account":"account"}},"window":{{"property":"booked_on","start":"from","end":"to","startInclusive":true,"endInclusive":{end_inclusive}}},"aggregate":{{"kind":"sum","property":"amount"}},"maxItems":{max_items}}},{{"name":"entries","objectType":"books.Entry","filter":{{"account":"account"}},"window":{{"property":"booked_on","start":"from","end":"to","startInclusive":true,"endInclusive":{end_inclusive}}},"aggregate":{{"kind":"count"}},"maxItems":{max_items}}}],"preconditions":{pre},"writes":[{{"entityKind":"books.Spend","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"books.Spend","objectIdField":"code","entityArtifactId":"books.Spend.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}}}}"#
+    ))
 }
-
 fn call<'a>(action: &'a ActionRoot, code: &str) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -97,11 +49,9 @@ fn call<'a>(action: &'a ActionRoot, code: &str) -> ActionCall<'a> {
         trace: None,
     }
 }
-
 struct Authorizer {
     hidden: Option<&'static str>,
 }
-
 impl ActionAuthorizer for Authorizer {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
@@ -116,9 +66,7 @@ impl ActionAuthorizer for Authorizer {
         Ok(())
     }
 }
-
 const ALLOW: Authorizer = Authorizer { hidden: None };
-
 fn put(cell: &mut Cell, id: &str, values: Value) {
     let key = FactKey::new("books.Entry", id);
     let expected = cell.load(&key).expect("current version").version;
@@ -126,7 +74,6 @@ fn put(cell: &mut Cell, id: &str, values: Value) {
     commit.writes.push(put_fact(key, expected, object(values)));
     cell.commit(commit).expect("seed commit");
 }
-
 fn entries() -> Cell {
     let mut cell =
         Cell::new(|command: &Command<JsonObject>| command.payload.clone()).with_types(types());
@@ -145,20 +92,17 @@ fn entries() -> Cell {
     }
     cell
 }
-
 fn spend_exists(cell: &Cell, code: &str) -> bool {
     cell.load(&FactKey::new("books.Spend", code))
         .expect("spend")
         .exists()
 }
-
 /// Acceptance (a), (b), (e): exact sums and counts over the declared edges.
 #[test]
 fn sums_and_counts_match_the_reference_over_declared_edges() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let mut cell = entries();
-
     let exclusive = action(
         false,
         10,
@@ -167,7 +111,6 @@ fn sums_and_counts_match_the_reference_over_declared_edges() {
     let outcome = commit_action(&mut cell, &catalog, &call(&exclusive, "S1"), &ALLOW)
         .expect("E1 and E2 fall inside [from, to)");
     assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-
     let inclusive = action(
         true,
         10,
@@ -175,7 +118,6 @@ fn sums_and_counts_match_the_reference_over_declared_edges() {
     );
     commit_action(&mut cell, &catalog, &call(&inclusive, "S2"), &ALLOW)
         .expect("the inclusive end admits E3");
-
     let wrong = action(false, 10, &["aggregates.total == 135.24"]);
     let refusal = commit_action(&mut cell, &catalog, &call(&wrong, "S3"), &ALLOW)
         .expect_err("the exclusive end excludes E3");
@@ -183,7 +125,6 @@ fn sums_and_counts_match_the_reference_over_declared_edges() {
     assert!(spend_exists(&cell, "S1") && spend_exists(&cell, "S2"));
     assert!(!spend_exists(&cell, "S3"));
 }
-
 /// Acceptance (d): more matches than `maxItems` refuses before any write.
 #[test]
 fn more_matches_than_the_bound_refuse() {
@@ -196,7 +137,6 @@ fn more_matches_than_the_bound_refuse() {
     assert_eq!(refusal.code(), "action.aggregate_bound_exceeded");
     assert!(!spend_exists(&cell, "S1"));
 }
-
 /// Members count against the slice's canonical byte bound, so a few large
 /// records refuse even when they are under `maxItems`.
 #[test]
@@ -218,7 +158,6 @@ fn members_larger_than_the_slice_byte_bound_refuse() {
     assert_eq!(refusal.code(), "action.aggregate_bytes_exceeded");
     assert!(!spend_exists(&cell, "S1"));
 }
-
 #[test]
 fn an_unreadable_member_refuses_instead_of_shrinking_the_fold() {
     let types = types();
@@ -231,7 +170,6 @@ fn an_unreadable_member_refuses_instead_of_shrinking_the_fold() {
     assert_eq!(refusal.code(), "action.target_not_found");
     assert!(!spend_exists(&cell, "S1"));
 }
-
 /// Acceptance (c): a concurrent write inside the window conflicts; one
 /// outside it does not.
 #[test]
@@ -239,7 +177,6 @@ fn a_concurrent_match_conflicts_and_a_write_outside_the_window_does_not() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let action = action(false, 10, &["aggregates.total == 35.25"]);
-
     let mut inside = HookCell::on_commit_once(entries(), |cell| {
         put(
             cell,
@@ -251,7 +188,6 @@ fn a_concurrent_match_conflicts_and_a_write_outside_the_window_does_not() {
         .expect_err("the fold's members changed before commit");
     assert_eq!(refusal.code(), "action.aggregate_stale_read");
     assert!(!spend_exists(&inside.cell(), "S1"));
-
     let mut outside = HookCell::on_commit_once(entries(), |cell| {
         put(
             cell,
@@ -263,7 +199,6 @@ fn a_concurrent_match_conflicts_and_a_write_outside_the_window_does_not() {
         .expect("a write outside the window leaves the fold valid");
     assert!(spend_exists(&outside.cell(), "S1"));
 }
-
 #[test]
 fn a_host_that_cannot_enumerate_the_predicate_fails_closed() {
     let types = types();

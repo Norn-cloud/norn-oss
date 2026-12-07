@@ -1,11 +1,7 @@
 //! `CellHost` laws and targeted link admission regressions.
-
 use crate::support::{
-    add_link, commit_writes, commit_writes_and_links, fk, j, jv, put_fact, remove_link,
+    add_link, commit_writes, commit_writes_and_links, fk, j, put_fact, remove_link,
 };
-use std::collections::BTreeSet;
-use std::convert::Infallible;
-
 use norn_ir::{ObjectTypeDef, ObjectTypeName};
 use norn_kernel::cell_host::{JsonObject, LinkReadTarget};
 use norn_kernel::{
@@ -18,27 +14,23 @@ use norn_testkit::cell_host::{
     MemoryCell, SimulatedCell, check_cell_host, law_key, law_link_key, law_object_types,
     law_values,
 };
-use serde_json::json;
-
+use std::collections::BTreeSet;
+use std::convert::Infallible;
 type LawCell = MemoryCell<LawEvent, LawCommand, LawInput>;
 const ABSENT: FactVersion = FactVersion::ABSENT;
 const LIVE: FactVersion = FactVersion(1);
-
 #[test]
 fn cell_host_laws_hold_for_memory_cell() {
     let coverage = check_cell_host::<LawCell>(&Settings::new(file!()).cases(128));
     coverage.assert_covered(CELL_HOST_LABELS);
 }
-
 fn put(n: u8, expected: u64, value: u8) -> FactWrite {
     put_fact(law_key(n), FactVersion(expected), law_values(value))
 }
-
 struct LinkView {
     concrete: Option<&'static str>,
     edges: Option<Vec<LinkKey>>,
 }
-
 impl LinkView {
     const fn without_adjacency() -> Self {
         Self {
@@ -46,7 +38,6 @@ impl LinkView {
             edges: None,
         }
     }
-
     const fn empty() -> Self {
         Self {
             concrete: None,
@@ -54,10 +45,8 @@ impl LinkView {
         }
     }
 }
-
 impl CommitView for LinkView {
     type Error = Infallible;
-
     fn pending(&self, _: &Consumed) -> Result<bool, Infallible> {
         Ok(false)
     }
@@ -94,7 +83,6 @@ impl CommitView for LinkView {
             .cloned()
             .collect())
     }
-
     fn has_link_target(
         &self,
         source: &FactKey,
@@ -133,7 +121,6 @@ impl CommitView for LinkView {
         ))
     }
 }
-
 #[test]
 fn memory_cell_rejects_undeclared_empty_link_read() {
     let mut cell = LawCell::sim_new();
@@ -148,7 +135,6 @@ fn memory_cell_rejects_undeclared_empty_link_read() {
             ..CellCommit::empty()
         })
         .expect_err("an empty read set must still name a declared link");
-
     assert_eq!(
         error,
         CommitError::InvalidLinkRead {
@@ -157,7 +143,6 @@ fn memory_cell_rejects_undeclared_empty_link_read() {
         }
     );
 }
-
 #[test]
 fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     let mut cell = LawCell::sim_new();
@@ -166,7 +151,6 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
         vec![add_link(law_link_key(2), ABSENT, JsonObject::new())],
     ))
     .expect("creates a child source and its declared relation");
-
     let source = law_key(2);
     let targets = cell
         .read_link_targets(&source, LAW_LINK, 4, 1024)
@@ -177,7 +161,6 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     assert_eq!(targets[0].key.link, LAW_LINK);
     assert_eq!(targets[0].key.target, law_key(0));
     assert_eq!(targets[0].version, FactVersion(1));
-
     cell.commit(CellCommit {
         link_reads: vec![LinkReadExpectation {
             source,
@@ -188,23 +171,12 @@ fn memory_cell_link_read_preserves_concrete_subtype_source_and_cas() {
     })
     .expect("the returned concrete source identity canonicalizes for CAS");
 }
-
 /// Live subtype identities must retain owned-row protection through ancestor keys.
 #[test]
 fn raw_links_cannot_address_owned_children_through_ancestors() {
-    let types: Vec<norn_ir::ObjectTypeDef> = jv(json!([
-        {"name": "test.Base"},
-        {"name": "test.Child", "extends": "test.Base"},
-        {"name": "test.Parent", "links": [
-            {"id": "rows", "target": "test.Child", "cardinality": {"to": "many", "from": "one"}}
-        ], "ownedCollections": [
-            {"id": "rows", "childType": "test.Child", "rowIdProperty": "id",
-             "orderingKey": "idx", "maxRows": 2, "cascadeOnParentDelete": true}
-        ]},
-        {"name": "test.Other", "links": [
-            {"id": "external", "target": "test.Base", "cardinality": {"to": "many", "from": "many"}}
-        ]}
-    ]));
+    let types: Vec<norn_ir::ObjectTypeDef> = j(
+        r#"[{"name":"test.Base"},{"name":"test.Child","extends":"test.Base"},{"name":"test.Parent","links":[{"id":"rows","target":"test.Child","cardinality":{"to":"many","from":"one"}}],"ownedCollections":[{"id":"rows","childType":"test.Child","rowIdProperty":"id","orderingKey":"idx","maxRows":2,"cascadeOnParentDelete":true}]},{"name":"test.Other","links":[{"id":"external","target":"test.Base","cardinality":{"to":"many","from":"many"}}]}]"#,
+    );
     let catalog = TypeCatalog::new(&types);
     for mutation in [
         LinkMutation::Add {
@@ -237,7 +209,6 @@ fn raw_links_cannot_address_owned_children_through_ancestors() {
         ));
     }
 }
-
 #[test]
 fn scalar_put_still_checks_required_inherited_owned_links() {
     let mut types = law_object_types();
@@ -302,7 +273,6 @@ fn scalar_put_still_checks_required_inherited_owned_links() {
         .is_ok()
     );
 }
-
 fn extension_link(required: bool) -> Result<norn_ir::ObjectTypeExtension, serde_json::Error> {
     serde_json::from_value(serde_json::json!({
         "namespace": "demo", "target": LAW_THING,
@@ -310,7 +280,6 @@ fn extension_link(required: bool) -> Result<norn_ir::ObjectTypeExtension, serde_
             "cardinality": {"to": "one", "from": "many", "required": required}}]
     }))
 }
-
 #[test]
 fn extension_links_share_declaration_owner_and_empty_fence_admission()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -351,7 +320,6 @@ fn extension_links_share_declaration_owner_and_empty_fence_admission()
     }
     Ok(())
 }
-
 #[test]
 fn required_extension_links_refuse_missing_or_removed_last_targets()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -389,7 +357,6 @@ fn required_extension_links_refuse_missing_or_removed_last_targets()
     }
     Ok(())
 }
-
 #[test]
 fn incoming_cardinality_probe_scopes_by_declaring_source_type()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -412,17 +379,14 @@ fn incoming_cardinality_probe_scopes_by_declaring_source_type()
     let line2 = FactKey::new("supply.OrderLine", "PO-1/2");
     let profile1 = FactKey::new("plan.SkuProfile", "SKU-1");
     let profile2 = FactKey::new("plan.SkuProfile", "SKU-1-DUP");
-
     cell.commit(commit_writes_and_links(
         vec![put(&sku), put(&line1)],
         vec![add_sku(&line1, &sku)],
     ))?;
-
     cell.commit(commit_writes_and_links(
         vec![put(&line2), put(&profile1)],
         vec![add_sku(&line2, &sku), add_sku(&profile1, &sku)],
     ))?;
-
     let duplicate = cell.commit(commit_writes_and_links(
         vec![put(&profile2)],
         vec![add_sku(&profile2, &sku)],

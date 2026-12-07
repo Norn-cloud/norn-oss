@@ -15,9 +15,7 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! Shared commit admission keeps declared accounting legs balanced and immutable.
-
 use crate::support::{commit_writes, delete_fact, jv, put_fact, rec};
 use norn_ir::ObjectTypeDef;
 use norn_kernel::cell_host::JsonObject;
@@ -27,12 +25,9 @@ use norn_kernel::{
 };
 use norn_testkit::cell_host::MemoryCell;
 use serde_json::json;
-
 type Cell = MemoryCell<String, JsonObject, JsonObject>;
-
 const LEG_TYPE: &str = "ledger.GLLeg";
 const BASE_TYPE: &str = "ledger.BaseLeg";
-
 fn types() -> Vec<ObjectTypeDef> {
     jv(json!([
         {"name": BASE_TYPE, "properties": [
@@ -44,9 +39,7 @@ fn types() -> Vec<ObjectTypeDef> {
         {"name": "ledger.SpecialLeg", "extends": LEG_TYPE}
     ]))
 }
-
 type Leg<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, u8);
-
 fn write((id, book, unit, amount, journal, precision): Leg<'_>) -> FactWrite {
     let values = rec(json!({
         "journal_id": journal,
@@ -60,11 +53,9 @@ fn write((id, book, unit, amount, journal, precision): Leg<'_>) -> FactWrite {
     }));
     put_fact(FactKey::new(LEG_TYPE, id), FactVersion::ABSENT, values)
 }
-
 fn cell() -> Cell {
     MemoryCell::new(|command: &Command<JsonObject>| command.payload.clone()).with_types(types())
 }
-
 fn effect() -> Effect<JsonObject, JsonObject> {
     Effect::Perform(Command {
         id: CommandId("side-effect".into()),
@@ -75,7 +66,6 @@ fn effect() -> Effect<JsonObject, JsonObject> {
         payload: JsonObject::new(),
     })
 }
-
 #[test]
 fn journal_balance_is_exact_and_partitioned_by_book_and_unit() {
     let leg = |id, amount| (id, "book", "USD", amount, "journal", 2);
@@ -95,7 +85,6 @@ fn journal_balance_is_exact_and_partitioned_by_book_and_unit() {
             .exists()
     );
     assert_eq!(host.ledger().len(), 1);
-
     let debit = leg("debit", "100");
     for (legs, code) in [
         (vec![debit, leg("credit", "-99")], "journal.unbalanced"),
@@ -136,7 +125,6 @@ fn journal_balance_is_exact_and_partitioned_by_book_and_unit() {
         assert!(host.ledger().is_empty() && host.outbox().is_empty());
     }
 }
-
 #[test]
 fn posted_legs_are_immutable_through_both_concrete_and_ancestor_keys() {
     let mut host = cell();

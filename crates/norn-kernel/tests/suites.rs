@@ -13,7 +13,6 @@
     clippy::duplicate_mod,
     reason = "each suite keeps the visibility and the shared helpers it had as its own test binary"
 )]
-
 #[path = "accounting_commit.rs"]
 mod accounting_commit;
 #[path = "action_aggregates.rs"]
@@ -36,15 +35,12 @@ mod action_series_context;
 mod authz_action;
 #[path = "cell_host.rs"]
 mod cell_host;
-
 #[path = "decision_commit.rs"]
 mod decision_commit;
 #[path = "execution_profile.rs"]
 mod execution_profile;
-
 #[path = "invariant_commit.rs"]
 mod invariant_commit;
-
 #[allow(
     clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
@@ -64,12 +60,10 @@ mod outbox_ledger;
 mod predicate_slice_and_links;
 #[path = "psm_action_transition.rs"]
 mod psm_action_transition;
-
 #[path = "receipt_effect.rs"]
 mod receipt_effect;
 #[path = "refusal_taxonomy.rs"]
 mod refusal_taxonomy;
-
 #[allow(
     clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
@@ -78,5 +72,8 @@ mod refusal_taxonomy;
 mod result_reconciliation;
 #[path = "snapshot_observe.rs"]
 mod snapshot_observe;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "stateright_timer_overlay.rs"]
+mod stateright_timer_overlay;
 #[path = "support.rs"]
 mod support;
