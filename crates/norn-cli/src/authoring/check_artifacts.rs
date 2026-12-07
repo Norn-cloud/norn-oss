@@ -126,11 +126,46 @@ fn check_artifacts(
     }
 
     drop(stage);
-    let artifacts_json = match candidates.json(req.artifacts) {
+    let run = run_artifact_check(
+        &ArtifactCheckMiss {
+            req,
+            policy: policy.with_manifest(strict_anchoring),
+            format,
+            legacy_input,
+            scope: &scope,
+            packs: snapshot.as_ref().map(|(_, packs)| packs.as_slice()),
+        },
+        candidates,
+        raw_context,
+        &mut budget,
+    )?;
+    if let Some((entry, _)) = snapshot {
+        entry.write(&run.output);
+    }
+    Ok(run)
+}
+
+struct ArtifactCheckMiss<'a, 'r> {
+    req: &'a CheckArtifactsRequest<'r>,
+    policy: CheckPolicy,
+    format: Option<CheckFormat>,
+    legacy_input: bool,
+    scope: &'a CheckScope,
+    packs: Option<&'a [base_packs::JsonBasePack]>,
+}
+
+fn run_artifact_check(
+    miss: &ArtifactCheckMiss<'_, '_>,
+    candidates: Candidates,
+    raw_context: Result<String, String>,
+    budget: &mut InvocationBudget,
+) -> Result<CheckRun, AuthoringFailure> {
+    let input_failure = |err| artifact_input_failure(err, miss.legacy_input);
+    let artifacts_json = match candidates.json(miss.req.artifacts) {
         Ok(json) => json,
         Err(err) => return input_failure(err),
     };
-    if let Some((org, env)) = &scope {
+    if let Some((org, env)) = miss.scope {
         verify_candidate_scope(&artifacts_json, org, env).map_err(AuthoringFailure::Io)?;
     }
     let raw_context = match raw_context {
@@ -139,29 +174,28 @@ fn check_artifacts(
     };
     let base_scope = base_packs::BasePackScope {
         scope: crate::authoring::ExplicitScope {
-            org: scope.as_ref().map(|(org, _)| org.as_str()),
-            env: scope.as_ref().map(|(_, env)| env.as_str()),
+            org: miss.scope.as_ref().map(|(org, _)| org.as_str()),
+            env: miss.scope.as_ref().map(|(_, env)| env.as_str()),
         },
         forbid_unsafe_zen: false,
         tool_root: None,
-        boundary_root: req.boundary_root,
+        boundary_root: miss.req.boundary_root,
     };
-    let context_json = match &snapshot {
-        Some((_, packs)) => base_packs::merge_json_base_packs(&raw_context, packs)?,
+    let context_json = match miss.packs {
+        Some(packs) => base_packs::merge_json_base_packs(&raw_context, packs)?,
         None => base_packs::merge_base_packs_into_context(
             &raw_context,
             None,
             &[],
-            req.base,
+            miss.req.base,
             &base_scope,
-            &mut budget,
+            budget,
         )?,
     };
-    let output = match policy.with_manifest(strict_anchoring).check(
-        &artifacts_json,
-        &context_json,
-        &base_scope.scope,
-    ) {
+    let output = match miss
+        .policy
+        .check(&artifacts_json, &context_json, &base_scope.scope)
+    {
         Ok(output) => output,
         Err(err) => CommandOutput {
             stdout: String::new(),
@@ -169,17 +203,13 @@ fn check_artifacts(
             exit_code: 1,
         },
     };
-    let run = format_run(
+    Ok(format_run(
         CheckRun {
             output,
             artifacts_json: Some(artifacts_json),
         },
-        format,
-    );
-    if let Some((entry, _)) = snapshot {
-        entry.write(&run.output);
-    }
-    Ok(run)
+        miss.format,
+    ))
 }
 
 fn artifact_input_failure(error: String, legacy_input: bool) -> Result<CheckRun, AuthoringFailure> {
@@ -310,14 +340,17 @@ fn read_project_options(
         return Ok((None, false, None));
     };
     let dir = app_root.as_dir(start_dir);
-    let project_scope = if want_project_scope {
-        super::read_norn_scope_from_dir(dir, budget)?
-    } else {
-        None
+    let Some(raw) = dir.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
+        return Ok((None, false, None));
     };
-    let (strict_anchoring, digest) =
-        base_packs::read_manifest_strict_anchoring_from_dir(dir, budget)?;
-    Ok((project_scope, strict_anchoring, digest))
+    let manifest_display = dir.display_path().join("norn.json");
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
+    let project_scope = want_project_scope
+        .then(|| super::parse_norn_scope(&parsed))
+        .flatten();
+    let strict_anchoring = base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    Ok((project_scope, strict_anchoring, cache::json_key(&raw)))
 }
 
 /// Reads one artifact file exactly (its bytes are the receipt's source text).

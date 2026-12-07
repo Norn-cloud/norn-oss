@@ -1,208 +1,161 @@
 use std::time::Instant;
 
 use super::*;
-use crate::optimization::{DecisionVariable, LinearObjective, LinearProgram, solve_lp, solve_milp};
+use crate::optimization::{
+    DecisionVariable as V, LinearObjective as O, LinearProgram, solve_lp, solve_milp,
+};
 
-fn plan() -> MilpProblem {
-    MilpProblem {
-        variables: vec![
-            DecisionVariable::continuous("y", 0.0, 10.0),
-            DecisionVariable::continuous("x", 0.0, 10.0),
-        ],
-        constraints: vec![
-            LinearConstraint::le("budget", [("x", 1.0), ("y", 1.0)], 8.0),
-            LinearConstraint::le("buffer", [("x", 1.0)], 9.0),
-            LinearConstraint::le("idle", [("y", 1.0)], 7.0),
-        ],
-        objective: LinearObjective::maximize([("x", 3.0), ("y", 1.0)]),
-    }
+const BASE: &str = r#"{"variables":[{"name":"y","upper":10},{"name":"x","upper":10}],"constraints":[{"name":"budget","sense":"le","rhs":8,"terms":{"x":1,"y":1}},{"name":"buffer","sense":"le","rhs":9,"terms":{"x":1}},{"name":"idle","sense":"le","rhs":7,"terms":{"y":1}}],"objective":{"sense":"max","terms":{"x":3,"y":1}},"objectVariables":{"item-x":["x"]},"objectConstraints":{"item-x":["buffer"]}}"#;
+const MILP: &str = r#"{"kind":"milp","variables":[{"name":"y","upper":10},{"name":"x","kind":"integer","upper":10}],"constraints":[{"name":"budget","sense":"le","rhs":8,"terms":{"x":1,"y":1}},{"name":"buffer","sense":"le","rhs":9,"terms":{"x":1}},{"name":"idle","sense":"le","rhs":7,"terms":{"y":1}}],"objective":{"sense":"max","terms":{"x":3,"y":1}}}"#;
+const COUPLED: &str = r#"{"variables":[{"name":"x","upper":10},{"name":"y","upper":10}],"constraints":[{"name":"c1","sense":"le","rhs":8,"terms":{"x":1,"y":1}},{"name":"c2","sense":"le","rhs":10,"terms":{"x":2,"y":1}}],"objective":{"sense":"max","terms":{"x":5,"y":3}}}"#;
+
+fn j(raw: &str) -> Result<JsonValue, SolveError> {
+    serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))
 }
-
-fn base() -> Result<Arc<SolvedBasePlan>, SolveError> {
-    let objects = OptimizationObjectBindings {
-        variables: BTreeMap::from([("item-x".to_owned(), vec!["x".to_owned()])]),
-        constraints: BTreeMap::from([("item-x".to_owned(), vec!["buffer".to_owned()])]),
-    };
-    SolvedBasePlan::solve(plan(), false, &objects, SolverConfig::default())
+fn base_of(raw: &str) -> Result<Arc<SolvedBasePlan>, SolveError> {
+    BasePlanRequest::from_json(&j(raw)?)?.solve()
+}
+fn ov(raw: &str) -> Result<OptimizationForkOverlay, SolveError> {
+    OptimizationForkOverlay::from_json(&j(raw)?)
+}
+fn vc(before: f64, after: f64) -> VariableChange {
+    VariableChange { before, after }
 }
 
 #[test]
-fn optimization_fork_slack_edits_require_no_pivots() -> Result<(), SolveError> {
-    let base = base()?;
-    assert_eq!(base.variable_indices("item-x"), Some([1].as_slice()));
-    assert_eq!(base.constraint_indices("item-x"), Some([1].as_slice()));
-    assert_eq!(
-        base.constraint_activities().get(1).map(|row| row.slack),
-        Some(1.0)
-    );
-    let overlay = OptimizationForkOverlay {
-        rhs_overrides: BTreeMap::from([("buffer".to_owned(), 9.5), ("idle".to_owned(), 0.0)]),
-        bound_overrides: BTreeMap::from([(
-            "x".to_owned(),
-            BoundOverride {
-                lower: None,
-                upper: Some(9.0),
-            },
-        )]),
-        weight_overrides: BTreeMap::from([("y".to_owned(), 1.5)]),
-        ..OptimizationForkOverlay::default()
-    };
-    let edits = base.compile_edits(&overlay)?;
-    assert!(base.can_reuse_primal(&edits, &overlay));
-    let fork = base.fork(&overlay)?;
-    assert_eq!(fork.receipt.total_simplex_iterations, 0);
-    assert_eq!(fork.receipt.solution, base.receipt().solution);
-    assert_eq!(fork.receipt.max_constraint_violation, 0.0);
-    assert_eq!(
-        fork.diff.map(|diff| diff.newly_binding_constraints),
-        Some(vec!["idle".to_owned()])
-    );
-    assert_eq!(
-        base.fork(&OptimizationForkOverlay::default())?.receipt,
-        *base.receipt()
-    );
-    Ok(())
-}
+fn optimization_fork_slack_warm_basis_reopt_and_milp_infeasibility() -> Result<(), SolveError> {
+    let b = base_of(BASE)?;
+    assert_eq!(b.variable_indices("item-x"), Some([1].as_slice()));
+    assert_eq!(b.constraint_indices("item-x"), Some([1].as_slice()));
+    assert_eq!(b.constraint_activities().get(1).map(|r| r.slack), Some(1.0));
 
-#[test]
-fn optimization_fork_repairs_added_constraint_from_base_basis() -> Result<(), SolveError> {
-    let base = base()?;
-    let overlay = OptimizationForkOverlay {
-        extra_constraints: vec![LinearConstraint::le("cap", [("x", 1.0)], 5.0)],
-        ..OptimizationForkOverlay::default()
-    };
-    let edits = base.compile_edits(&overlay)?;
-    let edited = base.edited_problem(&edits, &overlay);
-    let warm = base.warm_solve(&edits, &edited);
-    assert_eq!(warm.and_then(|outcome| outcome.objective_value), Some(18.0));
+    let s_ov = ov(
+        r#"{"rhsOverrides":{"buffer":9.5,"idle":0},"boundOverrides":{"x":{"upper":9}},"weightOverrides":{"y":1.5}}"#,
+    )?;
+    assert!(b.can_reuse_primal(&b.compile_edits(&s_ov)?, &s_ov));
+    let sf = b.fork(&s_ov)?;
+    assert_eq!(sf.receipt.total_simplex_iterations, 0);
+    assert_eq!(sf.receipt.max_constraint_violation, 0.0);
+    assert_eq!(sf.receipt.solution, b.receipt().solution);
+    let nb = sf.diff.map(|d| d.newly_binding_constraints);
+    assert_eq!(nb, Some(vec!["idle".to_owned()]));
+    assert_eq!(b.fork(&ov("{}")?)?.receipt, *b.receipt());
 
-    let fork = base.fork(&overlay)?;
+    let c_ov = ov(r#"{"extraConstraints":[{"name":"cap","sense":"le","rhs":5,"terms":{"x":1}}]}"#)?;
+    let ce = b.compile_edits(&c_ov)?;
+    let ed = b.edited_problem(&ce, &c_ov);
+    assert_eq!(
+        b.warm_solve(&ce, &ed).and_then(|o| o.objective_value),
+        Some(18.0)
+    );
+    let cf = b.fork(&c_ov)?;
     let lp = LinearProgram {
-        variables: edited.variables,
-        constraints: edited.constraints,
-        objective: edited.objective,
+        variables: ed.variables,
+        constraints: ed.constraints,
+        objective: ed.objective,
     };
     let cold = solve_lp(&lp, &SolverConfig::default())?;
-    assert_eq!(fork.receipt.problem_sha256, lp.problem_sha256()?);
-    assert_eq!(fork.receipt.solution, cold.solution);
-    assert_eq!(fork.receipt.objective_value, cold.objective_value);
-    assert_eq!(
-        fork.diff,
-        Some(OptimizationForkDiff {
-            objective_delta: -6.0,
-            changed_variables: BTreeMap::from([
-                (
-                    "x".to_owned(),
-                    VariableChange {
-                        before: 8.0,
-                        after: 5.0
-                    }
-                ),
-                (
-                    "y".to_owned(),
-                    VariableChange {
-                        before: 0.0,
-                        after: 3.0
-                    }
-                ),
-            ]),
-            newly_binding_constraints: vec!["cap".to_owned()],
-        })
-    );
-    assert_eq!(base.receipt().objective_value, Some(24.0));
-    Ok(())
-}
+    assert_eq!(cf.receipt.problem_sha256, lp.problem_sha256()?);
+    assert_eq!(cf.receipt.solution, cold.solution);
+    assert_eq!(cf.receipt.objective_value, cold.objective_value);
+    let diff = cf.diff.ok_or_else(|| invalid("diff"))?;
+    assert_eq!(Some(diff.objective_delta), Some(-6.0));
+    let exp_ch = BTreeMap::from([("x".into(), vc(8.0, 5.0)), ("y".into(), vc(0.0, 3.0))]);
+    assert_eq!(diff.changed_variables, exp_ch);
+    assert_eq!(diff.newly_binding_constraints, vec!["cap".to_owned()]);
+    assert_eq!(b.receipt().objective_value, Some(24.0));
 
-#[test]
-fn optimization_fork_reoptimizes_relaxations_weights_and_scope() -> Result<(), SolveError> {
-    let base = base()?;
-    for (overlay, expected) in [
-        (
-            OptimizationForkOverlay {
-                rhs_overrides: BTreeMap::from([("budget".to_owned(), 10.0)]),
-                ..OptimizationForkOverlay::default()
-            },
-            Some(28.0),
-        ),
-        (
-            OptimizationForkOverlay {
-                weight_overrides: BTreeMap::from([("y".to_owned(), 5.0)]),
-                ..OptimizationForkOverlay::default()
-            },
-            Some(38.0),
-        ),
-        (
-            OptimizationForkOverlay {
-                masked_object_ids: BTreeSet::from(["item-x".to_owned()]),
-                ..OptimizationForkOverlay::default()
-            },
-            Some(7.0),
-        ),
-        (
-            OptimizationForkOverlay {
-                bound_overrides: BTreeMap::from([(
-                    "x".to_owned(),
-                    BoundOverride {
-                        lower: None,
-                        upper: Some(6.0),
-                    },
-                )]),
-                ..OptimizationForkOverlay::default()
-            },
-            Some(20.0),
-        ),
+    for (raw, exp) in [
+        (r#"{"rhsOverrides":{"budget":10}}"#, Some(28.0)),
+        (r#"{"weightOverrides":{"y":5}}"#, Some(38.0)),
+        (r#"{"maskedObjectIds":["item-x"]}"#, Some(7.0)),
+        (r#"{"boundOverrides":{"x":{"upper":6}}}"#, Some(20.0)),
     ] {
-        let fork = base.fork(&overlay)?;
-        assert_eq!(fork.receipt.objective_value, expected);
-        let edits = base.compile_edits(&overlay)?;
-        let effective = base.edited_problem(&edits, &overlay);
-        let cold = solve_milp(&effective, &SolverConfig::default())?;
-        assert_eq!(fork.receipt.solution, cold.solution);
-        assert!(fork.receipt.max_constraint_violation <= 1e-8);
+        let o = ov(raw)?;
+        let f = b.fork(&o)?;
+        assert_eq!(f.receipt.objective_value, exp);
+        let eff = b.edited_problem(&b.compile_edits(&o)?, &o);
+        let cold_m = solve_milp(&eff, &SolverConfig::default())?;
+        assert_eq!(f.receipt.solution, cold_m.solution);
+        assert!(f.receipt.max_constraint_violation <= 1e-8);
     }
-    assert!(
-        base.fork(&OptimizationForkOverlay {
-            masked_object_ids: BTreeSet::from(["unknown".to_owned()]),
-            ..OptimizationForkOverlay::default()
-        })
-        .is_err()
-    );
+    let bad_mask = ov(r#"{"maskedObjectIds":["unknown"]}"#)?;
+    assert!(b.fork(&bad_mask).is_err());
+
+    let mb = base_of(MILP)?;
+    assert!(mb.sensitivity_patch().is_none());
+    let frac = mb.fork(&ov(r#"{"boundOverrides":{"x":{"upper":5.5}}}"#)?)?;
+    assert_eq!(frac.receipt.solution.get("x"), Some(&5.0));
+    let inf_ov =
+        ov(r#"{"extraConstraints":[{"name":"min","sense":"ge","rhs":9,"terms":{"x":1}}]}"#)?;
+    let inf = mb.fork(&inf_ov)?;
+    assert_eq!(inf.receipt.status, SolveStatus::Infeasible);
+    assert_eq!(inf.diff, None);
     Ok(())
 }
 
 #[test]
-fn optimization_fork_checks_integer_domain_and_infeasibility() -> Result<(), SolveError> {
-    let mut problem = plan();
-    if let Some(x) = problem.variables.get_mut(1) {
-        x.kind = VariableKind::Integer;
+fn route_policy_and_tier0_sensitivity_patch_certify_basis_box() -> Result<(), SolveError> {
+    use OptimizationRoutePolicy as R;
+    let (t0, t1) = (R::Tier0Sensitivity, R::Tier1WasmExact);
+    let t2 = R::Tier2ServerWithRelaxedPreview;
+    for (n_vars, n_constraints, nnz, n_integer_vars, in_box, ms, exp) in [
+        (5_000, 5_000, 99_000, 0, true, Some(99.0), t0),
+        (2_000, 2_000, 25_000, 0, false, Some(20.0), t1),
+        (2_001, 2_000, 25_000, 0, false, None, t2),
+        (2_000, 2_001, 25_000, 0, false, None, t2),
+        (2_000, 2_000, 25_001, 0, false, None, t2),
+        (500, 800, 5_000, 30, false, Some(15.0), t1),
+        (500, 800, 5_000, 31, false, None, t2),
+        (501, 800, 5_000, 1, false, None, t2),
+        (500, 800, 5_001, 1, false, None, t2),
+        (10, 10, 20, 0, false, Some(20.1), t2),
+    ] {
+        let s = ProblemStructure {
+            n_vars,
+            n_constraints,
+            nnz,
+            n_integer_vars,
+        };
+        assert_eq!(R::classify(s, in_box, ms, DEFAULT_FRAME_BUDGET_MS), exp);
     }
-    let base = SolvedBasePlan::solve(
-        problem,
-        true,
-        &OptimizationObjectBindings::default(),
-        SolverConfig::default(),
-    )?;
-    let fractional = OptimizationForkOverlay {
-        bound_overrides: BTreeMap::from([(
-            "x".to_owned(),
-            BoundOverride {
-                lower: None,
-                upper: Some(5.5),
-            },
-        )]),
-        ..OptimizationForkOverlay::default()
-    };
+
+    let b = base_of(BASE)?;
+    let p = b.sensitivity_patch().ok_or_else(|| invalid("patch"))?;
+    let r0 = p.rows().first().ok_or_else(|| invalid("row 0"))?;
+    assert_eq!((r0.rhs_min, r0.rhs_max, r0.objective_rate), (0.0, 9.0, 3.0));
+    let ev = b
+        .evaluate_sensitivity_indexed(&[(0, 5.5)])
+        .ok_or_else(|| invalid("t0"))?;
     assert_eq!(
-        base.fork(&fractional)?.receipt.solution.get("x"),
-        Some(&5.0)
+        (ev.route, ev.objective_value, ev.objective_delta),
+        (t0, 16.5, -7.5)
     );
-    let infeasible = OptimizationForkOverlay {
-        extra_constraints: vec![LinearConstraint::ge("minimum", [("x", 1.0)], 9.0)],
-        ..OptimizationForkOverlay::default()
-    };
-    let fork = base.fork(&infeasible)?;
-    assert_eq!(fork.receipt.status, SolveStatus::Infeasible);
-    assert_eq!(fork.diff, None);
+    let fk = b.fork(&ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?)?;
+    assert_eq!(ev.solution_map(p), fk.receipt.solution);
+    let slack_rhs = BTreeMap::from([("buffer".into(), 9.5), ("idle".into(), 0.0)]);
+    let sev = b
+        .evaluate_sensitivity(&slack_rhs)
+        .ok_or_else(|| invalid("slack"))?;
+    assert!(sev.changed_variables.is_empty());
+    assert_eq!(sev.newly_binding_constraints, vec!["idle".to_owned()]);
+    let oob = BTreeMap::from([("budget".into(), 10.0)]);
+    assert!(b.evaluate_sensitivity(&oob).is_none());
+    let o5 = ov(r#"{"rhsOverrides":{"budget":5.5}}"#)?;
+    let o10 = ov(r#"{"rhsOverrides":{"budget":10}}"#)?;
+    assert_eq!(b.classify_route(&o5, None, DEFAULT_FRAME_BUDGET_MS), t0);
+    assert_eq!(b.classify_route(&o10, None, DEFAULT_FRAME_BUDGET_MS), t1);
+
+    let c = base_of(COUPLED)?;
+    let cp = c.sensitivity_patch().ok_or_else(|| invalid("coupled"))?;
+    let both = c.evaluate_sensitivity_indexed(&[(0, 8.5), (1, 10.5)]);
+    let both = both.ok_or_else(|| invalid("joint"))?;
+    let cf = c.fork(&ov(r#"{"rhsOverrides":{"c1":8.5,"c2":10.5}}"#)?)?;
+    assert_eq!(both.solution_map(cp), cf.receipt.solution);
+    assert!(
+        c.evaluate_sensitivity_indexed(&[(0, 9.5), (1, 9.0)])
+            .is_none()
+    );
     Ok(())
 }
 
@@ -210,71 +163,47 @@ fn optimization_fork_checks_integer_domain_and_infeasibility() -> Result<(), Sol
 #[allow(
     clippy::print_stdout,
     clippy::arithmetic_side_effects,
-    reason = "the benchmark reports measured time and generates numeric slider positions"
+    reason = "benchmark timing and slider offsets"
 )]
 fn optimization_fork_benchmark_50_sliders_and_masks() -> Result<(), SolveError> {
-    let mut variables = Vec::new();
-    let mut constraints = Vec::new();
-    let mut weights = BTreeMap::new();
-    let mut objects = OptimizationObjectBindings::default();
-    for group in 0..12 {
-        let x = format!("primary-{group}");
-        let y = format!("reserve-{group}");
-        variables.push(DecisionVariable::continuous(&x, 0.0, 8.0));
-        variables.push(DecisionVariable::continuous(&y, 0.0, 8.0));
-        constraints.push(LinearConstraint::le(
-            format!("capacity-{group}"),
-            [(&x, 1.0), (&y, 1.0)],
-            7.0,
-        ));
-        constraints.push(LinearConstraint::le(
-            format!("reserve-cap-{group}"),
-            [(&y, 1.0)],
-            6.0,
-        ));
-        weights.insert(x.clone(), 3.0);
-        weights.insert(y, 1.0);
-        objects.variables.insert(format!("item-{group}"), vec![x]);
+    let (mut vars, mut cons) = (Vec::new(), Vec::new());
+    let (mut weights, mut objects) = (BTreeMap::new(), OptimizationObjectBindings::default());
+    for g in 0..12 {
+        let (x, y) = (format!("primary-{g}"), format!("reserve-{g}"));
+        vars.extend([V::continuous(&x, 0.0, 8.0), V::continuous(&y, 0.0, 8.0)]);
+        cons.extend([
+            LinearConstraint::le(format!("capacity-{g}"), [(&x, 1.0), (&y, 1.0)], 7.0),
+            LinearConstraint::le(format!("reserve-cap-{g}"), [(&y, 1.0)], 6.0),
+        ]);
+        weights.extend([(x.clone(), 3.0), (y, 1.0)]);
+        objects.variables.insert(format!("item-{g}"), vec![x]);
     }
-    let started = Instant::now();
-    let base = SolvedBasePlan::solve(
-        MilpProblem {
-            variables,
-            constraints,
-            objective: LinearObjective::maximize(weights),
-        },
-        false,
-        &objects,
-        SolverConfig::default(),
-    )?;
-    let base_time = started.elapsed();
+    let t0 = Instant::now();
+    let problem = MilpProblem {
+        variables: vars,
+        constraints: cons,
+        objective: O::maximize(weights),
+    };
+    let base = SolvedBasePlan::solve(problem, false, &objects, SolverConfig::default())?;
+    let base_time = t0.elapsed();
     let mut times = Vec::with_capacity(50);
-    for slider in 0..50 {
-        let group = slider % 12;
-        let overlay = if slider % 2 == 0 {
-            OptimizationForkOverlay {
-                rhs_overrides: BTreeMap::from([(
-                    format!("reserve-cap-{group}"),
-                    5.0 + f64::from(slider) / 50.0,
-                )]),
-                ..OptimizationForkOverlay::default()
-            }
+    for step in 0..50 {
+        let grp = step % 12;
+        let overlay = if step % 2 == 0 {
+            let rhs = 5.0 + f64::from(step) / 50.0;
+            ov(&format!(
+                r#"{{"rhsOverrides":{{"reserve-cap-{grp}":{rhs}}}}}"#
+            ))?
         } else {
-            OptimizationForkOverlay {
-                masked_object_ids: BTreeSet::from([format!("item-{group}")]),
-                ..OptimizationForkOverlay::default()
-            }
+            ov(&format!(r#"{{"maskedObjectIds":["item-{grp}"]}}"#))?
         };
-        let started = Instant::now();
+        let start = Instant::now();
         let receipt = std::hint::black_box(base.fork(&overlay)?).receipt;
-        times.push(started.elapsed());
-        assert_eq!(receipt.status, SolveStatus::Optimal);
-        assert!(receipt.max_constraint_violation <= 1e-8);
+        times.push(start.elapsed());
+        assert!(receipt.status == SolveStatus::Optimal && receipt.max_constraint_violation <= 1e-8);
     }
     times.sort_unstable();
-    let central = times
-        .get(24..26)
-        .ok_or_else(|| invalid("incomplete benchmark sample"))?;
+    let central = times.get(24..26).ok_or_else(|| invalid("sample"))?;
     let median = central.iter().sum::<std::time::Duration>() / 2;
     println!("optimization fork benchmark: base={base_time:?}, fork_median={median:?}, n=50");
     Ok(())

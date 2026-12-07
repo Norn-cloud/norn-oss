@@ -7,9 +7,8 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use clap::Parser as _;
-use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
 
 use crate::authoring::{AuthoringFailure, compile_local_pack};
@@ -51,8 +50,17 @@ pub(crate) enum PackInput {
 #[derive(Debug, Default)]
 pub(crate) struct LoadedPacks {
     pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
-    pub(crate) base_artifacts: Vec<Box<RawValue>>,
+    pub(crate) base_artifacts: Arc<[Box<RawValue>]>,
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
+}
+
+/// Loaded `--base` layers plus their remaining aggregate byte budget, reusable
+/// across scenarios that share the same scope and base pack list.
+#[derive(Debug)]
+pub(super) struct LoadedBaseLayers {
+    pub(super) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
+    pub(super) base_artifacts: Arc<[Box<RawValue>]>,
+    pub(super) remaining_budget: u64,
 }
 
 fn charge_budget(budget: &mut u64, bytes: usize, origin: &Path) -> Result<(), PackLoadError> {
@@ -179,17 +187,64 @@ pub(super) fn load_packs_with_budget(
     load_layers(base_paths, app_pack, &scope, total_budget)
 }
 
-fn load_layers(
+/// Load only the `--base` layers under the 16 MiB aggregate budget so multiple
+/// scenarios with distinct app packs can reuse the compiled base artifacts.
+pub(super) fn load_base_layers_bounded(
     base_paths: &[PathBuf],
+    org: &str,
+    env: &str,
+    boundary_root: Option<&Path>,
+) -> Result<LoadedBaseLayers, PackLoadError> {
+    let scope = PackScope {
+        org,
+        env,
+        boundary_root,
+    };
+    load_base_layers_with_budget(base_paths, &scope, MAX_PACK_BYTES)
+}
+
+/// Combine an already-loaded `--base` layer set with one optional tenant app
+/// pack using the base layer's remaining aggregate byte budget.
+pub(super) fn load_app_layer_bounded(
+    base: &LoadedBaseLayers,
     app_pack: Option<&PackInput>,
+    org: &str,
+    env: &str,
+    boundary_root: Option<&Path>,
+) -> Result<LoadedPacks, PackLoadError> {
+    let scope = PackScope {
+        org,
+        env,
+        boundary_root,
+    };
+    let mut questions = base.questions.clone();
+    let mut budget = base.remaining_budget;
+    let app_artifacts = match app_pack {
+        None => Vec::new(),
+        Some(PackInput::Source(path)) => {
+            load_source_artifacts_budgeted(&mut questions, path, &scope, &mut budget)?
+        }
+        Some(PackInput::Artifacts(path)) => {
+            load_json_artifacts_budgeted(path, &scope, &mut budget)?
+        }
+    };
+    Ok(LoadedPacks {
+        questions,
+        base_artifacts: Arc::clone(&base.base_artifacts),
+        app_artifacts,
+    })
+}
+
+fn load_base_layers_with_budget(
+    base_paths: &[PathBuf],
     scope: &PackScope<'_>,
     total_budget: u64,
-) -> Result<LoadedPacks, PackLoadError> {
+) -> Result<LoadedBaseLayers, PackLoadError> {
     let mut budget = total_budget;
     let mut base_artifacts = Vec::new();
     let mut questions = Vec::new();
     let mut seen_base_ids = BTreeSet::new();
-    let base_stage = crate::cache::stage("base_compile");
+    let _base_stage = crate::cache::stage("base_compile");
     for base_path in base_paths {
         let loaded = load_auto_pack_budgeted(&mut questions, base_path, scope, &mut budget)?;
         for raw in loaded {
@@ -208,19 +263,21 @@ fn load_layers(
             base_artifacts.push(raw);
         }
     }
-    drop(base_stage);
-    let app_artifacts = match app_pack {
-        None => Vec::new(),
-        Some(PackInput::Source(path)) => {
-            load_source_artifacts_budgeted(&mut questions, path, scope, &mut budget)?
-        }
-        Some(PackInput::Artifacts(path)) => load_json_artifacts_budgeted(path, scope, &mut budget)?,
-    };
-    Ok(LoadedPacks {
+    Ok(LoadedBaseLayers {
         questions,
-        base_artifacts,
-        app_artifacts,
+        base_artifacts: Arc::from(base_artifacts),
+        remaining_budget: budget,
     })
+}
+
+fn load_layers(
+    base_paths: &[PathBuf],
+    app_pack: Option<&PackInput>,
+    scope: &PackScope<'_>,
+    total_budget: u64,
+) -> Result<LoadedPacks, PackLoadError> {
+    let base = load_base_layers_with_budget(base_paths, scope, total_budget)?;
+    load_app_layer_bounded(&base, app_pack, scope.org, scope.env, scope.boundary_root)
 }
 
 /// Load one step/request pack from either a `source` or `artifacts` path.
@@ -253,20 +310,14 @@ fn compile_source_pack(
     env: &str,
     boundary_root: Option<&Path>,
 ) -> Result<(String, Vec<norn_authoring::RetainedDefinitionDoc>), PackLoadError> {
-    let argv: [OsString; 6] = [
-        "norn".into(),
-        "compile".into(),
-        format!("--org={org}").into(),
-        format!("--env={env}").into(),
-        "--".into(),
-        path.as_os_str().to_owned(),
-    ];
-    let parsed = crate::Cli::try_parse_from(argv)
-        .map_err(|err| PackLoadError::Io(format!("{}: {err}", path.display())))?;
-    let crate::Command::Compile(compile_args) = parsed.command else {
-        return Err(PackLoadError::Io(
-            "internal: `norn compile` arguments did not parse as compile".to_owned(),
-        ));
+    let compile_args = crate::authoring::CompileArgs {
+        path: path.to_path_buf(),
+        scope: crate::authoring::CompileScope {
+            org: Some(org.to_owned()),
+            env: Some(env.to_owned()),
+            ..crate::authoring::CompileScope::default()
+        },
+        ..crate::authoring::CompileArgs::default()
     };
     compile_local_pack(&compile_args, boundary_root).map_err(Into::into)
 }
@@ -463,13 +514,14 @@ fn is_authoring_target_confined(path: &Path) -> Result<bool, PackLoadError> {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ArtifactIdHeader {
+    #[serde(rename = "artifactId")]
+    artifact_id: String,
+}
+
 fn artifact_id_of(raw: &RawValue) -> Option<String> {
-    RuntimeValue::from_json_text(raw.get())
+    serde_json::from_str::<ArtifactIdHeader>(raw.get())
         .ok()
-        .and_then(|value| {
-            value
-                .get("artifactId")
-                .and_then(RuntimeValue::as_str)
-                .map(str::to_owned)
-        })
+        .map(|header| header.artifact_id)
 }

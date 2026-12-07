@@ -5,6 +5,7 @@
 //! `wasm32-unknown-unknown`). `DataFusion` `TableProvider` integration lives in
 //! the `table` module under `feature = "datafusion"` on non-WASM targets.
 
+mod bitpack;
 mod codec;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod range_scan;
@@ -178,6 +179,8 @@ pub enum VortexEncoding {
     Dictionary,
     /// Frame-of-reference base + bit-packed unsigned deltas.
     BitPacked,
+    /// Common-suffix stripping + incremental front-coded UTF-8 prefix deltas.
+    Prefix,
 }
 
 /// Typed columnar primitive stored inside a Vortex segment.

@@ -1,6 +1,6 @@
 # Business accounting
 
-This pack models a general ledger, invoice claims, payment events, and tax rules using the REA, time, and governance foundations. It uses `directory.Party` and the standard ISO 4217 currency type.
+This pack models a general ledger, invoice claims, payment events, and tax rules using the core, REA, and governance foundations. It uses `directory.Party` and the standard ISO 4217 currency type.
 
 | Object | Governed operations |
 | --- | --- |

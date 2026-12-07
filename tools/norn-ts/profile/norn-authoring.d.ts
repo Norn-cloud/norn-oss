@@ -727,7 +727,7 @@ declare module "@norn/authoring" {
       readonly maxItems: number
     }
 
-    /** Exact parameter binding for a quantity-ledger reserve operation (`ActionQuantityParameter`). */
+    /** Exact parameter binding for a quantity-ledger reserve operation (`ActionQuantityParameter`). Each field holds a canonical unscaled string or a decimal converted exactly at scale. */
     interface ActionQuantityParameterSpec<I> {
       readonly field: keyof I & string
       readonly scale: number
@@ -1529,7 +1529,7 @@ declare module "@norn/authoring" {
     type PackHandleTag =
       | "NornType" | "NornInterface" | "NornVocabulary" | "NornAction" | "NornAccess" | "NornDecision" | "NornLaw" | "NornMapping"
       | "NornTransform" | "NornConnector" | "NornSourceSchema" | "NornSetting" | "NornLabels" | "NornModel" | "NornMarkings"
-      | "NornOntologyPack" | "NornPackLink" | "NornPack"
+      | "NornOntologyPack" | "NornPackLink" | "NornPack" | "NornLedger"
     type PackMember = { readonly _tag: PackHandleTag } | LedgerDefinition | PackPin
     interface PackSpec {
       readonly id: string

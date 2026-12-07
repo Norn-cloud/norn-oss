@@ -397,7 +397,9 @@ impl DefinitionCompiler<'_> {
         let op = self.record(checker, op_node)?;
         let kind = self.string(checker, Self::member(&op, "kind", op_node)?)?;
         let operation = match kind.as_str() {
-            "reserve" => self.compile_quantity_reserve(checker, expansion, op_node)?,
+            "reserve" => {
+                self.compile_quantity_reserve(checker, expansion, op_node, input_schema, payload)?
+            }
             "post_reservation" => self.compile_quantity_post(checker, op_node)?,
             _ => {
                 return Err(CompileError::new(
@@ -465,6 +467,8 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
         op_node: P<Node>,
+        input_schema: &ObjectSchema,
+        payload: &mut Map<String, Value>,
     ) -> Result<Value, CompileError> {
         let rm = self.closed_record(
             checker,
@@ -484,10 +488,16 @@ impl DefinitionCompiler<'_> {
                 "ttlMs",
             ],
         )?;
-        let params = self.quantity_parameters(
+        let mut params = self.quantity_parameters(
             checker,
             expansion,
             Self::member(&rm, "parameters", op_node)?,
+        )?;
+        super::def_ledger_post::lower_decimal_parameters(
+            &mut params,
+            input_schema,
+            payload,
+            op_node,
         )?;
         let ttl_node = Self::member(&rm, "ttlMs", op_node)?;
         let ttl = self.json(checker, expansion, ttl_node, 0)?;

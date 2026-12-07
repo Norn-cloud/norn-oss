@@ -102,21 +102,6 @@ pub(super) fn read_manifest_check_options_from_dir(
     Ok((base_packs, strict_anchoring))
 }
 
-/// Reads only the optional `"strictAnchoring"` boolean from `norn.json` inside `app_root`.
-pub(super) fn read_manifest_strict_anchoring_from_dir(
-    app_root: &TrustedDir,
-    budget: &mut InvocationBudget,
-) -> Result<(bool, Option<String>), String> {
-    let Some(raw) = app_root.try_read_regular_file_rel(Path::new("norn.json"), budget)? else {
-        return Ok((false, None));
-    };
-    let manifest_display = app_root.display_path().join("norn.json");
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("{}: invalid JSON: {err}", manifest_display.display()))?;
-    let strict = parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
-    Ok((strict, crate::cache::json_key(&raw)))
-}
-
 /// Resolves `norn.json` `basePacks` (strictly inside `app_root`) plus explicit
 /// CLI `--base` paths and merges all base artifacts into `context_json`.
 pub(crate) fn merge_base_packs_into_context(

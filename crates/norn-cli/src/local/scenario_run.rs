@@ -7,15 +7,23 @@ use std::thread;
 
 use norn_api::local_cell::ScenarioCell;
 
-use super::pack::{LoadedPacks, PackInput};
+use super::pack::{LoadedBaseLayers, LoadedPacks, PackInput};
 use super::scenario::{
     Scenario, ScenarioOutcome, ScenarioStep, UploadFixture, run_started_scenario,
 };
 use super::{
-    BootFailure, format_refusal, load_boot_packs, open_scenario_cell, scenario_snapshot,
-    scenario_start_ms,
+    BootFailure, format_refusal, load_boot_app_layer, load_boot_base_layers, open_scenario_cell,
+    scenario_snapshot, scenario_start_ms,
 };
 use crate::cache::{self, Entry, SnapshotEntry};
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct BaseKey<'a> {
+    org: &'a str,
+    env: &'a str,
+    base: &'a [PathBuf],
+    boundary: Option<&'a Path>,
+}
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct PackKey<'a> {
@@ -74,7 +82,8 @@ fn outcome_key<'a>(
 }
 
 fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
-    let mut packs = BTreeMap::new();
+    let mut bases: BTreeMap<BaseKey<'_>, Result<LoadedBaseLayers, BootFailure>> = BTreeMap::new();
+    let mut packs: BTreeMap<PackKey<'_>, Result<SharedPacks, BootFailure>> = BTreeMap::new();
     scenarios
         .iter()
         .map(|scenario| {
@@ -88,7 +97,25 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
             let shared = packs
                 .entry(key)
                 .or_insert_with_key(|key| {
-                    load_boot_packs(key.org, key.env, key.base, key.app, key.boundary).map(
+                    let base_key = BaseKey {
+                        org: key.org,
+                        env: key.env,
+                        base: key.base,
+                        boundary: key.boundary,
+                    };
+                    let base = bases
+                        .entry(base_key)
+                        .or_insert_with_key(|base_key| {
+                            load_boot_base_layers(
+                                base_key.org,
+                                base_key.env,
+                                base_key.base,
+                                base_key.boundary,
+                            )
+                        })
+                        .as_ref()
+                        .map_err(Clone::clone)?;
+                    load_boot_app_layer(base, key.org, key.env, key.app, key.boundary).map(
                         |loaded| SharedPacks {
                             loaded: Arc::new(loaded),
                             snapshots: BTreeMap::new(),

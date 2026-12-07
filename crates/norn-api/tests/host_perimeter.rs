@@ -27,38 +27,51 @@ fn host_scope_keys_escape_separators_and_percent_once() {
 #[test]
 fn host_refusal_preserves_status_category_and_conceals_opaque_detail()
 -> Result<(), Box<dyn std::error::Error>> {
+    use RefusalCategory as C;
     for (status, category) in [
-        (400, RefusalCategory::Invalid),
-        (401, RefusalCategory::Permission),
-        (403, RefusalCategory::Permission),
-        (404, RefusalCategory::Visibility),
-        (409, RefusalCategory::Conflict),
-        (413, RefusalCategory::Limit),
-        (422, RefusalCategory::Invalid),
-        (429, RefusalCategory::Limit),
-        (500, RefusalCategory::Internal),
+        (400, C::Invalid),
+        (401, C::Permission),
+        (403, C::Permission),
+        (404, C::Visibility),
+        (409, C::Conflict),
+        (413, C::Limit),
+        (422, C::Invalid),
+        (429, C::Limit),
+        (500, C::Internal),
     ] {
-        let refusal = Refusal::new(
+        let r = Refusal::new(
             StatusCode::from_u16(status)?,
             "stable.code",
             "summary",
             "opaque",
         )
         .project_detail(false);
-        assert_eq!((refusal.status, refusal.category), (status, category));
-        let wire = serde_json::to_value(&refusal)?;
-        assert_eq!(wire["format"], "norn/refusal@2");
-        assert_eq!(wire["reason"], serde_json::Value::Null);
-        assert_eq!(wire["retryable"], false);
-        assert_eq!(wire["explanation"], Refusal::UNPROVEN_DETAIL);
+        assert_eq!((r.status, r.category), (status, category));
+        let wire = serde_json::to_value(&r)?;
+        assert_eq!(
+            (
+                &wire["format"],
+                &wire["reason"],
+                &wire["retryable"],
+                &wire["explanation"]
+            ),
+            (
+                &serde_json::json!("norn/refusal@2"),
+                &serde_json::Value::Null,
+                &serde_json::json!(false),
+                &serde_json::json!(Refusal::UNPROVEN_DETAIL),
+            )
+        );
     }
     let malformed = Refusal::invalid("syntax");
     assert_eq!(
         (malformed.code.as_str(), malformed.status),
         ("request.invalid", 400)
     );
-    let precondition = malformed.with_category(RefusalCategory::Precondition);
-    assert_eq!(precondition.category, RefusalCategory::Precondition);
+    assert_eq!(
+        malformed.with_category(C::Precondition).category,
+        C::Precondition
+    );
     assert_eq!(
         Refusal::host("stored-secret").explanation,
         Refusal::UNPROVEN_DETAIL
@@ -68,32 +81,37 @@ fn host_refusal_preserves_status_category_and_conceals_opaque_detail()
 
 proptest::proptest! {
     #[test]
-    fn scope_refusal_payload_is_independent_of_physical_scope(org in "[a-z]{8,24}", env in "[a-z]{8,24}") {
-        let secret = CellScope { org_id: format!("private-org-{org}"), environment_id: format!("private-env-{env}") };
+    fn scope_refusal_payload_is_independent_of_physical_scope(
+        org in "[a-z]{8,24}",
+        env in "[a-z]{8,24}",
+    ) {
+        let secret = CellScope {
+            org_id: format!("private-org-{org}"),
+            environment_id: format!("private-env-{env}"),
+        };
         let other = CellScope { org_id: "different-org".into(), environment_id: "different-env".into() };
-        for (org, env) in [(None, None), (Some(""), Some("requested-env")), (Some("requested-org"), Some("requested-env"))] {
-            let left = secret.admit(org, env).unwrap_err();
-            let right = other.admit(org, env).unwrap_err();
-            proptest::prop_assert_eq!(serde_json::to_value(left).unwrap(), serde_json::to_value(right).unwrap());
+        for (o, e) in [(None, None), (Some(""), Some("requested-env")), (Some("requested-org"), Some("requested-env"))] {
+            let (l, r) = (secret.admit(o, e).unwrap_err(), other.admit(o, e).unwrap_err());
+            proptest::prop_assert_eq!(serde_json::to_value(l).unwrap(), serde_json::to_value(r).unwrap());
         }
     }
     #[test]
     fn unauthorized_reason_projection_is_independent_of_secret(secret in "(?s:.{0,256})") {
-        use norn_kernel::RefusalCategory as Category;
-        for category in [Category::Visibility, Category::Permission, Category::Precondition, Category::Conflict, Category::Invalid, Category::Limit, Category::Internal] {
+        use norn_kernel::RefusalCategory as K;
+        for category in [K::Visibility, K::Permission, K::Precondition, K::Conflict, K::Invalid, K::Limit, K::Internal] {
             let make = |value: &str| {
-                let mut source = norn_kernel::Refusal::new("stable.code", category, value);
-                source.reason = Some(norn_ir::RefusalReason {
-                    law: value.into(), subject: value.into(),
+                let mut src = norn_kernel::Refusal::new("stable.code", category, value);
+                src.reason = Some(norn_ir::RefusalReason {
+                    law: value.into(),
+                    subject: value.into(),
                     values: [("secret".into(), norn_ir::RuntimeValue::from(value))].into(),
                     pin: Some(norn_ir::DataQualityRuleRef::Builtin { id: value.into(), version: value.into() }),
                 });
-                if matches!(category, Category::Visibility | Category::Internal) {
-                    let privileged = Refusal::from_kernel(source.clone(), true);
-                    assert!(privileged.reason.is_none());
-                    assert_eq!(privileged.explanation, Refusal::UNPROVEN_DETAIL);
+                if matches!(category, K::Visibility | K::Internal) {
+                    let priv_r = Refusal::from_kernel(src.clone(), true);
+                    assert!(priv_r.reason.is_none() && priv_r.explanation == Refusal::UNPROVEN_DETAIL);
                 }
-                Refusal::from_kernel(source, false)
+                Refusal::from_kernel(src, false)
             };
             proptest::prop_assert_eq!(make(&secret), make("different-secret"));
         }

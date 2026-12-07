@@ -114,6 +114,22 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
         return Ok((report, false));
     }
     let _advisory = crate::cache::stage("checker_advisory");
+    let (verification, obligations, red_team) =
+        run_advisory_analyses(artifacts_json, context_json)?;
+    if let Some(object) = value.as_object_mut() {
+        attach_scope_checks(object, &verification, artifacts_json, context_json)?;
+        object.insert("redTeam".into(), red_team);
+        object.insert("obligations".into(), obligations);
+        object.insert("verification".into(), Value::Array(verification));
+    }
+    let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+    Ok((enriched, true))
+}
+
+fn run_advisory_analyses(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<(Vec<Value>, Value, Value), String> {
     let artifacts: Vec<norn_ir::ArtifactEnvelope> =
         serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
     let context: Value = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
@@ -157,67 +173,67 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
                 })
         });
         let verification = norn_api::kernel_set::scope_reports(&artifacts, &base, &registry);
-        let obligations = obligations_task.join().unwrap_or_else(|_| Value::Null);
+        let obligations = obligations_task.join().unwrap_or(Value::Null);
         let red_team = red_team_task
             .join()
             .unwrap_or_else(|_| Err("red-team analysis worker panicked".to_owned()));
         (verification, obligations, red_team)
     });
-    let red_team = red_team?;
-    if let Some(object) = value.as_object_mut() {
-        let single_scope_checks = match verification.as_slice() {
-            [only] => only.get("checks").and_then(Value::as_object),
-            _ => None,
-        };
-        if let Some(checks) = single_scope_checks {
-            for name in ["structural", "anchoring", "ontologyLint"] {
-                if let Some(report) = checks.get(name) {
-                    object.insert(name.into(), report.clone());
-                }
-            }
-        } else {
-            let (structural, anchoring, ontology_lint) = std::thread::scope(|scope| {
-                let anchoring = scope.spawn(|| {
-                    norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
-                        .map_err(|e| e.to_string())
-                });
-                let ontology_lint = scope.spawn(|| {
-                    norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
-                        .map_err(|e| e.to_string())
-                });
-                let structural = norn_checker_wasm::analyze_structural_with_context_json(
-                    artifacts_json,
-                    context_json,
-                )
-                .map_err(|e| e.to_string());
-                (
-                    structural,
-                    anchoring
-                        .join()
-                        .unwrap_or_else(|_| Err("anchoring analysis worker panicked".to_owned())),
-                    ontology_lint.join().unwrap_or_else(|_| {
-                        Err("ontology-lint analysis worker panicked".to_owned())
-                    }),
-                )
-            });
-            for (name, report) in [
-                ("structural", structural),
-                ("anchoring", anchoring),
-                ("ontologyLint", ontology_lint),
-            ] {
-                let report = report?;
-                object.insert(
-                    name.into(),
-                    serde_json::from_str(&report).map_err(|e| e.to_string())?,
-                );
+    Ok((verification, obligations, red_team?))
+}
+
+fn attach_scope_checks(
+    object: &mut serde_json::Map<String, Value>,
+    verification: &[Value],
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<(), String> {
+    let single_scope_checks = match verification {
+        [only] => only.get("checks").and_then(Value::as_object),
+        _ => None,
+    };
+    if let Some(checks) = single_scope_checks {
+        for name in ["structural", "anchoring", "ontologyLint"] {
+            if let Some(report) = checks.get(name) {
+                object.insert(name.into(), report.clone());
             }
         }
-        object.insert("redTeam".into(), red_team);
-        object.insert("obligations".into(), obligations);
-        object.insert("verification".into(), Value::Array(verification));
+        return Ok(());
     }
-    let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-    Ok((enriched, true))
+    let (structural, anchoring, ontology_lint) = std::thread::scope(|scope| {
+        let anchoring = scope.spawn(|| {
+            norn_checker_wasm::analyze_anchoring_json(artifacts_json, context_json)
+                .map_err(|e| e.to_string())
+        });
+        let ontology_lint = scope.spawn(|| {
+            norn_checker_wasm::analyze_ontology_lint_json(artifacts_json, context_json)
+                .map_err(|e| e.to_string())
+        });
+        let structural =
+            norn_checker_wasm::analyze_structural_with_context_json(artifacts_json, context_json)
+                .map_err(|e| e.to_string());
+        (
+            structural,
+            anchoring
+                .join()
+                .unwrap_or_else(|_| Err("anchoring analysis worker panicked".to_owned())),
+            ontology_lint
+                .join()
+                .unwrap_or_else(|_| Err("ontology-lint analysis worker panicked".to_owned())),
+        )
+    });
+    for (name, report) in [
+        ("structural", structural),
+        ("anchoring", anchoring),
+        ("ontologyLint", ontology_lint),
+    ] {
+        let report = report?;
+        object.insert(
+            name.into(),
+            serde_json::from_str(&report).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(())
 }
 
 /// Promote `redTeam.missingReadPolicies` to hard check refusals when

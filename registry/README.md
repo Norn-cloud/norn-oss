@@ -40,7 +40,7 @@ artifact envelopes accepted by `norn check` and `norn test`.
 
 ## Verify the business packs
 
-Run from the repository root with the Beta 7.3 CLI. Set `pack` to any name in
+Run from the repository root with the `norn` CLI. Set `pack` to any name in
 the table. The examples use a common set of foundations for the scenarios.
 
 ```bash

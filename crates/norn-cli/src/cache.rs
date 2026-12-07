@@ -31,6 +31,7 @@ struct Invocation {
     args: CacheArgs,
     cache: OnceLock<Option<Cache>>,
     stages: Option<Mutex<BTreeMap<&'static str, StageStats>>>,
+    effect_fingerprints: Mutex<BTreeMap<PathBuf, Option<String>>>,
 }
 
 #[derive(Default)]
@@ -69,6 +70,7 @@ pub(crate) fn begin(args: CacheArgs, timings: bool) {
         args,
         cache: OnceLock::new(),
         stages: (timings || enabled("NORN_TIMINGS")).then(Mutex::default),
+        effect_fingerprints: Mutex::default(),
     }))));
 }
 
@@ -265,6 +267,38 @@ fn binary_fingerprint() -> Option<String> {
 
 pub(crate) fn active() -> bool {
     with_cache(|_| ()).is_some()
+}
+
+/// Memoizes a pinned `effect` directory fingerprint for the current CLI invocation.
+///
+/// Post-mount revalidation on a compile cache miss must bypass this helper so concurrent
+/// edits during mounting are still detected.
+pub(crate) fn memoized_effect_fingerprint(
+    effect_dir: &Path,
+    compute: impl FnOnce(&Path) -> Option<String>,
+) -> Option<String> {
+    let existing = INVOCATION.with_borrow(|current| {
+        let current = current.0.as_ref()?;
+        let map = current
+            .effect_fingerprints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(effect_dir).cloned()
+    });
+    if let Some(cached) = existing {
+        return cached;
+    }
+    let computed = compute(effect_dir);
+    INVOCATION.with_borrow(|current| {
+        if let Some(current) = current.0.as_ref() {
+            let mut map = current
+                .effect_fingerprints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert(effect_dir.to_path_buf(), computed.clone());
+        }
+    });
+    computed
 }
 
 fn with_cache<T>(f: impl FnOnce(&Cache) -> T) -> Option<T> {

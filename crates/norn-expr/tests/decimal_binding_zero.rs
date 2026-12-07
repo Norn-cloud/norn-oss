@@ -26,9 +26,9 @@ fn decimal_ledger_amounts_keep_scale_and_sign() -> TestResult {
         (startsWith(string(trunc(input.amount, 28)), '-') ? '-' : '') + \
         (extract(string(trunc(input.amount)) + take((tokens(string(trunc(input.amount, 28)), 'alnum', 2, 29)[1] ?? '') + '000000', 6), '^-?0*([0-9]+)$')[1] ?? '')";
     let expr = compile(source)?;
-    let cases = "10|10000000\n-1.240001|-1240001\n-0.000001|-1\n-0.0|0\n0.01|10000\n\
-        79228162514264337593543950335|79228162514264337593543950335000000\n\
-        1.0000001|\n-0.0000001|";
+    let cases = "10|10000000\n0|0\n0.00|0\n-0.0|0\n1.20|1200000\n-1.200000|-1200000\n\
+        -1.240001|-1240001\n-0.000001|-1\n0.01|10000\n1.0000001|\n-0.0000001|\n\
+        79228162514264337593543950335|79228162514264337593543950335000000";
     for case in cases.lines() {
         let (amount, expected) = case.split_once('|').ok_or("amount and expected result")?;
         let value = Value::Number(amount.parse()?);

@@ -204,8 +204,8 @@ mod tests {
     struct Readers;
 
     impl Authorizer for Readers {
-        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
-            if matches!(request.operation, Operation::ReadDefinitions) && request.actor.is_some() {
+        fn authorize(&self, req: &AccessRequest<'_>) -> Result<(), Refusal> {
+            if matches!(req.operation, Operation::ReadDefinitions) && req.actor.is_some() {
                 Ok(())
             } else {
                 Err(read_denied())
@@ -215,86 +215,72 @@ mod tests {
 
     fn demo_host() -> Result<DevHost<NativeEngine>, Box<dyn std::error::Error>> {
         let scope = CellScope {
-            org_id: "org_demo".to_owned(),
-            environment_id: "dev".to_owned(),
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
         };
         let store = CellStore::open_in_memory(Model::from_definitions(&[], &[])?)?;
-        Ok(DevHost::from_store(store, scope, |_| BTreeMap::new())
-            .map_err(|error| format!("{error:?}"))?
-            .with_authorizer(Readers))
+        let host =
+            DevHost::from_store(store, scope, |_| BTreeMap::new()).map_err(|e| format!("{e:?}"))?;
+        Ok(host.with_authorizer(Readers))
     }
 
     #[test]
     fn optimize_route_shares_an_immutable_base_in_the_authorized_scope()
     -> Result<(), Box<dyn std::error::Error>> {
+        fn code<T>(r: Result<T, Refusal>) -> Option<u16> {
+            r.err().map(|e| e.status)
+        }
         let schema = serde_json::to_value(<OptimizeRequest as utoipa::PartialSchema>::schema())?;
         for field in ["basePlan", "basePlanSha256", "overlay"] {
             assert!(schema.pointer(&format!("/properties/{field}")).is_none());
         }
-        let base_input = r#"{"variables":[{"name":"units","upper":10}],"constraints":[{"name":"capacity","sense":"le","rhs":8,"terms":{"units":1}}],"objective":{"sense":"max","terms":{"units":2}}}"#;
+        let base_in = r#"{"variables":[{"name":"units","upper":10}],"constraints":[{"name":"capacity","sense":"le","rhs":8,"terms":{"units":1}}],"objective":{"sense":"max","terms":{"units":2}}}"#;
         let host = demo_host()?;
         let scope = ScopeQuery {
-            org_id: Some("org_demo".to_owned()),
-            environment_id: Some("dev".to_owned()),
+            org_id: Some("org_demo".into()),
+            environment_id: Some("dev".into()),
         };
-        let ordinary = serde_json::from_str(base_input)?;
-        let legacy = run_optimization(&host, &scope, Some("reader-a"), &ordinary)
-            .map_err(|error| format!("{error:?}"))?;
-        let register = serde_json::from_str(&format!(r#"{{"basePlan":{base_input}}}"#))?;
-        let response = run_optimization(&host, &scope, Some("reader-a"), &register)
-            .map_err(|error| format!("{error:?}"))?;
-        assert_eq!(response.receipt_sha256, legacy.receipt_sha256);
-        let canonical = response
-            .to_canonical_json()
-            .map_err(|error| format!("{error:?}"))?;
-        let base: serde_json::Value = serde_json::from_str(&canonical)?;
+        let err_s = |e: Refusal| format!("{e:?}");
+        let ord: OptimizeRequest = serde_json::from_str(base_in)?;
+        let legacy = run_optimization(&host, &scope, Some("reader-a"), &ord).map_err(err_s)?;
+        let reg: OptimizeRequest = serde_json::from_str(&format!(r#"{{"basePlan":{base_in}}}"#))?;
+        let resp = run_optimization(&host, &scope, Some("reader-a"), &reg).map_err(err_s)?;
+        assert_eq!(resp.receipt_sha256, legacy.receipt_sha256);
+        let base: serde_json::Value =
+            serde_json::from_str(&resp.to_canonical_json().map_err(err_s)?)?;
         let digest = base
-            .get("basePlanSha256")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("missing base digest")?;
-        let revision = Revision::current(&host).map_err(|error| format!("{error:?}"))?;
-        let next_revision = Revision {
-            snapshot: (revision.snapshot.0.saturating_add(1), revision.snapshot.1),
-            ..revision
+            .pointer("/basePlanSha256")
+            .and_then(serde_json::Value::as_str);
+        let digest = digest.ok_or("missing base digest")?;
+
+        let rev = Revision::current(&host).map_err(err_s)?;
+        let next_rev = Revision {
+            snapshot: (rev.snapshot.0.saturating_add(1), rev.snapshot.1),
+            ..rev
         };
-        let retained =
-            plan_slot(&host, revision, digest, false).map_err(|error| format!("{error:?}"))?;
-        assert_eq!(
-            plan_slot(&host, next_revision, digest, false)
-                .err()
-                .map(|error| error.status),
-            Some(409)
-        );
-        let next =
-            plan_slot(&host, next_revision, digest, true).map_err(|error| format!("{error:?}"))?;
+        let retained = plan_slot(&host, rev, digest, false).map_err(err_s)?;
+        assert_eq!(code(plan_slot(&host, next_rev, digest, false)), Some(409));
+        let next = plan_slot(&host, next_rev, digest, true).map_err(err_s)?;
         assert!(Arc::ptr_eq(&retained, &next));
-        let fork = serde_json::from_str(&format!(
+
+        let fork_raw = format!(
             r#"{{"basePlanSha256":"{digest}","overlay":{{"rhsOverrides":{{"capacity":4}}}}}}"#
-        ))?;
-        let response = run_optimization(&host, &scope, Some("reader-b"), &fork)
-            .map_err(|error| format!("{error:?}"))?;
-        assert_eq!(response.objective_value, Some(8.0));
-        let canonical = response
-            .to_canonical_json()
-            .map_err(|error| format!("{error:?}"))?;
-        let result: serde_json::Value = serde_json::from_str(&canonical)?;
-        assert_eq!(
-            result
-                .pointer("/diff/objectiveDelta")
-                .and_then(serde_json::Value::as_f64),
-            Some(-8.0)
         );
+        let fork: OptimizeRequest = serde_json::from_str(&fork_raw)?;
+        let resp = run_optimization(&host, &scope, Some("reader-b"), &fork).map_err(err_s)?;
+        let res: serde_json::Value =
+            serde_json::from_str(&resp.to_canonical_json().map_err(err_s)?)?;
+        let delta = res
+            .pointer("/diff/objectiveDelta")
+            .and_then(serde_json::Value::as_f64);
+        assert_eq!((resp.objective_value, delta), (Some(8.0), Some(-8.0)));
         assert_eq!(
-            run_optimization(&host, &scope, None, &fork)
-                .err()
-                .map(|error| error.status),
+            code(run_optimization(&host, &scope, None, &fork)),
             Some(403)
         );
-        let other_host = demo_host()?;
+        let other = demo_host()?;
         assert_eq!(
-            run_optimization(&other_host, &scope, Some("reader-b"), &fork)
-                .err()
-                .map(|error| error.status),
+            code(run_optimization(&other, &scope, Some("reader-b"), &fork)),
             Some(409)
         );
         Ok(())

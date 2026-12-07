@@ -1,7 +1,7 @@
 //! Shared, immutable single-objective optimization plans and sparse what-if edits.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use norn_ir::JsonValue;
 
@@ -17,8 +17,15 @@ use super::{
     SolveStatus, SolverConfig, VariableKind, normalize_float, validate_config,
 };
 
+#[path = "fork/sensitivity.rs"]
+mod sensitivity;
 #[path = "fork/wire.rs"]
 mod wire;
+pub use sensitivity::{
+    DEFAULT_FRAME_BUDGET_MS, LinearSensitivityPatch, OptimizationRoutePolicy, ProblemStructure,
+    RowSensitivity, SensitivityEvaluation, TIER1_LP_MAX_CONSTRAINTS, TIER1_LP_MAX_NNZ,
+    TIER1_LP_MAX_VARS, TIER1_MILP_MAX_INTEGER_VARS, TIER1_MILP_MAX_NNZ, TIER1_MILP_MAX_VARS,
+};
 pub use wire::{BasePlanRequest, MAX_FORK_CONSTRAINTS, MAX_FORK_VARIABLES, session_json};
 
 #[cfg(test)]
@@ -89,6 +96,7 @@ pub struct SolvedBasePlan {
     basis: Option<WarmBasis>,
     reduced_costs: Vec<Option<f64>>,
     receipt: OptimizationReceipt,
+    sensitivity: OnceLock<Option<LinearSensitivityPatch>>,
 }
 
 #[derive(Debug)]
@@ -210,23 +218,8 @@ impl SolvedBasePlan {
                 *slot = json_index;
             }
         }
-        let primal_certificate = if base.status != SolveStatus::Optimal
-            || compute_max_violation(&problem, &base.solution) != 0.0
-        {
-            PrimalCertificate::Unavailable
-        } else if basis.is_some()
-            && problem
-                .constraints
-                .iter()
-                .zip(&validated.rows)
-                .all(|(row, compiled)| {
-                    row.terms.values().filter(|&&c| c != 0.0).count() == compiled.terms.len()
-                })
-        {
-            PrimalCertificate::LinearDual
-        } else {
-            PrimalCertificate::FeasibleSetContainment
-        };
+        let primal_certificate =
+            classify_primal_certificate(&problem, &validated, &base, basis.is_some());
         Ok(Arc::new(Self {
             problem,
             config,
@@ -243,6 +236,7 @@ impl SolvedBasePlan {
             basis,
             reduced_costs,
             receipt,
+            sensitivity: OnceLock::new(),
         }))
     }
 
@@ -274,6 +268,84 @@ impl SolvedBasePlan {
     #[must_use]
     pub const fn constraint_count(&self) -> usize {
         self.problem.constraints.len()
+    }
+
+    /// Declared constraint name for a compiled row index.
+    #[must_use]
+    pub fn constraint_name(&self, index: usize) -> Option<&str> {
+        self.problem
+            .constraints
+            .get(index)
+            .map(|row| row.name.as_str())
+    }
+
+    /// Structural matrix dimensions of the compiled base model.
+    #[must_use]
+    pub fn structure(&self) -> ProblemStructure {
+        ProblemStructure {
+            n_vars: self.problem.variables.len(),
+            n_constraints: self.problem.constraints.len(),
+            nnz: self
+                .validated
+                .rows
+                .iter()
+                .fold(0_usize, |acc, row| acc.saturating_add(row.terms.len())),
+            n_integer_vars: self
+                .problem
+                .variables
+                .iter()
+                .filter(|var| var.kind != VariableKind::Continuous)
+                .count(),
+        }
+    }
+
+    /// Pre-compiled Tier-0 linear sensitivity patch for continuous LP bases.
+    /// Computed once on demand and retained for subsequent interactive drags.
+    #[must_use]
+    pub fn sensitivity_patch(&self) -> Option<&LinearSensitivityPatch> {
+        self.sensitivity
+            .get_or_init(|| LinearSensitivityPatch::compile(self))
+            .as_ref()
+    }
+
+    /// Evaluate sparse RHS overrides purely affinely (`x_base + M * delta`) when
+    /// they remain inside the certified basis-stability box `[rhs_min, rhs_max]`.
+    #[must_use]
+    pub fn evaluate_sensitivity(
+        &self,
+        rhs_overrides: &BTreeMap<String, f64>,
+    ) -> Option<SensitivityEvaluation> {
+        self.sensitivity_patch()?.evaluate_named(rhs_overrides)
+    }
+
+    /// Evaluate indexed `(row_index, new_rhs)` overrides purely affinely without
+    /// string lookups or JSON deserialization.
+    #[must_use]
+    pub fn evaluate_sensitivity_indexed(
+        &self,
+        updates: &[(usize, f64)],
+    ) -> Option<SensitivityEvaluation> {
+        self.sensitivity_patch()?.evaluate_indexed(updates)
+    }
+
+    /// Deterministically classify an overlay into Tier 0 (affine sensitivity),
+    /// Tier 1 (exact WASM solve), or Tier 2 (native server with relaxed preview).
+    #[must_use]
+    pub fn classify_route(
+        &self,
+        overlay: &OptimizationForkOverlay,
+        last_solve_ms: Option<f64>,
+        frame_budget_ms: f64,
+    ) -> OptimizationRoutePolicy {
+        let effective = self
+            .structure()
+            .with_extra_constraints(&overlay.extra_constraints);
+        let rhs_only = overlay.bound_overrides.is_empty()
+            && overlay.weight_overrides.is_empty()
+            && overlay.extra_constraints.is_empty()
+            && overlay.masked_object_ids.is_empty();
+        let within_box = rhs_only && self.evaluate_sensitivity(&overlay.rhs_overrides).is_some();
+        OptimizationRoutePolicy::classify(effective, within_box, last_solve_ms, frame_budget_ms)
     }
 
     /// Apply an overlay directly to the shared numeric model.
@@ -820,6 +892,31 @@ fn slack(sense: ConstraintSense, lhs: f64, rhs: f64) -> f64 {
 )]
 fn is_binding(lhs: f64, rhs: f64, tolerance: f64) -> bool {
     (lhs - rhs).abs() <= tolerance
+}
+
+fn classify_primal_certificate(
+    problem: &MilpProblem,
+    validated: &ValidatedModel,
+    base: &SolveOutcome,
+    has_basis: bool,
+) -> PrimalCertificate {
+    if base.status != SolveStatus::Optimal || compute_max_violation(problem, &base.solution) != 0.0
+    {
+        return PrimalCertificate::Unavailable;
+    }
+    if has_basis
+        && problem
+            .constraints
+            .iter()
+            .zip(&validated.rows)
+            .all(|(row, compiled)| {
+                row.terms.values().filter(|&&c| c != 0.0).count() == compiled.terms.len()
+            })
+    {
+        PrimalCertificate::LinearDual
+    } else {
+        PrimalCertificate::FeasibleSetContainment
+    }
 }
 
 fn invalid(message: impl Into<String>) -> SolveError {

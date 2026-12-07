@@ -136,6 +136,8 @@ const STEP_BUDGET_MS: u64 = 1500;
 pub const DEFAULT_OLAP_MEMORY_LIMIT: &str = "512MB";
 /// Default worker thread budget for the embedded `DataFusion` engine when `NORN_OLAP_THREADS` is unset.
 pub const DEFAULT_OLAP_THREADS: u32 = 2;
+/// Maximum worker thread budget for the embedded `DataFusion` engine.
+pub const MAX_OLAP_THREADS: u32 = 32;
 
 /// The `RivetKit` release this host is built against: `rivetkit` and
 /// `rivetkit-core` in this workspace's `Cargo.lock`, which a unit test
@@ -347,13 +349,15 @@ impl HostConfig {
             .unwrap_or(DEFAULT_OLAP_MEMORY_LIMIT)
     }
 
-    /// Worker thread budget for embedded `DataFusion`.
+    /// Worker thread budget for embedded `DataFusion`, clamped to `1..=MAX_OLAP_THREADS`.
     #[must_use]
     pub fn olap_threads(&self) -> u32 {
         self.embedded_olap_settings
             .threads
             .filter(|threads| *threads > 0)
-            .unwrap_or(DEFAULT_OLAP_THREADS)
+            .map_or(DEFAULT_OLAP_THREADS, |threads| {
+                threads.min(MAX_OLAP_THREADS)
+            })
     }
 
     /// Whether this host serves analytics in-process with embedded `DataFusion`.
@@ -472,7 +476,8 @@ impl HostConfig {
                 memory_limit: var("NORN_OLAP_MEMORY_LIMIT"),
                 threads: var("NORN_OLAP_THREADS")
                     .and_then(|value| value.parse::<u32>().ok())
-                    .filter(|threads| *threads > 0),
+                    .filter(|threads| *threads > 0)
+                    .map(|threads| threads.min(MAX_OLAP_THREADS)),
             },
             stage,
             environments,

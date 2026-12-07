@@ -121,9 +121,29 @@ fn rows() -> Vec<Value> {
         .clone()
 }
 
-/// The south holding lands while its owner is absent; a conflicting re-send
-/// of its event disputes it; then the owner lands, so the freeze holds
-/// `south -owner-> owner` and the south holding carries the held finding.
+fn wrap(store: norn_cell::CellStore<NativeEngine>) -> DevHost<NativeEngine> {
+    let scope = CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    };
+    DevHost::from_store(store, scope, |cmd| cmd.payload.clone())
+        .expect("host")
+        .with_authorizer(Policy)
+}
+
+fn inbox_for(
+    host: &DevHost<NativeEngine>,
+    actor: &str,
+    access: &dyn ObjectAccess,
+) -> Result<norn_api::inbox::NornInbox, Refusal> {
+    let q = InboxQuery {
+        org_id: Some("org_demo".into()),
+        environment_id: Some("dev".into()),
+    };
+    let now = norn_kernel::LogicalTime::from_millis(1_793_702_400_000);
+    get_inbox(host, &q, Some(actor), access, (false, now))
+}
+
 fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     let directory = tempfile::tempdir().expect("directory");
     let store = mapped_cell::store(&directory.path().join("cell.sqlite"), |_| {});
@@ -135,26 +155,13 @@ fn host() -> (DevHost<NativeEngine>, tempfile::TempDir) {
     resent["record"]["quantity"] = json!(201);
     deliver(&mut cell, &resent, "1");
     deliver(&mut cell, owner, "1");
-    let held = cell
+    let findings = cell
         .store()
         .read()
         .observation_findings(norn_cell::MAIN_WORLD, HOLDING, SOUTH)
-        .expect("findings")
-        .into_iter()
-        .filter(is_held)
-        .count();
-    assert_eq!(held, 1, "the fixture holds south -owner-> owner");
-    let host = DevHost::from_store(
-        cell.into_store(),
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        },
-        |command| command.payload.clone(),
-    )
-    .expect("host")
-    .with_authorizer(Policy);
-    (host, directory)
+        .expect("findings");
+    assert_eq!(findings.iter().filter(|f| is_held(f)).count(), 1);
+    (wrap(cell.into_store()), directory)
 }
 
 fn is_held(finding: &norn_ir::DataQualityFinding) -> bool {
@@ -168,56 +175,36 @@ fn obs_link_dispute_held_link_is_disclosed_only_with_both_endpoints() {
     for actor in ["full", "limited"] {
         let findings = get_object_findings(&host, &scope(), Some(actor), HOLDING, SOUTH, &Mapping)
             .expect("findings");
-        assert!(findings.quarantined, "{actor}: the disputed holding");
-        let held: Vec<_> = findings.findings.iter().filter(|f| is_held(f)).collect();
-        let others = findings.findings.len() - held.len();
-        assert!(others > 0, "{actor}: the dispute's own finding is served");
-        let quarantined = get_quarantined_objects(&host, &scope(), Some(actor), HOLDING, &Mapping)
+        assert!(findings.quarantined, "{actor}: disputed holding");
+        let held = findings.findings.iter().filter(|f| is_held(f)).count();
+        let others = findings.findings.len() - held;
+        assert!(others > 0, "{actor}: dispute's own finding served");
+        let q = get_quarantined_objects(&host, &scope(), Some(actor), HOLDING, &Mapping)
             .expect("quarantined");
-        let open = quarantined
+        let open = q
             .items
             .iter()
-            .find(|item| item.id == SOUTH)
-            .expect("south is listed")
+            .find(|i| i.id == SOUTH)
+            .expect("south")
             .open_findings;
-        let inbox = get_inbox(
-            &host,
-            &InboxQuery {
-                org_id: Some("org_demo".into()),
-                environment_id: Some("dev".into()),
-            },
-            Some(actor),
-            &Mapping,
-            (
-                false,
-                norn_kernel::LogicalTime::from_millis(1_793_702_400_000),
-            ),
-        )
-        .expect("inbox");
+        let inbox = inbox_for(&host, actor, &Mapping).expect("inbox");
         let groups = inbox
             .items
             .iter()
-            .filter(|item| {
-                matches!(item, NornInboxItem::HeldBack(group) if matches!(&group.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == LINK_HELD_RULE))
+            .filter(|i| {
+                matches!(i, NornInboxItem::HeldBack(g) if matches!(&g.rule_ref, DataQualityRuleRef::Builtin { id, .. } if id == LINK_HELD_RULE))
             })
             .count();
-        counts.insert(actor, (held.len(), others, open, groups));
+        counts.insert(actor, (held, others, open, groups));
     }
     let (full, limited) = (counts["full"], counts["limited"]);
-    assert_eq!(full.0, 1, "full sees the held link: {counts:?}");
-    assert_eq!(limited.0, 0, "limited never sees the owner: {counts:?}");
-    assert_eq!(full.1, limited.1, "every other finding is served alike");
-    assert_eq!(full.2, limited.2 + 1, "the count includes it only for full");
-    assert_eq!(
-        (full.3, limited.3),
-        (1, 0),
-        "the inbox groups it only for full"
-    );
+    assert_eq!(full.0, 1, "full sees held link: {counts:?}");
+    assert_eq!(limited.0, 0, "limited hides owner: {counts:?}");
+    assert_eq!(full.1, limited.1, "other findings match");
+    assert_eq!(full.2, limited.2 + 1, "open count differs by 1");
+    assert_eq!((full.3, limited.3), (1, 0), "inbox group only for full");
 }
 
-/// [`Mapping`], which commits a change to the owner party, through the host,
-/// the first time the owner's row policy runs: a commit racing the endpoint
-/// policy, which runs outside the cell lock.
 struct Racing<'h> {
     host: &'h DevHost<NativeEngine>,
     change: std::sync::Mutex<Option<(Observed<RuntimeValue>, MappingInput)>>,
@@ -231,13 +218,13 @@ impl ObjectAccess for Racing<'_> {
         object_type: &str,
         row: Option<&ObjectRecord>,
     ) -> Result<PdpRequest, Refusal> {
-        if capability == ReadCapability::Population && row.is_some_and(|row| row.id == OWNER) {
-            let change = self.change.lock().ok().and_then(|mut change| change.take());
+        if capability == ReadCapability::Population && row.is_some_and(|r| r.id == OWNER) {
+            let change = self.change.lock().ok().and_then(|mut c| c.take());
             if let Some(change) = change {
                 let landed = self.host.ingest(&[change])?;
-                if landed.first().map(|row| &row.outcome)
-                    != Some(&norn_cell::MappingOutcome::Landed)
-                {
+                let ok =
+                    landed.first().map(|r| &r.outcome) == Some(&norn_cell::MappingOutcome::Landed);
+                if !ok {
                     return Err(Refusal::invalid("the racing commit did not land"));
                 }
             }
@@ -246,14 +233,6 @@ impl ObjectAccess for Racing<'_> {
     }
 }
 
-/// OBS-LINK-DISPUTE-1: the held link's endpoint
-/// policy runs outside the cell lock, so a commit can land while it runs;
-/// every read that serves findings then refuses (`object.snapshot_moved`)
-/// rather than disclose by the row it read before, as the link route does.
-/// The object's findings and the quarantined list take no later lock when no
-/// evidence row links to the object; the inbox reviewer lacks Sources, so no
-/// inbox record reads evidence under the lock after the policy either: on
-/// every surface the check is the disclosure's own.
 #[test]
 fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     let (host, _directory) = host();
@@ -269,52 +248,30 @@ fn obs_link_dispute_held_link_disclosure_is_confirmed_at_its_snapshot() {
     let mut record = |read: &str, answer: Result<(), Refusal>, access: &Racing<'_>| {
         assert!(
             access.change.lock().expect("change").is_none(),
-            "{read}: the race ran"
+            "{read}: race ran"
         );
-        outcomes.push((
-            read.to_owned(),
-            answer.map_or_else(
-                |refused| format!("{} {} {}", refused.status, refused.code, refused.retryable),
-                |()| "served".to_owned(),
-            ),
-        ));
+        let label = answer.map_or_else(
+            |r| format!("{} {} {}", r.status, r.code, r.retryable),
+            |()| "served".into(),
+        );
+        outcomes.push((read.to_owned(), label));
     };
-    let access = racing("2");
-    let answer = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &access);
-    record("findings", answer.map(|_| ()), &access);
-    let access = racing("3");
-    let answer = get_quarantined_objects(&host, &scope(), Some("full"), HOLDING, &access);
-    record("quarantined", answer.map(|_| ()), &access);
-    let access = racing("4");
-    let answer = get_inbox(
-        &host,
-        &InboxQuery {
-            org_id: Some("org_demo".into()),
-            environment_id: Some("dev".into()),
-        },
-        Some("reviewer"),
-        &access,
-        (
-            false,
-            norn_kernel::LogicalTime::from_millis(1_793_702_400_000),
-        ),
-    );
-    record("inbox", answer.map(|_| ()), &access);
+    let a = racing("2");
+    let r = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &a);
+    record("findings", r.map(|_| ()), &a);
+    let a = racing("3");
+    let r = get_quarantined_objects(&host, &scope(), Some("full"), HOLDING, &a);
+    record("quarantined", r.map(|_| ()), &a);
+    let a = racing("4");
+    record("inbox", inbox_for(&host, "reviewer", &a).map(|_| ()), &a);
     let moved = "409 object.snapshot_moved true".to_owned();
-    assert_eq!(
-        outcomes,
-        ["findings", "quarantined", "inbox"].map(|read| (read.to_owned(), moved.clone())),
-        "every read that serves the held link confirms its snapshot"
-    );
+    let exp = ["findings", "quarantined", "inbox"].map(|k| (k.to_owned(), moved.clone()));
+    assert_eq!(outcomes, exp, "every read confirms its snapshot");
     let findings = get_object_findings(&host, &scope(), Some("full"), HOLDING, SOUTH, &Mapping)
         .expect("findings");
     assert_eq!(findings.findings.iter().filter(|f| is_held(f)).count(), 1);
 }
 
-/// OBS-LINK-DISPUTE-1: the host delivers a page the cell refuses
-/// as spanning a dispute one record per page, each captured and committed
-/// before the next, as one by one: north lands before the conflicting
-/// re-send of south is captured.
 #[test]
 fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record() {
     let directory = tempfile::tempdir().expect("directory");
@@ -323,33 +280,20 @@ fn obs_link_dispute_a_host_delivers_a_page_spanning_a_dispute_record_by_record()
     let rows = rows();
     let (north, south) = (&rows[4], &rows[5]);
     deliver(&mut cell, south, "1");
-    let host = DevHost::from_store(
-        cell.into_store(),
-        CellScope {
-            org_id: "org_demo".into(),
-            environment_id: "dev".into(),
-        },
-        |command| command.payload.clone(),
-    )
-    .expect("host")
-    .with_authorizer(Policy);
+    let host = wrap(cell.into_store());
     let mut resent = south.clone();
     resent["record"]["quantity"] = json!(201);
     let report = host
         .ingest_within(&[raw(north, "1"), raw(&resent, "1")], None)
         .expect("ingest");
-    assert_eq!(report.pages, 2, "one page per record");
-    assert_eq!(report.outcomes.len(), 2);
+    assert_eq!((report.pages, report.outcomes.len()), (2, 2));
     assert_eq!(
         report.outcomes[0].outcome,
-        norn_cell::MappingOutcome::Landed,
-        "north"
+        norn_cell::MappingOutcome::Landed
     );
     assert!(
         report.outcomes[1]
             .observation_id
-            .starts_with("mapping-conflict:"),
-        "{:?}",
-        report.outcomes[1]
+            .starts_with("mapping-conflict:")
     );
 }

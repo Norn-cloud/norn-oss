@@ -16,38 +16,36 @@ use norn_projections::{
 };
 use serde_json::json;
 
-fn object_type(value: serde_json::Value) -> ObjectTypeDef {
+fn obj(value: serde_json::Value) -> ObjectTypeDef {
     serde_json::from_value(value).expect("object type decodes")
 }
-fn property_type(value: serde_json::Value) -> PropertyTypeDef {
+fn prop(value: serde_json::Value) -> PropertyTypeDef {
     serde_json::from_value(value).expect("property type decodes")
 }
-fn action(value: serde_json::Value) -> ActionRoot {
+fn act(value: serde_json::Value) -> ActionRoot {
     serde_json::from_value(value).expect("action decodes")
 }
 
 fn representative_model() -> (Vec<ObjectTypeDef>, Vec<PropertyTypeDef>, Vec<ActionRoot>) {
     let types = vec![
-        object_type(
+        obj(
             json!({"name": "alpha.Root", "properties": [{"id": "code", "type": {"kind": "ref", "name": "shared.code"}}, {"id": "enabled", "type": {"kind": "boolean"}}, {"id": "count", "type": {"kind": "integer"}}, {"id": "total", "type": {"kind": "decimal", "scale": 2}}, {"id": "payload", "type": {"kind": "json-ext"}}, {"id": "scope", "type": {"kind": "text"}}, {"id": "acted_by", "type": {"kind": "text"}}], "links": [{"id": "parent", "target": "alpha.Target", "cardinality": {"to": "one", "from": "many"}, "inverse": "children", "properties": [{"id": "rank", "type": {"kind": "integer"}}]}, {"id": "thing", "target": "alpha.NamedThing", "cardinality": {"to": "many", "from": "one"}, "inverse": "things"}]}),
         ),
-        object_type(
+        obj(
             json!({"name": "alpha.Child", "extends": "alpha.Root", "properties": [{"id": "code", "type": {"kind": "enum", "values": [{"value": "A"}]}}]}),
         ),
-        object_type(
+        obj(
             json!({"name": "alpha.Target", "implements": ["alpha.NamedThing"], "properties": [{"id": "scope", "type": {"kind": "text"}}]}),
         ),
-        object_type(json!({"name": "alpha.SpecialTarget", "extends": "alpha.Target"})),
+        obj(json!({"name": "alpha.SpecialTarget", "extends": "alpha.Target"})),
     ];
     let catalog = vec![
-        property_type(
-            json!({"name": "shared.code", "type": {"kind": "ref", "name": "shared.code_base"}}),
-        ),
-        property_type(
+        prop(json!({"name": "shared.code", "type": {"kind": "ref", "name": "shared.code_base"}})),
+        prop(
             json!({"name": "shared.code_base", "type": {"kind": "text", "format": "uuid"}, "constraints": {"maxLength": 32, "pattern": "^[A-Z]+$"}}),
         ),
     ];
-    let actions = vec![action(
+    let actions = vec![act(
         json!({"actionId": "alpha.update", "scopeRequired": ["org"], "idempotent": false, "ledgered": false, "inputSchema": {}, "outputSchema": {}, "effectProgram": {"kind": "upsert_input_object", "objectIdField": "id", "objectKind": "alpha.Root", "entityArtifactId": "alpha.Root", "entityArtifactVersion": "1.0.0"}}),
     )];
     (types, catalog, actions)
@@ -55,7 +53,7 @@ fn representative_model() -> (Vec<ObjectTypeDef>, Vec<PropertyTypeDef>, Vec<Acti
 
 #[test]
 fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
-    let objs = vec![object_type(json!({"name": "demo.Note"}))];
+    let objs = vec![obj(json!({"name": "demo.Note"}))];
     let project = |attrs: &BTreeMap<String, CPA>| {
         project_cedar_schema_with_catalog_and_principal_attributes(&objs, &[], &[], &[], attrs)
     };
@@ -75,16 +73,17 @@ fn principal_attribute_projection_emits_only_safe_typed_actor_fields() {
     ] {
         assert!(p.schema.contains(s), "{s}");
     }
-    let invalid: BTreeMap<String, CPA> = [
+    let bad_keys = [
         "scope",
         "represents",
         "acted_by",
         "bad-name",
         "x }; entity Escape {",
-    ]
-    .into_iter()
-    .map(|k| (k.into(), CPA::String))
-    .collect();
+    ];
+    let invalid: BTreeMap<_, _> = bad_keys
+        .into_iter()
+        .map(|k| (k.into(), CPA::String))
+        .collect();
     let p2 = project(&invalid);
     assert_eq!(
         (p2.principal_attributes.len(), p2.losses.len()),
@@ -147,43 +146,43 @@ fn inheritance_catalog_refs_links_and_actions_project_deterministically() {
 
 #[test]
 fn missing_and_cyclic_property_refs_are_losses_and_omit_the_attribute() {
-    let objs = vec![object_type(
+    let objs = vec![obj(
         json!({"name": "demo.BadRefs", "properties": [{"id": "missing", "type": {"kind": "ref", "name": "shared.missing"}}, {"id": "cycle", "type": {"kind": "ref", "name": "shared.a"}}]}),
     )];
     let cat = vec![
-        property_type(json!({"name": "shared.a", "type": {"kind": "ref", "name": "shared.b"}})),
-        property_type(json!({"name": "shared.b", "type": {"kind": "ref", "name": "shared.a"}})),
+        prop(json!({"name": "shared.a", "type": {"kind": "ref", "name": "shared.b"}})),
+        prop(json!({"name": "shared.b", "type": {"kind": "ref", "name": "shared.a"}})),
     ];
     let p = project_cedar_schema_with_catalog(&objs, &[], &cat, &[]);
     assert!(!p.schema.contains("missing?:") && !p.schema.contains("cycle?:"));
-    assert!(
-        p.losses
-            .iter()
-            .any(|l| l.subject == "demo.BadRefs.missing -> shared.missing"
-                && l.reason.contains("absent from the supplied catalog"))
-    );
-    assert!(
-        p.losses
-            .iter()
-            .any(|l| l.subject == "demo.BadRefs.cycle -> shared.a"
-                && l.reason.contains("reference chain is cyclic"))
-    );
+    for (subj, reason) in [
+        (
+            "demo.BadRefs.missing -> shared.missing",
+            "absent from the supplied catalog",
+        ),
+        (
+            "demo.BadRefs.cycle -> shared.a",
+            "reference chain is cyclic",
+        ),
+    ] {
+        assert!(
+            p.losses
+                .iter()
+                .any(|l| l.subject == subj && l.reason.contains(reason))
+        );
+    }
 }
 
 #[test]
 fn cedar_rejects_reserved_keywords_host_collisions_and_duplicate_action_resource_actions() {
     let (mut types, properties, actions) = representative_model();
     types.extend([
-        object_type(json!({"name": "Norn.Custom", "properties": [{"id": "in", "type": {"kind": "text"}}]})),
-        object_type(json!({"name": "norn.Ledger", "properties": [{"id": "note", "type": {"kind": "text"}}]})),
-        object_type(json!({"name": "alpha.KeywordTest", "properties": [{"id": "in", "type": {"kind": "text"}}, {"id": "action", "type": {"kind": "text"}}]})),
+        obj(json!({"name": "Norn.Custom", "properties": [{"id": "in", "type": {"kind": "text"}}]})),
+        obj(json!({"name": "norn.Ledger", "properties": [{"id": "note", "type": {"kind": "text"}}]})),
+        obj(json!({"name": "alpha.KeywordTest", "properties": [{"id": "in", "type": {"kind": "text"}}, {"id": "action", "type": {"kind": "text"}}]})),
     ]);
-    let p = project_cedar_schema_with_catalog(
-        &types,
-        &[],
-        &properties,
-        &[actions[0].clone(), actions[0].clone()],
-    );
+    let dup = [actions[0].clone(), actions[0].clone()];
+    let p = project_cedar_schema_with_catalog(&types, &[], &properties, &dup);
     assert!(!p.schema.contains("entity Custom") && !p.schema.contains("entity Ledger"));
     assert!(
         !p.attributes["alpha.KeywordTest"].contains_key("in")

@@ -2,21 +2,38 @@ use std::collections::BTreeSet;
 
 use norn_authoring::RetainedDefinitionDoc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 
 use super::{AuthoringFailure, BoundedJsonArray, InvocationBudget};
 
 /// Replay the original emission order so cache hits check the caller's duplicate IDs and budget.
 #[derive(Serialize, Deserialize)]
 pub(super) enum Emission {
-    Artifact(String, Value),
+    Artifact {
+        source_path: String,
+        artifact_id: Option<String>,
+        canonical_json: Box<RawValue>,
+    },
     Retained(String, RetainedDefinitionDoc),
 }
 
 impl Emission {
     pub(super) fn apply(&self, sink: &mut ArtifactSink<'_>) -> Result<(), AuthoringFailure> {
         match self {
-            Self::Artifact(path, artifact) => append_unique_artifact(artifact, path, sink),
+            Self::Artifact {
+                source_path,
+                artifact_id,
+                canonical_json,
+            } => {
+                check_unique_artifact_id(artifact_id.as_deref(), source_path, sink.seen_ids)?;
+                sink.out
+                    .push_raw_json(
+                        "typescript compile output",
+                        canonical_json.get(),
+                        sink.budget,
+                    )
+                    .map_err(AuthoringFailure::Io)
+            }
             Self::Retained(path, doc) => retain_question(path, doc, sink),
         }
     }
@@ -29,13 +46,13 @@ pub(super) struct ArtifactSink<'a> {
     pub(super) emissions: Option<Vec<Emission>>,
 }
 
-fn append_unique_artifact(
-    artifact: &Value,
+fn check_unique_artifact_id(
+    artifact_id: Option<&str>,
     source_path: &str,
-    sink: &mut ArtifactSink<'_>,
+    seen_ids: &mut BTreeSet<String>,
 ) -> Result<(), AuthoringFailure> {
-    if let Some(id) = artifact.get("artifactId").and_then(Value::as_str)
-        && !sink.seen_ids.insert(id.to_owned())
+    if let Some(id) = artifact_id
+        && !seen_ids.insert(id.to_owned())
     {
         let refused = json!({
             "ok": false,
@@ -48,19 +65,27 @@ fn append_unique_artifact(
         .to_string();
         return Err(AuthoringFailure::Diagnostics(refused));
     }
-    sink.out
-        .push_value("typescript compile output", artifact, sink.budget)
-        .map_err(AuthoringFailure::Io)
+    Ok(())
 }
 
 pub(super) fn emit_artifact(
-    artifact: Value,
+    artifact: &Value,
     source_path: &str,
     sink: &mut ArtifactSink<'_>,
 ) -> Result<(), AuthoringFailure> {
-    append_unique_artifact(&artifact, source_path, sink)?;
-    if let Some(emissions) = &mut sink.emissions {
-        emissions.push(Emission::Artifact(source_path.to_owned(), artifact));
+    let artifact_id = artifact.get("artifactId").and_then(Value::as_str);
+    check_unique_artifact_id(artifact_id, source_path, sink.seen_ids)?;
+    let capture = sink.emissions.is_some();
+    let canonical = sink
+        .out
+        .push_value_capturing("typescript compile output", artifact, sink.budget, capture)
+        .map_err(AuthoringFailure::Io)?;
+    if let (Some(emissions), Some(canonical_json)) = (&mut sink.emissions, canonical) {
+        emissions.push(Emission::Artifact {
+            source_path: source_path.to_owned(),
+            artifact_id: artifact_id.map(str::to_owned),
+            canonical_json,
+        });
     }
     Ok(())
 }

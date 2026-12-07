@@ -133,16 +133,30 @@ impl DefinitionCompiler<'_> {
         }
         let ontology_node = field("ontologyArtifact")?;
         let ontology = self.json(checker, expansion, ontology_node, 0)?;
-        let ontology_artifact = if ontology.as_str() == Some("quantity-units") {
-            LedgerOntologyArtifactPin {
-                artifact_id: "norn.ontology-pack.quantity-units".to_owned(),
-                artifact_version: "0.1.0".to_owned(),
-                artifact_sha256: QUANTITY_UNITS_SHA256.to_owned(),
+        let ontology_artifact = match ontology {
+            serde_json::Value::String(shorthand) if shorthand == "quantity-units" => {
+                LedgerOntologyArtifactPin {
+                    artifact_id: "norn.ontology-pack.quantity-units".to_owned(),
+                    artifact_version: "0.1.0".to_owned(),
+                    artifact_sha256: QUANTITY_UNITS_SHA256.to_owned(),
+                }
             }
-        } else {
-            serde_json::from_value(ontology).map_err(|error| {
+            serde_json::Value::String(shorthand) => {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!(
+                        "unknown ontologyArtifact shorthand {shorthand:?}; expected \"quantity-units\" or {{ artifactId, artifactVersion, artifactSha256 }}"
+                    ),
+                    ontology_node,
+                ));
+            }
+            other @ (serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => serde_json::from_value(other).map_err(|error| {
                 CompileError::new("NORN-FLOW-LITERAL", error.to_string(), ontology_node)
-            })?
+            })?,
         };
         let ledger = LedgerPackIr {
             ir_version: LEDGER_PACK_IR_VERSION.to_owned(),

@@ -16,12 +16,14 @@ use datafusion::arrow::array::{
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::Session;
+use datafusion::common::runtime::SpawnedTask;
 use datafusion::datasource::{TableProvider, TableType};
 use datafusion::logical_expr::Expr;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::SessionContext;
+use transparency_sha2::{Digest as _, Sha256};
 
-use super::super::{Column, ColumnKind, TableSchema, Value};
+use super::super::{Column, ColumnKind, TableSchema, Value, hex};
 use super::{
     VORTEX_FORMAT_VERSION, VortexColumnData, VortexColumnType, VortexError, VortexFieldMeta,
     VortexFooter, decode_vortex_container, encode_footer, encode_segment, header,
@@ -257,19 +259,12 @@ pub fn write_vortex_batches(
     for batch in batches {
         writer.write(batch)?;
     }
-    let footer = writer.finish()?;
-    let (sha256, bytes) = super::super::datafusion::file_digest(path)
-        .map_err(|error| VortexError::Io(error.to_string()))?;
-    Ok(VortexWriteSummary {
-        sha256,
-        rows: footer.row_count,
-        bytes,
-        footer,
-    })
+    writer.finish_with_summary()
 }
 
 pub(crate) struct VortexWriter {
     file: File,
+    hasher: Sha256,
     footer: VortexFooter,
     offset: u64,
     chunks: usize,
@@ -284,8 +279,11 @@ impl VortexWriter {
         let header = header();
         file.write_all(&header)
             .map_err(|err| VortexError::Io(err.to_string()))?;
+        let mut hasher = Sha256::new();
+        hasher.update(&header);
         Ok(Self {
             file,
+            hasher,
             offset: u64::try_from(header.len()).unwrap_or(u64::MAX),
             chunks: 0,
             footer: VortexFooter {
@@ -310,28 +308,58 @@ impl VortexWriter {
         let mut bytes = Vec::new();
         let data = batch_to_vortex_segment(batch)?;
         let segment = encode_segment(&self.footer.fields, &data, self.offset, &mut bytes)?;
-        self.chunks = self.chunks.saturating_add(segment.chunks.len());
-        if self.chunks.saturating_mul(64) > super::MAX_VORTEX_FOOTER_BYTES {
+        let next_chunks = self.chunks.saturating_add(segment.chunks.len());
+        if next_chunks.saturating_mul(64) > super::MAX_VORTEX_FOOTER_BYTES {
             return Err(VortexError::CorruptContainer(
                 "Vortex segment index is too large".to_owned(),
             ));
         }
-        self.offset = self
+        let chunk_bytes = u64::try_from(bytes.len())
+            .map_err(|_err| VortexError::CorruptContainer("segment size overflow".to_owned()))?;
+        let next_offset = self
             .offset
-            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        self.footer.row_count = self.footer.row_count.saturating_add(segment.row_count);
-        self.footer.segments.push(segment);
+            .checked_add(chunk_bytes)
+            .ok_or_else(|| VortexError::CorruptContainer("file offset overflow".to_owned()))?;
+        let next_rows = self
+            .footer
+            .row_count
+            .checked_add(segment.row_count)
+            .ok_or_else(|| VortexError::CorruptContainer("total row count overflow".to_owned()))?;
         self.file
             .write_all(&bytes)
-            .map_err(|err| VortexError::Io(err.to_string()))
+            .map_err(|err| VortexError::Io(err.to_string()))?;
+        self.hasher.update(&bytes);
+        self.chunks = next_chunks;
+        self.offset = next_offset;
+        self.footer.row_count = next_rows;
+        self.footer.segments.push(segment);
+        Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<VortexFooter, VortexError> {
+    pub(crate) fn finish(self) -> Result<VortexFooter, VortexError> {
+        self.finish_with_summary().map(|summary| summary.footer)
+    }
+
+    fn finish_with_summary(mut self) -> Result<VortexWriteSummary, VortexError> {
+        let footer_bytes = encode_footer(&self.footer)?;
+        let footer_len = u64::try_from(footer_bytes.len())
+            .map_err(|_err| VortexError::CorruptContainer("footer length overflow".to_owned()))?;
+        let total_bytes = self
+            .offset
+            .checked_add(footer_len)
+            .ok_or_else(|| VortexError::CorruptContainer("file size overflow".to_owned()))?;
         self.file
-            .write_all(&encode_footer(&self.footer)?)
+            .write_all(&footer_bytes)
             .and_then(|()| self.file.sync_all())
             .map_err(|err| VortexError::Io(err.to_string()))?;
-        Ok(self.footer)
+        self.hasher.update(&footer_bytes);
+        let sha256 = hex(&self.hasher.finalize());
+        Ok(VortexWriteSummary {
+            sha256,
+            rows: self.footer.row_count,
+            bytes: total_bytes,
+            footer: self.footer,
+        })
     }
 }
 
@@ -640,12 +668,26 @@ impl TableProvider for VortexDatasetTable {
         Self: 'async_trait,
     {
         Box::pin(async move {
-            for object in &self.files {
-                if let Some(digest) = &object.digest {
-                    range_scan::verify(&object.path, digest).map_err(|err| {
-                        datafusion::error::DataFusionError::Execution(err.to_string())
-                    })?;
-                }
+            let to_verify: Vec<(PathBuf, String)> = self
+                .files
+                .iter()
+                .filter_map(|object| {
+                    object
+                        .digest
+                        .as_ref()
+                        .map(|digest| (object.path.clone(), digest.clone()))
+                })
+                .collect();
+            if !to_verify.is_empty() {
+                SpawnedTask::spawn_blocking(move || {
+                    for (path, digest) in &to_verify {
+                        range_scan::verify(path, digest)?;
+                    }
+                    Ok::<(), VortexError>(())
+                })
+                .await
+                .map_err(|err| datafusion::error::DataFusionError::Execution(err.to_string()))?
+                .map_err(|err| datafusion::error::DataFusionError::Execution(err.to_string()))?;
             }
             let projection = projection
                 .cloned()

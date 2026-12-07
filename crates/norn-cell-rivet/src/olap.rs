@@ -171,7 +171,7 @@ mod embedded {
     use tokio::sync::Semaphore;
 
     use super::{ENGINE_TIMEOUT, EngineAnswer, stream_answer};
-    use crate::config::HostConfig;
+    use crate::config::{HostConfig, MAX_OLAP_THREADS};
 
     /// Maximum concurrent analytical calls running on blocking worker threads.
     const MAX_EMBEDDED_WORKERS: usize = 8;
@@ -222,11 +222,20 @@ mod embedded {
         ///
         /// # Errors
         /// Engine initialization or analytical runtime startup fails.
-        pub fn new(settings: Settings) -> Result<Self> {
-            let threads = usize::try_from(settings.threads.max(1))?;
+        pub fn new(mut settings: Settings) -> Result<Self> {
+            let max_threads = usize::try_from(MAX_OLAP_THREADS).unwrap_or(32);
+            let threads = usize::try_from(settings.threads)
+                .unwrap_or(max_threads)
+                .clamp(1, max_threads);
+            settings.threads = u32::try_from(threads).unwrap_or(1);
+            let max_blocking = MAX_EMBEDDED_WORKERS
+                .saturating_mul(threads.saturating_add(1))
+                .max(16);
             let engine = Engine::new(settings).context("initialize embedded DataFusion engine")?;
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(threads)
+                .max_blocking_threads(max_blocking)
+                .thread_name("norn-olap-worker")
                 .enable_all()
                 .build()
                 .context("start embedded analytics runtime")?;

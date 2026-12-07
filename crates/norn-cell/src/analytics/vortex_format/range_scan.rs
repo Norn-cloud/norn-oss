@@ -62,6 +62,14 @@ impl FooterCache {
         if bytes > CACHE_BYTES || self.get(&key).is_some() {
             return;
         }
+        if let Some(stale) = self
+            .entries
+            .iter()
+            .position(|(stored, _, _)| stored.path == key.path)
+            && let Some((_, removed, _)) = self.entries.remove(stale)
+        {
+            self.bytes = self.bytes.saturating_sub(removed);
+        }
         while self.entries.len() >= CACHE_ENTRIES || self.bytes.saturating_add(bytes) > CACHE_BYTES
         {
             let Some((_, removed, _)) = self.entries.pop_front() else {
@@ -116,13 +124,18 @@ pub(super) fn open_footer(path: &Path) -> Result<Arc<VortexFooter>, VortexError>
     let mut header = [0; VORTEX_HEADER_BYTES];
     io(file.read_exact(&mut header))?;
     check_header(&header)?;
+    let header_len = u64::try_from(VORTEX_HEADER_BYTES).unwrap_or(u64::MAX);
+    let trailer_seek = i64::try_from(VORTEX_TRAILER_BYTES)
+        .ok()
+        .and_then(i64::checked_neg)
+        .ok_or_else(|| invalid("invalid trailer size"))?;
     let mut trailer = [0; VORTEX_TRAILER_BYTES];
-    let trailer_start = io(file.seek(SeekFrom::End(-8)))?;
+    let trailer_start = io(file.seek(SeekFrom::End(trailer_seek)))?;
     io(file.read_exact(&mut trailer))?;
     let len = footer_len(&trailer)?;
     let start = trailer_start
         .checked_sub(u64::try_from(len).unwrap_or(u64::MAX))
-        .filter(|start| *start >= 8)
+        .filter(|start| *start >= header_len)
         .ok_or_else(|| invalid("footer overlaps the header"))?;
     let payload = read_range(&mut file, start, len)?;
     let footer = Arc::new(parse_footer_json(&payload)?);
@@ -136,7 +149,7 @@ pub(super) fn open_footer(path: &Path) -> Result<Arc<VortexFooter>, VortexError>
 }
 
 fn validate_ranges(footer: &VortexFooter, footer_start: u64) -> Result<(), VortexError> {
-    let mut offset = 8;
+    let mut offset = u64::try_from(VORTEX_HEADER_BYTES).unwrap_or(u64::MAX);
     let mut rows = 0_u64;
     for segment in &footer.segments {
         rows = rows
@@ -185,6 +198,9 @@ struct Segment {
 
 /// Use content addresses so mount paths do not affect partition assignment.
 fn worker_for(object: &ManifestObject, index: usize, workers: usize) -> usize {
+    if workers <= 1 {
+        return 0;
+    }
     let mut prefix = Sha256::new();
     let filename = object.path.file_name().unwrap_or_default();
     let identity = object
@@ -342,6 +358,13 @@ impl Segment {
             .get(self.index)
             .ok_or_else(|| execution(&invalid("missing segment")))?;
         let rows = usize::try_from(segment.row_count).map_err(|_error| exhausted())?;
+        if projection.is_empty() {
+            return Ok(RecordBatch::try_new_with_options(
+                schema,
+                Vec::new(),
+                &RecordBatchOptions::new().with_row_count(Some(rows)),
+            )?);
+        }
         let mut remaining = budget
             .checked_sub(rows.saturating_mul(64).saturating_mul(projection.len()))
             .ok_or_else(exhausted)?;

@@ -319,7 +319,7 @@ fn evaluation_error_json(profile: &str, error: ExprError, units_used: u64) -> St
             "message": format!("input keys collide after NFC normalization at `{key}`"),
             "key": key,
         }),
-        _ => json!({
+        ExprError::ValueDepth { .. } | _ => json!({
             "code": "expr.error.unknown",
             "message": "expression evaluation failed with an unclassified error",
         }),
