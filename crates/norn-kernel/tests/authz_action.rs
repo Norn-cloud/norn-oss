@@ -6,9 +6,6 @@
     missing_docs,
     reason = "integration-test crate"
 )]
-
-use std::collections::BTreeMap;
-
 use norn_authz::access::AccessIr;
 use norn_authz::{
     AccessRequest, ActorKind, AuthzSchema, Binding, CapabilityGrant, DenyReason, Pdp,
@@ -18,7 +15,7 @@ use norn_ir::ActionRoot;
 use norn_kernel::authz::PdpActionAuthorizer;
 use norn_kernel::cell_host::{JsonObject, JsonValue};
 use norn_kernel::{ActionAuthorizer, ActionAuthzRequest, ActionDenial, FactKey};
-
+use std::collections::BTreeMap;
 const PROJECTED: &str = r#"
 namespace app { entity Doc = { scope: Norn::Scope }; }
 namespace Norn {
@@ -30,7 +27,6 @@ namespace Norn {
   };
 }
 "#;
-
 const ACCESS: &str = r#"{
   "accessVersion": "0.1",
   "policyId": "app.docs",
@@ -41,7 +37,6 @@ const ACCESS: &str = r#"{
     "scope": { "dimensions": ["org"] }
   }]
 }"#;
-
 fn scope() -> ScopeKey {
     ScopeKey {
         org: "org-demo".to_owned(),
@@ -51,7 +46,6 @@ fn scope() -> ScopeKey {
         business_unit: None,
     }
 }
-
 fn pdp(granted_capabilities: &[&str]) -> Pdp {
     let schema = AuthzSchema::from_projected_cedarschema(PROJECTED).expect("projected schema");
     let access: AccessIr = serde_json::from_str(ACCESS).expect("AccessIR");
@@ -69,7 +63,6 @@ fn pdp(granted_capabilities: &[&str]) -> Pdp {
     }];
     Pdp::new(access, &grants).expect("compiled grants")
 }
-
 fn action() -> ActionRoot {
     serde_json::from_str(
         r#"{
@@ -83,7 +76,6 @@ fn action() -> ActionRoot {
     )
     .expect("ActionIR")
 }
-
 fn kernel_scope() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("orgId".to_owned(), "org-demo".to_owned()),
@@ -91,7 +83,6 @@ fn kernel_scope() -> BTreeMap<String, String> {
         ("environmentId".to_owned(), "dev".to_owned()),
     ])
 }
-
 fn action_request<'a>(
     action: &'a ActionRoot,
     scope: &'a BTreeMap<String, String>,
@@ -108,7 +99,6 @@ fn action_request<'a>(
         target_values,
     }
 }
-
 /// The trusted mapper's claims, before they are sealed into a request; the
 /// mismatch mutants edit one claim each.
 struct Mapped {
@@ -118,7 +108,6 @@ struct Mapped {
     action_id: String,
     resource: ResourceInput,
 }
-
 impl Mapped {
     fn build(self) -> AccessRequest {
         AccessRequest::new(
@@ -138,11 +127,9 @@ impl Mapped {
         )
     }
 }
-
 fn mapped_request(request: &ActionAuthzRequest<'_>, capability: &str) -> AccessRequest {
     mapper_claims(request, capability).build()
 }
-
 fn mapper_claims(request: &ActionAuthzRequest<'_>, capability: &str) -> Mapped {
     let request_scope = ScopeKey {
         org: request.scope.get("orgId").expect("org scope").clone(),
@@ -164,7 +151,6 @@ fn mapper_claims(request: &ActionAuthzRequest<'_>, capability: &str) -> Mapped {
         },
     }
 }
-
 struct CallFixture {
     action: ActionRoot,
     scope: BTreeMap<String, String>,
@@ -172,7 +158,6 @@ struct CallFixture {
     target: FactKey,
     values: JsonObject,
 }
-
 fn call() -> CallFixture {
     CallFixture {
         action: action(),
@@ -182,7 +167,6 @@ fn call() -> CallFixture {
         values: JsonObject::from([("title".to_owned(), JsonValue::String("Invoice".to_owned()))]),
     }
 }
-
 #[test]
 fn action_authorizer_maps_real_pdp_allow_and_deny() {
     let call = call();
@@ -197,7 +181,6 @@ fn action_authorizer_maps_real_pdp_allow_and_deny() {
         Ok(mapped_request(request, "doc.approve"))
     });
     assert_eq!(allow.authorize(&request), Ok(()));
-
     let deny = PdpActionAuthorizer::new(pdp(&["doc.read"]), |request| {
         Ok(mapped_request(request, "doc.approve"))
     });
@@ -208,7 +191,6 @@ fn action_authorizer_maps_real_pdp_allow_and_deny() {
         })
     );
 }
-
 #[test]
 fn action_authorizer_preserves_shell_visibility_denial() {
     let call = call();
@@ -223,7 +205,6 @@ fn action_authorizer_preserves_shell_visibility_denial() {
         PdpActionAuthorizer::new(pdp(&["doc.approve"]), |_| Err(ActionDenial::Invisible));
     assert_eq!(authorizer.authorize(&request), Err(ActionDenial::Invisible));
 }
-
 #[test]
 fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
     type Mutate = fn(&mut Mapped);
@@ -235,7 +216,6 @@ fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
         &call.target,
         Some(&call.values),
     );
-
     let mismatches: [(&str, Mutate); 5] = [
         ("subject", |mapped| mapped.subject = "mallory".to_owned()),
         ("action id", |mapped| {
@@ -263,7 +243,6 @@ fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
             "{label}"
         );
     }
-
     let mut unknown_dimension = call.scope.clone();
     unknown_dimension.insert("divisionId".to_owned(), "x".to_owned());
     let request = action_request(

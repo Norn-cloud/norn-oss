@@ -5,7 +5,6 @@
     missing_docs,
     reason = "integration-test fixture and assertion helpers"
 )]
-
 //! End-to-end `SliceKey::Parameter` execution tests in `norn-kernel`:
 //! - / PARAM-EXACT-1 / PARAM-BOUND-1 resolution (half-open effective windows,
 //!   scope precedence fallthrough, supersession, explicit default, missing/gap
@@ -15,14 +14,11 @@
 //!   idempotent replay vs conflicting `effective_at` replay.
 //! - Concurrent candidate edit (winning AND non-winning) and link-membership
 //!   phantom mutations refused as stale precondition reads.
-
-use std::collections::BTreeMap;
-
+use crate::support::Cell;
 use crate::support::{
     AllowAll as Allow, HookCell, add_link, array_schema, closed_schema, commit_links, demo_scope,
     fact_values, jv, main_turn, put_commit, rec, scalar_schema,
 };
-
 use norn_ir::{ActionRoot, Decimal, ObjectTypeDef, RuleRoot, RuntimeValue};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -31,29 +27,23 @@ use norn_kernel::{
     CellHost, DecisionBinding, FactKey, LinkKey, SynchronousRule, TypeCatalog, commit_action,
 };
 use serde_json::json;
-
-use crate::support::Cell;
-
+use std::collections::BTreeMap;
 const SETTING: &str = "billing.NumericSetting";
 const REGISTRY: &str = "billing.SettingRegistry";
 const INVOICE: &str = "billing.Invoice";
 const JUNE: &str = "2026-06-01T00:00:00Z";
 const JULY: &str = "2026-07-01T00:00:00Z";
 const JUNE_END: &str = "2026-06-30T23:59:59.999999999Z";
-
 fn new_cell() -> Cell {
     crate::support::new_cell().with_types(types())
 }
-
 fn decimal(text: &str) -> RuntimeValue {
     RuntimeValue::Number(Decimal::parse(text).expect("exact decimal"))
 }
-
 fn types() -> Vec<ObjectTypeDef> {
     serde_json::from_str(r#"[{"name":"billing.NumericSetting","properties":[{"id":"id","type":{"kind":"text"}},{"id":"setting_key","type":{"kind":"text"}},{"id":"value","type":{"kind":"decimal","scale":4}},{"id":"effective_from","type":{"kind":"timestamp","timezone":"utc"}},{"id":"effective_to","type":{"kind":"timestamp","timezone":"utc"},"constraints":{"nullable":true}},{"id":"review_state","type":{"kind":"text"}},{"id":"org_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"tenant_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"workspace_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"environment_id","type":{"kind":"text"},"constraints":{"nullable":true}},{"id":"business_unit_id","type":{"kind":"text"},"constraints":{"nullable":true}}],"identity":[{"name":"primary","properties":["id"]}]},{"name":"billing.SettingRegistry","properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}],"links":[{"id":"settings","target":"billing.NumericSetting","cardinality":{"to":"many","from":"many"}}]},{"name":"billing.Invoice","properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"posted"}]}},{"id":"net","type":{"kind":"decimal","scale":2}},{"id":"tax","type":{"kind":"decimal","scale":2}},{"id":"gross","type":{"kind":"decimal","scale":2}}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"terminal":["posted"],"transitions":[{"id":"post","from":["draft"],"to":"posted"}]}]}]"#)
         .expect("typed entities")
 }
-
 fn action(optional_registry: bool) -> ActionRoot {
     let input = closed_schema(
         json!({"id":{"type":"string"},"registry_id":{"type":["string","null"]},"effective_at":{"type":"string"}}),
@@ -80,7 +70,6 @@ fn action(optional_registry: bool) -> ActionRoot {
             "entityArtifactId":"billing.Invoice.entity","entityArtifactVersion":"1.0.0"}
     }))
 }
-
 fn tax_rule() -> SynchronousRule {
     let strings = ["id", "setting_key", "effective_from", "review_state"];
     let nullable = [
@@ -153,7 +142,6 @@ fn tax_rule() -> SynchronousRule {
     )
     .expect("admitted tax rule")
 }
-
 struct DenySettingType;
 impl ActionAuthorizer for DenySettingType {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -173,14 +161,12 @@ impl ActionAuthorizer for DenySettingType {
         }
     }
 }
-
 fn put(store: &mut Cell, key: FactKey, values: JsonObject) {
     let expected = store.load(&key).expect("load").version;
     store
         .commit(put_commit(key, expected, values))
         .expect("seed fact");
 }
-
 fn link(store: &mut Cell, source: FactKey, link_name: &str, target: FactKey) {
     let key = LinkKey::new(source, link_name, target);
     let expected = store.load_link(&key).expect("load link").version;
@@ -192,7 +178,6 @@ fn link(store: &mut Cell, source: FactKey, link_name: &str, target: FactKey) {
         )]))
         .expect("seed link");
 }
-
 fn request<'a>(action: &'a ActionRoot, id: &str, at: &str) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -208,7 +193,6 @@ fn request<'a>(action: &'a ActionRoot, id: &str, at: &str) -> ActionCall<'a> {
         trace: None,
     }
 }
-
 fn setting(
     store: &mut Cell,
     id: &str,
@@ -226,7 +210,6 @@ fn setting(
     put(store, key.clone(), values);
     key
 }
-
 fn seeded(invoices: &[&str]) -> Cell {
     let mut store = new_cell();
     let registry = FactKey::new(REGISTRY, "main");
@@ -247,7 +230,6 @@ fn seeded(invoices: &[&str]) -> Cell {
     }
     store
 }
-
 #[test]
 fn parameter_windows_pin_exact_tax_and_survive_revisions() {
     let types = types();
@@ -322,7 +304,6 @@ fn parameter_windows_pin_exact_tax_and_survive_revisions() {
         Err(ActionRefusal::IdempotencyConflict { .. })
     ));
 }
-
 #[test]
 fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
     let types = types();
@@ -359,7 +340,6 @@ fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
         );
     }
 }
-
 #[test]
 fn omitted_parent_does_not_skip_setting_type_authorization() {
     let types = types();
@@ -373,7 +353,6 @@ fn omitted_parent_does_not_skip_setting_type_authorization() {
         Err(ActionRefusal::TargetNotFound)
     ));
 }
-
 #[test]
 fn approved_intent_binds_parameter_version_even_when_the_value_is_unchanged() {
     let types = types();

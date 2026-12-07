@@ -9,9 +9,6 @@
 //! own differential test (`storage::tests::legacy_action_differential`)
 //! checks byte-identical engine outputs against a frozen copy of the
 //! pre-extraction code; this suite checks the kernel decider's laws.
-
-use std::collections::{BTreeMap, BTreeSet};
-
 use norn_kernel::action::{
     ActionCommandRejection, ActionCommandShape, ActionRejection, AuthorizedActionRequest,
     AuthorizedActionShell, AuthorizedActionState, AuthorizedBinding, AuthorizedOutcome,
@@ -20,9 +17,8 @@ use norn_kernel::action::{
 };
 use norn_kernel::{Decider, Entropy, LogicalTime, Observations};
 use norn_testkit::proptest::prelude::*;
-
+use std::collections::{BTreeMap, BTreeSet};
 type Owner = u8;
-
 /// The pre-extraction verdict for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Verdict {
@@ -30,7 +26,6 @@ enum Verdict {
     Commit,
     Reject(&'static str),
 }
-
 /// The authority slice as the pre-extraction engine kept it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Model {
@@ -38,7 +33,6 @@ struct Model {
     receipts: BTreeMap<String, (String, String)>,
     idempotency: BTreeSet<String>,
 }
-
 fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict {
     if request.transition_id.trim().is_empty() || request.binding.input_sha256.trim().is_empty() {
         return Verdict::Reject("invalid_identity");
@@ -79,7 +73,6 @@ fn reference(model: &Model, request: &VersionedActionRequest<Owner>) -> Verdict 
     }
     Verdict::Commit
 }
-
 fn apply(model: &Model, request: &VersionedActionRequest<Owner>) -> Model {
     let mut next = model.clone();
     for owner in &request.mutation_owners {
@@ -96,7 +89,6 @@ fn apply(model: &Model, request: &VersionedActionRequest<Owner>) -> Model {
     next.idempotency.insert(request.idempotency_key.clone());
     next
 }
-
 const fn rejection_label(rejection: &ActionRejection) -> &'static str {
     match rejection {
         ActionRejection::InvalidTransitionIdentity => "invalid_identity",
@@ -109,7 +101,6 @@ const fn rejection_label(rejection: &ActionRejection) -> &'static str {
         ActionRejection::OwnerVersionOverflow => "overflow",
     }
 }
-
 fn request() -> BoxedStrategy<VersionedActionRequest<Owner>> {
     (
         prop_oneof![9 => (0_u8..4).prop_map(|t| format!("t{t}")), 1 => Just(" ".to_string())],
@@ -153,14 +144,12 @@ fn request() -> BoxedStrategy<VersionedActionRequest<Owner>> {
         )
         .boxed()
 }
-
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 512,
         failure_persistence: None,
         ..ProptestConfig::default()
     })]
-
     /// Beyond the harness's accept/reject agreement: the exact rejection
     /// matches the pre-extraction check order, on arbitrary reachable slices.
     #[test]
@@ -194,7 +183,6 @@ proptest! {
         }
     }
 }
-
 #[test]
 fn foreign_transition_ids_are_refused_before_replay() {
     let decider = VersionedAction::<Owner>::new();
@@ -225,7 +213,6 @@ fn foreign_transition_ids_are_refused_before_replay() {
         })
     );
 }
-
 #[test]
 fn action_command_scope_fails_closed_before_identity_fields() {
     use ActionCommandRejection::{BlankField, MissingOrgScope};
@@ -246,29 +233,24 @@ fn action_command_scope_fails_closed_before_identity_fields() {
         assert_eq!(check_action_command(&command), expected, "{command:?}");
     }
 }
-
 /// A shell that records which checks the kernel asked for, in order.
 struct RecordingShell {
     integrity: Result<(), &'static str>,
     authorization: Result<u8, &'static str>,
     log: Vec<&'static str>,
 }
-
 impl AuthorizedActionShell for RecordingShell {
     type Error = &'static str;
     type Authorized = u8;
-
     fn verify_recorded_receipt(&mut self) -> Result<(), &'static str> {
         self.log.push("verify");
         self.integrity
     }
-
     fn authorize(&mut self) -> Result<u8, &'static str> {
         self.log.push("authorize");
         self.authorization
     }
 }
-
 fn binding(tag: &str) -> AuthorizedBinding {
     AuthorizedBinding {
         authorization_input_sha256: format!("auth-{tag}"),
@@ -278,7 +260,6 @@ fn binding(tag: &str) -> AuthorizedBinding {
         },
     }
 }
-
 fn shell(
     integrity: Result<(), &'static str>,
     authorization: Result<u8, &'static str>,
@@ -289,7 +270,6 @@ fn shell(
         log: Vec::new(),
     }
 }
-
 #[test]
 fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     let request = |tag: &str, time| AuthorizedActionRequest {
@@ -301,7 +281,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
         transition: TransitionIdOwnership::Authorized(binding("a")),
         last_commit_logical_time: Some(100),
     };
-
     let mut s = shell(Err("integrity"), Err("denied"));
     assert_eq!(
         decide_authorized(&recorded, &request("b", 50), &mut s),
@@ -310,7 +289,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
         })
     );
     assert_eq!(s.log.len(), 0);
-
     let mut s = shell(Err("integrity"), Ok(1));
     assert_eq!(
         decide_authorized(&recorded, &request("a", 150), &mut s),
@@ -333,7 +311,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
         Ok(AuthorizedOutcome::Replay)
     );
     assert_eq!(s.log, ["verify", "authorize"]);
-
     let mut fresh = AuthorizedActionState {
         transition: TransitionIdOwnership::AuthorityProtocol,
         last_commit_logical_time: recorded.last_commit_logical_time,
@@ -362,7 +339,6 @@ fn authorized_stage_orders_binding_protocol_time_then_authorization() {
     );
     assert_eq!(s.log, ["authorize"]);
 }
-
 #[test]
 fn version_overflow_refuses_mutations_but_accepts_guard_only_reads() {
     let decider = VersionedAction::<Owner>::new();

@@ -14,16 +14,13 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! Action commit path, naming series, owned rows, synchronous rules, and approved intents.
-
 use crate::support::*;
 use norn_checker::obligations::conservation::{self as cons, CellKey, Delta, Failure, Rational};
 use norn_ir::{
     ActionEffectProgram as AEP, ActionRoot, KeyName, NamingCounterSeed, ObjectTypeDef,
     ObjectTypeName as OTN, PropertyId, UnitRef, UnitSystem, UpsertWriteMode, ZenExpression,
 };
-
 use norn_kernel::agreement_replay::{Actual, Agreement, CandidateWriter, CheckedLaw, EvidenceKind};
 use norn_kernel::cell_host::{JsonObject, JsonValue as JV};
 use norn_kernel::naming_series::{
@@ -38,15 +35,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::Path;
-
 const ORDER: &str = "commerce.SalesOrder";
-
 const NAMED: &str = "commerce.NamedOrder";
 const CHILD: &str = "commerce.OwnedSeriesLine";
-
 const T25: u64 = 1_767_225_600_000;
 const T26: u64 = 1_767_243_600_000;
-
 fn fix(p: &str) -> Value {
     let f = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures")
@@ -56,7 +49,6 @@ fn fix(p: &str) -> Value {
 fn base_act() -> Value {
     fix("ir/commerce-sales-order-submit-invoice.action.json")["payload"].clone()
 }
-
 fn order_types() -> Vec<ObjectTypeDef> {
     let e = fix("ir/entity-v2/artifact-set/commerce-sales-order.entity.json");
     vec![
@@ -184,13 +176,11 @@ fn assert_refused(
 ) -> AR<Infallible> {
     bad(c, cat, req, &AllowWithNamingSeries, code)
 }
-
 fn okey(o: AO) -> String {
     match o {
         AO::Committed { record, .. } | AO::Replayed { record } => record.object.key,
     }
 }
-
 struct MatchKey;
 impl ActionAuthorizer for MatchKey {
     fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -203,7 +193,6 @@ impl ActionAuthorizer for MatchKey {
         }
     }
 }
-
 fn ns_types(gap: &str, reset: &str) -> Vec<ObjectTypeDef> {
     j(&format!(
         r#"[{{"name":"{NAMED}","properties":[{{"id":"name","type":{{"kind":"text"}}}},{{"id":"company","type":{{"kind":"text"}}}}],"identity":[{{"name":"primary","properties":["name"],"namingSeries":{{"pattern":"SO-{{company}}-{{YYYY}}-{{#####}}","timezone":"America/New_York","scopeFields":["company"],"resetPolicy":"{reset}","gapPolicy":"{gap}"}}}}]}}]"#
@@ -240,7 +229,6 @@ fn nseed(ty: &str, cur: u64) -> NamingCounterSeed {
         current: cur,
     }
 }
-
 fn owned_types(ps: bool, cs: bool) -> Vec<ObjectTypeDef> {
     let mut p = ns_types("gapless_within_commit", "year").remove(0);
     if !ps {
@@ -297,7 +285,6 @@ fn owned_create<'a>(action: &'a ActionRoot, key: &str, rows: Value) -> ActionCal
         rows,
     )
 }
-
 fn oadd(id: &str) -> Value {
     json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"name":format!("LINE-{id}"),"label":"line"}})
 }
@@ -352,7 +339,6 @@ fn many_owned(n: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
     }
     (ds, a)
 }
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum OAct {
     Upsert,
@@ -375,7 +361,6 @@ struct OStep {
     ch_in: bool,
     acc: Acc,
 }
-
 fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     use OAct::{Approve, Cancel, Invoice, Upsert};
     let defs = imm_types();
@@ -555,7 +540,6 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
         }
     }
 }
-
 #[test]
 fn action_history_preflight_limits_and_boundary_refusals() {
     use OAct::{Approve, Cancel, Invoice, Upsert};
@@ -582,7 +566,6 @@ fn action_history_preflight_limits_and_boundary_refusals() {
     })
     .run();
 }
-
 #[test]
 fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel() {
     let check_ser = |calls: &[(&str, u8, bool)], emit_cmd: bool| {
@@ -638,7 +621,6 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
     })
     .run();
 }
-
 #[test]
 fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     let defs = owned_types(false, false);
@@ -662,7 +644,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     assert!(
         matches!(qe, AR::Decision(DR::InvalidOutput { reason }) if reason == "observation authorization did not match its prepared commit")
     );
-
     let items = serde_json::to_string(&(0..160).collect::<Vec<_>>()).unwrap();
     let guard = format!("sum(map({items}, sum(map({items}, # * 2)))) > 0");
     let deriv = format!("{guard} ? 'derived' : ''");
@@ -726,7 +707,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
             }
         }
     }
-
     let (sdefs, act) = (owned_types(true, true), owned_act());
     let (scat, mut fresh, mut sc) = (
         TypeCatalog::new(&sdefs),
@@ -810,7 +790,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         fact_value(&sc, &fk(CHILD, "row-b"), "idx"),
         Some(1_i64.into())
     );
-
     let (mdefs, mact) = many_owned(33);
     let (mcat, mut mc) = (
         TypeCatalog::new(&mdefs),
@@ -845,7 +824,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
             ..
         })
     ));
-
     let max_r = usize::try_from(ResourceLimitProfile::norn_limits_v1().slice.max_records).unwrap();
     let (bdefs, bact) = many_owned(max_r + 1);
     let e = ref_own(
@@ -854,7 +832,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         &owned_create(&bact, "ts", json!([])),
     );
     assert!(matches!(e, AR::SliceUnavailable { entry, .. } if entry == "$owned_rows"));
-
     let (mut sub_defs, sub) = (owned_types(false, false), "commerce.SpecialOrder");
     sub_defs.push(j(r#"{"name":"commerce.SpecialOrder","extends":"commerce.NamedOrder","links":[{"id":"extras","target":"commerce.OwnedSeriesLine","cardinality":{"to":"many","from":"one"}}],"ownedCollections":[{"id":"extras","childType":"commerce.OwnedSeriesLine","rowIdProperty":"row_id","orderingKey":"idx","maxRows":3,"cascadeOnParentDelete":true}]}"#));
     let (sub_cat, mut sub_act) = (TypeCatalog::new(&sub_defs), act.clone());
@@ -953,7 +930,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         ref_own(&mut sub_c, &sub_cat, &ir),
         AR::UnsupportedEffect { .. }
     ));
-
     for (pf, sup) in [
         ("system_value", false),
         ("system_value", true),
@@ -997,7 +973,6 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         }
     }
 }
-
 #[test]
 fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let mut rpay = serde_json::to_value(approve()).unwrap();
@@ -1166,7 +1141,6 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
         }
     }
-
     let idig = |c: &Cell, ct: &TypeCatalog<'_>, cl: &ActionCall<'_>| match prepare_action_intent(
         c,
         ct,
@@ -1199,7 +1173,6 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let mut o3 = gr;
     o3.approved_intent = reg;
     assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
-
     let (mut unicode_cell, _) = draft_order("SO-1");
     let guarded = approve_guarded("input.modified", "input.owner", "input.rows");
     let mut composed = gcall(&guarded, "ao");
@@ -1214,7 +1187,6 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         &composed,
         "action.approved_intent_changed",
     );
-
     let (nts, mut nc, na) = (
         ns_types("gapless_within_commit", "year"),
         new_cell(),
@@ -1234,7 +1206,6 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         &AllowAction,
         "action.approved_intent_changed",
     );
-
     let del_all = |c: &mut Cell, ks: &[FK]| {
         let ws = ks
             .iter()
@@ -1270,7 +1241,6 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let oreq = owned_create(&oa, "kot", json!([oadd("R1")]));
     assert_refused(&mut oc, &ocat, &oreq, "action.target_not_found");
 }
-
 fn load_sync_rule(
     rref: norn_ir::ActionRuleRef,
     root: &norn_ir::RuleRoot,
@@ -1283,7 +1253,6 @@ fn load_sync_rule(
     };
     SynchronousRule::admit(rref, root, &BTreeMap::new(), db).unwrap()
 }
-
 #[test]
 fn synchronous_writer_projects_declared_slice_across_extensions() {
     let fixture: Value = j(include_str!("fixtures/writer-slice-extensions.json"));

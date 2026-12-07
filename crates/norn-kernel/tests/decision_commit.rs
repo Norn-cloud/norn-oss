@@ -14,11 +14,8 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
 //! The decision-result commit path.
-
 use crate::support::*;
-
 use norn_ir::{
     DecisionOutput as DO, InterfaceDef, ObjectTypeDef, ObjectTypeName as OTN, PropertyId,
     ZenExpression,
@@ -30,16 +27,12 @@ use norn_kernel::{
 };
 use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
-
 use std::convert::Infallible;
-
 const ORDER: &str = "commerce.SalesOrder";
 const BIG: &str = "commerce.BigOrder";
-
 fn fo(fs: &[Value]) -> DO {
     jv(json!({"facts": fs, "commands": [], "timers": []}))
 }
-
 fn cr(ty: &str, id: &str, a: f64) -> Value {
     json!({"op":"create","objectType":ty,"key":id,"values":{"order_no":id,"amount":a,"approver":""}})
 }
@@ -70,7 +63,6 @@ fn ts_type(g: &str) -> Vec<ObjectTypeDef> {
     d[0].lifecycles[0].transitions[0].guards = vec![ZenExpression(g.into())];
     d
 }
-
 struct Env<'a> {
     c: Cell,
     cat: TypeCatalog<'a>,
@@ -137,7 +129,6 @@ impl<'a> Env<'a> {
         fact_value(&self.c, k, "status")
     }
 }
-
 #[derive(Clone, Copy, Debug)]
 enum Act {
     Set(i32),
@@ -148,7 +139,6 @@ enum Act {
     Unk,
     Wlc,
 }
-
 fn check_history(kind: &str, imm: bool, init: i32, steps: &[Act]) {
     let mut defs = types();
     if imm {
@@ -233,7 +223,6 @@ fn check_history(kind: &str, imm: bool, init: i32, steps: &[Act]) {
         );
     }
 }
-
 #[test]
 fn decision_history_timestamps_and_race_laws() {
     hegel::Hegel::new(|tc| {
@@ -333,7 +322,6 @@ fn decision_history_timestamps_and_race_laws() {
     })
     .run();
 }
-
 #[test]
 fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
     let check_imm = |imm: bool, amt: i64| {
@@ -411,7 +399,6 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
             assert_eq!(vis(&host, std::slice::from_ref(&ak)), b);
         }
     }
-
     let bt = OTN("budget.T0000".into());
     let mk_bt = |n: usize| -> Vec<ObjectTypeDef> {
         (0..n)
@@ -436,7 +423,6 @@ fn decision_fixtures_subtypes_extensions_fold_and_immutability() {
             .effective_link_values(&bt, "any", &JsonObject::new())
             .is_err()
     );
-
     let iface: InterfaceDef = j(
         r#"{"name":"core.Commitment","properties":[{"id":"order_no","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},{"id":"status","type":{"kind":"enum","values":[{"value":"proposed"},{"value":"active"},{"value":"fulfilled"},{"value":"cancelled"}]}}],"lifecycles":[{"property":"status","initial":["proposed"],"terminal":["fulfilled","cancelled"],"immutable":["active","fulfilled"],"transitions":[{"id":"activate","from":["proposed"],"to":"active","guards":["self.amount > 0"]},{"id":"fulfill","from":["active"],"to":"fulfilled","mode":"fact"},{"id":"cancel","from":["proposed","active"],"to":"cancelled"}]}]}"#,
     );

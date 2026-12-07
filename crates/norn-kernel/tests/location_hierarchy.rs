@@ -4,7 +4,6 @@
     clippy::panic,
     reason = "integration test fixtures and assertions"
 )]
-
 use crate::support::{
     add_link, commit_links, commit_writes, commit_writes_and_links, delete_fact, fk, j, jv,
     main_turn, observed_snapshot, put_fact, rec, remove_link,
@@ -30,30 +29,24 @@ use norn_testkit::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-
 type Cell = MemoryCell<ObservationEvent, JsonObject, JsonObject>;
 type Commit = CellCommit<ObservationEvent, JsonObject, JsonObject>;
 type Sealed = (Commit, ObservationAuthorization);
-
 const ABSENT: FactVersion = FactVersion::ABSENT;
 const HIERARCHIES: [&str; 3] = ["location.Region", "location.Space", "identity.BusinessUnit"];
-
 fn entity(raw: &str) -> ObjectTypeDef {
     jv(j::<Value>(raw)["payload"]["objectType"].clone())
 }
-
 fn bare(mut ty: ObjectTypeDef) -> ObjectTypeDef {
     ty.properties.clear();
     ty.identity.clear();
     ty.implements.clear();
     ty
 }
-
 fn new_cell(types: Vec<ObjectTypeDef>) -> Cell {
     MemoryCell::new(|command: &norn_kernel::Command<JsonObject>| command.payload.clone())
         .with_types(types)
 }
-
 fn hierarchy() -> Cell {
     let mut types = [
         entity(include_str!(
@@ -72,38 +65,30 @@ fn hierarchy() -> Cell {
     }
     new_cell(types.to_vec())
 }
-
 fn create(ty: &str, id: &str) -> FactWrite {
     put_fact(fk(ty, id), ABSENT, JsonObject::new())
 }
-
 fn edge(ty: &str, source: &str, target: &str) -> LinkKey {
     LinkKey::new(fk(ty, source), "parent", fk(ty, target))
 }
-
 fn add(key: LinkKey) -> LinkWrite {
     add_link(key, ABSENT, JsonObject::new())
 }
-
 fn remove(cell: &Cell, key: &LinkKey) -> LinkWrite {
     remove_link(key.clone(), cell.load_link(key).unwrap().version)
 }
-
 fn linked(cell: &Cell, key: &LinkKey) -> bool {
     cell.load_link(key).unwrap().exists()
 }
-
 fn read(cell: &Cell, key: FactKey) -> FactExpectation {
     FactExpectation {
         expected: cell.load(&key).unwrap().version,
         key,
     }
 }
-
 fn unauthorized(result: Result<CommitReceipt, CommitError<Infallible>>) {
     assert_eq!(result.unwrap_err(), CommitError::ObservationAuthorization);
 }
-
 fn cyclic(parents: [usize; 3]) -> bool {
     (0..3).any(|start| {
         let mut current = start;
@@ -113,7 +98,6 @@ fn cyclic(parents: [usize; 3]) -> bool {
         current < 3
     })
 }
-
 fn assert_hierarchy_history(ty: &str, proposals: &[[usize; 3]]) {
     let ids = ["a", "b", "c"];
     let mut cell = hierarchy();
@@ -167,7 +151,6 @@ fn assert_hierarchy_history(ty: &str, proposals: &[[usize; 3]]) {
         }
     }
 }
-
 #[test]
 fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
     for ty in HIERARCHIES {
@@ -186,7 +169,6 @@ fn hierarchy_admits_exactly_the_acyclic_final_parent_graphs() {
     })
     .run();
 }
-
 #[test]
 fn hierarchy_scope_traversal_and_fan_in() {
     let ty = HIERARCHIES[0];
@@ -245,7 +227,6 @@ fn hierarchy_scope_traversal_and_fan_in() {
         "byte budget",
     );
 }
-
 fn assert_traversal_refusal(
     cell: &mut Cell,
     writes: Vec<FactWrite>,
@@ -261,7 +242,6 @@ fn assert_traversal_refusal(
     assert_eq!(error.category(), RefusalCategory::Limit);
     assert_eq!(cell.ledger().len(), before);
 }
-
 #[test]
 fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     let brand = bare(entity(include_str!(
@@ -301,14 +281,12 @@ fn required_owner_checks_final_graph_and_inherited_concrete_contract() {
     cell.commit(commit_links(vec![removal, add(owner("two"))]))
         .unwrap();
 }
-
 fn commit_sealed(
     cell: &mut Cell,
     (commit, authority): Sealed,
 ) -> Result<CommitReceipt, CommitError<Infallible>> {
     cell.commit_observed(commit, authority)
 }
-
 fn brand_types() -> Vec<ObjectTypeDef> {
     jv(json!([
         {"name":"party.Brand","properties":[{"id":"name","type":{"kind":"text"}}],
@@ -318,12 +296,10 @@ fn brand_types() -> Vec<ObjectTypeDef> {
         {"name":"norn.PendingLinks","properties":[{"id":"links","type":{"kind":"json-ext"}}]}
     ]))
 }
-
 fn brand_provenance() -> InstanceProvenance {
     j(r#"{"source":{"system":"erpnext","record":"Brand/brand"},
         "mappingVersion":"erpnext.brand@1","recordedAt":"2026-10-14T00:00:00Z"}"#)
 }
-
 fn prepare_brand(
     cell: &Cell,
     catalog: &TypeCatalog<'_>,
@@ -341,7 +317,6 @@ fn prepare_brand(
     .unwrap()
     .into_parts()
 }
-
 fn seal_brand(catalog: &TypeCatalog<'_>, (commit, mut authority): Sealed, target: &str) -> Sealed {
     authority
         .seal_link_intent(
@@ -354,7 +329,6 @@ fn seal_brand(catalog: &TypeCatalog<'_>, (commit, mut authority): Sealed, target
         .unwrap();
     (commit, authority)
 }
-
 #[test]
 fn source_ownership_seals_edges() {
     let types = brand_types();
@@ -419,12 +393,10 @@ fn source_ownership_seals_edges() {
     altered.links[1].mutation = LinkMutation::Remove;
     unauthorized(cell.commit_observed(altered, authority.clone()));
     cell.commit_observed(commit, authority).unwrap();
-
     assert!(linked(&cell, &edge("two")));
     check_pending_resolution(&mut cell, &catalog, &provenance, &foreign_source);
     check_adoption_is_refused(&types, &marker, witness);
 }
-
 fn check_pending_resolution(
     cell: &mut Cell,
     catalog: &TypeCatalog<'_>,
@@ -486,7 +458,6 @@ fn check_pending_resolution(
     assert!(!cell.load(&pending).unwrap().exists());
     assert!(linked(cell, &edge("missing")));
 }
-
 fn check_adoption_is_refused(types: &[ObjectTypeDef], marker: &FactKey, witness: FactWrite) {
     let catalog = TypeCatalog::new(types);
     let source = fk("party.Brand", "brand");
@@ -531,10 +502,8 @@ fn check_adoption_is_refused(types: &[ObjectTypeDef], marker: &FactKey, witness:
         ]))
         .unwrap();
 }
-
 const SOURCE: &str = "test.Source";
 const TARGET: &str = "test.Target";
-
 fn claim_fixture(many: bool) -> (Vec<ObjectTypeDef>, Cell, ObservedLinkClaim) {
     let mut types: Vec<ObjectTypeDef> = j(r#"[
         {"name":"test.Source","links":[{"id":"target","target":"test.Target","cardinality":{"to":"one","from":"many"}}]},
@@ -569,14 +538,12 @@ fn claim_fixture(many: bool) -> (Vec<ObjectTypeDef>, Cell, ObservedLinkClaim) {
     };
     (types, cell, claim)
 }
-
 fn claim_key(claim: &ObservedLinkClaim) -> FactKey {
     fk(OBSERVED_LINK_CLAIM_TYPE, &claim.id().unwrap())
 }
 fn claim_edge(target: &str) -> LinkKey {
     LinkKey::new(fk(SOURCE, "one"), "target", fk(TARGET, target))
 }
-
 fn evidence(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -594,7 +561,6 @@ fn evidence(
         seal_claim(catalog, cell, claim, sealed);
     }
 }
-
 fn seal_claim(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -606,7 +572,6 @@ fn seal_claim(
         .seal_observed_link_claim(catalog, claim, read(cell, fk(SOURCE, "one")), &sealed.0)
         .unwrap();
 }
-
 fn propose(cell: &Cell, links: Vec<LinkWrite>) -> Sealed {
     (
         CellCommit {
@@ -617,7 +582,6 @@ fn propose(cell: &Cell, links: Vec<LinkWrite>) -> Sealed {
         ObservationAuthorization::empty(),
     )
 }
-
 fn claim_commit(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -644,12 +608,10 @@ fn claim_commit(
     evidence(catalog, cell, claim, &mut sealed, true);
     sealed
 }
-
 fn publish(catalog: &TypeCatalog<'_>, cell: &mut Cell, claim: &ObservedLinkClaim) {
     let sealed = claim_commit(catalog, cell, claim, JsonObject::new());
     commit_sealed(cell, sealed).unwrap();
 }
-
 fn successor(old: &ObservedLinkClaim, id: &str, target: Option<&str>) -> ObservedLinkClaim {
     let mut claim = old.clone();
     claim.observation_id = id.into();
@@ -660,7 +622,6 @@ fn successor(old: &ObservedLinkClaim, id: &str, target: Option<&str>) -> Observe
     claim.supersedes = [old.id().unwrap()].into();
     claim
 }
-
 fn add_evidence(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -675,7 +636,6 @@ fn add_evidence(
         seal_claim(catalog, cell, claim, sealed);
     }
 }
-
 fn replace_claim(
     catalog: &TypeCatalog<'_>,
     cell: &Cell,
@@ -688,7 +648,6 @@ fn replace_claim(
     add_evidence(catalog, cell, &mut sealed, previous, previous);
     sealed
 }
-
 #[test]
 fn claim_convergence_endpoint_validation_and_forgery() {
     let (types, mut cell, claim) = claim_fixture(false);
@@ -720,7 +679,6 @@ fn claim_convergence_endpoint_validation_and_forgery() {
     let mut forged = commit.clone();
     forged.links[0].key.target = fk(TARGET, "other");
     unauthorized(cell.commit_observed(forged, authority.clone()));
-
     let key = claim_key(&claim);
     let generic = |cell: &Cell, key: &FactKey, claim: &ObservedLinkClaim| {
         let slice = load_slice(cell, [key.clone()]).unwrap();
@@ -757,7 +715,6 @@ fn claim_convergence_endpoint_validation_and_forgery() {
     commit_sealed(&mut cell, corroboration).unwrap();
     assert!(cell.load(&claim_key(&second)).unwrap().exists());
 }
-
 #[test]
 fn claim_withdrawal_checks_standing_and_scope() {
     for many in [false, true] {
@@ -809,7 +766,6 @@ fn claim_withdrawal_checks_standing_and_scope() {
     commit_sealed(&mut cell, sealed).unwrap();
     assert!(!linked(&cell, &claim_edge("two")) && linked(&cell, &claim_edge("other")));
 }
-
 #[test]
 fn retained_evidence_cannot_reverse_a_newer_claim() {
     for mode in [

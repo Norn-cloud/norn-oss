@@ -3,7 +3,6 @@
     missing_docs,
     reason = "boundary scenario assertions"
 )]
-
 use crate::support::{commit_writes, delete_fact, jv};
 use norn_ir::ObjectTypeName;
 use norn_kernel::execution_profile::{AtomicOwnership, supports_local};
@@ -17,7 +16,6 @@ use norn_testkit::proptest::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-
 struct View {
     ownership: AtomicOwnership,
     hidden: bool,
@@ -63,7 +61,6 @@ impl CommitView for View {
     ) -> Result<Option<Vec<PredicateReadMember>>, Infallible> {
         Ok(Some(Vec::new()))
     }
-
     fn links_of(&self, key: &FactKey) -> Result<Vec<LinkKey>, Infallible> {
         Ok(if self.hidden {
             vec![LinkKey::new(
@@ -76,7 +73,6 @@ impl CommitView for View {
         })
     }
 }
-
 fn view(ownership: AtomicOwnership, hidden: bool) -> View {
     View {
         ownership,
@@ -85,7 +81,6 @@ fn view(ownership: AtomicOwnership, hidden: bool) -> View {
         pending_calls: std::cell::Cell::default(),
     }
 }
-
 #[test]
 fn explicit_and_discovered_dependencies_must_be_owned_locally() {
     let types = law_object_types();
@@ -117,7 +112,6 @@ fn explicit_and_discovered_dependencies_must_be_owned_locally() {
         }
     }
 }
-
 #[test]
 fn predicate_partition_ownership_is_checked_even_with_zero_members() {
     let mut types = law_object_types();
@@ -158,7 +152,6 @@ fn predicate_partition_ownership_is_checked_even_with_zero_members() {
         }
     }
 }
-
 proptest! {
     #[test]
     fn unresolved_ownership_never_gains_support(foreign in any::<bool>()) {
@@ -167,7 +160,6 @@ proptest! {
         prop_assert!(supports_local(AtomicOwnership::Local));
     }
 }
-
 #[test]
 fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() {
     let types = law_object_types();
@@ -208,7 +200,6 @@ fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() 
         assert_eq!(local.pending_calls.get(), 1);
     }
 }
-
 #[test]
 fn shape_refusal_returns_before_probing_atomic_ownership() {
     let types = law_object_types();
@@ -238,7 +229,6 @@ fn shape_refusal_returns_before_probing_atomic_ownership() {
         "pre-storage shape refusal must not be overwritten by atomic_ownership, got {result:?}"
     );
 }
-
 #[test]
 fn boundary_code_survives_refusal_adapters() {
     let commit: CommitError<Infallible> = CommitError::AtomicBoundary { key: law_key(1) };

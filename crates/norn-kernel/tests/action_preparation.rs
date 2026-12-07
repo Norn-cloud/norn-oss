@@ -4,12 +4,8 @@
     clippy::panic,
     reason = "focused action preparation regression"
 )]
-
 //! Prepared derivations are opaque, single-use tokens bound to one call.
-
 use crate::support::{demo_scope, main_turn};
-use std::convert::Infallible;
-
 use norn_ir::{ActionRoot, ObjectTypeDef, ZenExpression};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
@@ -20,17 +16,14 @@ use norn_kernel::{
 use norn_testkit::cell_host::MemoryCell;
 use norn_testkit::proptest;
 use serde_json::json;
-
+use std::convert::Infallible;
 type Cell = MemoryCell<FactEvent, JsonObject, JsonObject>;
-
 struct Allow;
-
 impl norn_kernel::ActionAuthorizer for Allow {
     fn authorize(&self, _request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
 }
-
 fn action() -> ActionRoot {
     serde_json::from_value(json!({
         "actionId": "test.target.create",
@@ -61,7 +54,6 @@ fn action() -> ActionRoot {
     }))
     .unwrap()
 }
-
 fn types() -> Vec<ObjectTypeDef> {
     serde_json::from_value(json!([{
         "name": "test.Target",
@@ -69,11 +61,9 @@ fn types() -> Vec<ObjectTypeDef> {
     }]))
     .unwrap()
 }
-
 fn input(code: &str) -> JsonObject {
     serde_json::from_value(json!({"code": code})).unwrap()
 }
-
 fn call<'a>(action: &'a ActionRoot, input: JsonObject, action_version: &'a str) -> ActionCall<'a> {
     ActionCall {
         action,
@@ -89,11 +79,9 @@ fn call<'a>(action: &'a ActionRoot, input: JsonObject, action_version: &'a str) 
         trace: None,
     }
 }
-
 fn cell() -> Cell {
     MemoryCell::new(|_| JsonObject::new()).with_types(types())
 }
-
 fn assert_rejected_preparation(
     label: &str,
     preparation: ActionInputPreparation<'_>,
@@ -112,7 +100,6 @@ fn assert_rejected_preparation(
         "{label}"
     );
 }
-
 #[test]
 fn action_actor_preparation_cannot_be_reused_under_a_different_principal() {
     let action = action();
@@ -141,7 +128,6 @@ fn action_actor_preparation_cannot_be_reused_under_a_different_principal() {
         .is_err()
     );
 }
-
 struct PrincipalOnly<'a>(&'a str);
 impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -154,7 +140,6 @@ impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
         }
     }
 }
-
 /// a field the action derives from the actor refuses when the
 /// caller sends it at all, `null` included.
 #[test]
@@ -179,7 +164,6 @@ fn a_caller_null_in_an_actor_derived_field_refuses() {
         "{error:?}"
     );
 }
-
 proptest::proptest! {
     #[test]
     fn action_actor_is_identical_in_derivation_pdp_and_retained_receipt(principal in "person:[a-z0-9é\u{301}]{1,24}") {
@@ -201,7 +185,6 @@ proptest::proptest! {
         let retained = storage.load(&FactKey::new("test.Target",principal.as_str())).unwrap();
         proptest::prop_assert_eq!(retained.values.as_ref().and_then(|v| v.get("code")).and_then(norn_ir::RuntimeValue::as_str),Some(principal.as_str()));
     }
-
     #[test]
     fn action_actor_and_approval_spoofs_refuse_at_every_input_depth(actor_field in proptest::bool::ANY, depth in 0usize..6, forgery in "[a-zA-Z0-9]{0,24}") {
         let action = action(); let field = if actor_field {"actor"} else {"approved"};
@@ -218,7 +201,6 @@ proptest::proptest! {
         proptest::prop_assert!(!storage.load(&FactKey::new("test.Target","C26")).unwrap().exists());
     }
 }
-
 #[test]
 fn prepared_input_token_rejects_any_changed_call_binding() {
     let action = action();
@@ -253,7 +235,6 @@ fn prepared_input_token_rejects_any_changed_call_binding() {
         assert_rejected_preparation(label, preparation, wrong_call, &catalog);
     }
 }
-
 #[test]
 fn unbound_input_preparation_cannot_be_committed() {
     let action = action();
@@ -264,7 +245,6 @@ fn unbound_input_preparation_cannot_be_committed() {
     let call = call(&action, raw.clone(), "1.0.0");
     assert_rejected_preparation("unbound preparation", preparation, &call, &catalog);
 }
-
 #[test]
 fn oversized_raw_input_is_refused_by_its_bound_before_normalization() {
     let action = action();
@@ -286,9 +266,7 @@ fn oversized_raw_input_is_refused_by_its_bound_before_normalization() {
         "action.invalid_input"
     );
 }
-
 const PAYOUT: &str = "test.Payout";
-
 fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
     use crate::support::{j, jv, scalar_schema};
     let types: Vec<ObjectTypeDef> = j(r#"[
@@ -362,12 +340,10 @@ fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
     );
     (types, [create, fail, retry, tamper])
 }
-
 #[test]
 fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     use crate::support::{AllowAll, fact_value, fk, new_cell, rec};
     use norn_kernel::{ActionOutcome as AO, ActionRefusal as AR, Prepared, prepare_action_intent};
-
     let (types, [create, fail, retry, tamper]) = payout_actions();
     let req = |action, id: &str, input| ActionCall {
         idempotency_key: id.into(),
@@ -408,7 +384,6 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         Some("2025-11-26T00:00:00Z".into())
     );
     assert_eq!(fact_value(&host, &key, "generation"), Some(1_i64.into()));
-
     let change = req(&tamper, "tamper", json!({"id":"p","payslip":"other"}));
     assert!(
         format!(
@@ -433,7 +408,6 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         matches!(commit_action(&mut host,&catalog,&forged,&AllowAll),Err(AR::InvalidInput { field }) if field == "next_generation")
     );
     assert_eq!(host.ledger().len(), 1);
-
     for (action, id, expected, generation) in [
         (&fail, "fail", "failed", 1_i64),
         (&retry, "retry", "requested", 2),

@@ -4,7 +4,6 @@
     clippy::unwrap_used,
     reason = "integration test fixtures and assertions"
 )]
-
 use crate::support::{fk, j, jv, main_turn, observed_snapshot, rec};
 use norn_ir::PropertyId;
 use norn_ir::mapping::ObservedLifecycleSnapshot;
@@ -29,23 +28,19 @@ use norn_testkit::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
 type Cell = MemoryCell<ObservationEvent, JsonObject, JsonObject>;
 type Commit = CellCommit<ObservationEvent, JsonObject, JsonObject>;
 const ORDER: &str = "test.SnapshotOrder";
 const ABSENT: FactVersion = FactVersion::ABSENT;
-
 fn cell() -> Cell {
     MemoryCell::new(|_| JsonObject::new())
 }
-
 fn provenance(rule: &str) -> InstanceProvenance {
     jv(json!({
         "source":{"system":"ERPNext","record":"Sales Order/SO-0001"},"mappingVersion":"erpnext.norn_core@0.2.0",
         "transform":rule,"observedAt":"2026-09-30T09:00:00Z","recordedAt":"2026-10-01T00:00:00Z"
     }))
 }
-
 fn turn(cell: &mut Cell, id: &str) -> DecisionTurn {
     let now = LogicalTime::from_millis(1000);
     assert!(cell.inject(Observed {
@@ -62,7 +57,6 @@ fn turn(cell: &mut Cell, id: &str) -> DecisionTurn {
     turn.consumes = Some(cell.observe().unwrap().unwrap().consumed());
     turn
 }
-
 fn status(state: Option<&str>, provenance: &InstanceProvenance) -> Vec<ObservedLifecycleSnapshot> {
     state
         .into_iter()
@@ -73,15 +67,12 @@ fn status(state: Option<&str>, provenance: &InstanceProvenance) -> Vec<ObservedL
         })
         .collect()
 }
-
 fn slice(cell: &Cell, key: &FactKey) -> FactSlice {
     load_slice(cell, [key.clone(), tombstone_key(key)]).unwrap()
 }
-
 fn value(cell: &Cell, key: &FactKey, property: &str) -> RuntimeValue {
     cell.load(key).unwrap().values.unwrap()[property].clone()
 }
-
 fn capture(
     cell: &mut Cell,
     catalog: &TypeCatalog<'_>,
@@ -91,7 +82,6 @@ fn capture(
     let slice = slice(cell, snapshot.key);
     commit_observed_snapshot(cell, catalog, &slice, turn, snapshot).unwrap()
 }
-
 fn model(transitions: &[Value]) -> ObjectTypeDef {
     jv(json!({
         "name":ORDER, "properties":[{"id":"amount","type":{"kind":"integer"},"default":"0"},
@@ -100,11 +90,9 @@ fn model(transitions: &[Value]) -> ObjectTypeDef {
         "lifecycles":[{"property":"status","initial":["draft"],"terminal":["approved","cancelled"],"transitions":transitions}]
     }))
 }
-
 fn transition(id: &str, from: &str, to: &str) -> Value {
     json!({"id":id,"from":[from],"to":to})
 }
-
 fn chain(steps: usize) -> ObjectTypeDef {
     let states: Vec<_> = (0..=steps).map(|i| format!("state_{i}")).collect();
     let values: Vec<_> = states.iter().map(|state| json!({"value":state})).collect();
@@ -118,7 +106,6 @@ fn chain(steps: usize) -> ObjectTypeDef {
         "lifecycles":[{"property":"status","initial":[states[0]],"terminal":[states[steps]],"transitions":transitions}]
     }))
 }
-
 #[test]
 fn protected_delete_and_defaultless_initialization() {
     for protected_status in [false, true] {
@@ -173,7 +160,6 @@ fn protected_delete_and_defaultless_initialization() {
         }
     }
 }
-
 fn delete(
     cell: &mut Cell,
     catalog: &TypeCatalog<'_>,
@@ -208,13 +194,11 @@ fn delete(
     cell.commit_observed(commit, auth).unwrap();
     events
 }
-
 #[derive(Clone, Copy, Debug)]
 enum Edit {
     Capture(i64),
     Delete(Option<&'static str>),
 }
-
 fn history(steps: &[Edit]) {
     let ty = model(&[transition("approve", "draft", "approved")]);
     let catalog = TypeCatalog::new([&ty]);
@@ -286,7 +270,6 @@ fn history(steps: &[Edit]) {
         );
     }
 }
-
 #[test]
 fn observed_delete_and_recreate_follow_the_tombstone_history() {
     use Edit::{Capture, Delete};
@@ -314,7 +297,6 @@ fn observed_delete_and_recreate_follow_the_tombstone_history() {
     })
     .run();
 }
-
 #[test]
 fn snapshot_event_chunks_require_authority_and_bind_the_atomic_batch() {
     let ty = model(&[]);
@@ -374,7 +356,6 @@ fn snapshot_event_chunks_require_authority_and_bind_the_atomic_batch() {
     assert!(cell.observe().unwrap().is_none());
     assert!(keys.iter().all(|key| cell.load(key).unwrap().exists()));
 }
-
 #[test]
 fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
     let mut order = model(&[]);
@@ -428,7 +409,6 @@ fn observation_authorization_validates_seals_and_preserves_predicate_reads() {
     assert_eq!(combined.predicate_reads, [read]);
     assert!(!auth.validates(&combined));
 }
-
 #[test]
 fn pointwise_recovery_tracks_rule_failure_not_original_outcome() {
     let mut ty = model(&[]);

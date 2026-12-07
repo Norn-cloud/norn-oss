@@ -4,7 +4,6 @@
     clippy::expect_used,
     reason = "integration test fixtures and assertions"
 )]
-
 use crate::support::{commit_writes, fk, j, put_fact, rec};
 use norn_ir::function::{
     Digest, FunctionInvocation, FunctionManifest, FunctionOutcome, FunctionReceipt, MemberPin,
@@ -31,15 +30,12 @@ use norn_testkit::{
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-
 const CONVERSATION: &str = "crm.Conversation";
 const MESSAGE: &str = "crm.Message";
-
 const TENANT: &str = "tenant_acme";
 const NOW: u64 = 1_790_000_000_000;
 const DEADLINE: u64 = 1_790_000_005_000;
 type Cell = MemoryCell<String, FunctionInvocation, FunctionReceipt>;
-
 fn fixture<T: serde::de::DeserializeOwned>(kind: &str, profile: &str) -> T {
     let path = format!(
         "{}/../../fixtures/function/{kind}.{profile}.json",
@@ -47,14 +43,12 @@ fn fixture<T: serde::de::DeserializeOwned>(kind: &str, profile: &str) -> T {
     );
     j(&std::fs::read_to_string(path).unwrap())
 }
-
 #[derive(Clone, Default)]
 struct View {
     facts: BTreeMap<FactKey, u64>,
     predicates: BTreeMap<(String, String), Vec<MemberPin>>,
     epochs: BTreeMap<String, u64>,
 }
-
 impl View {
     fn pinned(dispatch: &DispatchedCommand) -> Self {
         let invocation = &dispatch.invocation;
@@ -86,15 +80,12 @@ impl View {
         }
         view
     }
-
     fn set(&mut self, ty: &str, key: &str, version: u64) {
         self.facts.insert(fk(ty, key), version);
     }
 }
-
 impl StateView for View {
     type Error = Infallible;
-
     fn fact_version(&self, key: &FactKey) -> Result<FactVersion, Infallible> {
         Ok(FactVersion(
             self.facts.get(key).copied().unwrap_or_default(),
@@ -111,7 +102,6 @@ impl StateView for View {
         Ok(self.epochs.get(ty).copied().unwrap_or_default())
     }
 }
-
 #[derive(Clone)]
 struct Contract(Digest);
 impl ReceiptValidator for Contract {
@@ -138,7 +128,6 @@ impl ReceiptValidator for Contract {
         })
     }
 }
-
 struct Authz(bool);
 impl ResultAuthorizer for Authz {
     fn authorize(&self, request: &ResultAuthzRequest<'_>) -> Result<(), ResultDenial> {
@@ -152,7 +141,6 @@ impl ResultAuthorizer for Authz {
         }
     }
 }
-
 #[derive(Clone)]
 struct Case {
     dispatch: DispatchedCommand,
@@ -161,7 +149,6 @@ struct Case {
     view: View,
     contract: Contract,
 }
-
 impl Case {
     fn new(profile: &str) -> Self {
         let manifest: FunctionManifest = fixture("manifest", profile);
@@ -182,7 +169,6 @@ impl Case {
             contract: Contract(manifest.runtime.digest),
         }
     }
-
     fn repin(&mut self, edit: impl FnOnce(&mut FunctionInvocation)) {
         let mut invocation = self.dispatch.invocation.clone();
         edit(&mut invocation);
@@ -195,11 +181,9 @@ impl Case {
         self.state = CommandState::dispatched(&self.dispatch);
         self.view = View::pinned(&self.dispatch);
     }
-
     fn run(&self) -> Reconciliation {
         self.deliver(&self.receipt, &context(), false)
     }
-
     fn deliver(
         &self,
         receipt: &FunctionReceipt,
@@ -213,7 +197,6 @@ impl Case {
             Some(receipt.provenance.executor.as_str()),
         )
     }
-
     fn check(
         &self,
         receipt: &FunctionReceipt,
@@ -241,7 +224,6 @@ impl Case {
         )
         .unwrap()
     }
-
     fn command(
         &self,
         generation: Generation,
@@ -258,7 +240,6 @@ impl Case {
         }
     }
 }
-
 fn context() -> ReconcileContext<'static> {
     ReconcileContext {
         tenant: TENANT,
@@ -267,14 +248,12 @@ fn context() -> ReconcileContext<'static> {
         policy: ReconcilePolicy::DEFAULT,
     }
 }
-
 fn accepted(result: Reconciliation) -> Acceptance {
     let Reconciliation::Accepted(acceptance) = result else {
         panic!("{result:?}")
     };
     acceptance
 }
-
 fn refused(result: Reconciliation) -> Refused {
     let Reconciliation::Refused(refusal) = result else {
         panic!("{result:?}")
@@ -282,7 +261,6 @@ fn refused(result: Reconciliation) -> Refused {
     assert_eq!(refusal.record.classification, Some(refusal.classification));
     refusal
 }
-
 fn stationary(result: Reconciliation, case: &Case, class: Classification, reason: RefusalReason) {
     let refusal = refused(result);
     assert_eq!(
@@ -291,14 +269,12 @@ fn stationary(result: Reconciliation, case: &Case, class: Classification, reason
     );
     assert_eq!(refusal.state, case.state);
 }
-
 fn pin(ty: &str, key: &str, version: u64) -> FactExpectation {
     FactExpectation {
         key: fk(ty, key),
         expected: FactVersion(version),
     }
 }
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Fresh,
@@ -307,7 +283,6 @@ enum Step {
     Stale,
     Prior,
 }
-
 fn completion_history(steps: &[Step], budget: u32) {
     use Step::{Divergent, Prior, Retry, Stale};
     let mut case = Case::new("wasm");
@@ -396,7 +371,6 @@ fn completion_history(steps: &[Step], budget: u32) {
         );
     }
 }
-
 #[test]
 fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
     use Step::{Divergent, Fresh, Prior, Retry, Stale};
@@ -422,7 +396,6 @@ fn completion_history_fences_old_generations_and_keeps_one_terminal_result() {
     })
     .run();
 }
-
 #[test]
 fn completion_fences_revocation_cancellation_generation_and_deadline() {
     let case = Case::new("wasm");
@@ -475,7 +448,6 @@ fn completion_fences_revocation_cancellation_generation_and_deadline() {
     let observation = accepted(effectful.run());
     assert!(observation.reads.is_empty() && observation.destination.is_none());
 }
-
 #[test]
 fn completion_requires_a_bound_authenticated_in_scope_receipt() {
     type Edit = fn(&mut FunctionReceipt);
@@ -553,7 +525,6 @@ fn completion_requires_a_bound_authenticated_in_scope_receipt() {
         }
     }
 }
-
 #[test]
 fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
     for version in [4, 5, 6] {
@@ -599,7 +570,6 @@ fn destination_cas_rejects_moved_owners_and_survives_acceptance() {
         );
     }
 }
-
 fn put(ty: &str, id: &str, version: u64, label: &str) -> FactWrite {
     put_fact(
         fk(ty, id),
@@ -607,7 +577,6 @@ fn put(ty: &str, id: &str, version: u64, label: &str) -> FactWrite {
         rec(json!({"label":label})),
     )
 }
-
 #[test]
 fn reconciliation_cas_consumes_the_delivery_only_on_commit() {
     for race in [false, true] {
@@ -678,7 +647,6 @@ fn reconciliation_cas_consumes_the_delivery_only_on_commit() {
         }
     }
 }
-
 struct ReceiptStore<'a>(ReceiptResolution<'a>, &'a Digest);
 impl AcceptedReceiptStore for ReceiptStore<'_> {
     type Error = Infallible;
@@ -698,7 +666,6 @@ impl AcceptedReceiptStore for ReceiptStore<'_> {
         })
     }
 }
-
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClassificationSummary {
@@ -706,7 +673,6 @@ struct ClassificationSummary {
     intent: String,
     labels: Vec<String>,
 }
-
 #[test]
 fn receipt_binding_requires_a_reference_and_authentic_unconsumed_typed_acceptance() {
     let case = Case::new("wasm");
