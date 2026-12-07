@@ -45,7 +45,9 @@ fn core_dir() -> PathBuf {
     root_rel("../../registry/core/artifacts")
 }
 fn pack_dir(pack: &str) -> PathBuf {
-    root_rel("../../registry/packs").join(pack).join("artifacts")
+    root_rel("../../registry/packs")
+        .join(pack)
+        .join("artifacts")
 }
 fn profile_dir(profile: &str) -> PathBuf {
     root_rel("../../registry/profiles").join(profile)
@@ -61,12 +63,19 @@ fn parse(raw: &str) -> Value {
     ok(serde_json::from_str(raw))
 }
 fn decode(values: Vec<Value>) -> Vec<ArtifactEnvelope> {
-    values.into_iter().map(|v| ok(serde_json::from_value(v))).collect()
+    values
+        .into_iter()
+        .map(|v| ok(serde_json::from_value(v)))
+        .collect()
 }
 fn check(base: Vec<Value>, candidates: Vec<Value>) -> Vec<String> {
     let registry = BTreeSet::<PropertyTypeName>::new();
     let base = decode(base);
-    let ctx = EntityArtifactSetContext { registry: &registry, base: &base, tenant: None };
+    let ctx = EntityArtifactSetContext {
+        registry: &registry,
+        base: &base,
+        tenant: None,
+    };
     check_artifact_set(&decode(candidates), &ctx)
         .into_iter()
         .filter(norn_checker::Diagnostic::is_error)
@@ -82,8 +91,9 @@ fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
     for (file, value) in generator::artifacts() {
         let path = core_dir().join(file);
         if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-            let cur: Option<Value> =
-                fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+            let cur: Option<Value> = fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
             if cur.as_ref() != Some(&value) {
                 let text = serde_json::to_string_pretty(&value).expect("serializes");
                 fs::write(&path, format!("{text}\n")).expect("regenerate");
@@ -91,7 +101,10 @@ fn committed_constitution_artifacts_are_exactly_the_generated_ones() {
         }
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file} committed: {e}"));
         let committed: Value = serde_json::from_str(&text).expect("committed JSON");
-        assert_eq!(committed, value, "{file} drifted; regenerate with NORN_CORE_UPDATE_GOLDENS=1");
+        assert_eq!(
+            committed, value,
+            "{file} drifted; regenerate with NORN_CORE_UPDATE_GOLDENS=1"
+        );
     }
 }
 
@@ -115,13 +128,27 @@ fn dir_members(dir: &Path, exclude_file: &str) -> Vec<ArtifactEnvelope> {
 fn assert_committed_pin(dir: &Path, pin_file: &str, value: &Value) {
     let path = dir.join(pin_file);
     if std::env::var_os("NORN_CORE_UPDATE_GOLDENS").is_some() {
-        ok(fs::write(&path, format!("{}\n", ok(serde_json::to_string_pretty(value)))));
+        ok(fs::write(
+            &path,
+            format!("{}\n", ok(serde_json::to_string_pretty(value))),
+        ));
     }
     let committed: Value = ok(serde_json::from_str(&ok(fs::read_to_string(&path))));
-    assert_eq!(&committed, value, "{pin_file} drifted from {}", dir.display());
+    assert_eq!(
+        &committed,
+        value,
+        "{pin_file} drifted from {}",
+        dir.display()
+    );
 }
 
-type PinSpec = (PathBuf, &'static str, PathBuf, &'static str, fn(&[ArtifactEnvelope]) -> Value);
+type PinSpec = (
+    PathBuf,
+    &'static str,
+    PathBuf,
+    &'static str,
+    fn(&[ArtifactEnvelope]) -> Value,
+);
 
 #[test]
 fn committed_core_profile_pins_every_core_artifact() {
@@ -134,8 +161,20 @@ fn committed_core_profile_pins_every_core_artifact() {
         same(pack_dir("rea"), g::REA_PROFILE_FILE, g::rea_profile),
         same(pack_dir("place"), g::PLACE_PROFILE_FILE, g::place_profile),
         same(pack_dir("time"), g::TIME_PROFILE_FILE, g::time_profile),
-        (profile_dir("roles"), g::ROLES_PROFILE_FILE, pack_dir("org"), "", g::roles_profile),
-        (profile_dir("lineage"), g::LINEAGE_PROFILE_FILE, pack_dir("data"), "", g::lineage_profile),
+        (
+            profile_dir("roles"),
+            g::ROLES_PROFILE_FILE,
+            pack_dir("org"),
+            "",
+            g::roles_profile,
+        ),
+        (
+            profile_dir("lineage"),
+            g::LINEAGE_PROFILE_FILE,
+            pack_dir("data"),
+            "",
+            g::lineage_profile,
+        ),
     ];
     for (pin_dir, pin_file, src_dir, exclude, build) in pins {
         assert_committed_pin(&pin_dir, pin_file, &build(&dir_members(&src_dir, exclude)));
@@ -167,15 +206,26 @@ fn rea_base() -> Vec<Value> {
 #[test]
 fn registry_core_admits_standalone_with_zero_errors() {
     let errors = check(privacy_base(), load_dir_values(&core_dir()));
-    assert_eq!(errors, Vec::<String>::new(), "registry/core errors: {errors:#?}");
+    assert_eq!(
+        errors,
+        Vec::<String>::new(),
+        "registry/core errors: {errors:#?}"
+    );
 }
 
 #[test]
 fn rea_profile_admits_over_core_and_exports_constitutional_laws() {
     let rea = load_dir_values(&pack_dir("rea"));
     let errors = check(core_base(), rea.clone());
-    assert_eq!(errors, Vec::<String>::new(), "L2 REA profile errors: {errors:#?}");
-    let pin = rea.iter().find(|v| v["artifactId"] == "rea.profile").expect("rea.profile");
+    assert_eq!(
+        errors,
+        Vec::<String>::new(),
+        "L2 REA profile errors: {errors:#?}"
+    );
+    let pin = rea
+        .iter()
+        .find(|v| v["artifactId"] == "rea.profile")
+        .expect("rea.profile");
     let exported: BTreeSet<&str> = pin["payload"]["extensions"]["norn.profile/1.0.0"]["laws"]
         .as_array()
         .expect("laws array")
@@ -230,10 +280,16 @@ fn rea_profile_enforces_duality_participation_and_conversion() {
             req_link("output_event", "core.EconomicEvent"),
         ],
     );
-    assert_eq!(check(base.clone(), vec![exchange, conversion]), Vec::<String>::new());
+    assert_eq!(
+        check(base.clone(), vec![exchange, conversion]),
+        Vec::<String>::new()
+    );
     let refused = check(base, vec![parse(BYPASS_DUALITY_JSON)]);
     let defeat = norn_checker::core_preservation::codes::CONSTITUTIONAL_DEFEAT;
-    assert!(refused.iter().any(|l| l.starts_with(defeat)), "{refused:#?}");
+    assert!(
+        refused.iter().any(|l| l.starts_with(defeat)),
+        "{refused:#?}"
+    );
 }
 
 #[test]
@@ -242,7 +298,10 @@ fn place_profile_admits_over_core_and_enforces_wgs84_bounds() {
     let place = load_dir_values(&pack_dir("place"));
     assert_eq!(check(base.clone(), place.clone()), Vec::<String>::new());
     base.extend(place);
-    assert!(refused_as_violation(&check(base, vec![parse(BAD_SITE_JSON)])));
+    assert!(refused_as_violation(&check(
+        base,
+        vec![parse(BAD_SITE_JSON)]
+    )));
 }
 
 #[allow(clippy::expect_used, clippy::indexing_slicing, reason = "test fixture")]
@@ -270,7 +329,11 @@ fn lineage_profile_admits_over_core_and_enforces_quality_findings() {
     let mut data = load_dir_values(&pack_dir("data"));
     data.extend(load_dir_values(&profile_dir("lineage")));
     let errors = check(base.clone(), data.clone());
-    assert_eq!(errors, Vec::<String>::new(), "L2 Lineage errors: {errors:#?}");
+    assert_eq!(
+        errors,
+        Vec::<String>::new(),
+        "L2 Lineage errors: {errors:#?}"
+    );
     base.extend(data.iter().cloned());
     let holds = witness_copy(&data, "data.quality_case.open.action", |_| {});
     assert_eq!(check(base.clone(), vec![holds]), Vec::<String>::new());
@@ -337,7 +400,11 @@ fn c1_observation_is_never_a_change() {
     let mut both = props;
     let extra = parse(CHANGE_PROPS_JSON).as_array().expect("extra").clone();
     both.as_array_mut().expect("properties").extend(extra);
-    let bad = implementing("witness.Reading", &["core.Observation", "core.Change"], &both);
+    let bad = implementing(
+        "witness.Reading",
+        &["core.Observation", "core.Change"],
+        &both,
+    );
     let refused = check(generated(), vec![bad]);
     let code = norn_checker::interfaces::codes::DISJOINT_VIOLATION;
     assert!(refused.iter().any(|l| l.starts_with(code)), "{refused:#?}");
@@ -345,9 +412,9 @@ fn c1_observation_is_never_a_change() {
 
 #[test]
 fn c7_supersede_never_erase() {
-    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(
-        |c: &Command<JsonObject>| c.payload.clone(),
-    );
+    let mut cell = MemoryCell::<String, JsonObject, JsonObject>::new(|c: &Command<JsonObject>| {
+        c.payload.clone()
+    });
     let key = FactKey::new("witness.Record", "rec-1");
     let put = |expected: FactVersion, rev: &str| {
         let values = JsonObject::from([("rev".to_owned(), RuntimeValue::String(rev.to_owned()))]);
@@ -360,12 +427,23 @@ fn c7_supersede_never_erase() {
             ..CellCommit::empty()
         }
     };
-    let v1 = cell.commit(put(FactVersion::ABSENT, "v1")).expect("v1").written[0].version;
+    let v1 = cell
+        .commit(put(FactVersion::ABSENT, "v1"))
+        .expect("v1")
+        .written[0]
+        .version;
     let v2 = cell.commit(put(v1, "v2")).expect("v2").written[0].version;
     assert!(v2 > v1, "superseding correction must advance version");
-    assert!(matches!(cell.commit(put(v1, "overwrite-v1")), Err(CommitError::Conflict { .. })));
+    assert!(matches!(
+        cell.commit(put(v1, "overwrite-v1")),
+        Err(CommitError::Conflict { .. })
+    ));
     let del = CellCommit {
-        writes: vec![FactWrite { key: key.clone(), expected: v2, mutation: FactMutation::Delete }],
+        writes: vec![FactWrite {
+            key: key.clone(),
+            expected: v2,
+            mutation: FactMutation::Delete,
+        }],
         ..CellCommit::empty()
     };
     let v3 = cell.commit(del).expect("delete tombstone").written[0].version;
@@ -374,7 +452,10 @@ fn c7_supersede_never_erase() {
         cell.commit(put(FactVersion::ABSENT, "erased")),
         Err(CommitError::IdentityReuse | CommitError::Conflict { .. })
     ));
-    assert!(matches!(cell.commit(put(v3, "reused")), Err(CommitError::IdentityReuse)));
+    assert!(matches!(
+        cell.commit(put(v3, "reused")),
+        Err(CommitError::IdentityReuse)
+    ));
 }
 
 #[test]
@@ -388,7 +469,10 @@ fn c2_time_roles_stay_separate_and_allow_forecasts() {
     assert_eq!((span.start(), span.end()), (at(10), at(20)));
     assert_eq!(
         PhenomenonInterval::new(at(20), at(10)),
-        Err(ConstitutionError::ImproperInterval { start: at(20), end: at(10) })
+        Err(ConstitutionError::ImproperInterval {
+            start: at(20),
+            end: at(10)
+        })
     );
     assert!(serde_json::from_str::<PhenomenonInterval>(r#"{"start":9,"end":8}"#).is_err());
     assert!(serde_json::from_str::<ObservationEvent>(NULL_ROLES_JSON).is_err());
@@ -407,7 +491,11 @@ fn c3_commit_attribution_requires_verified_delegation() {
     let attr = CommitAttribution::verified(&principal, direct, Some("alice")).expect("admits");
     assert_eq!(
         (attr.principal(), attr.actor_kind(), attr.delegation()),
-        ("agent:planner", ActorKind::Agent, VerifiedDelegation::Direct)
+        (
+            "agent:planner",
+            ActorKind::Agent,
+            VerifiedDelegation::Direct
+        )
     );
     assert_eq!(
         VerifiedDelegation::try_from(&Delegation::Biscuit("tok".into())),
@@ -425,8 +513,14 @@ fn c4_evidence_bound_to_issuer_version_digest_and_frontier() {
     let (t1, t10) = (LogicalTime::from_millis(1), LogicalTime::from_millis(10));
     let ev = EvidenceRef::new("bank", "v1", good.clone(), t10).expect("ok");
     assert_eq!((ev.issuer(), ev.source_version()), ("bank", "v1"));
-    assert_eq!(EvidenceRef::new("", "v1", good.clone(), t1), Err(ConstitutionError::EmptyIssuer));
-    assert_eq!(EvidenceRef::new("bank", "", good, t1), Err(ConstitutionError::EmptySourceVersion));
+    assert_eq!(
+        EvidenceRef::new("", "v1", good.clone(), t1),
+        Err(ConstitutionError::EmptyIssuer)
+    );
+    assert_eq!(
+        EvidenceRef::new("bank", "", good, t1),
+        Err(ConstitutionError::EmptySourceVersion)
+    );
     assert!(matches!(
         EvidenceRef::new("bank", "v1", Digest("bad".into()), t1),
         Err(ConstitutionError::MalformedDigest(_))

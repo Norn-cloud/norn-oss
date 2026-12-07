@@ -42,7 +42,11 @@ fn plan_with(upkeep: Value) -> TransformPlan {
         view["payload"][key] = value.clone();
     }
     let view: ArtifactEnvelope = serde_json::from_value(view).expect("view");
-    let pool: Vec<_> = types.into_iter().map(entity).chain(std::iter::once(view)).collect();
+    let pool: Vec<_> = types
+        .into_iter()
+        .map(entity)
+        .chain(std::iter::once(view))
+        .collect();
     admit(&pool[2], &pool, &BTreeSet::new()).expect("admitted")
 }
 fn plan() -> TransformPlan {
@@ -54,14 +58,21 @@ fn store() -> CellStore {
     CellStore::open_in_memory(model).expect("store")
 }
 fn put(object_type: &str, key: &str, values: &[(&str, V)]) -> FactWriteRow {
-    let map = values.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+    let map = values
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect();
     put_row(object_type, key, map)
 }
 fn decimal(text: &str) -> V {
     V::from(Decimal::parse(text).expect("decimal"))
 }
 fn order(id: &str, amount: &str, at: &str) -> FactWriteRow {
-    put("shop.Order", id, &[("amount", decimal(amount)), ("placed_at", V::from(at))])
+    put(
+        "shop.Order",
+        id,
+        &[("amount", decimal(amount)), ("placed_at", V::from(at))],
+    )
 }
 fn link(order: &str, customer: &str) -> LinkChange {
     LinkChange::Add {
@@ -126,7 +137,9 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
     let plan = plan();
     let mut store = store();
     load(&mut store);
-    let result = store.evaluate_transform(&plan, WORLD, SCOPE, whole).expect("evaluated");
+    let result = store
+        .evaluate_transform(&plan, WORLD, SCOPE, whole)
+        .expect("evaluated");
     assert!(result.complete);
     assert_eq!(result.grain, ["region", "placed_at"]);
     assert_eq!(result.revision, store.verified_head().expect("head"));
@@ -139,8 +152,14 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
     assert_eq!(north.values["revenue"], decimal("15.5"));
     assert_eq!(north.values["orders"], decimal("2"));
     assert_eq!(north.values["week_number"], decimal("1"));
-    assert_eq!(row(&result, "north", "2026-11-09").values["to_date"], decimal("22.75"));
-    assert_eq!(row(&result, "unknown", "2026-11-09").values["revenue"], decimal("2"));
+    assert_eq!(
+        row(&result, "north", "2026-11-09").values["to_date"],
+        decimal("22.75")
+    );
+    assert_eq!(
+        row(&result, "unknown", "2026-11-09").values["revenue"],
+        decimal("2")
+    );
     let ids: Vec<&str> = north.members.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["c-north", "o1", "o2"]);
     assert!(north.members.contains(&TransformMember {
@@ -149,9 +168,16 @@ fn a_transform_reads_the_cell_snapshot_with_row_lineage() {
         id: "o1".into(),
         version: 1,
     }));
-    assert_eq!(store.evaluate_transform(&plan, WORLD, SCOPE, whole).expect("again"), result);
+    assert_eq!(
+        store
+            .evaluate_transform(&plan, WORLD, SCOPE, whole)
+            .expect("again"),
+        result
+    );
     correct(&mut store);
-    let corrected = store.evaluate_transform(&plan, WORLD, SCOPE, whole).expect("corrected");
+    let corrected = store
+        .evaluate_transform(&plan, WORLD, SCOPE, whole)
+        .expect("corrected");
     assert_eq!(north_first_week(&corrected), decimal("16.5"));
     assert_ne!(corrected.lineage_pin, result.lineage_pin);
 }
@@ -171,11 +197,33 @@ fn rows_the_reader_may_only_count_are_excluded_and_counted() {
         })
         .expect("evaluated");
     assert!(!result.complete);
-    assert_eq!(result.withheld, BTreeMap::from([("customer".to_owned(), 1)]));
-    assert!(result.rows.iter().all(|r| r.values["region"] != V::from("north")));
-    assert!(result.rows.iter().all(|r| r.values["region"] != V::from("south")));
-    assert!(result.rows.iter().flat_map(|r| &r.members).all(|m| m.id != "c-north" && m.id != "o4"));
-    assert_eq!(row(&result, "unknown", "2026-11-02").values["revenue"], decimal("15.5"));
+    assert_eq!(
+        result.withheld,
+        BTreeMap::from([("customer".to_owned(), 1)])
+    );
+    assert!(
+        result
+            .rows
+            .iter()
+            .all(|r| r.values["region"] != V::from("north"))
+    );
+    assert!(
+        result
+            .rows
+            .iter()
+            .all(|r| r.values["region"] != V::from("south"))
+    );
+    assert!(
+        result
+            .rows
+            .iter()
+            .flat_map(|r| &r.members)
+            .all(|m| m.id != "c-north" && m.id != "o4")
+    );
+    assert_eq!(
+        row(&result, "unknown", "2026-11-02").values["revenue"],
+        decimal("15.5")
+    );
 }
 
 #[test]
@@ -195,14 +243,28 @@ fn a_materialization_is_served_exact_until_its_inputs_change() {
     let plan = plan_with(json!({"maintenance": "materialized"}));
     let mut store = store();
     load(&mut store);
-    let first = store.serve_transform(&plan, (WORLD, SCOPE), whole, 1_000).expect("served");
+    let first = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 1_000)
+        .expect("served");
     let label = first.materialization.clone().expect("stored");
     assert_eq!((label.refreshed_at_ms, label.stale), (1_000, false));
-    assert_eq!(first.result, store.evaluate_transform(&plan, WORLD, SCOPE, whole).expect("live"));
-    let again = store.serve_transform(&plan, (WORLD, SCOPE), whole, 2_000).expect("served");
-    assert_eq!((again.result, again.materialization), (first.result, Some(label)));
+    assert_eq!(
+        first.result,
+        store
+            .evaluate_transform(&plan, WORLD, SCOPE, whole)
+            .expect("live")
+    );
+    let again = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 2_000)
+        .expect("served");
+    assert_eq!(
+        (again.result, again.materialization),
+        (first.result, Some(label))
+    );
     correct(&mut store);
-    let refreshed = store.serve_transform(&plan, (WORLD, SCOPE), whole, 3_000).expect("refreshed");
+    let refreshed = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 3_000)
+        .expect("refreshed");
     let label = refreshed.materialization.clone().expect("stored");
     assert_eq!((label.refreshed_at_ms, label.stale), (3_000, false));
     assert_eq!(north_first_week(&refreshed.result), decimal("16.5"));
@@ -213,14 +275,20 @@ fn a_materialization_is_served_exact_until_its_inputs_change() {
     }));
     let mut store = self::store();
     load(&mut store);
-    let stored = store.serve_transform(&aged, (WORLD, SCOPE), whole, 1_000).expect("served");
+    let stored = store
+        .serve_transform(&aged, (WORLD, SCOPE), whole, 1_000)
+        .expect("served");
     let frontier = stored.result.revision;
     correct(&mut store);
-    let young = store.serve_transform(&aged, (WORLD, SCOPE), whole, 5_000).expect("served");
+    let young = store
+        .serve_transform(&aged, (WORLD, SCOPE), whole, 5_000)
+        .expect("served");
     let label = young.materialization.expect("stored");
     assert!(label.stale && label.frontier == frontier);
     assert_eq!(north_first_week(&young.result), decimal("15.5"));
-    let old = store.serve_transform(&aged, (WORLD, SCOPE), whole, 20_000).expect("served");
+    let old = store
+        .serve_transform(&aged, (WORLD, SCOPE), whole, 20_000)
+        .expect("served");
     let label = old.materialization.expect("stored");
     assert_eq!((label.refreshed_at_ms, label.stale), (20_000, false));
     assert_eq!(north_first_week(&old.result), decimal("16.5"));
@@ -231,7 +299,9 @@ fn a_manual_materialization_serves_its_frontier_labelled_stale() {
     let plan = plan_with(json!({"maintenance": "materialized", "refresh": {"policy": "manual"}}));
     let mut store = store();
     load(&mut store);
-    let before = store.serve_transform(&plan, (WORLD, SCOPE), whole, 1_000).expect("live");
+    let before = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 1_000)
+        .expect("live");
     assert_eq!(before.materialization, None);
     let refreshed = store
         .refresh_transform(&plan, (WORLD, SCOPE), whole, 2_000)
@@ -239,7 +309,9 @@ fn a_manual_materialization_serves_its_frontier_labelled_stale() {
         .expect("a whole reader refreshes");
     assert!(!refreshed.stale);
     correct(&mut store);
-    let stale = store.serve_transform(&plan, (WORLD, SCOPE), whole, 9_000_000).expect("served");
+    let stale = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 9_000_000)
+        .expect("served");
     let label = stale.materialization.expect("stored");
     assert!(label.stale && label.frontier == refreshed.frontier && label.refreshed_at_ms == 2_000);
     assert_eq!(north_first_week(&stale.result), decimal("15.5"));
@@ -247,7 +319,9 @@ fn a_manual_materialization_serves_its_frontier_labelled_stale() {
         .refresh_transform(&plan, (WORLD, SCOPE), whole, 9_500_000)
         .expect("refreshed")
         .expect("a whole reader refreshes");
-    let exact = store.serve_transform(&plan, (WORLD, SCOPE), whole, 9_600_000).expect("served");
+    let exact = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 9_600_000)
+        .expect("served");
     assert_eq!(exact.materialization.map(|l| l.stale), Some(false));
     assert_eq!(north_first_week(&exact.result), decimal("16.5"));
 }
@@ -257,25 +331,67 @@ fn a_partial_reader_gets_a_live_evaluation_and_cannot_refresh() {
     let plan = plan_with(json!({"maintenance": "materialized"}));
     let mut store = store();
     load(&mut store);
-    let stored = store.serve_transform(&plan, (WORLD, SCOPE), whole, 1_000).expect("served");
+    let stored = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 1_000)
+        .expect("served");
     assert!(stored.materialization.is_some());
     let counted = |r: &ObjectRecord| {
-        Ok(if r.id == "c-north" { RowAccess::Count } else { RowAccess::Read })
+        Ok(if r.id == "c-north" {
+            RowAccess::Count
+        } else {
+            RowAccess::Read
+        })
     };
     let hidden = |r: &ObjectRecord| {
-        Ok(if r.id == "o4" { RowAccess::None } else { RowAccess::Read })
+        Ok(if r.id == "o4" {
+            RowAccess::None
+        } else {
+            RowAccess::Read
+        })
     };
-    let partial = store.serve_transform(&plan, (WORLD, SCOPE), counted, 2_000).expect("served");
+    let partial = store
+        .serve_transform(&plan, (WORLD, SCOPE), counted, 2_000)
+        .expect("served");
     assert!(partial.materialization.is_none() && !partial.result.complete);
-    assert!(partial.result.rows.iter().all(|r| r.values["region"] != V::from("north")));
-    let invisible = store.serve_transform(&plan, (WORLD, SCOPE), hidden, 2_500).expect("served");
+    assert!(
+        partial
+            .result
+            .rows
+            .iter()
+            .all(|r| r.values["region"] != V::from("north"))
+    );
+    let invisible = store
+        .serve_transform(&plan, (WORLD, SCOPE), hidden, 2_500)
+        .expect("served");
     assert_eq!(invisible.materialization, None);
-    assert!(invisible.result.rows.iter().flat_map(|r| &r.members).all(|m| m.id != "o4"));
-    assert_eq!(store.refresh_transform(&plan, (WORLD, SCOPE), counted, 3_000).expect("no"), None);
-    assert_eq!(store.refresh_transform(&plan, (WORLD, SCOPE), hidden, 3_000).expect("no"), None);
-    let again = store.serve_transform(&plan, (WORLD, SCOPE), whole, 4_000).expect("served");
+    assert!(
+        invisible
+            .result
+            .rows
+            .iter()
+            .flat_map(|r| &r.members)
+            .all(|m| m.id != "o4")
+    );
+    assert_eq!(
+        store
+            .refresh_transform(&plan, (WORLD, SCOPE), counted, 3_000)
+            .expect("no"),
+        None
+    );
+    assert_eq!(
+        store
+            .refresh_transform(&plan, (WORLD, SCOPE), hidden, 3_000)
+            .expect("no"),
+        None
+    );
+    let again = store
+        .serve_transform(&plan, (WORLD, SCOPE), whole, 4_000)
+        .expect("served");
     assert_eq!(again.result, stored.result);
-    assert_eq!(again.materialization.map(|l| l.refreshed_at_ms), Some(1_000));
+    assert_eq!(
+        again.materialization.map(|l| l.refreshed_at_ms),
+        Some(1_000)
+    );
 }
 
 #[test]
@@ -288,6 +404,11 @@ fn a_materialization_is_scoped_to_its_world() {
         .expect("refreshed")
         .expect("a whole reader refreshes");
     assert!(!refreshed.stale);
-    let other = store.serve_transform(&plan, ("other-world", SCOPE), whole, 3_000).expect("live");
-    assert_eq!((other.materialization, other.result.rows), (None, Vec::new()));
+    let other = store
+        .serve_transform(&plan, ("other-world", SCOPE), whole, 3_000)
+        .expect("live");
+    assert_eq!(
+        (other.materialization, other.result.rows),
+        (None, Vec::new())
+    );
 }

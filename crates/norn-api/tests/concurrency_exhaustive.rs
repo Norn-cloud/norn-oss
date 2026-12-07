@@ -218,33 +218,39 @@ fn definitions_apply_all_orders_of_two_writers_and_a_reader() {
         let ready = Barrier::new(4);
         std::thread::scope(|scope| {
             let (done, results) = mpsc::channel();
-            let gates: Vec<_> = (0..3).map(|who| {
-                let (go, wait) = mpsc::channel();
-                let done = done.clone();
-                let (ready, host, request_scope, kinds) = (&ready, &host, &request_scope, &kinds);
-                scope.spawn(move || {
-                    ready.wait();
-                    wait.recv_timeout(WAIT).expect("scheduled operation");
-                    if who < 2 {
-                        let art = object_artifact(names[who]);
-                        let body = json!({"expectedVersion": 1, "artifacts": [art]}).to_string();
-                        let result = apply_definitions(
-                            host,
-                            request_scope,
-                            Some("writer"),
-                            kinds,
-                            &body,
-                            10,
-                        );
-                        done.send((who, Some(result), None)).expect("writer completed");
-                    } else {
-                        let _epoch = host.definition_read().expect("pinned definition epoch");
-                        let revision = host.active_definitions_version().expect("active revision");
-                        done.send((who, None, revision)).expect("reader completed");
-                    }
-                });
-                go
-            }).collect();
+            let gates: Vec<_> = (0..3)
+                .map(|who| {
+                    let (go, wait) = mpsc::channel();
+                    let done = done.clone();
+                    let (ready, host, request_scope, kinds) =
+                        (&ready, &host, &request_scope, &kinds);
+                    scope.spawn(move || {
+                        ready.wait();
+                        wait.recv_timeout(WAIT).expect("scheduled operation");
+                        if who < 2 {
+                            let art = object_artifact(names[who]);
+                            let body =
+                                json!({"expectedVersion": 1, "artifacts": [art]}).to_string();
+                            let result = apply_definitions(
+                                host,
+                                request_scope,
+                                Some("writer"),
+                                kinds,
+                                &body,
+                                10,
+                            );
+                            done.send((who, Some(result), None))
+                                .expect("writer completed");
+                        } else {
+                            let _epoch = host.definition_read().expect("pinned definition epoch");
+                            let revision =
+                                host.active_definitions_version().expect("active revision");
+                            done.send((who, None, revision)).expect("reader completed");
+                        }
+                    });
+                    go
+                })
+                .collect();
             ready.wait();
             let mut winner = None;
             for who in order {

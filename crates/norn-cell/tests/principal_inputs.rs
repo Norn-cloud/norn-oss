@@ -38,16 +38,27 @@ const APPROVE_ACTION_JSON: &str = r#"{"actionId":"expense.approve","title":"Appr
 const ACCESS_JSON: &str = r#"{"accessVersion":"0.1","policyId":"expense.access","rules":[],"principalCatalog":[{"name":"approver","type":"bool","source":{"kind":"role"}},{"name":"finance","type":"stringSet","source":{"kind":"roleProfile","roles":["approver","auditor"]}},{"name":"id","type":"string","source":{"kind":"attribute"}}]}"#;
 
 fn types() -> TestResult<Vec<ObjectTypeDef>> {
-    let nullable = |id: &str, kind: &str| {
-        json!({"id": id, "type": {"kind": kind}, "constraints": {"nullable": true}})
-    };
+    let nullable = |id: &str, kind: &str| json!({"id": id, "type": {"kind": kind}, "constraints": {"nullable": true}});
     let text_fields = [
-        "actionId", "actor", "turn", "transition", "from", "to", "actionArtifactId",
-        "actionVersion", "effectKind", "ruleBinding",
+        "actionId",
+        "actor",
+        "turn",
+        "transition",
+        "from",
+        "to",
+        "actionArtifactId",
+        "actionVersion",
+        "effectKind",
+        "ruleBinding",
     ];
     let json_fields = [
-        "object", "input", "effectiveInput", "derivedValues", "preconditionOutcomes",
-        "principalInputs", "rowOperations",
+        "object",
+        "input",
+        "effectiveInput",
+        "derivedValues",
+        "preconditionOutcomes",
+        "principalInputs",
+        "rowOperations",
     ];
     let fields: Vec<Value> = text_fields
         .into_iter()
@@ -84,7 +95,12 @@ fn decide_root(
 }
 
 fn rule_root() -> TestResult<RuleRoot> {
-    decide_root("expense.approval.decide", EXPENSE, "expense_id", "approver_confirmed")
+    decide_root(
+        "expense.approval.decide",
+        EXPENSE,
+        "expense_id",
+        "approver_confirmed",
+    )
 }
 fn admitted(artifact_id: &str, root: &RuleRoot) -> TestResult<SynchronousRule> {
     Ok(SynchronousRule::admit(
@@ -104,7 +120,12 @@ fn rule() -> TestResult<SynchronousRule> {
     admitted("expense.approval.decide.rule", &rule_root()?)
 }
 fn advance_rule() -> TestResult<SynchronousRule> {
-    let root = decide_root("expense.advance.decide", ADVANCE, "advance_id", "issuer_confirmed")?;
+    let root = decide_root(
+        "expense.advance.decide",
+        ADVANCE,
+        "advance_id",
+        "issuer_confirmed",
+    )?;
     admitted("expense.advance.decide.rule", &root)
 }
 fn file_advance() -> TestResult<ActionRoot> {
@@ -146,7 +167,12 @@ impl Directory {
         );
         let map = roles
             .iter()
-            .map(|(sub, held)| ((*sub).to_owned(), held.iter().map(|r| (*r).to_owned()).collect()))
+            .map(|(sub, held)| {
+                (
+                    (*sub).to_owned(),
+                    held.iter().map(|r| (*r).to_owned()).collect(),
+                )
+            })
             .collect();
         Ok(Self {
             roles: RefCell::new(map),
@@ -185,7 +211,8 @@ impl ActionAuthorizer for Directory {
         &self,
         request: &PrincipalInputsRequest<'_>,
     ) -> Result<ActionPrincipalInputs, UnresolvedPrincipalInput> {
-        self.resolutions.set(self.resolutions.get().saturating_add(1));
+        self.resolutions
+            .set(self.resolutions.get().saturating_add(1));
         let roles = self
             .roles
             .borrow()
@@ -210,7 +237,10 @@ impl ActionAuthorizer for Directory {
             capabilities: vec![HOLDS_ROLE_ACTION.to_owned()],
             binding: None,
         };
-        let pdp = self.holds.pdp(&[grant]).map_err(|_uncompiled| unresolved(request))?;
+        let pdp = self
+            .holds
+            .pdp(&[grant])
+            .map_err(|_uncompiled| unresolved(request))?;
         let context = PrincipalContext {
             principal: &principal,
             request_scope: &scope,
@@ -284,10 +314,22 @@ fn call_with<'a>(
     })
 }
 fn call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
-    call_with(action, "expense.approve.action", actor, key, json!({"expense_id": "EXP-1"}))
+    call_with(
+        action,
+        "expense.approve.action",
+        actor,
+        key,
+        json!({"expense_id": "EXP-1"}),
+    )
 }
 fn advance_call<'a>(action: &'a ActionRoot, actor: &str, key: &str) -> TestResult<ActionCall<'a>> {
-    call_with(action, "expense.advance.file.action", actor, key, json!({"advance_id": "ADV-1"}))
+    call_with(
+        action,
+        "expense.advance.file.action",
+        actor,
+        key,
+        json!({"advance_id": "ADV-1"}),
+    )
 }
 
 fn open(path: &Path, definitions: &[ObjectTypeDef]) -> TestResult<Cell> {
@@ -315,10 +357,16 @@ fn open(path: &Path, definitions: &[ObjectTypeDef]) -> TestResult<Cell> {
 }
 fn status(cell: &Cell) -> TestResult<RuntimeValue> {
     let expense = cell.load(&FactKey::new(EXPENSE, "EXP-1"))?;
-    Ok(expense.values.and_then(|v| v.get("status").cloned()).ok_or("no status")?)
+    Ok(expense
+        .values
+        .and_then(|v| v.get("status").cloned())
+        .ok_or("no status")?)
 }
 fn stored_call(cell: &Cell, action_id: &str, key: &str) -> TestResult<Option<ActionCallRecord>> {
-    let stored = cell.load(&FactKey::new(ACTION_CALL_TYPE, format!("{action_id}/{key}")))?;
+    let stored = cell.load(&FactKey::new(
+        ACTION_CALL_TYPE,
+        format!("{action_id}/{key}"),
+    ))?;
     Ok(stored
         .values
         .map(|v| ActionCallRecord::from_values(&v).ok_or("undecodable call record"))
@@ -331,7 +379,10 @@ fn text(value: &str) -> RuntimeValue {
     RuntimeValue::String(value.to_owned())
 }
 fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestResult {
-    let inputs = record.principal_inputs.as_ref().ok_or("missing principal inputs")?;
+    let inputs = record
+        .principal_inputs
+        .as_ref()
+        .ok_or("missing principal inputs")?;
     assert_eq!(inputs.principal, "user:alice");
     assert_eq!(inputs.policy_version, "grants/1");
     assert_eq!(&inputs.subject, subject);
@@ -339,7 +390,10 @@ fn assert_approver_record(record: &ActionCallRecord, subject: &FactKey) -> TestR
         inputs.values,
         JsonObject::from([
             ("actorId".to_owned(), text("user:alice")),
-            ("financeRoles".to_owned(), RuntimeValue::Array(vec![text("approver")])),
+            (
+                "financeRoles".to_owned(),
+                RuntimeValue::Array(vec![text("approver")])
+            ),
             ("isApprover".to_owned(), RuntimeValue::Bool(true)),
         ])
     );
@@ -364,7 +418,10 @@ fn approval_requires_the_role_in_the_subject_scope() -> TestResult {
     ] {
         let refused = commit_action(target, &catalog, &call(&action, actor, key)?, authz)
             .expect_err("approval requires a role at the subject's scope");
-        assert!(refused.code().ends_with("invariant_violation"), "{key}: {refused}");
+        assert!(
+            refused.code().ends_with("invariant_violation"),
+            "{key}: {refused}"
+        );
         assert_eq!(status(target)?, text("draft"), "{key}");
         assert!(stored_record(target, key)?.is_none(), "{key}");
     }
@@ -408,10 +465,18 @@ fn replay_reads_the_receipt_and_never_resolves_again_after_grants_change() -> Te
     assert_eq!(stored_record(&cell, "alice-1")?, Some(record));
     let rec = replayed.principal_inputs.ok_or("no principal inputs")?;
     assert_eq!(rec.policy_version, "grants/1");
-    assert_eq!(rec.values.get("isApprover"), Some(&RuntimeValue::Bool(true)));
+    assert_eq!(
+        rec.values.get("isApprover"),
+        Some(&RuntimeValue::Bool(true))
+    );
     assert_eq!(status(&cell)?, text("approved"));
-    let fresh = commit_action(&mut cell, &catalog, &call(&action, "user:alice", "alice-2")?, &host)
-        .expect_err("revoked principal");
+    let fresh = commit_action(
+        &mut cell,
+        &catalog,
+        &call(&action, "user:alice", "alice-2")?,
+        &host,
+    )
+    .expect_err("revoked principal");
     assert_eq!((fresh.code(), host.resolutions.get()), (UNAVAILABLE, 2));
     Ok(())
 }
@@ -430,17 +495,22 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
             r.values.remove("financeRoles");
         },
         |r| {
-            r.values.insert("otherPrincipalRoles".into(), text("user:eve=owner"));
+            r.values
+                .insert("otherPrincipalRoles".into(), text("user:eve=owner"));
         },
         |r| {
-            r.values.insert("isApprover".into(), text("yes-secret-value"));
+            r.values
+                .insert("isApprover".into(), text("yes-secret-value"));
         },
         |r| r.subject = FactKey::new(EXPENSE, "EXP-2"),
         |r| r.policy_version.clear(),
     ];
     let mut hosts: Vec<Box<dyn ActionAuthorizer + '_>> = Vec::new();
     for tamper in tampers {
-        hosts.push(Box::new(Tampered { honest: &honest, tamper }));
+        hosts.push(Box::new(Tampered {
+            honest: &honest,
+            tamper,
+        }));
     }
     hosts.push(Box::new(NoResolver));
     for (index, host) in hosts.iter().enumerate() {
@@ -449,7 +519,10 @@ fn an_input_that_cannot_be_resolved_fails_closed_and_names_no_value() -> TestRes
         let refused = commit_action(&mut cell, &catalog, &req, host.as_ref()).expect_err("refuses");
         assert_eq!(refused.code(), UNAVAILABLE, "{refused}");
         let msg = refused.to_string();
-        assert!(!msg.contains("secret") && !msg.contains("eve") && !msg.contains("owner"), "{msg}");
+        assert!(
+            !msg.contains("secret") && !msg.contains("eve") && !msg.contains("owner"),
+            "{msg}"
+        );
         assert_eq!(status(&cell)?, text("draft"));
         assert!(stored_record(&cell, &key)?.is_none());
     }
@@ -473,7 +546,10 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     let file = |actor, key| advance_call(&action, actor, key);
     let untouched = |cell: &Cell, key: &str| -> TestResult {
         assert!(!cell.load(&advance)?.exists(), "{key}: no object");
-        assert!(stored_call(cell, "expense.advance.file", key)?.is_none(), "{key}: no call");
+        assert!(
+            stored_call(cell, "expense.advance.file", key)?.is_none(),
+            "{key}: no call"
+        );
         Ok(())
     };
     let unknown = commit_action(&mut cell, &catalog, &file("user:carol", "carol-1")?, &host)
@@ -486,8 +562,13 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
             r.values.remove("isApprover");
         },
     };
-    let missing = commit_action(&mut cell, &catalog, &file("user:alice", "alice-0")?, &incomplete)
-        .expect_err("incomplete answer");
+    let missing = commit_action(
+        &mut cell,
+        &catalog,
+        &file("user:alice", "alice-0")?,
+        &incomplete,
+    )
+    .expect_err("incomplete answer");
     assert_eq!(missing.code(), UNAVAILABLE, "{missing}");
     assert!(missing.to_string().contains("isApprover"), "{missing}");
     untouched(&cell, "alice-0")?;
@@ -504,9 +585,15 @@ fn a_governed_create_writer_reads_resolved_principal_inputs_and_fails_closed() -
     };
     assert_eq!(host.resolutions.get(), resolutions.saturating_add(1));
     let created = cell.load(&advance)?.values.ok_or("advance exists")?;
-    assert_eq!(created.get("issuer_confirmed"), Some(&RuntimeValue::Bool(true)));
+    assert_eq!(
+        created.get("issuer_confirmed"),
+        Some(&RuntimeValue::Bool(true))
+    );
     assert_approver_record(&record, &advance)?;
-    assert_eq!(stored_call(&cell, "expense.advance.file", "alice-1")?, Some(record.clone()));
+    assert_eq!(
+        stored_call(&cell, "expense.advance.file", "alice-1")?,
+        Some(record.clone())
+    );
     host.roles.borrow_mut().clear();
     let ActionOutcome::Replayed { record: replayed } =
         commit_action(&mut cell, &catalog, &request, &host)?

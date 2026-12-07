@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use norn_cell::cell_identity::{CellId, CellOwnership, OwnershipGeneration};
 use norn_cell::engine::{EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine};
 use norn_cell::federation::{
-    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand, CellSplitHandoff,
-    FederationError, NornCell, PartitionPlacement, PartitionTopology,
+    ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand, CellSplitHandoff, FederationError,
+    NornCell, PartitionPlacement, PartitionTopology,
 };
 use norn_cell::{
     CellError, CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell, StoreOptions,
@@ -42,11 +42,7 @@ type Check<T = ()> = Result<T, Failure>;
 fn checked<T>(at: &'static str, result: Result<T, impl std::fmt::Debug>) -> Check<T> {
     result.map_err(|error| Failure(at, format!("{error:?}")))
 }
-fn require<T: std::fmt::Debug + PartialEq>(
-    name: &'static str,
-    actual: &T,
-    expected: &T,
-) -> Check {
+fn require<T: std::fmt::Debug + PartialEq>(name: &'static str, actual: &T, expected: &T) -> Check {
     if actual == expected {
         Ok(())
     } else {
@@ -76,7 +72,10 @@ impl DstHarness {
     }
 }
 
-#[allow(clippy::arithmetic_side_effects, reason = "delta-debugging partition math")]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "delta-debugging partition math"
+)]
 fn shrink<T: Copy>(trace: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {
     let mut minimal = trace.to_vec();
     let mut partitions = 2;
@@ -101,11 +100,7 @@ fn shrink<T: Copy>(trace: &[T], mut fails: impl FnMut(&[T]) -> bool) -> Vec<T> {
 
 #[track_caller]
 #[allow(clippy::panic, reason = "DST counterexample diagnostic")]
-fn assert_trace<T: Copy + std::fmt::Debug>(
-    seed: u64,
-    trace: &[T],
-    run: impl Fn(&[T]) -> Check,
-) {
+fn assert_trace<T: Copy + std::fmt::Debug>(seed: u64, trace: &[T], run: impl Fn(&[T]) -> Check) {
     if let Err(Failure(name, _)) = run(trace) {
         let minimal = shrink(
             trace,
@@ -121,9 +116,8 @@ fn assert_trace<T: Copy + std::fmt::Debug>(
 #[test]
 fn shrinks_to_same_failure_with_order_and_duplicates_intact() {
     let trace = [0, 7, 0, 7, 5, 0, 8, 0];
-    let fails = |ops: &[u8]| {
-        ops.iter().filter(|&&op| op == 7).count() >= 2 && ops.last() == Some(&8)
-    };
+    let fails =
+        |ops: &[u8]| ops.iter().filter(|&&op| op == 7).count() >= 2 && ops.last() == Some(&8);
     assert_eq!(shrink(&trace, fails), [7, 7, 8]);
 }
 
@@ -259,7 +253,10 @@ impl CellHistory {
             let head = checked("recovered head", self.cell().store().verified_head())?;
             require("crashed commit left no ledger receipt", &head, &before)?;
         } else if stale {
-            flag("stale fact CAS refused", matches!(result, Err(CommitError::Conflict { .. })))?;
+            flag(
+                "stale fact CAS refused",
+                matches!(result, Err(CommitError::Conflict { .. })),
+            )?;
             let post = checked("post-CAS head", self.cell().store().verified_head())?;
             require("stale write left no ledger receipt", &post, &before)?;
         } else {
@@ -281,7 +278,11 @@ impl CellHistory {
         )?;
         let after = checked("after retry", self.cell().store().verified_head())?;
         let expected = before.commits + u64::from(fresh);
-        require("exactly one event receipt per key", &after.commits, &expected)
+        require(
+            "exactly one event receipt per key",
+            &after.commits,
+            &expected,
+        )
     }
     fn fork(&mut self) -> Check {
         let live = checked(
@@ -355,19 +356,28 @@ impl CellHistory {
             installed_at: self.active + 1,
             layout: None,
         };
-        let res = self.cell().install_definitions(model(), input, Some(expected));
+        let res = self
+            .cell()
+            .install_definitions(model(), input, Some(expected));
         if stale {
             let conflict = matches!(res, Err(CellError::DefinitionVersionConflict { .. }));
             flag("stale definitions CAS refused", conflict)?;
         } else {
             self.active += 1;
             let applied = checked("apply definitions", res)?;
-            require("installed definition revision", &applied.version, &self.active)?;
+            require(
+                "installed definition revision",
+                &applied.version,
+                &self.active,
+            )?;
         }
         Ok(())
     }
     fn compact(&self) -> Check {
-        let engine = checked("open live", rusqlite::Connection::open(self.path("live.sqlite")))?;
+        let engine = checked(
+            "open live",
+            rusqlite::Connection::open(self.path("live.sqlite")),
+        )?;
         checked("compact live pages", engine.execute_batch("VACUUM"))
     }
     fn backup(&mut self) -> Check {
@@ -376,17 +386,27 @@ impl CellHistory {
             CellStore::open(&self.path("live.sqlite"), model(), StoreOptions::default()),
         )?;
         let head = checked("backup head", live.verified_head())?;
-        checked("backup snapshot", live.backup_to_file(&self.path("backup.sqlite")))?;
+        checked(
+            "backup snapshot",
+            live.backup_to_file(&self.path("backup.sqlite")),
+        )?;
         self.backup = Some((head, self.latest.clone()));
         Ok(())
     }
     fn restore(&mut self) -> Check {
         if let Some((head, expected)) = &self.backup {
             let src = self.path("backup.sqlite");
-            let engine = checked("restore backup", NativeEngine::open_in_memory_from_file(&src))?;
+            let engine = checked(
+                "restore backup",
+                NativeEngine::open_in_memory_from_file(&src),
+            )?;
             let restored = checked("admit restored", CellStore::from_engine(engine, model()))?;
             let restored_head = checked("restored head", restored.verified_head())?;
-            require("restored watermark is exact backup cut", &restored_head, head)?;
+            require(
+                "restored watermark is exact backup cut",
+                &restored_head,
+                head,
+            )?;
             let row = value(&restored, MAIN_WORLD)?;
             require("restore exposes only backed-up rows", &row, expected)?;
         }
@@ -425,7 +445,11 @@ impl CellHistory {
                 flag("discarded fork denies rows", closed_err)?;
             } else {
                 let frow = value(fork.store(), MAIN_WORLD)?;
-                require("fork sees pinned prefix and its own writes", &frow, expected)?;
+                require(
+                    "fork sees pinned prefix and its own writes",
+                    &frow,
+                    expected,
+                )?;
             }
         }
         Ok(())
@@ -522,7 +546,11 @@ fn callbacks(trace: &[Callback]) -> Check {
                     "deliver worker",
                     cell.complete_perform(cmd, cmd.payload.clone()),
                 )?;
-                require("exactly one current worker completion", &done.is_some(), &expected)?;
+                require(
+                    "exactly one current worker completion",
+                    &done.is_some(),
+                    &expected,
+                )?;
                 recorded |= expected;
             }
             Callback::Consume => {
@@ -541,9 +569,20 @@ fn callbacks(trace: &[Callback]) -> Check {
             }
         }
         let exp = consumed.then(|| RuntimeValue::from(1_i64));
-        require("worker applied once across restarts", &value(cell.store(), MAIN_WORLD)?, &exp)?;
-        let ver = checked("worker version", cell.store().read().version(MAIN_WORLD, ITEM, "item"))?;
-        require("duplicate consumption never writes", &ver, &u64::from(consumed))?;
+        require(
+            "worker applied once across restarts",
+            &value(cell.store(), MAIN_WORLD)?,
+            &exp,
+        )?;
+        let ver = checked(
+            "worker version",
+            cell.store().read().version(MAIN_WORLD, ITEM, "item"),
+        )?;
+        require(
+            "duplicate consumption never writes",
+            &ver,
+            &u64::from(consumed),
+        )?;
     }
     Ok(())
 }
@@ -611,13 +650,19 @@ fn open_fault_actor(
     topology: &PartitionTopology,
     switch: &FaultSwitch,
 ) -> Check<NornCell<FaultEngine<NativeEngine>>> {
-    let engine = checked("open actor", NativeEngine::open_unsynced(path, StoreOptions::default()))?;
+    let engine = checked(
+        "open actor",
+        NativeEngine::open_unsynced(path, StoreOptions::default()),
+    )?;
     let fault = FaultEngine::new(engine, switch.clone());
     let store = checked(
         "bound store",
         CellStore::from_engine_bound(fault, empty_model(), &owner.cell),
     )?;
-    checked("open actor", NornCell::open(store, SCOPE.into(), owner, topology.clone()))
+    checked(
+        "open actor",
+        NornCell::open(store, SCOPE.into(), owner, topology.clone()),
+    )
 }
 fn try_open_native_actor(
     path: &Path,
@@ -687,7 +732,10 @@ impl EscrowCluster {
         let owners = [cell_owner('a', 0)?, cell_owner('b', 0)?];
         let topology = two_cell_topology(&owners[0].cell, &owners[1].cell)?;
         let allocs = BTreeMap::from([(owners[0].cell.clone(), 2), (owners[1].cell.clone(), 2)]);
-        let budget = checked("escrow budget", EscrowBudget::new("dst-cap".into(), 4, allocs))?;
+        let budget = checked(
+            "escrow budget",
+            EscrowBudget::new("dst-cap".into(), 4, allocs),
+        )?;
         let quota = checked("budget id", budget.id())?;
         let mut cluster = Self {
             dir,
@@ -707,14 +755,27 @@ impl EscrowCluster {
         };
         for node in 0..2 {
             cluster.reopen(node)?;
-            checked("install", cluster.actor(node).submit(1, 1, CellCommand::Install(&budget)))?;
+            checked(
+                "install",
+                cluster
+                    .actor(node)
+                    .submit(1, 1, CellCommand::Install(&budget)),
+            )?;
         }
         Ok(cluster)
     }
     fn path(&self, node: usize) -> PathBuf {
-        self.dir.path().join(if node == 0 { "east.sqlite" } else { "north.sqlite" })
+        self.dir.path().join(if node == 0 {
+            "east.sqlite"
+        } else {
+            "north.sqlite"
+        })
     }
-    #[allow(clippy::expect_used, clippy::indexing_slicing, reason = "two cluster nodes")]
+    #[allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "two cluster nodes"
+    )]
     fn actor(&mut self, node: usize) -> &mut NornCell<FaultEngine<NativeEngine>> {
         self.cells[node].as_mut().expect("opened actor")
     }
@@ -742,8 +803,12 @@ impl EscrowCluster {
     #[allow(clippy::indexing_slicing, reason = "two cluster nodes")]
     fn spend_or_reserve(&mut self, node: usize, reserve: bool, crash_at: Option<u32>) -> Check {
         let before = self.alloc(node)?;
-        let (key, now, quota, peer) =
-            (self.take_key(), self.now, self.quota.clone(), self.owners[1 - node].cell.clone());
+        let (key, now, quota, peer) = (
+            self.take_key(),
+            self.now,
+            self.quota.clone(),
+            self.owners[1 - node].cell.clone(),
+        );
         if let Some(at_statement) = crash_at {
             self.switches[node].arm(EngineFault {
                 kind: EngineFaultKind::Crash,
@@ -759,7 +824,10 @@ impl EscrowCluster {
                 expires_at: now.saturating_add(2),
             }
         } else {
-            CellCommand::Spend { budget: &quota, amount: 1 }
+            CellCommand::Spend {
+                budget: &quota,
+                amount: 1,
+            }
         };
         let res = self.actor(node).submit(key, now, cmd);
         if self.switches[node].disarm() {
@@ -768,15 +836,24 @@ impl EscrowCluster {
             return require("crashed actor op rolled back", &self.alloc(node)?, &before);
         }
         if before.local_slack() == 0 {
-            let err = matches!(res, Err(FederationError::Escrow(EscrowError::InsufficientSlack)));
+            let err = matches!(
+                res,
+                Err(FederationError::Escrow(EscrowError::InsufficientSlack))
+            );
             return flag("zero slack refused", err);
         }
         flag("scheduled actor crash fired", crash_at.is_none())?;
         let receipt = checked("actor spend/reserve", res)?;
         if reserve {
-            let msg = checked("reserve envelope", receipt.outgoing.ok_or("missing outgoing"))?;
+            let msg = checked(
+                "reserve envelope",
+                receipt.outgoing.ok_or("missing outgoing"),
+            )?;
             let wire = checked("canonical encode", msg.canonical_json())?;
-            let dec = checked("canonical decode", CommitmentEnvelope::from_canonical_json(&wire))?;
+            let dec = checked(
+                "canonical decode",
+                CommitmentEnvelope::from_canonical_json(&wire),
+            )?;
             require("canonical roundtrip", &dec, &msg)?;
             self.tracked.push(msg.commitment.id.clone());
             self.network.push(msg);
@@ -808,7 +885,10 @@ impl EscrowCluster {
         let id = self.tracked[idx % self.tracked.len()].clone();
         let target = 1 - self.node_of(&id.origin);
         let (key, now) = (self.take_key(), self.now);
-        match self.actor(target).submit(key, now, CellCommand::Resolve { id: &id, state }) {
+        match self
+            .actor(target)
+            .submit(key, now, CellCommand::Resolve { id: &id, state })
+        {
             Ok(receipt) => {
                 let msg = checked("terminal msg", receipt.outgoing.ok_or("missing terminal"))?;
                 if state == CommitmentState::Accepted {
@@ -823,7 +903,10 @@ impl EscrowCluster {
                     CommitmentError::Deadline | CommitmentError::InvalidTransition,
                 ),
             ) => Ok(()),
-            Err(unexpected) => Err(Failure("unexpected resolve error", format!("{unexpected:?}"))),
+            Err(unexpected) => Err(Failure(
+                "unexpected resolve error",
+                format!("{unexpected:?}"),
+            )),
         }
     }
     fn ack(&mut self, node: usize) -> Check {
@@ -847,11 +930,17 @@ impl EscrowCluster {
     fn check_invariants(&mut self) -> Check {
         let r0 = checked(
             "read east",
-            self.cells[0].as_ref().expect("east").allocation(&self.quota),
+            self.cells[0]
+                .as_ref()
+                .expect("east")
+                .allocation(&self.quota),
         )?;
         let r1 = checked(
             "read north",
-            self.cells[1].as_ref().expect("north").allocation(&self.quota),
+            self.cells[1]
+                .as_ref()
+                .expect("north")
+                .allocation(&self.quota),
         )?;
         let merged = checked("merge frontiers", r0.frontier.merge(&r1.frontier))?;
         require("two-cell merged frontier", &merged.sequences().len(), &2)?;
@@ -861,7 +950,10 @@ impl EscrowCluster {
         let ok = a0.used() + a1.used() <= 4 && a0.allocated() + a1.allocated() + in_flight == 4;
         flag("global escrow cap and exact conservation", ok)?;
         for (node, alloc) in [(0, a0), (1, a1)] {
-            flag("usage bounded by allocation", alloc.used() <= alloc.allocated())?;
+            flag(
+                "usage bounded by allocation",
+                alloc.used() <= alloc.allocated(),
+            )?;
             flag("usage monotone", alloc.used() >= self.prev_used[node])?;
             self.prev_used[node] = alloc.used();
             let actor = self.cells[node].as_ref().expect("opened actor");
@@ -982,9 +1074,18 @@ impl HandoffSim {
             try_open_native_actor(&src_path, src_owner0.clone(), &topology),
         )?;
         let dst_cell = dst_owner.cell.clone();
-        let mut dst = checked("open dst", try_open_native_actor(&dst_path, dst_owner, &topology))?;
-        checked("install src", src.submit(1, 1, CellCommand::Install(&budget)))?;
-        checked("install dst", dst.submit(1, 1, CellCommand::Install(&budget)))?;
+        let mut dst = checked(
+            "open dst",
+            try_open_native_actor(&dst_path, dst_owner, &topology),
+        )?;
+        checked(
+            "install src",
+            src.submit(1, 1, CellCommand::Install(&budget)),
+        )?;
+        checked(
+            "install dst",
+            dst.submit(1, 1, CellCommand::Install(&budget)),
+        )?;
         Ok(Self {
             _dir: dir,
             src_path,
@@ -1013,7 +1114,10 @@ impl HandoffSim {
         self.admin_key
     }
     fn spend(&mut self, on_dest: bool, stale: bool, key: u64) -> Check {
-        let cmd = CellCommand::Spend { budget: &self.quota, amount: 1 };
+        let cmd = CellCommand::Spend {
+            budget: &self.quota,
+            amount: 1,
+        };
         if stale && self.src_gen > 0 {
             let res = self.stale.submit(key, self.now, cmd);
             let ok = match self.phase {
@@ -1046,7 +1150,10 @@ impl HandoffSim {
                 }
             }
             HandoffPhase::Fenced | HandoffPhase::SnapshotCopied => {
-                flag("fenced source refuses spend", matches!(res, Err(FederationError::Fenced)))?;
+                flag(
+                    "fenced source refuses spend",
+                    matches!(res, Err(FederationError::Fenced)),
+                )?;
             }
             HandoffPhase::HandedOff => {
                 flag("retired source redirects spend", self.is_redirect(&res))?;
@@ -1056,7 +1163,10 @@ impl HandoffSim {
     }
     fn open_at(&self, path: &Path, generation: u64) -> Check<NornCell<NativeEngine>> {
         let owner = cell_owner('a', generation)?;
-        checked("open actor", try_open_native_actor(path, owner, &self.topology))
+        checked(
+            "open actor",
+            try_open_native_actor(path, owner, &self.topology),
+        )
     }
     fn rotate(&mut self) -> Check {
         let key = self.next_admin();
@@ -1068,7 +1178,10 @@ impl HandoffSim {
                 self.src = self.open_at(&self.src_path, self.src_gen)?;
             }
             HandoffPhase::Fenced | HandoffPhase::SnapshotCopied => {
-                flag("rotate refused while fenced", matches!(res, Err(FederationError::Fenced)))?;
+                flag(
+                    "rotate refused while fenced",
+                    matches!(res, Err(FederationError::Fenced)),
+                )?;
             }
             HandoffPhase::HandedOff => {
                 flag("rotate redirected after handoff", self.is_redirect(&res))?;
@@ -1081,7 +1194,9 @@ impl HandoffSim {
         let used_before = (self.phase == HandoffPhase::Active)
             .then(|| checked("pre-fence", self.src.allocation(&self.quota)).map(|r| r.value.used()))
             .transpose()?;
-        let cmd = CellCommand::Fence { destination: &self.dst_cell };
+        let cmd = CellCommand::Fence {
+            destination: &self.dst_cell,
+        };
         let res = self.src.submit(key, self.now, cmd);
         match self.phase {
             HandoffPhase::Active => {
@@ -1091,10 +1206,17 @@ impl HandoffSim {
                 self.frozen_used = used_before;
                 self.src = self.open_at(&self.src_path, self.src_gen)?;
                 let state = checked("read handoff", self.src.handoff())?;
-                require("fenced state", &state, &CellSplitHandoff::Fenced(self.dst_cell.clone()))?;
+                require(
+                    "fenced state",
+                    &state,
+                    &CellSplitHandoff::Fenced(self.dst_cell.clone()),
+                )?;
             }
             HandoffPhase::Fenced | HandoffPhase::SnapshotCopied => {
-                flag("double fence refused", matches!(res, Err(FederationError::Fenced)))?;
+                flag(
+                    "double fence refused",
+                    matches!(res, Err(FederationError::Fenced)),
+                )?;
             }
             HandoffPhase::HandedOff => {
                 flag("fence redirected after handoff", self.is_redirect(&res))?;
@@ -1105,8 +1227,14 @@ impl HandoffSim {
     fn copy(&mut self) -> Check {
         let key = self.next_admin();
         if self.phase == HandoffPhase::Fenced {
-            checked("backup fenced source", self.src.backup_to_file(&self.snap_path))?;
-            checked("mark copied", self.src.submit(key, self.now, CellCommand::SnapshotCopied))?;
+            checked(
+                "backup fenced source",
+                self.src.backup_to_file(&self.snap_path),
+            )?;
+            checked(
+                "mark copied",
+                self.src.submit(key, self.now, CellCommand::SnapshotCopied),
+            )?;
             self.phase = HandoffPhase::SnapshotCopied;
             let snap = self.open_at(&self.snap_path, self.src_gen)?;
             let state = checked("snap handoff", snap.handoff())?;
@@ -1146,7 +1274,10 @@ impl HandoffSim {
         let owner = cell_owner('a', self.src_gen)?;
         let reopened = try_open_native_actor(&self.src_path, owner, &self.topology);
         if self.phase == HandoffPhase::HandedOff {
-            return flag("reopen retired source redirects", self.is_redirect(&reopened));
+            return flag(
+                "reopen retired source redirects",
+                self.is_redirect(&reopened),
+            );
         }
         self.src = checked("reopen active/fenced src", reopened)?;
         let expected = match self.phase {
@@ -1176,7 +1307,9 @@ impl HandoffSim {
             HandoffOp::Restart => self.restart()?,
         }
         if self.phase == HandoffPhase::Active {
-            let used = checked("src used", self.src.allocation(&self.quota))?.value.used();
+            let used = checked("src used", self.src.allocation(&self.quota))?
+                .value
+                .used();
             let count = u64::try_from(self.src_receipts.len()).unwrap_or(0);
             require("source spends match receipts", &used, &count)?;
         } else if let Some(frozen) = self.frozen_used {
@@ -1184,7 +1317,9 @@ impl HandoffSim {
             require("frozen source never gained spends", &count, &frozen)?;
         }
         if self.phase == HandoffPhase::HandedOff {
-            let used = checked("dst used", self.dst.allocation(&self.quota))?.value.used();
+            let used = checked("dst used", self.dst.allocation(&self.quota))?
+                .value
+                .used();
             let count = u64::try_from(self.dst_receipts.len()).unwrap_or(0);
             require("dest spends match receipts", &used, &count)?;
         }

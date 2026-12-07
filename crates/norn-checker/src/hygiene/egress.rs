@@ -103,10 +103,7 @@ fn collect_destinations(
                     .enumerate()
                     .map(|(i, item)| (format!("{path}/{i}"), executable, item)),
             ),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_) => {}
+            JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) => {}
         }
     }
 }

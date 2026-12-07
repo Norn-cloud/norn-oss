@@ -17,8 +17,8 @@ use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
 use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::RuntimeValue;
-pub(super) use seed::{SeedLink, SeedStep};
 use seed::run_seed_step;
+pub(super) use seed::{SeedLink, SeedStep};
 use serde_json::Value;
 use upload::run_upload_step;
 

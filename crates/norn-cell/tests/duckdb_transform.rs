@@ -64,14 +64,15 @@ fn artifact(id: &str, kind: &str, dependencies: Value, payload: Value) -> Artifa
 fn plan_over([order, customer]: [Value; 2], output: &str, nodes: Value) -> TransformPlan {
     let entity = |object: Value| {
         let name = object["name"].as_str().expect("name").to_owned();
-        artifact(&name, "entity", json!([]), json!({"entityVersion": "2.0", "objectType": object}))
+        artifact(
+            &name,
+            "entity",
+            json!([]),
+            json!({"entityVersion": "2.0", "objectType": object}),
+        )
     };
-    let pin = |id: &str| {
-        json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true})
-    };
-    let input = |id: &str, alias: &str| {
-        json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "alias": alias})
-    };
+    let pin = |id: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "required": true});
+    let input = |id: &str, alias: &str| json!({"artifactId": id, "kind": "entity", "version": "0.1.0", "alias": alias});
     let view = artifact(
         "shop.view",
         "derived",
@@ -98,8 +99,10 @@ fn plans() -> Vec<TransformPlan> {
     ]
 }
 fn open_store(defs: [Value; 2]) -> CellStore {
-    let objects: Vec<ObjectTypeDef> =
-        defs.into_iter().map(|v| serde_json::from_value(v).expect("type")).collect();
+    let objects: Vec<ObjectTypeDef> = defs
+        .into_iter()
+        .map(|v| serde_json::from_value(v).expect("type"))
+        .collect();
     let model = Model::from_definitions(&objects, &[]).expect("model");
     CellStore::open_in_memory(model).expect("store")
 }
@@ -107,7 +110,11 @@ fn store() -> CellStore {
     open_store(types())
 }
 fn put(object_type: &str, key: &str, values: Vec<(&str, V)>) -> FactWriteRow {
-    put_row(object_type, key, values.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    put_row(
+        object_type,
+        key,
+        values.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+    )
 }
 
 type Order = (i64, i64, u32, u32, Option<u8>, Option<usize>);
@@ -122,7 +129,10 @@ fn load(store: &mut CellStore, customers: &[(u8, bool)], orders: &[Order]) {
             put(
                 "shop.Customer",
                 &format!("c{i}"),
-                vec![("region", V::from(regions[usize::from(*reg) % 3])), ("vip", V::Bool(*vip))],
+                vec![
+                    ("region", V::from(regions[usize::from(*reg) % 3])),
+                    ("vip", V::Bool(*vip)),
+                ],
             )
         })
         .collect();
@@ -210,7 +220,11 @@ fn a_normalized_key_join_refuses_the_lowering_not_the_answer() {
     let keyed = plan_over(types_keyed(true), "j", parse(KEYED_NODES));
     let mut store = open_store(types_keyed(true));
     load(&mut store, &[(0, true)], &[(100, 1, 1, 1, None, Some(0))]);
-    assert!(store.evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
+    assert!(
+        store
+            .evaluate_transform(&keyed, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+            .is_ok()
+    );
     assert!(matches!(
         evaluate(&store, &keyed, (WORLD, SCOPE), |_| Ok(RowAccess::Read)),
         Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
@@ -227,9 +241,16 @@ fn an_unsupported_plan_refuses_before_any_read() {
         offered.set(offered.get() + 1);
         Ok(RowAccess::Read)
     });
-    assert!(matches!(refused, Err(CellError::ComputeRefused("core.compute.unsupported_engine"))));
+    assert!(matches!(
+        refused,
+        Err(CellError::ComputeRefused("core.compute.unsupported_engine"))
+    ));
     assert_eq!(offered.get(), 0, "nothing was read");
-    assert!(store.evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read)).is_ok());
+    assert!(
+        store
+            .evaluate_transform(&compared, WORLD, SCOPE, |_| Ok(RowAccess::Read))
+            .is_ok()
+    );
 }
 
 #[test]

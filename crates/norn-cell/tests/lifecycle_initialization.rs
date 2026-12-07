@@ -4,7 +4,9 @@
 use super::common;
 
 use norn_cell::SqliteCell;
-use norn_ir::{DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId};
+use norn_ir::{
+    DecisionOutput, FactChange, ObjectTypeDef, ObjectTypeName, PropertyId, TransitionId,
+};
 use norn_kernel::cell_host::JsonObject;
 use norn_kernel::snapshot_observe::{ObservedSnapshot, prepare_observed_snapshot};
 use norn_kernel::{
@@ -137,12 +139,20 @@ fn a_legal_create_and_transition_in_one_commit_is_admitted() {
     let catalog = model.type_catalog();
     let slice = load_slice(&cell, [document()]).expect("slice");
     let output = create_and_publish(3);
-    commit_decision(&mut cell, &catalog, &slice, &turn("create-and-publish"), &output)
-        .expect("create, submit and publish in one decision");
+    commit_decision(
+        &mut cell,
+        &catalog,
+        &slice,
+        &turn("create-and-publish"),
+        &output,
+    )
+    .expect("create, submit and publish in one decision");
     assert_eq!(status(&cell, &document()).as_deref(), Some("published"));
     let mut direct = self::cell();
     let prepared = prepared_create_and_publish(&direct, 3);
-    direct.commit(prepared).expect("legal sequence admitted on direct path");
+    direct
+        .commit(prepared)
+        .expect("legal sequence admitted on direct path");
     assert_eq!(status(&direct, &document()).as_deref(), Some("published"));
 }
 
@@ -193,9 +203,13 @@ fn a_sealed_observation_exempts_only_its_own_writes() {
             .expect_err("unsealed write is an ordinary first write"),
     );
     assert_eq!(refused, forged);
-    assert_eq!((snapshot(&cell, &observed), snapshot(&cell, &forged)), before);
+    assert_eq!(
+        (snapshot(&cell, &observed), snapshot(&cell, &forged)),
+        before
+    );
     let (commit, authorization) = observe_document(&cell);
-    cell.commit_observed(commit, authorization).expect("sealed observation commits");
+    cell.commit_observed(commit, authorization)
+        .expect("sealed observation commits");
     assert!(cell.load(&observed).expect("loads").values.is_some());
 }
 
@@ -204,15 +218,25 @@ fn concurrent_first_writes_admit_one_legal_creation_and_leave_no_partial_effects
     let mut cell = cell();
     let key = document();
     let before = snapshot(&cell, &key);
-    let forged = put(&key, values(json!({"status": "published", "pages": 1})), vec![]);
+    let forged = put(
+        &key,
+        values(json!({"status": "published", "pages": 1})),
+        vec![],
+    );
     let legal = put(&key, values(json!({"status": "draft", "pages": 1})), vec![]);
     let racing = put(&key, values(json!({"status": "draft", "pages": 2})), vec![]);
     refusal(cell.commit(forged.clone()).expect_err("forged first write"));
     assert_eq!(snapshot(&cell, &key), before);
     let receipt = cell.commit(legal).expect("legal first write wins");
     assert_eq!(receipt.written[0].version, FactVersion(1));
-    assert!(matches!(cell.commit(racing).expect_err("exists"), CommitError::Conflict { .. }));
-    assert!(matches!(cell.commit(forged).expect_err("exists"), CommitError::Conflict { .. }));
+    assert!(matches!(
+        cell.commit(racing).expect_err("exists"),
+        CommitError::Conflict { .. }
+    ));
+    assert!(matches!(
+        cell.commit(forged).expect_err("exists"),
+        CommitError::Conflict { .. }
+    ));
     assert_eq!(status(&cell, &key).as_deref(), Some("draft"));
     assert_eq!(cell.load(&key).expect("loads").version, FactVersion(1));
 }

@@ -50,13 +50,12 @@ fn issue_authority<E: SqlEngine>(
 /// Only enforced when the cell declares markings, so property-masked rows with
 /// unmarked occurrences remain readable while classified occurrences and
 /// identity properties fail closed as absent.
-pub(crate) fn governed_object_disclosed<E: SqlEngine>(
+pub(crate) fn object_disclosed<E: SqlEngine>(
     host: &DevHost<E>,
     store: &CellStore<E>,
     actor: &str,
     catalog: &MarkingCatalog,
-    object_type: &str,
-    id: &str,
+    (object_type, id): (&str, &str),
 ) -> bool {
     if !declares(catalog) {
         return true;
@@ -69,16 +68,13 @@ pub(crate) fn governed_object_disclosed<E: SqlEngine>(
         DisclosureRole::Read,
         actor_clearance(host, actor, catalog),
     );
-    matches!(
-        store.governed(&authority).object(object_type, id),
-        Ok(Some(_))
-    )
+    matches!(store.governed(&authority).object(object_type, id), Ok(Some(_)))
 }
 
 /// Check that every live cell-stored row of `object_type` passes the Cell-owned
 /// public export disclosure boundary without withholding rows or fields
 /// (including `local_only`, classified occurrence/identity, and unknown lineage).
-pub(crate) fn governed_export_admitted<E: SqlEngine>(
+pub(crate) fn export_ok<E: SqlEngine>(
     store: &CellStore<E>,
     reader: &StoreReader<'_, E>,
     scope_key: &str,

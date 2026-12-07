@@ -117,7 +117,10 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
         "justification": "Reviewed summary omits raw alpha brief",
         "rules": [{"sink": "/payload/derive/1", "fromMarkings": ["compartment.alpha"]}]
     });
-    payload.insert("extensions".into(), json!({ DECLASSIFICATION_SLOT: contract }));
+    payload.insert(
+        "extensions".into(),
+        json!({ DECLASSIFICATION_SLOT: contract }),
+    );
     assert_eq!(run(action.clone()), Vec::<String>::new());
 
     let mut unaudited = action.clone();

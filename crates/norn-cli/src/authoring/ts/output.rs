@@ -115,22 +115,35 @@ pub(super) fn retain_question(
     Ok(())
 }
 
-/// Compile standalone `Norn.question` declarations in `vpath` and emit them as
-/// retained question definitions alongside projection-owned questions.
-pub(super) fn collect_standalone_questions(
+/// Retain projection-owned questions plus any standalone `Norn.question`
+/// declarations in `vpath`, returning whether at least one question was kept.
+pub(super) fn collect_retained_questions(
     checker: &ProfileChecker,
     program: &AuthoringProgram,
     vpath: &str,
     source_path: &str,
-    already_retained: &BTreeSet<String>,
+    retained: Vec<RetainedDefinitionDoc>,
+    check_standalone: bool,
     sink: &mut ArtifactSink<'_>,
 ) -> Result<bool, AuthoringFailure> {
-    let outcome = compile_questions_program(checker, program, vpath, CompilerLimits::default(), true)
-        .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
+    let mut has_retained = !retained.is_empty();
+    let mut already_retained = BTreeSet::new();
+    for doc in retained {
+        already_retained.insert(doc.id.clone());
+        retain_question(source_path, &doc, sink)?;
+        if let Some(emissions) = &mut sink.emissions {
+            emissions.push(Emission::Retained(source_path.to_owned(), doc));
+        }
+    }
+    if !check_standalone {
+        return Ok(has_retained);
+    }
+    let outcome =
+        compile_questions_program(checker, program, vpath, CompilerLimits::default(), true)
+            .map_err(|err| AuthoringFailure::Io(err.to_string()))?;
     let QuestionsCompileOutcome::Ok { questions } = outcome else {
-        return Ok(false);
+        return Ok(has_retained);
     };
-    let mut added = false;
     for payload in questions {
         let Some(name) = payload.get("name").and_then(Value::as_str) else {
             continue;
@@ -147,7 +160,7 @@ pub(super) fn collect_standalone_questions(
         if let Some(emissions) = &mut sink.emissions {
             emissions.push(Emission::Retained(source_path.to_owned(), doc));
         }
-        added = true;
+        has_retained = true;
     }
-    Ok(added)
+    Ok(has_retained)
 }

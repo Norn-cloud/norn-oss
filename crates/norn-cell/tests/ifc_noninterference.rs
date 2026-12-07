@@ -56,9 +56,18 @@ fn model() -> TestResult<(Model, InstalledDefinitionInput)> {
     defs.push(serde_json::from_value::<ObjectTypeDef>(object.clone())?);
     defs.push(serde_json::from_value::<ObjectTypeDef>(hidden.clone())?);
     let artifacts = json!([
-        env("ifc.Record.entity", json!({"entityVersion": "2.0", "objectType": object})),
-        env("ifc.SecretRecord.entity", json!({"entityVersion": "2.0", "objectType": hidden})),
-        env("ifc.markings.entity", json!({"entityVersion": "2.0", "markings": markings})),
+        env(
+            "ifc.Record.entity",
+            json!({"entityVersion": "2.0", "objectType": object})
+        ),
+        env(
+            "ifc.SecretRecord.entity",
+            json!({"entityVersion": "2.0", "objectType": hidden})
+        ),
+        env(
+            "ifc.markings.entity",
+            json!({"entityVersion": "2.0", "markings": markings})
+        ),
     ]);
     let canonical_set = String::from_utf8(RuntimeValue::from_json(artifacts)?.canonical_json()?)?;
     let input = InstalledDefinitionInput {
@@ -79,7 +88,11 @@ fn commit(store: &mut CellStore, logical_time: u64, rows: &[(&str, &str, Value)]
     for (ty, key, fields) in rows {
         let (object_type, key) = ((*ty).to_owned(), (*key).to_owned());
         let values = serde_json::from_value(fields.clone())?;
-        writes.push(FactWriteRow::Put { object_type, key, values });
+        writes.push(FactWriteRow::Put {
+            object_type,
+            key,
+            values,
+        });
     }
     let batch = CommitBatch {
         scope: SCOPE.to_owned(),
@@ -101,7 +114,11 @@ fn store(suffix: &str, hidden: bool) -> TestResult<CellStore> {
         mixed.insert(field.to_owned(), json!(format!("{field}/{suffix}")));
     }
     let end = (OBJECT, "zz-visible", json!({"name": "end"}));
-    commit(&mut store, 2, &[(OBJECT, "visible", Value::Object(mixed)), end])?;
+    commit(
+        &mut store,
+        2,
+        &[(OBJECT, "visible", Value::Object(mixed)), end],
+    )?;
     if hidden {
         let call = json!({
             "actionId": "ifc.record", "actor": "caller", "turn": suffix, "transition": "create",
@@ -124,7 +141,9 @@ fn authority(
 ) -> CallerAuthority {
     use DisclosureRole::{Declassify, Export, Mirror, Read};
     let s = BTreeSet::from([scope.to_owned()]);
-    let roles = [Read, Export, Mirror, Declassify].map(|r| (r, s.clone())).into();
+    let roles = [Read, Export, Mirror, Declassify]
+        .map(|r| (r, s.clone()))
+        .into();
     store.issue_caller_authority(AuthorityGrants {
         principal: "caller".to_owned(),
         clearance,
@@ -140,7 +159,12 @@ fn cleared(store: &CellStore, comps: &[&str]) -> CallerAuthority {
 }
 
 fn observe(store: &CellStore) -> TestResult<Vec<Vec<u8>>> {
-    let caller = authority(store, ClassificationLabel::default(), SCOPE, BTreeSet::new());
+    let caller = authority(
+        store,
+        ClassificationLabel::default(),
+        SCOPE,
+        BTreeSet::new(),
+    );
     let r = store.governed(&caller);
     let public = BTreeMap::from([("name".to_owned(), RuntimeValue::String("visible".into()))]);
     let secret = BTreeMap::from([("secret".to_owned(), RuntimeValue::String("secret/a".into()))]);
@@ -163,16 +187,30 @@ fn observe(store: &CellStore) -> TestResult<Vec<Vec<u8>>> {
 fn low_equivalent_states_produce_identical_disclosed_bytes() -> TestResult {
     let (first, second) = (store("a", true)?, store("b", false)?);
     assert_eq!(observe(&first)?, observe(&second)?);
-    let caller = authority(&first, ClassificationLabel::default(), SCOPE, BTreeSet::new());
+    let caller = authority(
+        &first,
+        ClassificationLabel::default(),
+        SCOPE,
+        BTreeSet::new(),
+    );
     let view = first.governed(&caller);
     let rows = view.list(OBJECT, None, 3)?;
-    assert_eq!(rows.iter().map(DisclosedRow::id).collect::<Vec<_>>(), ["visible", "zz-visible"]);
+    assert_eq!(
+        rows.iter().map(DisclosedRow::id).collect::<Vec<_>>(),
+        ["visible", "zz-visible"]
+    );
     assert_eq!(view.object(OBJECT, "00-withheld"), Ok(None));
     assert_eq!(view.action_observation(CALL), Ok(None));
     let full = cleared(&first, &["restricted", "compartment", "local_only"]);
     assert!(first.governed(&full).action_observation(CALL)?.is_some());
-    assert_eq!(view.list("ifc.Missing", None, 3), Err(DisclosureError::Unavailable));
-    assert_eq!(view.list("ifc.Missing", None, 0), Err(DisclosureError::Unavailable));
+    assert_eq!(
+        view.list("ifc.Missing", None, 3),
+        Err(DisclosureError::Unavailable)
+    );
+    assert_eq!(
+        view.list("ifc.Missing", None, 0),
+        Err(DisclosureError::Unavailable)
+    );
     Ok(())
 }
 
@@ -191,9 +229,16 @@ fn clearance_compartment_scope_and_residency_are_enforced() -> TestResult {
         assert!(!row.fields().contains_key("resident"));
         assert!(row.fields().contains_key("secret"));
     }
-    let wrong = authority(&store, ClassificationLabel::default(), "other/dev", BTreeSet::new());
+    let wrong = authority(
+        &store,
+        ClassificationLabel::default(),
+        "other/dev",
+        BTreeSet::new(),
+    );
     assert_eq!(store.governed(&wrong).object(OBJECT, "visible"), Ok(None));
-    let cross = self::store("a", false)?.governed(&caller).object(OBJECT, "visible");
+    let cross = self::store("a", false)?
+        .governed(&caller)
+        .object(OBJECT, "visible");
     assert_eq!(cross, Err(DisclosureError::Unavailable));
     Ok(())
 }
@@ -210,25 +255,46 @@ fn declassification_requires_the_exact_grant_and_audits_the_version() -> TestRes
         actor: "caller".to_owned(),
         reason: "approved disclosure".to_owned(),
     };
-    let stale = MarkingDeclassification { expected_version: 2, ..change.clone() };
+    let stale = MarkingDeclassification {
+        expected_version: 2,
+        ..change.clone()
+    };
     let resident = MarkingDeclassification {
         property: "resident".to_owned(),
         markings: vec!["local_only.device".to_owned()],
         ..change.clone()
     };
-    let grants: BTreeSet<_> = [&change, &stale, &resident].map(DeclassificationGrant::from).into();
+    let grants: BTreeSet<_> = [&change, &stale, &resident]
+        .map(DeclassificationGrant::from)
+        .into();
     let caller = authority(cell.store(), ClassificationLabel::default(), SCOPE, grants);
     let head = cell.store().verified_head()?;
-    let wrong = MarkingDeclassification { property: "secret".to_owned(), ..change.clone() };
+    let wrong = MarkingDeclassification {
+        property: "secret".to_owned(),
+        ..change.clone()
+    };
     for (k, r) in [("stale", stale), ("resident", resident), ("wrong", wrong)] {
         assert_eq!(cell.declassify_governed(&caller, k, r), UNAVAIL);
     }
-    assert_eq!(cell.declassify_governed(&caller, " ", change.clone()), UNAVAIL);
+    assert_eq!(
+        cell.declassify_governed(&caller, " ", change.clone()),
+        UNAVAIL
+    );
     assert_eq!(cell.store().verified_head()?, head);
     let event = change.ledger_event()?;
     cell.declassify_governed(&caller, "approved", change)?;
-    assert!(cell.store().read().ledger(head.seq)?.iter().any(|e| e.event == event));
-    let row = cell.store().governed(&caller).object(OBJECT, "visible")?.ok_or("visible")?;
+    assert!(
+        cell.store()
+            .read()
+            .ledger(head.seq)?
+            .iter()
+            .any(|e| e.event == event)
+    );
+    let row = cell
+        .store()
+        .governed(&caller)
+        .object(OBJECT, "visible")?
+        .ok_or("visible")?;
     assert_eq!(
         row.row().fields().get("high").map(DisclosedField::value),
         Some(&RuntimeValue::String("high/a".into()))

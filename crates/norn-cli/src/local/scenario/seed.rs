@@ -166,10 +166,11 @@ impl EntityIndex {
                 break;
             }
             lineage.push(current);
-            cursor = current
-                .extends
-                .as_ref()
-                .and_then(|parent| self.object_types.get(parent.as_str()).map(|(_, _, def)| def));
+            cursor = current.extends.as_ref().and_then(|parent| {
+                self.object_types
+                    .get(parent.as_str())
+                    .map(|(_, _, def)| def)
+            });
         }
         lineage.reverse();
 
@@ -595,7 +596,11 @@ fn prepare_seed_call(
     for raw in &defs.artifacts {
         if serde_json::from_str::<Value>(raw.get())
             .ok()
-            .and_then(|v| v.get("artifactId").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("artifactId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .as_deref()
             == Some(expected_artifact_id.as_str())
         {
@@ -611,9 +616,11 @@ fn prepare_seed_call(
     let mut app_artifacts = Vec::new();
     let seed_prefix = format!("{SEED_NAMESPACE}.");
     for raw in defs.artifacts {
-        let id = serde_json::from_str::<Value>(raw.get())
-            .ok()
-            .and_then(|v| v.get("artifactId").and_then(Value::as_str).map(str::to_owned));
+        let id = serde_json::from_str::<Value>(raw.get()).ok().and_then(|v| {
+            v.get("artifactId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
         if id.as_deref().is_some_and(|id| base_ids.get(id).is_some()) {
             base_artifacts.push(raw);
         } else if !id.as_deref().is_some_and(|id| id.starts_with(&seed_prefix)) {

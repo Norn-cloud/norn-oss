@@ -142,12 +142,8 @@ impl DefinitionCompiler<'_> {
         }
 
         if deref.kind() == Kind::ObjectLiteralExpression {
-            let pin = self.closed_record(
-                checker,
-                deref,
-                &["name", "version"],
-                &["name", "version"],
-            )?;
+            let pin =
+                self.closed_record(checker, deref, &["name", "version"], &["name", "version"])?;
             let name = self.string(checker, Self::member(&pin, "name", deref)?)?;
             let ver = match explicit_ver {
                 Some(v) => v,
@@ -297,8 +293,7 @@ impl DefinitionCompiler<'_> {
             })
             .collect();
 
-        let mut defaults =
-            self.collect_ext_defaults(checker, &members, &raw_ids, &namespace)?;
+        let mut defaults = self.collect_ext_defaults(checker, &members, &raw_ids, &namespace)?;
         let mut prop_markings =
             self.collect_ext_markings(checker, &members, &accepted_ids, &namespace)?;
         if let Some(fields) = &object_fields {
@@ -330,8 +325,13 @@ impl DefinitionCompiler<'_> {
             },
         );
 
-        let links_json =
-            self.collect_ext_links(checker, &members, object_fields.as_deref(), &namespace, call)?;
+        let links_json = self.collect_ext_links(
+            checker,
+            &members,
+            object_fields.as_deref(),
+            &namespace,
+            call,
+        )?;
 
         let mut ext_obj = Map::new();
         ext_obj.insert("namespace".to_owned(), Value::String(namespace.clone()));
@@ -394,8 +394,7 @@ impl DefinitionCompiler<'_> {
         } else {
             let (t_call, t_members) =
                 self.referenced(checker, target_arg, OBJECT_TYPES, "a Norn.type definition")?;
-            let base =
-                self.subject_schema(checker, expansion, t_call, &t_members, false, seen)?;
+            let base = self.subject_schema(checker, expansion, t_call, &t_members, false, seen)?;
             let props = match base.schema {
                 ValueSchema::Object(obj) => obj.properties,
                 _ => BTreeMap::new(),
@@ -706,7 +705,11 @@ fn normalize_ext_link(mut link: Value, namespace: &str) -> Value {
                 Value::String(prefix_extension_member(namespace, &id)),
             );
         }
-        if let Some(inv) = obj.get("inverse").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(inv) = obj
+            .get("inverse")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
             obj.insert(
                 "inverse".to_owned(),
                 Value::String(prefix_extension_member(namespace, &inv)),

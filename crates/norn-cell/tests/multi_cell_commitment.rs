@@ -78,9 +78,15 @@ fn transfer(
     let bytes = msg.canonical_json()?;
     assert_eq!(CommitmentEnvelope::from_canonical_json(&bytes)?, msg);
     let resolve = Cmd::Resolve { id, state };
-    assert!(matches!(wh.submit(time, time, resolve.clone()), Err(Fe::UnknownCommitment)));
+    assert!(matches!(
+        wh.submit(time, time, resolve.clone()),
+        Err(Fe::UnknownCommitment)
+    ));
     assert_eq!(store.outbox(0, 10)?.value, vec![msg.clone()]);
-    assert!(matches!(wh.receive(time, &owner('a', 1)?, &msg), Err(Fe::StaleSender)));
+    assert!(matches!(
+        wh.receive(time, &owner('a', 1)?, &msg),
+        Err(Fe::StaleSender)
+    ));
     let delivered = wh.receive(time, store.ownership(), &msg)?;
     assert_eq!(wh.receive(time, store.ownership(), &msg)?, delivered);
     let next = time.saturating_add(1);
@@ -92,7 +98,10 @@ fn transfer(
     let done = wh.submit(time, decided, resolve)?;
     let outcome = done.outgoing.ok_or("no terminal message")?;
     assert_eq!(wh.receive(decided, store.ownership(), &msg)?, delivered);
-    assert!(matches!(store.submit(next, decided, Cmd::Rotate), Err(Fe::InFlight)));
+    assert!(matches!(
+        store.submit(next, decided, Cmd::Rotate),
+        Err(Fe::InFlight)
+    ));
     let settled = store.receive(decided, wh.ownership(), &outcome)?;
     assert_eq!(store.receive(decided, wh.ownership(), &outcome)?, settled);
     assert_eq!(store.commitment(id)?.value, Some(state));
@@ -143,11 +152,20 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
     let spent = store.submit(2, 2, spend(25))?;
     assert_eq!(store.submit(2, 3, spend(25))?, spent);
     wh.submit(2, 2, spend(30))?;
-    assert!(matches!(store.submit(3, 3, spend(0)), Err(Fe::Escrow(EscrowError::ZeroAmount))));
+    assert!(matches!(
+        store.submit(3, 3, spend(0)),
+        Err(Fe::Escrow(EscrowError::ZeroAmount))
+    ));
     let over = store.submit(3, 3, spend(36));
-    assert!(matches!(over, Err(Fe::Escrow(EscrowError::InsufficientSlack))));
+    assert!(matches!(
+        over,
+        Err(Fe::Escrow(EscrowError::InsufficientSlack))
+    ));
     let front = store.allocation(budget)?.frontier;
-    assert_eq!(front.sequences().get(&store.ownership().cell), Some(&spent.commit_seq));
+    assert_eq!(
+        front.sequences().get(&store.ownership().cell),
+        Some(&spent.commit_seq)
+    );
     let dup = State::Accepted.complete(State::Accepted, 20, 15);
     assert_eq!(dup, Err(CommitmentError::InvalidTransition));
 
@@ -168,10 +186,16 @@ async fn quota_transfer_dedupes_reordered_messages_and_survives_restore() -> Tes
 
     let mut stale = open(&store_path, owner('a', 0)?, &split)?;
     store.submit(40, 40, Cmd::Rotate)?;
-    assert!(matches!(stale.submit(41, 41, spend(25)), Err(Fe::StaleOwnership)));
+    assert!(matches!(
+        stale.submit(41, 41, spend(25)),
+        Err(Fe::StaleOwnership)
+    ));
     let backup = dir.path().join("store-restored.sqlite");
     restore_portable(&store_path, &backup, &owner('a', 1)?).await?;
-    assert!(matches!(open(&backup, owner('a', 0)?, &split), Err(Fe::StaleOwnership)));
+    assert!(matches!(
+        open(&backup, owner('a', 0)?, &split),
+        Err(Fe::StaleOwnership)
+    ));
     let mut restored = open(&backup, owner('a', 1)?, &split)?;
     assert_eq!(restored.submit(2, 41, spend(25))?, spent);
     assert_eq!(restored.allocation(budget)?.value, east.value);
@@ -184,7 +208,10 @@ fn fenced_source_publishes_redirect_only_after_copy() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("source.sqlite");
     let mut source = open(&path, owner('a', 0)?, &split)?;
-    assert!(matches!(source.submit(1, 1, Cmd::HandOff), Err(Fe::InvalidHandoff)));
+    assert!(matches!(
+        source.submit(1, 1, Cmd::HandOff),
+        Err(Fe::InvalidHandoff)
+    ));
     let target = owner('b', 0)?.cell;
     let dest = &target;
     source.submit(1, 1, Cmd::Fence { destination: dest })?;
@@ -253,7 +280,10 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
         ..PartitionConstraints::default()
     };
     let refused = evaluate(&graph, &split, &constraints);
-    assert_eq!(refused.laws.get("demo.cap"), Some(&LawClass::RequiresCoordinatorOrCommitment));
+    assert_eq!(
+        refused.laws.get("demo.cap"),
+        Some(&LawClass::RequiresCoordinatorOrCommitment)
+    );
     assert_eq!(refused.violations.len(), 1);
     let cap = graph.laws().get("demo.cap").ok_or("missing cap law")?;
     let witness = EscrowWitness {
@@ -265,11 +295,17 @@ fn weighted_cuts_preserve_laws_only_with_bound_escrow() -> TestResult {
     constraints.escrow.insert(cap.law.id.clone(), witness);
     let cuts = natural_cuts(&graph, &constraints, split);
     let frontier = pareto_frontier(&graph, &constraints, cuts.iter().cloned());
-    assert_eq!(frontier, pareto_frontier(&graph, &constraints, cuts.into_iter().rev()));
+    assert_eq!(
+        frontier,
+        pareto_frontier(&graph, &constraints, cuts.into_iter().rev())
+    );
     assert_eq!(frontier.len(), 2);
     assert!(frontier.iter().all(|p| p.violations.is_empty()));
     assert!(frontier.iter().all(|p| p.local_write_ratio.weight == 2));
-    let cut = frontier.iter().find(|p| p.cell_count == 2).ok_or("missing split")?;
+    let cut = frontier
+        .iter()
+        .find(|p| p.cell_count == 2)
+        .ok_or("missing split")?;
     assert_eq!(cut.laws.get("demo.local"), Some(&LawClass::SingleCellLocal));
     assert_eq!(cut.laws.get("demo.cap"), Some(&LawClass::Escrowable));
     assert_eq!((cut.max_cell_load, cut.escrowed_law_count), (1, 1));

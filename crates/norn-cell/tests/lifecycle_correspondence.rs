@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellStore, CommitBatch, Model, SqliteCell};
-use norn_checker::obligations::lifecycle::{finite::{Bounds, Row}, graph::Graph};
+use norn_checker::obligations::lifecycle::{
+    finite::{Bounds, Row},
+    graph::Graph,
+};
 use norn_checker::obligations::{ApprovedContract, DefinitionSource};
 use norn_ir::{
     ArtifactEnvelope, DecisionOutput, EntityInterfaceRootV2, EntityRootV2, FactChange,
@@ -51,11 +54,12 @@ fn native_for(
         };
         store.commit(&batch).expect("fixture pre-state");
     }
-    let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> =
-        SqliteCell::new(store, "org_demo/dev", |c: &norn_kernel::Command<JsonObject>| {
-            c.payload.clone()
-        })
-        .expect("native cell");
+    let mut cell: SqliteCell<FactEvent, JsonObject, JsonObject> = SqliteCell::new(
+        store,
+        "org_demo/dev",
+        |c: &norn_kernel::Command<JsonObject>| c.payload.clone(),
+    )
+    .expect("native cell");
     let prior = cell.store().read().dump().expect("before");
     let key = FactKey::new(object_type, "synthetic");
     let slice = load_slice(&cell, [key.clone()]).expect("read");
@@ -101,17 +105,29 @@ fn assert_invariant_refusal_atomic(
     after_dump: &BTreeMap<String, Vec<String>>,
 ) {
     let journal = [
-        "_norn_clock", "_norn_export_context", "_norn_export_journal", "_norn_export_payload",
-        "_norn_ledger", "_norn_ledger_payload", "_norn_payload", "_norn_receipt",
+        "_norn_clock",
+        "_norn_export_context",
+        "_norn_export_journal",
+        "_norn_export_payload",
+        "_norn_ledger",
+        "_norn_ledger_payload",
+        "_norn_payload",
+        "_norn_receipt",
     ];
     for (table, before_rows) in prior {
         if !journal.contains(&table.as_str()) {
-            assert_eq!(after_dump.get(table), Some(before_rows), "mutated table {table}");
+            assert_eq!(
+                after_dump.get(table),
+                Some(before_rows),
+                "mutated table {table}"
+            );
         }
     }
     assert_eq!(after_dump.len(), prior.len(), "tables changed");
     let before_ledger = prior.get("_norn_ledger").map_or(&[][..], Vec::as_slice);
-    let after_ledger = after_dump.get("_norn_ledger").map_or(&[][..], Vec::as_slice);
+    let after_ledger = after_dump
+        .get("_norn_ledger")
+        .map_or(&[][..], Vec::as_slice);
     assert_eq!(after_ledger.len(), before_ledger.len().saturating_add(1));
     assert_eq!(&after_ledger[..before_ledger.len()], before_ledger);
     let appended: Value =
@@ -121,9 +137,10 @@ fn assert_invariant_refusal_atomic(
     assert_eq!(event["op"], json!("invariant_refused"));
 }
 fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bounds, Graph) {
-    let mut decls: Value =
-        serde_json::from_str(include_str!("../../norn-checker/tests/fixtures/jewelry_demo.json"))
-            .expect("actual authored chart");
+    let mut decls: Value = serde_json::from_str(include_str!(
+        "../../norn-checker/tests/fixtures/jewelry_demo.json"
+    ))
+    .expect("actual authored chart");
     decls[1]["payload"]["scope"]["root"] = json!({"kind": "entity", "id": "demo.Melt"});
     if disabled {
         decls[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["guards"] =
@@ -143,9 +160,10 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
             art["payload"]["provenance"]["sourcePath"] = json!("tests/lifecycle_correspondence");
         }
     }
-    let base: Value =
-        serde_json::from_str(include_str!("../../../registry/core/artifacts/core.units.json"))
-            .expect("units");
+    let base: Value = serde_json::from_str(include_str!(
+        "../../../registry/core/artifacts/core.units.json"
+    ))
+    .expect("units");
     let source_text = serde_json::to_string(&decls).expect("source");
     let base_text = serde_json::to_string(&vec![base]).expect("base");
     let source = DefinitionSource::parse(&source_text, &base_text).expect("exact source");
@@ -173,7 +191,11 @@ fn fixture(joint: bool, disabled: bool, input: u8) -> (Vec<ArtifactEnvelope>, Bo
         .expect("fresh inputs")
         .graph
         .expect("qualified graph");
-    (serde_json::from_str(&source_text).expect("same native declarations"), bounds, graph)
+    (
+        serde_json::from_str(&source_text).expect("same native declarations"),
+        bounds,
+        graph,
+    )
 }
 fn verify_graph(
     object_type: &str,
@@ -184,14 +206,26 @@ fn verify_graph(
     let mut compared = 0_usize;
     let mut committed_steps = 0_usize;
     for (from, row) in graph.inputs.nodes.iter().enumerate() {
-        let (committed, after) =
-            native_for(object_type, model, catalog, None, create_for(object_type, row));
-        assert_eq!(committed, graph.initial.contains(&from), "initial row {from} ({row:?})");
+        let (committed, after) = native_for(
+            object_type,
+            model,
+            catalog,
+            None,
+            create_for(object_type, row),
+        );
+        assert_eq!(
+            committed,
+            graph.initial.contains(&from),
+            "initial row {from} ({row:?})"
+        );
         assert_eq!(after.as_ref(), if committed { Some(row) } else { None });
         compared = compared.checked_add(1).expect("bounded case count");
         for tr in &graph.inputs.machine.lifecycle.transitions {
             let tid = tr.id.as_str();
-            let edge = graph.edges.iter().find(|e| e.from == from && e.transition == tid);
+            let edge = graph
+                .edges
+                .iter()
+                .find(|e| e.from == from && e.transition == tid);
             let change = FactChange::Transition {
                 object_type: ObjectTypeName(object_type.into()),
                 key: "synthetic".into(),
@@ -199,17 +233,35 @@ fn verify_graph(
                 transition: TransitionId(tr.id.as_str().into()),
             };
             let (committed, after) = native_for(object_type, model, catalog, Some(row), change);
-            assert_eq!(committed, edge.is_some(), "pre {from}, tr {}", tr.id.as_str());
-            committed_steps = committed_steps.checked_add(usize::from(committed)).expect("count");
-            assert_eq!(after.as_ref(), Some(edge.map_or(row, |e| &graph.inputs.nodes[e.to])));
+            assert_eq!(
+                committed,
+                edge.is_some(),
+                "pre {from}, tr {}",
+                tr.id.as_str()
+            );
+            committed_steps = committed_steps
+                .checked_add(usize::from(committed))
+                .expect("count");
+            assert_eq!(
+                after.as_ref(),
+                Some(edge.map_or(row, |e| &graph.inputs.nodes[e.to]))
+            );
             compared = compared.checked_add(1).expect("bounded case count");
         }
     }
-    assert_eq!(graph.edges.len(), committed_steps, "no extra or duplicate edges");
+    assert_eq!(
+        graph.edges.len(),
+        committed_steps,
+        "no extra or duplicate edges"
+    );
     compared
 }
 fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
-    let entity: EntityRootV2 = artifacts[0].payload.to_json_value().decode().expect("entity");
+    let entity: EntityRootV2 = artifacts[0]
+        .payload
+        .to_json_value()
+        .decode()
+        .expect("entity");
     let defs = [entity.object_type];
     let model = Model::from_definitions(&defs, &[])
         .expect("projection")
@@ -218,7 +270,10 @@ fn compare(artifacts: &[ArtifactEnvelope], graph: &Graph) {
     let catalog = TypeCatalog::new(defs.iter()).with_governing_laws(artifacts);
     assert_eq!(graph.inputs.nodes.len(), 10);
     let compared = verify_graph("demo.Melt", &model, &catalog, graph);
-    assert_eq!(graph.initial.iter().collect::<BTreeSet<_>>().len(), graph.initial.len());
+    assert_eq!(
+        graph.initial.iter().collect::<BTreeSet<_>>().len(),
+        graph.initial.len()
+    );
     assert_eq!(compared, 50, "10 initializations + 10 x 4 transitions");
 }
 
@@ -303,7 +358,11 @@ fn invariants_nullables_and_exact_decimal_match_native_commit() {
             .expect("fresh inputs")
             .graph
             .expect("qualified graph");
-        let counts = (graph.inputs.invariants.len(), graph.initial.len(), graph.edges.len());
+        let counts = (
+            graph.inputs.invariants.len(),
+            graph.initial.len(),
+            graph.edges.len(),
+        );
         assert_eq!(counts, (4, exp_init, exp_edges));
         verify_graph("test.ExactOrder", &model, &catalog, &graph);
     }

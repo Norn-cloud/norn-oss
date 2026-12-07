@@ -68,7 +68,11 @@ fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, Quest
         .iter()
         .find(|c| {
             c.definition.type_params.expr.as_deref() == Some("amount")
-                && c.definition.norn.time_dimension.as_ref().is_some_and(|t| t.links.len() == 1)
+                && c.definition
+                    .norn
+                    .time_dimension
+                    .as_ref()
+                    .is_some_and(|t| t.links.len() == 1)
         })
         .expect("linked-time sum");
     let mut group_by =
@@ -83,7 +87,9 @@ fn derive_linked(defs_raw: &str, extra_group: Option<&str>) -> (CellStore, Quest
         "freshness": {"kind": "live", "maxAgeMs": 5000},
     }))
     .expect("question");
-    let plan = space.admit(&question, 100).expect("admitted linked question");
+    let plan = space
+        .admit(&question, 100)
+        .expect("admitted linked question");
     let model = Model::from_definitions(&defs, &[]).expect("model");
     (CellStore::open_in_memory(model).expect("cell"), plan)
 }
@@ -96,13 +102,21 @@ fn put(object_type: &str, key: &str, values: BTreeMap<String, V>) -> FactWriteRo
     put_row(object_type, key, values)
 }
 fn event(key: &str, at: &str) -> FactWriteRow {
-    put("demo.Event", key, BTreeMap::from([("occurred_at".into(), V::from(at))]))
+    put(
+        "demo.Event",
+        key,
+        BTreeMap::from([("occurred_at".into(), V::from(at))]),
+    )
 }
 fn dec(s: &str) -> V {
     V::from(Decimal::parse(s).expect("dec"))
 }
 fn entry(key: &str, amount: i64) -> FactWriteRow {
-    put("demo.Entry", key, BTreeMap::from([("amount".into(), dec(&amount.to_string()))]))
+    put(
+        "demo.Entry",
+        key,
+        BTreeMap::from([("amount".into(), dec(&amount.to_string()))]),
+    )
 }
 fn link(entry: &str, event: &str) -> LinkChange {
     add_link("demo.Entry", "event", entry, event)
@@ -119,7 +133,9 @@ fn commit(store: &mut CellStore, tick: u64, writes: Vec<FactWriteRow>, links: Ve
     store.commit(&batch).expect("commit");
 }
 fn answer(store: &CellStore, plan: &QuestionPlan) -> (BTreeMap<String, String>, u64) {
-    let res = store.evaluate_question(plan, query_ctx("all-entries"), |_| Ok(true)).expect("ans");
+    let res = store
+        .evaluate_question(plan, query_ctx("all-entries"), |_| Ok(true))
+        .expect("ans");
     let rows = res
         .rows
         .into_values()
@@ -169,15 +185,35 @@ fn an_entry_takes_its_events_time_and_one_without_an_event_is_counted_never_buck
             entry("x4", 7),
             entry("x5", 3),
         ],
-        vec![link("x1", "e1"), link("x2", "e1"), link("x3", "e2"), link("x5", "e3")],
+        vec![
+            link("x1", "e1"),
+            link("x2", "e1"),
+            link("x3", "e2"),
+            link("x5", "e3"),
+        ],
     );
     let weeks = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs.iter().map(|(w, t)| ((*w).to_owned(), (*t).to_owned())).collect()
+        pairs
+            .iter()
+            .map(|(w, t)| ((*w).to_owned(), (*t).to_owned()))
+            .collect()
     };
-    let expected = weeks(&[("2026-07-06", "30"), ("2026-07-13", "5"), ("2026-07-20", "3")]);
+    let expected = weeks(&[
+        ("2026-07-06", "30"),
+        ("2026-07-13", "5"),
+        ("2026-07-20", "3"),
+    ]);
     assert_eq!(answer(&store, &plan), (expected, 1));
-    commit(&mut store, 2, vec![event("e2", "2026-07-08T00:00:00Z")], Vec::new());
-    assert_eq!(answer(&store, &plan), (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1));
+    commit(
+        &mut store,
+        2,
+        vec![event("e2", "2026-07-08T00:00:00Z")],
+        Vec::new(),
+    );
+    assert_eq!(
+        answer(&store, &plan),
+        (weeks(&[("2026-07-06", "35"), ("2026-07-20", "3")]), 1)
+    );
 }
 
 #[test]
@@ -190,7 +226,10 @@ fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
     let empty_err = store
         .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut0, |_| Ok(true))
         .expect_err("refuse on empty");
-    assert!(matches!(empty_err, CellError::ComputeRefused("core.compute.unsupported_engine")));
+    assert!(matches!(
+        empty_err,
+        CellError::ComputeRefused("core.compute.unsupported_engine")
+    ));
     commit(
         &mut store,
         1,
@@ -204,7 +243,10 @@ fn a_linked_time_question_at_a_knowledge_cutoff_is_refused() {
     let err = store
         .evaluate_question_known_at(&plan, query_ctx("all-entries"), cut1, |_| Ok(true))
         .expect_err("refuse on non-empty");
-    assert!(matches!(err, CellError::ComputeRefused("core.compute.unsupported_engine")));
+    assert!(matches!(
+        err,
+        CellError::ComputeRefused("core.compute.unsupported_engine")
+    ));
 }
 
 #[test]
@@ -237,13 +279,19 @@ fn a_linked_time_target_denied_by_row_gate_is_never_bucketed() {
 fn answer_source_disagreements_live_linked_time_passes_linked_target_role() {
     let (mut store, plan) = derive_linked(PART_TYPES, Some("unit"));
     let part_entry = |key: &str, amount: &str, unit: &str| {
-        let vals = BTreeMap::from([("unit".into(), V::from(unit)), ("amount".into(), dec(amount))]);
+        let vals = BTreeMap::from([
+            ("unit".into(), V::from(unit)),
+            ("amount".into(), dec(amount)),
+        ]);
         put("demo.Entry", key, vals)
     };
     commit(
         &mut store,
         1,
-        vec![event("e-live", "2026-07-07T10:00:00Z"), part_entry("x1", "10", "g")],
+        vec![
+            event("e-live", "2026-07-07T10:00:00Z"),
+            part_entry("x1", "10", "g"),
+        ],
         vec![link("x1", "e-live")],
     );
     commit(&mut store, 2, vec![part_entry("x1", "10", "kg")], vec![]);
@@ -319,11 +367,12 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
     assert!(exact_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
     assert!(exact_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
     let mut ivm_roles = Vec::new();
-    let mut ivm = IncrementalQuestion::rebuild_with_role(&store, &plan, ctx.clone(), |row, role| {
-        ivm_roles.push((row.id.clone(), row.object_type.clone(), role));
-        Ok(true)
-    })
-    .expect("ivm rebuild");
+    let mut ivm =
+        IncrementalQuestion::rebuild_with_role(&store, &plan, ctx.clone(), |row, role| {
+            ivm_roles.push((row.id.clone(), row.object_type.clone(), role));
+            Ok(true)
+        })
+        .expect("ivm rebuild");
     assert_eq!(ivm.result().rows.len(), 2);
     assert!(ivm_roles.contains(&tag("parent-1", RowVisibilityRole::LinkedTarget)));
     assert!(ivm_roles.contains(&tag("parent-2", RowVisibilityRole::LinkedTarget)));
@@ -331,7 +380,12 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
         ("occurred_at".into(), V::from("2026-07-21T10:00:00Z")),
         ("amount".into(), dec("2")),
     ]);
-    commit(&mut store, 2, vec![put("demo.Order", "parent-2", upd)], vec![]);
+    commit(
+        &mut store,
+        2,
+        vec![put("demo.Order", "parent-2", upd)],
+        vec![],
+    );
     let mut adv_roles = Vec::new();
     ivm.advance_with_role(&store, ctx, |row, role| {
         adv_roles.push((row.id.clone(), row.object_type.clone(), role));
@@ -344,16 +398,19 @@ fn same_type_linked_targets_pass_explicit_linked_target_role() {
 #[test]
 fn polymorphic_linked_time_target_refuses_admission_as_unsupported_engine() {
     let base: ObjectTypeDef = serde_json::from_str(SELF_ORDER).expect("order");
-    let priority: ObjectTypeDef =
-        serde_json::from_str(r#"{"name":"demo.PriorityOrder","extends":"demo.Order","properties":[]}"#)
-            .expect("priority");
+    let priority: ObjectTypeDef = serde_json::from_str(
+        r#"{"name":"demo.PriorityOrder","extends":"demo.Order","properties":[]}"#,
+    )
+    .expect("priority");
     let envs = [envelope(&base), envelope(&priority)];
     let catalog = ScopedView::uniform(&envs, &BTreeSet::new()).into_catalog();
     let metric = simple_metric("order_parent_sum", "demo.Order", "parent_order");
     let question: QuestionIR = serde_json::from_str(SELF_QUESTION).expect("question");
     let findings = norn_checker::metric::compute::admit(&[metric], &question, &catalog, 100)
         .expect_err("polymorphic linked-time targets must refuse");
-    let has_code = findings.iter().any(|d| d.code.as_str() == "core.compute.unsupported_engine");
+    let has_code = findings
+        .iter()
+        .any(|d| d.code.as_str() == "core.compute.unsupported_engine");
     assert!(has_code, "{findings:?}");
 }
 
@@ -384,7 +441,10 @@ fn grain_filter_excludes_row_before_linked_target_visibility_gate() {
             filt("x-active", "active", "15"),
             filt("x-excluded", "archived", "99"),
         ],
-        vec![link("x-active", "e-allowed"), link("x-excluded", "e-denied")],
+        vec![
+            link("x-active", "e-allowed"),
+            link("x-excluded", "e-denied"),
+        ],
     );
     let mut target_ids = Vec::new();
     let res = store

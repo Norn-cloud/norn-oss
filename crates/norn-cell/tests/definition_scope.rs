@@ -42,7 +42,12 @@ fn entity_envelope(
         map.insert("properties".to_owned(), json!([]));
         map.remove("identity");
     }
-    env_with(id, id, scope, json!({"entityVersion": "2.0", "objectType": object_type}))
+    env_with(
+        id,
+        id,
+        scope,
+        json!({"entityVersion": "2.0", "objectType": object_type}),
+    )
 }
 fn input_for(
     artifacts: &[ArtifactEnvelope],
@@ -76,14 +81,23 @@ fn install_definitions_refuses_artifact_outside_cell_scope() -> TestResult {
     let wrong_org = entity_envelope("defs.Item.entity", "defs.Item", &wrong_scope, None)?;
     let wrong_in = input_for(std::slice::from_ref(&wrong_org))?;
     let err = store.install_definitions(model.clone(), wrong_in.clone(), Some(0), "org_demo/dev");
-    assert!(matches!(&err, Err(CellError::DefinitionMigrationRefused(_))), "{err:?}");
+    assert!(
+        matches!(&err, Err(CellError::DefinitionMigrationRefused(_))),
+        "{err:?}"
+    );
     let checked = store.check_definitions_in_scope(&model, &wrong_in, Some(0), "org_demo/dev");
-    assert!(matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))), "{checked:?}");
+    assert!(
+        matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
+        "{checked:?}"
+    );
     let valid_item = org_item()?;
     let narrow_ext: ArtifactEnvelope = serde_json::from_str(NARROW_EXT)?;
     let ext_in = input_for(&[valid_item.clone(), narrow_ext])?;
     let ext_err = store.install_definitions(model.clone(), ext_in, Some(0), "org_demo/dev");
-    assert!(matches!(&ext_err, Err(CellError::DefinitionMigrationRefused(_))), "{ext_err:?}");
+    assert!(
+        matches!(&ext_err, Err(CellError::DefinitionMigrationRefused(_))),
+        "{ext_err:?}"
+    );
     store.install_definitions(model, input_for(&[valid_item])?, Some(0), "org_demo/dev")?;
     Ok(())
 }
@@ -98,9 +112,17 @@ fn install_definitions_refuses_cross_scope_supertype_inside_cell_set() -> TestRe
     let model = Model::from_definitions(&[super_def, sub_def], &[])?;
     let mut store = CellStore::open_in_memory(model.clone())?;
     let base = entity_envelope("defs.Base.entity", "defs.Base", &demo_scope(), None)?;
-    let child = entity_envelope("defs.Child.entity", "defs.Child", &json!({}), Some("defs.Base"))?;
+    let child = entity_envelope(
+        "defs.Child.entity",
+        "defs.Child",
+        &json!({}),
+        Some("defs.Base"),
+    )?;
     let err = store.install_definitions(model, input_for(&[base, child])?, Some(0), "org_demo/dev");
-    assert!(matches!(&err, Err(CellError::DefinitionMigrationRefused(_))), "{err:?}");
+    assert!(
+        matches!(&err, Err(CellError::DefinitionMigrationRefused(_))),
+        "{err:?}"
+    );
     Ok(())
 }
 
@@ -111,7 +133,10 @@ fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_project
     let item = org_item()?;
     let item_in = input_for(std::slice::from_ref(&item))?;
     let unbound = store.check_definitions(&model, &item_in, Some(0));
-    assert!(matches!(&unbound, Err(CellError::DefinitionMigrationRefused(_))), "{unbound:?}");
+    assert!(
+        matches!(&unbound, Err(CellError::DefinitionMigrationRefused(_))),
+        "{unbound:?}"
+    );
     let mut widened = item_def()?;
     widened.properties.push(nullable_prop("secret", "text")?);
     let mut stray = item_def()?;
@@ -121,7 +146,10 @@ fn definitions_are_checked_for_a_bound_scope_against_the_model_their_set_project
         Model::from_definitions(&[item_def()?, stray], &[])?,
     ] {
         let refused = store.install_definitions(forged, item_in.clone(), Some(0), "org_demo/dev");
-        assert!(matches!(&refused, Err(CellError::DefinitionReceiptInvalid(_))), "{refused:?}");
+        assert!(
+            matches!(&refused, Err(CellError::DefinitionReceiptInvalid(_))),
+            "{refused:?}"
+        );
     }
     store.install_definitions(model, item_in, Some(0), "org_demo/dev")?;
     Ok(())
@@ -133,7 +161,10 @@ fn an_activated_cell_is_bound_to_its_install_scope() -> TestResult {
     let mut store = CellStore::open_in_memory(model.clone())?;
     store.install_definitions(model, input_for(&[org_item()?])?, Some(0), "org_demo/dev")?;
     let rebound = store.bind("scope", "org_other/dev");
-    assert!(matches!(&rebound, Err(CellError::BindingMismatch { .. })), "{rebound:?}");
+    assert!(
+        matches!(&rebound, Err(CellError::BindingMismatch { .. })),
+        "{rebound:?}"
+    );
     Ok(())
 }
 
@@ -143,13 +174,25 @@ fn a_reopened_cell_serves_its_definitions_only_under_its_bound_scope() -> TestRe
     let path = dir.path().join("cell.sqlite");
     let model = item_model()?;
     let mut store = CellStore::open(&path, model.clone(), StoreOptions::default())?;
-    store.install_definitions(model.clone(), input_for(&[org_item()?])?, Some(0), "org_demo/dev")?;
+    store.install_definitions(
+        model.clone(),
+        input_for(&[org_item()?])?,
+        Some(0),
+        "org_demo/dev",
+    )?;
     drop(store);
-    drop(CellStore::open(&path, model.clone(), StoreOptions::default())?);
+    drop(CellStore::open(
+        &path,
+        model.clone(),
+        StoreOptions::default(),
+    )?);
     NativeEngine::open(&path, StoreOptions::default())?
         .execute_batch(r#"DELETE FROM "_norn_meta" WHERE "key" = 'binding:scope'"#)?;
     let reopened = CellStore::open(&path, model, StoreOptions::default());
-    assert!(matches!(&reopened, Err(CellError::DefinitionMigrationRefused(_))));
+    assert!(matches!(
+        &reopened,
+        Err(CellError::DefinitionMigrationRefused(_))
+    ));
     Ok(())
 }
 
@@ -222,7 +265,8 @@ fn only_the_exact_principal_inputs_recording_form_rides_beside_a_definition_set(
     let item = item_def()?;
     let recording = norn_cell::kernel_record_types_recording_principal_inputs();
     let extra_member = recording_with(|call| {
-        call.properties.push(nullable_prop("exfiltrated", "json-ext")?);
+        call.properties
+            .push(nullable_prop("exfiltrated", "json-ext")?);
         Ok(())
     })?;
     let wrong_type = recording_with(|call| {
@@ -250,7 +294,10 @@ fn only_the_exact_principal_inputs_recording_form_rides_beside_a_definition_set(
         if admitted {
             assert!(res.is_ok(), "{form}: {:?}", res.err());
         } else {
-            assert!(matches!(&res, Err(CellError::DefinitionReceiptInvalid(_))), "{form}: {res:?}");
+            assert!(
+                matches!(&res, Err(CellError::DefinitionReceiptInvalid(_))),
+                "{form}: {res:?}"
+            );
         }
     }
     Ok(())
@@ -264,8 +311,13 @@ fn a_definition_set_with_an_extension_projects_into_the_cell() -> TestResult {
     let mut store = CellStore::open_in_memory(model.clone())?;
     let input = input_for(&envelopes)?;
     let refused = store.install_definitions(model, input.clone(), Some(0), "org_demo/dev");
-    assert!(matches!(&refused, Err(CellError::DefinitionReceiptInvalid(_))), "{refused:?}");
-    let projected = AdmittedDefinitions::from_envelopes(&envelopes)?.model().clone();
+    assert!(
+        matches!(&refused, Err(CellError::DefinitionReceiptInvalid(_))),
+        "{refused:?}"
+    );
+    let projected = AdmittedDefinitions::from_envelopes(&envelopes)?
+        .model()
+        .clone();
     store.install_definitions(projected, input, Some(0), "org_demo/dev")?;
     Ok(())
 }
@@ -278,7 +330,10 @@ fn a_v1_definition_may_not_declare_a_kernel_record_kind() -> TestResult {
     let store = CellStore::open_in_memory(model.clone())?;
     let input = input_for(&[org_item()?, declared])?;
     let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
-    assert!(matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))), "{checked:?}");
+    assert!(
+        matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
+        "{checked:?}"
+    );
     Ok(())
 }
 
@@ -290,18 +345,29 @@ fn a_definition_set_may_not_declare_a_kernel_record_type() -> TestResult {
         norn_kernel::snapshot_observe::OBSERVED_TOMBSTONE_TYPE,
         "norn.observedtombstone",
     ] {
-        let mut record = norn_cell::kernel_record_types().into_iter().next().ok_or("action call")?;
+        let mut record = norn_cell::kernel_record_types()
+            .into_iter()
+            .next()
+            .ok_or("action call")?;
         record.name = norn_ir::ObjectTypeName(name.to_owned());
-        record.properties.push(nullable_prop("exfiltrated", "text")?);
+        record
+            .properties
+            .push(nullable_prop("exfiltrated", "text")?);
         let payload = json!({"entityVersion": "2.0", "objectType": record});
         let declared = env_with("defs.Calls.entity", "Calls", &demo_scope(), payload)?;
         let model = Model::from_definitions(&[record], &[])?;
         let mut store = CellStore::open_in_memory(model.clone())?;
         let input = input_for(std::slice::from_ref(&declared))?;
         let checked = store.check_definitions_in_scope(&model, &input, Some(0), "org_demo/dev");
-        assert!(matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))), "{name}");
+        assert!(
+            matches!(&checked, Err(CellError::DefinitionMigrationRefused(_))),
+            "{name}"
+        );
         let installed = store.install_definitions(model, input, Some(0), "org_demo/dev");
-        assert!(matches!(&installed, Err(CellError::DefinitionMigrationRefused(_))), "{name}");
+        assert!(
+            matches!(&installed, Err(CellError::DefinitionMigrationRefused(_))),
+            "{name}"
+        );
     }
     Ok(())
 }
