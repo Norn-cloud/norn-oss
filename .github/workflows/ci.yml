@@ -141,11 +141,12 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      # On pull requests, skip full single-threaded wasm LTO and wasm-opt -Oz:
-      # parity tests check behavior, while main and release builds keep full LTO + wasm-opt.
-      CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
-      CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-      NORN_WASM_OPT: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      # Skip full single-threaded wasm LTO and wasm-opt -Oz in CI:
+      # parity tests check behavior, while full LTO + wasm-opt -Oz runs in
+      # release.yml and nightly.yml rather than on every ci.yml push.
+      CARGO_PROFILE_WASM_RELEASE_LTO: "false"
+      CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: "16"
+      NORN_WASM_OPT: "0"
       CARGO_TERM_COLOR: never
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C linker-features=-lld -C link-arg=-fuse-ld=mold"
       NORN_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || format('{0}^', github.sha) }}

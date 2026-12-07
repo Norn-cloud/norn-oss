@@ -46,8 +46,9 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
   unset CARGO_INCREMENTAL
   export MBX_GC_MIN_FREE_SIZE="4GiB"
   # Prefetch can spend up to half of the session download budget set by this cap;
-  # 14GiB gives a ~7GiB prefetch budget while MBX_GC_MIN_FREE_SIZE keeps 4GiB free.
-  export MBX_GC_MAX_SIZE="14GiB"
+  # 24GiB gives a 12GiB prefetch budget covering native + wasm32 artifacts while
+  # MBX_GC_MIN_FREE_SIZE keeps 4GiB free on the runner disk.
+  export MBX_GC_MAX_SIZE="24GiB"
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
   # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and
