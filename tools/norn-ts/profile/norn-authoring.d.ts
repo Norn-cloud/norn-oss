@@ -1559,7 +1559,7 @@ declare module "@norn/authoring" {
     }): LedgerTemplate
     function ledger(id: string, spec: {
       readonly version: string
-      readonly ontologyArtifact: "quantity-units" | { readonly artifactId: string; readonly artifactVersion: string; readonly artifactSha256: string }
+      readonly ontologyArtifact?: "quantity-units" | "quantity-units@0.1.0" | { readonly artifactId: string; readonly artifactVersion: string; readonly artifactSha256: string }
       readonly units: ReadonlyArray<{ readonly unitId: string; readonly unitTermId: string; readonly quantityKindTermId: string; readonly precision: number }>
       readonly layers: ReadonlyArray<{ readonly layerId: string }>
       readonly accounts: ReadonlyArray<{ readonly accountId: string; readonly allowedUnitIds: readonly string[]; readonly funding?: "gross" | "net" }>

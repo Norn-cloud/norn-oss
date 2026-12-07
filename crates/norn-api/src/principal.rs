@@ -19,6 +19,7 @@ use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use http::StatusCode;
 use jwt_compact::{Algorithm, AlgorithmExt as _, AlgorithmSignature, UntrustedToken};
 use norn_kernel::authz::ActorKind;
+pub use norn_kernel::authz::AttrValue;
 use serde::Deserialize;
 
 use crate::{
@@ -33,6 +34,22 @@ pub const MAX_LIFETIME_SECONDS: u64 = 300;
 /// Maximum number of verified domain roles admitted in `norn.domainRoles`.
 pub const MAX_DOMAIN_ROLES: usize = 64;
 const MAX_DOMAIN_ROLE_LEN: usize = 128;
+/// Maximum number of verified custom caller attributes admitted in `norn.attributes`.
+pub const MAX_PRINCIPAL_ATTRIBUTES: usize = 32;
+const MAX_ATTRIBUTE_KEY_LEN: usize = 64;
+const MAX_ATTRIBUTE_STRING_LEN: usize = 256;
+const MAX_ATTRIBUTE_SET_LEN: usize = 64;
+const RESERVED_PRINCIPAL_ATTRIBUTES: &[&str] = &[
+    "id",
+    "scope",
+    "represents",
+    "acted_by",
+    "roles",
+    "org",
+    "entitlement_roles",
+    "entitlement_groups",
+    "entitlement_kinds",
+];
 const RESERVED_HOST_ROLES: &[&str] = &[
     "owner",
     "admin",
@@ -81,6 +98,42 @@ pub struct Principal {
     /// AUTH-INDEPENDENT-PERSON: the accountable person the issuer
     /// names for a user (`norn.accountablePerson`); `None` when it names none.
     pub accountable_person: Option<String>,
+    /// Verified custom caller attributes from `norn.attributes` (e.g. `branch_code`, `party_id`).
+    pub attributes: BTreeMap<String, AttrValue>,
+}
+
+/// Whether `name` is a valid, non-reserved custom caller attribute identifier.
+#[must_use]
+pub fn is_valid_principal_attribute_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    bytes.len() <= MAX_ATTRIBUTE_KEY_LEN
+        && (first.is_ascii_alphabetic() || first == b'_')
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        && !RESERVED_PRINCIPAL_ATTRIBUTES.contains(&name)
+}
+
+/// Whether a verified custom caller attribute value is within bounds.
+#[must_use]
+pub fn is_valid_principal_attribute_value(value: &AttrValue) -> bool {
+    let valid_str = |text: &str| {
+        text.len() <= MAX_ATTRIBUTE_STRING_LEN && !text.bytes().any(|b| b.is_ascii_control())
+    };
+    match value {
+        AttrValue::Bool(_) | AttrValue::Long(_) => true,
+        AttrValue::String(text) => valid_str(text),
+        AttrValue::Set(items) => {
+            items.len() <= MAX_ATTRIBUTE_SET_LEN
+                && items
+                    .iter()
+                    .all(|item| matches!(item, AttrValue::String(s) if valid_str(s)))
+        }
+        AttrValue::Entity(_) | AttrValue::Record(_) => false,
+    }
 }
 
 /// Where tokens come from and which keys may sign them.
@@ -156,6 +209,15 @@ struct CustomClaims {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum ClaimAttribute {
+    Bool(bool),
+    Long(i64),
+    String(String),
+    StringSet(Vec<String>),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NornClaims {
     kind: String,
@@ -166,6 +228,8 @@ struct NornClaims {
     accountable_person: Option<String>,
     #[serde(default, rename = "domainRoles")]
     domain_roles: Vec<String>,
+    #[serde(default)]
+    attributes: BTreeMap<String, ClaimAttribute>,
 }
 
 #[derive(Deserialize)]
@@ -281,11 +345,14 @@ impl TokenVerifier {
             .entries
             .iter()
             .find(|(role, _, _)| *role == norn.role)?;
-        if actor_kind == ActorKind::Service && (!service_may_hold || !norn.domain_roles.is_empty())
+        if actor_kind == ActorKind::Service
+            && (!service_may_hold || !norn.domain_roles.is_empty() || !norn.attributes.is_empty())
         {
             return None;
         }
-        if norn.domain_roles.len() > MAX_DOMAIN_ROLES {
+        if norn.domain_roles.len() > MAX_DOMAIN_ROLES
+            || norn.attributes.len() > MAX_PRINCIPAL_ATTRIBUTES
+        {
             return None;
         }
         let mut roles: Vec<String> = base_roles.iter().map(|role| (*role).to_owned()).collect();
@@ -296,6 +363,24 @@ impl TokenVerifier {
             if !roles.contains(domain_role) {
                 roles.push(domain_role.clone());
             }
+        }
+        let mut attributes = BTreeMap::new();
+        for (key, raw_value) in &norn.attributes {
+            if !is_valid_principal_attribute_name(key) {
+                return None;
+            }
+            let value = match raw_value {
+                ClaimAttribute::Bool(flag) => AttrValue::Bool(*flag),
+                ClaimAttribute::Long(num) => AttrValue::Long(*num),
+                ClaimAttribute::String(text) => AttrValue::String(text.clone()),
+                ClaimAttribute::StringSet(items) => {
+                    AttrValue::Set(items.iter().cloned().map(AttrValue::String).collect())
+                }
+            };
+            if !is_valid_principal_attribute_value(&value) {
+                return None;
+            }
+            attributes.insert(key.clone(), value);
         }
         let subject_id = format!("{prefix}:{}", custom.sub);
         let accountable_person = match norn.accountable_person.as_deref() {
@@ -313,6 +398,7 @@ impl TokenVerifier {
             auth_method: norn.amr.clone(),
             role_table: self.roles.version,
             accountable_person,
+            attributes,
         })
     }
 

@@ -12,4 +12,4 @@
 "field":"$nornLedgerAmount0","inputRequired":false
 "q":{"field":"$nornLedgerAmount0","scale":6}
 "artifacts":[{"artifactId":"inventory.book","kind":"business_pack","version":"1.0.0"}]
-"artifactSha256":"48964af0723b9f01a72429a6f910618a9aec071d8c8f52c99c531ec775948a94"
+"artifactSha256":"ab42376ed854d79755c6ade956957b445924131eb10bb0e9f5a5c80f11880101"

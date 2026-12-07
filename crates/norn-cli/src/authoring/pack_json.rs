@@ -300,7 +300,7 @@ fn mount_directory_target(
                 scope: base_scope.clone(),
                 source_path: file,
                 registry_package_path: args.metadata.registry.clone(),
-                include_questions: false,
+                include_questions: true,
             },
         );
     }
@@ -373,7 +373,7 @@ fn mount_target_context(
                     scope: base_scope.clone(),
                     source_path,
                     registry_package_path: args.metadata.registry.clone(),
-                    include_questions: false,
+                    include_questions: true,
                 },
             )]);
             let envelopes = bind_envelopes_by_vpath(&mounted, envelopes_by_rel)?;

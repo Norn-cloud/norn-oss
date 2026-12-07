@@ -25,7 +25,7 @@ function compiledPack(dir: string): { readonly artifacts: any[]; readonly exampl
 }
 
 const allPackDirs = PACK_ROOTS.flatMap(root => readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(root, d.name)).sort())
-const packs = allPackDirs.filter(dir => existsSync(join(dir, "artifacts")) || readdirSync(dir).some(f => f.endsWith(".ts")))
+const packs = allPackDirs.filter(dir => readdirSync(dir).some(f => f.endsWith(".ts")))
 const projectPacks = allPackDirs.filter(dir => existsSync(join(dir, "norn.json")) && !packs.includes(dir))
 
 describe("compile registry and fixture packs", () => {

@@ -345,3 +345,84 @@ fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestR
     assert_eq!(replayed.exit_code, 0, "{replayed:?}");
     Ok(())
 }
+
+#[test]
+fn pack_json_bundle_questions_and_actor_attributes_work_end_to_end() -> TestResult {
+    let scratch = TempWorkspace::new("pack-json-attrs")?;
+    let ts = concat!(
+        "import { Schema } from \"effect\"; import { Norn } from \"@norn/authoring\"\n",
+        "export const StaffRecord = Norn.type({ name: \"hr.StaffRecord\", title: \"Staff Record\", version: \"1.0.0\", properties: Schema.Struct({ id: Schema.String, party_id: Schema.String, branch_code: Schema.String, hours: Norn.decimal(2, { additivity: { kind: \"additive\" } }), recorded_at: Norn.timestamp(\"utc\") }), identity: [{ name: \"primary\", properties: [\"id\"] }] })\n",
+        "export const Access = Norn.access({ id: \"hr.staff.access\", title: \"Staff access\", version: \"1.0.0\", rules: [",
+        "{ ruleId: \"admin_all\", actions: [\"norn.read\", \"hr.staff.upsert\"], resourceType: StaffRecord, scope: { dimensions: [\"org\", \"environment\"] }, allOf: [{ role: { anyOf: [\"hr_admin\"] } }] },",
+        "{ ruleId: \"self_read\", actions: [\"norn.read\"], resourceType: StaffRecord, scope: { dimensions: [\"org\", \"environment\"] }, allOf: [{ role: { anyOf: [\"employee\"] } }, { resource: { name: \"party_id\", op: \"eq\", value: { principalAttribute: \"party_id\" } } }] },",
+        "{ ruleId: \"branch_read\", actions: [\"norn.read\"], resourceType: StaffRecord, scope: { dimensions: [\"org\", \"environment\"] }, allOf: [{ role: { anyOf: [\"branch_manager\"] } }, { resource: { name: \"branch_code\", op: \"eq\", value: { principalAttribute: \"branch_code\" } } }] },",
+        "{ ruleId: \"region_read\", actions: [\"norn.read\"], resourceType: StaffRecord, scope: { dimensions: [\"org\", \"environment\"] }, allOf: [{ role: { anyOf: [\"regional_manager\"] } }, { resource: { name: \"branch_code\", op: \"in\", value: { principalAttribute: \"branch_codes\" } } }] }",
+        "] })\n",
+        "export const Upsert = Norn.action({ id: \"hr.staff.upsert\", title: \"Upsert staff\", version: \"1.0.0\", scopeRequired: [\"orgId\", \"environmentId\"], idempotent: true, ledgered: true, input: Schema.Struct({ id: Schema.String, party_id: Schema.String, branch_code: Schema.String, hours: Norn.decimal(2), recorded_at: Norn.timestamp(\"utc\") }), output: Schema.Struct({ id: Schema.String }), writes: [{ type: StaffRecord, change: \"created\" }, { type: StaffRecord, change: \"modified\" }], effect: { kind: \"upsert_input_object\", type: StaffRecord, objectIdField: \"id\" } })\n",
+        "export const TotalHours = Norn.question({ name: \"hr.total_hours\", of: StaffRecord, measure: Norn.metricId({ kind: \"sum\", of: StaffRecord, property: \"hours\", time: \"recorded_at\" }), by: [], where: [], population: { kind: \"authorized_objects\" }, asOf: { basis: \"effective\", from: \"2026-01-01T00:00:00Z\", to: \"2027-01-01T00:00:00Z\", freshness: { kind: \"live\", maxAgeMs: 86400000 } } })\n",
+        "export const View = Norn.projection({ id: \"hr.staff_view\", title: \"Staff view\", version: \"1.0.0\", inputs: { s: StaffRecord }, nodes: { all: { op: \"scan\", input: \"s\" } }, output: \"all\", questions: [TotalHours], drillTo: \"s\" })\n",
+    );
+    scratch.write("src/hr.ts", ts)?;
+    let bundle = scratch.path().join("bundle.json");
+    let compile = crate::authoring::execute_compile(&crate::authoring::CompileArgs {
+        path: scratch.path().join("src"),
+        scope: crate::authoring::CompileScope {
+            org: Some("org_demo".into()),
+            env: Some("dev".into()),
+            tool_root: Some(crate::test_support::tools_norn_ts_root()),
+            ..Default::default()
+        },
+        out: Some(bundle.clone()),
+        metadata: crate::authoring::PackMetadataArgs {
+            pack_json: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(compile.exit_code, 0, "compile failed: {compile:?}");
+    let checked = crate::run_check_args(&crate::CheckArgs {
+        artifact_input: crate::CheckArtifactArgs {
+            artifacts: Some(bundle.clone()),
+            ..Default::default()
+        },
+        scope: crate::CheckScopeArgs {
+            org: Some("org_demo".into()),
+            env: Some("dev".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert_eq!(
+        checked.exit_code, 0,
+        "check --artifacts on pack-json failed: {checked:?}"
+    );
+    let admin = json!({"userId": "u-admin", "roles": ["member", "hr_admin"]});
+    let hr_reader = json!({"userId": "u-hr", "roles": ["hr_admin"]});
+    let guest = json!({"userId": "u-guest", "roles": ["guest"]});
+    let mut steps = vec![
+        json!({"op":"action","actionId":"hr.staff.upsert","idempotencyKey":"k1","actor":admin,"input":{"id":"s1","party_id":"p-1","branch_code":"north","hours":"8.00","recorded_at":"2026-06-01T00:00:00Z"},"expect":{"ok":true}}),
+        json!({"op":"action","actionId":"hr.staff.upsert","idempotencyKey":"k2","actor":admin,"input":{"id":"s2","party_id":"p-2","branch_code":"south","hours":"4.00","recorded_at":"2026-06-01T00:00:00Z"},"expect":{"ok":true}}),
+        json!({"op":"question","question":"hr.total_hours","actor":hr_reader,"expect":{"ok":true}}),
+        json!({"op":"question","question":"hr.total_hours","actor":guest,"expect":{"ok":false,"refusalCode":"authz.denied"}}),
+    ];
+    let emp = json!({"userId":"e1","roles":["employee"],"attributes":{"party_id":"p-1"}});
+    let mgr =
+        json!({"userId":"m1","roles":["branch_manager"],"attributes":{"branch_code":"north"}});
+    let mgr_none = json!({"userId":"m0","roles":["branch_manager"]});
+    let reg = json!({"userId":"r1","roles":["regional_manager"],"attributes":{"branch_codes":["north","east"]}});
+    for (actor, id, ok) in [
+        (&emp, "s1", true),
+        (&emp, "s2", false),
+        (&mgr, "s1", true),
+        (&mgr, "s2", false),
+        (&mgr_none, "s1", false),
+        (&reg, "s1", true),
+        (&reg, "s2", false),
+    ] {
+        steps.push(json!({"op":"get_object","type":"hr.StaffRecord","id":id,"actor":actor,"expect":{"ok":ok}}));
+    }
+    let path = scratch.write("scenario.json", &json!({"name":"pack-json-attrs","org":"org_demo","env":"dev","pack":{"artifacts":bundle.to_string_lossy()},"steps":steps}).to_string())?;
+    let ran = execute_test(&args_for(vec![path]));
+    assert_eq!(ran.exit_code, 0, "scenario failed: {ran:?}");
+    Ok(())
+}

@@ -442,6 +442,7 @@ fn acting_caller(starter: &RunStarter, current: Option<&Caller>) -> Option<Calle
         actor_kind,
         role_table,
         accountable_person: starter.accountable_person.clone(),
+        attributes: std::collections::BTreeMap::new(),
     })
 }
 
@@ -710,6 +711,7 @@ fn acting_caller_for_wake(starter: &RunStarter, table_version: &'static str) -> 
         actor_kind,
         role_table,
         accountable_person: starter.accountable_person.clone(),
+        attributes: std::collections::BTreeMap::new(),
     })
 }
 

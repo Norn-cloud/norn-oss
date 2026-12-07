@@ -742,7 +742,7 @@ fn scope_satisfies(
     }
 }
 
-fn eval_resource_literal(
+pub(super) fn eval_resource_literal(
     actual: &RuntimeValue,
     op: ResourceCompareOp,
     expected: &AccessLiteral,
@@ -821,32 +821,14 @@ fn eval_condition(
             }
         }
         AccessCondition::Resource(res) => match &res.value {
-            ResourceOperand::PrincipalAttribute(attr)
-                if attr.principal_attribute == "id"
-                    && matches!(res.op, ResourceCompareOp::Eq | ResourceCompareOp::Ne)
-                    && matches!(
-                        stage,
-                        EvalStage::Read { .. } | EvalStage::ReadCollection { .. }
-                    ) =>
-            {
-                match stage {
-                    EvalStage::ReadCollection { .. } => Ok(()),
-                    EvalStage::Read { target_values, .. } => {
-                        let actual = target_values
-                            .and_then(|values| values.get(&res.name))
-                            .and_then(RuntimeValue::as_str)
-                            .ok_or("principal id predicate requires a string property")?;
-                        if (actual == actor.user_id) == (res.op == ResourceCompareOp::Eq) {
-                            Ok(())
-                        } else {
-                            Err("resource predicate not satisfied")
-                        }
-                    }
-                    _ => Err("principal id predicate requires a read stage"),
-                }
-            }
-            ResourceOperand::PrincipalAttribute(_) => {
-                Err("principalAttribute resource predicate cannot be verified in local cell")
+            ResourceOperand::PrincipalAttribute(attr) => {
+                super::policy::eval_resource_principal_attr(
+                    res.name.as_str(),
+                    res.op,
+                    &attr.principal_attribute,
+                    actor,
+                    stage,
+                )
             }
             ResourceOperand::Literal(lit) => {
                 if res.op == ResourceCompareOp::In {

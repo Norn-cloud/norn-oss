@@ -37,10 +37,31 @@ enum Candidates {
     Directory(Vec<LoadedFile>),
 }
 
+#[derive(serde::Deserialize)]
+struct PackJsonCandidateBundle {
+    artifacts: Vec<Box<RawValue>>,
+}
+
+fn unwrap_candidate_file(text: &str) -> Option<Vec<Box<RawValue>>> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<PackJsonCandidateBundle>(trimmed)
+        .ok()
+        .map(|bundle| bundle.artifacts)
+}
+
 impl Candidates {
     fn json(self, path: &Path) -> Result<String, String> {
         match self {
-            Self::File(json) => Ok(json),
+            Self::File(json) => {
+                if let Some(items) = unwrap_candidate_file(&json) {
+                    let parts: Vec<&str> = items.iter().map(|item| item.get()).collect();
+                    return Ok(format!("[{}]", parts.join(",")));
+                }
+                Ok(json)
+            }
             Self::Directory(files) => join_candidates(&files, path),
         }
     }
@@ -388,10 +409,14 @@ fn join_candidates(files: &[LoadedFile], path: &Path) -> Result<String, String> 
                 .map_err(|err| format!("{shown}: invalid JSON artifact array: {err}"))?;
             items.extend(array);
         } else if trimmed.starts_with('{') {
-            items.push(
-                serde_json::from_str(trimmed)
-                    .map_err(|err| format!("{shown}: invalid JSON artifact: {err}"))?,
-            );
+            if let Some(bundle_items) = unwrap_candidate_file(trimmed) {
+                items.extend(bundle_items);
+            } else {
+                items.push(
+                    serde_json::from_str(trimmed)
+                        .map_err(|err| format!("{shown}: invalid JSON artifact: {err}"))?,
+                );
+            }
         } else {
             return Err(format!(
                 "{shown}: expected a JSON artifact envelope object or array"

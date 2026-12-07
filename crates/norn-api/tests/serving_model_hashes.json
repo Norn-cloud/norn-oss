@@ -53,6 +53,10 @@
   "registry/packs/org/artifacts": {
     "error": "model: ddl projection: property `org.Membership.role` refs `core.code`, which is not in the input"
   },
+  "registry/packs/quantity-units/artifacts": {
+    "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
+    "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"
+  },
   "registry/packs/shopify/artifacts": {
     "model": "028ab80216dc8b6c053aaca5c2007ee870b873d58f83d29169a81e55261765b2",
     "ddl": "f61683f51956829cbfa2298f06096f1d31e9c1b46006a783d9f30b3563856711"

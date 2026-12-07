@@ -24,6 +24,16 @@
       "dependsOn": []
     },
     {
+      "id": "quantity-units",
+      "kind": "foundation",
+      "category": "foundation",
+      "path": "registry/packs/quantity-units",
+      "profilePin": null,
+      "dependsOn": [
+        "core"
+      ]
+    },
+    {
       "id": "rea",
       "kind": "foundation",
       "category": "foundation",

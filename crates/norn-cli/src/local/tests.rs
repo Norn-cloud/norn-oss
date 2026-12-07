@@ -144,65 +144,67 @@ fn norn_dev_requires_session_token_and_rejects_ambiguous_headers() -> TestResult
     let cell =
         boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
     let auth = test_auth();
-    let bearer_header = format!("Bearer {}", auth.token());
-
+    let tok = auth.token();
+    let bearer = format!("Bearer {tok}");
     for (headers, expected) in [
         (&[][..], 401),
         (&[("x-norn-dev-token", "wrong")][..], 401),
-        (&[("authorization", bearer_header.as_str())][..], 200),
+        (&[("authorization", bearer.as_str())][..], 200),
     ] {
-        let request = make_http_request("GET", "/health", "", headers, "");
         assert_eq!(
-            dispatch_http_request(&cell, &auth, &request).status,
+            dispatch_http_request(
+                &cell,
+                &auth,
+                &make_http_request("GET", "/health", "", headers, "")
+            )
+            .status,
             expected,
             "{headers:?}"
         );
     }
-
-    for bad_headers in [
+    let q = "orgId=org_demo&environmentId=dev";
+    for bad in [
         vec![
-            ("authorization", bearer_header.as_str()),
+            ("authorization", bearer.as_str()),
             ("x-norn-actor", "u1"),
             ("x-norn-roles", "viewer"),
         ],
         vec![
-            ("x-norn-dev-token", auth.token()),
+            ("x-norn-dev-token", tok),
             ("x-norn-org", "org_demo"),
             ("x-norn-org-id", "other_org"),
             ("x-norn-actor", "u1"),
             ("x-norn-roles", "viewer"),
         ],
         vec![
-            ("x-norn-dev-token", auth.token()),
+            ("x-norn-dev-token", tok),
             ("x-norn-actor", "u1"),
             ("x-norn-actor", "u2"),
             ("x-norn-roles", "viewer"),
         ],
         vec![
-            ("x-norn-dev-token", auth.token()),
+            ("x-norn-dev-token", tok),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-key", "a"),
         ],
         vec![
-            ("x-norn-dev-token", auth.token()),
+            ("x-norn-dev-token", tok),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-key", "a"),
             ("x-norn-represents-key", "b"),
         ],
     ] {
-        let resp = dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request(
-                "GET",
-                "/v1/defs",
-                "orgId=org_demo&environmentId=dev",
-                &bad_headers,
-                "",
-            ),
+        assert_eq!(
+            dispatch_http_request(
+                &cell,
+                &auth,
+                &make_http_request("GET", "/v1/defs", q, &bad, "")
+            )
+            .status,
+            400,
+            "{bad:?}"
         );
-        assert_eq!(resp.status, 400, "expected 400 for {bad_headers:?}");
     }
     Ok(())
 }
@@ -213,7 +215,7 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
     let pack = PackInput::Source(linked_crm_source(&scratch)?);
     let cell =
         boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
-    let auth = test_auth();
+    let (auth, q) = (test_auth(), "orgId=org_demo&environmentId=dev");
     let tok = auth.token();
     let member_headers = [
         ("x-norn-dev-token", tok),
@@ -222,41 +224,29 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         ("x-norn-represents-type", "crm.Account"),
         ("x-norn-represents-key", "dev+1"),
     ];
-    let q = "orgId=org_demo&environmentId=dev";
-
-    let request = |method: &str, path: &str, query: &str, headers: &[(&str, &str)], body: &str| {
-        dispatch_http_request(
-            &cell,
-            &auth,
-            &make_http_request(method, path, query, headers, body),
-        )
+    let req = |m: &str, p: &str, q: &str, h: &[(&str, &str)], b: &str| {
+        dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, h, b))
     };
-    let token_headers = [("x-norn-dev-token", tok)];
-    for (method, path, query, status) in [("POST", "/health", "", 405), ("GET", "/v1/defs", q, 403)]
-    {
+    for (m, p, query, status) in [("POST", "/health", "", 405), ("GET", "/v1/defs", q, 403)] {
         assert_eq!(
-            request(method, path, query, &token_headers, "").status,
+            req(m, p, query, &[("x-norn-dev-token", tok)], "").status,
             status,
-            "{method} {path}"
+            "{m} {p}"
         );
     }
-
     seed_crm_account(&cell, "dev+1")?;
-    let call_body = json!({
-        "input": { "contact_id": "dev+1", "email": "dev@example.com" },
-        "idempotencyKey": "dev-k1"
-    })
-    .to_string();
-    let committed = request(
+    let body =
+        json!({"input":{"contact_id":"dev+1","email":"dev@example.com"},"idempotencyKey":"dev-k1"})
+            .to_string();
+    let committed = req(
         "POST",
         "/v1/actions/crm.contact.upsert:call",
         q,
         &member_headers,
-        &call_body,
+        &body,
     );
     assert_eq!(committed.status, 200, "body={}", committed.body);
-
-    let obj = request(
+    let obj = req(
         "GET",
         "/v1/objects/crm.Contact/dev+1",
         q,
@@ -264,9 +254,8 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         "",
     );
     assert_eq!(obj.status, 200, "body={}", obj.body);
-    let obj_json: Value = serde_json::from_str(&obj.body)?;
     assert_eq!(
-        obj_json
+        serde_json::from_str::<Value>(&obj.body)?
             .pointer("/values/contact_id")
             .and_then(Value::as_str),
         Some("dev+1")
@@ -282,12 +271,16 @@ fn norn_dev_http_dispatch_routes_and_literal_plus_path_decoding() -> TestResult 
         "/v1/objects/crm.Contact/dev+1",
         "/v1/objects/crm.Contact/absent",
     ]
-    .map(|path| request("GET", path, q, &unrelated, ""));
-    assert_eq!(denied.status, 404);
-    assert_eq!(absent.status, denied.status);
-    assert_eq!(absent.body, denied.body);
-    let denied_json: Value = serde_json::from_str(&denied.body)?;
-    assert!(denied_json.get("values").is_none());
+    .map(|p| req("GET", p, q, &unrelated, ""));
+    assert_eq!(
+        (denied.status, absent.status, absent.body.as_str()),
+        (404, 404, denied.body.as_str())
+    );
+    assert!(
+        serde_json::from_str::<Value>(&denied.body)?
+            .get("values")
+            .is_none()
+    );
     assert_eq!(percent_decode_path("a+b%20c")?, "a+b c");
     assert_eq!(percent_decode_query("a+b%20c")?, "a b c");
     assert!(percent_decode_path("bad%ZZ").is_err());

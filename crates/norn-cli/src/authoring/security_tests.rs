@@ -28,6 +28,13 @@ fn manifest_json(name: &str, sources: &[&str], with_dev: bool) -> String {
     doc.to_string()
 }
 
+fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
+    match res {
+        Err(msg) => assert!(msg.contains(needle), "expected `{needle}`, got: {msg}"),
+        Ok(_) => panic!("expected error `{needle}`, got Ok"),
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> TestResult {
@@ -35,35 +42,23 @@ fn write_file_atomic_refuses_symlink_parent_and_symlink_final_component() -> Tes
 
     let scratch = TempWorkspace::new("atomic-symlink")?;
     let outside = TempWorkspace::new("atomic-outside")?;
-    let external_secret = outside.write("secret.txt", "original")?;
+    let secret = outside.write("secret.txt", "original")?;
 
     let link_dir = scratch.path().join("linked-dir");
     symlink(outside.path(), &link_dir)?;
-    let via_parent_link = link_dir.join("secret.txt");
-    let parent_err = write_file_atomic(&via_parent_link, "pwned");
-    assert!(
-        parent_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("symlink")),
-        "expected symlink refusal for parent dir, got: {parent_err:?}"
-    );
-    assert_eq!(std::fs::read_to_string(&external_secret)?, "original");
-
     let link_file = scratch.path().join("linked-file.txt");
-    symlink(&external_secret, &link_file)?;
-    let file_err = write_file_atomic(&link_file, "pwned");
-    assert!(
-        file_err.as_ref().is_err_and(|msg| msg.contains("symlink")),
-        "expected symlink refusal for final component, got: {file_err:?}"
-    );
-    assert_eq!(std::fs::read_to_string(&external_secret)?, "original");
+    symlink(&secret, &link_file)?;
+    for target in [link_dir.join("secret.txt"), link_file] {
+        assert_err_contains(write_file_atomic(&target, "pwned"), "symlink");
+        assert_eq!(std::fs::read_to_string(&secret)?, "original");
+    }
 
     let real_file = scratch.path().join("sub/real.txt");
     std::fs::create_dir_all(scratch.path().join("sub"))?;
-    write_file_atomic(&real_file, "v1")?;
-    assert_eq!(std::fs::read_to_string(&real_file)?, "v1");
-    write_file_atomic(&real_file, "v2")?;
-    assert_eq!(std::fs::read_to_string(&real_file)?, "v2");
+    for v in ["v1", "v2"] {
+        write_file_atomic(&real_file, v)?;
+        assert_eq!(std::fs::read_to_string(&real_file)?, v);
+    }
     Ok(())
 }
 
@@ -75,14 +70,9 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
     }
     let dir = Arc::new(TrustedDir::open(scratch.path())?);
     let mut scan_budget = InvocationBudget::with_limits(4, 100, 1024, 4096, 4096);
-    let scan_err = dir
-        .walk_files_pinned(is_formattable_file, &mut scan_budget)
-        .err();
-    assert!(
-        scan_err
-            .as_deref()
-            .is_some_and(|msg| msg.contains("entry invocation limit")),
-        "expected scanned-entry cap error, got: {scan_err:?}"
+    assert_err_contains(
+        dir.walk_files_pinned(is_formattable_file, &mut scan_budget),
+        "entry invocation limit",
     );
     assert_eq!(scan_budget.scanned_entries(), 4);
 
@@ -90,21 +80,12 @@ fn invocation_budget_enforces_scanned_entry_cap_and_shared_byte_cap() -> TestRes
     multi.write("first_batch/a.ts", "export const a = '1234567890';\n")?;
     multi.write("second_batch/b.ts", "export const b = '1234567890';\n")?;
     let root_dir = TrustedDir::open(multi.path())?;
-    let first_batch = root_dir.open_subdir_rel(Path::new("first_batch"))?;
-    let second_batch = root_dir.open_subdir_rel(Path::new("second_batch"))?;
-
+    let first = root_dir.open_subdir_rel(Path::new("first_batch"))?;
+    let second = root_dir.open_subdir_rel(Path::new("second_batch"))?;
     let mut byte_budget = InvocationBudget::with_limits(100, 100, 64, 45, 4096);
-    let loaded_first = first_batch.scan_top_level(&mut byte_budget)?;
-    assert_eq!(loaded_first.files.len(), 1);
+    assert_eq!(first.scan_top_level(&mut byte_budget)?.files.len(), 1);
     assert_eq!(byte_budget.bytes_read(), 31);
-
-    let byte_err = second_batch.scan_top_level(&mut byte_budget);
-    assert!(
-        byte_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("byte read limit")),
-        "expected shared invocation byte read limit error, got: {byte_err:?}"
-    );
+    assert_err_contains(second.scan_top_level(&mut byte_budget), "byte read limit");
     Ok(())
 }
 
@@ -116,7 +97,7 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
     let scratch = TempWorkspace::new("zero-ci-edge")?;
     scratch.write("norn.json", &manifest_json("edge-app", &["src"], true))?;
     scratch.write("src/app.ts", "export const x = 1\n")?;
-    let assert_fail_closed = |needle: &str| {
+    let assert_fail = |needle: &str| {
         let out = execute_check_source(&CheckSourceRequest {
             source: scratch.path(),
             context: None,
@@ -126,31 +107,28 @@ fn zero_ci_fails_closed_on_github_symlinks_and_non_dir_workflows() -> TestResult
             tool_root: None,
             boundary_root: None,
         });
-        assert_eq!(out.exit_code, 2);
-        assert_eq!(out.stdout, "");
+        assert_eq!((out.exit_code, out.stdout.as_str()), (2, ""));
         assert!(
             out.stderr.contains(needle),
-            "expected `{needle}` error, got: {}",
+            "expected `{needle}`: {}",
             out.stderr
         );
     };
-
     let decoy = TempWorkspace::new("zero-ci-decoy")?;
-    let github_path = scratch.path().join(".github");
-    symlink(decoy.path(), &github_path)?;
-    assert_fail_closed("symlink");
-    std::fs::remove_file(&github_path)?;
+    symlink(decoy.path(), scratch.path().join(".github"))?;
+    assert_fail("symlink");
+    std::fs::remove_file(scratch.path().join(".github"))?;
 
     scratch.write(".github/workflows", "not a directory\n")?;
-    assert_fail_closed("not a directory");
+    assert_fail("not a directory");
     std::fs::remove_file(scratch.path().join(".github/workflows"))?;
 
     symlink(decoy.path(), scratch.path().join(".github/workflows"))?;
-    assert_fail_closed("symlink");
+    assert_fail("symlink");
     std::fs::remove_dir_all(scratch.path().join(".github"))?;
 
     scratch.write(".github", "regular file masquerading as .github\n")?;
-    assert_fail_closed("not a directory");
+    assert_fail("not a directory");
     Ok(())
 }
 
@@ -160,23 +138,14 @@ fn zero_ci_ancestor_search_fails_closed_on_depth_limit_and_non_regular_manifest(
     let nested = scratch.path().join("a/b/c");
     std::fs::create_dir_all(&nested)?;
     let nested_dir = TrustedDir::open(&nested)?;
-
-    let depth_err = find_norn_app_root_from_dir_with_limit(&nested_dir, 1, None);
-    assert!(
-        depth_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("exceeded 1 levels")),
-        "expected depth-limit refusal, got: {depth_err:?}"
+    assert_err_contains(
+        find_norn_app_root_from_dir_with_limit(&nested_dir, 1, None),
+        "exceeded 1 levels",
     );
-
-    let dir_manifest = scratch.path().join("a/b/norn.json");
-    std::fs::create_dir_all(&dir_manifest)?;
-    let non_regular_err = find_norn_app_root_from_dir_with_limit(&nested_dir, 4, None);
-    assert!(
-        non_regular_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("not a regular file")),
-        "expected non-regular norn.json refusal, got: {non_regular_err:?}"
+    std::fs::create_dir_all(scratch.path().join("a/b/norn.json"))?;
+    assert_err_contains(
+        find_norn_app_root_from_dir_with_limit(&nested_dir, 4, None),
+        "not a regular file",
     );
     Ok(())
 }
@@ -189,53 +158,61 @@ fn bounded_json_writer_aborts_mid_serialization_before_exceeding_limit() {
         "artifactId": "demo.Large.entity",
         "payload": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
     });
-
-    let write_res = {
-        let mut writer = BoundedJsonWriter::new("test output", &mut buf, &mut budget);
-        super::fs_io::write_canonical_json_value(&mut writer, &oversized)
+    let res = {
+        let mut w = BoundedJsonWriter::new("test output", &mut buf, &mut budget);
+        super::fs_io::write_canonical_json_value(&mut w, &oversized)
     };
-    assert!(
-        write_res
-            .as_ref()
-            .is_err_and(|err| err.contains("output limit")),
-        "expected bounded writer overflow error, got: {write_res:?}"
-    );
-    assert!(
-        buf.len() <= 32,
-        "buffer must never exceed output budget cap, got {} bytes",
-        buf.len()
-    );
+    assert_err_contains(res, "output limit");
+    assert!(buf.len() <= 32, "buffer exceeded 32 bytes: {}", buf.len());
 
     let mut array_budget = InvocationBudget::with_limits(100, 100, 1024, 4096, 24);
     let mut array = BoundedJsonArray::new();
-    let array_err = array.push_value("test array", &oversized, &mut array_budget);
-    assert!(
-        array_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("output limit")),
-        "expected BoundedJsonArray overflow error, got: {array_err:?}"
+    assert_err_contains(
+        array.push_value("test array", &oversized, &mut array_budget),
+        "output limit",
     );
 }
 
 #[test]
-fn compile_rejects_file_source_and_unsupported_json_in_manifest() -> TestResult {
+fn compile_rejects_bad_manifest_sources_and_symlinks() -> TestResult {
     let ts_root = tools_norn_ts_root();
-
-    let bad_file_source = TempWorkspace::new("bad-file-source")?;
-    bad_file_source.write("src/product.ts", "export const x = 1\n")?;
-    bad_file_source.write(
-        "norn.json",
-        &manifest_json("bad-file-source", &["src/product.ts"], false),
-    )?;
-    assert_compile_refusal(bad_file_source.path(), Some(&ts_root), "not a directory");
+    let bad_file = TempWorkspace::new("bad-file-source")?;
+    bad_file.write("src/product.ts", "export const x = 1\n")?;
+    bad_file.write("norn.json", &manifest_json("f", &["src/product.ts"], false))?;
+    assert_compile_refusal(bad_file.path(), Some(&ts_root), "not a directory");
 
     let bad_json = TempWorkspace::new("bad-json-source")?;
     bad_json.write("definitions/core/junk.json", r#"{"hello":"world"}"#)?;
     bad_json.write(
         "norn.json",
-        &manifest_json("bad-json-source", &["definitions/core"], false),
+        &manifest_json("j", &["definitions/core"], false),
     )?;
     assert_compile_refusal(bad_json.path(), Some(&ts_root), "unsupported JSON source");
+
+    let junk_ws = TempWorkspace::new("hidden-junk")?;
+    junk_ws.write("src/.DS_Store", "junk\n")?;
+    junk_ws.write("norn.json", &manifest_json("hj", &["src"], false))?;
+    assert_compile_refusal(junk_ws.path(), None, "unsupported file");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = TempWorkspace::new("manifest-outside")?;
+        let target = outside.write("evil.ts", "export const x = 1\n")?;
+
+        let dir_sym = TempWorkspace::new("manifest-symlink")?;
+        symlink(outside.path(), dir_sym.path().join("src"))?;
+        dir_sym.write("norn.json", &manifest_json("es", &["src"], false))?;
+
+        let file_sym = TempWorkspace::new("hidden-symlink")?;
+        file_sym.write("src/ok.ts", "export const x = 1\n")?;
+        symlink(&target, file_sym.path().join("src/.hidden.ts"))?;
+        file_sym.write("norn.json", &manifest_json("hs", &["src"], false))?;
+
+        for ws in [&dir_sym, &file_sym] {
+            assert_compile_refusal(ws.path(), None, "symlink");
+        }
+    }
     Ok(())
 }
 
@@ -260,54 +237,14 @@ fn assert_compile_refusal(path: &Path, tool_root: Option<&Path>, needle: &str) {
     let out = execute_compile(&legacy_compile_args(path, tool_root));
     assert_eq!(
         out.exit_code, 2,
-        "expected refusal `{needle}`, got stdout={} stderr={}",
+        "expected `{needle}`: {} {}",
         out.stdout, out.stderr
     );
     assert!(
         out.stderr.contains(needle),
-        "expected `{needle}`, got: {}",
+        "expected `{needle}`: {}",
         out.stderr
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn norn_json_sources_refuse_symlink_and_parent_escape() -> TestResult {
-    use std::os::unix::fs::symlink;
-
-    let scratch = TempWorkspace::new("manifest-symlink")?;
-    let outside = TempWorkspace::new("manifest-outside")?;
-    outside.write("evil.ts", "export const x = 1\n")?;
-    symlink(outside.path(), scratch.path().join("src"))?;
-    scratch.write("norn.json", &manifest_json("escape-app", &["src"], false))?;
-    assert_compile_refusal(scratch.path(), None, "symlink");
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn manifest_source_dir_refuses_hidden_symlink_and_hidden_unsupported_file() -> TestResult {
-    use std::os::unix::fs::symlink;
-
-    let sym_ws = TempWorkspace::new("hidden-symlink")?;
-    let outside = TempWorkspace::new("hidden-outside")?;
-    let target = outside.write("evil.ts", "export const x = 1\n")?;
-    sym_ws.write("src/ok.ts", "export const x = 1\n")?;
-    symlink(&target, sym_ws.path().join("src/.hidden.ts"))?;
-    sym_ws.write(
-        "norn.json",
-        &manifest_json("hidden-sym-app", &["src"], false),
-    )?;
-    assert_compile_refusal(sym_ws.path(), None, "symlink");
-
-    let junk_ws = TempWorkspace::new("hidden-junk")?;
-    junk_ws.write("src/.DS_Store", "junk\n")?;
-    junk_ws.write(
-        "norn.json",
-        &manifest_json("hidden-junk-app", &["src"], false),
-    )?;
-    assert_compile_refusal(junk_ws.path(), None, "unsupported file");
-    Ok(())
 }
 
 #[test]
@@ -392,29 +329,19 @@ fn bounded_json_array_emits_canonical_json_with_sorted_keys_and_zero_norm() -> T
         "[{\"0\":0,\"2\":1,\"10\":1,\"01\":0,\"a\":1e+21,\"b\":{\"a\":1,\"z\":0}}]\n"
     );
 
-    let mut proto_budget = InvocationBudget::new();
-    let mut proto_array = BoundedJsonArray::new();
-    let proto_err =
-        proto_array.push_value("proto test", &json!({ "__proto__": 1 }), &mut proto_budget);
-    assert!(
-        proto_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("__proto__")),
-        "expected __proto__ refusal, got: {proto_err:?}"
-    );
-
-    let mut out_of_range_budget = InvocationBudget::new();
-    let mut out_of_range_array = BoundedJsonArray::new();
-    let out_of_range_err = out_of_range_array.push_value(
-        "out-of-range int test",
-        &json!({ "big": 9_007_199_254_740_993_u64 }),
-        &mut out_of_range_budget,
-    );
-    assert!(
-        out_of_range_err
-            .as_ref()
-            .is_err_and(|msg| msg.contains("safe integer")),
-        "expected safe integer refusal, got: {out_of_range_err:?}"
-    );
+    for (label, value, needle) in [
+        ("proto test", json!({ "__proto__": 1 }), "__proto__"),
+        (
+            "out-of-range int test",
+            json!({ "big": 9_007_199_254_740_993_u64 }),
+            "safe integer",
+        ),
+    ] {
+        let mut b = InvocationBudget::new();
+        assert_err_contains(
+            BoundedJsonArray::new().push_value(label, &value, &mut b),
+            needle,
+        );
+    }
     Ok(())
 }

@@ -1004,13 +1004,7 @@ impl RoleReads {
         self.granted(role, capability, object_type)
             && crate::reads::current(&self.reads).is_some_and(|reads| {
                 let subject = role_subject(role);
-                let caller = Caller {
-                    subject_id: subject.clone(),
-                    roles: vec![role.to_owned()],
-                    actor_kind: "user",
-                    role_table: self.table.version,
-                    accountable_person: None,
-                };
+                let caller = Caller::for_role(subject.clone(), role.to_owned(), self.table.version);
                 reads.unconditional(
                     &caller,
                     &collection_access_key(&self.key, &subject, capability, object_type),
@@ -1080,6 +1074,7 @@ mod caller_slot_tests {
             actor_kind: "user",
             role_table: "test",
             accountable_person: Some(subject.to_owned()),
+            attributes: std::collections::BTreeMap::new(),
         }
     }
 
