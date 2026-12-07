@@ -359,7 +359,7 @@ impl<E: ForkEngine> CellStore<E> {
 }
 
 #[cfg(feature = "native")]
-impl CellStore<crate::NativeEngine> {
+impl CellStore<crate::engine::NativeEngine> {
     /// Copy this committed store to a standalone SQLite snapshot file at `dest`.
     ///
     /// # Errors
