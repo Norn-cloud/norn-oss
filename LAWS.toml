@@ -158,6 +158,18 @@ sm_deadlocked(M, S) :- sm_reachable(M, S), !sm_terminal(M, S), !sm_has_exit(M, S
 """
 
 [[datalog_law]]
+id = "outbox-write-boundary"
+rule = "datalog-outbox-write-boundary"
+predicate = "unauthorized_outbox_write"
+statement = "Only the designated outbox projection writers and explicit queue backfill migration may execute SQL writes against _norn_outbox."
+program = """
+allowed_outbox_writer("crates/norn-cell/src/write.rs").
+allowed_outbox_writer("crates/norn-cell/src/outbox_generations.rs").
+allowed_outbox_writer("crates/norn-cell/src/engine_release.rs").
+unauthorized_outbox_write(File) :- outbox_sql_write(File), !allowed_outbox_writer(File).
+"""
+
+[[datalog_law]]
 id = "no-ambient-env"
 rule = "datalog-ambient-env"
 predicate = "unauthorized_env_read"

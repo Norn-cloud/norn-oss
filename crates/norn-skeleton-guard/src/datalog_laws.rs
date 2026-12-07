@@ -457,6 +457,42 @@ fn extract_state_machines_from_file(
     Ok(())
 }
 
+fn is_outbox_sql_write(lit: &str) -> bool {
+    let targets_outbox = lit.contains("_norn_outbox") || lit.contains("{OUTBOX}");
+    if !targets_outbox {
+        return false;
+    }
+    let upper = lit.to_ascii_uppercase();
+    upper.contains("UPDATE ") || upper.contains("INSERT ") || upper.contains("DELETE ")
+}
+
+struct OutboxSqlVisitor {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for OutboxSqlVisitor {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !self.found && node_is_production(item) {
+            visit::visit_item(self, item);
+        }
+    }
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        if !self.found && is_outbox_sql_write(&node.value()) {
+            self.found = true;
+        }
+    }
+}
+
+fn has_outbox_sql_write(rel_path: &str, source: &str) -> Result<bool, String> {
+    if !source.contains("_norn_outbox") && !source.contains("{OUTBOX}") {
+        return Ok(false);
+    }
+    let file = syn::parse_file(source).map_err(|err| format!("parse {rel_path}: {err}"))?;
+    let mut visitor = OutboxSqlVisitor { found: false };
+    visitor.visit_file(&file);
+    Ok(visitor.found)
+}
+
 struct AmbientEnvVisitor {
     found: bool,
 }
@@ -503,6 +539,7 @@ fn has_ambient_env_read(rel_path: &str, source: &str) -> Result<bool, String> {
 #[derive(Default)]
 struct FileScanResult {
     sm_sources: Vec<(String, String)>,
+    outbox_sql_writes: Vec<String>,
     ambient_env: Vec<String>,
     used_deps: BTreeSet<(String, String)>,
 }
@@ -538,6 +575,9 @@ fn scan_source_file(
     {
         if source.contains("fn is_terminal") {
             out.sm_sources.push((rel_str.to_owned(), source.clone()));
+        }
+        if has_outbox_sql_write(rel_str, &source)? {
+            out.outbox_sql_writes.push(rel_str.to_owned());
         }
         if has_ambient_env_read(rel_str, &source)? {
             out.ambient_env.push(rel_str.to_owned());
@@ -604,6 +644,9 @@ fn load_source_facts(
         for (rel_str, source) in chunk.sm_sources {
             extract_state_machines_from_file(&rel_str, &source, storage)?;
         }
+        for file in chunk.outbox_sql_writes {
+            storage.insert("outbox_sql_write", vec![Value::string(file.as_str())]);
+        }
         for file in chunk.ambient_env {
             storage.insert("ambient_env_read", vec![Value::string(file.as_str())]);
         }
@@ -635,6 +678,7 @@ fn leak_rule_name(rule: &str) -> &'static str {
         "datalog-undeclared-dep" => "datalog-undeclared-dep",
         "datalog-sm-unreachable" => "datalog-sm-unreachable",
         "datalog-sm-deadlock" => "datalog-sm-deadlock",
+        "datalog-outbox-write-boundary" => "datalog-outbox-write-boundary",
         "datalog-ambient-env" => "datalog-ambient-env",
         "datalog-unused-dep" => "datalog-unused-dep",
         _ => "datalog-law-violation",
