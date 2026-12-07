@@ -138,14 +138,10 @@ fn required_surface_boundary_files_are_enforced() {
 
 #[test]
 fn guard_detects_raw_json_bytes() {
-    let cases: [(&str, &[&str]); 7] = [
+    for (src, exp) in [
         (
-            r"
-            use serde_json::{to_writer, Value};
-            fn a(v: &Value) -> Vec<u8> { serde_json::to_vec(v).unwrap() }
-            fn b(v: &Value) -> String { serde_json::to_string(v).unwrap() }
-            ",
-            &["serde_json::to_writer", "serde_json::to_vec"],
+            "use serde_json::{to_writer, Value}; fn a(v: &Value) -> Vec<u8> { serde_json::to_vec(v).unwrap() } fn b(v: &Value) -> String { serde_json::to_string(v).unwrap() }",
+            &["serde_json::to_writer", "serde_json::to_vec"][..],
         ),
         (
             "use serde_json as json; fn a() { json::to_vec(&1); }",
@@ -171,10 +167,8 @@ fn guard_detects_raw_json_bytes() {
             "fn a() { let my_serde_json = 1; my_serde_json::to_vec_x(); serde_json::to_string(&1); }",
             &[],
         ),
-    ];
-    for (source, expected) in cases {
-        let found = raw_json_byte_calls(source).expect("parses");
-        assert_eq!(found, expected, "{source}");
+    ] {
+        assert_eq!(raw_json_byte_calls(src).expect("parses"), exp, "{src}");
     }
 }
 
@@ -193,7 +187,29 @@ fn assert_dep_ok(from: &str, to: &str) {
 }
 
 #[test]
-fn guard_detects_ring_inversion_host_and_single_owner_rules() {
+fn guard_enforces_dependency_graph_edges() {
+    for (from, to) in [
+        ("norn-expr", "zen-expression"),
+        ("norn-decisions", "zen-engine"),
+        ("norn-decisions", "serde"),
+        ("norn-decisions", "thiserror"),
+        ("norn-decisions", "norn-expr"),
+        ("norn-kernel", "norn-decisions"),
+        ("norn-authz", "cedar-policy"),
+        ("norn-checker", "norn-datalog"),
+        ("norn-authz", "cedar-policy-symcc"),
+        ("norn-ir", "schemars"),
+        ("norn-canonical", "serde"),
+        ("norn-canonical", "serde_json"),
+        ("norn-canonical", "sha2"),
+        ("norn-canonical", "unicode-normalization"),
+        ("norn-kernel", "serde"),
+        ("norn-kernel", "thiserror"),
+        ("norn-cli", "itertools"),
+        ("zen-engine", "zen-expression"),
+    ] {
+        assert_dep_ok(from, to);
+    }
     for (from, to, rule) in [
         ("norn-kernel", "norn-cell", "norn-edge"),
         ("norn-kernel", "tokio", "ring0-host"),
@@ -204,6 +220,24 @@ fn guard_detects_ring_inversion_host_and_single_owner_rules() {
         ("norn-api", "worker", "single-owner"),
         ("norn-kernel", "worker", "single-owner"),
         ("norn-kernel", "worker", "ring0-unlisted"),
+        ("norn-expr", "serde", "ring0-unlisted"),
+        ("norn-decisions", "serde_json", "ring0-unlisted"),
+        ("norn-kernel", "zen-engine", "single-owner"),
+        ("norn-checker", "rhai", "ring0-evaluator"),
+        ("norn-kernel", "cedar-policy", "single-owner"),
+        ("norn-api", "norn-datalog", "norn-edge"),
+        ("norn-datalog", "norn-checker", "norn-edge"),
+        ("norn-datalog", "norn-kernel", "norn-edge"),
+        ("norn-datalog", "norn-cell", "norn-edge"),
+        ("norn-datalog", "norn-api", "norn-edge"),
+        ("norn-datalog", "tokio", "ring0-host"),
+        ("norn-kernel", "cedar-policy-symcc", "single-owner"),
+        ("norn-checker", "cedar-policy-symcc", "single-owner"),
+        ("norn-cli", "cedar-policy-symcc", "single-owner"),
+        ("norn-cell", "cedar-policy-symcc", "single-owner"),
+        ("zen-engine", "norn-ir", "norn-edge"),
+        ("zen-engine", "zen-schema-resolvers", "zen-profile"),
+        ("norn-kernel", "zen-expression", "single-owner"),
     ] {
         assert_dep_rule(from, to, rule);
     }
@@ -222,173 +256,104 @@ fn assert_native_diagnostic(metadata: &Metadata, fragments: &[&str]) {
 }
 
 #[test]
-fn guard_enforces_norn_cell_native_dependencies_are_optional_normal_dependencies() {
+fn guard_enforces_norn_cell_native_feature() {
     let base = metadata();
     assert_eq!(check_dependencies(&base), []);
     for (field, value) in [("optional", json!(false)), ("kind", json!("build"))] {
-        let edited = edit_dependency(&base, "norn-cell", "rusqlite", |sqlite| {
-            sqlite[field] = value;
-        });
+        let edited = edit_dependency(&base, "norn-cell", "rusqlite", |s| s[field] = value);
         assert_native_diagnostic(&edited, &["rusqlite", "optional normal"]);
     }
+    assert_native_diagnostic(
+        &edit_package(&base, "norn-cell", |p| p["features"]["default"] = json!([])),
+        &["default ="],
+    );
+    assert_native_diagnostic(
+        &edit_package(&base, "norn-cell", |p| {
+            p["features"]["native"]
+                .as_array_mut()
+                .expect("native")
+                .retain(|f| f != "dep:object_store");
+        }),
+        &["object_store"],
+    );
+    assert_native_diagnostic(
+        &edit_package(&base, "norn-cell", |p| {
+            p["features"]["portable"] = json!(["dep:tempfile"]);
+        }),
+        &["portable", "tempfile"],
+    );
 }
 
 #[test]
-fn guard_enforces_norn_cell_native_is_default_and_only_native_exposure() {
-    let base = metadata();
-    let wrong_default = edit_package(&base, "norn-cell", |pkg| {
-        pkg["features"]["default"] = json!([]);
-    });
-    assert_native_diagnostic(&wrong_default, &["default ="]);
-    let missing_dependency = edit_package(&base, "norn-cell", |pkg| {
-        pkg["features"]["native"]
-            .as_array_mut()
-            .expect("native feature")
-            .retain(|feature| feature != "dep:object_store");
-    });
-    assert_native_diagnostic(&missing_dependency, &["object_store"]);
-    let leak = edit_package(&base, "norn-cell", |pkg| {
-        pkg["features"]["portable"] = json!(["dep:tempfile"]);
-    });
-    assert_native_diagnostic(&leak, &["portable", "tempfile"]);
-}
-
-#[test]
-fn guard_refuses_temporal_clock_and_locale_features() {
+fn guard_enforces_temporal_and_timezone_features() {
     let base = metadata();
     assert_eq!(check_dependencies(&base), []);
-    let cases: [(bool, &[&str]); 4] = [
-        (true, &["std"]),
+    for (defaults, features) in [
+        (true, &["std"][..]),
         (false, &["std", "tz-system"]),
         (false, &["std", "tzdb-zoneinfo"]),
         (false, &["std", "tzdb-bundle-always"]),
-    ];
-    for (defaults, features) in cases {
-        let changed = edit_dependency(&base, "norn-expr", "jiff", |dependency| {
-            dependency["uses_default_features"] = json!(defaults);
-            dependency["features"] = json!(features);
-        });
-        let violations = check_dependencies(&changed);
-        assert!(
-            rules_of(&violations).contains(&"norn-expr-temporal-features"),
-            "{features:?}: {}",
-            render(&violations)
-        );
-    }
-}
-
-#[test]
-fn guard_requires_pinned_std_only_timezone_reader() {
-    let base = metadata();
-    assert_eq!(check_dependencies(&base), []);
-    for (field, value, rule) in [
-        (
-            "uses_default_features",
-            json!(true),
-            "norn-expr-temporal-features",
-        ),
-        (
-            "features",
-            json!(["std", "serde"]),
-            "norn-expr-temporal-features",
-        ),
-        ("req", json!("^0.2.37"), "norn-expr-timezone-features"),
+        (false, &["std", "serde"]),
     ] {
-        let edited = edit_dependency(&base, "norn-expr", "jiff", |dep| dep[field] = value);
-        assert!(
-            rules_of(&check_dependencies(&edited)).contains(&rule),
-            "{field}"
-        );
+        let changed = edit_dependency(&base, "norn-expr", "jiff", |d| {
+            d["uses_default_features"] = json!(defaults);
+            d["features"] = json!(features);
+        });
+        assert!(rules_of(&check_dependencies(&changed)).contains(&"norn-expr-temporal-features"));
     }
+    let edited = edit_dependency(&base, "norn-expr", "jiff", |d| d["req"] = json!("^0.2.37"));
+    assert!(rules_of(&check_dependencies(&edited)).contains(&"norn-expr-timezone-features"));
     for consumer in ["norn-expr", "zen-expression"] {
-        let violations = check_dependencies(&with_dep(consumer, "jiff-tzdb"));
-        assert!(
-            rules_of(&violations).contains(&"norn-expr-timezone-features"),
-            "{consumer}: {}",
-            render(&violations)
-        );
+        assert_dep_rule(consumer, "jiff-tzdb", "norn-expr-timezone-features");
     }
 }
 
 #[test]
-fn guard_detects_corrupted_tzdb_bundle_structure() -> Result<(), Box<dyn std::error::Error>> {
+fn guard_detects_corrupted_tzdb_bundle_structure() -> FixtureResult {
     use norn_skeleton_guard::tzdb_pin::{PINNED_TZDB_BUNDLES, validate_bundle_structure};
 
-    let root = workspace_root();
     let pin = *PINNED_TZDB_BUNDLES.first().ok_or("missing 2025b pin")?;
-    let good_bytes = std::fs::read(root.join(pin.path))?;
+    let good = std::fs::read(workspace_root().join(pin.path))?;
     assert_eq!(
-        validate_bundle_structure(&good_bytes, pin.release, pin.zone_count),
+        validate_bundle_structure(&good, pin.release, pin.zone_count),
         Ok(())
     );
-
-    let mut bad_magic = good_bytes.clone();
-    *bad_magic.first_mut().ok_or("missing byte 0")? = b'X';
+    let mut bad_magic = good.clone();
+    *bad_magic.first_mut().ok_or("byte 0")? = b'X';
     for (bytes, release, count, reason) in [
         (bad_magic.as_slice(), pin.release, pin.zone_count, "magic"),
-        (
-            good_bytes.as_slice(),
-            "2099z",
-            pin.zone_count,
-            "embedded release",
-        ),
-        (
-            good_bytes.as_slice(),
-            pin.release,
-            598,
-            "expected 598 zones",
-        ),
+        (good.as_slice(), "2099z", pin.zone_count, "embedded release"),
+        (good.as_slice(), pin.release, 598, "expected 598 zones"),
     ] {
         assert!(
-            validate_bundle_structure(bytes, release, count).is_err_and(|e| e.contains(reason)),
-            "{reason}"
+            validate_bundle_structure(bytes, release, count).is_err_and(|e| e.contains(reason))
         );
     }
-
-    let mut factory_bundle = b"NTZDB01\0".to_vec();
-    factory_bundle.extend([5_u8, 0, 0, 0]);
-    factory_bundle.extend([1_u32, 7, 44].into_iter().flat_map(u32::to_le_bytes));
-    factory_bundle.extend_from_slice(b"2025b");
-    factory_bundle.extend([0_u32, 7, 0, 44].into_iter().flat_map(u32::to_le_bytes));
-    let mut tzif_44 = b"TZif2\0".to_vec();
-    tzif_44.resize(44, 0);
-    factory_bundle.extend_from_slice(b"Factory");
-    factory_bundle.extend_from_slice(&tzif_44);
-    assert!(
-        validate_bundle_structure(&factory_bundle, "2025b", 1)
-            .is_err_and(|e| e.contains("Factory"))
-    );
+    let mut factory = b"NTZDB01\0\x05\0\0\0".to_vec();
+    factory.extend([1_u32, 7, 44].into_iter().flat_map(u32::to_le_bytes));
+    factory.extend_from_slice(b"2025b");
+    factory.extend([0_u32, 7, 0, 44].into_iter().flat_map(u32::to_le_bytes));
+    factory.extend_from_slice(b"FactoryTZif2\0");
+    factory.resize(factory.len() + 38, 0);
+    assert!(validate_bundle_structure(&factory, "2025b", 1).is_err_and(|e| e.contains("Factory")));
     Ok(())
 }
 
 fn tzdb_rust_constants(sha: [&str; 2], paths: [&str; 2]) -> String {
-    let [sha25, sha26] = sha;
-    let [inc25, inc26] = paths;
+    let ([s25, s26], [i25, i26]) = (sha, paths);
     format!(
-        r#"
-        pub const TZDB_RELEASE_2025B: &str = "2025b";
-        pub const TZDB_RELEASE_2026C: &str = "2026c";
-        pub const TZDB_SHA256_2025B: &str = "{sha25}";
-        pub const TZDB_SHA256_2026C: &str = "{sha26}";
-        const BUILTIN_2025B_BYTES: &[u8] = include_bytes!("{inc25}");
-        const BUILTIN_2026C_BYTES: &[u8] = include_bytes!("{inc26}");
-        struct TzdbBundle;
-    "#
+        "pub const TZDB_RELEASE_2025B: &str = \"2025b\"; pub const TZDB_RELEASE_2026C: &str = \"2026c\";\n\
+         pub const TZDB_SHA256_2025B: &str = \"{s25}\"; pub const TZDB_SHA256_2026C: &str = \"{s26}\";\n\
+         const BUILTIN_2025B_BYTES: &[u8] = include_bytes!(\"{i25}\"); const BUILTIN_2026C_BYTES: &[u8] = include_bytes!(\"{i26}\");\n\
+         struct TzdbBundle;"
     )
 }
 
-fn tzdb_rust_impl(target: &str, releases: [&str; 2], decoy: &str) -> String {
-    let [first, second] = releases;
-    let loader = |release: &str, data: &str, before_init: &str| {
-        let data = data.to_ascii_uppercase();
+fn tzdb_rust_impl(target: &str, [first, second]: [&str; 2], decoy: &str) -> String {
+    let loader = |rel: &str, data: &str, pre: &str| {
+        let d = data.to_ascii_uppercase();
         format!(
-            r"
-            pub fn v{release}() -> &'static Self {{
-                {before_init}
-                static BUNDLE: OnceLock<TzdbBundle> = OnceLock::new();
-                BUNDLE.get_or_init(|| Self::from_bytes_verified(BUILTIN_{data}_BYTES, TZDB_SHA256_{data}).unwrap_or_else(|_| Self::fail_closed_empty()))
-            }}
-        "
+            "pub fn v{rel}() -> &'static Self {{ {pre} static B: OnceLock<TzdbBundle> = OnceLock::new(); B.get_or_init(|| Self::from_bytes_verified(BUILTIN_{d}_BYTES, TZDB_SHA256_{d}).unwrap_or_else(|_| Self::fail_closed_empty())) }}"
         )
     };
     format!(
@@ -412,9 +377,8 @@ impl TzdbFixture {
         std::fs::create_dir_all(rust.parent().ok_or("rust parent")?)?;
         Ok(Self { dir, rust })
     }
-
-    fn write_and_check(&self, source: &str) -> FixtureResult<Vec<Violation>> {
-        std::fs::write(&self.rust, source)?;
+    fn write_and_check(&self, src: &str) -> FixtureResult<Vec<Violation>> {
+        std::fs::write(&self.rust, src)?;
         Ok(check_tzdb_bundles_against(
             self.dir.path(),
             PINNED_TZDB_BUNDLES,
@@ -432,86 +396,74 @@ fn guard_detects_tzdb_digest_source_and_swapped_rust_pins() -> FixtureResult {
         *last ^= 0xff;
     }
     let fixture = TzdbFixture::new()?;
-    let bundle_dest = fixture.dir.path().join(pin.path);
-    std::fs::create_dir_all(bundle_dest.parent().ok_or("bundle parent")?)?;
-    std::fs::write(&bundle_dest, &tampered)?;
-
-    let source_dest = fixture.dir.path().join(pin.source_json);
-    std::fs::create_dir_all(source_dest.parent().ok_or("source parent")?)?;
+    let bdest = fixture.dir.path().join(pin.path);
+    std::fs::create_dir_all(bdest.parent().ok_or("bundle parent")?)?;
+    std::fs::write(&bdest, &tampered)?;
+    let sdest = fixture.dir.path().join(pin.source_json);
+    std::fs::create_dir_all(sdest.parent().ok_or("source parent")?)?;
     std::fs::write(
-        &source_dest,
+        &sdest,
         r#"{"releaseId":"2025b","crateVersion":"0.1.9","crateSha256":"bad","files":[]}"#,
     )?;
     std::fs::write(&fixture.rust, format!("// {}\n", pin.sha256))?;
-    let violations = check_tzdb_bundles_against(fixture.dir.path(), &[*pin]);
-    let rules = rules_of(&violations);
+    let rules = rules_of(&check_tzdb_bundles_against(fixture.dir.path(), &[*pin]));
     for rule in ["tzdb-bundle-digest", "tzdb-source-pin", "tzdb-rust-pin"] {
-        assert!(rules.contains(&rule), "{rule}: {}", render(&violations));
+        assert!(rules.contains(&rule));
     }
-
     let good_impl = tzdb_rust_impl("TzdbBundle", ["2025b", "2026c"], "");
-    for (name, sha, paths) in [
+    for (sha, paths) in [
         (
-            "SHA-256 constants",
             [pin_26.sha256, pin.sha256],
             [pin.include_rel_path, pin_26.include_rel_path],
         ),
         (
-            "include paths",
             [pin.sha256, pin_26.sha256],
             [pin_26.include_rel_path, pin.include_rel_path],
         ),
     ] {
-        let src = tzdb_rust_constants(sha, paths) + &good_impl;
-        let violations = fixture.write_and_check(&src)?;
         assert!(
-            rules_of(&violations).contains(&"tzdb-rust-pin"),
-            "swapped {name}: {}",
-            render(&violations)
+            rules_of(&fixture.write_and_check(&(tzdb_rust_constants(sha, paths) + &good_impl))?)
+                .contains(&"tzdb-rust-pin")
         );
     }
     Ok(())
 }
 
-fn pinned_tzdb_constants() -> FixtureResult<String> {
-    let [pin, pin_26, ..] = PINNED_TZDB_BUNDLES else {
-        return Err("expected both TZDB pins".into());
-    };
-    Ok(tzdb_rust_constants(
-        [pin.sha256, pin_26.sha256],
-        [pin.include_rel_path, pin_26.include_rel_path],
-    ))
-}
-
 #[test]
 fn guard_checks_tzdb_loader_binding_and_constants() -> FixtureResult {
     let fixture = TzdbFixture::new()?;
-    let constants = pinned_tzdb_constants()?;
+    let [pin, pin_26, ..] = PINNED_TZDB_BUNDLES else {
+        return Err("expected both TZDB pins".into());
+    };
+    let constants = tzdb_rust_constants(
+        [pin.sha256, pin_26.sha256],
+        [pin.include_rel_path, pin_26.include_rel_path],
+    );
     let decoy = "let _ = Self::from_bytes_verified(BUILTIN_2025B_BYTES, TZDB_SHA256_2025B);";
     let inherent = tzdb_rust_impl("TzdbBundle", ["2025b", "2026c"], "");
-    let qualified = "crate::tzdb::TzdbBundle";
-    let correct = tzdb_rust_impl(qualified, ["2025b", "2026c"], "");
-    let wrong = tzdb_rust_impl(qualified, ["2025b", "2025b"], "");
-    let gated_constant = constants.replace(
+    let correct = tzdb_rust_impl("crate::tzdb::TzdbBundle", ["2025b", "2026c"], "");
+    let wrong = tzdb_rust_impl("crate::tzdb::TzdbBundle", ["2025b", "2025b"], "");
+    let gated = constants.replace(
         "pub const TZDB_SHA256_2025B",
         "#[cfg(any())] pub const TZDB_SHA256_2025B",
     );
-    let decoy_statement = tzdb_rust_impl("TzdbBundle", ["2026c", "2026c"], decoy);
-    let other_impl = tzdb_rust_impl("DecoyBundle", ["2025b", "2026c"], "");
     for source in [
-        format!("{constants}{decoy_statement}"),
-        format!("{constants}{other_impl}"),
+        format!(
+            "{constants}{}",
+            tzdb_rust_impl("TzdbBundle", ["2026c", "2026c"], decoy)
+        ),
+        format!(
+            "{constants}{}",
+            tzdb_rust_impl("DecoyBundle", ["2025b", "2026c"], "")
+        ),
         format!("{constants} #[cfg(any())] {inherent} {wrong}"),
-        format!("{gated_constant}{correct}"),
+        format!("{gated}{correct}"),
     ] {
-        let v = fixture.write_and_check(&source)?;
-        assert!(rules_of(&v).contains(&"tzdb-rust-pin"), "{}", render(&v));
+        assert!(rules_of(&fixture.write_and_check(&source)?).contains(&"tzdb-rust-pin"));
     }
-    let valid = fixture.write_and_check(&format!("{constants}{correct}"))?;
     assert!(
-        !rules_of(&valid).contains(&"tzdb-rust-pin"),
-        "{}",
-        render(&valid)
+        !rules_of(&fixture.write_and_check(&format!("{constants}{correct}"))?)
+            .contains(&"tzdb-rust-pin")
     );
     let invalid = fixture.write_and_check(&format!("{constants}{wrong}"))?;
     let pins: Vec<_> = invalid
@@ -536,30 +488,6 @@ fn guard_checks_tzdb_loader_binding_and_constants() -> FixtureResult {
 }
 
 #[test]
-fn guard_enforces_expr_and_decisions_only_lists() {
-    for (from, to) in [
-        ("norn-expr", "zen-expression"),
-        ("norn-decisions", "zen-engine"),
-        ("norn-decisions", "serde"),
-        ("norn-decisions", "thiserror"),
-        ("norn-decisions", "norn-expr"),
-        ("norn-kernel", "norn-decisions"),
-        ("norn-authz", "cedar-policy"),
-    ] {
-        assert_dep_ok(from, to);
-    }
-    for (from, to, rule) in [
-        ("norn-expr", "serde", "ring0-unlisted"),
-        ("norn-decisions", "serde_json", "ring0-unlisted"),
-        ("norn-kernel", "zen-engine", "single-owner"),
-        ("norn-checker", "rhai", "ring0-evaluator"),
-        ("norn-kernel", "cedar-policy", "single-owner"),
-    ] {
-        assert_dep_rule(from, to, rule);
-    }
-}
-
-#[test]
 fn guard_detects_unlisted_ring0_third_party_dependency() {
     for (krate, dep) in [
         ("norn-kernel", "serde_json"),
@@ -576,18 +504,6 @@ fn guard_detects_unlisted_ring0_third_party_dependency() {
                 render(&v)
             );
         }
-    }
-    for (krate, dep) in [
-        ("norn-ir", "schemars"),
-        ("norn-canonical", "serde"),
-        ("norn-canonical", "serde_json"),
-        ("norn-canonical", "sha2"),
-        ("norn-canonical", "unicode-normalization"),
-        ("norn-kernel", "serde"),
-        ("norn-kernel", "thiserror"),
-        ("norn-cli", "itertools"),
-    ] {
-        assert_dep_ok(krate, dep);
     }
 }
 
@@ -658,18 +574,13 @@ fn edit_package(
     serde_json::from_value(value).expect("deserialize")
 }
 
-/// (c) Only the vendored path crate is admitted: the fork at its former tag
-/// or any other ref, upstream, crates.io, a path dependency elsewhere, a
-/// sibling crate's vendored directory, or a git source carrying the right
-/// path is rejected.
 #[test]
-fn zen_pin_manifest_source_is_vendored_path() {
+fn zen_pin_manifest_source_and_profile_are_enforced() {
     let good = with_dep("norn-expr", "zen-expression");
-    let v = check_dependencies(&good);
-    assert_eq!(v, [], "{}", render(&v));
+    assert_eq!(check_dependencies(&good), []);
     let pin = zen_pin();
     let root = metadata().workspace_root.into_std_path_buf();
-    let engine_dir = vendored_dir("zen-engine").expect("zen-engine is vendored");
+    let engine_dir = vendored_dir("zen-engine").expect("zen-engine");
     let elsewhere = root
         .join(format!("{}-copy", pin.vendor_path))
         .join(&pin.crates["zen-expression"])
@@ -680,26 +591,20 @@ fn zen_pin_manifest_source_is_vendored_path() {
         .join("vendor/zen/core/expression")
         .display()
         .to_string();
-    let git_sources = [
-        Some(CRATES_IO),
-        Some(FORK_TAG_SOURCE),
-        Some("git+https://example.invalid/zen-fork.git?tag=norn-v2.0.1-11"),
-        Some("git+https://example.invalid/zen-fork"),
-        Some("git+https://example.invalid/zen-fork?branch=norn/v2.0.1"),
-        Some("git+https://example.invalid/zen-fork?rev=1f6f794aa1d5270cfa84e561b5b3315bc5aacab6"),
-        Some("git+https://example.invalid/zen-fork?tag=norn-v2.0.1-12"),
-        Some("git+https://github.com/gorules/zen?tag=zen-engine-v2.0.1"),
-    ];
-    for bad in git_sources {
-        let v = check_dependencies(&with_dep_as("norn-expr", "zen-expression", None, bad));
-        assert_eq!(rules_of(&v), ["zen-source"], "{bad:?}: {}", render(&v));
-        let pathless = edit_injected(
-            &with_dep_as("norn-expr", "zen-expression", None, bad),
-            "norn-expr",
-            |dep| dep["path"] = Value::Null,
-        );
-        let v = check_dependencies(&pathless);
-        assert_eq!(rules_of(&v), ["zen-source"], "{bad:?}: {}", render(&v));
+    for bad in [
+        CRATES_IO,
+        FORK_TAG_SOURCE,
+        "git+https://example.invalid/zen-fork.git?tag=norn-v2.0.1-11",
+        "git+https://example.invalid/zen-fork",
+        "git+https://example.invalid/zen-fork?branch=norn/v2.0.1",
+        "git+https://example.invalid/zen-fork?rev=1f6f794aa1d5270cfa84e561b5b3315bc5aacab6",
+        "git+https://example.invalid/zen-fork?tag=norn-v2.0.1-12",
+        "git+https://github.com/gorules/zen?tag=zen-engine-v2.0.1",
+    ] {
+        let with_src = with_dep_as("norn-expr", "zen-expression", None, Some(bad));
+        assert_eq!(rules_of(&check_dependencies(&with_src)), ["zen-source"]);
+        let pathless = edit_injected(&with_src, "norn-expr", |d| d["path"] = Value::Null);
+        assert_eq!(rules_of(&check_dependencies(&pathless)), ["zen-source"]);
     }
     for bad_path in [
         Value::Null,
@@ -708,57 +613,39 @@ fn zen_pin_manifest_source_is_vendored_path() {
         json!(nested),
         json!(engine_dir),
     ] {
-        let metadata = edit_injected(&good, "norn-expr", |dep| {
-            dep["path"] = bad_path.clone();
-        });
-        let v = check_dependencies(&metadata);
-        assert_eq!(rules_of(&v), ["zen-source"], "{bad_path}: {}", render(&v));
+        let m = edit_injected(&good, "norn-expr", |d| d["path"] = bad_path.clone());
+        assert_eq!(rules_of(&check_dependencies(&m)), ["zen-source"]);
     }
-}
-
-/// (a) A direct zen dependency may not turn upstream defaults back on or
-/// enable any feature outside the Norn profile (e.g. `regex-deprecated`),
-/// even when every required profile feature is still present; a `zen-*`
-/// package outside the profile is rejected outright.
-#[test]
-fn zen_pin_rejects_features_outside_profile() {
-    let base = with_dep("norn-expr", "zen-expression");
-    assert_eq!(check_dependencies(&base), []);
     for extra in [
         "regex-deprecated",
         "runtime-rng",
         "arbitrary_precision",
         "js",
     ] {
-        let metadata = edit_injected(&base, "norn-expr", |dep| {
-            dep["features"]
+        let m = edit_injected(&good, "norn-expr", |d| {
+            d["features"]
                 .as_array_mut()
                 .expect("features")
                 .push(json!(extra));
         });
-        let v = check_dependencies(&metadata);
-        assert_eq!(rules_of(&v), ["zen-profile"], "{extra}: {}", render(&v));
-        assert!(v[0].message.contains(extra), "{}", render(&v));
+        let v = check_dependencies(&m);
+        assert_eq!(rules_of(&v), ["zen-profile"]);
+        assert!(v[0].message.contains(extra));
     }
-    let defaults_on = edit_injected(&base, "norn-expr", |dep| {
-        dep["uses_default_features"] = json!(true);
+    let defaults_on = edit_injected(&good, "norn-expr", |d| {
+        d["uses_default_features"] = json!(true);
     });
-    let v = check_dependencies(&defaults_on);
-    assert_eq!(rules_of(&v), ["zen-profile"], "{}", render(&v));
+    assert_eq!(rules_of(&check_dependencies(&defaults_on)), ["zen-profile"]);
     for folded in [
         "metering",
         "strict-errors",
         "deterministic-maps",
         "regex-lite",
     ] {
-        let metadata = edit_injected(&base, "norn-expr", |dep| {
-            dep["features"] = json!([folded]);
-        });
-        let v = check_dependencies(&metadata);
-        assert_eq!(rules_of(&v), ["zen-profile"], "{folded}: {}", render(&v));
+        let m = edit_injected(&good, "norn-expr", |d| d["features"] = json!([folded]));
+        assert_eq!(rules_of(&check_dependencies(&m)), ["zen-profile"]);
     }
-    let v = check_dependencies(&with_dep("norn-decisions", "zen-schema-resolvers"));
-    assert!(rules_of(&v).contains(&"zen-profile"), "{}", render(&v));
+    assert_dep_rule("norn-decisions", "zen-schema-resolvers", "zen-profile");
 }
 
 const LOCK_HEAD: &str = "version = 4\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
@@ -768,59 +655,51 @@ fn lock_with(name: &str, source: Option<&str>) -> String {
     format!("{LOCK_HEAD}\n[[package]]\nname = \"{name}\"\nversion = \"2.0.1\"\n{source}")
 }
 
-/// (b) + (c) on the lockfile: every `zen-*` package must be a path package
-/// (vendored): the former fork tag at its commit, another commit or tag, a
-/// branch, or crates.io is rejected.
 #[test]
 fn zen_pin_lock_requires_vendored_path_packages() {
     let pin = zen_pin();
-    let v = check_zen_lock(&lock_with("zen-expression", None), &pin).expect("parse");
-    assert_eq!(v, [], "{}", render(&v));
-    let fork_commit = format!("{FORK_TAG_SOURCE}#{}", pin.commit);
-    let other_commit = format!("{FORK_TAG_SOURCE}#{}", "0".repeat(40));
-    let other_tag = format!(
-        "git+{}?tag=norn-v2.0.1-5#1d1aca0e5f30538ef9111f64a9ccf5b8f897b7ad",
-        pin.repository
+    assert_eq!(
+        check_zen_lock(&lock_with("zen-expression", None), &pin).expect("parse"),
+        []
     );
-    let branch = format!("git+{}?branch=norn/v2.0.1#{}", pin.repository, pin.commit);
-    let upstream = format!(
-        "git+https://github.com/{}?tag={}#{}",
-        pin.upstream_repository, pin.upstream_base_tag, pin.upstream_base_commit
-    );
-    for bad in [
-        fork_commit.as_str(),
-        FORK_TAG_SOURCE,
-        other_commit.as_str(),
-        other_tag.as_str(),
-        branch.as_str(),
-        upstream.as_str(),
-        CRATES_IO,
-    ] {
-        let v = check_zen_lock(&lock_with("zen-types", Some(bad)), &pin).expect("parse");
-        assert_eq!(rules_of(&v), ["zen-lock-source"], "{bad:?}: {}", render(&v));
+    let bads = [
+        format!("{FORK_TAG_SOURCE}#{}", pin.commit),
+        FORK_TAG_SOURCE.to_owned(),
+        format!("{FORK_TAG_SOURCE}#{}", "0".repeat(40)),
+        format!(
+            "git+{}?tag=norn-v2.0.1-5#1d1aca0e5f30538ef9111f64a9ccf5b8f897b7ad",
+            pin.repository
+        ),
+        format!("git+{}?branch=norn/v2.0.1#{}", pin.repository, pin.commit),
+        format!(
+            "git+https://github.com/{}?tag={}#{}",
+            pin.upstream_repository, pin.upstream_base_tag, pin.upstream_base_commit
+        ),
+        CRATES_IO.to_owned(),
+    ];
+    for bad in &bads {
+        assert_eq!(
+            rules_of(&check_zen_lock(&lock_with("zen-types", Some(bad)), &pin).expect("parse")),
+            ["zen-lock-source"]
+        );
     }
-    let v = check_zen_lock(&lock_with("zen-schema-resolvers", None), &pin).expect("parse");
-    assert_eq!(rules_of(&v), ["zen-profile"], "{}", render(&v));
+    assert_eq!(
+        rules_of(&check_zen_lock(&lock_with("zen-schema-resolvers", None), &pin).expect("parse")),
+        ["zen-profile"]
+    );
     let twice = format!(
         "{}\n[[package]]\nname = \"zen-types\"\nversion = \"2.0.2\"\n",
         lock_with("zen-types", None)
     );
-    let v = check_zen_lock(&twice, &pin).expect("parse");
-    assert_eq!(rules_of(&v), ["zen-lock-duplicate"], "{}", render(&v));
+    assert_eq!(
+        rules_of(&check_zen_lock(&twice, &pin).expect("parse")),
+        ["zen-lock-duplicate"]
+    );
     assert!(check_zen_lock("not = [toml", &pin).is_err());
 }
 
-/// The vendored crates are workspace members classified as
-/// `Ring::Vendored`: they may use each other (single-owner exempt), but a
-/// `norn-*` dependency, a banned normal/build crate, a non-vendored zen
-/// source, or a zen crate outside the vendored set is reported; a banned
-/// crate as a dev-dependency (native test harness) is not.
 #[test]
 fn vendored_zen_crates_are_classified_and_bounded() {
-    assert_dep_ok("zen-engine", "zen-expression");
-    assert_dep_rule("zen-engine", "norn-ir", "norn-edge");
-    assert_dep_rule("zen-engine", "zen-schema-resolvers", "zen-profile");
-    assert_dep_rule("norn-kernel", "zen-expression", "single-owner");
     for banned in ["tokio", "rquickjs", "reqwest", "getrandom", "rhai"] {
         assert_dep_rule("zen-expression", banned, "vendored-forbidden");
         assert_eq!(
@@ -885,8 +764,6 @@ fn fake_vendor(pin: &ZenPin) -> tempfile::TempDir {
     root
 }
 
-/// The provenance check bites: a missing or rewritten licence, a missing
-/// crate manifest, a renamed crate, or a relicensed crate is reported.
 #[test]
 fn zen_vendor_provenance_detects_tampering() {
     let pin = zen_pin();
@@ -895,12 +772,13 @@ fn zen_vendor_provenance_detects_tampering() {
     assert_eq!(check_zen_vendor(root, &pin), []);
     let vendor = root.join(&pin.vendor_path);
     let license = vendor.join(&pin.license_file);
-    let expression = vendor
+    let expr = vendor
         .join(&pin.crates["zen-expression"])
         .join("Cargo.toml");
-    let original_license = std::fs::read(&license).expect("licence");
-    let original_manifest = std::fs::read(&expression).expect("manifest");
-
+    let (orig_lic, orig_man) = (
+        std::fs::read(&license).expect("licence"),
+        std::fs::read(&expr).expect("manifest"),
+    );
     for (path, text, rule) in [
         (
             &license,
@@ -909,21 +787,20 @@ fn zen_vendor_provenance_detects_tampering() {
         ),
         (&license, None, "zen-vendor-license"),
         (
-            &expression,
+            &expr,
             Some("[package]\nname = \"zen-expr\"\nlicense = \"MIT\"\n"),
             "zen-vendor-crate",
         ),
         (
-            &expression,
+            &expr,
             Some("[package]\nname = \"zen-expression\"\nlicense = \"GPL-3.0\"\n"),
             "zen-vendor-license",
         ),
-        (&expression, None, "zen-vendor-crate"),
+        (&expr, None, "zen-vendor-crate"),
     ] {
-        if let Some(text) = text {
-            std::fs::write(path, text).expect("replace fixture");
-        } else {
-            std::fs::remove_file(path).expect("remove fixture");
+        match text {
+            Some(t) => std::fs::write(path, t).expect("replace"),
+            None => std::fs::remove_file(path).expect("remove"),
         }
         assert_eq!(
             rules_of(&check_zen_vendor(root, &pin)),
@@ -932,86 +809,67 @@ fn zen_vendor_provenance_detects_tampering() {
             path.display()
         );
         if path == &license {
-            std::fs::write(&license, &original_license).expect("restore licence");
+            std::fs::write(&license, &orig_lic).expect("restore");
         }
     }
-    std::fs::write(&expression, &original_manifest).expect("restore manifest");
+    std::fs::write(&expr, &orig_man).expect("restore");
     assert_eq!(check_zen_vendor(root, &pin), []);
 }
 
-/// The tree-gate lists are required and non-empty, so a pin file that loses
-/// its ban lists cannot make the gate pass vacuously.
 #[test]
-fn zen_pin_requires_tree_gate_lists() {
+fn zen_pin_requires_tree_gate_and_provenance_fields() {
     let pin = zen_pin();
     assert!(!pin.forbidden.is_empty() && !pin.forbidden_wasm32.is_empty());
-    assert!(pin.forbidden.iter().any(|c| c == "tokio"));
-    assert!(pin.forbidden_wasm32.iter().any(|c| c == "getrandom"));
+    assert!(
+        pin.forbidden.iter().any(|c| c == "tokio")
+            && pin.forbidden_wasm32.iter().any(|c| c == "getrandom")
+    );
     let base: Value = serde_json::from_str(norn_skeleton_guard::ZEN_PIN_JSON).expect("pin json");
-    for key in ["consumers", "forbidden", "forbidden_wasm32"] {
-        for replacement in [None, Some(json!([])), Some(json!("tokio"))] {
-            let mut doc = base.clone();
-            let gate = doc["tree_gate"].as_object_mut().expect("tree_gate");
-            match &replacement {
-                None => {
-                    gate.remove(key);
-                }
-                Some(value) => {
-                    gate.insert(key.to_owned(), value.clone());
-                }
-            }
-            assert!(
-                ZenPin::parse(&doc.to_string()).is_err(),
-                "{key} = {replacement:?} must be rejected"
-            );
-        }
-    }
-}
-
-/// Provenance fields are required and well-formed, so a pin file cannot
-/// drop or blur where the vendored tree came from.
-#[test]
-fn zen_pin_requires_provenance_fields() {
-    let base: Value = serde_json::from_str(norn_skeleton_guard::ZEN_PIN_JSON).expect("pin json");
-    let edits: [(&str, Value); 13] = [
-        ("/tag", json!("norn-v2.0.1-11")),
-        ("/vendor/import_tree", json!("e8beb49")),
-        ("/vendor/path", json!("../zen")),
-        ("/vendor/path", json!("/vendor/zen")),
-        ("/vendor/license/copyright", json!("")),
-        ("/vendor/license/file", json!("../LICENSE")),
-        ("/vendor/crates/zen-types", json!("core/../../types")),
-        ("/fork/tag", json!("v2.0.1")),
+    let edits: Vec<(&str, Option<Value>)> = vec![
+        ("/tree_gate/consumers", None),
+        ("/tree_gate/consumers", Some(json!([]))),
+        ("/tree_gate/consumers", Some(json!("tokio"))),
+        ("/tree_gate/forbidden", None),
+        ("/tree_gate/forbidden", Some(json!([]))),
+        ("/tree_gate/forbidden", Some(json!("tokio"))),
+        ("/tree_gate/forbidden_wasm32", None),
+        ("/tree_gate/forbidden_wasm32", Some(json!([]))),
+        ("/tree_gate/forbidden_wasm32", Some(json!("tokio"))),
+        ("/tag", Some(json!("norn-v2.0.1-11"))),
+        ("/tag", None),
+        ("/vendor/import_tree", Some(json!("e8beb49"))),
+        ("/vendor/import_tree", None),
+        ("/vendor/path", Some(json!("../zen"))),
+        ("/vendor/path", Some(json!("/vendor/zen"))),
+        ("/vendor/license/copyright", Some(json!(""))),
+        ("/vendor/license/file", Some(json!("../LICENSE"))),
+        ("/vendor/crates/zen-types", Some(json!("core/../../types"))),
+        ("/vendor/crates", Some(json!({}))),
+        ("/fork/tag", Some(json!("v2.0.1"))),
         (
             "/fork/commit",
-            json!("1F6F794AA1D5270CFA84E561B5B3315BC5AACAB6"),
+            Some(json!("1F6F794AA1D5270CFA84E561B5B3315BC5AACAB6")),
         ),
-        ("/upstream/base_tag", json!("v2.0.1")),
-        ("/upstream/base_commit", json!("6c0fbab")),
-        ("/vendor/crates", json!({})),
-        ("/profile/zen-schema-resolvers", json!([])),
+        ("/fork/commit", None),
+        ("/upstream/base_tag", Some(json!("v2.0.1"))),
+        ("/upstream/base_tag", None),
+        ("/upstream/base_commit", Some(json!("6c0fbab"))),
+        ("/profile/zen-schema-resolvers", Some(json!([]))),
     ];
-    let removed = [
-        "/tag",
-        "/vendor/import_tree",
-        "/fork/commit",
-        "/upstream/base_tag",
-    ];
-    for (pointer, replacement) in edits
-        .into_iter()
-        .map(|(key, value)| (key, Some(value)))
-        .chain(removed.into_iter().map(|key| (key, None)))
-    {
+    for (pointer, replacement) in edits {
         let mut doc = base.clone();
         let (parent, key) = pointer.rsplit_once('/').expect("pointer");
         let object = doc
             .pointer_mut(parent)
             .and_then(Value::as_object_mut)
             .expect("parent object");
-        if let Some(value) = &replacement {
-            object.insert(key.to_owned(), value.clone());
-        } else {
-            object.remove(key);
+        match replacement {
+            Some(ref value) => {
+                object.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                object.remove(key);
+            }
         }
         assert!(
             ZenPin::parse(&doc.to_string()).is_err(),
@@ -1024,7 +882,7 @@ fn guard_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Runs `scripts/zen-dependency-tree.sh` against a fixture `cargo tree`
+/// Runs the zen dependency-tree gate against a fixture `cargo tree`
 /// output (both targets) and an optional pin override; returns success and
 /// combined output.
 fn run_tree_gate(fixture: &str, pin_json: Option<&str>, name: &str) -> (bool, String) {
@@ -1032,8 +890,6 @@ fn run_tree_gate(fixture: &str, pin_json: Option<&str>, name: &str) -> (bool, St
         .prefix(name)
         .tempdir()
         .expect("temp dir");
-    let fixture_path = dir.path().join("tree.txt");
-    std::fs::write(&fixture_path, fixture).expect("write fixture");
     let pin_path = match pin_json {
         Some(json) => {
             let path = dir.path().join("zen-pin.json");
@@ -1042,22 +898,7 @@ fn run_tree_gate(fixture: &str, pin_json: Option<&str>, name: &str) -> (bool, St
         }
         None => guard_dir().join("zen-pin.json"),
     };
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "test/CI-only guard exercising its own CI shell gate; not a runtime capability"
-    )]
-    let output = std::process::Command::new("bash")
-        .arg(guard_dir().join("scripts/zen-dependency-tree.sh"))
-        .arg(&pin_path)
-        .env("ZEN_TREE_FIXTURE", &fixture_path)
-        .output()
-        .expect("run zen-dependency-tree.sh (needs bash + jq)");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    (output.status.success(), text)
+    norn_skeleton_guard::ci::zen_tree::check_fixture(&workspace_root(), &pin_path, fixture)
 }
 
 /// A `cargo tree --prefix none -f '{p}|{f}'` fixture with zen-engine and
@@ -1108,23 +949,33 @@ fn both_zen_fixture(overrides: &[(&str, &str)], extra: &[&str]) -> String {
     lines.join("\n") + "\n"
 }
 
-/// The gate passes on a tree where zen-engine and zen-expression share zen
-/// packages (repeated rows, `(*)` markers), and fails on feature drift, a
-/// banned crate, or a pin file whose ban list is gone.
 #[test]
 fn zen_pin_tree_gate_handles_shared_zen_packages() {
     let (ok, out) = run_tree_gate(&both_zen_fixture(&[], &[]), None, "good");
-    assert!(ok, "{out}");
-    assert!(out.contains("checking 7 banned crates"), "{out}");
-    assert!(out.contains("checking 8 banned crates"), "{out}");
-    assert!(out.contains("ok zen-engine ["), "{out}");
-
+    assert!(
+        ok && out.contains("checking 7 banned crates")
+            && out.contains("checking 8 banned crates")
+            && out.contains("ok zen-engine ["),
+        "{out}"
+    );
     let overrides = [(
         "zen-expression",
         "deterministic-maps,metering,regex-deprecated,regex-lite",
     )];
     let (ok, out) = run_tree_gate(&both_zen_fixture(&overrides, &[]), None, "drift");
     assert!(!ok && out.contains("regex-deprecated"), "{out}");
+    let pin = zen_pin();
+    let prof = pin.profile["zen-types"]
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    let fork_row = format!(
+        "zen-types v2.0.1 (https://example.invalid/zen-fork?tag={}#{})|{prof}",
+        pin.tag,
+        pin.commit.get(..8).expect("40-hex")
+    );
+    let elsewhere_row = format!("zen-types v2.0.1 (/tmp/zen/core/types)|{prof}");
     for (name, row, expected) in [
         (
             "reqwest",
@@ -1141,35 +992,20 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
             "zen-schema-resolvers v2.0.1|",
             "zen-schema-resolvers",
         ),
+        ("fork", fork_row.as_str(), "is not the vendored crate"),
+        (
+            "elsewhere",
+            elsewhere_row.as_str(),
+            "is not the vendored crate",
+        ),
     ] {
         let (ok, out) = run_tree_gate(&both_zen_fixture(&[], &[row]), None, name);
-        assert!(!ok && out.contains(expected), "{out}");
         assert!(
-            !out.contains("native-fixture: forbidden crate `getrandom`"),
-            "{out}"
-        );
-    }
-
-    let pin = zen_pin();
-    let profiled_types = pin.profile["zen-types"]
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(",");
-    let fork_row = format!(
-        "zen-types v2.0.1 (https://example.invalid/zen-fork?tag={}#{})|{profiled_types}",
-        pin.tag,
-        pin.commit.get(..8).expect("40-hex commit")
-    );
-    let elsewhere_row = format!("zen-types v2.0.1 (/tmp/zen/core/types)|{profiled_types}");
-    for (name, row) in [("fork", fork_row), ("elsewhere", elsewhere_row)] {
-        let (ok, out) = run_tree_gate(&both_zen_fixture(&[], &[row.as_str()]), None, name);
-        assert!(
-            !ok && out.contains("is not the vendored crate"),
+            !ok && out.contains(expected)
+                && !out.contains("native-fixture: forbidden crate `getrandom`"),
             "{name}: {out}"
         );
     }
-
     let mut no_bans: Value =
         serde_json::from_str(norn_skeleton_guard::ZEN_PIN_JSON).expect("pin json");
     no_bans["tree_gate"]
@@ -1185,18 +1021,18 @@ fn zen_pin_tree_gate_handles_shared_zen_packages() {
 }
 
 #[test]
-fn guard_detects_allowlist_growth_beyond_baseline() {
+fn guard_detects_allowlist_and_validator_drift() {
     let baseline =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("baseline.json"))
-            .expect("read baseline.json");
+        std::fs::read_to_string(guard_dir().join("baseline.json")).expect("baseline.json");
     let mut value: Value = serde_json::from_str(&baseline).expect("json");
     value["norn_ir_validators"]
         .as_array_mut()
         .expect("validators")
         .push(json!("lib.rs::validate_extra"));
-    let v = check_baseline(&value.to_string()).expect("parse");
-    assert_eq!(rules_of(&v), ["stale-baseline"], "{}", render(&v));
-
+    assert_eq!(
+        rules_of(&check_baseline(&value.to_string()).expect("parse")),
+        ["stale-baseline"]
+    );
     let v = check_baseline_against(
         &value.to_string(),
         &[],
@@ -1204,20 +1040,34 @@ fn guard_detects_allowlist_growth_beyond_baseline() {
         &[],
     )
     .expect("parse");
+    assert_eq!(rules_of(&v), ["allowlist-grew", "stale-baseline"]);
+
+    let mut found = pub_validate_fns(&workspace_root().join("crates/norn-ir/src")).expect("scan");
+    assert_eq!(found.len(), 0);
+    found.insert("lib.rs::validate_new_thing".to_owned());
     assert_eq!(
-        rules_of(&v),
-        ["allowlist-grew", "stale-baseline"],
-        "{}",
-        render(&v)
+        rules_of(&check_norn_ir_validators(&found)),
+        ["norn-ir-validate"]
     );
+    let removed = "sealing.rs::validate_seal_upgrade";
+    let v = check_validators_against(&found, &["lib.rs::validate_new_thing", removed]);
+    assert_eq!(rules_of(&v), ["stale-allowlist"]);
+    assert!(v[0].message.contains(removed));
 }
 
 #[test]
 fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
     assert_dep_rule("norn-kernel", "norn-analytics-duckdb", "ring0-unlisted");
     for kind in [None, Some("dev"), Some("build")] {
-        let v = check_dependencies(&with_dep_as("norn-cli", "norn-skeleton-guard", kind, None));
-        assert_eq!(rules_of(&v), ["guard-dependency"], "{}", render(&v));
+        assert_eq!(
+            rules_of(&check_dependencies(&with_dep_as(
+                "norn-cli",
+                "norn-skeleton-guard",
+                kind,
+                None
+            ))),
+            ["guard-dependency"]
+        );
     }
     for (from, to, rule) in [
         ("norn-kernel", "norn-testkit", "test-support-dev-only"),
@@ -1225,8 +1075,10 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         ("norn-testkit", "norn-cell", "norn-dev-only-edge"),
     ] {
         for kind in [None, Some("build")] {
-            let v = check_dependencies(&with_dep_as(from, to, kind, None));
-            assert_eq!(rules_of(&v), [rule], "{from} -> {to}: {}", render(&v));
+            assert_eq!(
+                rules_of(&check_dependencies(&with_dep_as(from, to, kind, None))),
+                [rule]
+            );
         }
     }
     for (from, to) in [
@@ -1234,26 +1086,14 @@ fn guard_detects_dependency_on_unscoped_or_tooling_crates() {
         ("norn-testkit", "serde_json"),
         ("norn-testkit", "norn-cell"),
     ] {
-        let v = check_dependencies(&with_dep_as(from, to, Some("dev"), None));
-        assert_eq!(v, [], "{from} -> {to}: {}", render(&v));
+        assert_eq!(
+            check_dependencies(&with_dep_as(from, to, Some("dev"), None)),
+            []
+        );
     }
     for dep in ["reqwest", "tokio", "serde"] {
         assert_dep_rule("norn-testkit", dep, "test-support-unlisted");
     }
-}
-
-#[test]
-fn guard_detects_new_norn_ir_validator_and_stale_allowlist() {
-    let mut found = pub_validate_fns(&workspace_root().join("crates/norn-ir/src")).expect("scan");
-    assert_eq!(found.len(), 0, "norn-ir has no validate_* left: {found:?}");
-    found.insert("lib.rs::validate_new_thing".to_owned());
-    let v = check_norn_ir_validators(&found);
-    assert_eq!(rules_of(&v), ["norn-ir-validate"], "{}", render(&v));
-
-    let removed = "sealing.rs::validate_seal_upgrade";
-    let v = check_validators_against(&found, &["lib.rs::validate_new_thing", removed]);
-    assert_eq!(rules_of(&v), ["stale-allowlist"], "{}", render(&v));
-    assert!(v[0].message.contains(removed));
 }
 
 #[test]
@@ -1268,90 +1108,60 @@ fn resolved_metadata() -> Metadata {
         .expect("cargo metadata")
 }
 
-/// Every resolved `zen-*` package, transitive and dev included, is the
-/// vendored crate; a source-less copy elsewhere or a git copy is reported.
 #[test]
-fn zen_pin_resolved_packages_are_the_vendored_crates() {
+fn zen_pin_resolved_and_ring0_transitive_io() {
     let pin = zen_pin();
-    let metadata = resolved_metadata();
-    let v = check_zen_packages(&metadata, &pin);
-    assert_eq!(v, [], "{}", render(&v));
-    assert!(
-        metadata
-            .packages
-            .iter()
-            .any(|p| p.name.as_str() == "zen-types")
-    );
-    let mut value = serde_json::to_value(&metadata).expect("serialize metadata");
-    let packages = value["packages"].as_array_mut().expect("packages");
-    let original = packages
+    let res = resolved_metadata();
+    assert_eq!(check_zen_packages(&res, &pin), []);
+    assert!(res.packages.iter().any(|p| p.name.as_str() == "zen-types"));
+    let mut val = serde_json::to_value(&res).expect("serialize");
+    let pkgs = val["packages"].as_array_mut().expect("packages");
+    let orig = pkgs
         .iter()
         .find(|p| p["name"] == "zen-types")
         .cloned()
         .expect("zen-types");
-    let mut elsewhere = original.clone();
+    let mut elsewhere = orig.clone();
     elsewhere["id"] = json!("path+file:///tmp/zen/core/types#zen-types@2.0.1");
     elsewhere["manifest_path"] = json!("/tmp/zen/core/types/Cargo.toml");
-    let mut from_git = original;
+    let mut from_git = orig;
     from_git["id"] =
         json!("git+https://example.invalid/zen-fork?tag=norn-v2.0.1-11#zen-types@2.0.1");
     from_git["source"] = json!(FORK_TAG_SOURCE);
-    packages.push(elsewhere);
-    packages.push(from_git);
-    let tampered: Metadata = serde_json::from_value(value).expect("deserialize metadata");
-    let v = check_zen_packages(&tampered, &pin);
-    assert_eq!(rules_of(&v), ["zen-package-source", "zen-package-source"]);
-}
+    pkgs.extend([elsewhere, from_git]);
+    let tampered: Metadata = serde_json::from_value(val).expect("deserialize");
+    assert_eq!(
+        rules_of(&check_zen_packages(&tampered, &pin)),
+        ["zen-package-source", "zen-package-source"]
+    );
 
-#[test]
-fn guard_detects_ring0_reaching_io_transitively() {
-    let unresolved = check_ring0_io_free(&metadata());
-    assert_eq!(rules_of(&unresolved), ["ring0-io-unresolved"]);
-    let mut value = serde_json::to_value(resolved_metadata()).expect("serialize metadata");
+    assert_eq!(
+        rules_of(&check_ring0_io_free(&metadata())),
+        ["ring0-io-unresolved"]
+    );
+    let mut val = serde_json::to_value(res).expect("serialize");
     let pkg_id = |name: &str| {
-        value["packages"]
+        val["packages"]
             .as_array()
-            .expect("packages")
+            .expect("pkgs")
             .iter()
             .find(|p| p["name"] == name)
             .expect("pkg")["id"]
             .clone()
     };
     let (kernel, tokio) = (pkg_id("norn-kernel"), pkg_id("tokio"));
-    let node = value["resolve"]["nodes"]
+    let node = val["resolve"]["nodes"]
         .as_array_mut()
         .expect("nodes")
         .iter_mut()
         .find(|n| n["id"] == kernel)
-        .expect("kernel node");
+        .expect("kernel");
     node["deps"].as_array_mut().expect("deps").push(
         json!({ "name": "tokio", "pkg": tokio, "dep_kinds": [{ "kind": null, "target": null }] }),
     );
-    let v = check_ring0_io_free(&serde_json::from_value(value).expect("metadata"));
+    let v = check_ring0_io_free(&serde_json::from_value(val).expect("metadata"));
     assert!(
         v.iter()
-            .any(|v| v.rule == "ring0-io-transitive" && v.message.contains("norn-kernel")),
-        "{}",
-        render(&v)
+            .any(|v| v.rule == "ring0-io-transitive" && v.message.contains("norn-kernel"))
     );
-}
-
-#[test]
-fn datalog_and_symcc_graph_edges_follow_the_pure_boundary() {
-    assert_dep_ok("norn-checker", "norn-datalog");
-    assert_dep_ok("norn-authz", "cedar-policy-symcc");
-    for (from, to, rule) in [
-        ("norn-api", "norn-datalog", "norn-edge"),
-        ("norn-datalog", "norn-checker", "norn-edge"),
-        ("norn-datalog", "norn-kernel", "norn-edge"),
-        ("norn-datalog", "norn-cell", "norn-edge"),
-        ("norn-datalog", "norn-api", "norn-edge"),
-        ("norn-datalog", "tokio", "ring0-host"),
-        ("norn-kernel", "cedar-policy-symcc", "single-owner"),
-        ("norn-checker", "cedar-policy-symcc", "single-owner"),
-        ("norn-cli", "cedar-policy-symcc", "single-owner"),
-        ("norn-cell", "cedar-policy-symcc", "single-owner"),
-    ] {
-        assert_dep_rule(from, to, rule);
-    }
 }

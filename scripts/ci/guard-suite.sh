@@ -5,7 +5,16 @@ export PYTHONPYCACHEPREFIX="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/norn-py
 python3 -c 'import sys; sys.exit(0 if sys.flags.safe_path and sys.dont_write_bytecode and sys.pycache_prefix else 1)' || { echo "Python isolation not honoured" >&2; exit 1; }
 set -euo pipefail
 source scripts/ci/task-env.sh
-crates/norn-skeleton-guard/scripts/zen-dependency-tree.sh
+guard_dir="$PWD/crates/norn-skeleton-guard"
+guard_target=(--target-dir "$guard_dir/target")
+norn_guard="$guard_dir/target/release/norn-guard"
+# A matching cache key binds the executable to the guard sources and toolchain.
+# A prefix restore only warms dependencies and must rebuild the check.
+if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
+  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
+fi
+"$norn_guard" zen-dependency-tree --root "$PWD"
+"$norn_guard" moon-crates --root "$PWD" --check
 cargo fetch --locked
 if [[ ${CI:-} == true || ${GITHUB_ACTIONS:-} == true ]]; then
   : "${NORN_CI_BASE:?guards: NORN_CI_BASE must be set in CI}"
@@ -25,7 +34,7 @@ public_api_changes=
 if [[ $scope == affected ]]; then
   public_api_changes=$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
     crates/norn-expr/ crates/norn-decisions/ vendor/zen/ Cargo.lock Cargo.toml \
-    crates/norn-skeleton-guard/scripts/public-api-boundary.sh)
+    crates/norn-skeleton-guard/src/ci/public_api_boundary.rs)
 fi
 if [[ $scope != affected || -n $public_api_changes ]]; then
   if ! command -v cargo-public-api >/dev/null 2>&1; then
@@ -34,21 +43,13 @@ if [[ $scope != affected || -n $public_api_changes ]]; then
   fi
   ensure_tool cargo-public-api 0.52.0 cargo-public-api
   rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
-  crates/norn-skeleton-guard/scripts/public-api-boundary.sh nightly-2026-08-18
+  "$norn_guard" public-api-boundary --root "$PWD" --toolchain nightly-2026-08-18
 else
   echo "Public API boundary inputs are unchanged"
 fi
 ensure_tool cargo-deny 0.22.2 cargo-deny
 cargo deny --locked check
 cargo deny --locked --config "$PWD/deny.toml" "${guard[@]}" check
-guard_dir="$PWD/crates/norn-skeleton-guard"
-guard_target=(--target-dir "$guard_dir/target")
-norn_guard="$guard_dir/target/release/norn-guard"
-# A matching cache key binds the executable to the guard sources and toolchain.
-# A prefix restore only warms dependencies and must rebuild the check.
-if [[ ${NORN_GUARD_CACHE_HIT:-false} != true || ! -x $norn_guard ]]; then
-  cargo build --locked --release "${guard[@]}" "${guard_target[@]}" --bin norn-guard
-fi
 workspace_status=0
 "$norn_guard" check --root "$PWD" --base "$base_sha" || workspace_status=$?
 "$norn_guard" report --root "$PWD" --base "$base_sha" --tests || workspace_status=$?
