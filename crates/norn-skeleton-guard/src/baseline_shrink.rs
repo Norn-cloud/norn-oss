@@ -529,6 +529,7 @@ impl Comparison<'_> {
                     }
                 } else if !self.new_crate_readme(&file, bytes)?
                     && !self.new_registry_readme(&file, bytes)?
+                    && !self.new_root_agents_md(&file, bytes)?
                 {
                     added(findings, &key);
                 }
@@ -570,6 +571,24 @@ impl Comparison<'_> {
                 .and_then(|path| path.strip_suffix("/README.md"))
                 .is_some_and(|pack| !pack.is_empty() && !pack.contains('/'));
         if !is_registry_readme || bytes > 4096 || !self.root.join(file).is_file() {
+            return Ok(false);
+        }
+        Ok(git(
+            self.root,
+            &[
+                "ls-tree",
+                "--full-tree",
+                "--name-only",
+                self.commit,
+                "--",
+                file,
+            ],
+        )?
+        .is_empty())
+    }
+
+    fn new_root_agents_md(&self, file: &str, bytes: u64) -> Result<bool, String> {
+        if file != "AGENTS.md" || bytes > 2048 || !self.root.join(file).is_file() {
             return Ok(false);
         }
         Ok(git(
@@ -730,8 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn exempts_new_registry_and_pack_readmes_up_to_4096_bytes()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn exempts_new_registry_readmes_and_root_agents_md() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         for args in [
@@ -745,33 +763,37 @@ mod tests {
         std::fs::write(root.join("registry/packs/existing/README.md"), "old\n")?;
         git(root, &["add", "."])?;
         git(root, &["commit", "-q", "-m", "base"])?;
-        std::fs::create_dir_all(root.join("registry/packs/business-crm/nested"))?;
+        std::fs::create_dir_all(root.join("registry/packs/crm/nested"))?;
         for path in [
+            "AGENTS.md",
             "registry/README.md",
-            "registry/packs/business-crm/README.md",
-            "registry/packs/business-crm/nested/README.md",
+            "registry/packs/crm/README.md",
+            "registry/packs/crm/nested/README.md",
         ] {
             std::fs::write(root.join(path), "doc\n")?;
         }
-        let blobs = BTreeMap::new();
         let check = Comparison {
             root,
             commit: "HEAD",
-            blobs: &blobs,
+            blobs: &BTreeMap::new(),
         };
-        for (path, bytes, want) in [
-            ("registry/README.md", 4096, true),
-            ("registry/packs/business-crm/README.md", 128, true),
-            ("registry/packs/business-crm/README.md", 4097, false),
-            ("registry/packs/business-crm/nested/README.md", 16, false),
-            ("registry/packs/existing/README.md", 16, false),
-            ("registry/packs/missing/README.md", 16, false),
+        for (agents, path, bytes, want) in [
+            (false, "registry/README.md", 4096, true),
+            (false, "registry/packs/crm/README.md", 128, true),
+            (false, "registry/packs/crm/README.md", 4097, false),
+            (false, "registry/packs/crm/nested/README.md", 16, false),
+            (false, "registry/packs/existing/README.md", 16, false),
+            (false, "registry/packs/missing/README.md", 16, false),
+            (true, "AGENTS.md", 2048, true),
+            (true, "AGENTS.md", 2049, false),
+            (true, "registry/README.md", 64, false),
         ] {
-            assert_eq!(
-                check.new_registry_readme(path, bytes)?,
-                want,
-                "{path}:{bytes}"
-            );
+            let got = if agents {
+                check.new_root_agents_md(path, bytes)?
+            } else {
+                check.new_registry_readme(path, bytes)?
+            };
+            assert_eq!(got, want, "{path}:{bytes}");
         }
         Ok(())
     }
