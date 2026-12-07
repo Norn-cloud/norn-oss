@@ -9,11 +9,12 @@ use std::sync::Arc;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use super::fs_io::{InvocationBudget, is_json_file};
+use super::fs_io::{InvocationBudget, LoadedFile, is_json_file};
 use super::trusted_dir::{PinnedSourceTarget, TrustedDir, open_source_target_pinned};
 use super::zero_ci::find_norn_app_root_from_dir;
 use super::{AuthoringFailure, CommandOutput, MAX_CHECK_CONTEXT_BYTES, base_packs};
-use crate::check_render::CheckRun;
+use crate::cache::{self, Entry, sha256_hex};
+use crate::check_render::{CheckFormat, CheckRun, render_run};
 use crate::red_team::CheckPolicy;
 
 /// Size ceiling of one `--artifacts` JSON file (matches the `--context` ceiling).
@@ -30,83 +31,111 @@ pub(crate) struct CheckArtifactsRequest<'a> {
     pub(crate) boundary_root: Option<&'a Path>,
 }
 
-/// Candidate artifact array text and enclosing `norn.json` options, if any.
-struct Candidates {
-    json: String,
-    project_scope: Option<(String, String)>,
-    strict_anchoring: bool,
+/// Candidate text read from the pinned input before parsing any artifacts.
+enum Candidates {
+    File(String),
+    Directory(Vec<LoadedFile>),
 }
 
-/// Executes `norn check --artifacts <FILE|DIR> [--context <FILE>] [--base <PATH>...] [--org <ID> --env <ID>]`.
+impl Candidates {
+    fn json(self, path: &Path) -> Result<String, String> {
+        match self {
+            Self::File(json) => Ok(json),
+            Self::Directory(files) => join_candidates(&files, path),
+        }
+    }
+
+    fn key(&self) -> Vec<(&[u8], String)> {
+        match self {
+            Self::File(text) => vec![(&[], sha256_hex(text.as_bytes()))],
+            Self::Directory(files) => files.iter().map(file_key).collect(),
+        }
+    }
+}
+
+fn file_key(file: &LoadedFile) -> (&[u8], String) {
+    (
+        file.rel_path.as_os_str().as_encoded_bytes(),
+        sha256_hex(file.content.as_bytes()),
+    )
+}
+
+/// Executes the artifact check. CLI callers pass a format so the cache includes the grading
+/// sidecar and other rendering work. In-process callers can request the original report.
 pub(crate) fn execute_check_artifacts(
     req: &CheckArtifactsRequest<'_>,
     policy: CheckPolicy,
+    format: Option<CheckFormat>,
 ) -> CheckRun {
-    match check_artifacts(req, policy) {
+    match check_artifacts(req, policy, format) {
         Ok(run) => run,
-        Err(failure) => failure.into_output().into(),
+        Err(failure) => format_run(failure.into_output().into(), format),
+    }
+}
+
+fn format_run(run: CheckRun, format: Option<CheckFormat>) -> CheckRun {
+    match format {
+        Some(format) => render_run(run, format).into(),
+        None => run,
     }
 }
 
 fn check_artifacts(
     req: &CheckArtifactsRequest<'_>,
     policy: CheckPolicy,
+    format: Option<CheckFormat>,
 ) -> Result<CheckRun, AuthoringFailure> {
-    let explicit = match (req.scope.org, req.scope.env) {
-        (Some(org), Some(env)) => Some((org.to_owned(), env.to_owned())),
-        (None, None) => None,
-        (Some(_), None) | (None, Some(_)) => {
-            return Err(AuthoringFailure::Io(
-                "--org and --env must be supplied together (or omit both to use norn.json scope)"
-                    .to_owned(),
-            ));
-        }
-    };
+    let explicit = explicit_scope(req.scope.org, req.scope.env)?;
     let legacy_input = req.context.is_some() && req.base.is_empty() && explicit.is_none();
-    let input_failure = |err: String| -> Result<CheckRun, AuthoringFailure> {
-        if legacy_input {
-            Ok(CommandOutput {
-                stdout: String::new(),
-                stderr: format!("norn: {err}"),
-                exit_code: 1,
-            }
-            .into())
-        } else {
-            Err(AuthoringFailure::Io(err))
-        }
-    };
+    let input_failure = |err| artifact_input_failure(err, legacy_input);
+    let stage = cache::stage("check_inputs");
     let mut budget = InvocationBudget::new();
-    let candidates = match load_candidates(
-        req.artifacts,
+    let (candidates, start_dir) = match load_candidates(req.artifacts, &mut budget) {
+        Ok(input) => input,
+        Err(err) => return input_failure(err),
+    };
+    let options = read_project_options(
+        &start_dir,
         req.boundary_root,
         explicit.is_none(),
         &mut budget,
-    ) {
-        Ok(candidates) => candidates,
+    );
+    let (project_scope, strict_anchoring, manifest_hash) = match options {
+        Ok(options) => options,
+        Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
+    };
+    let scope = explicit.or(project_scope);
+    let raw_context = read_context(req.context, scope.is_some());
+    let snapshot = match (&raw_context, format) {
+        (Ok(context), Some(format)) if cache::active() => RawInputs {
+            policy: &policy,
+            format,
+            scope: &scope,
+            strict_anchoring,
+            manifest_hash: manifest_hash.as_deref(),
+            context,
+        }
+        .snapshot(req, &candidates, budget.clone()),
+        _ => None,
+    };
+    if let Some(output) = snapshot
+        .as_ref()
+        .and_then(|(entry, _)| entry.read::<CommandOutput>())
+    {
+        return Ok(output.into());
+    }
+
+    drop(stage);
+    let artifacts_json = match candidates.json(req.artifacts) {
+        Ok(json) => json,
         Err(err) => return input_failure(err),
     };
-    let scope = explicit.or(candidates.project_scope);
     if let Some((org, env)) = &scope {
-        for (label, value) in [("--org", org), ("--env", env)] {
-            if value.trim().is_empty() {
-                return Err(AuthoringFailure::Io(format!(
-                    "{label} must be a non-empty scope identifier"
-                )));
-            }
-        }
-        verify_candidate_scope(&candidates.json, org, env).map_err(AuthoringFailure::Io)?;
+        verify_candidate_scope(&artifacts_json, org, env).map_err(AuthoringFailure::Io)?;
     }
-    let raw_context = match (req.context, &scope) {
-        (Some(path), _) => match crate::cell::read_regular_file_bounded(
-            path,
-            MAX_CHECK_CONTEXT_BYTES,
-            "16 MiB check input limit",
-        ) {
-            Ok(text) => text,
-            Err(err) => return input_failure(err),
-        },
-        (None, Some(_)) => "{}".to_owned(),
-        (None, None) => return Err(AuthoringFailure::Io(MISSING_SCOPE.to_owned())),
+    let raw_context = match raw_context {
+        Ok(text) => text,
+        Err(err) => return input_failure(err),
     };
     let base_scope = base_packs::BasePackScope {
         scope: crate::authoring::ExplicitScope {
@@ -117,16 +146,19 @@ fn check_artifacts(
         tool_root: None,
         boundary_root: req.boundary_root,
     };
-    let context_json = base_packs::merge_base_packs_into_context(
-        &raw_context,
-        None,
-        &[],
-        req.base,
-        &base_scope,
-        &mut budget,
-    )?;
-    let output = match policy.with_manifest(candidates.strict_anchoring).check(
-        &candidates.json,
+    let context_json = match &snapshot {
+        Some((_, packs)) => base_packs::merge_json_base_packs(&raw_context, packs)?,
+        None => base_packs::merge_base_packs_into_context(
+            &raw_context,
+            None,
+            &[],
+            req.base,
+            &base_scope,
+            &mut budget,
+        )?,
+    };
+    let output = match policy.with_manifest(strict_anchoring).check(
+        &artifacts_json,
         &context_json,
         &base_scope.scope,
     ) {
@@ -137,53 +169,155 @@ fn check_artifacts(
             exit_code: 1,
         },
     };
-    Ok(CheckRun {
-        output,
-        artifacts_json: Some(candidates.json),
-    })
+    let run = format_run(
+        CheckRun {
+            output,
+            artifacts_json: Some(artifacts_json),
+        },
+        format,
+    );
+    if let Some((entry, _)) = snapshot {
+        entry.write(&run.output);
+    }
+    Ok(run)
+}
+
+fn artifact_input_failure(error: String, legacy_input: bool) -> Result<CheckRun, AuthoringFailure> {
+    if legacy_input {
+        Ok(CommandOutput {
+            stdout: String::new(),
+            stderr: format!("norn: {error}"),
+            exit_code: 1,
+        }
+        .into())
+    } else {
+        Err(AuthoringFailure::Io(error))
+    }
+}
+
+fn read_context(path: Option<&Path>, has_scope: bool) -> Result<String, String> {
+    match path {
+        Some(path) => crate::cell::read_regular_file_bounded(
+            path,
+            MAX_CHECK_CONTEXT_BYTES,
+            "16 MiB check input limit",
+        ),
+        None if has_scope => Ok("{}".to_owned()),
+        None => Err(MISSING_SCOPE.to_owned()),
+    }
+}
+
+type CheckScope = Option<(String, String)>;
+
+fn explicit_scope(org: Option<&str>, env: Option<&str>) -> Result<CheckScope, AuthoringFailure> {
+    match (org, env) {
+        (Some(org), Some(env)) => Ok(Some((org.to_owned(), env.to_owned()))),
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(AuthoringFailure::Io(
+            "--org and --env must be supplied together (or omit both to use norn.json scope)"
+                .to_owned(),
+        )),
+    }
+}
+
+struct RawInputs<'a> {
+    policy: &'a CheckPolicy,
+    format: CheckFormat,
+    scope: &'a CheckScope,
+    strict_anchoring: bool,
+    manifest_hash: Option<&'a str>,
+    context: &'a str,
+}
+
+impl RawInputs<'_> {
+    fn snapshot(
+        &self,
+        req: &CheckArtifactsRequest<'_>,
+        candidates: &Candidates,
+        mut budget: InvocationBudget,
+    ) -> Option<(Entry, Vec<base_packs::JsonBasePack>)> {
+        let packs = req
+            .base
+            .iter()
+            .map(|path| {
+                base_packs::JsonBasePack::read(path, &mut budget)
+                    .ok()
+                    .flatten()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let bases: Vec<_> = packs
+            .iter()
+            .map(|pack| {
+                (
+                    pack.path.as_os_str().as_encoded_bytes(),
+                    pack.directory,
+                    pack.files.iter().map(file_key).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let entry = Entry::new(
+            "check_inputs",
+            (
+                self.policy,
+                self.format,
+                self.scope,
+                self.strict_anchoring,
+                self.manifest_hash,
+                req.scope.org,
+                req.scope.env,
+                req.artifacts.as_os_str().as_encoded_bytes(),
+                req.context.map(|path| path.as_os_str().as_encoded_bytes()),
+                sha256_hex(self.context.as_bytes()),
+                candidates.key(),
+                bases,
+            ),
+        )?;
+        Some((entry, packs))
+    }
 }
 
 fn load_candidates(
     path: &Path,
-    boundary_root: Option<&Path>,
-    want_project_scope: bool,
     budget: &mut InvocationBudget,
-) -> Result<Candidates, String> {
-    let (json, start_dir) = match open_source_target_pinned(path)? {
+) -> Result<(Candidates, Arc<TrustedDir>), String> {
+    match open_source_target_pinned(path)? {
         PinnedSourceTarget::File {
             parent_dir,
             display_path,
             opened,
             ..
-        } => (
-            read_candidate_file(opened, &display_path)?,
+        } => Ok((
+            Candidates::File(read_candidate_file(opened, &display_path)?),
             Arc::new(parent_dir),
-        ),
+        )),
         PinnedSourceTarget::Directory(dir) => {
             let dir = Arc::new(dir);
-            (read_candidate_dir(&dir, budget)?, dir)
+            let files = dir.walk_files(is_candidate_json, budget)?;
+            Ok((Candidates::Directory(files), dir))
         }
+    }
+}
+
+type ProjectCheckOptions = (CheckScope, bool, Option<String>);
+
+fn read_project_options(
+    start_dir: &TrustedDir,
+    boundary_root: Option<&Path>,
+    want_project_scope: bool,
+    budget: &mut InvocationBudget,
+) -> Result<ProjectCheckOptions, String> {
+    let Some(app_root) = find_norn_app_root_from_dir(start_dir, boundary_root)? else {
+        return Ok((None, false, None));
     };
-    let app_root = find_norn_app_root_from_dir(&start_dir, boundary_root)?;
+    let dir = app_root.as_dir(start_dir);
     let project_scope = if want_project_scope {
-        match app_root.as_ref() {
-            Some(matched) => super::read_norn_scope_from_dir(matched.as_dir(&start_dir), budget)?,
-            None => None,
-        }
+        super::read_norn_scope_from_dir(dir, budget)?
     } else {
         None
     };
-    let strict_anchoring = match app_root.as_ref() {
-        Some(matched) => {
-            base_packs::read_manifest_strict_anchoring_from_dir(matched.as_dir(&start_dir), budget)?
-        }
-        None => false,
-    };
-    Ok(Candidates {
-        json,
-        project_scope,
-        strict_anchoring,
-    })
+    let (strict_anchoring, digest) =
+        base_packs::read_manifest_strict_anchoring_from_dir(dir, budget)?;
+    Ok((project_scope, strict_anchoring, digest))
 }
 
 /// Reads one artifact file exactly (its bytes are the receipt's source text).
@@ -211,12 +345,9 @@ fn is_candidate_json(name: &str, path: &Path) -> bool {
 
 /// Joins every candidate `*.json` envelope (or envelope array) below `dir`, depth-first in sorted
 /// name order, into one array; other files are never read.
-fn read_candidate_dir(
-    dir: &Arc<TrustedDir>,
-    budget: &mut InvocationBudget,
-) -> Result<String, String> {
+fn join_candidates(files: &[LoadedFile], path: &Path) -> Result<String, String> {
     let mut items: Vec<Box<RawValue>> = Vec::new();
-    for file in &dir.walk_files(is_candidate_json, budget)? {
+    for file in files {
         let trimmed = file.content.trim();
         let shown = file.display_path.display();
         if trimmed.starts_with('[') {
@@ -237,7 +368,7 @@ fn read_candidate_dir(
     if items.is_empty() {
         return Err(format!(
             "{}: --artifacts directory contains no *.json artifacts",
-            dir.display_path().display()
+            path.display()
         ));
     }
     let parts: Vec<&str> = items.iter().map(|item| item.get()).collect();
@@ -246,6 +377,11 @@ fn read_candidate_dir(
 
 /// Fails closed when a candidate artifact declares a different org or environment than the resolved scope.
 fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<(), String> {
+    for (flag, value) in [("--org", org), ("--env", env)] {
+        if value.trim().is_empty() {
+            return Err(format!("{flag} must be a non-empty scope identifier"));
+        }
+    }
     let parsed: Value = serde_json::from_str(artifacts_json)
         .map_err(|err| format!("--artifacts: invalid JSON artifact array: {err}"))?;
     let Some(items) = parsed.as_array() else {
@@ -309,6 +445,7 @@ mod tests {
                 boundary_root: None,
             },
             CheckPolicy::default(),
+            None,
         )
     }
 

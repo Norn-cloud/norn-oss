@@ -44,7 +44,7 @@ use self::zero_ci::{AppRootMatch, ZeroCiOutcome, check_zero_ci_app_root};
 pub(super) const MAX_CHECK_CONTEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Structured CLI execution result supporting exit codes `0` (ok), `1` (refusal), and `2` (usage/IO).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandOutput {
     pub(crate) stdout: String,
     pub(crate) stderr: String,

@@ -11,11 +11,11 @@ mod fixtures;
 use fixtures::{parse_retain_step, parse_upload_step};
 use norn_ir::{RuntimeObject, RuntimeValue};
 
-use super::pack::{PackInput, read_runtime_json_file};
+use super::pack::{MAX_PACK_BYTES, PackInput};
 use super::scenario::{
     ActionStep, ApplyStep, AssertQuarantineStep, DefsStep, GetObjectStep, ListObjectsStep,
-    PlanStep, RetainReceiptStep, Scenario, ScenarioStep, StepScope, TestArgs, UploadFixture,
-    UploadStep,
+    PlanStep, RetainReceiptStep, Scenario, ScenarioSource, ScenarioStep, StepScope, TestArgs,
+    UploadFixture, UploadStep,
 };
 use super::scenario_assert::StepExpect;
 
@@ -42,11 +42,14 @@ const DEFAULT_RECEIPT_DEADLINE_MS: u64 = 3_600_000;
 
 /// Load and strictly validate one scenario JSON file.
 pub(super) fn load_scenario(path: &Path, args: &TestArgs) -> Result<Scenario, String> {
-    parse_scenario(
-        path,
-        &read_runtime_json_file(path, MAX_SCENARIO_BYTES)?,
-        args,
-    )
+    let text = crate::cell::read_regular_file_bounded(path, MAX_PACK_BYTES, MAX_SCENARIO_BYTES)?;
+    let raw = RuntimeValue::from_json_text(&text)
+        .map_err(|err| format!("{}: invalid JSON: {err}", path.display()))?;
+    let mut scenario = parse_scenario(path, &raw, args)?;
+    if crate::cache::active() {
+        scenario.source.digest = crate::cache::json_key(&text);
+    }
+    Ok(scenario)
 }
 
 /// Strictly validate one scenario already read from `path` as exact JSON.
@@ -133,7 +136,10 @@ pub(super) fn parse_scenario(
     }
     Ok(Scenario {
         name,
-        source_path: path.to_path_buf(),
+        source: ScenarioSource {
+            path: path.to_path_buf(),
+            digest: None,
+        },
         org,
         env,
         clock_ms,

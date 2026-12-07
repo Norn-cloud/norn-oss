@@ -30,7 +30,7 @@ impl From<&crate::CheckArgs> for CheckPolicy {
             (CheckRule::StrictAnchoring, args.strict_anchoring),
             (
                 CheckRule::StructuralDuplicates,
-                args.artifact_input.forbid_structural_duplicates || args.strict_anchoring,
+                args.artifact_input.forbid_structural_duplicates,
             ),
         ];
         Self(
@@ -46,6 +46,8 @@ impl CheckPolicy {
     pub(crate) fn with_manifest(mut self, strict_anchoring: bool) -> Self {
         if strict_anchoring {
             self.0.insert(CheckRule::StrictAnchoring);
+        }
+        if self.0.contains(&CheckRule::StrictAnchoring) {
             self.0.insert(CheckRule::StructuralDuplicates);
         }
         self

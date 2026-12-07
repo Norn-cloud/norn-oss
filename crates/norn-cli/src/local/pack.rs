@@ -13,9 +13,9 @@ use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
 
 use crate::authoring::{AuthoringFailure, compile_local_pack};
+use crate::cell::read_file_or_json_dir_bounded;
 #[cfg(unix)]
 use crate::cell::{read_file_bounded, read_open_json_dir};
-use crate::cell::{read_file_or_json_dir_bounded, read_regular_file_bounded};
 
 pub(super) const MAX_PACK_BYTES: u64 = 16 * 1024 * 1024;
 const AGGREGATE_BUDGET_LABEL: &str = "16 MiB aggregate pack input limit";
@@ -285,14 +285,6 @@ pub(crate) fn encode_definitions_change_body(
         ),
         None => format!(r#"{{"artifacts":[{}]}}"#, items.join(",")),
     }
-}
-
-/// Read a single bounded regular JSON file (refusing symlinks) as an exact
-/// [`RuntimeValue`], preserving full decimal precision without `f64` rounding.
-pub(crate) fn read_runtime_json_file(path: &Path, label: &str) -> Result<RuntimeValue, String> {
-    let text = read_regular_file_bounded(path, MAX_PACK_BYTES, label)?;
-    RuntimeValue::from_json_text(&text)
-        .map_err(|err| format!("{}: invalid JSON: {err}", path.display()))
 }
 
 /// Read a regular file, or (`allow_dir`) a directory's `*.json` files as one JSON array, for a

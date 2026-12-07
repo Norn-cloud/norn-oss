@@ -331,19 +331,20 @@ fn run_eval(
 /// Runs `norn check` and returns the raw checker JSON report.
 #[cfg(test)]
 pub(crate) fn run_check_args(args: &CheckArgs) -> authoring::CommandOutput {
-    run_check_args_with_boundary(args, None).output
+    run_check_args_with_boundary(args, None, None).output
 }
 
 pub(crate) fn run_check_args_confined(
     args: &CheckArgs,
     boundary_root: &Path,
 ) -> authoring::CommandOutput {
-    run_check_args_with_boundary(args, Some(boundary_root)).output
+    run_check_args_with_boundary(args, Some(boundary_root), None).output
 }
 
 fn run_check_args_with_boundary(
     args: &CheckArgs,
     boundary_root: Option<&Path>,
+    format: Option<check_render::CheckFormat>,
 ) -> check_render::CheckRun {
     if args.scope.org.is_some() != args.scope.env.is_some() {
         return authoring::CommandOutput::usage_or_io_error(
@@ -359,7 +360,7 @@ fn run_check_args_with_boundary(
             )
             .into();
         }
-        authoring::execute_check_source_run(
+        let run = authoring::execute_check_source_run(
             &authoring::CheckSourceRequest {
                 source: source_path,
                 context: args.artifact_input.context.as_deref(),
@@ -373,7 +374,11 @@ fn run_check_args_with_boundary(
                 boundary_root,
             },
             policy,
-        )
+        );
+        match format {
+            Some(format) => check_render::render_run(run, format).into(),
+            None => run,
+        }
     } else {
         let Some(artifacts_path) = &args.artifact_input.artifacts else {
             return authoring::CommandOutput::usage_or_io_error(
@@ -399,6 +404,7 @@ fn run_check_args_with_boundary(
                 boundary_root,
             },
             policy,
+            format,
         )
     }
 }
@@ -496,10 +502,9 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
             }
         }
         Command::Verify(args) => legacy_to_output(verify::execute(&args)),
-        Command::Check(args) => check_render::render_run(
-            run_check_args_with_boundary(&args, None),
-            args.output_format(),
-        ),
+        Command::Check(args) => {
+            run_check_args_with_boundary(&args, None, Some(args.output_format())).output
+        }
     };
     if wants_json {
         output.with_json_error_envelope()

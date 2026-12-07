@@ -34,11 +34,18 @@ use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
 use super::{BootFailure, boot_local_cell_bounded};
 
+/// Scenario input identity for diagnostics and cached outcomes.
+#[derive(Debug)]
+pub(super) struct ScenarioSource {
+    pub(super) path: PathBuf,
+    pub(super) digest: Option<String>,
+}
+
 /// One parsed, validated scenario ready to execute on an isolated `LocalCell`.
 #[derive(Debug)]
 pub(super) struct Scenario {
     pub(super) name: String,
-    pub(super) source_path: PathBuf,
+    pub(super) source: ScenarioSource,
     pub(super) org: String,
     pub(super) env: String,
     pub(super) clock_ms: Option<u64>,
@@ -294,6 +301,7 @@ pub(crate) struct TestPack {
     pub(crate) base: Vec<PathBuf>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ScenarioOutcome {
     pub(super) name: String,
     pub(super) file: String,
@@ -361,8 +369,8 @@ fn execute_test_with_boundary(args: &TestArgs, boundary_root: Option<&Path>) -> 
     {
         return CommandOutput::usage_or_io_error(&err);
     }
-    let outcomes = if boundary_root.is_none() && scenarios.len() > 1 {
-        super::scenario_run::run_parallel(&scenarios)
+    let outcomes = if boundary_root.is_none() {
+        super::scenario_run::run_scenarios(&scenarios)
     } else {
         scenarios.iter().map(run_scenario).collect()
     };
@@ -551,7 +559,7 @@ pub(super) fn run_started_scenario(
         Err(BootFailure::Refused(msg)) => {
             return Ok(ScenarioOutcome {
                 name: scenario.name.clone(),
-                file: scenario.source_path.display().to_string(),
+                file: scenario.source.path.display().to_string(),
                 passed: false,
                 startup_error: Some(msg),
                 steps: Vec::new(),
@@ -580,7 +588,7 @@ pub(super) fn run_started_scenario(
     }
     Ok(ScenarioOutcome {
         name: scenario.name.clone(),
-        file: scenario.source_path.display().to_string(),
+        file: scenario.source.path.display().to_string(),
         passed: all_ok,
         startup_error: None,
         steps: reports,

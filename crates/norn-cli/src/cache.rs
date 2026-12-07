@@ -19,7 +19,7 @@ const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Args)]
 pub(crate) struct CacheArgs {
-    /// Bypass the local compilation and checker caches.
+    /// Bypass the local compilation, checker, and scenario caches.
     #[arg(long, global = true)]
     no_cache: bool,
     /// Override the directory used for local cache entries.
@@ -399,6 +399,10 @@ impl SnapshotEntry {
         let meta = Entry::new(stage, inputs)?;
         let sqlite_path = meta.path.with_extension("sqlite");
         Some(Self { meta, sqlite_path })
+    }
+
+    pub(crate) fn key(&self) -> Option<&str> {
+        self.meta.path.file_name()?.to_str()
     }
 
     pub(crate) fn try_open<T>(&self, open: impl FnOnce(&Path) -> Option<T>) -> Option<T> {

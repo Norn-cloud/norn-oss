@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Measure a release norn binary with local, deterministic inputs.
+
+Run with --help for workload and regression options. Cold samples use an empty
+Norn cache, and warm samples reuse it. Both use the OS page cache normally.
+Scenario percentiles measure end-to-end CLI latency per individual scenario in
+an isolated cache. Throughput measures the same scenarios as one parallel batch.
+"""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+SCHEMA = "norn.kpi/1"
+SOURCE = "tools/norn-ts/fixtures/definitions/crm.source.ts"
+SCENARIOS = [
+    "crates/norn-cli/tests/fixtures/projection/stock.scenario.json",
+    "crates/norn-cli/examples/shift-roster/roster.scenario.json",
+]
+SCENARIO_BASE = "crates/norn-cli/tests/fixtures/projection/events.ts"
+RIVET = "crates/norn-cell-rivet/target/release/norn-cell-rivet"
+WASM = [
+    "apps/admin/vendor/checker-wasm/norn_checker_wasm_bg.wasm",
+    "target/wasm32-unknown-unknown/wasm-release/norn_checker_wasm.wasm",
+]
+
+
+def run(command, cache, root):
+    env = dict(os.environ, NORN_NO_CACHE="0", NORN_TIMINGS="0")
+    start = time.perf_counter_ns()
+    result = subprocess.run(
+        [command[0], "--cache-dir", cache, *command[1:]], cwd=root, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    elapsed = (time.perf_counter_ns() - start) / 1_000_000
+    if result.returncode:
+        raise ValueError(f"{command[1]} exited {result.returncode}: "
+                         f"{result.stderr.decode(errors='replace') or result.stdout.decode(errors='replace')}")
+    return elapsed, result.stdout
+
+
+def percentile(samples, fraction):
+    return sorted(samples)[math.ceil(len(samples) * fraction) - 1]
+
+
+def measure(command, scratch, root, samples):
+    cold, warm = [], []
+    expected = None
+    for _ in range(samples):
+        with tempfile.TemporaryDirectory(dir=scratch) as empty:
+            cold_ms, first = run(command, empty, root)
+            warm_ms, second = run(command, empty, root)
+        if first != second or (expected is not None and first != expected):
+            raise ValueError(f"{command[1]} output changed between samples")
+        expected = first
+        cold.append(cold_ms)
+        warm.append(warm_ms)
+    return {"cold": cold, "warm": warm}, expected
+
+
+def latency(samples):
+    return {"p50_ms": percentile(samples, 0.50), "p99_ms": percentile(samples, 0.99)}
+
+
+def summarize(series):
+    return {label: latency(samples) for label, samples in series.items()}
+
+
+def workspace_loc(root):
+    return sum(len(path.read_bytes().splitlines()) for path in (root / "crates").rglob("*.rs")
+               if "target" not in path.relative_to(root).parts and not path.is_symlink())
+
+
+def size(path):
+    return path.stat().st_size if path.is_file() else None
+
+
+def collect(args, root, scratch):
+    binary = args.norn.resolve()
+    scope = ["--org", args.org, "--env", args.env]
+    compile_cmd = [binary, "compile", args.source, *scope]
+    compile_stats, compiled = measure(compile_cmd, scratch, root, args.samples)
+    artifacts = Path(scratch) / "compiled.json"
+    artifacts.write_bytes(compiled)
+    check_cmd = [binary, "check", "--format", "json", "--artifacts",
+                 args.check_artifacts or artifacts, *scope]
+    if args.check_context:
+        check_cmd += ["--context", args.check_context]
+    for base in args.check_base:
+        check_cmd += ["--base", base]
+    check_stats, _ = measure(check_cmd, scratch, root, args.samples)
+    test_cmd = [binary, "test", "--json", *scope]
+    scenario_paths = args.scenario or SCENARIOS
+    scenario_bases = args.test_base or ([] if args.scenario else [SCENARIO_BASE])
+    for base in scenario_bases:
+        test_cmd += ["--base", base]
+    batches, report = measure([*test_cmd, *scenario_paths], scratch, root, args.samples)
+    scenarios = [item["file"] for item in json.loads(report)["scenarios"]]
+    scenario_stats = summarize(batches)
+    individual = {label: [] for label in batches}
+    for path in scenarios:
+        timings, _ = measure([*test_cmd, path], scratch, root, args.samples)
+        for label in individual:
+            individual[label].extend(timings[label])
+    for label, samples in individual.items():
+        stats = scenario_stats[label]
+        stats["scenarios_per_second"] = len(scenarios) * 1_000 / stats["p50_ms"]
+        stats["scenario_p50_ms"] = percentile(samples, 0.50)
+        stats["scenario_p99_ms"] = percentile(samples, 0.99)
+    wasm = args.wasm or next((root / p for p in WASM if (root / p).is_file()), root / WASM[0])
+    return {
+        "schema": SCHEMA,
+        "workload": {
+            "source": str(args.source), "org": args.org, "env": args.env,
+            "check_artifacts": str(args.check_artifacts) if args.check_artifacts else "compile output",
+            "check_base": args.check_base, "check_context": args.check_context,
+            "scenarios": scenario_paths, "test_base": scenario_bases, "scenario_count": len(scenarios),
+        },
+        "samples": args.samples,
+        "metrics": {
+            "compile": summarize(compile_stats), "check": summarize(check_stats), "test": scenario_stats,
+            "binary_bytes": {"norn": binary.stat().st_size, "norn_cell_rivet": size(args.rivet or root / RIVET)},
+            "wasm_bytes": size(wasm), "rust_loc": workspace_loc(root),
+        },
+    }
+
+
+def measurements(metrics, prefix=""):
+    for key, value in metrics.items():
+        name = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            yield from measurements(value, name)
+        else:
+            yield name, value
+
+
+def regressions(current, baseline, tolerance):
+    if any(current[key] != baseline.get(key) for key in ("schema", "workload", "samples")):
+        raise ValueError("baseline schema, workload and sample count must match")
+    previous = dict(measurements(baseline["metrics"]))
+    failures = []
+    for metric, actual in measurements(current["metrics"]):
+        expected = previous[metric]
+        if expected is None:
+            continue
+        allowance = tolerance / 100 if ("_ms" in metric or "per_second" in metric) else 0
+        if actual is None or (
+            actual < expected * (1 - allowance) if metric.endswith("per_second")
+            else actual > expected * (1 + allowance)
+        ):
+            failures.append({"metric": metric, "baseline": expected, "actual": actual})
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--norn", type=Path, required=True, help="release CLI binary")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--source", default=SOURCE)
+    parser.add_argument("--org", default="org_demo")
+    parser.add_argument("--env", default="dev")
+    parser.add_argument("--check-artifacts")
+    parser.add_argument("--check-base", action="append", default=[])
+    parser.add_argument("--check-context")
+    parser.add_argument("--scenario", action="append", help="scenario file or directory, repeatable")
+    parser.add_argument("--test-base", action="append", help="scenario base pack, repeatable")
+    parser.add_argument("--rivet", type=Path)
+    parser.add_argument("--wasm", type=Path)
+    parser.add_argument("--samples", type=int, default=9)
+    parser.add_argument("--baseline", type=Path, help="compare against a previous scorecard JSON file")
+    parser.add_argument("--tolerance-pct", type=float, default=15, help="noise allowance for timing metrics")
+    args = parser.parse_args()
+    if args.samples < 1 or not 0 <= args.tolerance_pct < 100:
+        parser.error("samples must be positive and tolerance must be in [0, 100)")
+    try:
+        with tempfile.TemporaryDirectory(prefix="norn-kpi-") as scratch:
+            scorecard = collect(args, args.root.resolve(), scratch)
+        if args.baseline:
+            scorecard["regressions"] = regressions(
+                scorecard, json.loads(args.baseline.read_text()), args.tolerance_pct
+            )
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(2, f"scorecard: {error}\n")
+    print(json.dumps(scorecard, indent=2, sort_keys=True))
+    return int(bool(scorecard.get("regressions")))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
