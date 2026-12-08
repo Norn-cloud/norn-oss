@@ -49,14 +49,15 @@ tasks:
   native:
     script: |
       set -euo pipefail
-      cargo build --locked -p norn-cell-do --bin norn-dev-host
+      cargo build --locked -p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host
       mkdir -p target/moon/native
-      install -m 755 target/moon/cli/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
+      install -m 755 "${CARGO_TARGET_DIR:-target}"/debug/norn "${CARGO_TARGET_DIR:-target}"/debug/norn-dev-host target/moon/native/
     inputs:
       - "group://rust-shared"
+      - "group://crates-cli"
       - "group://crates-native"
     deps:
-      - "~:cli"
+      - "~:refresh"
     outputs:
       - "target/moon/native/norn"
       - "target/moon/native/norn-dev-host"
@@ -91,7 +92,8 @@ tasks:
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
     deps:
-      - "scripts:fixtures"
+      - "~:refresh"
+      - "scripts:interop-fixtures"
   doctest:
     script: |
       set -euo pipefail
@@ -125,6 +127,7 @@ tasks:
     command: "bash scripts/ci/features.sh"
     env:
       CARGO_TARGET_DIR: "target/ci-features"
+      CARGO_BUILD_JOBS: "8"
     inputs:
       - "group://rust-shared"
       - "group://crates-features"
@@ -133,7 +136,7 @@ tasks:
       - "$NORN_CI_FEATURES_MODE"
       - "$GITHUB_EVENT_NAME"
     deps:
-      - "scripts:fixtures"
+      - "~:refresh"
     options:
       runFromWorkspaceRoot: true
   duckdb:

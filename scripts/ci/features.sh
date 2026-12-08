@@ -54,7 +54,10 @@ if [[ $features_mode != full ]]; then
     if [[ -n $base_sha ]]; then
       datafusion_diff="$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
         crates/norn-cell/src/analytics/ crates/norn-cell/Cargo.toml \
-        crates/norn-cell-do/src/ crates/norn-cell-do/Cargo.toml \
+        crates/norn-cell-do/src/olap.rs crates/norn-cell-do/src/olap/ \
+        crates/norn-cell-do/src/olapd.rs crates/norn-cell-do/src/olapd/ \
+        crates/norn-cell-do/src/bin/norn-olapd.rs crates/norn-cell-do/src/analytics.rs \
+        crates/norn-cell-do/src/lib.rs crates/norn-cell-do/Cargo.toml \
         Cargo.toml Cargo.lock scripts/ci/features.sh)"
       if [[ -z $datafusion_diff ]]; then
         echo "DataFusion feature inputs unchanged; skipping datafusion feature matrix"
