@@ -593,6 +593,6 @@ mod tests {
                 assert_eq!(d.message.contains("Invoice"), d.message.contains("create_invoice"));
             }
         }
-        assert!(analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]).1.is_empty());
+        assert_eq!(analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]).1, Vec::new());
     }
 }

@@ -655,7 +655,7 @@ mod tests {
 
     use super::*;
 
-    fn ent(name: &str, mode: &str, ext: Option<&str>, lc: Value) -> ArtifactEnvelope {
+    fn ent(name: &str, mode: &str, ext: Option<&str>, lc: &Value) -> ArtifactEnvelope {
         let mut o = json!({"name": name, "consumption": mode, "properties": [{"id": "state", "type": {"kind": "enum", "values": [{"value": "open"}, {"value": "wait"}, {"value": "done"}]}}], "lifecycles": lc});
         if let Some(p) = ext {
             o["extends"] = json!(p);
@@ -678,7 +678,7 @@ mod tests {
             ("acme.LinLoop", "linear", None, lp),
             ("acme.LinNoTerm", "linear", None, nt),
         ] {
-            envs.push(ent(n, m, e, lc.clone()));
+            envs.push(ent(n, m, e, lc));
         }
         let index = ConsumptionIndex::from_artifacts(&envs);
         let scope = ScopeRef {
