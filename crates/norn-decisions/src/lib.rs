@@ -67,6 +67,7 @@ mod convert;
 mod error;
 mod evaluate;
 mod fold;
+pub mod lower_jdm;
 mod principal;
 mod schema;
 mod step;

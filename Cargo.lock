@@ -4647,6 +4647,7 @@ version = "0.1.0"
 dependencies = [
  "norn-expr",
  "norn-ir",
+ "norn-match",
  "norn-testkit",
  "serde_json",
  "thiserror 2.0.20",
@@ -4729,6 +4730,15 @@ dependencies = [
  "serde_json",
  "stateright",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "norn-match"
+version = "0.1.0"
+dependencies = [
+ "norn-decisions",
+ "norn-ir",
+ "norn-testkit",
 ]
 
 [[package]]

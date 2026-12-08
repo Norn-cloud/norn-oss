@@ -1,0 +1,5 @@
+name = "norn-match"
+ring = "Zero"
+allowed_norn = ["norn-ir"]
+dev_only_norn = ["norn-decisions"]
+third_party = []
