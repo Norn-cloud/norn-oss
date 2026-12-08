@@ -31,17 +31,23 @@ if [[ ${targets[0]} == scripts:secrets && ${#targets[@]} -gt 1 ]]; then
   moon run scripts:secrets "$@"
   targets=("${targets[@]:1}")
 fi
-# Activate mbx remote compiler cache only when an R2/S3 remote is configured.
-# Without a remote store, ephemeral runners would only pay the cold-store overhead.
-if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]] \
-  && command -v mbx > /dev/null 2>&1; then
-  export MBX_REMOTE_URL="s3://${NORN_MBX_BUCKET}/mbx-oss"
-  export MBX_REMOTE_NAMESPACE="norn-oss"
-  export MBX_REMOTE_MODE="${NORN_MBX_MODE:-read-only}"
-  export MBX_REMOTE_S3_ENDPOINT="${NORN_MBX_ENDPOINT}"
-  export MBX_REMOTE_S3_REGION="auto"
-  export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
-  export AWS_EC2_METADATA_DISABLED="true"
+# Activate mbx compiler cache when an R2/S3 remote is configured OR when a
+# pre-warmed local mbx cache already exists on the runner image.
+mbx_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx"
+mbx_has_remote=0
+if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]]; then
+  mbx_has_remote=1
+fi
+if { ((mbx_has_remote)) || [[ -d $mbx_data_dir ]]; } && command -v mbx > /dev/null 2>&1; then
+  if ((mbx_has_remote)); then
+    export MBX_REMOTE_URL="s3://${NORN_MBX_BUCKET}/mbx-oss"
+    export MBX_REMOTE_NAMESPACE="norn-oss"
+    export MBX_REMOTE_MODE="${NORN_MBX_MODE:-read-only}"
+    export MBX_REMOTE_S3_ENDPOINT="${NORN_MBX_ENDPOINT}"
+    export MBX_REMOTE_S3_REGION="auto"
+    export MBX_REMOTE_S3_FORCE_PATH_STYLE="true"
+    export AWS_EC2_METADATA_DISABLED="true"
+  fi
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   export MBX_GC_MIN_FREE_SIZE="4GiB"
@@ -67,11 +73,15 @@ if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KE
     fi
   fi
   mbx setup --yes > /dev/null
-  mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+  mbx_shim_dir="$mbx_data_dir/bin"
   if [[ -x "$mbx_shim_dir/cargo" ]]; then
     export PATH="$mbx_shim_dir:$PATH"
     export CARGO="$mbx_shim_dir/cargo"
-    echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
+    if ((mbx_has_remote)); then
+      echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
+    else
+      echo "::notice title=mbx local cache::enabled (pre-warmed dir=$mbx_data_dir)"
+    fi
   fi
 fi
 # The release matrix needs every documented package even on an affected run.
