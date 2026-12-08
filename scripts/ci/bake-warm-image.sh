@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-  echo "usage: NORN_VM_CLI=<runner VM CLI> bake-warm-image.sh --from <base snapshot> [--name norn-ci-warm] [--type default] [--warm-mbx] [--verification-tools <dir holding bootstrap-verification-tools.sh and check-verification-tools.sh>]" >&2
+  echo "usage: NORN_VM_CLI=<runner VM CLI> bake-warm-image.sh [--from <base snapshot>] [--name norn-ci-warm] [--type default] [--ttl 7200] [--warm-mbx] [--verification-tools <dir holding bootstrap-verification-tools.sh and check-verification-tools.sh>]" >&2
   exit 2
 }
 cli=${NORN_VM_CLI:-}
-from="" name=norn-ci-warm type=default verification="" warm_mbx=0
+from="" name=norn-ci-warm type=default ttl=7200 verification="" warm_mbx=0
 while (($#)); do
   case $1 in
     --from) from=${2:?}; shift 2 ;;
     --name) name=${2:?}; shift 2 ;;
     --type) type=${2:?}; shift 2 ;;
+    --ttl) ttl=${2:?}; shift 2 ;;
     --warm-mbx) warm_mbx=1; shift ;;
     --verification-tools) verification=${2:?}; shift 2 ;;
     *) usage ;;
   esac
 done
-[[ -n $cli && -n $from ]] || usage
+[[ -n $cli ]] || usage
 command -v jq > /dev/null || { echo "bake: jq is required" >&2; exit 1; }
 root=$(git rev-parse --show-toplevel)
 stage=$(mktemp -d)
@@ -29,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$stage/bake/scripts/ci" "$stage/bake/src"
+mkdir -p "$stage/bake/scripts/ci"
 cp "$root/scripts/ci/install-moon.sh" \
   "$root/scripts/ci/install-mbx.sh" \
   "$root/scripts/ci/install-public-api.sh" \
@@ -38,8 +39,10 @@ cp "$root/scripts/ci/install-moon.sh" \
 if [[ -n $verification ]]; then
   cp "$verification/bootstrap-verification-tools.sh" "$verification/check-verification-tools.sh" "$stage/bake/scripts/"
 fi
+# Push a single tarball so VM CLI directory-ignore rules cannot drop tracked
+# source directories (such as vendor/.../nodes/output).
 if ((warm_mbx)); then
-  git -C "$root" archive --format=tar HEAD | tar -xf - -C "$stage/bake/src"
+  git -C "$root" archive --format=tar.gz -o "$stage/bake/src.tar.gz" HEAD
 else
   archive_paths=(Cargo.toml Cargo.lock crates vendor third_party)
   for pkg_dir in tools/norn-ts packages/norn-sdk tools/lint; do
@@ -47,7 +50,7 @@ else
       archive_paths+=("$pkg_dir/package.json" "$pkg_dir/bun.lock")
     fi
   done
-  git -C "$root" archive --format=tar HEAD "${archive_paths[@]}" | tar -xf - -C "$stage/bake/src"
+  git -C "$root" archive --format=tar.gz -o "$stage/bake/src.tar.gz" HEAD "${archive_paths[@]}"
 fi
 
 cat > "$stage/bake/provision.sh" << 'PROVISION'
@@ -72,7 +75,11 @@ bin=$HOME/.local/bin
 mkdir -p "$bin"
 export PATH="$bin:$HOME/.cargo/bin:$PATH"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "$work" "$here/src" "$here/src.tar.gz" "$HOME/.aws"' EXIT
+
+mkdir -p "$here/src"
+tar -xzf "$here/src.tar.gz" -C "$here/src"
+rm -f -- "$here/src.tar.gz"
 
 rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
 rustup toolchain install nightly-2026-08-18 --profile minimal --no-self-update
@@ -132,13 +139,13 @@ done
 if ((warm_mbx)); then
   (
     export MBX_TARGET_VIEWS="false"
-    export MBX_GC_MAX_SIZE="20GiB"
+    export MBX_GC_MAX_SIZE="24GiB"
     export MBX_GC_MIN_FREE_SIZE="4GiB"
     export MBX_DISPLAY="plain"
     export MBX_SUMMARY="short"
     export CARGO_PROFILE_DEV_DEBUG="0"
     export CARGO_PROFILE_TEST_DEBUG="0"
-    unset CARGO_INCREMENTAL
+    unset CARGO_INCREMENTAL CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
     if [[ -n $warm_mbx_bucket && -n $warm_mbx_endpoint && -n $warm_aws_key_id && -n $warm_aws_secret ]]; then
       export MBX_REMOTE_URL="s3://${warm_mbx_bucket}/mbx-oss"
       export MBX_REMOTE_NAMESPACE="norn-oss"
@@ -149,6 +156,9 @@ if ((warm_mbx)); then
       export AWS_ACCESS_KEY_ID="${warm_aws_key_id}"
       export AWS_SECRET_ACCESS_KEY="${warm_aws_secret}"
       export AWS_EC2_METADATA_DISABLED="true"
+      echo "bake: warming local mbx cache (remote read-only enabled, MBX_GC_MAX_SIZE=$MBX_GC_MAX_SIZE)"
+    else
+      echo "bake: warming local mbx cache (local-only, no remote credentials, MBX_GC_MAX_SIZE=$MBX_GC_MAX_SIZE)"
     fi
     mbx setup --yes > /dev/null
     mbx_shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
@@ -164,11 +174,53 @@ unset warm_mbx_bucket warm_mbx_endpoint warm_aws_key_id warm_aws_secret \
   NORN_MBX_BUCKET NORN_MBX_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
   MBX_REMOTE_URL MBX_REMOTE_NAMESPACE MBX_REMOTE_MODE MBX_REMOTE_S3_ENDPOINT \
   MBX_REMOTE_S3_REGION MBX_REMOTE_S3_FORCE_PATH_STYLE
-rm -rf -- "$here/src" "$HOME/.aws"
+rm -rf -- "$here/src/target" "$here/src" "$HOME/.aws"
+
+# Align pre-baked caches and tool directories with /home/runner so CI jobs
+# running with HOME=/home/runner get read+write access to local cargo, rustup,
+# mbx, bun, uv, and CLI tool caches without duplicating gigabytes of data.
+runner_home=/home/runner
+mkdir -p "$HOME/.local/share" "$HOME/.cache"
+chmod a+rx "$HOME" "$HOME/.local" "$HOME/.local/share" "$HOME/.cache"
+share_cache() {
+  local src=$1 dst=$2
+  [[ -e $src ]] || return 0
+  if [[ -w $src ]]; then
+    chmod -R a+rwX "$src"
+  fi
+  if [[ $HOME != "$runner_home" ]] && [[ -w $runner_home || ( ! -e $runner_home && -w /home ) ]]; then
+    mkdir -p "$(dirname "$dst")"
+    if [[ -L $dst || ! -e $dst ]]; then
+      ln -sfn "$src" "$dst"
+    elif [[ -d $dst ]]; then
+      rm -rf -- "$dst"
+      ln -sfn "$src" "$dst"
+    fi
+  fi
+}
+if [[ $HOME != "$runner_home" ]] && [[ -w $runner_home || ( ! -e $runner_home && -w /home ) ]]; then
+  mkdir -p "$runner_home/.local/share" "$runner_home/.cache"
+fi
+share_cache "${CARGO_HOME:-$HOME/.cargo}" "$runner_home/.cargo"
+share_cache "${RUSTUP_HOME:-$HOME/.rustup}" "$runner_home/.rustup"
+share_cache "$HOME/.local/bin" "$runner_home/.local/bin"
+share_cache "${XDG_DATA_HOME:-$HOME/.local/share}/mbx" "$runner_home/.local/share/mbx"
+share_cache "${XDG_CACHE_HOME:-$HOME/.cache}/mbx" "$runner_home/.cache/mbx"
+share_cache "$HOME/.bun" "$runner_home/.bun"
+share_cache "$HOME/.cache/uv" "$runner_home/.cache/uv"
+if [[ -d $HOME/norn-verification-tools ]]; then
+  share_cache "$HOME/norn-verification-tools" "$runner_home/norn-verification-tools"
+fi
+if [[ $HOME != "$runner_home" && -w $runner_home ]]; then
+  chmod a+rwX "$runner_home" "$runner_home/.local" "$runner_home/.local/share" "$runner_home/.cache"
+  echo "bake: aligned caches from $HOME into $runner_home"
+else
+  echo "bake: shared caches in $HOME with a+rwX (runner_home=$runner_home)"
+fi
 
 cargo nextest --version | head -n 1
 cargo-deny --version
-cargo-mutants --version
+cargo mutants --version
 wasm-bindgen --version
 uv --version
 ruff --version
@@ -180,9 +232,20 @@ mbx --version
 cargo-public-api --version
 rustc +1.100.0 --version
 rustc +nightly-2026-08-18 --version
+
+# Drop unpacked crate sources so snapshot lower-layer copy-up does not change
+# ctime/ino mid-compile (which causes mbx to discard compilation results).
+# Keep $HOME/.cargo/registry/cache (.crate tarballs), $HOME/.cache/mbx
+# (compiled artifact cache), $HOME/.local/share/mbx (Cargo shims),
+# $HOME/.bun, $HOME/.cache/uv, and pre-installed toolchains.
+rm -rf -- "$HOME/.cargo/registry/src" "$HOME/.cargo/.package-cache" "$HOME/.cargo/.package-cache-mutate"
 PROVISION
 
-started=$("$cli" new --from "$from" --type "$type" --ttl 7200 --no-env --fail-fast --json)
+new_args=(new --type "$type" --ttl "$ttl" --no-env --fail-fast --json)
+if [[ -n $from ]]; then
+  new_args+=(--from "$from")
+fi
+started=$("$cli" "${new_args[@]}")
 vm=$(jq -r 'select(.event == "ready") | .id' <<< "$started" | tail -n 1)
 [[ -n $vm && $vm != null ]] || { echo "bake: no VM became ready" >&2; exit 1; }
 "$cli" push "$vm" "$stage/bake" --to /home/user/bake

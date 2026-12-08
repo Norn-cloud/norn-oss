@@ -1,6 +1,7 @@
 implicitInputs:
   - '$NORN_CI_TOOLCHAIN'
   - '$CI'
+  - '/scripts/ci/moon-group.sh'
   - '/scripts/ci/task-env.sh'
   - '/.moon/workspace.yml'
   - '/.moon/toolchains.yml'
