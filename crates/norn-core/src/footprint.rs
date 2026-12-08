@@ -1,0 +1,261 @@
+//! Read footprints: the may-read prefetch set, the result's data and control
+//! dependencies, and the link hops both traverse. A read through an alias the
+//! environment does not declare fails closed to a whole-alias footprint.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::LinkId;
+use norn_ir::v2::core::{Block, CoreProgram, Footprint, FootprintMap, Op, ReadPath, ReadSource};
+use norn_ir::v2::idx::ValueId;
+
+/// Read paths grouped by source, with fail-closed aliases and link hops.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadSet {
+    pub by_source: FootprintMap,
+    /// Aliases the environment does not declare: the whole alias is read.
+    pub whole_aliases: BTreeSet<String>,
+    /// Every link-hop prefix a path traverses, per alias.
+    pub link_hops: BTreeSet<(String, Vec<LinkId>)>,
+}
+
+impl ReadSet {
+    fn classify(paths: &Footprint, aliases: &BTreeMap<String, ReadSource>) -> Self {
+        let mut set = Self::default();
+        for (path, exists) in paths
+            .reads
+            .iter()
+            .map(|path| (path, false))
+            .chain(paths.exists.iter().map(|path| (path, true)))
+        {
+            for len in 1..=path.hops.len() {
+                if let Some(hops) = path.hops.get(..len) {
+                    set.link_hops.insert((path.alias.clone(), hops.to_vec()));
+                }
+            }
+            let Some(source) = aliases.get(&path.alias) else {
+                set.whole_aliases.insert(path.alias.clone());
+                continue;
+            };
+            let footprint = set.by_source.entry(*source).or_default();
+            if exists {
+                footprint.exists.insert(path.clone());
+            } else {
+                footprint.reads.insert(path.clone());
+            }
+        }
+        set
+    }
+
+    fn holds(&self, path: &ReadPath, exists: bool) -> bool {
+        self.whole_aliases.contains(&path.alias)
+            || self.by_source.values().any(|footprint| {
+                if exists {
+                    footprint.exists.contains(path)
+                } else {
+                    footprint.reads.contains(path)
+                }
+            })
+    }
+
+    /// Whether every read and presence check of `executed` is in this set.
+    #[must_use]
+    pub fn covers(&self, executed: &Footprint) -> bool {
+        executed.reads.iter().all(|path| self.holds(path, false))
+            && executed.exists.iter().all(|path| self.holds(path, true))
+    }
+}
+
+/// The static footprints of one program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Footprints {
+    /// Every path any evaluation may read.
+    pub prefetch: ReadSet,
+    /// The paths the result depends on, by data or control flow.
+    pub output: ReadSet,
+}
+
+fn union(a: &Footprint, b: &Footprint) -> Footprint {
+    Footprint {
+        reads: a.reads.union(&b.reads).cloned().collect(),
+        exists: a.exists.union(&b.exists).cloned().collect(),
+    }
+}
+
+fn opt_union(a: Option<Footprint>, b: Option<Footprint>) -> Option<Footprint> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some(x), Some(y)) => Some(union(&x, &y)),
+    }
+}
+
+pub(crate) fn infer(
+    program: &CoreProgram,
+    aliases: &BTreeMap<String, ReadSource>,
+    trapping: &BTreeSet<ValueId>,
+) -> Footprints {
+    let mut all = Footprint::default();
+    let mut blocks = vec![&program.body];
+    for table in program.tables.iter() {
+        for arm in table.arms.iter() {
+            blocks.extend(arm.guard.iter());
+            blocks.push(&arm.body);
+        }
+    }
+    while let Some(block) = blocks.pop() {
+        for binding in &block.lets {
+            match &binding.op {
+                Op::Read { path } => {
+                    all.reads.insert(path.clone());
+                }
+                Op::Exists { path } => {
+                    all.exists.insert(path.clone());
+                }
+                Op::If {
+                    then, otherwise, ..
+                } => blocks.extend([then, otherwise]),
+                Op::Fold { step, .. } => blocks.push(step),
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Field { .. }
+                | Op::Declassify { .. } => {}
+            }
+        }
+    }
+    let mut deps = Deps {
+        program,
+        trapping,
+        deps: BTreeMap::new(),
+    };
+    let (output, _) = deps.block(&program.body);
+    Footprints {
+        prefetch: ReadSet::classify(&all, aliases),
+        output: ReadSet::classify(&output, aliases),
+    }
+}
+
+struct Deps<'p> {
+    program: &'p CoreProgram,
+    trapping: &'p BTreeSet<ValueId>,
+    deps: BTreeMap<ValueId, Footprint>,
+}
+
+impl Deps<'_> {
+    fn get(&self, id: ValueId) -> Footprint {
+        self.deps.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn all(&self, ids: &[ValueId]) -> Footprint {
+        ids.iter()
+            .fold(Footprint::default(), |acc, id| union(&acc, &self.get(*id)))
+    }
+
+    fn is_trapping(&self, id: ValueId) -> bool {
+        self.trapping.contains(&id)
+    }
+
+    fn block(&mut self, block: &Block) -> (Footprint, Option<Footprint>) {
+        let mut traps: Option<Footprint> = None;
+        for binding in &block.lets {
+            let (footprint, nested_traps) = self.op(&binding.op);
+            if self.is_trapping(binding.id) {
+                traps = opt_union(traps, Some(footprint.clone()));
+            }
+            traps = opt_union(traps, nested_traps);
+            self.deps.insert(binding.id, footprint);
+        }
+        let result = self.get(block.result);
+        let output = traps.as_ref().map_or(result.clone(), |t| union(&result, t));
+        (output, traps)
+    }
+
+    fn op(&mut self, op: &Op) -> (Footprint, Option<Footprint>) {
+        match op {
+            Op::Const { .. } | Op::Param { .. } => (Footprint::default(), None),
+            Op::Read { path } => (
+                Footprint {
+                    reads: BTreeSet::from([path.clone()]),
+                    exists: BTreeSet::new(),
+                },
+                None,
+            ),
+            Op::Exists { path } => (
+                Footprint {
+                    reads: BTreeSet::new(),
+                    exists: BTreeSet::from([path.clone()]),
+                },
+                None,
+            ),
+            Op::Un { arg: value, .. }
+            | Op::Unwrap { value }
+            | Op::Field { record: value, .. }
+            | Op::Declassify { value, .. } => (self.get(*value), None),
+            Op::Bin { lhs, rhs, .. } => (self.all(&[*lhs, *rhs]), None),
+            Op::Div { num, den, .. } => (self.all(&[*num, *den]), None),
+            Op::DateAddMonths { date, months, .. } => (self.all(&[*date, *months]), None),
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                let cond_fp = self.get(*cond);
+                let (then_fp, then_traps) = self.block(then);
+                let (else_fp, else_traps) = self.block(otherwise);
+                let both = union(&then_fp, &else_fp);
+                let traps = opt_union(then_traps, else_traps).map(|fp| union(&cond_fp, &fp));
+                (union(&cond_fp, &both), traps)
+            }
+            Op::Match { table, scrutinees } => {
+                let scrut = self.all(scrutinees);
+                let mut out = scrut.clone();
+                let mut traps: Option<Footprint> = None;
+                let program = self.program;
+                if let Some(table) = program.tables.get(*table) {
+                    let mut guard_prefix = Footprint::default();
+                    for arm in table.arms.iter() {
+                        if let Some(guard) = &arm.guard {
+                            let (guard_fp, guard_traps) = self.block(guard);
+                            out = union(&out, &guard_fp);
+                            traps =
+                                opt_union(traps, guard_traps.map(|fp| union(&guard_prefix, &fp)));
+                            guard_prefix = union(&guard_prefix, &guard_fp);
+                        }
+                        let (body_fp, body_traps) = self.block(&arm.body);
+                        out = union(&out, &body_fp);
+                        traps = opt_union(traps, body_traps.map(|fp| union(&guard_prefix, &fp)));
+                    }
+                }
+                (out, traps.map(|fp| union(&scrut, &fp)))
+            }
+            Op::Fold {
+                list,
+                init,
+                acc,
+                elem,
+                step,
+            } => {
+                let items = self.get(*list);
+                let mut state = union(&items, &self.get(*init));
+                let mut traps: Option<Footprint> = None;
+                loop {
+                    self.deps.insert(*acc, state.clone());
+                    self.deps.insert(*elem, items.clone());
+                    let (step_fp, step_traps) = self.block(step);
+                    let next_traps =
+                        opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));
+                    let next = union(&state, &step_fp);
+                    if next == state && next_traps == traps {
+                        break (state, traps);
+                    }
+                    state = next;
+                    traps = next_traps;
+                }
+            }
+        }
+    }
+}

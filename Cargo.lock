@@ -4639,6 +4639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-core"
+version = "0.1.0"
+dependencies = [
+ "norn-expr",
+ "norn-ir",
+ "norn-testkit",
+ "serde_json",
+]
+
+[[package]]
 name = "norn-datalog"
 version = "0.1.0"
 dependencies = [

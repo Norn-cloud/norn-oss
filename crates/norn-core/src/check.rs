@@ -1,0 +1,640 @@
+//! Admission: scoping, dominance, typing, range refinement, totality and the
+//! static worst-case fuel bound of a [`CoreProgram`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use norn_ir::v2::core::{
+    BinOp, Block, CoreProgram, Let, Op, ReadPath, ReadSource, TotalityReport, TrapKind, TrapSite,
+    UnOp,
+};
+use norn_ir::v2::idx::{TableId, ValueId};
+use norn_ir::v2::matching::HitPolicyV3;
+use norn_ir::v2::ty::CoreType;
+
+use crate::abs::{Abs, fit};
+use crate::footprint::{self, Footprints};
+use crate::ops::{self, Narrow, Traps};
+use crate::pat;
+
+/// What admission checks a program against.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoreEnv {
+    /// The source of every slice alias a read may name; a read through any
+    /// other alias fails closed to a whole-alias footprint.
+    pub aliases: BTreeMap<String, ReadSource>,
+    /// The fuel a total program may spend.
+    pub budget: u64,
+}
+
+/// Why admission refused a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ErrorCode {
+    /// A value used outside the scope that defines it.
+    Unbound,
+    /// A value id bound twice.
+    Redefined,
+    UnknownParam,
+    UnknownTable,
+    /// A match table used by more than one `Match`.
+    TableReused,
+    /// An operand or binding of the wrong type.
+    Type,
+    /// An ill-formed declared type.
+    Schema,
+    /// Two arms of a `unique` table that one value matches.
+    Overlap,
+    /// One read path bound at two types.
+    ReadConflict,
+}
+
+/// An admission refusal at a binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckError {
+    pub at: Option<ValueId>,
+    pub code: ErrorCode,
+    pub detail: String,
+}
+
+impl fmt::Display for CheckError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:?} at {:?}: {}",
+            self.code, self.at, self.detail
+        )
+    }
+}
+
+impl std::error::Error for CheckError {}
+
+fn err(at: Option<ValueId>, code: ErrorCode, detail: impl Into<String>) -> CheckError {
+    CheckError {
+        at,
+        code,
+        detail: detail.into(),
+    }
+}
+
+/// Whether every evaluation on validated inputs returns a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Totality {
+    /// No reachable trap, and the fuel bound is within budget.
+    Total,
+    Fallible {
+        kinds: BTreeSet<TrapKind>,
+        over_budget: bool,
+    },
+}
+
+/// A program that passed admission, with its analysis.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCore {
+    program: CoreProgram,
+    budget: u64,
+    report: TotalityReport,
+    range: Abs,
+    footprints: Footprints,
+    params: Vec<Abs>,
+    reads: BTreeMap<ReadPath, CoreType>,
+    costs: BTreeMap<ValueId, u64>,
+}
+
+impl AdmittedCore {
+    #[must_use]
+    pub const fn program(&self) -> &CoreProgram {
+        &self.program
+    }
+
+    #[must_use]
+    pub const fn budget(&self) -> u64 {
+        self.budget
+    }
+
+    /// Every reachable trap site and the static worst-case fuel bound.
+    #[must_use]
+    pub const fn report(&self) -> &TotalityReport {
+        &self.report
+    }
+
+    /// `Total` iff the report has no trap and its bound is within budget.
+    #[must_use]
+    pub fn totality(&self) -> Totality {
+        let over_budget = self.report.cost_bound > self.budget;
+        if self.report.traps.is_empty() && !over_budget {
+            return Totality::Total;
+        }
+        Totality::Fallible {
+            kinds: self.report.traps.iter().map(|site| site.kind).collect(),
+            over_budget,
+        }
+    }
+
+    /// An over-approximation of every value the program returns.
+    #[must_use]
+    pub const fn range(&self) -> &Abs {
+        &self.range
+    }
+
+    #[must_use]
+    pub const fn footprints(&self) -> &Footprints {
+        &self.footprints
+    }
+
+    pub(crate) fn params(&self) -> &[Abs] {
+        &self.params
+    }
+
+    pub(crate) const fn read_types(&self) -> &BTreeMap<ReadPath, CoreType> {
+        &self.reads
+    }
+
+    pub(crate) fn cost_of(&self, id: ValueId) -> u64 {
+        self.costs.get(&id).copied().unwrap_or(u64::MAX)
+    }
+}
+
+/// Admit `program` under `env`.
+///
+/// # Errors
+///
+/// The first scoping, typing or schema violation.
+pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, CheckError> {
+    let schema = |detail: String| err(None, ErrorCode::Schema, detail);
+    let params = program
+        .params
+        .iter()
+        .map(|param| Abs::of(&param.ty))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(schema)?;
+    for table in program.tables.iter() {
+        for column in &table.columns {
+            Abs::of(column).map_err(schema)?;
+        }
+    }
+    let mut analyzer = Analyzer {
+        program: &program,
+        defs: BTreeMap::new(),
+        seen: BTreeSet::new(),
+        tables: BTreeSet::new(),
+        traps: BTreeSet::new(),
+        dead: 0,
+        costs: BTreeMap::new(),
+        reads: BTreeMap::new(),
+    };
+    let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
+    let Analyzer {
+        traps,
+        costs,
+        reads,
+        ..
+    } = analyzer;
+    let report = TotalityReport {
+        traps: traps
+            .into_iter()
+            .map(|(at, kind)| TrapSite { at, kind })
+            .collect(),
+        cost_bound,
+    };
+    let trapping: BTreeSet<ValueId> = report.traps.iter().map(|site| site.at).collect();
+    let footprints = footprint::infer(&program, &env.aliases, &trapping);
+    Ok(AdmittedCore {
+        program,
+        budget: env.budget,
+        report,
+        range,
+        footprints,
+        params,
+        reads,
+        costs,
+    })
+}
+
+type Env = BTreeMap<ValueId, Abs>;
+
+struct Analyzer<'p> {
+    program: &'p CoreProgram,
+    defs: BTreeMap<ValueId, &'p Op>,
+    seen: BTreeSet<ValueId>,
+    tables: BTreeSet<TableId>,
+    traps: BTreeSet<(ValueId, TrapKind)>,
+    dead: u32,
+    costs: BTreeMap<ValueId, u64>,
+    reads: BTreeMap<ReadPath, CoreType>,
+}
+
+/// An operation's inferred abstraction, its fuel beyond the binding's own,
+/// and the worst-case fuel of its nested blocks.
+type Inferred = (Abs, u64, u64);
+
+fn lookup(env: &Env, at: Option<ValueId>, id: ValueId) -> Result<&Abs, CheckError> {
+    env.get(&id)
+        .ok_or_else(|| err(at, ErrorCode::Unbound, format!("{id:?} is not in scope")))
+}
+
+impl<'p> Analyzer<'p> {
+    fn define(&mut self, id: ValueId) -> Result<(), CheckError> {
+        if self.seen.insert(id) {
+            Ok(())
+        } else {
+            Err(err(Some(id), ErrorCode::Redefined, "bound twice"))
+        }
+    }
+
+    fn block(&mut self, block: &'p Block, outer: &Env) -> Result<(Abs, u64), CheckError> {
+        let mut env = outer.clone();
+        let mut cost = 0_u64;
+        for binding in &block.lets {
+            let (abs, spent) = self.binding(binding, &env)?;
+            self.define(binding.id)?;
+            env.insert(binding.id, abs);
+            self.defs.insert(binding.id, &binding.op);
+            cost = cost.saturating_add(spent);
+        }
+        Ok((lookup(&env, None, block.result)?.clone(), cost))
+    }
+
+    fn binding(&mut self, binding: &'p Let, env: &Env) -> Result<(Abs, u64), CheckError> {
+        let at = Some(binding.id);
+        let declared = Abs::of(&binding.ty).map_err(|detail| err(at, ErrorCode::Schema, detail))?;
+        let mut kinds = Traps::new();
+        let (inferred, extra, nested) = self.op(binding, env, &mut kinds)?;
+        let abs = fit(&inferred, &binding.ty, &mut kinds)
+            .map_err(|detail| err(at, ErrorCode::Type, detail))?;
+        if self.dead == 0 {
+            self.traps
+                .extend(kinds.into_iter().map(|kind| (binding.id, kind)));
+        }
+        let own = declared.weight().saturating_add(1).saturating_add(extra);
+        self.costs.insert(binding.id, own);
+        Ok((abs, own.saturating_add(nested)))
+    }
+
+    fn op(
+        &mut self,
+        binding: &'p Let,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let get = |id: ValueId| lookup(env, at, id);
+        let plain = |abs: Abs| Ok((abs, 0, 0));
+        match &binding.op {
+            Op::Const { value } => plain(ops::literal(value, &binding.ty).map_err(typed)?),
+            Op::Param { param } => {
+                let param = self
+                    .program
+                    .params
+                    .get(*param)
+                    .ok_or_else(|| err(at, ErrorCode::UnknownParam, format!("{param:?}")))?;
+                plain(Abs::of(&param.ty).map_err(typed)?)
+            }
+            Op::Read { path } => {
+                if let Some(ty) = self.reads.get(path)
+                    && *ty != binding.ty
+                {
+                    return Err(err(at, ErrorCode::ReadConflict, format!("{path:?}")));
+                }
+                self.reads.insert(path.clone(), binding.ty.clone());
+                plain(Abs::of(&binding.ty).map_err(typed)?)
+            }
+            Op::Exists { .. } => plain(Abs::Bool),
+            Op::Un { fun, arg } => plain(ops::unary(*fun, get(*arg)?, kinds).map_err(typed)?),
+            Op::Bin { fun, lhs, rhs } => {
+                let (abs, extra) =
+                    ops::binary(*fun, get(*lhs)?, get(*rhs)?, kinds).map_err(typed)?;
+                Ok((abs, extra, 0))
+            }
+            Op::Div {
+                num,
+                den,
+                rounding,
+                scale,
+            } => plain(
+                ops::divide(
+                    (get(*num)?, get(*den)?),
+                    (*scale, *rounding),
+                    &binding.ty,
+                    kinds,
+                )
+                .map_err(typed)?,
+            ),
+            Op::DateAddMonths { date, months, mode } => {
+                plain(ops::add_months((get(*date)?, get(*months)?), *mode, kinds).map_err(typed)?)
+            }
+            Op::If {
+                cond,
+                then,
+                otherwise,
+            } => self.branch(binding, *cond, [then, otherwise], env, kinds),
+            Op::Match { table, scrutinees } => {
+                self.matching(binding, *table, scrutinees, env, kinds)
+            }
+            Op::Fold {
+                list,
+                init,
+                acc,
+                elem,
+                step,
+            } => self.fold(binding, (*list, *init), (*acc, *elem), step, env, kinds),
+            Op::Unwrap { value } => {
+                let Abs::Opt { may_none, inner } = get(*value)? else {
+                    return Err(typed(format!("cannot unwrap {value:?}")));
+                };
+                if *may_none {
+                    kinds.insert(TrapKind::UnwrapNone);
+                }
+                plain((**inner).clone())
+            }
+            Op::Field { record, field } => {
+                let member = match get(*record)? {
+                    Abs::Record(members) => members.get(field),
+                    Abs::Bool
+                    | Abs::Int { .. }
+                    | Abs::Dec { .. }
+                    | Abs::Currency
+                    | Abs::Text { .. }
+                    | Abs::Enum(_)
+                    | Abs::Instant
+                    | Abs::Date { .. }
+                    | Abs::Duration
+                    | Abs::Opt { .. }
+                    | Abs::List { .. }
+                    | Abs::Json => None,
+                };
+                let member =
+                    member.ok_or_else(|| typed(format!("{record:?} has no member {field}")))?;
+                plain(member.clone())
+            }
+            Op::Declassify { value, .. } => plain(get(*value)?.clone()),
+        }
+    }
+
+    fn narrow(&self, cond: ValueId, truth: bool, env: &mut Env, depth: u8) -> bool {
+        let Some(op) = self.defs.get(&cond).copied() else {
+            return true;
+        };
+        if depth > 8 {
+            return true;
+        }
+        let next = depth.saturating_add(1);
+        match op {
+            Op::Un {
+                fun: UnOp::Not,
+                arg,
+            } => self.narrow(*arg, !truth, env, next),
+            Op::Un {
+                fun: UnOp::IsSome,
+                arg,
+            } => {
+                if let Some(Abs::Opt { may_none, .. }) = env.get_mut(arg) {
+                    if truth {
+                        *may_none = false;
+                    } else if !*may_none {
+                        return false;
+                    }
+                }
+                true
+            }
+            Op::Bin {
+                fun: BinOp::And,
+                lhs,
+                rhs,
+            } if truth => self.narrow(*lhs, true, env, next) && self.narrow(*rhs, true, env, next),
+            Op::Bin {
+                fun: BinOp::Or,
+                lhs,
+                rhs,
+            } if !truth => {
+                self.narrow(*lhs, false, env, next) && self.narrow(*rhs, false, env, next)
+            }
+            Op::Bin { fun, lhs, rhs } => {
+                let fun = if truth { *fun } else { ops::negate(*fun) };
+                narrow_side(fun, *lhs, *rhs, env) && narrow_side(ops::flip(fun), *rhs, *lhs, env)
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::If { .. }
+            | Op::Match { .. }
+            | Op::Fold { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. } => true,
+        }
+    }
+
+    fn branch(
+        &mut self,
+        binding: &'p Let,
+        cond: ValueId,
+        arms: [&'p Block; 2],
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        if *lookup(env, at, cond)? != Abs::Bool {
+            return Err(err(at, ErrorCode::Type, "condition is not bool"));
+        }
+        let mut joined: Option<Abs> = None;
+        let mut nested = 0_u64;
+        for (block, truth) in arms.into_iter().zip([true, false]) {
+            let mut scoped = env.clone();
+            let live = self.narrow(cond, truth, &mut scoped, 0);
+            let mut local = Traps::new();
+            if !live {
+                self.dead = self.dead.saturating_add(1);
+            }
+            let analyzed = self.block(block, &scoped);
+            if !live {
+                self.dead = self.dead.saturating_sub(1);
+            }
+            let (abs, cost) = analyzed?;
+            nested = nested.max(cost);
+            let fitted = fit(&abs, &binding.ty, &mut local)
+                .map_err(|detail| err(at, ErrorCode::Type, detail))?;
+            if live {
+                kinds.extend(local);
+            }
+            joined = Some(join(joined, &fitted, at)?);
+        }
+        let joined = joined.ok_or_else(|| err(at, ErrorCode::Type, "no branch"))?;
+        Ok((joined, 0, nested))
+    }
+
+    fn matching(
+        &mut self,
+        binding: &'p Let,
+        table_id: TableId,
+        scrutinees: &[ValueId],
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let program = self.program;
+        let table = program
+            .tables
+            .get(table_id)
+            .ok_or_else(|| err(at, ErrorCode::UnknownTable, format!("{table_id:?}")))?;
+        if !self.tables.insert(table_id) {
+            return Err(err(at, ErrorCode::TableReused, format!("{table_id:?}")));
+        }
+        if scrutinees.len() != table.columns.len() {
+            return Err(typed(
+                "scrutinee count differs from the table's columns".into(),
+            ));
+        }
+        let mut columns = Vec::new();
+        for (id, column) in scrutinees.iter().zip(&table.columns) {
+            let abs = lookup(env, at, *id)?.clone();
+            let fitted = fit(&abs, column, kinds).map_err(typed)?;
+            columns.push(fitted);
+        }
+        let collect = table.hit_policy == HitPolicyV3::Collect;
+        let target = if collect {
+            let CoreType::List { elem, .. } = &binding.ty else {
+                return Err(typed("a collect table yields a list".into()));
+            };
+            &**elem
+        } else {
+            &binding.ty
+        };
+        let width = u64::try_from(table.columns.len())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let (mut tests, mut most, mut all) = (0_u64, 0_u64, 0_u64);
+        let mut joined: Option<Abs> = None;
+        for arm in table.arms.iter() {
+            let pats_typed = arm.pats.len() == table.columns.len()
+                && arm
+                    .pats
+                    .iter()
+                    .zip(&table.columns)
+                    .all(|(p, col)| pat::typed(p, col));
+            if !pats_typed {
+                return Err(typed(format!(
+                    "arm patterns {:?} do not fit the columns",
+                    arm.pats
+                )));
+            }
+            tests = tests.saturating_add(width);
+            if let Some(guard) = &arm.guard {
+                let (abs, cost) = self.block(guard, env)?;
+                if abs != Abs::Bool {
+                    return Err(typed("guard is not bool".into()));
+                }
+                tests = tests.saturating_add(cost);
+            }
+            let (body, cost) = self.block(&arm.body, env)?;
+            most = most.max(cost);
+            all = all.saturating_add(cost);
+            let fitted = fit(&body, target, kinds).map_err(typed)?;
+            joined = Some(join(joined, &fitted, at)?);
+        }
+        if table.hit_policy == HitPolicyV3::Unique {
+            unique(table_id, table, at)?;
+        }
+        if !collect && !pat::exhaustive(table, &columns) {
+            kinds.insert(TrapKind::OutOfRange);
+        }
+        let body = match joined {
+            Some(abs) => abs,
+            None => Abs::of(target).map_err(typed)?,
+        };
+        if collect {
+            let max_len = u32::try_from(table.arms.len()).unwrap_or(u32::MAX);
+            let list = Abs::List {
+                max_len,
+                elem: Box::new(body),
+            };
+            return Ok((list, 0, tests.saturating_add(all)));
+        }
+        Ok((body, 0, tests.saturating_add(most)))
+    }
+
+    fn fold(
+        &mut self,
+        binding: &'p Let,
+        (list, init): (ValueId, ValueId),
+        (acc, elem): (ValueId, ValueId),
+        step: &'p Block,
+        env: &Env,
+        kinds: &mut Traps,
+    ) -> Result<Inferred, CheckError> {
+        let at = Some(binding.id);
+        let typed = |detail: String| err(at, ErrorCode::Type, detail);
+        let Abs::List {
+            max_len,
+            elem: item,
+        } = lookup(env, at, list)?.clone()
+        else {
+            return Err(typed("fold over a non-list".into()));
+        };
+        let start = fit(lookup(env, at, init)?, &binding.ty, kinds).map_err(typed)?;
+        self.define(acc)?;
+        self.define(elem)?;
+        let declared = Abs::of(&binding.ty).map_err(typed)?;
+        let mut scoped = env.clone();
+        scoped.insert(acc, declared.clone());
+        scoped.insert(elem, *item);
+        let (result, cost) = self.block(step, &scoped)?;
+        let stepped = fit(&result, &binding.ty, kinds).map_err(typed)?;
+        let per_item = declared.weight().saturating_add(1).saturating_add(cost);
+        let nested = u64::from(max_len).saturating_mul(per_item);
+        Ok((join(Some(start), &stepped, at)?, 0, nested))
+    }
+}
+
+fn narrow_side(fun: BinOp, x: ValueId, c: ValueId, env: &mut Env) -> bool {
+    let (Some(xa), Some(ca)) = (env.get(&x), env.get(&c)) else {
+        return true;
+    };
+    match ops::narrow(xa, fun, ca) {
+        Narrow::Keep => true,
+        Narrow::Dead => false,
+        Narrow::To(abs) => {
+            env.insert(x, abs);
+            true
+        }
+    }
+}
+
+fn join(acc: Option<Abs>, next: &Abs, at: Option<ValueId>) -> Result<Abs, CheckError> {
+    match acc {
+        None => Ok(next.clone()),
+        Some(prev) => prev
+            .join(next)
+            .ok_or_else(|| err(at, ErrorCode::Type, format!("{prev:?} and {next:?} differ"))),
+    }
+}
+
+fn unique(
+    table_id: TableId,
+    table: &norn_ir::v2::matching::MatchTable,
+    at: Option<ValueId>,
+) -> Result<(), CheckError> {
+    let arms: Vec<_> = table.arms.iter().collect();
+    for (index, first) in arms.iter().enumerate() {
+        for (offset, second) in arms.iter().enumerate().skip(index.saturating_add(1)) {
+            if first
+                .pats
+                .iter()
+                .zip(&second.pats)
+                .all(|(a, b)| pat::overlap(a, b))
+            {
+                return Err(err(
+                    at,
+                    ErrorCode::Overlap,
+                    format!("{table_id:?}: arms {index} and {offset} overlap"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
