@@ -237,14 +237,11 @@ pub const fn admit_write_law(verdict: TriOutcome, policy: OnUnknown) -> LawAdmis
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use norn_testkit::proptest::prelude::{any, prop_assert_eq, proptest};
-
     use super::UnknownReason::{IncompleteScope as I, OpenProperty, RedactedSlice as R};
-    use super::{AggregateResult as Agg, LawAdmission as Law, OnUnknown, QueryClosure};
-    use super::{SliceClosure::Open, SliceCoverage as Cov, TriOutcome, UnknownReason};
-    use super::{admit_write_law as admit, eval_aggregate_slice as aggregate};
-    use super::{eval_exists_slice as exists, eval_forall_slice as forall};
+    use super::{AggregateResult as Agg, LawAdmission as Law, OnUnknown, QueryClosure, SliceClosure::Open, SliceCoverage as Cov, TriOutcome, UnknownReason, admit_write_law as admit, eval_aggregate_slice as aggregate, eval_exists_slice as exists, eval_forall_slice as forall};
 
     const S: UnknownReason = UnknownReason::StaleWatermark;
     const T: TriOutcome = TriOutcome::KnownTrue;
@@ -253,28 +250,18 @@ mod tests {
     const ALL: [TriOutcome; 4] = [F, U, T, TriOutcome::Unknown(R)];
     const CLOSED: super::SliceClosure = super::SliceClosure::Closed;
 
-    fn info_leq(a: TriOutcome, b: TriOutcome) -> bool {
-        matches!(a, TriOutcome::Unknown(_)) || a == b
-    }
+    fn info_leq(a: TriOutcome, b: TriOutcome) -> bool { matches!(a, TriOutcome::Unknown(_)) || a == b }
 
     #[test]
     fn kleene_tables_are_strong_k3_and_monotone_in_information() {
-        for (a, not_a, and_row, or_row) in [
-            (F, T, [F, F, F], [F, U, T]),
-            (U, U, [F, U, U], [U, U, T]),
-            (T, F, [F, U, T], [T, T, T]),
-        ] {
+        for (a, not_a, and_row, or_row) in [(F, T, [F, F, F], [F, U, T]), (U, U, [F, U, U], [U, U, T]), (T, F, [F, U, T], [T, T, T])] {
             assert_eq!(a.kleene_not(), not_a);
-            for (b, (and, or)) in [F, U, T].into_iter().zip(and_row.into_iter().zip(or_row)) {
-                assert_eq!((a.kleene_and(b), a.kleene_or(b)), (and, or), "{a:?} {b:?}");
-            }
+            for (b, (and, or)) in [F, U, T].into_iter().zip(and_row.into_iter().zip(or_row)) { assert_eq!((a.kleene_and(b), a.kleene_or(b)), (and, or), "{a:?} {b:?}"); }
         }
         for (a1, b1) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
             for (a2, b2) in ALL.into_iter().flat_map(|a| ALL.map(|b| (a, b))) {
                 if info_leq(a1, a2) && info_leq(b1, b2) {
-                    assert!(info_leq(a1.kleene_not(), a2.kleene_not()));
-                    assert!(info_leq(a1.kleene_and(b1), a2.kleene_and(b2)));
-                    assert!(info_leq(a1.kleene_or(b1), a2.kleene_or(b2)));
+                    assert!(info_leq(a1.kleene_not(), a2.kleene_not()) && info_leq(a1.kleene_and(b1), a2.kleene_and(b2)) && info_leq(a1.kleene_or(b1), a2.kleene_or(b2)));
                 }
             }
         }
@@ -282,71 +269,38 @@ mod tests {
 
     #[test]
     fn quantifiers_decide_absence_only_on_closed_slices_and_grow_monotonically() {
-        let rows = [
-            (false, Open(S), U, U),
-            (true, Open(S), T, F),
-            (false, CLOSED, F, T),
-            (true, CLOSED, T, F),
-        ];
-        for (found, closure, exists_is, forall_is) in rows {
-            let decided = (exists(found, closure), forall(found, closure));
-            assert_eq!(decided, (exists_is, forall_is), "{found} {closure:?}");
-        }
+        let rows = [(false, Open(S), U, U), (true, Open(S), T, F), (false, CLOSED, F, T), (true, CLOSED, T, F)];
+        for (found, closure, exists_is, forall_is) in rows { assert_eq!((exists(found, closure), forall(found, closure)), (exists_is, forall_is), "{found} {closure:?}"); }
         for (f1, c1, ..) in rows {
             for (f2, c2, ..) in rows {
-                if (!f1 || f2) && (c1 != CLOSED || (c2 == CLOSED && f1 == f2)) {
-                    assert!(info_leq(exists(f1, c1), exists(f2, c2)));
-                    assert!(info_leq(forall(f1, c1), forall(f2, c2)));
-                }
+                if (!f1 || f2) && (c1 != CLOSED || (c2 == CLOSED && f1 == f2)) { assert!(info_leq(exists(f1, c1), exists(f2, c2)) && info_leq(forall(f1, c1), forall(f2, c2))); }
             }
         }
     }
 
     #[test]
     fn coverage_closes_only_native_or_fresh_matching_envelopes() {
-        let defaults = (QueryClosure::default(), OnUnknown::default());
-        assert_eq!(defaults, (QueryClosure::Strict, OnUnknown::Refuse));
-        let declared = |watermark_ms, max_lag_ms, filter_matches| Cov::Declared {
-            watermark_ms,
-            max_lag_ms,
-            filter_matches,
-        };
+        assert_eq!((QueryClosure::default(), OnUnknown::default()), (QueryClosure::Strict, OnUnknown::Refuse));
+        let declared = |watermark_ms, max_lag_ms, filter_matches| Cov::Declared { watermark_ms, max_lag_ms, filter_matches };
         for (coverage, now_ms, expected) in [
-            (Cov::Native, 0, CLOSED),
-            (declared(100, 0, true), 100, CLOSED),
-            (declared(0, u64::MAX, true), u64::MAX, CLOSED),
-            (declared(100, 0, true), 101, Open(S)),
-            (declared(100, u64::MAX, true), 99, Open(S)),
-            (declared(100, 5, false), 100, Open(I)),
-            (Cov::Partial, 0, Open(I)),
-            (Cov::OpenProperty, 0, Open(OpenProperty)),
-            (Cov::Redacted, 0, Open(R)),
-        ] {
-            let closure = super::evaluate_slice_closure(coverage, now_ms);
-            assert_eq!(closure, expected, "{coverage:?}");
-        }
+            (Cov::Native, 0, CLOSED), (declared(100, 0, true), 100, CLOSED), (declared(0, u64::MAX, true), u64::MAX, CLOSED),
+            (declared(100, 0, true), 101, Open(S)), (declared(100, u64::MAX, true), 99, Open(S)), (declared(100, 5, false), 100, Open(I)),
+            (Cov::Partial, 0, Open(I)), (Cov::OpenProperty, 0, Open(OpenProperty)), (Cov::Redacted, 0, Open(R)),
+        ] { assert_eq!(super::evaluate_slice_closure(coverage, now_ms), expected, "{coverage:?}"); }
     }
 
     proptest! {
         #[test]
-        fn watermark_closes_iff_filter_matches_and_lag_is_within_bound(
-            watermark_ms in any::<u64>(), delta in -64_i64..64,
-            max_lag_ms in 0_u64..64, filter in any::<bool>(),
-        ) {
+        fn watermark_closes_iff_filter_matches_and_lag_is_within_bound(watermark_ms in any::<u64>(), delta in -64_i64..64, max_lag_ms in 0_u64..64, filter in any::<bool>()) {
             let now_ms = watermark_ms.checked_add_signed(delta).unwrap_or(watermark_ms);
             let fresh = now_ms.checked_sub(watermark_ms).is_some_and(|lag| lag <= max_lag_ms);
-            let coverage = Cov::Declared { watermark_ms, max_lag_ms, filter_matches: filter };
             let expected = if filter && fresh { CLOSED } else { Open(if filter { S } else { I }) };
-            prop_assert_eq!(super::evaluate_slice_closure(coverage, now_ms), expected);
+            prop_assert_eq!(super::evaluate_slice_closure(Cov::Declared { watermark_ms, max_lag_ms, filter_matches: filter }, now_ms), expected);
         }
 
         #[test]
         fn aggregates_are_exact_only_when_closed(value in any::<i128>()) {
-            for (closure, strict, known_only) in [
-                (CLOSED, Agg::Exact(value), Agg::Exact(value)),
-                (Open(S), Agg::Unknown(S), Agg::KnownOnly { value, reason: S }),
-                (Open(R), Agg::Unknown(R), Agg::KnownOnly { value, reason: R }),
-            ] {
+            for (closure, strict, known_only) in [(CLOSED, Agg::Exact(value), Agg::Exact(value)), (Open(S), Agg::Unknown(S), Agg::KnownOnly { value, reason: S }), (Open(R), Agg::Unknown(R), Agg::KnownOnly { value, reason: R })] {
                 prop_assert_eq!(aggregate(value, closure, QueryClosure::Strict), strict);
                 prop_assert_eq!(aggregate(value, closure, QueryClosure::KnownOnly), known_only);
             }
@@ -355,17 +309,8 @@ mod tests {
 
     #[test]
     fn write_laws_admit_only_known_true() {
-        for (verdict, refuse, approve) in [
-            (T, Law::Admit, Law::Admit),
-            (F, Law::Violated, Law::Violated),
-            (U, Law::EvidenceMissing(S), Law::NeedsApproval(S)),
-            (ALL[3], Law::EvidenceMissing(R), Law::NeedsApproval(R)),
-        ] {
-            let gated = (
-                admit(verdict, OnUnknown::Refuse),
-                admit(verdict, OnUnknown::RequireApproval),
-            );
-            assert_eq!(gated, (refuse, approve), "{verdict:?}");
+        for (verdict, refuse, approve) in [(T, Law::Admit, Law::Admit), (F, Law::Violated, Law::Violated), (U, Law::EvidenceMissing(S), Law::NeedsApproval(S)), (ALL[3], Law::EvidenceMissing(R), Law::NeedsApproval(R))] {
+            assert_eq!((admit(verdict, OnUnknown::Refuse), admit(verdict, OnUnknown::RequireApproval)), (refuse, approve), "{verdict:?}");
         }
     }
 }

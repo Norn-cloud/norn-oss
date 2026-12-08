@@ -511,6 +511,7 @@ impl Ontology {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use super::*;
 
@@ -520,9 +521,7 @@ mod tests {
     const QTY: &str = r#","quantityEffect":{"ledgerId":"m","balanceVersionsField":"b","operation":{"kind":"post_reservation","reservationIdField":"r","postingIdField":"p"}}"#;
 
     fn env(id: &str, kind: &str, payload: &str) -> ArtifactEnvelope {
-        let raw = format!(
-            r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{payload}}}"#
-        );
+        let raw = format!(r#"{{"irVersion":"0.1","artifactId":"{id}","kind":"{kind}","namespace":"acme","name":"{id}","version":"0.1.0","lifecycle":"draft","scope":{{"orgId":"org_demo","environmentId":"dev"}},"dependencies":[],"provenance":{{"source":"authoring_sdk"}},"payload":{payload}}}"#);
         serde_json::from_str(&raw).expect("fixture envelope")
     }
 
@@ -539,39 +538,26 @@ mod tests {
                 (anchor, None) => anchors.push(format!("\"{anchor}\"")),
             }
         }
-        let (anchors, body) = (anchors.join(","), body.concat());
-        let payload = format!(
-            r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{name}","implements":[{anchors}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]{body}}}}}"#
-        );
+        let payload = format!(r#"{{"entityVersion":"2.0","objectType":{{"name":"acme.{name}","implements":[{}],"properties":[{{"id":"id","type":{{"kind":"text"}}}}]{}}}}}"#, anchors.join(","), body.concat());
         env(&format!("acme.{name}.entity"), "entity", &payload)
     }
 
     fn act(id: &str, target: &str, ledgered: bool, body: &str) -> ArtifactEnvelope {
-        let payload = format!(
-            r#"{{"actionId":"acme.{id}","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":{ledgered},"inputSchema":{{"type":"object"}},"outputSchema":{{"type":"object"}},"writes":[{{"entityKind":"acme.{target}","change":"created"}}]{body}}}"#
-        );
+        let payload = format!(r#"{{"actionId":"acme.{id}","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":{ledgered},"inputSchema":{{"type":"object"}},"outputSchema":{{"type":"object"}},"writes":[{{"entityKind":"acme.{target}","change":"created"}}]{body}}}"#);
         env(&format!("acme.{id}"), "action", &payload)
     }
 
     #[test]
     fn tiers_follow_anchors_writes_and_precedence() {
         let rows = [
-            "Store location.Site => config anchor location.Site",
-            "TaxSchedule core.Schedule => config anchor core.Schedule",
-            "LegalStatute gov.Norm => config anchor gov.Norm",
-            "BrandKit ui.BrandKit => config anchor ui.BrandKit",
-            "ScreenSpec ui.ScreenSpec => config anchor ui.ScreenSpec",
-            "Employee party.Person => master anchor party.Person",
-            "Customer party.Customer +series => master anchor party.Customer",
-            "SKU core.Item location.Site => master anchor core.Item",
-            "Clerk ^acme.Employee => master anchor party.Person",
-            "Invoice +series => transactional naming_series number",
-            "LedgerEntry core.Item +leg => transactional ledger_posting acme.LedgerEntry",
-            "Order => transactional quantity_effect acme.reserve",
-            "RushOrder ^acme.Order => transactional quantity_effect acme.reserve",
-            "Branch ^org.OrgUnit => config anchor org.OrgUnit",
-            "Observation core.Observation core.Item => transactional anchor core.Observation",
-            "Note => config unanchored -",
+            "Store location.Site => config anchor location.Site", "TaxSchedule core.Schedule => config anchor core.Schedule",
+            "LegalStatute gov.Norm => config anchor gov.Norm", "BrandKit ui.BrandKit => config anchor ui.BrandKit",
+            "ScreenSpec ui.ScreenSpec => config anchor ui.ScreenSpec", "Employee party.Person => master anchor party.Person",
+            "Customer party.Customer +series => master anchor party.Customer", "SKU core.Item location.Site => master anchor core.Item",
+            "Clerk ^acme.Employee => master anchor party.Person", "Invoice +series => transactional naming_series number",
+            "LedgerEntry core.Item +leg => transactional ledger_posting acme.LedgerEntry", "Order => transactional quantity_effect acme.reserve",
+            "RushOrder ^acme.Order => transactional quantity_effect acme.reserve", "Branch ^org.OrgUnit => config anchor org.OrgUnit",
+            "Observation core.Observation core.Item => transactional anchor core.Observation", "Note => config unanchored -",
         ];
         let split = |row: &'static str| row.split_once(" => ").expect(row);
         let mut set: Vec<_> = rows.into_iter().map(|row| obj(split(row).0)).collect();
@@ -579,17 +565,12 @@ mod tests {
         set.push(act("reserve", "Order", true, QTY));
         let report = infer_cardinality(&set);
         assert_eq!(report.inferences.len(), rows.len().saturating_add(1));
-        assert_eq!(
-            report.get("org.OrgUnit").expect("org").class,
-            CardinalityClass::Config
-        );
+        assert_eq!(report.get("org.OrgUnit").expect("org").class, CardinalityClass::Config);
         assert_eq!(report.to_json_value()["format"], CARDINALITY_FORMAT);
         for row in rows {
             let (decl, want) = split(row);
-            let name = decl.split_whitespace().next().unwrap_or_default();
-            let got = report.get(&format!("acme.{name}")).expect(row);
-            let (class, kind) = (got.class.as_str(), got.reason.kind());
-            let subject = got.reason.subject().unwrap_or("-");
+            let got = report.get(&format!("acme.{}", decl.split_whitespace().next().unwrap_or_default())).expect(row);
+            let (class, kind, subject) = (got.class.as_str(), got.reason.kind(), got.reason.subject().unwrap_or("-"));
             assert_eq!(format!("{class} {kind} {subject}"), want);
             assert_eq!(CardinalityClass::parse(class), Some(got.class));
         }
@@ -597,51 +578,21 @@ mod tests {
 
     #[test]
     fn seed_and_config_write_diagnostics() {
-        let set = [
-            obj("Invoice +series"),
-            obj("Employee party.Person"),
-            obj("Customer party.Customer +key"),
-            obj("Note"),
-            obj("Store location.Site"),
-            act("create_invoice", "Invoice", true, ""),
-            act("edit_note", "Note", true, ""),
-            act("edit_store", "Store", false, ""),
-        ];
+        let set = [obj("Invoice +series"), obj("Employee party.Person"), obj("Customer party.Customer +key"), obj("Note"), obj("Store location.Site"), act("create_invoice", "Invoice", true, ""), act("edit_note", "Note", true, ""), act("edit_store", "Store", false, "")];
         for (object_type, code) in [
-            ("acme.Invoice", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)),
-            (
-                "acme.Invoice.entity",
-                Some(codes::SEED_TRANSACTIONAL_FORBIDDEN),
-            ),
-            ("acme.Employee", Some(codes::MASTER_MISSING_IDENTITY_KEY)),
-            ("party.Customer", None),
-            ("acme.Customer", None),
-            ("acme.Note", Some(codes::CONFIG_UNANCHORED_SPEC)),
-            ("acme.Ghost", Some(codes::CONFIG_UNANCHORED_SPEC)),
-            ("acme.Store", None),
+            ("acme.Invoice", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)), ("acme.Invoice.entity", Some(codes::SEED_TRANSACTIONAL_FORBIDDEN)),
+            ("acme.Employee", Some(codes::MASTER_MISSING_IDENTITY_KEY)), ("party.Customer", None), ("acme.Customer", None),
+            ("acme.Note", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Ghost", Some(codes::CONFIG_UNANCHORED_SPEC)), ("acme.Store", None),
         ] {
-            let object_type = object_type.to_owned();
-            let (source, pointer) = ("seed.json".to_owned(), "/0".to_owned());
-            let seed = SeedDeclaration {
-                source,
-                pointer,
-                object_type,
-            };
+            let seed = SeedDeclaration { source: "seed.json".to_owned(), pointer: "/0".to_owned(), object_type: object_type.to_owned() };
             let found = check_seed_cardinality(&set, &[seed]);
             let got: Vec<&str> = found.iter().map(|d| d.code.as_str()).collect();
-            let want = [Some(codes::CONFIG_UNTRACKED_WRITE), code];
-            assert_eq!(got, want.into_iter().flatten().collect::<Vec<_>>());
+            assert_eq!(got, [Some(codes::CONFIG_UNTRACKED_WRITE), code].into_iter().flatten().collect::<Vec<_>>());
             for d in &found {
-                let entry = crate::codes::lookup(d.code.as_str()).expect("registered");
-                assert_eq!(d.severity, entry.severity);
-                assert_eq!(
-                    d.message.contains("Invoice"),
-                    d.message.contains("create_invoice")
-                );
+                assert_eq!(d.severity, crate::codes::lookup(d.code.as_str()).expect("registered").severity);
+                assert_eq!(d.message.contains("Invoice"), d.message.contains("create_invoice"));
             }
         }
-        let (_, base_only) =
-            analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]);
-        assert!(base_only.is_empty());
+        assert!(analyze_cardinality_with_base(&[act("edit_store", "Store", true, "")], &set, &[]).1.is_empty());
     }
 }
