@@ -66,6 +66,7 @@ mod workspace_policy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use cargo_metadata::{Dependency, DependencyKind, Metadata, Package};
 use syn::visit::Visit;
@@ -75,7 +76,7 @@ pub use raw_json::{
 };
 
 /// Ring classification from SKELETON.md.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Ring {
     /// Ring 0 — pure, portable, synchronous, sans-IO semantic core (`wasm32`).
     Zero,
@@ -95,204 +96,93 @@ pub enum Ring {
     Vendored,
 }
 
-/// One crate's row of the SKELETON.md table.
-#[derive(Debug)]
+/// One crate's `boundary.toml`: its row of the SKELETON.md table.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CrateRule {
     /// Cargo package name.
-    pub name: &'static str,
+    pub name: String,
     /// Ring classification.
     pub ring: Ring,
     /// `norn-*` crates this crate may depend on (any dependency kind).
-    pub allowed_norn: &'static [&'static str],
+    pub allowed_norn: Vec<String>,
     /// `norn-*` crates this crate may take only as dev-dependencies (test
     /// support for goldens); a normal or build edge is `norn-dev-only-edge`.
-    pub dev_only_norn: &'static [&'static str],
+    pub dev_only_norn: Vec<String>,
     /// Ring 0 and test support: the exhaustive third-party allowlist for
     /// normal and build dependencies. Ignored for other rings (see crate docs).
-    pub third_party: &'static [&'static str],
+    pub third_party: Vec<String>,
 }
 
-const fn r0(
-    name: &'static str,
-    allowed_norn: &'static [&'static str],
-    third_party: &'static [&'static str],
-) -> CrateRule {
-    CrateRule {
-        name,
-        ring: Ring::Zero,
-        allowed_norn,
-        dev_only_norn: &[],
-        third_party,
+fn lists(names: &[String], name: &str) -> bool {
+    names.iter().any(|listed| listed == name)
+}
+
+/// Derives the crate table from `workspace_root`: each root workspace member's
+/// `boundary.toml`, and [`Ring::Vendored`] for the `zen-pin.json` crates.
+pub fn crate_table(workspace_root: &Path) -> Result<Vec<CrateRule>, String> {
+    let pin = ZenPin::checked_in().map_err(|err| err.0)?;
+    let (members, _) = workspace_policy::manifest_members(workspace_root)?;
+    members
+        .into_iter()
+        .map(|(name, dir)| {
+            if pin.crates.contains_key(&name) {
+                return Ok(CrateRule {
+                    name,
+                    ring: Ring::Vendored,
+                    allowed_norn: Vec::new(),
+                    dev_only_norn: Vec::new(),
+                    third_party: Vec::new(),
+                });
+            }
+            let path = dir.join("boundary.toml");
+            let rule: CrateRule = toml::from_str(&workspace_policy::read(&path)?)
+                .map_err(|err| format!("parse {}: {err}", path.display()))?;
+            if rule.name != name || rule.ring == Ring::Vendored {
+                return Err(format!(
+                    "{}: name must be `{name}` and ring one of Zero, One, Unscoped, TestSupport",
+                    path.display()
+                ));
+            }
+            Ok(rule)
+        })
+        .collect()
+}
+
+static CRATES: OnceLock<Result<Vec<CrateRule>, String>> = OnceLock::new();
+
+pub(crate) fn loaded_crates() -> &'static Result<Vec<CrateRule>, String> {
+    CRATES.get_or_init(|| crate_table(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")))
+}
+
+pub(crate) fn crate_table_scan_error(root: &Path, err: &str) -> ScanError {
+    ScanError::Io(
+        root.join("Cargo.toml"),
+        std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_owned()),
+    )
+}
+
+/// The crate table this process checks against: the one [`load_crates`]
+/// installed, else this guard's own workspace. Empty if it failed to load.
+#[must_use]
+pub fn crates() -> &'static [CrateRule] {
+    loaded_crates().as_deref().unwrap_or_default()
+}
+
+/// Installs the crate table of `workspace_root` for this process, before any
+/// check runs. A table that fails to load is reported by the
+/// `machine-boundaries` and dependency guards.
+pub fn load_crates(workspace_root: &Path) -> Result<(), String> {
+    let table = crate_table(workspace_root);
+    if *CRATES.get_or_init(|| table.clone()) == table {
+        Ok(())
+    } else {
+        Err(format!(
+            "a different crate table was loaded before {}",
+            workspace_root.display()
+        ))
     }
 }
-
-const fn rule(name: &'static str, ring: Ring, allowed_norn: &'static [&'static str]) -> CrateRule {
-    CrateRule {
-        name,
-        ring,
-        allowed_norn,
-        dev_only_norn: &[],
-        third_party: &[],
-    }
-}
-
-/// The SKELETON.md crate table (rings 0/1 plus unscoped and tooling crates).
-pub const CRATES: &[CrateRule] = &[
-    r0(
-        "norn-canonical",
-        &[],
-        &["serde", "serde_json", "sha2", "unicode-normalization"],
-    ),
-    r0("norn-datalog", &["norn-canonical", "norn-ir"], &["serde"]),
-    r0(
-        "norn-ir",
-        &["norn-canonical"],
-        &["serde", "schemars", "rust_decimal", "serde_json"],
-    ),
-    r0("norn-expr", &["norn-ir"], &["zen-expression", "jiff"]),
-    r0(
-        "norn-checker",
-        &["norn-ir", "norn-expr", "norn-canonical", "norn-datalog"],
-        &[
-            "serde_json",
-            "sha2",
-            "regex-lite",
-            "serde_path_to_error",
-            "ascent",
-            "quote",
-        ],
-    ),
-    r0(
-        "norn-decisions",
-        &["norn-ir", "norn-expr"],
-        &["zen-engine", "serde", "thiserror"],
-    ),
-    r0(
-        "norn-projections",
-        &["norn-ir"],
-        &[
-            "anofox-forecast",
-            "jiff",
-            "microlp",
-            "nalgebra",
-            "ndarray",
-            "petgraph",
-            "rapidfuzz",
-            "serde",
-            "statrs",
-            "survival",
-            "vpsearch",
-        ],
-    ),
-    r0(
-        "norn-authz",
-        &["norn-ir", "norn-projections"],
-        &["cedar-policy", "cedar-policy-symcc"],
-    ),
-    r0(
-        "norn-kernel",
-        &[
-            "norn-ir",
-            "norn-expr",
-            "norn-checker",
-            "norn-authz",
-            "norn-decisions",
-        ],
-        &["serde", "thiserror"],
-    ),
-    r0(
-        "norn-builtins",
-        &["norn-ir", "norn-kernel"],
-        &["serde", "serde_json", "geo", "h3o"],
-    ),
-    rule("norn-authoring", Ring::One, &["norn-canonical", "norn-ir"]),
-    rule(
-        "norn-ui-checker",
-        Ring::One,
-        &["norn-checker", "norn-expr", "norn-ir"],
-    ),
-    rule(
-        "norn-cell",
-        Ring::One,
-        &[
-            "norn-kernel",
-            "norn-builtins",
-            "norn-checker",
-            "norn-projections",
-            "norn-ir",
-        ],
-    ),
-    rule(
-        "norn-cell-do",
-        Ring::One,
-        &[
-            "norn-api",
-            "norn-cell",
-            "norn-checker",
-            "norn-ui-checker",
-            "norn-ir",
-            "norn-kernel",
-            "norn-projections",
-        ],
-    ),
-    rule(
-        "norn-api",
-        Ring::One,
-        &[
-            "norn-ir",
-            "norn-cell",
-            "norn-checker",
-            "norn-ui-checker",
-            "norn-kernel",
-        ],
-    ),
-    rule(
-        "norn-cli",
-        Ring::One,
-        &[
-            "norn-api",
-            "norn-authoring",
-            "norn-checker-wasm",
-            "norn-ir",
-            "norn-expr",
-            "norn-decisions",
-            "norn-intake-gateway",
-            "norn-workers",
-        ],
-    ),
-    rule(
-        "norn-checker-wasm",
-        Ring::One,
-        &[
-            "norn-checker",
-            "norn-ui-checker",
-            "norn-projections",
-            "norn-expr",
-            "norn-ir",
-        ],
-    ),
-    CrateRule {
-        name: "norn-formats",
-        ring: Ring::One,
-        allowed_norn: &["norn-ir", "norn-decisions", "norn-expr"],
-        dev_only_norn: &["norn-checker"],
-        third_party: &[],
-    },
-    rule("norn-intake-gateway", Ring::One, &["norn-authz", "norn-ir"]),
-    rule("norn-workers", Ring::One, &["norn-canonical"]),
-    CrateRule {
-        name: "norn-testkit",
-        ring: Ring::TestSupport,
-        allowed_norn: &["norn-kernel"],
-        dev_only_norn: &["norn-cell", "norn-decisions", "norn-expr", "norn-ir"],
-        third_party: &["hegeltest", "insta", "proptest", "proptest-state-machine"],
-    },
-    rule("zen-engine", Ring::Vendored, &[]),
-    rule("zen-expression", Ring::Vendored, &[]),
-    rule("zen-macros", Ring::Vendored, &[]),
-    rule("zen-tmpl", Ring::Vendored, &[]),
-    rule("zen-types", Ring::Vendored, &[]),
-];
 
 /// This guard's package. It is its own Cargo workspace, outside the ring model and the
 /// root workspace, and no workspace crate may depend on it in any dependency kind.
@@ -415,6 +305,9 @@ pub(crate) fn walk_transitive_deps<F>(
 /// check reports `ring0-io-unresolved`.
 #[must_use]
 pub fn check_ring0_io_free(metadata: &Metadata) -> Vec<Violation> {
+    if let Err(err) = loaded_crates() {
+        return vec![violation("crate-table", err.clone())];
+    }
     let Some(resolve) = &metadata.resolve else {
         return vec![violation(
             "ring0-io-unresolved",
@@ -444,8 +337,9 @@ pub fn check_ring0_io_free(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
-/// Alternative evaluation engines that are never admitted in ring 0; only
-/// `zen-engine` and `zen-expression` are (SKELETON.md hard rules).
+/// Alternative evaluation engines that are never admitted in ring 0. Only
+/// `norn-core`, the single-owner native expression evaluator, and the legacy
+/// `zen-engine`/`zen-expression` pins kept during the v1→v2 migration are.
 pub const RING0_FORBIDDEN_EVALUATORS: &[&str] = &[
     "rhai",
     "cel-interpreter",
@@ -465,7 +359,6 @@ pub const SINGLE_OWNER: &[(&str, &str)] = &[
     ("worker", "norn-cell-do"),
     ("rusqlite", "norn-cell"),
     ("cedar-policy", "norn-authz"),
-    ("cedar-policy-symcc", "norn-authz"),
     ("zen-expression", "norn-expr"),
     ("zen-engine", "norn-decisions"),
     ("helix-db", "norn-retrieval"),
@@ -896,7 +789,7 @@ fn violation(rule: &'static str, message: String) -> Violation {
 /// Looks up a crate's rule by package name.
 #[must_use]
 pub fn crate_rule(name: &str) -> Option<&'static CrateRule> {
-    CRATES.iter().find(|rule| rule.name == name)
+    crates().iter().find(|rule| rule.name == name)
 }
 
 #[expect(
@@ -940,16 +833,8 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
         }
     };
 
-    for rule in CRATES {
-        if !member_names.contains(rule.name) {
-            out.push(violation(
-                "crate-missing",
-                format!(
-                    "SKELETON.md crate `{}` is not a workspace member",
-                    rule.name
-                ),
-            ));
-        }
+    if let Err(err) = loaded_crates() {
+        out.push(violation("crate-table", err.clone()));
     }
 
     let mut seen_edges: BTreeSet<(&str, &str)> = BTreeSet::new();
@@ -959,9 +844,7 @@ pub fn check_dependencies(metadata: &Metadata) -> Vec<Violation> {
         let Some(rule) = crate_rule(name) else {
             out.push(violation(
                 "crate-unclassified",
-                format!(
-                    "workspace crate `{name}` is not in the SKELETON.md table; amend SKELETON.md and the guard policy first"
-                ),
+                format!("workspace crate `{name}` has no crate rule; add its boundary.toml"),
             ));
             continue;
         };
@@ -1141,7 +1024,7 @@ fn check_norn_edge(
     seen: &mut BTreeSet<(&'static str, &'static str)>,
     out: &mut Vec<Violation>,
 ) {
-    let name = rule.name;
+    let name = rule.name.as_str();
     let dep_name = dep.name.as_str();
     if crate_rule(dep_name).is_some_and(|target| target.ring == Ring::TestSupport) {
         if dep.kind != DependencyKind::Development {
@@ -1155,10 +1038,10 @@ fn check_norn_edge(
         }
         return;
     }
-    if rule.allowed_norn.contains(&dep_name) {
+    if lists(&rule.allowed_norn, dep_name) {
         return;
     }
-    if rule.dev_only_norn.contains(&dep_name) {
+    if lists(&rule.dev_only_norn, dep_name) {
         if dep.kind != DependencyKind::Development {
             out.push(violation(
                 "norn-dev-only-edge",
@@ -1193,7 +1076,7 @@ fn check_third_party(
     seen: &mut BTreeSet<(&'static str, &'static str)>,
     out: &mut Vec<Violation>,
 ) {
-    let name = rule.name;
+    let name = rule.name.as_str();
     let dep_name = dep.name.as_str();
     let kind = kind_label(dep.kind);
 
@@ -1230,7 +1113,7 @@ fn check_third_party(
         return;
     }
     if rule.ring == Ring::TestSupport {
-        if dep.kind != DependencyKind::Development && !rule.third_party.contains(&dep_name) {
+        if dep.kind != DependencyKind::Development && !lists(&rule.third_party, dep_name) {
             out.push(violation(
                 "test-support-unlisted",
                 format!(
@@ -1259,11 +1142,11 @@ fn check_third_party(
         out.push(violation(
             "ring0-evaluator",
             format!(
-                "ring-0 crate `{name}` depends on evaluator `{dep_name}` ({kind}); only zen-engine/zen-expression are admitted"
+                "ring-0 crate `{name}` depends on evaluator `{dep_name}` ({kind}); only norn-core and zen-engine/zen-expression are admitted"
             ),
         ));
     }
-    if dep.kind == DependencyKind::Development || rule.third_party.contains(&dep_name) {
+    if dep.kind == DependencyKind::Development || lists(&rule.third_party, dep_name) {
         return;
     }
     if let Some((krate, known, _)) = KNOWN_THIRD_PARTY_VIOLATIONS

@@ -633,6 +633,7 @@ fn run(cli: Cli) -> Result<bool, String> {
     };
     let cwd = std::env::current_dir().map_err(|err| format!("read current directory: {err}"))?;
     let (root, common) = workspace_paths(workspace.root.as_deref(), &cwd)?;
+    norn_skeleton_guard::load_crates(&root)?;
     let cache_dir = |explicit: Option<&Path>, no_cache| {
         resolve_cache_dir_from_common(&root, common.as_deref(), explicit, no_cache)
     };
