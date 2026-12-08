@@ -263,6 +263,18 @@
     "business_pack.validation.invalid_payload": {
       "message": "BusinessPackIR payload is invalid at {$path}: {$detail}"
     },
+    "cardinality.config.unanchored_spec": {
+      "message": "seed {$source} declares instances of {$object_type}, which is config only by default: it declares no cardinality anchor"
+    },
+    "cardinality.config.untracked_write": {
+      "message": "action {$action} changes config object type {$object_type} without appending a ledger event"
+    },
+    "cardinality.master.missing_identity_key": {
+      "message": "seed {$source} declares instances of master object type {$object_type}, which declares no identity key to reconcile them by"
+    },
+    "cardinality.seed.transactional_forbidden": {
+      "message": "seed {$source} declares instances of transactional object type {$object_type}, which {$reason}; create them through {$creators}"
+    },
     "cli.compile.source_refused": {
       "message": "The project's sources did not compile: {$detail}"
     },

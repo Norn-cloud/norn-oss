@@ -356,6 +356,22 @@
     "fix": "Fix the BusinessPackIR payload at the reported path to match the business pack schema and declared member types."
   },
   {
+    "code": "cardinality.config.unanchored_spec",
+    "fix": "Anchor the seeded object type to a config anchor (such as core.Specification, core.Policy, core.Schedule, core.TaxonomyTerm, location.Site, org.OrgUnit, ui.BrandKit or ui.ScreenSpec) or to a master anchor, so its operational tier is inferred rather than assumed."
+  },
+  {
+    "code": "cardinality.config.untracked_write",
+    "fix": "Declare ledgered: true on the action so every config change appends an auditable ledger event, or reconcile the config declaratively instead of mutating it through an untracked action."
+  },
+  {
+    "code": "cardinality.master.missing_identity_key",
+    "fix": "Declare an identity key on the master object type (or a supertype) so declarative seeding reconciles records idempotently instead of duplicating them."
+  },
+  {
+    "code": "cardinality.seed.transactional_forbidden",
+    "fix": "Remove the transactional records from the declarative seed or apply source and create them at runtime through the governing create action, which records each one in the ledger."
+  },
+  {
     "code": "cli.compile.source_refused",
     "fix": "Correct the source at the reported file and line; the detail carries the authoring compiler's own finding."
   },

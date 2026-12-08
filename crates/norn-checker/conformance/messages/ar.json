@@ -349,6 +349,22 @@
       "message": "حمولة BusinessPackIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
     },
+    "cardinality.config.unanchored_spec": {
+      "message": "البذرة {$source} تعلن نسخًا من {$object_type}، وهو إعداد افتراضيًا فقط: لا يعلن أي مرساة لفئة الكثافة",
+      "review": "needs_review"
+    },
+    "cardinality.config.untracked_write": {
+      "message": "الإجراء {$action} يغيّر نوع كائن الإعداد {$object_type} دون إلحاق حدث بالدفتر",
+      "review": "needs_review"
+    },
+    "cardinality.master.missing_identity_key": {
+      "message": "البذرة {$source} تعلن نسخًا من نوع الكائن الرئيسي {$object_type}، الذي لا يعلن مفتاح هوية لمطابقتها به",
+      "review": "needs_review"
+    },
+    "cardinality.seed.transactional_forbidden": {
+      "message": "البذرة {$source} تعلن نسخًا من نوع الكائن المعاملاتي {$object_type}، الذي {$reason}؛ أنشئها من خلال {$creators}",
+      "review": "needs_review"
+    },
     "cli.compile.source_refused": {
       "message": "تعذّر تصريف مصادر المشروع: {$detail}",
       "review": "needs_review"

@@ -27,6 +27,7 @@ pub mod anchoring;
 pub mod artifact_set;
 /// Pure admission checks for the `automation` retained-definition kind (`AUTOMATION-1`).
 pub mod automation;
+pub mod cardinality;
 pub mod classification;
 pub mod codes;
 mod concept_roles;
