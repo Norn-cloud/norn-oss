@@ -713,6 +713,38 @@
       "no_fix": null
     },
     {
+      "code": "cardinality.config.unanchored_spec",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "seed {source} declares instances of {object_type}, which is config only by default: it declares no cardinality anchor",
+      "fix": "Anchor the seeded object type to a config anchor (such as core.Specification, core.Policy, core.Schedule, core.TaxonomyTerm, location.Site, org.OrgUnit, ui.BrandKit or ui.ScreenSpec) or to a master anchor, so its operational tier is inferred rather than assumed.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.config.untracked_write",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "action {action} changes config object type {object_type} without appending a ledger event",
+      "fix": "Declare ledgered: true on the action so every config change appends an auditable ledger event, or reconcile the config declaratively instead of mutating it through an untracked action.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.master.missing_identity_key",
+      "tier": "T3",
+      "severity": "error",
+      "message": "seed {source} declares instances of master object type {object_type}, which declares no identity key to reconcile them by",
+      "fix": "Declare an identity key on the master object type (or a supertype) so declarative seeding reconciles records idempotently instead of duplicating them.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.seed.transactional_forbidden",
+      "tier": "T3",
+      "severity": "error",
+      "message": "seed {source} declares instances of transactional object type {object_type}, which {reason}; create them through {creators}",
+      "fix": "Remove the transactional records from the declarative seed or apply source and create them at runtime through the governing create action, which records each one in the ledger.",
+      "no_fix": null
+    },
+    {
       "code": "cli.compile.source_refused",
       "tier": "T0",
       "severity": "error",

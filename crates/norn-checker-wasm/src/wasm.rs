@@ -159,6 +159,18 @@ pub fn analyze_anchoring(artifacts_json: &str, context_json: &str) -> Result<Str
 }
 
 #[cfg(feature = "checker")]
+/// `analyzeCardinality(artifactsJson, contextJson)`: see
+/// [`crate::analyze_cardinality_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = analyzeCardinality)]
+pub fn analyze_cardinality(artifacts_json: &str, context_json: &str) -> Result<String, JsError> {
+    crate::analyze_cardinality_json(artifacts_json, context_json).map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
 /// `analyzeObligations(artifactsJson, contextJson)`: see
 /// [`crate::analyze_obligations_json`].
 ///
