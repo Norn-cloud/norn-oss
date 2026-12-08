@@ -1,6 +1,19 @@
 {
   "artifactId": "bi.metric_slice.record.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "bi.CertifiedMetric.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "bi.MetricSlice.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

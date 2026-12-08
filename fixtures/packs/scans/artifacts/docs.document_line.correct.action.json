@@ -2,6 +2,30 @@
   "artifactId": "docs.document_line.correct.action",
   "dependencies": [
     {
+      "artifactId": "docs.DocumentLine.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "docs.ScannedDocument.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "docs.FieldEvidence.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "docs.scanned_document.access.policy",
+      "kind": "policy",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
       "artifactId": "docs.document_line.writer.rule",
       "kind": "rule",
       "required": true,

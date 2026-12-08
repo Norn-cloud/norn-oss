@@ -1,6 +1,19 @@
 {
   "artifactId": "goals.constraint.register.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "goals.Goal.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "goals.Constraint.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

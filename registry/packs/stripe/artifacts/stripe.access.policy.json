@@ -1,6 +1,19 @@
 {
   "artifactId": "stripe.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "stripe.RefundRequest.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "stripe.PayoutEvent.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

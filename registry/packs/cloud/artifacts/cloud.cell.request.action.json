@@ -1,6 +1,25 @@
 {
   "artifactId": "cloud.cell.request.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "cloud.Organization.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "cloud.CellInstance.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "cloud.access.policy",
+      "kind": "policy",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

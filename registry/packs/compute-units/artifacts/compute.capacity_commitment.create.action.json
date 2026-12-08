@@ -1,6 +1,19 @@
 {
   "artifactId": "compute.capacity_commitment.create.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "compute.Agent.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "compute.CapacityCommitment.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

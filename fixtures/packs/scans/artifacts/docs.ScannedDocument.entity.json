@@ -1,6 +1,25 @@
 {
   "artifactId": "docs.ScannedDocument.entity",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "docs.SourceDocument.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "norn.SourceDocument.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.ItemizedDocument.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "entity",
   "lifecycle": "active",

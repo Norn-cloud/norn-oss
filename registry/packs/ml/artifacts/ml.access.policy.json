@@ -1,6 +1,19 @@
 {
   "artifactId": "ml.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "ml.ModelVersion.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "ml.PredictionBatch.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

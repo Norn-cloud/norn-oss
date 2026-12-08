@@ -1,6 +1,25 @@
 {
   "artifactId": "time.window.materialize_interval.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "time.Calendar.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "time.WorkingWindow.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    },
+    {
+      "artifactId": "time.MaterializedWindow.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

@@ -1,6 +1,13 @@
 {
   "artifactId": "location.region.register.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "location.Region.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

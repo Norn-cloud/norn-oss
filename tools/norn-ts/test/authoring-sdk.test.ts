@@ -160,10 +160,10 @@ test("TXN-RULE-1 authoring emits a required exact synchronous writer pin", () =>
   const source = fixture.replace('  writes: [{ type: Order', '  synchronousRule: { artifactId: "demo.effects.rule", version: "1.0.0" },\n  writes: [{ type: Order')
   const result = compile(source)
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics))
-  expect(result.artifacts).toContainEqual(expect.objectContaining({kind: "action", dependencies: [{artifactId: "demo.effects.rule", version: "1.0.0", kind: "rule", required: true}], payload: expect.objectContaining({synchronousRule: {artifactId: "demo.effects.rule", version: "1.0.0"}})}))
+  expect(result.artifacts).toContainEqual(expect.objectContaining({kind: "action", dependencies: expect.arrayContaining([{artifactId: "demo.effects.rule", version: "1.0.0", kind: "rule", required: true}]), payload: expect.objectContaining({synchronousRule: {artifactId: "demo.effects.rule", version: "1.0.0"}})}))
   const combined = compile(source.replace('  synchronousRule:', '  dependencies: [{ artifactId: "demo.base.entity", version: "1.0.0" }],\n  synchronousRule:'))
   if (!combined.ok) throw new Error(JSON.stringify(combined.diagnostics))
-  expect(combined.artifacts).toContainEqual(expect.objectContaining({kind: "action", dependencies: [{artifactId: "demo.base.entity", version: "1.0.0", kind: "entity", required: true}, {artifactId: "demo.effects.rule", version: "1.0.0", kind: "rule", required: true}]}))
+  expect(combined.artifacts).toContainEqual(expect.objectContaining({kind: "action", dependencies: expect.arrayContaining([{artifactId: "demo.base.entity", version: "1.0.0", kind: "entity", required: true}, {artifactId: "demo.effects.rule", version: "1.0.0", kind: "rule", required: true}])}))
 })
 
 

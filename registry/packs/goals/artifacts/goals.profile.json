@@ -177,17 +177,17 @@
           {
             "artifactId": "goals.constraint.register.action",
             "version": "0.1.0",
-            "digest": "28b6f9eb99fc7bb77adcb040bef4d20d2b10143648600f6360823cf1f64df7e8"
+            "digest": "da07646479d92da494800704df920a417269b08c6dd5be9f90176bf90118bb25"
           },
           {
             "artifactId": "goals.goal.register.action",
             "version": "0.1.0",
-            "digest": "c11f4c5e813f802187b6e73cec93e11d3d374645243e625795fddda17ad764af"
+            "digest": "18de6560f89afad17c1c7281b2411c067abc9e8083047c40fbf075df04449886"
           },
           {
             "artifactId": "goals.objective.register.action",
             "version": "0.1.0",
-            "digest": "1b22cd87ad01c04ca52eadcb84fd22230a62682f6380ed78a7c13b6597cd64ad"
+            "digest": "c334379ddfa9e37485c702a971936329c36a9aa56ec20cf596db5d3e2176dbe3"
           }
         ],
         "laws": [
@@ -195,7 +195,7 @@
           "goals.Objective.non_negative_weight",
           "goals.Objective.valid_bounds"
         ],
-        "digest": "ff53b037f9495fa07a9c373866fa9c6b6427facd7848f618df371daf8f72b837"
+        "digest": "9af23ad84394ee99f5aab3a278cad8111e597a5f64de1d2a2d972b2748da1559"
       }
     }
   }

@@ -1,6 +1,19 @@
 {
   "artifactId": "docs.DocumentLine.entity",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "docs.SourceDocumentLine.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "canon.LineItem.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "entity",
   "lifecycle": "active",

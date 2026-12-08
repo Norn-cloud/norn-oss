@@ -12,6 +12,30 @@
       "kind": "entity",
       "required": true,
       "version": "0.2.0"
+    },
+    {
+      "artifactId": "clearing.Participant.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.LiquidityBook.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.PaymentInstruction.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.usd.access.policy",
+      "kind": "policy",
+      "required": true,
+      "version": "0.1.0"
     }
   ],
   "irVersion": "0.1",

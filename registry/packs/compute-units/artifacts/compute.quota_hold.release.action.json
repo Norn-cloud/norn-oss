@@ -1,6 +1,13 @@
 {
   "artifactId": "compute.quota_hold.release.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "compute.QuotaHold.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

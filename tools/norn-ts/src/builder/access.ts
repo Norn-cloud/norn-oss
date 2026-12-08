@@ -1,6 +1,6 @@
 import type { Json } from "../canonical.ts"
 import { type BuildDiagnostic, Diagnostics, type SourceLocation, located } from "./diagnostics.ts"
-import { type EnvelopeOptions, envelope } from "./envelope.ts"
+import { type DependencyPin, type EnvelopeOptions, envelope, pinnedDependencies } from "./envelope.ts"
 
 export type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "businessUnit"
 export type CompareOp = "eq" | "ne" | "lt" | "le" | "gt" | "ge"
@@ -55,6 +55,7 @@ export interface AccessDef {
   readonly version: string
   readonly rules: ReadonlyArray<AccessRuleDecl>
   readonly principalCatalog: ReadonlyArray<PrincipalCatalogEntry>
+  readonly dependencies?: ReadonlyArray<DependencyPin>
   readonly at?: SourceLocation
 }
 
@@ -87,7 +88,7 @@ export function lowerAccess(def: AccessDef, options: EnvelopeOptions): AccessBui
     principalCatalog: def.principalCatalog.length === 0 ? undefined : def.principalCatalog,
   }
   const artifact = envelope(
-    { kind: "policy", artifactId: `${def.id}.policy`, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version },
+    { kind: "policy", artifactId: `${def.id}.policy`, namespace: def.id.slice(0, def.id.indexOf(".")), name: def.title, version: def.version, dependencies: pinnedDependencies(def.dependencies, "entity") },
     payload,
     options,
   )

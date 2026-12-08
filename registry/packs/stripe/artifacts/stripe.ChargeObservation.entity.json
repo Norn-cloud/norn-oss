@@ -1,6 +1,13 @@
 {
   "artifactId": "stripe.ChargeObservation.entity",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "stripe.ChargeRecord.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "entity",
   "lifecycle": "active",

@@ -82,38 +82,38 @@
           {
             "artifactId": "location.Region.entity",
             "version": "0.1.0",
-            "digest": "fc2be42a783e9e39a15db362f0c4bb08deeab0d6a5734a24334d4e6e87de5baa"
+            "digest": "d59f5c3caff5add297a6393c66fe50c5ef64b36b1e2cbdb740d92cdc477f9301"
           },
           {
             "artifactId": "location.Site.entity",
             "version": "0.1.0",
-            "digest": "6541ad534e8d757b8f01e66d35b479add664f9482ceb16b6c0c54526e7bb088b"
+            "digest": "50c03f8b368c47225dc5c08c94c0aff924eb8d41f3e03281676ee82de87be951"
           },
           {
             "artifactId": "location.Space.entity",
             "version": "0.3.0",
-            "digest": "d9c6644016e068b0987537b3d121ed34b1e0772f7f99a9177c09f4107d994f9d"
+            "digest": "3925459254c787338766357737ff0163e806b3611d5a908767476aeee3af8d0d"
           },
           {
             "artifactId": "location.region.register.action",
             "version": "0.1.0",
-            "digest": "662ecd63845989e75c946bed928039374707d9569755177b9b4c66047f353522"
+            "digest": "cef9c51c2dbda5232b8933211220a6dac4fb5f1317edfcea39e97361c217ce5d"
           },
           {
             "artifactId": "location.site.register.action",
             "version": "0.1.0",
-            "digest": "c6f4b8d86004e9a1feb083778f910062d224f831302f13b7f24e7ce1a09ad860"
+            "digest": "3731091af8ac28936447b994f371f5150330d94c6177e3425653c0afbcb371fc"
           },
           {
             "artifactId": "location.space.register.action",
             "version": "0.1.0",
-            "digest": "cfca37594c35ea698402448c1b77aa92aae58d726a1e32254445b270418e77d2"
+            "digest": "b80c06c31246971cdaf01c0e33404abd6648b09088fae5e70ed8c9417c41b810"
           }
         ],
         "laws": [
           "location.GeoLocated.wgs84_bounds"
         ],
-        "digest": "6a959eab63130f6777440848d2c7173ffe2de6f959029be131eb09fdb2e11dbb"
+        "digest": "12182529865909e24a59e26cf67b7fd3486b780ef40c1c4caa2303ef0a327581"
       }
     }
   }

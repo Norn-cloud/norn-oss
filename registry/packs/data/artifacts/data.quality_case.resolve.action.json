@@ -1,6 +1,13 @@
 {
   "artifactId": "data.quality_case.resolve.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "data.QualityCase.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

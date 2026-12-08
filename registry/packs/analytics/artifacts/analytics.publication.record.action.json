@@ -1,6 +1,25 @@
 {
   "artifactId": "analytics.publication.record.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "analytics.Study.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "analytics.Analyst.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "analytics.Publication.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

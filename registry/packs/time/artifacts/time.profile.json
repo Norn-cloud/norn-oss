@@ -93,7 +93,7 @@
           {
             "artifactId": "time.MaterializedWindow.entity",
             "version": "0.1.0",
-            "digest": "0098ad2b1ff499a9ac278b3b6904d82053cde041acf8c486dd027b6908b3217b"
+            "digest": "8b00129d0e0bed46f517dd4b7a29600d38bb49594434cac28736a1afbe9d3bb1"
           },
           {
             "artifactId": "time.MaterializedWindow.resolved_matches_bounds.law",
@@ -118,7 +118,7 @@
           {
             "artifactId": "time.window.materialize_interval.action",
             "version": "0.2.0",
-            "digest": "186ba3c6199f74582a1010044534278e2676e325fb80dd9c6a5b51b202a5f61b"
+            "digest": "dca16860604971c0f0b555e55f9ac9ed25964af061370efaef5556fadfdc96a8"
           }
         ],
         "laws": [
@@ -126,7 +126,7 @@
           "time.MaterializedWindow.resolved_matches_bounds",
           "time.WorkingWindow.valid_local_window"
         ],
-        "digest": "d06accddfae7e1a2c6fdc197b79afe01c1dc0aae8ad551c9731be8a7695f54f5"
+        "digest": "9cb95f5b074046c5ed0a336e87450a013ea4331c72bfbec1bf74ec201cd7be42"
       }
     }
   }
