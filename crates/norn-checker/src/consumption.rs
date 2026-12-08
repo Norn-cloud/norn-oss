@@ -35,6 +35,9 @@ use crate::entity_scopes::scope_visible;
 use crate::lifecycle_writes::{FactSchema, fact_decisions, rule_emitted_transitions};
 use crate::{Diagnostic, DiagnosticCode, Span};
 
+#[path = "consumption_v2.rs"]
+pub mod v2;
+
 /// Stable `consumption.*` (T3) diagnostic codes.
 pub mod codes {
     /// A subtype or implementer declares a weaker consumption discipline than an ancestor.

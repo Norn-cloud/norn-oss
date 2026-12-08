@@ -10,9 +10,8 @@
 //! 5. **Preconditions**: ZEN boolean expressions over authorized slice, CAS-verified at commit.
 //! 6. **Object kind**: target type matches effect's `objectKind` or subtype.
 //! 7. **Idempotency**: exact binding replays; conflicts refuse. Existing targets are authorized
-//!    against current state before replay. An absent upsert replay is checked
-//!    as an absent current target and remains not-found, rather than becoming
-//!    a fresh create.
+//!    against current state before replay. An absent upsert replay is checked as an absent
+//!    current target and remains not-found, rather than becoming a fresh create.
 //! 8. **Effect preparation and proposed-state authorization**: a transition
 //!    uses one `transition` fact change; an upsert uses one `create` or the
 //!    input's `set` changes. Both go through [`crate::prepare_decision`]. The
@@ -52,6 +51,7 @@ pub(crate) mod work;
 pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
+pub mod v2_witness;
 
 use std::collections::BTreeSet;
 

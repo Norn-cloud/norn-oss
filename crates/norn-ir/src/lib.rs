@@ -101,6 +101,7 @@ pub mod source_schema;
 pub mod source_tree;
 pub mod technical_view;
 pub mod theorem_input;
+pub mod v2;
 pub mod view;
 pub mod widget;
 pub mod widget_ux;
@@ -841,9 +842,8 @@ impl JsonValue {
     }
 }
 
-/// A declared payload field, retaining the distinction between a missing key
-/// and an explicitly supplied JSON `null` while legacy diagnostics remain
-/// JSON-path based.
+/// A declared payload field that keeps a missing key distinct from an
+/// explicit JSON `null` while legacy diagnostics remain JSON-path based.
 ///
 /// The value is stored as the raw wire JSON so decoding stays lenient (a
 /// malformed member becomes a `norn-checker` diagnostic, not a decode error).

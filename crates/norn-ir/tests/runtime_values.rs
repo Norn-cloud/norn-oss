@@ -31,27 +31,17 @@ fn golden_decimals_are_exact_and_canonical() {
         let canonical = case["canonical"].as_str().expect("canonical");
         assert_eq!(dec(input).canonical(), canonical, "{input}");
     }
-    for case in corpus["inexact"].as_array().expect("inexact cases") {
-        let input = case.as_str().expect("input");
-        assert!(
-            matches!(
-                Decimal::parse(input),
-                Err(RuntimeValueError::Inexact { .. })
-            ),
-            "{input}: {:?}",
-            Decimal::parse(input)
-        );
-    }
-    for case in corpus["invalid"].as_array().expect("invalid cases") {
-        let input = case.as_str().expect("input");
-        assert!(
-            matches!(
-                Decimal::parse(input),
-                Err(RuntimeValueError::InvalidJson { .. })
-            ),
-            "{input}: {:?}",
-            Decimal::parse(input)
-        );
+    for (kind, inexact) in [("inexact", true), ("invalid", false)] {
+        for case in corpus[kind].as_array().expect(kind) {
+            let input = case.as_str().expect("input");
+            let parsed = Decimal::parse(input);
+            let refused = if inexact {
+                matches!(parsed, Err(RuntimeValueError::Inexact { .. }))
+            } else {
+                matches!(parsed, Err(RuntimeValueError::InvalidJson { .. }))
+            };
+            assert!(refused, "{input}: {parsed:?}");
+        }
     }
 }
 
@@ -225,14 +215,10 @@ fn a_pointer_selects_an_array_item_only_by_an_rfc_6901_index() {
         assert_eq!(at(pointer), None, "{pointer}");
     }
     let object = RuntimeValue::from_json_text(r#"{"01":"x","1":"y"}"#).expect("parses");
-    assert_eq!(
-        object.pointer("/01").cloned(),
-        Some(RuntimeValue::String("x".to_owned()))
-    );
-    assert_eq!(
-        object.pointer("/1").cloned(),
-        Some(RuntimeValue::String("y".to_owned()))
-    );
+    for (pointer, member) in [("/01", "x"), ("/1", "y")] {
+        let expected = Some(RuntimeValue::String(member.to_owned()));
+        assert_eq!(object.pointer(pointer).cloned(), expected, "{pointer}");
+    }
 }
 
 #[test]

@@ -45,6 +45,8 @@ mod typed_payload_roots_schema;
 mod typed_remaining_roots;
 #[path = "typed_setting_business_pack_roots.rs"]
 mod typed_setting_business_pack_roots;
+#[path = "v2_contracts.rs"]
+mod v2_contracts;
 
 #[allow(
     clippy::expect_used,
