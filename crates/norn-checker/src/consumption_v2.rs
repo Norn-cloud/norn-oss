@@ -211,10 +211,10 @@ impl<'a> Checks<'a> {
             if let Some((first_type, first_mode)) =
                 names.insert(binding.name.as_str(), (type_name, binding.mode))
             {
-                let refusal = if first_type != type_name {
-                    Some(ClaimRefusal::AlreadyConsumed { claim: claim() })
-                } else {
+                let refusal = if first_type == type_name {
                     alias(first_mode, binding.mode, claim())
+                } else {
+                    Some(ClaimRefusal::AlreadyConsumed { claim: claim() })
                 };
                 if let Some(refusal) = refusal {
                     findings.push(finding(

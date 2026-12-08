@@ -3141,7 +3141,7 @@ mod field_authority_tests {
         let cat = TypeCatalog::new([&obj]);
         let key = FactKey::new("test.Counter", "one");
         let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        let ch: [FactChange; 4] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"}]"#).unwrap();
+        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
         for origin in [
             AdmissionOrigin::Command,
             AdmissionOrigin::Observation,
@@ -3150,7 +3150,7 @@ mod field_authority_tests {
             let mut w = working(&key, &vals);
             for (c, code) in [
                 (&ch[0], "decision.invalid_output"),
-                (&ch[1], "decision.object_exists"),
+                (&ch[4], "decision.object_exists"),
             ] {
                 assert_eq!(
                     apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
@@ -3162,7 +3162,7 @@ mod field_authority_tests {
         }
         let ref_cat = refused_catalog(&obj);
         assert!(ref_cat.effective_view_refused(&obj.name));
-        for c in &ch {
+        for c in &ch[..4] {
             let mut w = working(&key, &vals);
             assert_eq!(
                 apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
