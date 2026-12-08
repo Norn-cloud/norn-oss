@@ -1,0 +1,83 @@
+{
+  "diagnostics": [
+    {
+      "code": "NORN-V2-NUMERIC",
+      "construct": "0.05",
+      "end": {
+        "column": 48,
+        "line": 7
+      },
+      "message": "0.05 is an imprecise binary float; write E.dec(\"0.05\")",
+      "start": {
+        "column": 44,
+        "line": 7
+      }
+    },
+    {
+      "code": "NORN-V2-ROUNDING",
+      "construct": "E.div(E.param<Decimal>(\"balance\"), 12)",
+      "end": {
+        "column": 47,
+        "line": 14
+      },
+      "message": "a division states its result: E.div(num, den, { scale, rounding })",
+      "start": {
+        "column": 9,
+        "line": 14
+      }
+    },
+    {
+      "code": "NORN-V2-LITERAL",
+      "construct": "precision: 4",
+      "end": {
+        "column": 79,
+        "line": 19
+      },
+      "message": "unknown member precision; expected one of scale, lo, hi, rounding",
+      "start": {
+        "column": 67,
+        "line": 19
+      }
+    },
+    {
+      "code": "NORN-V2-DECLASSIFY",
+      "construct": "E.int(600)",
+      "end": {
+        "column": 35,
+        "line": 28
+      },
+      "message": "declassifying a constant releases nothing; declassify a parameter or a read",
+      "start": {
+        "column": 25,
+        "line": 28
+      }
+    },
+    {
+      "code": "NORN-V2-OVERFLOW-MODE",
+      "construct": "E.dateAddMonths(E.param<CalendarDate>(\"issued\"), 1)",
+      "end": {
+        "column": 96,
+        "line": 34
+      },
+      "message": "E.dateAddMonths(date, months, mode) needs mode \"clamp\" or \"reject\" for days the target month lacks",
+      "start": {
+        "column": 45,
+        "line": 34
+      }
+    },
+    {
+      "code": "NORN-V2-LITERAL",
+      "construct": "{ id: \"inventory.close_nothing\" }",
+      "end": {
+        "column": 74,
+        "line": 37
+      },
+      "message": "an affine action binds at least one resource through consumes, produces or pins",
+      "start": {
+        "column": 41,
+        "line": 37
+      }
+    }
+  ],
+  "outcome": "err"
+}

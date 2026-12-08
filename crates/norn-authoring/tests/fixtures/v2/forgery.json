@@ -1,0 +1,70 @@
+{
+  "diagnostics": [
+    {
+      "code": "NORN-V2-BRAND-CAST",
+      "construct": "\"L1\" as ObjectId<\"inventory.Lot\">",
+      "end": {
+        "column": 53,
+        "line": 5
+      },
+      "message": "a cast cannot mint ObjectId; brands and proofs come only from the SDK calls that check them",
+      "start": {
+        "column": 20,
+        "line": 5
+      }
+    },
+    {
+      "code": "NORN-V2-BRAND-CAST",
+      "construct": "{} as unknown as Witnessed<\"run:inventory.close_lot\">",
+      "end": {
+        "column": 75,
+        "line": 6
+      },
+      "message": "a cast cannot mint Witnessed; brands and proofs come only from the SDK calls that check them",
+      "start": {
+        "column": 22,
+        "line": 6
+      }
+    },
+    {
+      "code": "NORN-V2-BRAND-CAST",
+      "construct": "{ lot: \"L1\" } as LotRow",
+      "end": {
+        "column": 43,
+        "line": 7
+      },
+      "message": "a cast cannot mint LotRow; brands and proofs come only from the SDK calls that check them",
+      "start": {
+        "column": 20,
+        "line": 7
+      }
+    },
+    {
+      "code": "NORN-V2-ANY",
+      "construct": "any",
+      "end": {
+        "column": 24,
+        "line": 8
+      },
+      "message": "`any` erases Norn brand and witness types; v2 authoring modules may not use it",
+      "start": {
+        "column": 21,
+        "line": 8
+      }
+    },
+    {
+      "code": "NORN-V2-SUPPRESS",
+      "construct": "@ts-expect-error",
+      "end": {
+        "column": 20,
+        "line": 9
+      },
+      "message": "@ts-expect-error cannot switch off v2 authoring checks; the compiler still refuses what it would hide",
+      "start": {
+        "column": 4,
+        "line": 9
+      }
+    }
+  ],
+  "outcome": "err"
+}

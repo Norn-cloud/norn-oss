@@ -1,0 +1,182 @@
+{
+  "definitions": [
+    {
+      "binding": "closeLot",
+      "kind": "affine",
+      "payload": {
+        "actionId": "inventory.close_lot",
+        "actionVersion": "2",
+        "bindings": [
+          {
+            "mode": "consume",
+            "name": "lot",
+            "objectType": "inventory.Lot"
+          },
+          {
+            "mode": "produce",
+            "name": "receipt",
+            "objectType": "inventory.Receipt"
+          },
+          {
+            "mode": "pin",
+            "name": "site",
+            "objectType": "inventory.Site"
+          }
+        ]
+      }
+    },
+    {
+      "binding": "lateFee",
+      "kind": "rule",
+      "payload": {
+        "body": "divRound((balance * 0.05), 12, 2, \"half_even\")",
+        "output": {
+          "hi": "100000.00",
+          "kind": "decimal",
+          "lo": "0",
+          "rounding": "half_even",
+          "scale": 2
+        },
+        "params": {
+          "balance": {
+            "hi": "1000000.00",
+            "kind": "decimal",
+            "lo": "0",
+            "scale": 2
+          }
+        },
+        "ruleId": "lending.late_fee",
+        "ruleVersion": "3",
+        "slice": [
+          {
+            "key": "triggerObject",
+            "name": "loan",
+            "objectType": "lending.Loan"
+          }
+        ]
+      }
+    },
+    {
+      "binding": "dueAfterTerm",
+      "kind": "law",
+      "payload": {
+        "body": "(due >= dateAddMonths(issued, termMonths, \"clamp\"))",
+        "output": {
+          "kind": "bool"
+        },
+        "params": {
+          "due": {
+            "kind": "date"
+          },
+          "issued": {
+            "kind": "date"
+          },
+          "termMonths": {
+            "hi": 360,
+            "kind": "int",
+            "lo": 1
+          }
+        },
+        "ruleId": "lending.due_after_term",
+        "ruleVersion": "3"
+      }
+    },
+    {
+      "binding": "bureauBand",
+      "kind": "rule",
+      "payload": {
+        "body": "(declassify(score, \"credit.bureau\", \"underwriting\") > 600)",
+        "output": {
+          "kind": "bool"
+        },
+        "params": {
+          "score": {
+            "hi": 1000,
+            "kind": "int",
+            "lo": 0
+          }
+        },
+        "ruleId": "lending.bureau_band",
+        "ruleVersion": "3"
+      }
+    }
+  ],
+  "origins": {
+    "accepted.ts#bureauBand": {
+      "column": 27,
+      "file": "accepted.ts",
+      "line": 24
+    },
+    "accepted.ts#bureauBand.body": {
+      "column": 9,
+      "file": "accepted.ts",
+      "line": 28
+    },
+    "accepted.ts#bureauBand.params.score": {
+      "column": 13,
+      "file": "accepted.ts",
+      "line": 26
+    },
+    "accepted.ts#closeLot": {
+      "column": 25,
+      "file": "accepted.ts",
+      "line": 3
+    },
+    "accepted.ts#closeLot.bindings.lot": {
+      "column": 15,
+      "file": "accepted.ts",
+      "line": 5
+    },
+    "accepted.ts#closeLot.bindings.receipt": {
+      "column": 15,
+      "file": "accepted.ts",
+      "line": 6
+    },
+    "accepted.ts#closeLot.bindings.site": {
+      "column": 11,
+      "file": "accepted.ts",
+      "line": 7
+    },
+    "accepted.ts#dueAfterTerm": {
+      "column": 29,
+      "file": "accepted.ts",
+      "line": 18
+    },
+    "accepted.ts#dueAfterTerm.body": {
+      "column": 10,
+      "file": "accepted.ts",
+      "line": 21
+    },
+    "accepted.ts#dueAfterTerm.params.due": {
+      "column": 31,
+      "file": "accepted.ts",
+      "line": 20
+    },
+    "accepted.ts#dueAfterTerm.params.issued": {
+      "column": 13,
+      "file": "accepted.ts",
+      "line": 20
+    },
+    "accepted.ts#dueAfterTerm.params.termMonths": {
+      "column": 46,
+      "file": "accepted.ts",
+      "line": 20
+    },
+    "accepted.ts#lateFee": {
+      "column": 24,
+      "file": "accepted.ts",
+      "line": 10
+    },
+    "accepted.ts#lateFee.body": {
+      "column": 9,
+      "file": "accepted.ts",
+      "line": 15
+    },
+    "accepted.ts#lateFee.params.balance": {
+      "column": 13,
+      "file": "accepted.ts",
+      "line": 12
+    }
+  },
+  "outcome": "ok"
+}
