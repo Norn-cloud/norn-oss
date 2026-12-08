@@ -7,13 +7,13 @@ use crate::lexer::{
     Bracket, ComparisonOperator, Identifier, Operator, QuotationMark, TemplateString, Token,
     TokenKind,
 };
-use crate::parser::NodeMetadata;
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::error::ParserError;
 use crate::parser::standard::Standard;
 use crate::parser::unary::Unary;
-use bumpalo::Bump;
+use crate::parser::NodeMetadata;
 use bumpalo::collections::Vec as BumpVec;
+use bumpalo::Bump;
 use nohash_hasher::BuildNoHashHasher;
 use rust_decimal::Decimal;
 use std::cell::{Cell, RefCell};

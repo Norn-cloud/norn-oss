@@ -6,10 +6,10 @@ use crate::compiler::Compiler;
 use crate::intellisense::completion::Completions;
 use crate::intellisense::dependency::DependencyResolutionWalker;
 use crate::intellisense::diagnostic::{
-    Diagnostic, DiagnosticSource, Severity, collect_parser_diagnostics, collect_type_diagnostics,
-    compiler_error_to_diagnostic, lexer_error_to_diagnostic,
+    collect_parser_diagnostics, collect_type_diagnostics, compiler_error_to_diagnostic,
+    lexer_error_to_diagnostic, Diagnostic, DiagnosticSource, Severity,
 };
-use crate::intellisense::inspection::{InspectionResult, inspect_at};
+use crate::intellisense::inspection::{inspect_at, InspectionResult};
 use crate::intellisense::scope::IntelliSenseScope;
 use crate::intellisense::type_provider::TypesProvider;
 use crate::lexer::Lexer;
