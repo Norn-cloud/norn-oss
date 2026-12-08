@@ -1654,6 +1654,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "datafox"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be244aea9a03e4cf8cc29c8d3bc92025aecf15b53338fe86c1e09ff3c2037332"
+dependencies = [
+ "async-trait",
+ "hashbrown 0.15.5",
+ "rayon",
+ "regex",
+ "rustc-hash",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "datafusion"
 version = "55.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4763,6 +4780,7 @@ dependencies = [
 name = "norn-olap-datafusion"
 version = "0.1.0"
 dependencies = [
+ "datafox",
  "datafusion",
  "futures",
  "jiff",
