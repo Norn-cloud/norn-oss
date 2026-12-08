@@ -260,7 +260,7 @@
           {
             "artifactId": "core.units",
             "version": "1.0.0",
-            "digest": "b3e25c00f7f722c9aca02f668a35628f77e5bc7b53b63f2794667ddecf68f0b7"
+            "digest": "3796fdecc9b8088f8fb118efd72b35f22af2fdee78649a085ca1435ce9f8da13"
           },
           {
             "artifactId": "core.value_types.entity",
@@ -311,7 +311,7 @@
         "laws": [
           "core.analytics.restatement_policy"
         ],
-        "digest": "d13c8a925a8d7860123d58808193d9b8c12dd5f866ff624ce97ed1f792e6597c"
+        "digest": "79936be40488b5a867741a3107510d6de72ee48679a872b63c548f69df68d88a"
       }
     }
   }

@@ -1,18 +1,68 @@
 //! JSON ABI entry points for `LAW-HONESTY-1` and `RED-TEAM-1`.
 
-use crate::checker::{AbiError, envelopes_or_invalid, parse_array};
+use std::collections::BTreeSet;
+
+use crate::checker::{AbiError, TenantInput, envelopes_or_invalid, parse_array};
+use norn_checker::TenantLayer;
+use norn_ir::PropertyTypeName;
+
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProofContextInput {
+    #[serde(default)]
+    pub(crate) base: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) registry: BTreeSet<PropertyTypeName>,
+    #[serde(default)]
+    pub(crate) tenant: Option<TenantInput>,
+}
+
+pub(crate) fn parse_proof_context(context_json: &str) -> Result<ProofContextInput, AbiError> {
+    serde_json::from_str::<Option<ProofContextInput>>(context_json)
+        .map_err(|error| AbiError::InvalidInput {
+            argument: "context",
+            detail: error.to_string(),
+        })
+        .map(Option::unwrap_or_default)
+}
 
 /// LAW-HONESTY-1: classify every law artifact in `artifacts_json` with honest
-/// runtime enforcement (`enforced` vs `declared-only`) and proof status.
+/// runtime enforcement (`enforced` vs `declared-only`) and Ring-0 proof status.
 ///
 /// # Errors
 ///
 /// Invalid JSON or undecodable artifact envelopes.
 pub fn law_honesty_json(artifacts_json: &str) -> Result<String, AbiError> {
+    law_honesty_with_context_json(artifacts_json, "null")
+}
+
+/// LAW-HONESTY-1 with full checker context (`base`, `registry`, `tenant`) and
+/// Ring-0 proof discharge (`prove_artifact_set_with_tenant`).
+///
+/// # Errors
+///
+/// Invalid JSON or undecodable artifact envelopes.
+pub fn law_honesty_with_context_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
     let artifacts = parse_array("artifacts", artifacts_json)?;
     let envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let context = parse_proof_context(context_json)?;
+    let base = envelopes_or_invalid("context.base", &context.base)?;
+    let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
+        tenant_id: &tenant.tenant_id,
+        namespace: &tenant.namespace,
+    });
+    let proof = norn_checker::obligations::prove::prove_artifact_set_with_tenant(
+        &envelopes,
+        &base,
+        &context.registry,
+        tenant,
+        None,
+    );
     let statuses: Vec<serde_json::Value> =
-        norn_checker::law_honesty::classify_law_honesty(&envelopes)
+        norn_checker::law_honesty::classify_law_honesty_with_evidence(&envelopes, &proof.laws)
             .iter()
             .map(norn_checker::law_honesty::LawReceiptEntry::to_json_value)
             .collect();

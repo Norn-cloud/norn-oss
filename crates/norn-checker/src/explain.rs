@@ -123,8 +123,18 @@ fn project_report_body(
         },
     )
     .map_err(closure_error)?;
-    let (induction_laws, goals) = crate::obligations::explain_induction(
+    let scoped_laws: BTreeSet<String> = if kind == ExplainKind::Law {
+        BTreeSet::from([target.artifact_id.clone()])
+    } else {
+        catalog
+            .laws
+            .iter()
+            .map(|law| law.at.artifact_id.clone())
+            .collect()
+    };
+    let (induction_laws, goals) = crate::obligations::layers::explain_induction_scoped(
         &pool,
+        Some(&scoped_laws),
         &closure.writers,
         &closure.open_boundaries,
         context.registry,

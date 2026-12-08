@@ -492,27 +492,134 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
 /// The native CLI uses the same admitted declarations as the verification engines.
 #[cfg(feature = "native")]
 pub mod proof {
+    pub use norn_checker::grades::{
+        Evidence, Finding, Graded, Grading, grade_rules_with_solver, sidecar,
+    };
+    pub use norn_checker::law_honesty::{
+        LawProofStatus, LawReceiptEntry, classify_law_honesty_with_evidence,
+    };
+    pub use norn_checker::obligations::agreement::Solver;
+    pub use norn_checker::obligations::evidence::EvidenceIdentity;
+    use norn_checker::obligations::layers::translation_for_context;
+    pub use norn_checker::obligations::prove::{
+        LinearSolver, ProofReport, bounded_evidence, prove_admitted_artifact_set,
+        prove_artifact_set,
+    };
     pub use norn_checker::obligations::quint::{Batch as QuintBatch, Bounds};
     pub use norn_checker::obligations::translation::{Answer, Batch, classify};
     use norn_checker::obligations::{ApprovedContract, ChallengeError, DefinitionSource};
+    pub use norn_checker::receipt::ArtifactRef;
+    use norn_checker::{Diagnostic, EntityArtifactSetContext, check_artifact_set};
+    use norn_ir::{ArtifactEnvelope, PropertyTypeName};
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    /// Reconstruct and lower the admitted translation challenge.
+    /// Reconstruct and lower the admitted translation challenge, supporting
+    /// multi-layer flat bases via automatic stratification.
     ///
     /// # Errors
     /// The declarations, retained base or challenge cannot be admitted.
     pub fn translation(definitions: &str, base: &str) -> Result<Batch, ChallengeError> {
         let source = DefinitionSource::parse(definitions, base)?;
         let registry = BTreeSet::new();
-        ApprovedContract::approve(
+        translation_for_context(
             &source,
             &registry,
+            None,
             json!({"expr":"norn-zen/6"}),
             json!({"store":"empty"}),
             json!({"level":"smt"}),
-        )?
-        .translation(&source, &registry)
+        )
+    }
+
+    /// Reconstruct and lower the admitted translation challenge, returning
+    /// detailed checker diagnostics whenever admission fails.
+    ///
+    /// # Errors
+    /// Returns a formatted diagnostic error string when parsing, admission, or
+    /// translation lowering fails.
+    pub fn translation_with_diagnostics(
+        definitions: &str,
+        base: &str,
+        registry: &BTreeSet<PropertyTypeName>,
+    ) -> Result<Batch, String> {
+        let source = DefinitionSource::parse(definitions, base)
+            .map_err(|error| format_admission_diagnostics(definitions, base, registry, &error))?;
+        translation_for_context(
+            &source,
+            registry,
+            None,
+            json!({"expr":"norn-zen/6"}),
+            json!({"store":"empty"}),
+            json!({"level":"smt"}),
+        )
+        .map_err(|error| format_admission_diagnostics(definitions, base, registry, &error))
+    }
+
+    fn format_admission_diagnostics(
+        definitions: &str,
+        base: &str,
+        registry: &BTreeSet<PropertyTypeName>,
+        error: &ChallengeError,
+    ) -> String {
+        if *error != ChallengeError::NotAdmitted {
+            return error.to_string();
+        }
+        let Ok(candidate_envelopes) = serde_json::from_str::<Vec<ArtifactEnvelope>>(definitions)
+        else {
+            return format!(
+                "{error}: candidate definitions failed to decode as artifact envelopes"
+            );
+        };
+        let Ok(base_envelopes) = serde_json::from_str::<Vec<ArtifactEnvelope>>(base) else {
+            return format!("{error}: base definitions failed to decode as artifact envelopes");
+        };
+        let candidate_diags: Vec<Diagnostic> = check_artifact_set(
+            &candidate_envelopes,
+            &EntityArtifactSetContext {
+                registry,
+                base: &base_envelopes,
+                tenant: None,
+            },
+        )
+        .into_iter()
+        .filter(Diagnostic::is_error)
+        .collect();
+        let findings = if candidate_diags.is_empty() {
+            check_artifact_set(
+                &base_envelopes,
+                &EntityArtifactSetContext {
+                    registry,
+                    base: &[],
+                    tenant: None,
+                },
+            )
+            .into_iter()
+            .filter(Diagnostic::is_error)
+            .collect()
+        } else {
+            candidate_diags
+        };
+        if findings.is_empty() {
+            return error.to_string();
+        }
+        let lines: Vec<String> = findings
+            .iter()
+            .take(16)
+            .map(|diag| {
+                let artifact = diag.artifact_id.as_deref().unwrap_or("<unknown>");
+                let pointer = diag
+                    .span
+                    .as_ref()
+                    .map_or_default(|span| format!(" {}", span.pointer));
+                format!(
+                    "  [{}] {artifact}{pointer}: {}",
+                    diag.code.as_str(),
+                    diag.message
+                )
+            })
+            .collect();
+        format!("{error}:\n{}", lines.join("\n"))
     }
 
     /// Lower the admitted one-create challenge using the declared finite bounds.

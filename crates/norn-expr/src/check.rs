@@ -3179,7 +3179,7 @@ impl<'a> Checker<'a> {
                 self.arity(node, arguments, 1)?;
                 match self.value(
                     first?,
-                    Some(&T::List(Box::new(T::Number(Operand::Dimensionless)))),
+                    Some(&T::List(Box::new(T::Number(Operand::LiteralZero)))),
                 )? {
                     T::List(item) => match *item {
                         T::Number(op) => match units::admit_sum(&op) {

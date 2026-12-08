@@ -6,7 +6,7 @@
 //!
 //! Moved the existing validators out of `norn-ir` with zero
 //! behaviour change: artifact-envelope and graph-load checks ([`envelope`]),
-//! ontology packs ([`ontology`]), sealing ([`sealing`]), the quantity-ledger
+//! ontology packs ([`ontology`]), sealing (`sealing`), the quantity-ledger
 //! checker and posting boundary ([`quantity_ledger`], [`posting`]). They still
 //! emit the legacy [`norn_ir::Diagnostic`] wire type; [`Diagnostic`] is the
 //! checker model with stable codes and JSON-pointer [`Span`]s that they map
@@ -37,10 +37,10 @@ pub mod core_preservation;
 pub mod decision_links;
 mod defined_concepts;
 pub mod definition_catalog;
-pub mod definitions_diff;
+pub(crate) mod definitions_diff;
 pub mod deontic;
 mod diagnostic;
-pub mod engine_release;
+pub(crate) mod engine_release;
 pub mod entity_artifacts;
 pub mod entity_instance;
 pub mod entity_lowering;
@@ -64,7 +64,7 @@ pub mod guard_expr;
 pub mod hygiene;
 pub mod ifc;
 /// Closure-keyed structural admission evidence reuse.
-pub mod incremental;
+pub(crate) mod incremental;
 mod inheritance;
 pub mod interfaces;
 pub mod jdm_profile;
@@ -77,7 +77,7 @@ pub mod lint;
 pub mod mapping;
 mod markings;
 pub mod metric;
-pub mod metric_interchange;
+pub(crate) mod metric_interchange;
 mod model;
 mod model_privacy;
 pub mod partition_analysis;
@@ -86,7 +86,7 @@ pub mod soundness;
 pub mod source_agreement;
 pub mod structural;
 pub mod table_analysis;
-pub mod tool_effect;
+pub(crate) mod tool_effect;
 mod unit_admission;
 pub use metric::check_metrics_and_questions;
 pub mod explain;
@@ -112,7 +112,7 @@ pub mod receipt;
 pub mod red_team;
 pub mod ripple;
 pub mod rule_bindings;
-pub mod sealing;
+pub(crate) mod sealing;
 mod slice_access;
 mod source_commands;
 pub mod source_schema;
@@ -177,6 +177,7 @@ pub use formal::{
     lower_guard_conjunction, minimize_lifecycle, minimize_lts, verify_octagon_witness,
     verify_symbolic_agreement,
 };
+pub use incremental::{Admission, AdmissionCache, EvidenceOrigin, JobEvidence};
 pub use jdm_profile::{RuleClosure, RuleClosureError, rule_closure};
 pub use layout::{
     PreparedArtifact, extract_inline_layout, hydrate_inline_layout,
@@ -189,6 +190,10 @@ pub use lifecycles::{
     declared_lifecycles,
 };
 pub use markings::{marking_catalog_from_artifacts, path_markings};
+pub use metric_interchange::{
+    OntologyBinding, admit_metric_ir, export_osi, generate_metric_ir, import_metricflow,
+    import_osi, ontology_projection,
+};
 pub use naming_series::{NamingPatternError, NamingPatternToken, parse_naming_series_pattern};
 pub use object_types::check_object_type_defs;
 pub use ontology::{
@@ -213,6 +218,11 @@ pub use ripple::{
 pub use sealing::{
     seal, validate_customization_overlay, validate_runtime_capability_backstop,
     validate_seal_upgrade,
+};
+pub use tool_effect::{
+    EFFECT_INVALID, EFFECT_KEY_FIXED, EFFECT_KEY_NOT_INPUT, EFFECT_NO_DEDUP_CONTRACT,
+    EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal, check_effect,
+    check_reconcile,
 };
 pub use typed_roots::decode_artifact_json;
 

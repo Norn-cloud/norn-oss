@@ -729,6 +729,7 @@ export const Item = Norn.type({
             source_input: crate::CheckSourceArgs::default(),
             scope: crate::CheckScopeArgs::default(),
             strict_anchoring: false,
+            proof: crate::CheckProofArgs::default(),
             output: crate::CheckOutputArgs {
                 format: crate::check_render::CheckFormat::Json,
                 json: false,

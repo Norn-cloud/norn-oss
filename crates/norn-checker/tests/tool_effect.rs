@@ -10,10 +10,10 @@
 //! a command takes a provider key, a reconcile query, or both, and nothing
 //! else; each refusal names its stable code and payload pointer.
 
-use norn_checker::codes;
-use norn_checker::tool_effect::{
+use norn_checker::{
     EFFECT_INVALID, EFFECT_KEY_FIXED, EFFECT_KEY_NOT_INPUT, EFFECT_NO_DEDUP_CONTRACT,
-    EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, check_effect, check_reconcile,
+    EFFECT_QUERY_CONTRACT, EFFECT_RECONCILE_NOT_QUERY, Effect, EffectRefusal, check_effect,
+    check_reconcile, codes,
 };
 use serde_json::{Value, json};
 
@@ -31,9 +31,7 @@ fn submit_schema() -> Value {
     })
 }
 
-fn codes_of(
-    result: Result<Effect, Vec<norn_checker::tool_effect::EffectRefusal>>,
-) -> Vec<(&'static str, String)> {
+fn codes_of(result: Result<Effect, Vec<EffectRefusal>>) -> Vec<(&'static str, String)> {
     result
         .expect_err("refused")
         .into_iter()

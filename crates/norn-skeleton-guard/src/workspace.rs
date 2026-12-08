@@ -88,6 +88,8 @@ guards! {
     Perf, crate::perf_antipatterns::GUARD, FullScan;
     Money, crate::no_float_money::GUARD, FullScan;
     DeadVariants, crate::dead_enum_variants::GUARD, FullScan;
+    ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
+    NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
@@ -269,6 +271,7 @@ impl Workspace<'_> {
                 | "loop-sql"
                 | "no-float-money"
                 | "disclosure-boundary"
+                | "no-stub-boundary-args"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -473,7 +476,14 @@ impl Workspace<'_> {
             Guard::SpecLinks => workspace_files::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
-            Guard::Perf | Guard::Money | Guard::DeadVariants | Guard::DisclosureBoundary => {
+            Guard::ProductionConstructedVariants => {
+                Ok(crate::constructed_variants::check(inputs.graph()))
+            }
+            Guard::Perf
+            | Guard::Money
+            | Guard::DeadVariants
+            | Guard::DisclosureBoundary
+            | Guard::NoStubBoundaryArgs => {
                 Ok(source_guards::check(
                     self.root,
                     &self.config.production_ast,
@@ -584,6 +594,8 @@ impl Workspace<'_> {
                 | Guard::Perf
                 | Guard::Money
                 | Guard::DeadVariants
+                | Guard::ProductionConstructedVariants
+                | Guard::NoStubBoundaryArgs
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
                 | Guard::RouteAuthz

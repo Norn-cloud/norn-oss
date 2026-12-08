@@ -7,6 +7,7 @@ mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
+mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
@@ -60,7 +61,16 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
     #[command(flatten)]
+    pub(crate) proof: CheckProofArgs,
+    #[command(flatten)]
     pub(crate) output: CheckOutputArgs,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckProofArgs {
+    /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
+    #[arg(long)]
+    pub(crate) prove: bool,
 }
 
 #[derive(Debug, Args, Default)]

@@ -60,14 +60,19 @@ pub(crate) fn admit<U: Clone + Eq, C: Clone + Eq>(
         }
         Operation::Add | Operation::Subtract | Operation::Compare => {
             let value = match (left, right) {
+                (LiteralZero, LiteralZero) => LiteralZero,
                 (Quantity(unit), Literal | LiteralZero)
                 | (Literal | LiteralZero, Quantity(unit)) => {
                     inferred = Some(unit.clone());
                     Quantity(unit.clone())
                 }
-                (Bound(_), LiteralZero) | (LiteralZero, Bound(_)) if op == Operation::Compare => {
-                    Dimensionless
+                (Money(currency), LiteralZero) | (LiteralZero, Money(currency)) => {
+                    Money(currency.clone())
                 }
+                (Rate(currency, unit), LiteralZero) | (LiteralZero, Rate(currency, unit)) => {
+                    Rate(currency.clone(), unit.clone())
+                }
+                (Bound(scope), LiteralZero) | (LiteralZero, Bound(scope)) => Bound(scope.clone()),
                 (Bound(a), Bound(b)) if same_bound(a.as_ref(), b.as_ref()) => Bound(a.clone()),
                 (Bound(_), _) | (_, Bound(_)) => return None,
                 (Literal | LiteralZero | Dimensionless, Literal | LiteralZero | Dimensionless) => {
@@ -91,6 +96,12 @@ pub(crate) fn admit<U: Clone + Eq, C: Clone + Eq>(
             }
             (Quantity(unit), Literal | LiteralZero | Dimensionless)
             | (Literal | LiteralZero | Dimensionless, Quantity(unit)) => Quantity(unit.clone()),
+            (Money(currency), Literal | LiteralZero | Dimensionless)
+            | (Literal | LiteralZero | Dimensionless, Money(currency)) => Money(currency.clone()),
+            (Rate(currency, unit), Literal | LiteralZero | Dimensionless)
+            | (Literal | LiteralZero | Dimensionless, Rate(currency, unit)) => {
+                Rate(currency.clone(), unit.clone())
+            }
             (Literal | LiteralZero | Dimensionless, Literal | LiteralZero | Dimensionless) => {
                 Dimensionless
             }
@@ -99,6 +110,17 @@ pub(crate) fn admit<U: Clone + Eq, C: Clone + Eq>(
         Operation::Divide => match (left, right) {
             (Money(currency), Quantity(unit)) => Rate(currency.clone(), unit.clone()),
             (Quantity(unit), Quantity(other_unit)) if unit == other_unit => Dimensionless,
+            (Money(currency), Money(other_currency)) if currency == other_currency => Dimensionless,
+            (Rate(currency, unit), Rate(other_currency, other_unit))
+                if currency == other_currency && unit == other_unit =>
+            {
+                Dimensionless
+            }
+            (Quantity(unit), Literal | LiteralZero | Dimensionless) => Quantity(unit.clone()),
+            (Money(currency), Literal | LiteralZero | Dimensionless) => Money(currency.clone()),
+            (Rate(currency, unit), Literal | LiteralZero | Dimensionless) => {
+                Rate(currency.clone(), unit.clone())
+            }
             (Literal | LiteralZero | Dimensionless, Literal | LiteralZero | Dimensionless) => {
                 Dimensionless
             }
@@ -117,17 +139,34 @@ pub(crate) fn join<U: Clone + Eq, C: Clone + Eq>(
     if let (Operand::Bound(a), Operand::Bound(b)) = (left, right) {
         return same_bound(a.as_ref(), b.as_ref()).then(|| Operand::Bound(a.clone()));
     }
+    if let (Operand::Bound(scope), Operand::LiteralZero)
+    | (Operand::LiteralZero, Operand::Bound(scope)) = (left, right)
+    {
+        return Some(Operand::Bound(scope.clone()));
+    }
     if matches!(left, Operand::Bound(_)) || matches!(right, Operand::Bound(_)) {
         return None;
     }
     if left == right {
         return Some(left.clone());
     }
-    if matches!(
-        (left, right),
-        (Operand::Literal, Operand::LiteralZero) | (Operand::LiteralZero, Operand::Literal)
-    ) {
-        return Some(Operand::Literal);
+    match (left, right) {
+        (Operand::Quantity(unit), Operand::LiteralZero)
+        | (Operand::LiteralZero, Operand::Quantity(unit)) => {
+            return Some(Operand::Quantity(unit.clone()));
+        }
+        (Operand::Money(currency), Operand::LiteralZero)
+        | (Operand::LiteralZero, Operand::Money(currency)) => {
+            return Some(Operand::Money(currency.clone()));
+        }
+        (Operand::Rate(currency, unit), Operand::LiteralZero)
+        | (Operand::LiteralZero, Operand::Rate(currency, unit)) => {
+            return Some(Operand::Rate(currency.clone(), unit.clone()));
+        }
+        (Operand::Literal, Operand::LiteralZero) | (Operand::LiteralZero, Operand::Literal) => {
+            return Some(Operand::Literal);
+        }
+        _ => {}
     }
     if matches!(
         (left, right),
@@ -230,6 +269,55 @@ mod tests {
                 assert!(admit(Operation::Multiply, &rate, &other).is_none());
             }
             assert!(admit(Operation::Divide, &Operand::Dimensionless, &rate).is_none());
+        }
+        let zero = Operand::<Unit, Currency>::LiteralZero;
+        let qty = Operand::Quantity(Unit::Kilogram);
+        let mon = Operand::Money(Currency::Usd);
+        let rate = Operand::Rate(Currency::Usd, Unit::Kilogram);
+        let bnd = Operand::Bound(Some(super::BoundScope {
+            owner: "M".into(),
+            instance: vec!["self".into()],
+            group: "g".into(),
+        }));
+        for typed in [&qty, &mon, &rate, &bnd] {
+            for op in [Operation::Add, Operation::Subtract, Operation::Compare] {
+                let want = if op == Operation::Compare {
+                    Operand::Dimensionless
+                } else {
+                    typed.clone()
+                };
+                assert_eq!(admit(op, typed, &zero).map(|x| x.0), Some(want.clone()));
+                assert_eq!(admit(op, &zero, typed).map(|x| x.0), Some(want));
+            }
+            assert_eq!(super::join(typed, &zero), Some(typed.clone()));
+            assert_eq!(super::join(&zero, typed), Some(typed.clone()));
+        }
+        assert_eq!(
+            admit(Operation::Add, &zero, &zero),
+            Some((zero.clone(), None))
+        );
+        assert_eq!(
+            admit(Operation::Subtract, &zero, &zero),
+            Some((zero.clone(), None))
+        );
+        for scalar in [&Operand::Literal, &zero, &Operand::Dimensionless] {
+            for typed in [&qty, &mon, &rate] {
+                let exp = Some((typed.clone(), None));
+                assert_eq!(admit(Operation::Multiply, typed, scalar), exp);
+                assert_eq!(admit(Operation::Multiply, scalar, typed), exp);
+                assert_eq!(admit(Operation::Divide, typed, scalar), exp);
+            }
+        }
+        let mon2 = Operand::Money(Currency::Egp);
+        let rate2 = Operand::Rate(Currency::Egp, Unit::Kilogram);
+        for (lhs, rhs, ok) in [
+            (&mon, &mon, true),
+            (&mon, &mon2, false),
+            (&rate, &rate, true),
+            (&rate, &rate2, false),
+        ] {
+            let exp = ok.then_some((Operand::Dimensionless, None));
+            assert_eq!(admit(Operation::Divide, lhs, rhs), exp);
         }
     }
 }

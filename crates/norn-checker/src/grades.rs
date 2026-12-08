@@ -275,8 +275,24 @@ pub fn grade_rules_with(
     evidence: &[Evidence],
     derive: bool,
 ) -> Grading {
+    // norn-guard: allow-stub-boundary-arg
+    grade_rules_with_solver(artifacts, &[], registry, evidence, derive, None)
+}
+
+/// Grade every rule declared by `artifacts` against `base` + `registry`, using
+/// `solver` (when supplied) to choose agreement inputs and attaching `evidence`.
+#[must_use]
+pub fn grade_rules_with_solver(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+    evidence: &[Evidence],
+    derive: bool,
+    mut solver: Option<&mut dyn agreement::Solver>,
+) -> Grading {
     let mut grading = Grading::default();
-    let (rules, pin_findings) = agreement::rules_with_pin_findings(artifacts, registry);
+    let (rules, pin_findings) =
+        agreement::rules_with_base_and_pin_findings(artifacts, base, registry);
     grading
         .findings
         .extend(pin_findings.into_iter().map(|diagnostic| Finding {
@@ -288,13 +304,21 @@ pub fn grade_rules_with(
             witness: Value::Null,
         }));
     for rule in rules {
-        let verdict = agreement::verdict(&rule);
+        let verdict = match solver.as_deref_mut() {
+            Some(active) => agreement::verdict_with(&rule, active),
+            None => agreement::verdict(&rule),
+        };
         let (entry, finding) = graded(rule, &verdict, evidence);
         grading.grades.push(entry);
         grading.findings.extend(finding);
     }
     if derive {
-        grading.checks = derived_checks(artifacts, registry);
+        if base.is_empty() {
+            grading.checks = derived_checks(artifacts, registry);
+        } else {
+            let pool: Vec<ArtifactEnvelope> = base.iter().chain(artifacts).cloned().collect();
+            grading.checks = derived_checks(&pool, registry);
+        }
     }
     grading
 }

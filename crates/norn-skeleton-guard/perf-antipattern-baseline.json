@@ -318,7 +318,6 @@
   "crates/norn-checker/src/obligations.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/obligations.rs:loop-linear-scan": 1,
   "crates/norn-checker/src/obligations/agreement.rs:loop-linear-scan": 1,
-  "crates/norn-checker/src/obligations/agreement/rules.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/obligations/conservation.rs:loop-heavy-work": 1,
   "crates/norn-checker/src/obligations/conservation.rs:loop-linear-scan": 9,
   "crates/norn-checker/src/obligations/conservation/discovery.rs:loop-linear-scan": 2,

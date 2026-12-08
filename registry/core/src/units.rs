@@ -12,7 +12,7 @@ pub(super) const ESSENCE: &str = "https://raw.githubusercontent.com/ucum-org/ucu
 
 /// Code, value-type member, dimension, numerator and denominator to its base.
 /// Bases are gram, unity, each and second. Currencies are separate money types.
-pub(super) const UNITS: [(&str, &str, &str, i64, i64); 12] = [
+pub(super) const UNITS: [(&str, &str, &str, i64, i64); 14] = [
     ("g", "g", "mass", 1, 1),
     ("mg", "mg", "mass", 1, 1000),
     ("kg", "kg", "mass", 1000, 1),
@@ -25,6 +25,8 @@ pub(super) const UNITS: [(&str, &str, &str, i64, i64); 12] = [
     ("h", "h", "time", 3600, 1),
     ("d", "d", "time", 86400, 1),
     ("wk", "wk", "time", 604_800, 1),
+    ("mo", "mo", "time", 2_629_800, 1),
+    ("a", "a", "time", 31_557_600, 1),
 ];
 
 fn enumeration(values: impl IntoIterator<Item = impl Into<String>>) -> PropertyType {

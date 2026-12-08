@@ -422,39 +422,46 @@ mod tests {
         let f = |v: &serde_json::Value, p: &str| v.pointer(p).and_then(serde_json::Value::as_f64);
         let json = pv(&optimize_preview(input))?;
         let d = s(&json, "/basePlanSha256").ok_or("digest")?;
-        let ov4 = r#"{"rhsOverrides":{"capacity":4}}"#;
-        let ov12 = r#"{"rhsOverrides":{"capacity":12}}"#;
+        let (ov4, ov12) = (
+            r#"{"rhsOverrides":{"capacity":4}}"#,
+            r#"{"rhsOverrides":{"capacity":12}}"#,
+        );
         let fork = optimize_fork_preview(d, ov4);
         assert_eq!(fork, optimize_fork_preview(input, ov4));
         let base = BasePlanRequest::from_json(&serde_json::from_str(input)?)?.solve()?;
-        let ov = OptimizationForkOverlay::from_json(&serde_json::from_str(ov4)?)?;
-        let res = base.fork(&ov)?;
+        let res = base.fork(&OptimizationForkOverlay::from_json(&serde_json::from_str(
+            ov4,
+        )?)?)?;
         assert_eq!(fork, session_json(d, &res.receipt, Some(&res))?);
         assert_eq!(res.receipt.objective_value, Some(8.0));
         assert_eq!(res.diff.map(|x| x.objective_delta), Some(-8.0));
         assert!(optimize_fork_preview(d, r#"{"unknown":true}"#).contains("\"error\""));
-
         let meta = pv(&optimize_sensitivity_metadata(d))?;
+        assert_eq!(meta.pointer("/hasSensitivityPatch"), Some(&true.into()));
         assert_eq!(
-            meta.pointer("/hasSensitivityPatch"),
-            Some(&serde_json::Value::Bool(true))
+            (f(&meta, "/rows/0/rhsMin"), f(&meta, "/rows/0/rhsMax")),
+            (Some(0.0), Some(10.0))
         );
-        assert_eq!(f(&meta, "/rows/0/rhsMin"), Some(0.0));
-        assert_eq!(f(&meta, "/rows/0/rhsMax"), Some(10.0));
         let (t0, t1) = ("tier0_sensitivity", "tier1_wasm_exact");
         let t2 = "tier2_server_with_relaxed_preview";
         for (o, ms, exp) in [(ov4, None, t0), (ov12, None, t1), (ov12, Some(25.0), t2)] {
-            let pol = pv(&optimize_route_policy(d, o, ms))?;
-            assert_eq!(s(&pol, "/route"), Some(exp));
+            assert_eq!(
+                s(&pv(&optimize_route_policy(d, o, ms))?, "/route"),
+                Some(exp)
+            );
         }
         let p = pv(&optimize_slider_patch(d, r#"{"capacity":4}"#))?;
         assert_eq!(p, pv(&optimize_slider_delta(d, 0, 4.0))?);
-        assert_eq!(s(&p, "/route"), Some(t0));
-        assert_eq!(f(&p, "/objectiveValue"), Some(8.0));
-        assert_eq!(f(&p, "/objectiveDelta"), Some(-8.0));
         let fb = pv(&optimize_slider_delta(d, 0, 12.0))?;
-        assert_eq!(s(&fb, "/route"), Some(t1));
-        assert_eq!(f(&fb, "/objectiveValue"), Some(20.0));
+        for (v, r, obj, del) in [(&p, t0, 8.0, Some(-8.0)), (&fb, t1, 20.0, None)] {
+            assert_eq!(
+                (s(v, "/route"), f(v, "/objectiveValue")),
+                (Some(r), Some(obj))
+            );
+            if del.is_some() {
+                assert_eq!(f(v, "/objectiveDelta"), del);
+            }
+        }
         Ok(())
     }
 }

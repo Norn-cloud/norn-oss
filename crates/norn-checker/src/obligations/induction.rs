@@ -65,6 +65,27 @@ pub(super) fn build(
     boundaries: &BTreeSet<String>,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Result<Induction, ChallengeError> {
+    build_with_options(pool, approved, writers, boundaries, registry, true)
+}
+
+pub(super) fn build_law_goals_only(
+    pool: &[ArtifactEnvelope],
+    approved: &BTreeMap<String, String>,
+    writers: &BTreeSet<LawWriter>,
+    boundaries: &BTreeSet<String>,
+    registry: &BTreeSet<PropertyTypeName>,
+) -> Result<Induction, ChallengeError> {
+    build_with_options(pool, approved, writers, boundaries, registry, false)
+}
+
+fn build_with_options(
+    pool: &[ArtifactEnvelope],
+    approved: &BTreeMap<String, String>,
+    writers: &BTreeSet<LawWriter>,
+    boundaries: &BTreeSet<String>,
+    registry: &BTreeSet<PropertyTypeName>,
+    include_lifecycles: bool,
+) -> Result<Induction, ChallengeError> {
     let catalog = EffectiveCatalog::from_artifacts_with_registry(pool, registry);
     let mut result = Induction {
         laws: Vec::new(),
@@ -120,7 +141,9 @@ pub(super) fn build(
                 "statement":{"rule":"open_boundary","law":law_index,"boundary":boundary_index},"assessment":"unknown"}));
         }
     }
-    super::lifecycle::append(&catalog, pool, &mut result.goals)?;
+    if include_lifecycles {
+        super::lifecycle::append(&catalog, pool, &mut result.goals)?;
+    }
     Ok(result)
 }
 
@@ -186,7 +209,7 @@ fn writer_statement(
     )
 }
 
-fn frame_reads(law: &LawIR, catalog: &EffectiveCatalog) -> Option<BTreeSet<String>> {
+pub(super) fn frame_reads(law: &LawIR, catalog: &EffectiveCatalog) -> Option<BTreeSet<String>> {
     if !matches!(law.modality, LawModality::Always {} | LawModality::Never {})
         || law.timing.is_some()
         || !law.exceptions.is_empty()

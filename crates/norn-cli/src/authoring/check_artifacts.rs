@@ -224,10 +224,13 @@ fn run_artifact_check(
             exit_code: 1,
         },
     };
+    let prove = miss.policy.prove();
     Ok(format_run(
         CheckRun {
             output,
             artifacts_json: Some(artifacts_json),
+            context_json: Some(context_json),
+            prove,
         },
         miss.format,
     ))

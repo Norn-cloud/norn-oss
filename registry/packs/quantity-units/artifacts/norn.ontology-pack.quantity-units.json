@@ -148,6 +148,15 @@
         "parentTermId": "norn.measure.unit"
       },
       {
+        "termId": "norn.measure.unit.month",
+        "label": "Month",
+        "definition": "A Norn unit identity for durations represented as months; no calendar or conversion rule is declared here.",
+        "termKind": "value_object",
+        "status": "active",
+        "semanticAuthority": "semantic_only",
+        "parentTermId": "norn.measure.unit"
+      },
+      {
         "termId": "norn.measure.unit.day",
         "label": "Day",
         "definition": "A Norn unit identity for durations represented as days; no calendar or conversion rule is declared here.",
@@ -306,6 +315,18 @@
         "externalIri": "https://qudt.org/vocab/unit/MilliGM",
         "relation": "close_match",
         "justification": "QUDT MilliGM supplies a pinned interoperability target without importing its conversion assertions.",
+        "evidenceRefs": ["https://github.com/qudt/qudt-public-repo/blob/v3.4.0/src/main/rdf/vocab/unit/VOCAB_QUDT-UNITS-ALL.ttl"],
+        "confidenceBasisPoints": 9000,
+        "reviewedBy": "principal.norn-ontology-maintainers",
+        "reviewedAt": "2026-12-07T00:00:00Z"
+      },
+      {
+        "mappingId": "mapping.unit.month.qudt",
+        "termId": "norn.measure.unit.month",
+        "sourceId": "source.qudt",
+        "externalIri": "https://qudt.org/vocab/unit/MO",
+        "relation": "close_match",
+        "justification": "QUDT MO supplies a pinned interoperability target without importing conversion or calendar-time behavior.",
         "evidenceRefs": ["https://github.com/qudt/qudt-public-repo/blob/v3.4.0/src/main/rdf/vocab/unit/VOCAB_QUDT-UNITS-ALL.ttl"],
         "confidenceBasisPoints": 9000,
         "reviewedBy": "principal.norn-ontology-maintainers",
@@ -478,6 +499,15 @@
       {
         "shapeId": "shape.measure.unit.milligram",
         "termId": "norn.measure.unit.milligram",
+        "closed": true,
+        "fields": [
+          { "fieldId": "symbol", "valueType": "string", "minCount": 1, "maxCount": 1 },
+          { "fieldId": "quantityKind", "valueType": "term_ref", "targetTermId": "norn.measure.quantity-kind", "minCount": 1, "maxCount": 1 }
+        ]
+      },
+      {
+        "shapeId": "shape.measure.unit.month",
+        "termId": "norn.measure.unit.month",
         "closed": true,
         "fields": [
           { "fieldId": "symbol", "valueType": "string", "minCount": 1, "maxCount": 1 },

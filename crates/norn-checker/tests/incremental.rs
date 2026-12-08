@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use norn_checker::incremental::{Admission, AdmissionCache, EvidenceOrigin};
+use norn_checker::{Admission, AdmissionCache, EvidenceOrigin};
 use norn_checker::{EntityArtifactSetContext, check_artifact_set, diagnostics_to_json};
 use norn_ir::ArtifactEnvelope;
 use proptest::prelude::*;

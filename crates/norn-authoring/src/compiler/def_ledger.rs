@@ -18,7 +18,7 @@ use super::value_schema::ExpansionBudget;
 /// Receipt digest of the active `registry/packs/quantity-units` 1.0.0 envelope.
 const QUANTITY_UNITS_VERSION: &str = "1.0.0";
 const QUANTITY_UNITS_SHA256: &str =
-    "ab42376ed854d79755c6ade956957b445924131eb10bb0e9f5a5c80f11880101";
+    "6761796d0fdcc33a5ba28169866cb69d5554013565e7b74231612c29c22b7b29";
 /// Receipt digest of the legacy v0 `quantity-units` 0.1.0 envelope.
 const QUANTITY_UNITS_V0_SHA256: &str =
     "48964af0723b9f01a72429a6f910618a9aec071d8c8f52c99c531ec775948a94";

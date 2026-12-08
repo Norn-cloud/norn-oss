@@ -237,3 +237,53 @@ proptest::proptest! {
         proptest::prop_assert_eq!(serde_json::to_value(run(&artifacts, ExplainKind::Law, "erpnext.no_unpaid_ship")).unwrap(), expected);
     }
 }
+
+#[test]
+fn explain_law_scales_on_large_multipack_and_prover_discharges_statuses() {
+    use norn_checker::law_honesty::{LawProofStatus, classify_law_honesty_with_evidence};
+    use norn_checker::obligations::agreement::Solver;
+    use norn_checker::obligations::prove::{LinearSolver, prove_artifact_set};
+
+    let base_pool = pool();
+    let mut big_pool = base_pool.clone();
+    let sample_entity = serde_json::to_value(&base_pool[0]).unwrap();
+    for i in 0..240usize {
+        let mut copy = sample_entity.clone();
+        copy["artifactId"] = json!(format!("pack{}.synthetic_{i}.entity", i / 20));
+        if let Some(name) = copy.pointer_mut("/payload/objectType/name") {
+            *name = json!(format!("pack{}.Synthetic{i}", i / 20));
+        }
+        big_pool.push(serde_json::from_value(copy).unwrap());
+    }
+    for (label, artifacts, target) in [
+        ("base", &base_pool, "erpnext.no_unpaid_ship"),
+        ("multipack-250", &big_pool, "erpnext.no_unpaid_ship"),
+        (
+            "multipack-250-second",
+            &big_pool,
+            "erpnext.invariant_identity",
+        ),
+    ] {
+        let report = run(artifacts, ExplainKind::Law, target);
+        assert_eq!(report.laws.len(), 1, "{label}");
+        assert!(!report.laws[0].obligations.is_empty(), "{label}");
+    }
+    let proof_report = prove_artifact_set(&base_pool, &[], &BTreeSet::new(), None);
+    let entries = classify_law_honesty_with_evidence(&base_pool, &proof_report.laws);
+    assert!(!entries.is_empty());
+    assert!(entries.iter().all(|e| e.proof != LawProofStatus::Unknown));
+    let mut solver = LinearSolver;
+    for (script, expected) in [
+        (
+            "(declare-const x Int)\n(assert (>= x 10))\n(assert (< x 10))\n(check-sat)",
+            "unsat",
+        ),
+        (
+            "(declare-const x Int)\n(assert (>= x 0))\n(assert (<= x 5))\n(check-sat)",
+            "sat",
+        ),
+    ] {
+        let out = solver.run(script).unwrap();
+        assert_eq!(out.lines().next().map(str::trim), Some(expected));
+    }
+}

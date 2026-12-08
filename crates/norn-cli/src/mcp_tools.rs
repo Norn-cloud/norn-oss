@@ -728,9 +728,13 @@ fn run_mcp_verify(
     workspace_root: &Path,
 ) -> Result<CallOutput, Refusal> {
     match &mut verify_args.backend {
-        crate::verify::Backend::Smt { definitions, base } => {
+        crate::verify::Backend::Smt {
+            definitions, base, ..
+        } => {
             *definitions = confine_path(definitions, workspace_root)?;
-            confine_opt_path(base, workspace_root)?;
+            for entry in base {
+                *entry = confine_path(entry, workspace_root)?;
+            }
         }
         crate::verify::Backend::Quint { .. } => {
             return Err(Refusal::invalid(
