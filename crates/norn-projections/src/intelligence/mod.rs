@@ -13,6 +13,7 @@ pub mod compliance;
 pub mod digital_twin;
 pub mod hierarchical;
 pub mod ocel;
+pub mod ocel_trace;
 pub mod optimize_compiler;
 pub mod reconcile;
 pub mod stochastic;

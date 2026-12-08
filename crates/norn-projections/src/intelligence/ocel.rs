@@ -30,53 +30,53 @@ pub struct Transition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcelLog {
-    event_types: Vec<OcelType>,
-    object_types: Vec<OcelType>,
-    objects: Vec<OcelObject>,
-    events: Vec<OcelEvent>,
+    pub(super) event_types: Vec<OcelType>,
+    pub(super) object_types: Vec<OcelType>,
+    pub(super) objects: Vec<OcelObject>,
+    pub(super) events: Vec<OcelEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct OcelType {
-    name: String,
-    attributes: Vec<OcelAttributeType>,
+pub(super) struct OcelType {
+    pub(super) name: String,
+    pub(super) attributes: Vec<OcelAttributeType>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct OcelAttributeType {
-    name: &'static str,
+pub(super) struct OcelAttributeType {
+    pub(super) name: &'static str,
     #[serde(rename = "type")]
-    value_type: &'static str,
+    pub(super) value_type: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct OcelObject {
-    id: String,
+pub(super) struct OcelObject {
+    pub(super) id: String,
     #[serde(rename = "type")]
-    object_type: String,
+    pub(super) object_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct OcelEvent {
-    id: String,
+pub(super) struct OcelEvent {
+    pub(super) id: String,
     #[serde(rename = "type")]
-    activity: String,
-    time: String,
-    attributes: Vec<OcelAttribute>,
-    relationships: Vec<OcelRelationship>,
+    pub(super) activity: String,
+    pub(super) time: String,
+    pub(super) attributes: Vec<OcelAttribute>,
+    pub(super) relationships: Vec<OcelRelationship>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct OcelAttribute {
-    name: &'static str,
-    value: String,
+pub(super) struct OcelAttribute {
+    pub(super) name: &'static str,
+    pub(super) value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct OcelRelationship {
-    object_id: String,
-    qualifier: &'static str,
+pub(super) struct OcelRelationship {
+    pub(super) object_id: String,
+    pub(super) qualifier: &'static str,
 }
 
 /// Object-type-specific direct-follows edge. Each adjacency in each Object trace contributes one.
@@ -248,7 +248,7 @@ fn ordered_transitions(transitions: &[Transition]) -> Result<Vec<&Transition>, I
     Ok(ordered)
 }
 
-fn object_key(object: &ObjectRef) -> String {
+pub(super) fn object_key(object: &ObjectRef) -> String {
     format!(
         "{}:{}{}",
         object.object_type.len(),
@@ -264,16 +264,22 @@ fn relationship(object: &ObjectRef, qualifier: &'static str) -> OcelRelationship
     }
 }
 
+/// RFC 3339 OCEL time of a millisecond timestamp within the four-digit year range.
+pub(super) fn ocel_time(timestamp_ms: i64) -> Result<String, IntelligenceError> {
+    let time = Timestamp::from_millisecond(timestamp_ms)
+        .map_err(|error| invalid(error.to_string()))?
+        .to_string();
+    if time.starts_with('-') {
+        return Err(invalid("event timestamp outside four-digit year range"));
+    }
+    Ok(time)
+}
+
 fn export_event(
     event: &Transition,
     relationships: Vec<OcelRelationship>,
 ) -> Result<OcelEvent, IntelligenceError> {
-    let timestamp = Timestamp::from_millisecond(event.timestamp_ms)
-        .map_err(|error| invalid(error.to_string()))?;
-    let time = timestamp.to_string();
-    if time.starts_with('-') {
-        return Err(invalid("event timestamp outside four-digit year range"));
-    }
+    let time = ocel_time(event.timestamp_ms)?;
     let values = [
         &event.actor,
         &event.from_state,

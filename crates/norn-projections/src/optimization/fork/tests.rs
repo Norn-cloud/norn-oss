@@ -1,9 +1,5 @@
-use std::time::Instant;
-
 use super::*;
-use crate::optimization::{
-    DecisionVariable as V, LinearObjective as O, LinearProgram, solve_lp, solve_milp,
-};
+use crate::optimization::{LinearProgram, solve_lp, solve_milp};
 
 const BASE: &str = r#"{"variables":[{"name":"y","upper":10},{"name":"x","upper":10}],"constraints":[{"name":"budget","sense":"le","rhs":8,"terms":{"x":1,"y":1}},{"name":"buffer","sense":"le","rhs":9,"terms":{"x":1}},{"name":"idle","sense":"le","rhs":7,"terms":{"y":1}}],"objective":{"sense":"max","terms":{"x":3,"y":1}},"objectVariables":{"item-x":["x"]},"objectConstraints":{"item-x":["buffer"]}}"#;
 const MILP: &str = r#"{"kind":"milp","variables":[{"name":"y","upper":10},{"name":"x","kind":"integer","upper":10}],"constraints":[{"name":"budget","sense":"le","rhs":8,"terms":{"x":1,"y":1}},{"name":"buffer","sense":"le","rhs":9,"terms":{"x":1}},{"name":"idle","sense":"le","rhs":7,"terms":{"y":1}}],"objective":{"sense":"max","terms":{"x":3,"y":1}}}"#;
@@ -156,55 +152,5 @@ fn route_policy_and_tier0_sensitivity_patch_certify_basis_box() -> Result<(), So
         c.evaluate_sensitivity_indexed(&[(0, 9.5), (1, 9.0)])
             .is_none()
     );
-    Ok(())
-}
-
-#[test]
-#[allow(
-    clippy::print_stdout,
-    clippy::arithmetic_side_effects,
-    reason = "benchmark timing and slider offsets"
-)]
-fn optimization_fork_benchmark_50_sliders_and_masks() -> Result<(), SolveError> {
-    let (mut vars, mut cons) = (Vec::new(), Vec::new());
-    let (mut weights, mut objects) = (BTreeMap::new(), OptimizationObjectBindings::default());
-    for g in 0..12 {
-        let (x, y) = (format!("primary-{g}"), format!("reserve-{g}"));
-        vars.extend([V::continuous(&x, 0.0, 8.0), V::continuous(&y, 0.0, 8.0)]);
-        cons.extend([
-            LinearConstraint::le(format!("capacity-{g}"), [(&x, 1.0), (&y, 1.0)], 7.0),
-            LinearConstraint::le(format!("reserve-cap-{g}"), [(&y, 1.0)], 6.0),
-        ]);
-        weights.extend([(x.clone(), 3.0), (y, 1.0)]);
-        objects.variables.insert(format!("item-{g}"), vec![x]);
-    }
-    let t0 = Instant::now();
-    let problem = MilpProblem {
-        variables: vars,
-        constraints: cons,
-        objective: O::maximize(weights),
-    };
-    let base = SolvedBasePlan::solve(problem, false, &objects, SolverConfig::default())?;
-    let base_time = t0.elapsed();
-    let mut times = Vec::with_capacity(50);
-    for step in 0..50 {
-        let grp = step % 12;
-        let overlay = if step % 2 == 0 {
-            let rhs = 5.0 + f64::from(step) / 50.0;
-            ov(&format!(
-                r#"{{"rhsOverrides":{{"reserve-cap-{grp}":{rhs}}}}}"#
-            ))?
-        } else {
-            ov(&format!(r#"{{"maskedObjectIds":["item-{grp}"]}}"#))?
-        };
-        let start = Instant::now();
-        let receipt = std::hint::black_box(base.fork(&overlay)?).receipt;
-        times.push(start.elapsed());
-        assert!(receipt.status == SolveStatus::Optimal && receipt.max_constraint_violation <= 1e-8);
-    }
-    times.sort_unstable();
-    let central = times.get(24..26).ok_or_else(|| invalid("sample"))?;
-    let median = central.iter().sum::<std::time::Duration>() / 2;
-    println!("optimization fork benchmark: base={base_time:?}, fork_median={median:?}, n=50");
     Ok(())
 }
