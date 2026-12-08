@@ -73,10 +73,7 @@ pub(crate) fn meta(root: &Path, tenant: &TenantId, key: &str) -> Option<String> 
     let db = open(root, tenant);
     let tx = db.begin_read().expect("read tx");
     let table = tx.open_table(META).expect("meta");
-    table
-        .get(key)
-        .expect("meta")
-        .map(|v| v.value().to_owned())
+    table.get(key).expect("meta").map(|v| v.value().to_owned())
 }
 
 /// Rows of the current dataset `table`: its published data file's rows.
