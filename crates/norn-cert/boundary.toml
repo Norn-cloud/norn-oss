@@ -1,0 +1,5 @@
+name = "norn-cert"
+ring = "Zero"
+allowed_norn = ["norn-canonical", "norn-ir"]
+dev_only_norn = []
+third_party = ["serde", "sha2"]

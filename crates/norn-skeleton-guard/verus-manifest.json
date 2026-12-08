@@ -3,6 +3,7 @@
   "modules": [
     "crates/norn-authz/src/scope_core.rs",
     "crates/norn-cell/src/history_selection.rs",
+    "crates/norn-cert/src/cert_core.rs",
     "crates/norn-checker/src/obligations/frame_core.rs",
     "crates/norn-checker/src/obligations/translation_text_core.rs",
     "crates/norn-expr/src/fuel_core.rs",
