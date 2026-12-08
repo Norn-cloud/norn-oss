@@ -17,6 +17,8 @@
 //!   against both systems' constraints;
 //! - **mapping totality** ([`check_mapping_totality`]): source relations and
 //!   columns that never reach the target.
+//! - **local closure** ([`lcwa`]): reads that fold an open or partial slice
+//!   as if it were complete.
 //!
 //! Behavioural equivalence is a separate obligation, not checked here.
 
@@ -25,6 +27,7 @@ pub mod diagnosis;
 mod divergence;
 mod exchange;
 pub mod finite;
+pub mod lcwa;
 pub(crate) mod path_mapping;
 mod preservation;
 pub mod report;

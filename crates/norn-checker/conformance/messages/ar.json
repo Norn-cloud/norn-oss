@@ -1177,6 +1177,30 @@
       "message": "التخطيط {$kind} ذو المعرّف {$id} ليس له مُدخل دلالي مطابق وقد أُزيل",
       "review": "needs_review"
     },
+    "lcwa.connector.missing_envelope": {
+      "message": "الموصل {$connector} يغطي {$objectType} بوضع {$mode} دون غلاف اكتمال محدد النطاق",
+      "review": "needs_review"
+    },
+    "lcwa.connector.zero_max_lag": {
+      "message": "الموصل {$connector} يعلن غلاف اكتمال لـ {$objectType} بقيمة maxLagMs تساوي 0",
+      "review": "needs_review"
+    },
+    "lcwa.declaration.duplicate_closure": {
+      "message": "الإغلاق الخاص بـ {$subject} مُعلن أكثر من مرة",
+      "review": "needs_review"
+    },
+    "lcwa.law.unhandled_unknown": {
+      "message": "قانون الكتابة {$law} يجمع الشريحة المفتوحة {$slice} دون سياسة onUnknown",
+      "review": "needs_review"
+    },
+    "lcwa.query.known_only_scope": {
+      "message": "السؤال {$question} يجيب على الصفوف المرصودة فقط من {$slice}",
+      "review": "needs_review"
+    },
+    "lcwa.query.silent_cwa_over_open": {
+      "message": "السؤال {$question} يجمع الشريحة المفتوحة {$slice} كأنها مكتملة",
+      "review": "needs_review"
+    },
     "ledger.account.duplicate": {
       "message": "معرّف الحساب `{$accountId}` مكرر",
       "review": "needs_review"

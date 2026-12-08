@@ -1,0 +1,7 @@
+{
+  "code": "lcwa.connector.missing_envelope",
+  "message": "connector {connector} covers {objectType} as {mode} without a scoped completeness envelope",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

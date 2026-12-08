@@ -1184,6 +1184,30 @@
     "fix": "Remove the orphaned layout entry or restore the matching semantic property, group, or element id it references."
   },
   {
+    "code": "lcwa.connector.missing_envelope",
+    "fix": "Declare an envelope with maxLagMs on a closed federated connector; give a partial connector's envelope a filterExpr, or drop the envelope."
+  },
+  {
+    "code": "lcwa.connector.zero_max_lag",
+    "fix": "Set maxLagMs to the largest sync lag the source may have while still counting as complete."
+  },
+  {
+    "code": "lcwa.declaration.duplicate_closure",
+    "fix": "Keep one coverage per connector and object type, and one closure per property."
+  },
+  {
+    "code": "lcwa.law.unhandled_unknown",
+    "fix": "Declare onUnknown: refuse or require_approval for the law."
+  },
+  {
+    "code": "lcwa.query.known_only_scope",
+    "no_fix": "Informational: the answer is stamped with its observed scope and watermark; nothing to fix."
+  },
+  {
+    "code": "lcwa.query.silent_cwa_over_open",
+    "fix": "Declare the question known_only, or let its answer carry Unknown."
+  },
+  {
     "code": "ledger.account.duplicate",
     "fix": "Keep one declaration per reported identity; remove or rename the duplicate at the reported path."
   },

@@ -1,0 +1,7 @@
+{
+  "code": "lcwa.query.silent_cwa_over_open",
+  "message": "question {question} folds the open slice {slice} as if it were complete",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

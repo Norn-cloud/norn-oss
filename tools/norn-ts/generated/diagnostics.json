@@ -2369,6 +2369,54 @@
       "no_fix": null
     },
     {
+      "code": "lcwa.connector.missing_envelope",
+      "tier": "T3",
+      "severity": "error",
+      "message": "connector {connector} covers {objectType} as {mode} without a scoped completeness envelope",
+      "fix": "Declare an envelope with maxLagMs on a closed federated connector; give a partial connector's envelope a filterExpr, or drop the envelope.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.connector.zero_max_lag",
+      "tier": "T3",
+      "severity": "error",
+      "message": "connector {connector} declares a completeness envelope for {objectType} with maxLagMs 0",
+      "fix": "Set maxLagMs to the largest sync lag the source may have while still counting as complete.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.declaration.duplicate_closure",
+      "tier": "T3",
+      "severity": "error",
+      "message": "closure for {subject} is declared more than once",
+      "fix": "Keep one coverage per connector and object type, and one closure per property.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.law.unhandled_unknown",
+      "tier": "T3",
+      "severity": "error",
+      "message": "write law {law} folds the open slice {slice} without an onUnknown policy",
+      "fix": "Declare onUnknown: refuse or require_approval for the law.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.query.known_only_scope",
+      "tier": "T3",
+      "severity": "info",
+      "message": "question {question} answers over the observed rows of {slice} only",
+      "fix": null,
+      "no_fix": "Informational: the answer is stamped with its observed scope and watermark; nothing to fix."
+    },
+    {
+      "code": "lcwa.query.silent_cwa_over_open",
+      "tier": "T3",
+      "severity": "error",
+      "message": "question {question} folds the open slice {slice} as if it were complete",
+      "fix": "Declare the question known_only, or let its answer carry Unknown.",
+      "no_fix": null
+    },
+    {
       "code": "ledger.account.duplicate",
       "tier": "T2",
       "severity": "error",
