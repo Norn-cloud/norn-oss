@@ -12,6 +12,7 @@
     "crates/norn-ir/src/exact_sum.rs",
     "crates/norn-kernel/src/action_commit/ifc_core.rs",
     "crates/norn-kernel/src/action_commit/v2_claims_core.rs",
+    "crates/norn-kernel/src/action_commit/v2_lcwa_core.rs",
     "crates/norn-kernel/src/commit/overlay_core.rs",
     "crates/norn-kernel/src/limits_core.rs",
     "crates/norn-kernel/src/read_token_check.rs",

@@ -51,6 +51,8 @@ mod types;
 mod upsert;
 pub mod v2_claims;
 pub mod v2_labels;
+pub mod v2_lcwa;
+mod v2_lcwa_core;
 pub mod v2_witness;
 
 use std::collections::BTreeSet;
