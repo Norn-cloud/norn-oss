@@ -1,0 +1,760 @@
+{
+  "base": [
+    {
+      "artifactId": "demo.count.markings.entity",
+      "dependencies": [],
+      "irVersion": "0.1",
+      "kind": "entity",
+      "lifecycle": "active",
+      "name": "Count markings",
+      "namespace": "demo",
+      "payload": {
+        "entityVersion": "2.0",
+        "markings": [
+          {
+            "category": "confidential.count",
+            "id": "count.secret",
+            "label": "Count secret",
+            "mask": {
+              "kind": "redacted"
+            },
+            "severity": "high"
+          }
+        ]
+      },
+      "provenance": {
+        "source": "system",
+        "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+      },
+      "scope": {},
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "demo.Drawer.entity",
+      "dependencies": [
+        {
+          "artifactId": "demo.count.markings.entity",
+          "kind": "entity",
+          "required": true,
+          "version": "0.1.0"
+        }
+      ],
+      "irVersion": "0.1",
+      "kind": "entity",
+      "lifecycle": "active",
+      "name": "Drawer",
+      "namespace": "demo",
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
+          "lifecycles": [
+            {
+              "initial": [
+                "closed"
+              ],
+              "property": "shift_status",
+              "transitions": [
+                {
+                  "from": [
+                    "closed"
+                  ],
+                  "id": "open_shift",
+                  "to": "open"
+                },
+                {
+                  "from": [
+                    "open"
+                  ],
+                  "id": "close_shift",
+                  "to": "closed"
+                }
+              ]
+            }
+          ],
+          "name": "demo.Drawer",
+          "properties": [
+            {
+              "id": "id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "shift_number",
+              "type": {
+                "kind": "integer"
+              }
+            },
+            {
+              "default": "closed",
+              "id": "shift_status",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "closed"
+                  },
+                  {
+                    "value": "open"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "closing_float",
+              "markings": [
+                "count.secret"
+              ],
+              "type": {
+                "kind": "decimal",
+                "scale": 2
+              }
+            },
+            {
+              "id": "carried_float",
+              "markings": [
+                "count.secret"
+              ],
+              "type": {
+                "kind": "decimal",
+                "scale": 2
+              }
+            },
+            {
+              "id": "float_ratio",
+              "markings": [
+                "count.secret"
+              ],
+              "type": {
+                "kind": "decimal",
+                "scale": 2
+              }
+            }
+          ]
+        }
+      },
+      "provenance": {
+        "source": "system",
+        "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+      },
+      "scope": {},
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "demo.CountInspection.entity",
+      "dependencies": [
+        {
+          "artifactId": "demo.count.markings.entity",
+          "kind": "entity",
+          "required": true,
+          "version": "0.1.0"
+        }
+      ],
+      "irVersion": "0.1",
+      "kind": "entity",
+      "lifecycle": "active",
+      "name": "Count inspection",
+      "namespace": "demo",
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "identity": [
+            {
+              "name": "primary",
+              "properties": [
+                "id"
+              ]
+            }
+          ],
+          "lifecycles": [
+            {
+              "endings": [
+                {
+                  "outcome": "completed",
+                  "state": "reconciled"
+                }
+              ],
+              "initial": [
+                "submitted"
+              ],
+              "property": "status",
+              "terminal": [
+                "reconciled"
+              ],
+              "transitions": [
+                {
+                  "from": [
+                    "submitted"
+                  ],
+                  "id": "reconcile",
+                  "to": "reconciled"
+                }
+              ]
+            }
+          ],
+          "name": "demo.CountInspection",
+          "properties": [
+            {
+              "id": "id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "drawer_id",
+              "type": {
+                "kind": "text"
+              }
+            },
+            {
+              "id": "shift_number",
+              "type": {
+                "kind": "integer"
+              }
+            },
+            {
+              "id": "counted_amount",
+              "markings": [
+                "count.secret"
+              ],
+              "type": {
+                "kind": "decimal",
+                "scale": 2
+              }
+            },
+            {
+              "id": "expected_amount",
+              "markings": [
+                "count.secret"
+              ],
+              "type": {
+                "kind": "decimal",
+                "scale": 2
+              }
+            },
+            {
+              "default": "submitted",
+              "id": "status",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "submitted"
+                  },
+                  {
+                    "value": "reconciled"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "provenance": {
+        "source": "system",
+        "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+      },
+      "scope": {},
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "demo.drawer.access.policy",
+      "dependencies": [],
+      "irVersion": "0.1",
+      "kind": "policy",
+      "lifecycle": "active",
+      "name": "Drawer access",
+      "namespace": "demo",
+      "payload": {
+        "accessVersion": "0.1",
+        "policyId": "demo.drawer.access",
+        "rules": [
+          {
+            "actions": [
+              "demo.drawer.close_shift"
+            ],
+            "allOf": [
+              {
+                "role": {
+                  "anyOf": [
+                    "reconciler"
+                  ]
+                }
+              }
+            ],
+            "resourceType": "demo.Drawer",
+            "ruleId": "reconciler_closes",
+            "scope": {
+              "dimensions": [
+                "org"
+              ]
+            }
+          },
+          {
+            "actions": [
+              "demo.drawer.open_shift",
+              "demo.drawer.open_shift_with_ratio"
+            ],
+            "allOf": [
+              {
+                "role": {
+                  "anyOf": [
+                    "operator"
+                  ]
+                }
+              }
+            ],
+            "resourceType": "demo.Drawer",
+            "ruleId": "operator_opens",
+            "scope": {
+              "dimensions": [
+                "org"
+              ]
+            }
+          },
+          {
+            "actions": [
+              "norn.reveal"
+            ],
+            "allOf": [
+              {
+                "role": {
+                  "anyOf": [
+                    "reconciler"
+                  ]
+                }
+              },
+              {
+                "marking": {
+                  "anyOf": [
+                    "count.secret"
+                  ]
+                }
+              }
+            ],
+            "resourceType": "norn.Marking",
+            "ruleId": "reconciler_reveals_count",
+            "scope": {
+              "dimensions": [
+                "org"
+              ]
+            }
+          }
+        ]
+      },
+      "provenance": {
+        "source": "system",
+        "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+      },
+      "scope": {},
+      "version": "0.1.0"
+    }
+  ],
+  "cases": [
+    {
+      "action": {
+        "artifactId": "demo.drawer.close_shift.action",
+        "dependencies": [
+          {
+            "artifactId": "demo.Drawer.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.CountInspection.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.drawer.access.policy",
+            "kind": "policy",
+            "required": true,
+            "version": "0.1.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "action",
+        "lifecycle": "active",
+        "name": "Close the shift with the reconciled float",
+        "namespace": "demo",
+        "payload": {
+          "access": {
+            "artifactId": "demo.drawer.access.policy",
+            "version": "0.1.0"
+          },
+          "actionId": "demo.drawer.close_shift",
+          "derive": [
+            {
+              "expression": "slice.count.counted_amount - slice.count.expected_amount",
+              "field": "closing_float",
+              "inputRequired": false
+            }
+          ],
+          "effectProgram": {
+            "entityArtifactId": "demo.Drawer.entity",
+            "entityArtifactVersion": "0.1.0",
+            "kind": "fire_transition",
+            "lifecycle": "shift_status",
+            "objectIdField": "id",
+            "objectKind": "demo.Drawer",
+            "setFields": {
+              "closing_float": "closing_float"
+            },
+            "transition": "close_shift"
+          },
+          "idempotent": true,
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "closing_float": {
+                "nornType": {
+                  "kind": "decimal",
+                  "scale": 2
+                },
+                "type": "number"
+              },
+              "count_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "count_id",
+              "closing_float"
+            ],
+            "type": "object"
+          },
+          "ledgered": true,
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "preconditions": [
+            "slice.count.drawer_id == input.id"
+          ],
+          "scopeRequired": [
+            "orgId",
+            "environmentId"
+          ],
+          "slice": [
+            {
+              "key": {
+                "property": {
+                  "from": "input",
+                  "property": "count_id"
+                }
+              },
+              "name": "count",
+              "objectType": "demo.CountInspection"
+            }
+          ],
+          "title": "Close the shift with the reconciled float",
+          "writes": [
+            {
+              "change": "modified",
+              "entityKind": "demo.Drawer"
+            }
+          ]
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      "note": "Shift N: the cleared reconciler closes the drawer; the variance derive reads count.secret into a count.secret field, and the reconciler reveals it.",
+      "v1Findings": [],
+      "v2Target": []
+    },
+    {
+      "action": {
+        "artifactId": "demo.drawer.open_shift.action",
+        "dependencies": [
+          {
+            "artifactId": "demo.Drawer.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.CountInspection.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.drawer.access.policy",
+            "kind": "policy",
+            "required": true,
+            "version": "0.1.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "action",
+        "lifecycle": "active",
+        "name": "Open the next shift",
+        "namespace": "demo",
+        "payload": {
+          "access": {
+            "artifactId": "demo.drawer.access.policy",
+            "version": "0.1.0"
+          },
+          "actionId": "demo.drawer.open_shift",
+          "derive": [
+            {
+              "expression": "slice.drawer.shift_number + 1",
+              "field": "shift_number",
+              "inputRequired": false
+            },
+            {
+              "expression": "slice.drawer.closing_float",
+              "field": "carried_float",
+              "inputRequired": false
+            }
+          ],
+          "effectProgram": {
+            "entityArtifactId": "demo.Drawer.entity",
+            "entityArtifactVersion": "0.1.0",
+            "kind": "fire_transition",
+            "lifecycle": "shift_status",
+            "objectIdField": "id",
+            "objectKind": "demo.Drawer",
+            "setFields": {
+              "carried_float": "carried_float",
+              "shift_number": "shift_number"
+            },
+            "transition": "open_shift"
+          },
+          "idempotent": true,
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "carried_float": {
+                "nornType": {
+                  "kind": "decimal",
+                  "scale": 2
+                },
+                "type": "number"
+              },
+              "id": {
+                "type": "string"
+              },
+              "shift_number": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "shift_number",
+              "carried_float"
+            ],
+            "type": "object"
+          },
+          "ledgered": true,
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "preconditions": [
+            "slice.drawer.shift_status == 'closed'"
+          ],
+          "scopeRequired": [
+            "orgId",
+            "environmentId"
+          ],
+          "slice": [
+            {
+              "key": {
+                "property": {
+                  "from": "input",
+                  "property": "id"
+                }
+              },
+              "name": "drawer",
+              "objectType": "demo.Drawer"
+            }
+          ],
+          "title": "Open the next shift",
+          "writes": [
+            {
+              "change": "modified",
+              "entityKind": "demo.Drawer"
+            }
+          ]
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      "note": "Shift N+1: the blind operator opens the next shift. carried_float is an independent copy of a count.secret field into a count.secret field; v1 counts it as able to refuse, so it taints the unmarked lifecycle transition (over-taint). v2 symbolic IFC (#331) proves the copy cannot refuse and admits the action.",
+      "v1Findings": [
+        "/payload/effectProgram/setFields/shift_number",
+        "/payload/effectProgram/transition"
+      ],
+      "v2Target": []
+    },
+    {
+      "action": {
+        "artifactId": "demo.drawer.open_shift_with_ratio.action",
+        "dependencies": [
+          {
+            "artifactId": "demo.Drawer.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.CountInspection.entity",
+            "kind": "entity",
+            "required": true,
+            "version": "0.1.0"
+          },
+          {
+            "artifactId": "demo.drawer.access.policy",
+            "kind": "policy",
+            "required": true,
+            "version": "0.1.0"
+          }
+        ],
+        "irVersion": "0.1",
+        "kind": "action",
+        "lifecycle": "active",
+        "name": "Open the next shift with a float ratio",
+        "namespace": "demo",
+        "payload": {
+          "access": {
+            "artifactId": "demo.drawer.access.policy",
+            "version": "0.1.0"
+          },
+          "actionId": "demo.drawer.open_shift_with_ratio",
+          "derive": [
+            {
+              "expression": "100 / slice.drawer.closing_float",
+              "field": "float_ratio",
+              "inputRequired": false
+            }
+          ],
+          "effectProgram": {
+            "entityArtifactId": "demo.Drawer.entity",
+            "entityArtifactVersion": "0.1.0",
+            "kind": "fire_transition",
+            "lifecycle": "shift_status",
+            "objectIdField": "id",
+            "objectKind": "demo.Drawer",
+            "setFields": {
+              "float_ratio": "float_ratio"
+            },
+            "transition": "open_shift"
+          },
+          "idempotent": true,
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "float_ratio": {
+                "nornType": {
+                  "kind": "decimal",
+                  "scale": 2
+                },
+                "type": "number"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "float_ratio"
+            ],
+            "type": "object"
+          },
+          "ledgered": true,
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "preconditions": [
+            "slice.drawer.shift_status == 'closed'"
+          ],
+          "scopeRequired": [
+            "orgId",
+            "environmentId"
+          ],
+          "slice": [
+            {
+              "key": {
+                "property": {
+                  "from": "input",
+                  "property": "id"
+                }
+              },
+              "name": "drawer",
+              "objectType": "demo.Drawer"
+            }
+          ],
+          "title": "Open the next shift with a float ratio",
+          "writes": [
+            {
+              "change": "modified",
+              "entityKind": "demo.Drawer"
+            }
+          ]
+        },
+        "provenance": {
+          "source": "system",
+          "sourcePath": "fixtures/ifc/multi-shift-derive.json"
+        },
+        "scope": {},
+        "version": "0.1.0"
+      },
+      "note": "Abort channel: an unreferenced derive divides by a count.secret field, so commit-or-refusal reveals whether it is zero to the blind operator. v1 and v2 both refuse it.",
+      "v1Findings": [
+        "/payload/effectProgram/transition"
+      ],
+      "v2Target": [
+        "/payload/effectProgram/transition"
+      ]
+    }
+  ],
+  "description": "Multi-shift derive-to-lifecycle IFC precision fixture. Every action derive can refuse at runtime, so v1 joins its slice reads into action.pc. v1Findings is what the checker reports today; v2Target is the acceptance target for per-expression symbolic IFC."
+}

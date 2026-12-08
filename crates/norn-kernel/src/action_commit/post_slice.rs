@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use norn_expr::schema::Schema;
 use norn_ir::{ActionRoot, PropertyOrigin, ResourceLimitProfile, RuntimeValue};
 
-use crate::cell_host::JsonObject;
+use crate::cell_host::{CellHost, JsonObject};
 use crate::decision_commit::TypeCatalog;
 
 use super::input::{
@@ -13,8 +13,11 @@ use super::input::{
     prepare_action_derivation,
 };
 use super::input_schema::validate_parsed_input;
+use super::preconditions::{PreconditionContext, enforce_action_reveal_clearance};
 use super::slice::LoadedActionSlice;
-use super::types::{ActionCall, ActionDerivedValue, ActionInputPreparation, ActionRefusal};
+use super::types::{
+    ActionAuthorizer, ActionCall, ActionDerivedValue, ActionInputPreparation, ActionRefusal,
+};
 
 fn expr_reads_clock_fail_closed(expression: &str) -> bool {
     match norn_expr::expression_reads(expression, norn_expr::CLOCK_VARIABLE) {
@@ -143,19 +146,30 @@ pub(super) fn validate_pre_slice_partial<X>(
 }
 
 /// ACTION-SLICE-DERIVE-1: runs deferred post-slice derivations right after
-/// `load_action_slice` and validates the final effective input before
-/// preconditions and writes.
-pub(super) fn apply_post_slice_derivations<X>(
+/// `load_action_slice`, once the caller holds reveal clearance for every
+/// marking the action's derivations and preconditions read, and validates the
+/// final effective input before preconditions and writes.
+pub(super) fn apply_post_slice_derivations<H: CellHost + ?Sized>(
+    (host, authorizer): (&H, &dyn ActionAuthorizer),
     catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     preparation: &mut ActionInputPreparation<'_>,
     slice: &LoadedActionSlice,
     max_receipt_bytes: usize,
-) -> Result<(), ActionRefusal<X>> {
+) -> Result<(), ActionRefusal<H::Error>> {
     let action = call.action;
     let Some(split) = norn_expr::schema::first_slice_derivation_index(action) else {
         return Ok(());
     };
+    enforce_action_reveal_clearance(&PreconditionContext {
+        host,
+        catalog,
+        action,
+        actor: &call.actor,
+        authorizer,
+        input: &preparation.effective_input,
+        slice,
+    })?;
     let profile = ResourceLimitProfile::norn_limits_v1();
     let max_input_bytes = usize::try_from(profile.slice.max_canonical_bytes).unwrap_or(usize::MAX);
     let Some(first_step) = action.derive.get(split) else {
@@ -215,7 +229,7 @@ pub(super) fn apply_post_slice_derivations<X>(
             field: derivation.field.clone(),
             value,
         });
-        check_canonical_object_bound::<X>(
+        check_canonical_object_bound::<H::Error>(
             "effective input",
             &preparation.effective_input,
             max_input_bytes,
