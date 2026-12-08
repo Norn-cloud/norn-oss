@@ -57,14 +57,9 @@ pub(crate) fn mirror_rows(root: &Path, tenant: &TenantId, table: &str) -> u64 {
 /// Make the tenant's catalog refuse to record `key`.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn refuse_meta_key(root: &Path, tenant: &TenantId, key: &str) {
-    let db = open(root, tenant);
-    let tx = db.begin_write().expect("write tx");
-    {
-        let mut table = tx.open_table(META).expect("meta");
-        let marker = format!(":test.refuse:{key}");
-        let _prev = table.insert(marker.as_str(), "1").expect("marker");
-    }
-    tx.commit().expect("commit");
+    let dir = root.join("t").join(tenant.as_str());
+    std::fs::create_dir_all(&dir).expect("tenant dir");
+    std::fs::write(dir.join(".refuse-meta"), format!("{key}\n")).expect("refuse marker");
 }
 
 /// One catalog record.

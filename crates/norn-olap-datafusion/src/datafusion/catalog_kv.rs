@@ -29,14 +29,18 @@ fn db<T, E: std::fmt::Display>(outcome: Result<T, E>) -> Outcome<T> {
 
 pub(in super::super) enum CatalogTx<'a> {
     Read(&'a ReadTransaction),
-    Write(&'a WriteTransaction),
+    Write {
+        tx: &'a WriteTransaction,
+        #[cfg(feature = "fault-injection")]
+        refuse_file: &'a Path,
+    },
 }
 
 impl CatalogTx<'_> {
     fn writer(&self) -> Outcome<&WriteTransaction> {
         match self {
             Self::Read(_) => Err(engine_error("cannot write in a read transaction")),
-            Self::Write(tx) => Ok(tx),
+            Self::Write { tx, .. } => Ok(tx),
         }
     }
 }
@@ -45,16 +49,24 @@ macro_rules! read_table {
     ($tx:expr, $table:expr, $read:ident $(, $arg:expr)*) => {
         match $tx {
             CatalogTx::Read(tx) => $read(&db(tx.open_table($table))? $(, $arg)*),
-            CatalogTx::Write(tx) => $read(&db(tx.open_table($table))? $(, $arg)*),
+            CatalogTx::Write { tx, .. } => $read(&db(tx.open_table($table))? $(, $arg)*),
         }
     };
 }
 
-pub(in super::super) struct Catalog(Database);
+pub(in super::super) struct Catalog {
+    db: Database,
+    #[cfg(feature = "fault-injection")]
+    refuse_file: PathBuf,
+}
 
 impl Catalog {
     pub(in super::super) fn open(path: &Path) -> Outcome<Self> {
-        let mut catalog = Self(db(Database::create(path))?);
+        let mut catalog = Self {
+            db: db(Database::create(path))?,
+            #[cfg(feature = "fault-injection")]
+            refuse_file: path.with_file_name(".refuse-meta"),
+        };
         catalog.write(|tx| {
             let writer = tx.writer()?;
             drop(db(writer.open_table(META))?);
@@ -73,8 +85,12 @@ impl Catalog {
         &mut self,
         f: impl FnOnce(&CatalogTx<'_>) -> Outcome<T>,
     ) -> Outcome<T> {
-        let tx = db(self.0.begin_write())?;
-        let value = f(&CatalogTx::Write(&tx))?;
+        let tx = db(self.db.begin_write())?;
+        let value = f(&CatalogTx::Write {
+            tx: &tx,
+            #[cfg(feature = "fault-injection")]
+            refuse_file: &self.refuse_file,
+        })?;
         db(tx.commit())?;
         Ok(value)
     }
@@ -83,7 +99,7 @@ impl Catalog {
         &self,
         f: impl FnOnce(&CatalogTx<'_>) -> Outcome<T>,
     ) -> Outcome<T> {
-        let tx = db(self.0.begin_read())?;
+        let tx = db(self.db.begin_read())?;
         f(&CatalogTx::Read(&tx))
     }
 
@@ -133,11 +149,11 @@ pub(in super::super) fn get(tx: &CatalogTx<'_>, key: &str) -> Outcome<Option<Str
 
 pub(in super::super) fn set(tx: &CatalogTx<'_>, key: &str, value: &str) -> Outcome<()> {
     #[cfg(feature = "fault-injection")]
+    if let CatalogTx::Write { refuse_file, .. } = tx
+        && let Ok(blocked) = std::fs::read_to_string(refuse_file)
+        && blocked.lines().any(|line| line == key)
     {
-        let marker = format!(":test.refuse:{key}");
-        if key != MIGRATED && get(tx, &marker)?.is_some() {
-            return Err(engine_error("refused"));
-        }
+        return Err(engine_error("refused"));
     }
     let mut table = db(tx.writer()?.open_table(META))?;
     let _previous = db(table.insert(key, value))?;
