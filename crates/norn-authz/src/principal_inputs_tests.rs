@@ -9,6 +9,7 @@ use norn_ir::rule::PrincipalInputDeclaration;
 
 use serde_json::{Value, json};
 
+use crate::tests::{grant, scope_key};
 use crate::{
     ActorKind, AttrValue, CapabilityGrant, Delegation, HOLDS_ROLE_ACTION, HoldsRolePdp,
     HoldsRolePolicy, PrincipalContext, PrincipalInput, ScopeKey, holds_role_keys,
@@ -16,13 +17,7 @@ use crate::{
 };
 
 fn scope(org: &str) -> ScopeKey {
-    ScopeKey {
-        org: org.to_owned(),
-        tenant: None,
-        workspace: None,
-        environment: Some("dev".to_owned()),
-        business_unit: None,
-    }
+    scope_key(org, None, Some("dev"))
 }
 
 fn access(entries: &Value) -> AccessIr {
@@ -85,12 +80,9 @@ fn pdp(who: &PrincipalInput, org: &str, declared: &[PrincipalInputDeclaration]) 
     HoldsRolePolicy::compile(&keys)
         .expect("holdsRole policy")
         .pdp(&[CapabilityGrant {
-            subject_id: who.subject_id.clone(),
             actor_kind: who.actor_kind,
             agent_session_id: who.agent_session_id.clone(),
-            scope: Some(scope(org)),
-            capabilities: vec![HOLDS_ROLE_ACTION.to_owned()],
-            binding: None,
+            ..grant(&who.subject_id, scope(org), &[HOLDS_ROLE_ACTION])
         }])
         .expect("pdp")
 }
@@ -250,14 +242,7 @@ fn principal_inputs_unavailable_duplicates_and_holds_role_edge_cases_fail_closed
         "isOwner"
     );
 
-    let grant = |subject_id: &str| CapabilityGrant {
-        subject_id: subject_id.to_owned(),
-        actor_kind: ActorKind::User,
-        agent_session_id: None,
-        scope: Some(scope("org_demo")),
-        capabilities: vec![HOLDS_ROLE_ACTION.to_owned()],
-        binding: None,
-    };
+    let holds_grant = |subject_id: &str| grant(subject_id, scope("org_demo"), &[HOLDS_ROLE_ACTION]);
     let unsorted = BTreeSet::from([(
         "reviewer".to_owned(),
         vec![
@@ -268,7 +253,7 @@ fn principal_inputs_unavailable_duplicates_and_holds_role_edge_cases_fail_closed
     )]);
     let role_pdp = HoldsRolePolicy::compile(&unsorted)
         .expect("unsorted keys canonicalize")
-        .pdp(&[grant(&reviewer.subject_id)])
+        .pdp(&[holds_grant(&reviewer.subject_id)])
         .expect("pdp");
     let one = inputs(json!([
         {"name": "isReviewer", "kind": {"holdsRole": {"role": "reviewer", "at": "resource"}}}
@@ -279,7 +264,7 @@ fn principal_inputs_unavailable_duplicates_and_holds_role_edge_cases_fail_closed
         RuntimeValue::Bool(true)
     );
     let empty_policy = HoldsRolePolicy::compile(&BTreeSet::new()).expect("empty");
-    assert!(empty_policy.pdp(&[grant("*")]).is_err());
+    assert!(empty_policy.pdp(&[holds_grant("*")]).is_err());
 
     let dup = inputs(json!([
         {"name": "dup", "kind": {"attribute": {"name": "id"}}},

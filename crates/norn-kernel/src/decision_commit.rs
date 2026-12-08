@@ -3135,8 +3135,16 @@ mod field_authority_tests {
         )
     }
 
+    /// A catalog that declares `object` but whose effective view is refused:
+    /// the checker produced no effective type for it.
+    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
+        let catalog = TypeCatalog::new([object]);
+        assert!(catalog.refuse_effective_view_for_test());
+        catalog
+    }
+
     #[test]
-    fn protected_delete_then_recreate_is_refused() {
+    fn protected_recreate_and_refused_view_changes_leave_working_untouched() {
         let object = counter();
         let catalog = TypeCatalog::new([&object]);
         let key = FactKey::new("test.Counter", "one");
@@ -3165,23 +3173,8 @@ mod field_authority_tests {
                 assert!(!entry.written);
             }
         }
-    }
-
-    /// A catalog that declares `object` but whose effective view is refused:
-    /// the checker produced no effective type for it.
-    fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
-        let catalog = TypeCatalog::new([object]);
-        assert!(catalog.refuse_effective_view_for_test());
-        catalog
-    }
-
-    #[test]
-    fn refused_effective_view_refuses_every_change_kind() {
-        let object = counter();
         let catalog = refused_catalog(&object);
         assert!(catalog.effective_view_refused(&object.name));
-        let key = FactKey::new("test.Counter", "one");
-        let values = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
         let changes: [FactChange; 4] = serde_json::from_str(r#"[
             {"op":"delete","objectType":"test.Counter","key":"one"},
             {"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},

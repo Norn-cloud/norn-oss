@@ -125,50 +125,45 @@ fn sums_and_counts_match_the_reference_over_declared_edges() {
     assert!(spend_exists(&cell, "S1") && spend_exists(&cell, "S2"));
     assert!(!spend_exists(&cell, "S3"));
 }
-/// Acceptance (d): more matches than `maxItems` refuses before any write.
+/// Acceptance (d): more matches than `maxItems`, members over the slice's
+/// canonical byte bound (even under `maxItems`), and an unreadable member
+/// each refuse before any write; a host that cannot enumerate the predicate
+/// fails closed.
 #[test]
-fn more_matches_than_the_bound_refuse() {
+fn bound_bytes_and_unreadable_members_refuse_before_any_write() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
+    let any = action(false, 10, &["aggregates.entries >= 0"]);
     let bounded = action(false, 1, &["aggregates.entries >= 0"]);
-    let refusal = commit_action(&mut cell, &catalog, &call(&bounded, "S1"), &ALLOW)
-        .expect_err("two matches exceed maxItems 1");
-    assert_eq!(refusal.code(), "action.aggregate_bound_exceeded");
-    assert!(!spend_exists(&cell, "S1"));
-}
-/// Members count against the slice's canonical byte bound, so a few large
-/// records refuse even when they are under `maxItems`.
-#[test]
-fn members_larger_than_the_slice_byte_bound_refuse() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
+    let mut padded = entries();
     let padding = "x".repeat(100_000);
     for id in ["E1", "E2", "E3"] {
         put(
-            &mut cell,
+            &mut padded,
             id,
             json!({"account": "A", "booked_on": "2026-11-05", "amount": 1.00, "note": padding}),
         );
     }
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
-    let refusal = commit_action(&mut cell, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect_err("three 100 KB members exceed the 256 KiB slice bound");
-    assert_eq!(refusal.code(), "action.aggregate_bytes_exceeded");
-    assert!(!spend_exists(&cell, "S1"));
-}
-#[test]
-fn an_unreadable_member_refuses_instead_of_shrinking_the_fold() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
     let hidden = Authorizer { hidden: Some("E2") };
-    let refusal = commit_action(&mut cell, &catalog, &call(&action, "S1"), &hidden)
-        .expect_err("a hidden member cannot be folded");
+    for (mut cell, action, authorizer, code) in [
+        (
+            entries(),
+            &bounded,
+            &ALLOW,
+            "action.aggregate_bound_exceeded",
+        ),
+        (padded, &any, &ALLOW, "action.aggregate_bytes_exceeded"),
+        (entries(), &any, &hidden, "action.target_not_found"),
+    ] {
+        let refusal =
+            commit_action(&mut cell, &catalog, &call(action, "S1"), authorizer).expect_err(code);
+        assert_eq!(refusal.code(), code);
+        assert!(!spend_exists(&cell, "S1"));
+    }
+    let mut host = HookCell::without_predicates(entries());
+    let refusal = commit_action(&mut host, &catalog, &call(&any, "S1"), &ALLOW)
+        .expect_err("an incomplete enumeration cannot be folded");
     assert_eq!(refusal.code(), "action.target_not_found");
-    assert!(!spend_exists(&cell, "S1"));
 }
 /// Acceptance (c): a concurrent write inside the window conflicts; one
 /// outside it does not.
@@ -198,14 +193,4 @@ fn a_concurrent_match_conflicts_and_a_write_outside_the_window_does_not() {
     commit_action(&mut outside, &catalog, &call(&action, "S1"), &ALLOW)
         .expect("a write outside the window leaves the fold valid");
     assert!(spend_exists(&outside.cell(), "S1"));
-}
-#[test]
-fn a_host_that_cannot_enumerate_the_predicate_fails_closed() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
-    let mut host = HookCell::without_predicates(entries());
-    let refusal = commit_action(&mut host, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect_err("an incomplete enumeration cannot be folded");
-    assert_eq!(refusal.code(), "action.target_not_found");
 }

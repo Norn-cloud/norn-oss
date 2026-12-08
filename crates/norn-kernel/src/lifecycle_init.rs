@@ -902,61 +902,34 @@ mod stamped_replay_tests {
     #[test]
     fn the_stamp_admits_exactly_the_stamped_value_on_the_stamped_object() {
         let stamp = stamp();
+        let row = serde_json::json!({ "written_by": PRINCIPAL });
         assert_eq!(
-            replay(
-                &note("N-1"),
-                serde_json::json!({ "written_by": PRINCIPAL }),
-                KernelTrust::Stamped(&stamp),
-            ),
+            replay(&note("N-1"), row.clone(), KernelTrust::Stamped(&stamp)),
             Ok(())
         );
         assert!(rules_only(
-            replay(
-                &note("N-1"),
-                serde_json::json!({ "written_by": PRINCIPAL }),
-                KernelTrust::Plain,
-            ),
+            replay(&note("N-1"), row.clone(), KernelTrust::Plain),
             "written_by"
         ));
-    }
-
-    #[test]
-    fn another_principal_than_the_stamped_one_is_refused() {
-        let stamp = stamp();
-        assert!(rules_only(
-            replay(
-                &note("N-1"),
+        let refused = [
+            (
+                "N-1",
                 serde_json::json!({ "written_by": "person:other" }),
-                KernelTrust::Stamped(&stamp),
+                "written_by",
             ),
-            "written_by"
-        ));
-    }
-
-    #[test]
-    fn a_protected_property_the_stamp_does_not_name_is_refused() {
-        let stamp = stamp();
-        assert!(rules_only(
-            replay(
-                &note("N-1"),
+            (
+                "N-1",
                 serde_json::json!({ "written_by": PRINCIPAL, "checked_by": PRINCIPAL }),
-                KernelTrust::Stamped(&stamp),
+                "checked_by",
             ),
-            "checked_by"
-        ));
-    }
-
-    #[test]
-    fn a_second_object_cannot_ride_the_stamp_of_the_first() {
-        let stamp = stamp();
-        assert!(rules_only(
-            replay(
-                &note("N-2"),
-                serde_json::json!({ "written_by": PRINCIPAL }),
-                KernelTrust::Stamped(&stamp),
-            ),
-            "written_by"
-        ));
+            ("N-2", row, "written_by"),
+        ];
+        for (id, row, property) in refused {
+            assert!(rules_only(
+                replay(&note(id), row, KernelTrust::Stamped(&stamp)),
+                property
+            ));
+        }
     }
 }
 

@@ -37,12 +37,15 @@ fn law(id: &str, condition: Option<&str>, response: &str) -> Value {
         "provenance":{"source":"authoring_sdk"},"payload":payload})
 }
 
-fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
-    let pool: Vec<ArtifactEnvelope> = artifacts
+fn pool(artifacts: &[Value]) -> Vec<ArtifactEnvelope> {
+    artifacts
         .iter()
         .map(|artifact| serde_json::from_value(artifact.clone()).expect("envelope"))
-        .collect();
-    check_values(&pool, &BTreeSet::new())
+        .collect()
+}
+
+fn run(artifacts: &[Value]) -> Vec<ValueCheck> {
+    check_values(&pool(artifacts), &BTreeSet::new())
 }
 
 fn find<'a>(checks: &'a [ValueCheck], member: &str) -> &'a ValueCheck {
@@ -78,17 +81,19 @@ fn guards_are_decided_never_always_or_contingent() {
     let text = find(&checks, "status.close guard 3");
     assert_eq!(text.grade, Grade::Unknown);
     assert!(text.reason.starts_with("outside the linear fragment"));
-}
-
-#[test]
-fn integer_tightening_decides_what_rationals_cannot() {
     let checks = run(&[entity(&["self.amount > 1 and self.amount < 1.01"])]);
     assert_eq!(codes(find(&checks, "status.close guard 0")), [NEVER_TRUE]);
+    let checks = run(&[entity(&[
+        "self.amount + self.paid == 0.01 and self.amount - self.paid == 0",
+    ])]);
+    let half = find(&checks, "status.close guard 0");
+    assert_eq!(half.grade, Grade::Unknown, "{}", half.reason);
+    assert_eq!(codes(half), Vec::<&str>::new());
 }
 
 #[test]
 fn seeded_conflicting_and_unsatisfiable_laws_are_found() {
-    let checks = run(&[
+    let artifacts = [
         entity(&[]),
         law("test.floor", None, "self.amount > 10"),
         law("test.ceiling", Some("self.paid >= 0"), "self.amount < 5"),
@@ -98,7 +103,8 @@ fn seeded_conflicting_and_unsatisfiable_laws_are_found() {
             Some("self.paid < 0 and self.paid > 0"),
             "self.amount > 0",
         ),
-    ]);
+    ];
+    let checks = run(&artifacts);
     let pair = find(&checks, "test.ceiling & test.floor");
     assert_eq!(pair.grade, Grade::Proved);
     assert_eq!(codes(pair), [CONFLICTING_LAWS]);
@@ -111,34 +117,23 @@ fn seeded_conflicting_and_unsatisfiable_laws_are_found() {
         "no stored object where both laws apply was found and replayed"
     );
     assert_eq!(pair.findings[0].witness["bothApply"], json!({"paid": "0"}));
-    assert_eq!(
-        checks,
-        run(&[
-            entity(&[]),
-            law("test.floor", None, "self.amount > 10"),
-            law("test.ceiling", Some("self.paid >= 0"), "self.amount < 5"),
-            law("test.impossible", None, "self.amount > self.amount"),
-            law(
-                "test.free",
-                Some("self.paid < 0 and self.paid > 0"),
-                "self.amount > 0"
-            ),
-        ]),
-        "deterministic"
-    );
+    assert_eq!(checks, run(&artifacts), "deterministic");
 }
 
-fn fields() -> Table<'static> {
-    let decimal = PropertyType::Decimal {
-        scale: norn_ir::WholeNumber(2),
+fn scaled(scale: u64) -> &'static PropertyType {
+    Box::leak(Box::new(PropertyType::Decimal {
+        scale: norn_ir::WholeNumber(scale),
         additivity: norn_ir::PropertyAdditivity::default(),
         rounding: None,
         unit: None,
         currency_source: None,
         per_unit: None,
         unit_source: Vec::new(),
-    };
-    let decimal: &'static PropertyType = Box::leak(Box::new(decimal));
+    }))
+}
+
+fn fields() -> Table<'static> {
+    let decimal = scaled(2);
     table([("a", decimal, None), ("b", decimal, None)].into_iter())
 }
 
@@ -282,10 +277,7 @@ fn value_work_is_one_shared_budget_and_exhaustion_is_unknown() {
         })
         .chain(std::iter::once(entity(&[])))
         .collect();
-    let pool: Vec<ArtifactEnvelope> = artifacts
-        .iter()
-        .map(|artifact| serde_json::from_value(artifact.clone()).expect("envelope"))
-        .collect();
+    let pool = pool(&artifacts);
     let full = check_values_within(&pool, &BTreeSet::new(), ValueWork::new(VALUE_WORK));
     assert!(full.iter().all(|check| check.kind != "budget"));
     for units in [0, 500, 2_000, 5_000] {
@@ -322,16 +314,6 @@ fn a_proof_whose_intermediates_can_leave_the_native_range_is_unknown() {
 }
 
 #[test]
-fn elimination_is_exact_over_the_rationals() {
-    let checks = run(&[entity(&[
-        "self.amount + self.paid == 0.01 and self.amount - self.paid == 0",
-    ])]);
-    let half = find(&checks, "status.close guard 0");
-    assert_eq!(half.grade, Grade::Unknown, "{}", half.reason);
-    assert_eq!(codes(half), Vec::<&str>::new());
-}
-
-#[test]
 fn a_law_with_declared_exceptions_is_never_proved_or_paired() {
     let mut excused = law("test.excused", None, "self.amount > self.amount");
     excused["payload"]["exceptions"] = json!([{
@@ -354,17 +336,7 @@ fn a_law_with_declared_exceptions_is_never_proved_or_paired() {
 
 #[test]
 fn a_sum_past_the_exact_range_at_the_working_scale_is_unknown() {
-    let decimal = |scale| PropertyType::Decimal {
-        scale: norn_ir::WholeNumber(scale),
-        additivity: norn_ir::PropertyAdditivity::default(),
-        rounding: None,
-        unit: None,
-        currency_source: None,
-        per_unit: None,
-        unit_source: Vec::new(),
-    };
-    let six: &'static PropertyType = Box::leak(Box::new(decimal(6)));
-    let mut fields = table([("x", six, None)].into_iter());
+    let mut fields = table([("x", scaled(6), None)].into_iter());
     if let Some(field) = fields.get_mut("x") {
         field.max = Some(0);
     }

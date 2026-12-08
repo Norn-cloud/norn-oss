@@ -1,6 +1,5 @@
-//! The action commit path: authorized calls commit through
-//! [`crate::decision_commit`] in one [`CellHost::commit`] (fact writes, ledger
-//! events, and idempotency record).
+//! The action commit path: authorized calls commit through [`crate::decision_commit`]
+//! in one [`CellHost::commit`] (fact writes, ledger events, and idempotency record).
 //!
 //! Checks (each refusing with nothing committed):
 //! 1. **Command & scope** (fail-closed): [`crate::action::check_action_command`] and `scopeRequired`.
@@ -51,6 +50,7 @@ pub(crate) mod work;
 pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
+pub mod v2_labels;
 pub mod v2_witness;
 
 use std::collections::BTreeSet;

@@ -100,34 +100,6 @@ fn assert_rejected_preparation(
         "{label}"
     );
 }
-#[test]
-fn action_actor_preparation_cannot_be_reused_under_a_different_principal() {
-    let action = action();
-    let raw = input(" c26 ");
-    let definitions = types();
-    let catalog = TypeCatalog::new(&definitions);
-    let preparation = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "test:caller",
-    )
-    .unwrap();
-    let mut other = call(&action, raw.clone(), "1.0.0");
-    other.actor = "person:other".into();
-    assert_rejected_preparation("different principal", preparation, &other, &catalog);
-    assert!(
-        prepare_action_input_for_call::<Infallible>(
-            &action,
-            &raw,
-            "test.target.create.action",
-            "1.0.0",
-            ""
-        )
-        .is_err()
-    );
-}
 struct PrincipalOnly<'a>(&'a str);
 impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -202,7 +174,7 @@ proptest::proptest! {
     }
 }
 #[test]
-fn prepared_input_token_rejects_any_changed_call_binding() {
+fn prepared_input_token_rejects_any_changed_call_binding_principal_or_unbound_use() {
     let action = action();
     let mut changed_action = action.clone();
     changed_action
@@ -218,11 +190,14 @@ fn prepared_input_token_rejects_any_changed_call_binding() {
     let mut wrong_artifact = call(&action, raw.clone(), "1.0.0");
     wrong_artifact.action_artifact_id = "test.other.action";
     let wrong_action = call(&changed_action, raw.clone(), "1.0.0");
+    let mut other_principal = call(&action, raw.clone(), "1.0.0");
+    other_principal.actor = "person:other".into();
     for (label, wrong_call) in [
         ("raw input", &wrong_input),
         ("action version", &wrong_version),
         ("action artifact", &wrong_artifact),
         ("action definition", &wrong_action),
+        ("different principal", &other_principal),
     ] {
         let preparation = prepare_action_input_for_call::<Infallible>(
             &action,
@@ -234,16 +209,19 @@ fn prepared_input_token_rejects_any_changed_call_binding() {
         .unwrap();
         assert_rejected_preparation(label, preparation, wrong_call, &catalog);
     }
-}
-#[test]
-fn unbound_input_preparation_cannot_be_committed() {
-    let action = action();
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let raw = input(" c26 ");
+    assert!(
+        prepare_action_input_for_call::<Infallible>(
+            &action,
+            &raw,
+            "test.target.create.action",
+            "1.0.0",
+            ""
+        )
+        .is_err()
+    );
     let preparation = prepare_action_input::<Infallible>(&action, &raw).unwrap();
-    let call = call(&action, raw.clone(), "1.0.0");
-    assert_rejected_preparation("unbound preparation", preparation, &call, &catalog);
+    let unbound = call(&action, raw.clone(), "1.0.0");
+    assert_rejected_preparation("unbound preparation", preparation, &unbound, &catalog);
 }
 #[test]
 fn oversized_raw_input_is_refused_by_its_bound_before_normalization() {
