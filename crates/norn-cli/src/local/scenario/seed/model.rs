@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use norn_ir::{
-    EntityRoot, InterfaceDef, Lifecycle, ObjectTypeDef, ObjectTypeExtension, Property,
-    PropertyType, PropertyTypeDef, PropertyUpdatePolicy, UnitSystem,
+    ActionEffectProgram, ActionRoot, EntityRoot, InterfaceDef, Lifecycle, ObjectTypeDef,
+    ObjectTypeExtension, Property, PropertyType, PropertyTypeDef, PropertyUpdatePolicy, UnitSystem,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
@@ -36,6 +36,7 @@ pub(super) struct EntityIndex {
     pub(super) interfaces: BTreeMap<String, IndexedInterface>,
     extensions: BTreeMap<String, Vec<IndexedExtension>>,
     property_types: BTreeMap<String, PropertyTypeDef>,
+    transition_independent_of: BTreeMap<(String, String, String), BTreeSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,7 @@ pub(super) struct EffectiveTarget {
     pub(super) entity_version: String,
     pub(super) immutable: bool,
     pub(super) immutable_after_create_props: BTreeSet<String>,
+    pub(super) lineage_types: BTreeSet<String>,
     pub(super) interfaces: BTreeSet<String>,
     pub(super) properties: BTreeMap<String, Property>,
     pub(super) lifecycles: BTreeMap<String, Lifecycle>,
@@ -97,6 +99,40 @@ impl EffectiveTarget {
             .get(prop)
             .and_then(|p| p.default.as_ref())
             .and_then(|d| d.0.as_string())
+    }
+
+    pub(super) fn ordered_lifecycle_props(&self) -> Vec<&String> {
+        let mut props: Vec<&String> = self.lifecycles.keys().collect();
+        if props.len() <= 1 {
+            return props;
+        }
+        let mentions_other = |lc: &Lifecycle, other: &str| {
+            let needle = format!("self.{other}");
+            lc.transitions.iter().any(|tr| {
+                tr.guards
+                    .iter()
+                    .any(|g| g.as_str().contains(needle.as_str()))
+            })
+        };
+        for _ in 0..props.len() {
+            let mut swapped = false;
+            for i in 0..props.len() {
+                for j in i.saturating_add(1)..props.len() {
+                    if let (Some(left), Some(right)) = (
+                        props.get(i).and_then(|k| self.lifecycles.get(*k)),
+                        props.get(j).copied(),
+                    ) && mentions_other(left, right)
+                    {
+                        props.swap(i, j);
+                        swapped = true;
+                    }
+                }
+            }
+            if !swapped {
+                break;
+            }
+        }
+        props
     }
 }
 
@@ -160,6 +196,26 @@ impl EntityIndex {
             let Ok(env) = serde_json::from_str::<RawEntityEnvelope<'_>>(raw.get()) else {
                 continue;
             };
+            if env.kind == "action" {
+                if let Ok(action) = serde_json::from_str::<ActionRoot>(env.payload.get())
+                    && !action.independent_of.is_empty()
+                    && let Some(ActionEffectProgram::FireTransition {
+                        object_kind,
+                        lifecycle,
+                        transition,
+                        ..
+                    }) = action.effect_program
+                {
+                    let entry = index
+                        .transition_independent_of
+                        .entry((object_kind, lifecycle.0, transition.0))
+                        .or_default();
+                    for prop in action.independent_of {
+                        entry.insert(prop.0);
+                    }
+                }
+                continue;
+            }
             if env.kind != "entity" {
                 continue;
             }
@@ -277,6 +333,7 @@ impl EntityIndex {
 
         let mut immutable = false;
         let mut immutable_after_create_props: BTreeSet<String> = BTreeSet::new();
+        let mut lineage_types: BTreeSet<String> = BTreeSet::new();
         let mut interfaces: BTreeSet<String> = BTreeSet::new();
         let mut properties: BTreeMap<String, Property> = BTreeMap::new();
         let mut lifecycles: BTreeMap<String, Lifecycle> = BTreeMap::new();
@@ -286,6 +343,7 @@ impl EntityIndex {
         let mut fallback_key_field: Option<String> = None;
 
         for ancestor in &lineage {
+            lineage_types.insert(ancestor.def.name.0.clone());
             immutable |= ancestor.def.immutable;
             unit_deps.extend(ancestor.unit_deps.iter().cloned());
             for iface_name in &ancestor.def.implements {
@@ -307,7 +365,13 @@ impl EntityIndex {
                 if prop.immutable_after_create.is_create_only() {
                     immutable_after_create_props.insert(prop.id.0.clone());
                 }
-                properties.insert(prop.id.0.clone(), prop.clone());
+                let mut merged = prop.clone();
+                if merged.default.is_none()
+                    && let Some(prev) = properties.get(prop.id.as_str())
+                {
+                    merged.default.clone_from(&prev.default);
+                }
+                properties.insert(prop.id.0.clone(), merged);
             }
             for key in &ancestor.def.identity {
                 if key.properties.len() == 1
@@ -344,6 +408,7 @@ impl EntityIndex {
             entity_version: leaf.version.clone(),
             immutable,
             immutable_after_create_props,
+            lineage_types,
             interfaces,
             properties,
             lifecycles,
@@ -353,6 +418,44 @@ impl EntityIndex {
                 .or(fallback_key_field)
                 .unwrap_or_else(|| "id".to_owned()),
         })
+    }
+
+    pub(super) fn transition_independent_of(
+        &self,
+        effective: &EffectiveTarget,
+        lifecycle: &str,
+        transition: &str,
+    ) -> Vec<String> {
+        let mut props = BTreeSet::new();
+        for kind in effective
+            .lineage_types
+            .iter()
+            .chain(effective.interfaces.iter())
+        {
+            if let Some(found) = self.transition_independent_of.get(&(
+                kind.clone(),
+                lifecycle.to_owned(),
+                transition.to_owned(),
+            )) {
+                props.extend(found.iter().cloned());
+            }
+        }
+        props.into_iter().collect()
+    }
+
+    pub(super) fn property_is_integer(&self, prop: &Property) -> bool {
+        let mut current = &prop.property_type;
+        for _ in 0..MAX_REF_DEPTH {
+            let PropertyType::Ref { name, .. } = current else {
+                break;
+            };
+            if let Some(def) = self.property_types.get(name.as_str()) {
+                current = &def.property_type;
+            } else {
+                break;
+            }
+        }
+        matches!(current, PropertyType::Integer { .. })
     }
 
     pub(super) fn property_uses_ucum(&self, prop: &Property) -> bool {

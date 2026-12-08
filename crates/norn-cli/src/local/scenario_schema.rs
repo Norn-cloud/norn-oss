@@ -272,7 +272,50 @@ fn runtime_step_schemas() -> Vec<Value> {
         ),
         retain_step_schema(),
         upload_step_schema(),
+        reveal_step_schema(),
     ]
+}
+
+fn reveal_step_schema() -> Value {
+    step_schema(
+        "reveal",
+        &[
+            (
+                "type",
+                json!({ "type": "string", "description": "Qualified ObjectType name to reveal a property from." }),
+            ),
+            (
+                "id",
+                json!({ "type": "string", "description": "Primary key of the target object." }),
+            ),
+            (
+                "property",
+                json!({ "type": "string", "description": "Marked property name to reveal." }),
+            ),
+            (
+                "purpose",
+                json!({ "type": "string", "description": "Declared reveal purpose for audit logging and policy evaluation." }),
+            ),
+            (
+                "idempotencyKey",
+                json!({ "type": "string", "description": "Optional idempotency key for the reveal audit commit." }),
+            ),
+            (
+                "expectStatus",
+                json!({ "type": "integer", "minimum": 100, "maximum": 599, "description": "Expected HTTP status code (e.g. 200 or 403)." }),
+            ),
+            (
+                "expectValue",
+                json!({ "description": "Expected revealed property value when allowed." }),
+            ),
+            (
+                "expectMarkings",
+                json!({ "type": "array", "items": { "type": "string" }, "description": "Expected markings attached to the revealed property." }),
+            ),
+        ],
+        &["op", "type", "id", "property"],
+        &[],
+    )
 }
 
 fn seed_step_schema() -> Value {

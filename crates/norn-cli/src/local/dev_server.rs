@@ -41,15 +41,22 @@ use super::pack::PackInput;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_THREADS: usize = 64;
 
-/// Arguments for `norn dev`.
+/// Optional app pack source/artifacts for `norn dev`.
 #[derive(Debug, Args)]
-pub(crate) struct DevArgs {
+pub(crate) struct DevPackArgs {
     /// Authoring source (`.ts` file or directory) to compile and install on startup.
     #[arg(long, conflicts_with = "artifacts")]
     pub(crate) source: Option<PathBuf>,
     /// Compiled JSON artifact file or directory to install on startup.
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
+}
+
+/// Arguments for `norn dev`.
+#[derive(Debug, Args)]
+pub(crate) struct DevArgs {
+    #[command(flatten)]
+    pub(crate) pack: DevPackArgs,
     /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
@@ -67,6 +74,9 @@ pub(crate) struct DevArgs {
     /// Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>`).
     #[arg(long, default_value = "127.0.0.1:4040")]
     pub(crate) bind: String,
+    /// Optional fixed initial clock timestamp in epoch milliseconds (deterministic test/dev mode).
+    #[arg(long)]
+    pub(crate) clock_ms: Option<u64>,
 }
 
 /// Parse `--bind` and enforce loopback-only binding fail-closed.
@@ -93,10 +103,11 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         Ok(auth) => auth,
         Err(err) => return CommandOutput::usage_or_io_error(&err),
     };
-    let app_pack = if let Some(source) = &args.source {
+    let app_pack = if let Some(source) = &args.pack.source {
         Some(PackInput::Source(source.clone()))
     } else {
-        args.artifacts
+        args.pack
+            .artifacts
             .as_ref()
             .map(|artifacts| PackInput::Artifacts(artifacts.clone()))
     };
@@ -107,7 +118,7 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
     let cell = match boot_local_cell(
         &args.org,
         &args.env,
-        None,
+        args.clock_ms,
         args.db.as_deref(),
         &effective_base,
         app_pack.as_ref(),
