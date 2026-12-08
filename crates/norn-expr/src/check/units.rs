@@ -26,7 +26,13 @@ pub(super) enum CurrencyId {
 pub(super) type Operand = algebra::Operand<UnitRef, CurrencyId>;
 
 pub(super) fn literal(value: &crate::Number) -> Operand {
-    if value.as_str() == "0" {
+    let raw = value.as_str();
+    let trimmed = raw.strip_prefix('-').unwrap_or(raw);
+    let mantissa = trimmed.split(['e', 'E']).next().unwrap_or(trimmed);
+    let is_zero = !mantissa.is_empty()
+        && mantissa.bytes().any(|byte| byte == b'0')
+        && mantissa.bytes().all(|byte| byte == b'0' || byte == b'.');
+    if is_zero {
         Operand::LiteralZero
     } else {
         Operand::Literal
@@ -521,87 +527,68 @@ fn currency(env: &ZenTypeEnv, owner: Option<&str>, path: &DimensionPath) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn variable_currency_fallback_enforces_iso_4217_uppercase_code() {
+    fn currency_fallback_and_narrowing_fail_closed() {
+        use super::super::guards::CurrencyGuard::{EqualPaths, EqualsCode};
         let path = DimensionPath {
             links: Vec::new(),
-            property: norn_ir::PropertyId("currency".to_owned()),
+            property: norn_ir::PropertyId("currency".into()),
         };
-        let valid = ZenTypeEnv::input_only(BTreeMap::new(), crate::EnvOptions::default())
-            .unwrap()
-            .bind_operand(
-                "currency",
-                Type::Enum {
-                    values: vec!["USD".to_owned()],
-                },
-            )
-            .unwrap();
-        assert_eq!(currency(&valid, None, &path), Some("USD".to_owned()));
-
-        for invalid_code in ["usd", "US", "USDD", "not-a-currency"] {
+        for (code, ok) in [
+            ("USD", true),
+            ("usd", false),
+            ("US", false),
+            ("USDD", false),
+            ("bad", false),
+        ] {
             let env = ZenTypeEnv::input_only(BTreeMap::new(), crate::EnvOptions::default())
                 .unwrap()
                 .bind_operand(
                     "currency",
                     Type::Enum {
-                        values: vec![invalid_code.to_owned()],
+                        values: vec![code.into()],
                     },
                 )
                 .unwrap();
-            assert_eq!(currency(&env, None, &path), None, "{invalid_code}");
+            assert_eq!(
+                currency(&env, None, &path),
+                ok.then(|| code.to_owned()),
+                "{code}"
+            );
         }
-    }
-
-    #[test]
-    fn narrow_currency_resolves_guarded_codes_and_symbolic_classes_and_fails_closed() {
-        use super::super::guards::CurrencyGuard;
-
-        let obs = vec!["obs".to_owned(), "currency".to_owned()];
-        let payout = vec!["payout".to_owned(), "currency".to_owned()];
-        let other = vec!["other".to_owned(), "currency".to_owned()];
-        let no_static = |_: &[String]| None;
-        let payout_egp = |path: &[String]| (path == payout.as_slice()).then(|| "EGP".to_owned());
-
-        assert_eq!(narrow_currency(&obs, &[], &no_static), None);
-
-        let eq_code = [CurrencyGuard::EqualsCode {
+        let seg = |s: &str| vec![s.to_owned(), "currency".to_owned()];
+        let (obs, pay, oth) = (seg("obs"), seg("payout"), seg("other"));
+        let eq_c = [EqualsCode {
             path: obs.clone(),
-            code: "EGP".to_owned(),
+            code: "EGP".into(),
         }];
-        assert_eq!(
-            narrow_currency(&obs, &eq_code, &no_static),
-            Some(CurrencyId::Code("EGP".to_owned()))
-        );
-        assert_eq!(narrow_currency(&other, &eq_code, &no_static), None);
-
-        let eq_paths = [CurrencyGuard::EqualPaths {
+        let eq_p = [EqualPaths {
             left: obs.clone(),
-            right: payout.clone(),
+            right: pay.clone(),
         }];
-        assert_eq!(
-            narrow_currency(&obs, &eq_paths, &payout_egp),
-            Some(CurrencyId::Code("EGP".to_owned()))
-        );
-        assert_eq!(
-            narrow_currency(&obs, &eq_paths, &no_static),
-            Some(CurrencyId::Symbolic(obs.clone()))
-        );
-        assert_eq!(
-            narrow_currency(&payout, &eq_paths, &no_static),
-            Some(CurrencyId::Symbolic(obs.clone()))
-        );
-        assert_eq!(narrow_currency(&other, &eq_paths, &no_static), None);
-
-        let conflicting = [
-            CurrencyGuard::EqualsCode {
+        let conf = [
+            eq_c[0].clone(),
+            EqualsCode {
                 path: obs.clone(),
-                code: "EGP".to_owned(),
-            },
-            CurrencyGuard::EqualsCode {
-                path: obs.clone(),
-                code: "USD".to_owned(),
+                code: "USD".into(),
             },
         ];
-        assert_eq!(narrow_currency(&obs, &conflicting, &no_static), None);
+        let egp = Some(CurrencyId::Code("EGP".into()));
+        let sym = Some(CurrencyId::Symbolic(obs.clone()));
+        let none = |_: &[String]| None;
+        for (t, g, want) in [
+            (&obs, &[][..], None),
+            (&obs, &eq_c[..], egp.clone()),
+            (&oth, &eq_c[..], None),
+            (&obs, &eq_p[..], sym.clone()),
+            (&pay, &eq_p[..], sym),
+            (&oth, &eq_p[..], None),
+            (&obs, &conf[..], None),
+        ] {
+            assert_eq!(narrow_currency(t, g, &none), want);
+        }
+        let pay_egp = |p: &[String]| (p == pay.as_slice()).then(|| "EGP".to_owned());
+        assert_eq!(narrow_currency(&obs, &eq_p, &pay_egp), egp);
     }
 }

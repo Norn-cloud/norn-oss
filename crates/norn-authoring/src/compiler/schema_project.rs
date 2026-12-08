@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use tsrs_ast::{Kind, Node};
+use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use crate::checker::resolve::node_text;
@@ -29,11 +30,17 @@ const MAX_DECIMAL_SCALE: u32 = 28;
 impl SchemaProjection<'_> {
     pub(crate) fn read_norn_call(
         &mut self,
+        checker: &mut Checker,
         call: P<Node>,
         args: &[P<Node>],
         id: Option<String>,
+        depth: usize,
     ) -> Result<Rc<SchemaNode>, CompileError> {
         match id.as_deref() {
+            Some("@norn/authoring#Norn.recordOf") => {
+                self.read_record_of(checker, call, args, depth)
+            }
+            Some("@norn/authoring#Norn.sliceOf") => self.read_slice_of(checker, call, args, depth),
             Some("@norn/authoring#Norn.string") if args.is_empty() => {
                 Ok(self.mk_node(SchemaNodeKind::String, call))
             }
@@ -453,7 +460,8 @@ impl SchemaProjection<'_> {
             | SchemaNodeKind::Int
             | SchemaNodeKind::Finite
             | SchemaNodeKind::Boolean
-            | SchemaNodeKind::Null => 15_usize.min(byte_cap),
+            | SchemaNodeKind::Null
+            | SchemaNodeKind::JsonValue => 15_usize.min(byte_cap),
         };
         let cost = ExpandedCost { nodes, bytes };
         self.sizes.insert(schema.id, cost);
@@ -537,6 +545,10 @@ impl SchemaProjection<'_> {
             }),
             SchemaNodeKind::Literals(vals) => Ok(PropertyProjection {
                 prop_type: PropertyType::enumeration(vals.clone()),
+                nullable: false,
+            }),
+            SchemaNodeKind::JsonValue => Ok(PropertyProjection {
+                prop_type: PropertyType::JsonExt,
                 nullable: false,
             }),
             SchemaNodeKind::Finite => Err(projection_err(
@@ -639,6 +651,7 @@ impl SchemaProjection<'_> {
             SchemaNodeKind::Finite => Ok(ValueSchema::number()),
             SchemaNodeKind::Boolean => Ok(ValueSchema::boolean()),
             SchemaNodeKind::Null => Ok(ValueSchema::null_value()),
+            SchemaNodeKind::JsonValue => Ok(ValueSchema::json_value()),
             SchemaNodeKind::Literals(vals) => Ok(ValueSchema::text_enum(vals.clone())),
             SchemaNodeKind::Array(items) => Ok(ValueSchema::array(self.closed_at(
                 items,
@@ -703,7 +716,8 @@ impl SchemaProjection<'_> {
                 SchemaNodeKind::Null
                 | SchemaNodeKind::Struct(_)
                 | SchemaNodeKind::Array(_)
-                | SchemaNodeKind::Union(_) => false,
+                | SchemaNodeKind::Union(_)
+                | SchemaNodeKind::JsonValue => false,
             };
             if nullable == NullableMode::Scalar && !is_scalar_node {
                 return Err(projection_err(

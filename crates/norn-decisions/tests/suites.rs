@@ -16,6 +16,8 @@
 )]
 mod support;
 
+#[path = "decision_table_decimals.rs"]
+mod decision_table_decimals;
 #[path = "evaluate.rs"]
 mod evaluate;
 #[path = "principal_inputs.rs"]

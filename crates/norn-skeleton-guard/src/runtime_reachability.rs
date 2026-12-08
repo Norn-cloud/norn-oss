@@ -16,16 +16,31 @@ use crate::violation;
 use crate::workspace_policy::{Findings, read};
 
 pub(crate) const BASELINE: &str = "crates/norn-skeleton-guard/shelfware-baseline.json";
-const FEATURES: [(&str, &str); 4] = [
+const FEATURES: [(&str, &str); 6] = [
     ("norn-projections", "norn_projections"),
     ("norn-cell", "norn_cell"),
     ("norn-workers", "norn_workers"),
     ("norn-intake-gateway", "norn_intake_gateway"),
+    ("norn-checker", "norn_checker"),
+    ("norn-authoring", "norn_authoring"),
+];
+const TRANSIT: [(&str, &str); 2] = [
+    ("norn-kernel", "norn_kernel"),
+    ("norn-ui-checker", "norn_ui_checker"),
 ];
 
-fn is_feature(ident: &str) -> bool {
+fn is_tracked_ident(ident: &str) -> bool {
     FEATURES.iter().any(|(_, feature)| *feature == ident)
+        || TRANSIT.iter().any(|(_, transit)| *transit == ident)
 }
+
+fn tracked_ident_for_crate(krate: &str) -> Option<&'static str> {
+    FEATURES
+        .iter()
+        .chain(TRANSIT.iter())
+        .find_map(|(name, ident)| (*name == krate).then_some(*ident))
+}
+
 const RUNTIMES: [&str; 5] = [
     "norn-api",
     "norn-cell-do",
@@ -36,18 +51,34 @@ const RUNTIMES: [&str; 5] = [
 
 type Reference = (String, String);
 
-#[derive(Default)]
-struct References(BTreeSet<Reference>);
+struct References<'a> {
+    current_ident: Option<&'a str>,
+    found: BTreeSet<Reference>,
+}
 
-impl References {
+impl<'a> References<'a> {
+    fn new(current_ident: Option<&'a str>) -> Self {
+        Self {
+            current_ident,
+            found: BTreeSet::new(),
+        }
+    }
+
     fn record(&mut self, crate_name: &str, member: &str) {
-        if is_feature(crate_name) {
-            self.0.insert((crate_name.to_owned(), member.to_owned()));
+        if crate_name == "crate" {
+            if let Some(current) = self.current_ident {
+                self.found.insert((current.to_owned(), member.to_owned()));
+            }
+            return;
+        }
+        if is_tracked_ident(crate_name) {
+            self.found
+                .insert((crate_name.to_owned(), member.to_owned()));
         }
     }
 }
 
-impl<'ast> Visit<'ast> for References {
+impl<'ast> Visit<'ast> for References<'_> {
     production_node!(visit_item, Item);
     production_node!(visit_expr, Expr);
     production_members!();
@@ -73,19 +104,21 @@ impl<'ast> Visit<'ast> for References {
 pub(crate) struct Reachability {
     references: BTreeSet<Reference>,
     names: BTreeSet<String>,
-    modules: Vec<PublicModule>,
+    modules: Vec<LibraryModule>,
     exports: Vec<(Vec<String>, String)>,
+    root_items: BTreeMap<String, BTreeSet<Reference>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-struct PublicModule {
+struct LibraryModule {
     node: ModNode,
+    public: bool,
     references: BTreeSet<Reference>,
     names: BTreeSet<String>,
 }
 
 pub(crate) fn feature_root(path: &Path) -> bool {
-    source_crate(path).is_some_and(|krate| FEATURES.iter().any(|(name, _)| *name == krate))
+    source_crate(path).is_some_and(|krate| tracked_ident_for_crate(krate).is_some())
         && path.ends_with("src/lib.rs")
 }
 
@@ -94,15 +127,15 @@ pub(crate) fn summarize(
     library: bool,
     syntax: &syn::File,
 ) -> Result<Reachability, syn::Error> {
-    let feature = FEATURES.iter().any(|(name, _)| *name == krate);
+    let tracked = tracked_ident_for_crate(krate);
     let mut facts = Reachability::default();
-    if !feature && !RUNTIMES.contains(&krate) {
+    if tracked.is_none() && !RUNTIMES.contains(&krate) {
         return Ok(facts);
     }
-    let mut references = References::default();
+    let mut references = References::new(tracked);
     references.visit_file(syntax);
-    facts.references = references.0;
-    if feature {
+    facts.references = references.found;
+    if tracked.is_some() {
         exported_names(&syntax.items, &mut facts.names);
     }
     if library {
@@ -111,22 +144,33 @@ pub(crate) fn summarize(
             .iter()
             .filter(|item| production(item_attrs(item)))
         {
-            if let Item::Mod(module) = item
-                && matches!(module.vis, Visibility::Public(_))
-            {
-                let mut references = References::default();
+            if let Item::Mod(module) = item {
+                let public = matches!(module.vis, Visibility::Public(_));
+                let mut references = References::new(tracked);
                 let mut names = BTreeSet::new();
                 if let Some((_, items)) = &module.content {
                     references.visit_item(item);
                     exported_names(items, &mut names);
                 }
                 for node in extract_mod_tree_items(std::slice::from_ref(item))? {
-                    facts.modules.push(PublicModule {
+                    facts.modules.push(LibraryModule {
                         node,
-                        references: std::mem::take(&mut references.0),
+                        public,
+                        references: std::mem::take(&mut references.found),
                         names: std::mem::take(&mut names),
                     });
                 }
+            }
+            if let Item::Fn(function) = item
+                && matches!(function.vis, Visibility::Public(_))
+            {
+                let mut references = References::new(tracked);
+                references.visit_item(item);
+                facts
+                    .root_items
+                    .entry(name(&function.sig.ident))
+                    .or_default()
+                    .extend(references.found);
             }
             if let Item::Use(item) = item
                 && matches!(item.vis, Visibility::Public(_))
@@ -155,6 +199,7 @@ fn runtime_references(graph: &ModuleGraph<'_>) -> BTreeSet<Reference> {
 #[derive(Default)]
 struct Library {
     modules: BTreeMap<String, BTreeSet<Reference>>,
+    public_modules: BTreeSet<String>,
     exports: BTreeMap<String, BTreeSet<Reference>>,
     module_exports: BTreeMap<String, BTreeSet<String>>,
 }
@@ -248,14 +293,24 @@ fn library(
         library
             .module_exports
             .insert(module.node.name.clone(), names);
+        if module.public {
+            library.public_modules.insert(module.node.name.clone());
+        }
         library.modules.insert(module.node.name.clone(), refs);
+    }
+    for (item, refs) in &facts.root_items {
+        library
+            .exports
+            .entry(item.clone())
+            .or_default()
+            .extend(refs.iter().cloned());
     }
     for (path, alias) in &facts.exports {
         let target = match path.as_slice() {
             [scope, module, ..] if scope == "self" || scope == "crate" => {
                 (ident.to_owned(), module.clone())
             }
-            [scope, module, ..] if is_feature(scope) => (scope.clone(), module.clone()),
+            [scope, module, ..] if is_tracked_ident(scope) => (scope.clone(), module.clone()),
             [module, ..] => (ident.to_owned(), module.clone()),
             [] => continue,
         };
@@ -275,10 +330,14 @@ fn unwired(root: &Path, graph: &ModuleGraph<'_>) -> Result<BTreeSet<String>, Str
         let library = library(root, graph, krate, ident)?;
         unwired.extend(
             library
-                .modules
-                .keys()
+                .public_modules
+                .iter()
                 .map(|name| format!("{krate}::{name}")),
         );
+        libraries.insert(ident, (krate, library));
+    }
+    for (krate, ident) in TRANSIT {
+        let library = library(root, graph, krate, ident)?;
         libraries.insert(ident, (krate, library));
     }
     let mut pending = runtime_references(graph);

@@ -119,9 +119,14 @@ pub(crate) fn lookup_diagnostic_advice(code: &str) -> (Option<String>, Option<St
     (non_empty("fix"), non_empty("no_fix"))
 }
 
-/// Classifies candidate artifacts with `LAW-HONESTY-1`; `None` when the set cannot be classified.
-pub(crate) fn load_candidate_law_honesty(artifacts_json: &str) -> Option<Vec<LawHonestyEntry>> {
-    let raw = norn_checker_wasm::law_honesty_json(artifacts_json).ok()?;
+/// Classifies candidate artifacts with `LAW-HONESTY-1` and full checker context
+/// (`base`, `registry`, `tenant`); `None` when the set cannot be classified.
+pub(crate) fn load_candidate_law_honesty_with_context(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Option<Vec<LawHonestyEntry>> {
+    let raw =
+        norn_checker_wasm::law_honesty_with_context_json(artifacts_json, context_json).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     parsed
         .as_array()?
@@ -210,8 +215,17 @@ pub(crate) fn build_context_json(
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_),
         ) => return Err("explain context.base must be a JSON array".to_owned()),
     };
+    let mut loaded_foundation = false;
     for base_path in base_paths {
-        let raw_base = read_defs(base_path)?;
+        let raw_base = if crate::authoring::base_packs::is_foundation_alias(base_path) {
+            if loaded_foundation {
+                continue;
+            }
+            loaded_foundation = true;
+            crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON.to_owned()
+        } else {
+            read_defs(base_path)?
+        };
         let parsed: Value = serde_json::from_str(&raw_base)
             .map_err(|error| format!("{}: {error}", base_path.display()))?;
         match parsed {
@@ -231,10 +245,11 @@ pub(crate) fn build_context_json(
 
 fn classify_honesty_into(
     artifacts_json: &str,
+    context_json: &str,
     map: &mut BTreeMap<(String, String), LawHonestyEntry>,
 ) -> Result<(), String> {
-    let raw =
-        norn_checker_wasm::law_honesty_json(artifacts_json).map_err(|error| error.to_string())?;
+    let raw = norn_checker_wasm::law_honesty_with_context_json(artifacts_json, context_json)
+        .map_err(|error| error.to_string())?;
     let parsed: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     let Value::Array(items) = parsed else {
         return Err("law honesty response must be a JSON array".to_owned());
@@ -278,10 +293,10 @@ pub(crate) fn load_law_honesty(
         && !base_items.is_empty()
     {
         let base_json = serde_json::to_string(base_items).map_err(|error| error.to_string())?;
-        classify_honesty_into(&base_json, &mut by_key)?;
+        classify_honesty_into(&base_json, "null", &mut by_key)?;
         pool.extend(base_items.iter().cloned());
     }
-    classify_honesty_into(artifacts_json, &mut by_key)?;
+    classify_honesty_into(artifacts_json, context_json, &mut by_key)?;
     if let Ok(Value::Array(candidates)) = serde_json::from_str::<Value>(artifacts_json) {
         pool.extend(candidates);
     }

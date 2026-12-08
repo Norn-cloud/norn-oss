@@ -47,6 +47,7 @@ pub(crate) enum SchemaNodeKind {
     Array(Rc<SchemaNode>),
     Union(Vec<Rc<SchemaNode>>),
     ValueType(PropertyType),
+    JsonValue,
 }
 
 /// Shared structural schema DAG node carrying its originating AST node for diagnostics.
@@ -94,9 +95,9 @@ pub(crate) struct ExpandedCost {
 
 /// Structural Effect Schema reader and projector (`SchemaProjection` in `schema.ts`).
 pub(crate) struct SchemaProjection<'a> {
-    intrinsics_module: &'a str,
-    effect_dist_prefix: Option<&'a str>,
-    vfs: &'a BoundedVfs,
+    pub(super) intrinsics_module: &'a str,
+    pub(super) effect_dist_prefix: Option<&'a str>,
+    pub(super) vfs: &'a BoundedVfs,
     started: CompilerInstant,
     max_millis: u64,
     pub(crate) max_expanded: usize,
@@ -149,7 +150,8 @@ impl<'a> SchemaProjection<'a> {
             | SchemaNodeKind::Boolean
             | SchemaNodeKind::Null
             | SchemaNodeKind::Literals(_)
-            | SchemaNodeKind::ValueType(_) => 0,
+            | SchemaNodeKind::ValueType(_)
+            | SchemaNodeKind::JsonValue => 0,
         };
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -263,7 +265,7 @@ impl<'a> SchemaProjection<'a> {
         self.read_at(checker, expression, 0)
     }
 
-    fn read_at(
+    pub(super) fn read_at(
         &mut self,
         checker: &mut Checker,
         input: P<Node>,
@@ -462,7 +464,7 @@ impl<'a> SchemaProjection<'a> {
                 id.as_deref() == Some("effect/Function#pipe"),
                 next_depth,
             ),
-            Some(_) | None => self.read_norn_call(call, args, id),
+            Some(_) | None => self.read_norn_call(checker, call, args, id, next_depth),
         }
     }
 
@@ -794,6 +796,7 @@ pub(crate) fn flatten_union(schema: &SchemaNode) -> Vec<&SchemaNode> {
         | SchemaNodeKind::Literals(_)
         | SchemaNodeKind::Struct(_)
         | SchemaNodeKind::Array(_)
-        | SchemaNodeKind::ValueType(_) => vec![schema],
+        | SchemaNodeKind::ValueType(_)
+        | SchemaNodeKind::JsonValue => vec![schema],
     }
 }

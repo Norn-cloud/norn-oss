@@ -5,9 +5,7 @@
 //! computed first, and only the printed stdout differs between formats. A
 //! document that is not a check or authoring report is printed unchanged.
 
-use crate::explain_support::{
-    LawHonestyEntry, load_candidate_law_honesty, lookup_diagnostic_advice,
-};
+use crate::explain_support::{LawHonestyEntry, lookup_diagnostic_advice};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -28,10 +26,12 @@ pub(crate) enum CheckFormat {
     Json,
 }
 
-/// The check report plus the candidate artifacts it was computed from.
+/// The check report plus the candidate artifacts and context it was computed from.
 pub(crate) struct CheckRun {
     pub(crate) output: crate::authoring::CommandOutput,
     pub(crate) artifacts_json: Option<String>,
+    pub(crate) context_json: Option<String>,
+    pub(crate) prove: bool,
 }
 
 impl From<crate::authoring::CommandOutput> for CheckRun {
@@ -39,6 +39,8 @@ impl From<crate::authoring::CommandOutput> for CheckRun {
         Self {
             output,
             artifacts_json: None,
+            context_json: None,
+            prove: false,
         }
     }
 }
@@ -48,13 +50,16 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
     let CheckRun {
         mut output,
         artifacts_json,
+        context_json,
+        prove,
     } = run;
     if output.stdout.is_empty() {
         return output;
     }
-    let grades = artifacts_json
-        .as_deref()
-        .and_then(|artifacts| crate::check_grades::load(artifacts, &output.stdout));
+    let context = context_json.as_deref().unwrap_or("null");
+    let (grades, law_honesty) = artifacts_json.as_deref().map_or((None, None), |artifacts| {
+        crate::check_prove::load_grades_and_honesty(artifacts, context, &output.stdout, prove)
+    });
     if grades.as_ref().is_some_and(crate::check_grades::refused) {
         output.exit_code = output.exit_code.max(1);
     }
@@ -64,9 +69,6 @@ pub(crate) fn render_run(run: CheckRun, format: CheckFormat) -> crate::authoring
         }
         return output;
     }
-    let law_honesty = artifacts_json
-        .as_deref()
-        .and_then(load_candidate_law_honesty);
     output.stdout = render_with(
         &output.stdout,
         format,

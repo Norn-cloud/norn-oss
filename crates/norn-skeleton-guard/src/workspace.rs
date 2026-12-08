@@ -88,6 +88,8 @@ guards! {
     Perf, crate::perf_antipatterns::GUARD, FullScan;
     Money, crate::no_float_money::GUARD, FullScan;
     DeadVariants, crate::dead_enum_variants::GUARD, FullScan;
+    ProductionConstructedVariants, crate::constructed_variants::GUARD, FullScan;
+    NoStubBoundaryArgs, crate::stub_boundary_args::GUARD, FullScan;
     ProofHygiene, "proof-hygiene", FullScan, WorkspaceFiles;
     AlchemyOnlyIac, "alchemy-only-iac", WorkspaceFiles;
     DisclosureBoundary, crate::disclosure_boundary::GUARD, FullScan;
@@ -269,6 +271,7 @@ impl Workspace<'_> {
                 | "loop-sql"
                 | "no-float-money"
                 | "disclosure-boundary"
+                | "no-stub-boundary-args"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -473,16 +476,21 @@ impl Workspace<'_> {
             Guard::SpecLinks => workspace_files::spec_links(self.root),
             Guard::RouteAuthz => Ok(crate::route_authz::check(self.root, inputs.graph())),
             Guard::TomlFirst => workspace_files::toml_first(self.root, inputs.files),
-            Guard::Perf | Guard::Money | Guard::DeadVariants | Guard::DisclosureBoundary => {
-                Ok(source_guards::check(
-                    self.root,
-                    &self.config.production_ast,
-                    &[guard.name],
-                    inputs.graph(),
-                )?
-                .remove(guard.name)
-                .unwrap_or_default())
+            Guard::ProductionConstructedVariants => {
+                Ok(crate::constructed_variants::check(inputs.graph()))
             }
+            Guard::Perf
+            | Guard::Money
+            | Guard::DeadVariants
+            | Guard::DisclosureBoundary
+            | Guard::NoStubBoundaryArgs => Ok(source_guards::check(
+                self.root,
+                &self.config.production_ast,
+                &[guard.name],
+                inputs.graph(),
+            )?
+            .remove(guard.name)
+            .unwrap_or_default()),
             _ => Err(format!("{} is outside the cached guard stage", guard.name)),
         }
     }
@@ -553,17 +561,10 @@ impl Workspace<'_> {
                 {
                     crate::tzdb_pin::check_tzdb_bundles(root)
                 }
-                Guard::ZenPin => {
-                    if metadata.is_none() {
-                        skipped = Some("resolved zen dependency");
-                    }
-                    policy::zen_vendor(root, metadata)?
-                }
-                Guard::ZenProvenance => {
-                    if metadata.is_none() {
-                        skipped = Some("resolved zen consumers");
-                    }
-                    policy::zen_provenance(root, inputs.members, metadata)?
+                Guard::ZenPin | Guard::ZenProvenance => {
+                    let (out, skip) = check_zen_guard(spec.id, root, inputs)?;
+                    skipped = skip;
+                    out
                 }
                 Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
                 Guard::CiProfile
@@ -584,6 +585,8 @@ impl Workspace<'_> {
                 | Guard::Perf
                 | Guard::Money
                 | Guard::DeadVariants
+                | Guard::ProductionConstructedVariants
+                | Guard::NoStubBoundaryArgs
                 | Guard::DisclosureBoundary
                 | Guard::SpecLinks
                 | Guard::RouteAuthz
@@ -607,6 +610,24 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+}
+
+fn check_zen_guard(
+    id: Guard,
+    root: &Path,
+    inputs: &Inputs<'_>,
+) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+    let metadata = inputs.metadata;
+    if id == Guard::ZenPin {
+        let skip = metadata.is_none().then_some("resolved zen dependency");
+        Ok((policy::zen_vendor(root, metadata)?, skip))
+    } else {
+        let skip = metadata.is_none().then_some("resolved zen consumers");
+        Ok((
+            policy::zen_provenance(root, inputs.members, metadata)?,
+            skip,
+        ))
     }
 }
 

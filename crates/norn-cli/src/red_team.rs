@@ -18,6 +18,7 @@ enum CheckRule {
     ScopedReads,
     StrictAnchoring,
     StructuralDuplicates,
+    Prove,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -32,6 +33,7 @@ impl From<&crate::CheckArgs> for CheckPolicy {
                 CheckRule::StructuralDuplicates,
                 args.artifact_input.forbid_structural_duplicates,
             ),
+            (CheckRule::Prove, args.proof.prove),
         ];
         Self(
             rules
@@ -43,6 +45,10 @@ impl From<&crate::CheckArgs> for CheckPolicy {
 }
 
 impl CheckPolicy {
+    pub(crate) fn prove(&self) -> bool {
+        self.0.contains(&CheckRule::Prove)
+    }
+
     pub(crate) fn with_manifest(mut self, strict_anchoring: bool) -> Self {
         if strict_anchoring {
             self.0.insert(CheckRule::StrictAnchoring);
@@ -82,6 +88,7 @@ impl CheckPolicy {
                         CheckRule::ScopedReads => enforce_scoped_reads(output),
                         CheckRule::StrictAnchoring => enforce_strict_anchoring(output),
                         CheckRule::StructuralDuplicates => enforce_structural_duplicates(output),
+                        CheckRule::Prove => output,
                     };
                 }
                 Ok::<_, String>((output.stdout, output.exit_code == 0))
@@ -543,6 +550,7 @@ mod tests {
                 forbid_unscoped_reads: false,
             },
             strict_anchoring,
+            proof: crate::CheckProofArgs::default(),
             output: crate::CheckOutputArgs {
                 format: crate::check_render::CheckFormat::Json,
                 json: false,

@@ -420,6 +420,8 @@ impl FileWalk<'_> {
             self.callback(Some(init), call, ctx.with_law_subject(true), true);
         } else if key == "unless" {
             self.law_exceptions(init, call, ctx);
+        } else if key == "settings" && value.kind() == Kind::ObjectLiteralExpression {
+            self.law_settings(value, call, ctx);
         } else if key == "within" && value.kind() == Kind::ObjectLiteralExpression {
             for &within_prop in value.as_object_literal_expression().properties.nodes() {
                 if within_prop.kind() == Kind::PropertyAssignment {
@@ -439,6 +441,38 @@ impl FileWalk<'_> {
             }
         } else {
             self.expr(init, ctx);
+        }
+    }
+
+    fn law_settings(&mut self, tree: P<Node>, call: P<Node>, ctx: Ctx) {
+        for &entry in tree.as_object_literal_expression().properties.nodes() {
+            if entry.kind() != Kind::PropertyAssignment {
+                self.expr(entry, ctx);
+                continue;
+            }
+            let body = unwrap_expr(entry.as_property_assignment().initializer());
+            if body.kind() != Kind::ObjectLiteralExpression {
+                self.expr(body, ctx);
+                continue;
+            }
+            for &prop in body.as_object_literal_expression().properties.nodes() {
+                if prop.kind() == Kind::PropertyAssignment {
+                    let pa = prop.as_property_assignment();
+                    if pa.name().kind() == Kind::Identifier && pa.name().text() == "effectiveAt" {
+                        let init = pa.initializer();
+                        let inner = unwrap_expr(init);
+                        if matches!(inner.kind(), Kind::ArrowFunction | Kind::FunctionExpression) {
+                            self.callback(Some(init), call, ctx.with_law_subject(true), true);
+                        } else {
+                            self.expr(init, ctx);
+                        }
+                    } else {
+                        self.expr(pa.initializer(), ctx);
+                    }
+                } else {
+                    self.expr(prop, ctx);
+                }
+            }
         }
     }
 

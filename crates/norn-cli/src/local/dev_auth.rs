@@ -4,10 +4,9 @@
 use std::collections::BTreeMap;
 
 use norn_api::local_cell::LocalActor;
-use norn_api::refusal::Refusal;
 use subtle::ConstantTimeEq as _;
 
-use super::http_wire::{HttpResponse, refusal_response, synthetic_refusal};
+use super::http_wire::{HttpResponse, bad_request_with_hint, synthetic_refusal_with_hint};
 
 pub(super) const DEV_TOKEN_ENV: &str = "NORN_DEV_TOKEN";
 const DEV_AUTH_HEADERS_HINT: &str =
@@ -160,10 +159,14 @@ fn check_alias_group(
             match first {
                 None => first = Some((name, val)),
                 Some((prev_name, prev_val)) if prev_val != val => {
-                    return Err(refusal_response(&Refusal::invalid(format!(
-                        "conflicting `{prev_name}` and `{name}` headers. Send one canonical header from ({}). {DEV_AUTH_EXAMPLE}",
-                        group.join(", ")
-                    ))));
+                    return Err(bad_request_with_hint(
+                        "request.invalid",
+                        &format!(
+                            "conflicting `{prev_name}` and `{name}` headers. Send one canonical header from ({}).",
+                            group.join(", ")
+                        ),
+                        &format!("{DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"),
+                    ));
                 }
                 Some(_) => {}
             }
@@ -178,9 +181,11 @@ pub(super) fn validate_request_headers(
 ) -> Result<(), HttpResponse> {
     for name in SINGLE_VALUED_HEADERS {
         if headers.get(name).is_some_and(|vals| vals.len() > 1) {
-            return Err(refusal_response(&Refusal::invalid(format!(
-                "duplicate `{name}` header is not allowed. Send each header once ({DEV_AUTH_HEADERS_HINT}). {DEV_AUTH_EXAMPLE}"
-            ))));
+            return Err(bad_request_with_hint(
+                "request.invalid",
+                &format!("duplicate `{name}` header is not allowed. Send each header once."),
+                &format!("{DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"),
+            ));
         }
     }
     check_alias_group(headers, &["x-norn-org-id", "x-norn-org"])?;
@@ -199,14 +204,20 @@ pub(super) fn validate_request_headers(
 
     let has_auth = headers.contains_key("authorization");
     if has_auth && headers.contains_key("x-norn-dev-token") {
-        return Err(refusal_response(&Refusal::invalid(format!(
-            "conflicting authority headers: send either Authorization or X-Norn-Dev-Token, not both. {DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"
-        ))));
+        return Err(bad_request_with_hint(
+            "request.invalid",
+            "conflicting authority headers: send either Authorization or X-Norn-Dev-Token, not both.",
+            &format!("{DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"),
+        ));
     }
     if has_auth && ACTOR_HEADERS.iter().any(|h| headers.contains_key(*h)) {
-        return Err(refusal_response(&Refusal::invalid(format!(
-            "conflicting authority headers: do not combine Authorization with X-Norn-Actor/X-Norn-Roles. {DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"
-        ))));
+        return Err(bad_request_with_hint(
+            "request.invalid",
+            "conflicting authority headers: do not combine Authorization with X-Norn-Actor/X-Norn-Roles.",
+            &format!(
+                "Use X-Norn-Dev-Token when passing X-Norn-Actor/X-Norn-Roles. {DEV_AUTH_EXAMPLE}"
+            ),
+        ));
     }
     Ok(())
 }
@@ -217,14 +228,13 @@ pub(super) fn authenticate_dev_session(
     auth: &DevAuth,
 ) -> Result<(), HttpResponse> {
     let unauthorized = || {
-        synthetic_refusal(
+        synthetic_refusal_with_hint(
             401,
             "authz.dev_token_required",
             "permission",
             "local dev session token required",
-            &format!(
-                "missing or invalid session token. Send X-Norn-Dev-Token (or Authorization: Bearer <NORN_DEV_TOKEN>); {DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}"
-            ),
+            "missing or invalid session token. Send X-Norn-Dev-Token or Authorization: Bearer <NORN_DEV_TOKEN>.",
+            Some(&format!("{DEV_AUTH_HEADERS_HINT} {DEV_AUTH_EXAMPLE}")),
         )
     };
     let supplied = if let Some(tok) = single_header(headers, "x-norn-dev-token") {

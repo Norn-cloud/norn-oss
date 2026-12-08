@@ -99,13 +99,13 @@
           {
             "artifactId": "agree.agreement.register.action",
             "version": "0.1.0",
-            "digest": "19c8645491620623681b0f957ccc6e1a19d2620885a4c26cb4188defd2983ffb"
+            "digest": "6315754dc0b30ad3269dfdc20c1a68174893f11afa9327f91d6fc23ddef3088c"
           }
         ],
         "laws": [
           "agree.Agreement.valid_term_dates"
         ],
-        "digest": "1bd4932e2c5c8cc097880ee9486d63ef92f15bd17d88e06dfdbfe8a8e8c6f3f0"
+        "digest": "b05b07ec6dc0e175a4e72b6d438296218dc6b4e9d1690d6f637a56c383897f37"
       }
     }
   }

@@ -19,59 +19,56 @@ use serde_json::{Map, Value};
 
 fn demo_scope() -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("environmentId".to_owned(), "dev".to_owned()),
-        ("orgId".to_owned(), "org_demo".to_owned()),
+        ("environmentId".into(), "dev".into()),
+        ("orgId".into(), "org_demo".into()),
     ])
 }
 
-fn expected_code_header(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    let text = std::fs::read_to_string(path)?;
-    for line in text.lines() {
-        if let Some(code) = line.trim().strip_prefix("// expect: ") {
-            return Ok(code.trim().to_owned());
-        }
+fn def_opts(source_path: String) -> DefinitionsCompileOptions {
+    DefinitionsCompileOptions {
+        envelope: EnvelopeOptions {
+            scope: demo_scope(),
+            source_path,
+            registry_package_path: None,
+        },
+        ..DefinitionsCompileOptions::default()
     }
-    Err(format!("{} has no `// expect: CODE` header", path.display()).into())
 }
 
-const STANDALONE_DEFS_TS: &str = r#"import { Norn } from "@norn/authoring"
-export const Source = Norn.sourceSchema({ id: "demo.erp.source", title: "ERP Source", version: "1.0.0", source: { system: "erp", instance: "prod" }, observedAt: "2026-01-01T00:00:00Z", adapter: { name: "erp_sync", version: "1.0.0" }, rawMetadata: { uri: "s3://demo/erp/schema.json", sha256: "0000000000000000000000000000000000000000000000000000000000000000" }, datasets: [{ id: "orders", nativeName: "orders", kind: "table" }], fields: [{ dataset: "orders", name: "id", ordinal: 1, nativeType: "varchar", typeCandidate: { type: "string", origin: "declared" } }] })
-export const Setting = Norn.setting({ id: "demo.setting.tax_rate", title: "Tax Rate", version: "1.0.0", settingKey: "tax.rate", valueType: "number", value: "0.12", effectiveFrom: "2026-01-01T00:00:00Z", review: { state: "active" }, scopeRequired: ["orgId"] })
-export const ErpMapping = Norn.mapping({ id: "demo.erp.orders", title: "ERP Orders", version: "1.0.0", source: Source, interfaces: [], maps: [] })
-"#;
+fn expected_code_header(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    std::fs::read_to_string(path)?
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("// expect: ")
+                .map(|c| c.trim().to_owned())
+        })
+        .ok_or_else(|| format!("{} has no `// expect: CODE` header", path.display()).into())
+}
 
-const STANDALONE_INEXACT_TS: &str = r#"import { Norn } from "@norn/authoring"
-export const BadSetting = Norn.setting({ id: "demo.setting.bad_rate", title: "Bad Rate", version: "1.0.0", settingKey: "tax.bad", valueType: "number", value: "1e-5", effectiveFrom: "2026-01-01T00:00:00Z", review: { state: "active" }, scopeRequired: ["orgId"] })
-"#;
+const STANDALONE_DEFS_TS: &str = include_str!("fixtures/standalone-defs.ts");
+const STANDALONE_INEXACT_TS: &str = include_str!("fixtures/standalone-inexact.ts");
 
 #[test]
 fn standalone_definitions_and_source_schema_binding_without_effect_package()
 -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::load()?;
-    let checker = ProfileChecker::new(profile);
-
+    let checker = ProfileChecker::new(Profile::load()?);
     let mut vfs = BoundedVfs::default();
     vfs.add_file("/app/defs.ts", STANDALONE_DEFS_TS)?;
     vfs.add_file("/app/inexact.ts", STANDALONE_INEXACT_TS)?;
-
     let outcomes = compile_definitions_vfs(
         &checker,
         vfs,
         &["/app/defs.ts", "/app/inexact.ts"],
         None,
-        |file| DefinitionsCompileOptions {
-            envelope: EnvelopeOptions {
-                scope: demo_scope(),
-                source_path: file.trim_start_matches('/').to_owned(),
-                registry_package_path: None,
-            },
-            ..DefinitionsCompileOptions::default()
-        },
+        |f| def_opts(f.trim_start_matches('/').to_owned()),
     )?;
-    assert_eq!(outcomes.len(), 2);
-
-    let Some(DefinitionsCompileOutcome::Ok(ok_out)) = outcomes.first() else {
-        return Err(format!("expected defs.ts to compile, got: {:?}", outcomes.first()).into());
+    let [
+        DefinitionsCompileOutcome::Ok(ok_out),
+        DefinitionsCompileOutcome::Err { diagnostics },
+    ] = outcomes.as_slice()
+    else {
+        return Err(format!("unexpected outcomes: {outcomes:?}").into());
     };
     assert_eq!(ok_out.artifacts.len(), 3);
     assert!(ok_out.warnings.is_empty(), "{:?}", ok_out.warnings);
@@ -86,18 +83,14 @@ fn standalone_definitions_and_source_schema_binding_without_effect_package()
         by_kind["mapping"]["payload"]["source"]["sha256"],
         source_sha
     );
-    let setting = by_kind["setting"];
-    assert_eq!(setting["payload"]["value"], "0.12");
+    assert_eq!(by_kind["setting"]["payload"]["value"], "0.12");
     assert_ne!(
-        norn1_sha256(setting).ok_or("setting hash")?,
+        norn1_sha256(by_kind["setting"]).ok_or("setting hash")?,
         PENDING_SOURCE_SHA256
     );
-    let Some(DefinitionsCompileOutcome::Err { diagnostics }) = outcomes.get(1) else {
-        return Err("expected binary JS number in Norn.setting to be refused".into());
-    };
     assert!(
         diagnostics.iter().any(|d| d.code == "NORN-FLOW-LITERAL"),
-        "expected NORN-FLOW-LITERAL for VAL-EXACT-1 refusal, got: {diagnostics:?}"
+        "{diagnostics:?}"
     );
     Ok(())
 }
@@ -107,12 +100,16 @@ fn golden_flow_parity_matches_ts_compiler_and_limits() -> Result<(), Box<dyn std
     let profile = Profile::load()?;
     let checker = ProfileChecker::new(profile.clone());
     let (root, mut vfs) = mount_pinned_packages(&profile)?;
-
-    let flows_dir = root.join("fixtures/flows");
+    let (flows_dir, vert_dir) = (root.join("fixtures/flows"), root.join("fixtures/vertical"));
     mount_ts_dir(
         &mut vfs,
         &flows_dir.join("support"),
         "/tools/norn-ts/fixtures/flows/support",
+    )?;
+    mount_ts_dir(
+        &mut vfs,
+        &vert_dir.join("support"),
+        "/tools/norn-ts/fixtures/vertical/support",
     )?;
     let flow_names = [
         "sequence",
@@ -121,32 +118,28 @@ fn golden_flow_parity_matches_ts_compiler_and_limits() -> Result<(), Box<dyn std
         "retry-timer",
         "terminal-fact",
     ];
-    let mut flow_roots = Vec::with_capacity(flow_names.len().saturating_add(1));
-    for name in flow_names {
-        let disk = flows_dir.join(format!("{name}.source.ts"));
-        let vpath = format!("/tools/norn-ts/fixtures/flows/{name}.source.ts");
-        vfs.add_file(&vpath, std::fs::read_to_string(&disk)?)?;
-        flow_roots.push(vpath);
-    }
-    let vert_dir = root.join("fixtures/vertical");
-    mount_ts_dir(
-        &mut vfs,
-        &vert_dir.join("support"),
-        "/tools/norn-ts/fixtures/vertical/support",
-    )?;
+    let mut flow_roots: Vec<String> = flow_names
+        .iter()
+        .map(|name| -> Result<_, Box<dyn std::error::Error>> {
+            let vpath = format!("/tools/norn-ts/fixtures/flows/{name}.source.ts");
+            vfs.add_file(
+                &vpath,
+                std::fs::read_to_string(flows_dir.join(format!("{name}.source.ts")))?,
+            )?;
+            Ok(vpath)
+        })
+        .collect::<Result<_, _>>()?;
     let vert_vpath = "/tools/norn-ts/fixtures/vertical/route-message.source.ts";
     vfs.add_file(
         vert_vpath,
         std::fs::read_to_string(vert_dir.join("route-message.source.ts"))?,
     )?;
     flow_roots.push(vert_vpath.to_owned());
-
     let root_slices: Vec<&str> = flow_roots.iter().map(String::as_str).collect();
     let program = AuthoringProgram::new(vfs, &root_slices, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-
     let limits_profile = LimitsProfile {
-        id: "norn.limits".to_owned(),
+        id: "norn.limits".into(),
         version: 1,
         envelope: LimitsEnvelope {
             max_commands: 16,
@@ -155,89 +148,74 @@ fn golden_flow_parity_matches_ts_compiler_and_limits() -> Result<(), Box<dyn std
             max_timers: 16,
         },
     };
-
     for name in flow_names {
-        verify_one_flow_golden(&checker, &program, &flows_dir, name, &limits_profile)?;
+        let vpath = format!("/tools/norn-ts/fixtures/flows/{name}.source.ts");
+        let opts = FlowCompileOptions {
+            envelope: EnvelopeOptions {
+                scope: demo_scope(),
+                source_path: format!("tools/norn-ts/fixtures/flows/{name}.flow.ts"),
+                registry_package_path: None,
+            },
+            include_flow_source_map: true,
+            tool_root: "/tools/norn-ts".into(),
+            ..FlowCompileOptions::default()
+        };
+        let Some(FlowCompileOutcome::Ok(out)) =
+            compile_flow_program(&checker, &program, &[vpath.as_str()], &opts)?
+                .into_iter()
+                .next()
+        else {
+            return Err(format!("flow fixture `{name}` failed").into());
+        };
+        let actual_json = canonical_json(&Value::Array(out.artifacts.clone()))?;
+        assert_eq!(
+            actual_json,
+            std::fs::read_to_string(flows_dir.join(format!("{name}.ir.json")))?,
+            "{name}"
+        );
+        let Some(FlowCompileOutcome::Ok(repeat)) =
+            compile_flow_program(&checker, &program, &[vpath.as_str()], &opts)?
+                .into_iter()
+                .next()
+        else {
+            return Err(format!("repeat compile `{name}` failed").into());
+        };
+        assert_eq!(
+            canonical_json(&Value::Array(repeat.artifacts))?,
+            actual_json,
+            "{name}"
+        );
+        let limits = flow_limits(&out.definition, &out.artifacts, &limits_profile);
+        assert!(
+            limits.checks.iter().all(|c| c.ok),
+            "{name}: {:?}",
+            limits.checks
+        );
+        assert!(render_flow_limits(&[limits]).contains(&out.definition.meta.id));
     }
-    verify_vertical_flow_golden(&checker, &program, &vert_dir, vert_vpath)?;
-    Ok(())
-}
-
-fn verify_one_flow_golden(
-    checker: &ProfileChecker,
-    program: &AuthoringProgram,
-    flows_dir: &Path,
-    name: &str,
-    limits_profile: &LimitsProfile,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let vpath = format!("/tools/norn-ts/fixtures/flows/{name}.source.ts");
-    let opts = FlowCompileOptions {
-        envelope: EnvelopeOptions {
-            scope: demo_scope(),
-            source_path: format!("tools/norn-ts/fixtures/flows/{name}.flow.ts"),
-            registry_package_path: None,
-        },
-        include_flow_source_map: true,
-        tool_root: "/tools/norn-ts".to_owned(),
-        ..FlowCompileOptions::default()
-    };
-    let outcomes = compile_flow_program(checker, program, &[vpath.as_str()], &opts)?;
-    let Some(FlowCompileOutcome::Ok(out)) = outcomes.into_iter().next() else {
-        return Err(format!("flow fixture `{name}` failed to compile").into());
-    };
-    let actual_json = canonical_json(&Value::Array(out.artifacts.clone()))?;
-    let golden_json = std::fs::read_to_string(flows_dir.join(format!("{name}.ir.json")))?;
-    assert_eq!(
-        actual_json, golden_json,
-        "flow golden mismatch for `{name}`"
-    );
-
-    let repeat = compile_flow_program(checker, program, &[vpath.as_str()], &opts)?;
-    let Some(FlowCompileOutcome::Ok(repeat_out)) = repeat.into_iter().next() else {
-        return Err(format!("repeat compile of `{name}` failed").into());
-    };
-    assert_eq!(
-        canonical_json(&Value::Array(repeat_out.artifacts))?,
-        actual_json,
-        "non-deterministic flow compilation for `{name}`"
-    );
-
-    let limits = flow_limits(&out.definition, &out.artifacts, limits_profile);
-    assert!(
-        limits.checks.iter().all(|c| c.ok),
-        "flow `{name}` exceeded limits: {:?}",
-        limits.checks
-    );
-    let rendered = render_flow_limits(&[limits]);
-    assert!(rendered.contains(&out.definition.meta.id));
-    Ok(())
-}
-
-fn verify_vertical_flow_golden(
-    checker: &ProfileChecker,
-    program: &AuthoringProgram,
-    vert_dir: &Path,
-    vert_vpath: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
     let vert_opts = FlowCompileOptions {
         envelope: EnvelopeOptions {
             scope: BTreeMap::from([
-                ("environmentId".to_owned(), "main".to_owned()),
-                ("orgId".to_owned(), "tenant_acme".to_owned()),
+                ("environmentId".into(), "main".into()),
+                ("orgId".into(), "tenant_acme".into()),
             ]),
-            source_path: "tools/norn-ts/fixtures/vertical/route-message.source.ts".to_owned(),
+            source_path: "tools/norn-ts/fixtures/vertical/route-message.source.ts".into(),
             registry_package_path: None,
         },
-        tool_root: "/tools/norn-ts".to_owned(),
+        tool_root: "/tools/norn-ts".into(),
         ..FlowCompileOptions::default()
     };
-    let vert_outcomes = compile_flow_program(checker, program, &[vert_vpath], &vert_opts)?;
-    let Some(FlowCompileOutcome::Ok(vert_out)) = vert_outcomes.into_iter().next() else {
-        return Err("vertical flow fixture `route-message` failed to compile".into());
+    let Some(FlowCompileOutcome::Ok(vert_out)) =
+        compile_flow_program(&checker, &program, &[vert_vpath], &vert_opts)?
+            .into_iter()
+            .next()
+    else {
+        return Err("vertical flow fixture `route-message` failed".into());
     };
-    let vert_actual = canonical_json(&Value::Array(vert_out.artifacts))?;
-    let vert_golden = std::fs::read_to_string(vert_dir.join("route-message.ir.json"))?;
-    assert_eq!(vert_actual, vert_golden, "vertical flow golden mismatch");
+    assert_eq!(
+        canonical_json(&Value::Array(vert_out.artifacts))?,
+        std::fs::read_to_string(vert_dir.join("route-message.ir.json"))?
+    );
     Ok(())
 }
 
@@ -285,44 +263,36 @@ fn golden_definitions_and_schema_parity_matches_ts_compiler()
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
 
     for (golden_path, vpath, source_path, compact_golden) in &case_meta {
-        let outcomes = compile_definitions_program(&checker, &program, &[vpath.as_str()], |_| {
-            DefinitionsCompileOptions {
-                envelope: EnvelopeOptions {
-                    scope: demo_scope(),
-                    source_path: source_path.clone(),
-                    registry_package_path: None,
-                },
-                tool_root: "/tools/norn-ts".to_owned(),
-                ..DefinitionsCompileOptions::default()
-            }
-        })?;
-        let Some(DefinitionsCompileOutcome::Ok(out)) = outcomes.into_iter().next() else {
-            return Err(format!("definition fixture `{source_path}` failed to compile").into());
+        let mut opts = def_opts(source_path.clone());
+        opts.tool_root = "/tools/norn-ts".into();
+        let outcomes =
+            compile_definitions_program(&checker, &program, &[vpath.as_str()], |_| opts.clone())?;
+        let [DefinitionsCompileOutcome::Ok(out)] = outcomes.as_slice() else {
+            return Err(format!("definition fixture `{source_path}` failed").into());
         };
+        let arr = Value::Array(out.artifacts.clone());
         let actual = if *compact_golden {
-            format!(
-                "{}\n",
-                compact_canonical_json(&Value::Array(out.artifacts))?
-            )
+            format!("{}\n", compact_canonical_json(&arr)?)
         } else {
-            canonical_json(&Value::Array(out.artifacts))?
+            canonical_json(&arr)?
         };
-        let expected = std::fs::read_to_string(golden_path)?;
-        assert_eq!(actual, expected, "golden mismatch for `{source_path}`");
+        assert_eq!(
+            actual,
+            std::fs::read_to_string(golden_path)?,
+            "{source_path}"
+        );
     }
 
-    let closed_outcome =
-        compile_value_schemas_program(&checker, &program, closed_vpath, CompilerLimits::default())?;
-    let ValueSchemasCompileOutcome::Ok { schemas } = closed_outcome else {
+    let ValueSchemasCompileOutcome::Ok { schemas } =
+        compile_value_schemas_program(&checker, &program, closed_vpath, CompilerLimits::default())?
+    else {
         return Err("closed.source.ts failed to compile value schemas".into());
     };
-    let mut schema_map = Map::new();
-    for (name, compiled_schema) in schemas {
-        schema_map.insert(name, compiled_schema.to_json());
-    }
-    let actual_closed = canonical_json(&Value::Object(schema_map))?;
-    let expected_closed = std::fs::read_to_string(schema_dir.join("closed.schemas.json"))?;
-    assert_eq!(actual_closed, expected_closed);
+    let schema_map: Map<_, _> = schemas.into_iter().map(|(k, s)| (k, s.to_json())).collect();
+    assert_eq!(
+        canonical_json(&Value::Object(schema_map))?,
+        std::fs::read_to_string(schema_dir.join("closed.schemas.json"))?
+    );
     Ok(())
 }
 
@@ -332,56 +302,43 @@ fn golden_questions_and_dashboards_parity_matches_ts_compiler()
     let profile = Profile::load()?;
     let checker = ProfileChecker::new(profile.clone());
     let (root, mut vfs) = mount_pinned_packages(&profile)?;
-
-    let question_vpath = "/tools/norn-ts/fixtures/questions/scrap-yield.ts";
-    let dashboard_vpath = "/tools/norn-ts/fixtures/dashboards/refinery.ts";
+    let (q_vpath, d_vpath) = (
+        "/tools/norn-ts/fixtures/questions/scrap-yield.ts",
+        "/tools/norn-ts/fixtures/dashboards/refinery.ts",
+    );
     vfs.add_file(
-        question_vpath,
+        q_vpath,
         std::fs::read_to_string(root.join("fixtures/questions/scrap-yield.ts"))?,
     )?;
     vfs.add_file(
-        dashboard_vpath,
+        d_vpath,
         std::fs::read_to_string(root.join("fixtures/dashboards/refinery.ts"))?,
     )?;
-
-    let program = AuthoringProgram::new(vfs, &[question_vpath, dashboard_vpath], profile)?
+    let program = AuthoringProgram::new(vfs, &[q_vpath, d_vpath], profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-
-    let question_outcome = compile_questions_program(
+    let QuestionsCompileOutcome::Ok { questions } = compile_questions_program(
         &checker,
         &program,
-        question_vpath,
+        q_vpath,
         CompilerLimits::default(),
         false,
-    )?;
-    let QuestionsCompileOutcome::Ok { questions } = question_outcome else {
-        return Err("scrap-yield.ts failed to compile questions".into());
+    )?
+    else {
+        return Err("scrap-yield.ts failed".into());
     };
-    let question_expected =
-        std::fs::read_to_string(root.join("fixtures/questions/scrap-yield.question.json"))?;
     assert_eq!(
         format!("{}\n", compact_canonical_json(&Value::Array(questions))?),
-        question_expected,
-        "scrap-yield.question.json mismatch"
+        std::fs::read_to_string(root.join("fixtures/questions/scrap-yield.question.json"))?
     );
-
-    let dashboard_outcome = compile_dashboards_program(
-        &checker,
-        &program,
-        dashboard_vpath,
-        CompilerLimits::default(),
-    )?;
-    let DashboardsCompileOutcome::Ok { dashboards } = dashboard_outcome else {
-        return Err("refinery.ts failed to compile dashboards".into());
+    let DashboardsCompileOutcome::Ok { dashboards } =
+        compile_dashboards_program(&checker, &program, d_vpath, CompilerLimits::default())?
+    else {
+        return Err("refinery.ts failed".into());
     };
-    let dashboard_expected: Value = serde_json::from_str(&std::fs::read_to_string(
+    let expected: Value = serde_json::from_str(&std::fs::read_to_string(
         root.join("fixtures/dashboards/refinery.dashboard.json"),
     )?)?;
-    assert_eq!(
-        Value::Array(dashboards),
-        dashboard_expected,
-        "refinery.dashboard.json mismatch"
-    );
+    assert_eq!(Value::Array(dashboards), expected);
     Ok(())
 }
 
@@ -391,19 +348,19 @@ fn compiler_rejection_parity_preserves_profile_and_schema_refusals()
     let profile = Profile::load()?;
     let checker = ProfileChecker::new(profile.clone());
     let (ts_root, mut vfs) = mount_pinned_packages(&profile)?;
-
     let corpus_dir = ts_root.join("corpus");
     mount_ts_dir(&mut vfs, &corpus_dir.join("support"), "/corpus/support")?;
     let reject_names = mount_ts_dir(&mut vfs, &corpus_dir.join("reject"), "/corpus/reject")?;
-    let invalid_dir = ts_root.join("fixtures/schema/invalid");
+    let (invalid_dir, invalid_closed_dir) = (
+        ts_root.join("fixtures/schema/invalid"),
+        ts_root.join("fixtures/schema/invalid-closed"),
+    );
     let invalid_names = mount_ts_dir(&mut vfs, &invalid_dir, "/schema/invalid")?;
-    let invalid_closed_dir = ts_root.join("fixtures/schema/invalid-closed");
     let invalid_closed_names =
         mount_ts_dir(&mut vfs, &invalid_closed_dir, "/schema/invalid-closed")?;
-
     let reject_paths: Vec<_> = reject_names
         .iter()
-        .map(|name| format!("/corpus/reject/{name}"))
+        .map(|n| format!("/corpus/reject/{n}"))
         .collect();
     let flow_reject_slices: Vec<_> = reject_paths.iter().map(String::as_str).collect();
     let schema_paths: Vec<_> = [
@@ -411,7 +368,7 @@ fn compiler_rejection_parity_preserves_profile_and_schema_refusals()
         ("/schema/invalid-closed", &invalid_closed_names),
     ]
     .into_iter()
-    .flat_map(|(prefix, names)| names.iter().map(move |name| format!("{prefix}/{name}")))
+    .flat_map(|(p, ns)| ns.iter().map(move |n| format!("{p}/{n}")))
     .collect();
     let roots: Vec<_> = flow_reject_slices
         .iter()
@@ -420,76 +377,53 @@ fn compiler_rejection_parity_preserves_profile_and_schema_refusals()
         .collect();
     let program = AuthoringProgram::new(vfs, &roots, profile)?
         .with_effect_dist_prefix(PINNED_EFFECT_DIST_PREFIX);
-
-    let flow_outcomes = compile_flow_program(
+    for (name, outcome) in reject_names.iter().zip(compile_flow_program(
         &checker,
         &program,
         &flow_reject_slices,
         &FlowCompileOptions::default(),
-    )?;
-    for (name, flow_outcome) in reject_names.iter().zip(flow_outcomes) {
-        let FlowCompileOutcome::Err { diagnostics } = flow_outcome else {
-            return Err(format!("reject corpus fixture `{name}` unexpectedly compiled").into());
+    )?) {
+        let FlowCompileOutcome::Err { diagnostics } = outcome else {
+            return Err(format!("reject corpus `{name}` compiled").into());
+        };
+        assert!(!diagnostics.is_empty(), "{name}");
+    }
+    for name in &invalid_names {
+        let (vpath, expected_code) = (
+            format!("/schema/invalid/{name}"),
+            expected_code_header(&invalid_dir.join(name))?,
+        );
+        let outcomes = compile_definitions_program(&checker, &program, &[vpath.as_str()], |_| {
+            def_opts(format!("tools/norn-ts/fixtures/schema/invalid/{name}"))
+        })?;
+        let [DefinitionsCompileOutcome::Err { diagnostics }] = outcomes.as_slice() else {
+            return Err(format!("invalid schema `{name}` compiled").into());
         };
         assert!(
-            !diagnostics.is_empty(),
-            "reject corpus fixture `{name}` emitted no diagnostics"
+            diagnostics.iter().any(|d| d.code == expected_code),
+            "{name}: {diagnostics:?}"
         );
+        assert!(diagnostics.iter().all(|d| d.start.line > 0));
     }
-
-    for name in &invalid_names {
-        verify_invalid_schema_refusal(&checker, &program, &invalid_dir, name)?;
-    }
-
     for name in &invalid_closed_names {
-        let vpath = format!("/schema/invalid-closed/{name}");
-        let expected_code = expected_code_header(&invalid_closed_dir.join(name))?;
-        let schema_outcome = compile_value_schemas_program(
+        let (vpath, expected_code) = (
+            format!("/schema/invalid-closed/{name}"),
+            expected_code_header(&invalid_closed_dir.join(name))?,
+        );
+        let ValueSchemasCompileOutcome::Err { diagnostics } = compile_value_schemas_program(
             &checker,
             &program,
             vpath.as_str(),
             CompilerLimits::default(),
-        )?;
-        let ValueSchemasCompileOutcome::Err { diagnostics } = schema_outcome else {
-            return Err(
-                format!("invalid-closed schema fixture `{name}` unexpectedly compiled").into(),
-            );
+        )?
+        else {
+            return Err(format!("invalid-closed `{name}` compiled").into());
         };
         assert!(
             diagnostics.iter().any(|d| d.code == expected_code),
-            "invalid-closed schema `{name}` expected `{expected_code}`, got: {diagnostics:?}"
+            "{name}: {diagnostics:?}"
         );
     }
-    Ok(())
-}
-
-fn verify_invalid_schema_refusal(
-    checker: &ProfileChecker,
-    program: &AuthoringProgram,
-    invalid_dir: &Path,
-    name: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let vpath = format!("/schema/invalid/{name}");
-    let expected_code = expected_code_header(&invalid_dir.join(name))?;
-    let def_outcomes = compile_definitions_program(checker, program, &[vpath.as_str()], |_| {
-        DefinitionsCompileOptions {
-            envelope: EnvelopeOptions {
-                scope: demo_scope(),
-                source_path: format!("tools/norn-ts/fixtures/schema/invalid/{name}"),
-                registry_package_path: None,
-            },
-            ..DefinitionsCompileOptions::default()
-        }
-    })?;
-    let Some(DefinitionsCompileOutcome::Err { diagnostics }) = def_outcomes.into_iter().next()
-    else {
-        return Err(format!("invalid schema fixture `{name}` unexpectedly compiled").into());
-    };
-    assert!(
-        diagnostics.iter().any(|d| d.code == expected_code),
-        "invalid schema `{name}` expected `{expected_code}`, got: {diagnostics:?}"
-    );
-    assert!(diagnostics.iter().all(|d| d.start.line > 0));
     Ok(())
 }
 
@@ -567,7 +501,7 @@ fn object_definitions_match_explicit_artifacts() -> Result<(), Box<dyn std::erro
     let dir = root.join("fixtures/object");
     let concise = std::fs::read_to_string(dir.join("concise.ts"))?;
     let explicit = std::fs::read_to_string(dir.join("explicit.ts"))?;
-    let cases = object_parity_cases(&concise, explicit);
+    let cases = object_parity_cases(&concise, explicit)?;
     vfs.add_file("/concise.ts", concise)?;
     for name in ["workflow.ts", "example.ts", "governed.ts"] {
         vfs.add_file(
@@ -666,7 +600,7 @@ fn verify_definition_fragments(artifacts: [&[Value]; 2]) -> Result<(), Box<dyn s
     Ok(())
 }
 
-fn object_parity_cases(concise: &str, explicit: String) -> Vec<String> {
+fn object_parity_cases(concise: &str, explicit: String) -> Result<Vec<String>, serde_json::Error> {
     let mut cases = vec![
         explicit,
         concise.to_owned(),
@@ -675,31 +609,10 @@ fn object_parity_cases(concise: &str, explicit: String) -> Vec<String> {
             "optional().marked(A).default(0).additive().marked(B)",
         ),
     ];
-    for (from, to) in [
-        (".additive()", ".additive().semiAdditive()"),
-        (".optional()", ".optional().optional()"),
-        (".marked(A)", ".marked(Norn.marking('demo.a'))"),
-        (".default(0)", ".default(0.123)"),
-        (
-            r#".ratio("balance", "balance")"#,
-            r#".ratio("absent", "balance")"#,
-        ),
-        (".default(0)", ".default(0).default(1)"),
-        (".marked(A)", ".marked('demo.a')"),
-        (
-            "Money.marked(B).additive()",
-            "({ additive: () => Money }).additive()",
-        ),
-        ("currency: Norn.string()", "currency: Norn.integer()"),
-        (r#"["id"]"#, "['absent']"),
-        (
-            "id: Norn.string(), currency",
-            "id: Norn.integer(), currency",
-        ),
-        ("laws: { named: Named.laws.named }", "laws: {}"),
-        ("[Org, Item]", "[Item, Item.actions.approve]"),
-    ] {
-        cases.push(concise.replace(from, to));
+    let pairs: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/object-parity-mutations.json"))?;
+    for (from, to) in pairs {
+        cases.push(concise.replace(&from, &to));
     }
-    cases
+    Ok(cases)
 }

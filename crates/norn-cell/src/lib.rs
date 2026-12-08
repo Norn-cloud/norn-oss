@@ -73,6 +73,7 @@ pub(crate) mod link_claim_frontier;
 mod link_claim_frontier_verify;
 mod link_guard;
 mod link_laws;
+mod link_lineage;
 pub mod mapping_bundle;
 pub(crate) mod mapping_conflict;
 mod mapping_conflict_scoped;

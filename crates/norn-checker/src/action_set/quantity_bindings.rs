@@ -23,6 +23,24 @@ pub(super) fn input_schema_field_is_string(schema: &JsonObject, field: &str) -> 
         == Some("string")
 }
 
+pub(super) fn input_schema_field_is_string_array(schema: &JsonObject, field: &str) -> bool {
+    let Some(property) = schema
+        .get("properties")
+        .and_then(JsonValue::as_object)
+        .and_then(|properties| properties.get(field))
+        .and_then(JsonValue::as_object)
+    else {
+        return false;
+    };
+    property.get("type").and_then(JsonValue::as_string) == Some("array")
+        && property
+            .get("items")
+            .and_then(JsonValue::as_object)
+            .and_then(|items| items.get("type"))
+            .and_then(JsonValue::as_string)
+            == Some("string")
+}
+
 pub(super) fn posting_template_finding(
     artifact: &ArtifactEnvelope,
     root: &ActionRoot,

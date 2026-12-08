@@ -104,6 +104,17 @@ fn scalar(value: &RuntimeValue) -> Option<AttrValue> {
     }
 }
 
+fn has_conditional_read_rule(docs: &[AccessIr]) -> bool {
+    docs.iter().any(|doc| {
+        doc.rules.iter().any(|rule| {
+            !rule
+                .all_of
+                .iter()
+                .all(|cond| matches!(cond, AccessCondition::Role(_)))
+        })
+    })
+}
+
 /// What a read request asks about.
 #[derive(Debug, Clone, Copy)]
 pub enum ReadStage<'a> {
@@ -249,6 +260,9 @@ pub struct DeclaredReads {
     governed: BTreeMap<String, TypeGovernance>,
     /// Governed concrete descendants of each declared read range.
     descendants: BTreeMap<String, Vec<String>>,
+    /// Types whose lineage carries any non-role-only read/slice-read rule or
+    /// generic entitlement rule (not safe for row-independent reference lineage).
+    row_conditional_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
@@ -271,6 +285,7 @@ impl DeclaredReads {
         Self {
             governed: BTreeMap::new(),
             descendants: BTreeMap::new(),
+            row_conditional_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
             generic_compiled: None,
@@ -363,19 +378,30 @@ impl DeclaredReads {
             }
         }
 
+        let conditional_governors: BTreeSet<&str> = by_governor
+            .iter()
+            .filter(|(_, docs)| has_conditional_read_rule(docs))
+            .map(|(governor, _)| governor.as_str())
+            .collect();
         let mut layers: Vec<Vec<AccessIr>> = Vec::new();
         let mut reads = Self::none();
         let ranges = types
             .iter()
             .map(|ty| ty.name.as_str())
             .chain(interfaces.iter().map(|ty| ty.name.as_str()));
+        let in_generic = |key: &str| generic_types.contains(key);
+        let in_cond = |key: &str| conditional_governors.contains(key);
         for ty in &types {
             let name = ty.name.as_str();
             let mut depth = 0;
             let mut own_layer = None;
+            let mut row_conditional = in_generic(name);
             for (governor, docs) in &by_governor {
                 if !model.is_a(name, governor) {
                     continue;
+                }
+                if in_cond(governor.as_str()) {
+                    row_conditional = true;
                 }
                 if governor == name {
                     own_layer = Some(depth);
@@ -417,6 +443,9 @@ impl DeclaredReads {
                         .entry(range.to_owned())
                         .or_default()
                         .push(name.to_owned());
+                    if row_conditional {
+                        reads.row_conditional_types.insert(range.to_owned());
+                    }
                 }
             }
         }
@@ -477,6 +506,14 @@ impl DeclaredReads {
     #[must_use]
     pub fn governs(&self, object_type: &str) -> bool {
         self.governed.contains_key(object_type)
+    }
+
+    /// Whether explicit `norn.read` / `norn.read.slice` policies for
+    /// `object_type` and its concrete subtypes are independent of stored row
+    /// values, relations, context, markings, and entitlements.
+    #[must_use]
+    pub fn is_row_independent(&self, object_type: &str) -> bool {
+        !self.row_conditional_types.contains(object_type)
     }
 
     pub(crate) fn governs_range(&self, object_type: &str) -> bool {

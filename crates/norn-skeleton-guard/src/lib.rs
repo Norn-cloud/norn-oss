@@ -35,6 +35,7 @@ pub mod ci {
     pub mod zen_tree;
 }
 pub mod config;
+mod constructed_variants;
 pub mod datalog_laws;
 mod dead_enum_variants;
 mod disclosure_boundary;
@@ -54,6 +55,7 @@ mod route_authz;
 mod runtime_reachability;
 mod script_hygiene;
 mod source_guards;
+mod stub_boundary_args;
 pub mod test_loc;
 pub mod tzdb_pin;
 pub mod workspace;

@@ -178,6 +178,24 @@ pub struct DependencyPin {
     pub kind: Option<String>,
 }
 
+/// Appends `pin` to `pins` when it does not self-pin `self_artifact_id`
+/// and no pin for the same `artifact_id` is already present.
+pub(crate) fn push_pin_if_absent(
+    pins: &mut Vec<DependencyPin>,
+    self_artifact_id: Option<&str>,
+    pin: DependencyPin,
+) {
+    if self_artifact_id == Some(pin.artifact_id.as_str()) {
+        return;
+    }
+    if !pins
+        .iter()
+        .any(|existing| existing.artifact_id == pin.artifact_id)
+    {
+        pins.push(pin);
+    }
+}
+
 /// Converts dependency pins to canonical envelope dependency entries.
 #[must_use]
 pub(crate) fn pinned_dependencies(pins: &[DependencyPin], default_kind: &str) -> Vec<Value> {

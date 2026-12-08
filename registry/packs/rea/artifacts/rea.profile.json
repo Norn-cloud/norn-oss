@@ -216,7 +216,7 @@
           {
             "artifactId": "core.Conversion.interface",
             "version": "0.1.0",
-            "digest": "8fa9a0c30b99422b62ff9480c51063e5d6d35981a9ab363a1850f80c8c32ad48"
+            "digest": "b651ce12675cbeaa9018a37bed00af614c6dc9022c0fd73286d74f7fdcfa568a"
           },
           {
             "artifactId": "core.DualityExchange.duality_transfers.law",
@@ -246,7 +246,7 @@
           {
             "artifactId": "core.Exchange.interface",
             "version": "0.1.0",
-            "digest": "071e07a692eff33aa2a33acdb55fdf9fa78428aae271902f748c3f1d03b0b7c5"
+            "digest": "31654c454c207b26dd51ed5fd70d98b0b788a894b5572e68d199da2984694141"
           },
           {
             "artifactId": "core.Hold.interface",
@@ -331,7 +331,7 @@
           "core.ValuedEvent.effects_balance",
           "core.ValuedLedgerEffect.currency_matches_event"
         ],
-        "digest": "707c3453ffd891905e002bb655c9b0034228d450a52e619b546941269ebb4bf3"
+        "digest": "e85312bc2fba7deeb1f70183ac495e3a4fbbb503c72fe331578346dd418aa8be"
       }
     }
   }

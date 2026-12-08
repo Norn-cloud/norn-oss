@@ -29,6 +29,7 @@
 //! - `olapd` (native, `duckdb`): `norn-olapd`, the tenant analytics engine
 //!   the cell host reaches for analytical questions and loads.
 
+mod action_lineage;
 pub mod actions;
 pub mod analytics;
 pub mod base;
@@ -60,6 +61,7 @@ pub mod questions;
 pub mod reads;
 pub mod recorded;
 pub mod reveal;
+mod role_reads;
 mod runs;
 pub use runs::run_due_with_runtime;
 mod scenarios;

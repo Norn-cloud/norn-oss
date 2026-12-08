@@ -55,6 +55,12 @@
             },
             {
               "value": "wk"
+            },
+            {
+              "value": "mo"
+            },
+            {
+              "value": "a"
             }
           ]
         }
@@ -660,6 +666,106 @@
               "constraints": {
                 "max": "604800",
                 "min": "604800"
+              },
+              "id": "numerator",
+              "type": {
+                "kind": "integer"
+              }
+            },
+            {
+              "constraints": {
+                "max": "1",
+                "min": "1"
+              },
+              "id": "denominator",
+              "type": {
+                "kind": "integer"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "core.units.mo",
+        "type": {
+          "kind": "record",
+          "members": [
+            {
+              "id": "code",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "mo"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "dimension",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "time"
+                  }
+                ]
+              }
+            },
+            {
+              "constraints": {
+                "max": "2629800",
+                "min": "2629800"
+              },
+              "id": "numerator",
+              "type": {
+                "kind": "integer"
+              }
+            },
+            {
+              "constraints": {
+                "max": "1",
+                "min": "1"
+              },
+              "id": "denominator",
+              "type": {
+                "kind": "integer"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "core.units.a",
+        "type": {
+          "kind": "record",
+          "members": [
+            {
+              "id": "code",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "a"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "dimension",
+              "type": {
+                "kind": "enum",
+                "values": [
+                  {
+                    "value": "time"
+                  }
+                ]
+              }
+            },
+            {
+              "constraints": {
+                "max": "31557600",
+                "min": "31557600"
               },
               "id": "numerator",
               "type": {

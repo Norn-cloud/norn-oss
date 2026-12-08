@@ -92,11 +92,12 @@ fn demo_roles() -> Vec<String> {
         .clone()
 }
 
-/// The policies of the active revision: its action policy (DEV-ACCESS-1) and
-/// its declared read rules, each compiled or why it did not compile.
+/// The policies of the active revision: its action policy (DEV-ACCESS-1),
+/// declared read rules, and reveal rules, each compiled or why it failed.
 pub(crate) struct DevPolicies {
     actions: Result<Option<Arc<ActionPolicy>>, String>,
     reads: Result<Arc<DeclaredReads>, String>,
+    reveal: Result<Option<Arc<crate::reveal::RevealPolicy>>, String>,
 }
 
 /// Where the active revision's policies are installed.
@@ -108,22 +109,31 @@ pub(crate) fn dev_actions() -> DevActions {
     Arc::new(RwLock::new(DevPolicies {
         actions: Ok(None),
         reads: Ok(Arc::new(DeclaredReads::none())),
+        reveal: Ok(None),
     }))
 }
 
 /// The active revision's action policy and the actions no policy governs.
 type Compiled = (Option<ActionPolicy>, Vec<String>);
 
-/// The active revision's action policy and declared read rules.
-type CompiledSet = (Result<Compiled, String>, Result<DeclaredReads, String>);
+/// The active revision's action policy, declared read rules, and reveal policy.
+type CompiledSet = (
+    Result<Compiled, String>,
+    Result<DeclaredReads, String>,
+    Result<Option<crate::reveal::RevealPolicy>, String>,
+);
 
 fn compile_actions<E: norn_cell::engine::SqlEngine>(
     host: &norn_api::host::DevHost<E>,
 ) -> CompiledSet {
     match host.active_definitions() {
         Ok(Some(active)) => compile_set(&active.canonical_set, host.scope()),
-        Ok(None) => (Ok((None, Vec::new())), Ok(DeclaredReads::none())),
-        Err(refusal) => (Err(refusal.explanation.clone()), Err(refusal.explanation)),
+        Ok(None) => (Ok((None, Vec::new())), Ok(DeclaredReads::none()), Ok(None)),
+        Err(refusal) => (
+            Err(refusal.explanation.clone()),
+            Err(refusal.explanation.clone()),
+            Err(refusal.explanation),
+        ),
     }
 }
 
@@ -132,9 +142,19 @@ fn compile_set(canonical_set: &str, scope: &norn_api::scope::CellScope) -> Compi
         Ok(artifacts) => (
             compile_governed(&artifacts, scope),
             crate::reads::compile_artifacts(&artifacts),
+            compile_reveal(&artifacts, scope),
         ),
-        Err(reason) => (Err(reason.clone()), Err(reason)),
+        Err(reason) => (Err(reason.clone()), Err(reason.clone()), Err(reason)),
     }
+}
+
+fn compile_reveal(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    scope: &norn_api::scope::CellScope,
+) -> Result<Option<crate::reveal::RevealPolicy>, String> {
+    let model =
+        norn_api::kernel_set::kernel_model(artifacts).map_err(|error| format!("{error:?}"))?;
+    crate::reveal::RevealPolicy::compile(&model, artifacts, scope).map_err(|error| error.0)
 }
 
 fn compile_governed(
@@ -181,7 +201,7 @@ pub(crate) fn install_actions(
     store(slot, compile_set(canonical_set, scope))
 }
 
-fn store(slot: &DevActions, (compiled, reads): CompiledSet) -> Result<Vec<String>, String> {
+fn store(slot: &DevActions, (compiled, reads, reveal): CompiledSet) -> Result<Vec<String>, String> {
     let (actions, answer) = match compiled {
         Ok((policy, ungoverned)) => (Ok(policy.map(Arc::new)), Ok(ungoverned)),
         Err(reason) => (Err(reason.clone()), Err(reason)),
@@ -189,6 +209,7 @@ fn store(slot: &DevActions, (compiled, reads): CompiledSet) -> Result<Vec<String
     let stored = DevPolicies {
         actions,
         reads: reads.map(Arc::new),
+        reveal: reveal.map(|policy| policy.map(Arc::new)),
     };
     match slot.write() {
         Ok(mut guard) => *guard = stored,
@@ -263,6 +284,43 @@ impl LocalDeveloper {
             .read()
             .ok()
             .and_then(|slot| slot.reads.as_ref().ok().map(Arc::clone))
+    }
+
+    fn reveal_policy(&self) -> Option<Arc<crate::reveal::RevealPolicy>> {
+        self.actions
+            .read()
+            .ok()
+            .and_then(|slot| slot.reveal.as_ref().ok().cloned().flatten())
+    }
+
+    fn action_governed_slice_permits(
+        &self,
+        actor: &str,
+        scope: &BTreeMap<String, String>,
+        action: &norn_ir::ActionRoot,
+        declared_type: &norn_ir::ObjectTypeName,
+        concrete_type: Option<&norn_ir::ObjectTypeName>,
+    ) -> bool {
+        if !self.is(actor)
+            || action_scope(scope).is_none_or(|key| scope.len() != 2 || key.environment.is_none())
+        {
+            return false;
+        }
+        if action.access.is_none() {
+            return !self.named.contains_key(actor) && action.declares_slice_type(declared_type);
+        }
+        let Some(policy) = self.policy() else {
+            return false;
+        };
+        let Some(object_kind) = action
+            .effect_program
+            .as_ref()
+            .map(|effect| effect.target().object_kind)
+        else {
+            return false;
+        };
+        policy.action_declares_slice_type(action, declared_type, concrete_type)
+            && policy.permits_pre_storage(&self.caller(actor), &action.action_id, object_kind)
     }
 
     /// whether local `actor` may read what `access` asks under the
@@ -381,6 +439,16 @@ impl Authorizer for LocalDeveloper {
                 .reads()
                 .is_some_and(|reads| reads.unconditional(&self.caller(actor), access))
     }
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        let policy = self.policy();
+        let reads = self.reads();
+        crate::action_lineage::supports_action_reference_lineage(
+            action,
+            policy.as_deref(),
+            reads.as_deref(),
+            true,
+        )
+    }
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
@@ -399,12 +467,24 @@ impl Authorizer for LocalDeveloper {
         policy.decide(&self.caller(request.actor), request)
     }
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.action_reads(
-            request.actor,
-            request.scope,
-            (request.target.object_type.as_str(), &request.target.key),
-            request.target_values,
-        ) {
+        let allowed =
+            if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+                self.action_governed_slice_permits(
+                    request.actor,
+                    request.scope,
+                    request.action,
+                    request.declared_type,
+                    Some(&request.target.object_type),
+                )
+            } else {
+                self.action_reads(
+                    request.actor,
+                    request.scope,
+                    (request.target.object_type.as_str(), &request.target.key),
+                    request.target_values,
+                )
+            };
+        if allowed {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -414,6 +494,19 @@ impl Authorizer for LocalDeveloper {
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
+        if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+            return if self.action_governed_slice_permits(
+                request.actor,
+                request.scope,
+                request.action,
+                request.object_type,
+                None,
+            ) {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
+        }
         if !self.holds(request.actor, ReadCapability::Values) {
             return Err(ActionDenial::Invisible);
         }
@@ -448,6 +541,12 @@ impl Authorizer for LocalDeveloper {
             role_table: DEMO_GRANTS.version.to_owned(),
             accountable_person: Some(actor.to_owned()),
         })
+    }
+    fn reveal(&self, actor: &str, marking_id: &str) -> bool {
+        self.is(actor)
+            && self
+                .reveal_policy()
+                .is_some_and(|policy| policy.reveals(&self.caller(actor), marking_id))
     }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         self.is(request.actor)

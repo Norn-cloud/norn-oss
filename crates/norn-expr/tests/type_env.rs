@@ -56,37 +56,30 @@ fn record(name: &str) -> Type {
 
 #[test]
 fn supplied_registry_refs_are_opaque_without_blocking_other_records() {
-    let interfaces: [InterfaceDef; 1] = [serde_json::from_value(serde_json::json!({
+    let ifaces: [InterfaceDef; 1] = [serde_json::from_value(serde_json::json!({
         "name": "test.CurrencyBearing",
         "properties": [{ "id": "currency", "type": { "kind": "ref", "name": "iso4217.currency_code" } }]
     }))
     .unwrap()];
-    let definitions = norn_expr::EntityDefinitions {
-        interfaces: &interfaces,
-        ..norn_expr::EntityDefinitions::default()
+    let defs = norn_expr::EntityDefinitions {
+        interfaces: &ifaces,
+        ..Default::default()
     };
-    let registry = BTreeSet::from([PropertyTypeName("iso4217.currency_code".to_owned())]);
-    let env =
-        ZenTypeEnv::from_artifact_set_with_registry(&definitions, &registry, EnvOptions::default())
-            .unwrap();
-    assert_eq!(
-        field(&env, "test.CurrencyBearing", "currency").0,
-        Type::Json
-    );
+    let reg = BTreeSet::from([PropertyTypeName("iso4217.currency_code".into())]);
+    for env in [
+        ZenTypeEnv::from_artifact_set_with_registry(&defs, &reg, EnvOptions::default()).unwrap(),
+        ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
+            .unwrap(),
+    ] {
+        assert_eq!(
+            field(&env, "test.CurrencyBearing", "currency").0,
+            Type::Json
+        );
+    }
     assert!(matches!(
-        ZenTypeEnv::from_artifact_set(&definitions, EnvOptions::default()),
-        Err(errors) if matches!(errors.first(), Some(EnvError::Unresolved { name, .. }) if name == "iso4217.currency_code")
+        ZenTypeEnv::from_artifact_set(&defs, EnvOptions::default()),
+        Err(e) if matches!(e.first(), Some(EnvError::Unresolved { name, .. }) if name == "iso4217.currency_code")
     ));
-    let checking_env = ZenTypeEnv::from_artifact_set_for_checking(
-        &definitions,
-        &BTreeSet::new(),
-        EnvOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        field(&checking_env, "test.CurrencyBearing", "currency").0,
-        Type::Json
-    );
 }
 
 fn derive(model: &Model) -> Vec<EnvError> {
@@ -96,54 +89,48 @@ fn derive(model: &Model) -> Vec<EnvError> {
 
 #[test]
 fn derivation_fails_closed() {
-    let mut m = Model::retail();
-    m.object_types[1].extends = Some(name("retail.Missing"));
-    assert!(derive(&m).contains(&EnvError::Unresolved {
-        site: "retail.BundleSku.extends".into(),
-        name: "retail.Missing".into()
-    }));
-    let mut m = Model::retail();
-    m.object_types[0].extends = Some(name("retail.BundleSku"));
-    assert!(
-        derive(&m)
-            .iter()
-            .any(|e| matches!(e, EnvError::Cycle { .. }))
-    );
-    let mut m = Model::retail();
-    m.property_types[2].property_type = PropertyType::Ref {
-        name: PropertyTypeName("commerce.short_note".into()),
-        additivity: norn_ir::PropertyAdditivity::Undeclared {},
-        unit_source: Vec::new(),
-    };
-    assert!(
-        derive(&m)
-            .iter()
-            .any(|e| matches!(e, EnvError::Cycle { .. }))
-    );
-    let mut m = Model::retail();
-    m.object_types[3].links[0].target = name("crm.Missing");
-    assert!(derive(&m).contains(&EnvError::Unresolved {
-        site: "commerce.SalesOrder.customer".into(),
-        name: "crm.Missing".into()
-    }));
-    let mut m = Model::retail();
-    m.object_types.push(m.object_types[2].clone());
-    assert!(derive(&m).contains(&EnvError::DuplicateName {
-        name: "crm.Customer".into()
-    }));
-    let mut m = Model::retail();
-    m.extensions[0].target = name("crm.Missing");
-    assert!(
-        derive(&m)
-            .iter()
-            .any(|e| matches!(e, EnvError::Unresolved { name, .. } if name == "crm.Missing"))
-    );
-    let mut m = Model::retail();
-    m.object_types[3].links[0].inverse = Some(norn_ir::LinkId("email".into()));
-    assert!(derive(&m).contains(&EnvError::MemberCollision {
-        record: "crm.Customer".into(),
-        member: "email".into()
-    }));
+    type Case = (fn(&mut Model), fn(&EnvError) -> bool);
+    let cases: [Case; 7] = [
+        (
+            |m| m.object_types[1].extends = Some(name("retail.Missing")),
+            |e| matches!(e, EnvError::Unresolved { site, name } if site == "retail.BundleSku.extends" && name == "retail.Missing"),
+        ),
+        (
+            |m| m.object_types[0].extends = Some(name("retail.BundleSku")),
+            |e| matches!(e, EnvError::Cycle { .. }),
+        ),
+        (
+            |m| {
+                m.property_types[2].property_type = PropertyType::Ref {
+                    name: PropertyTypeName("commerce.short_note".into()),
+                    additivity: norn_ir::PropertyAdditivity::Undeclared {},
+                    unit_source: Vec::new(),
+                };
+            },
+            |e| matches!(e, EnvError::Cycle { .. }),
+        ),
+        (
+            |m| m.object_types[3].links[0].target = name("crm.Missing"),
+            |e| matches!(e, EnvError::Unresolved { site, name } if site == "commerce.SalesOrder.customer" && name == "crm.Missing"),
+        ),
+        (
+            |m| m.object_types.push(m.object_types[2].clone()),
+            |e| matches!(e, EnvError::DuplicateName { name } if name == "crm.Customer"),
+        ),
+        (
+            |m| m.extensions[0].target = name("crm.Missing"),
+            |e| matches!(e, EnvError::Unresolved { name, .. } if name == "crm.Missing"),
+        ),
+        (
+            |m| m.object_types[3].links[0].inverse = Some(norn_ir::LinkId("email".into())),
+            |e| matches!(e, EnvError::MemberCollision { record, member } if record == "crm.Customer" && member == "email"),
+        ),
+    ];
+    for (mutate, expect) in cases {
+        let mut model = Model::retail();
+        mutate(&mut model);
+        assert!(derive(&model).iter().any(expect));
+    }
 }
 
 #[test]
@@ -158,22 +145,6 @@ fn interface_parent_read_contracts_intersect_independently_of_parent_order() {
     );
 }
 
-#[test]
-fn inherited_interface_link_intersections_keep_every_guaranteed_target_field() {
-    let mut model: Model = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"objectTypes":[],"interfaces":[{"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},{"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},{"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).unwrap();
-    let first = model.env();
-    model.interfaces[4].extends.reverse();
-    assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
-    let Type::Record(target) = &first.record("test.Both").unwrap().fields["owner"].ty else {
-        panic!("required reference")
-    };
-    let fields = &first.record(target).unwrap().fields;
-    assert_eq!(
-        (&fields["alpha"].ty, &fields["beta"].ty),
-        (&Type::text(), &Type::Integer)
-    );
-}
-
 fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
     let mut v: serde_json::Value = serde_json::from_str(r#"{"propertyTypes":[],"extensions":[],"interfaces":[{"name":"test.TargetA","properties":[{"id":"alpha","type":{"kind":"text"}}]},{"name":"test.TargetB","properties":[{"id":"beta","type":{"kind":"integer"}}]},{"name":"test.Left","links":[{"id":"owner","target":"test.TargetA","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Right","links":[{"id":"owner","target":"test.TargetB","cardinality":{"to":"one","from":"many","required":true}}]},{"name":"test.Both","extends":["test.Left","test.Right"]}]}"#).expect("parse");
     v["objectTypes"] = object_types.clone();
@@ -181,19 +152,37 @@ fn inherited_owner_model(object_types: &serde_json::Value) -> Model {
 }
 
 #[test]
-fn an_intersection_of_inherited_link_targets_keeps_their_inverse_roles() {
-    let env = inherited_owner_model(&serde_json::from_str(r#"[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]"#).unwrap()).env();
-    assert!(
-        env.record("test.TargetA")
-            .unwrap()
-            .fields
-            .contains_key("sources")
-    );
-    let Type::Record(target) = &env.record("test.Both").unwrap().fields["owner"].ty else {
-        panic!("required reference")
-    };
-    let f = &env.record(target).unwrap().fields;
-    assert!(f.contains_key("alpha") && f.contains_key("beta") && f.contains_key("sources"));
+fn inherited_interface_link_intersections_keep_fields_and_inverses() {
+    for (raw_objects, want_sources) in [
+        ("[]", false),
+        (
+            r#"[{"name":"test.Source","links":[{"id":"source_of","target":"test.TargetA","cardinality":{"to":"one","from":"many"},"inverse":"sources"}]}]"#,
+            true,
+        ),
+    ] {
+        let mut model = inherited_owner_model(&serde_json::from_str(raw_objects).unwrap());
+        let first = model.env();
+        model.interfaces[4].extends.reverse();
+        assert_eq!(first.record("test.Both"), model.env().record("test.Both"));
+        let Type::Record(target) = &first.record("test.Both").unwrap().fields["owner"].ty else {
+            panic!("required reference")
+        };
+        let fields = &first.record(target).unwrap().fields;
+        assert_eq!(
+            (&fields["alpha"].ty, &fields["beta"].ty),
+            (&Type::text(), &Type::Integer)
+        );
+        assert_eq!(fields.contains_key("sources"), want_sources);
+        if want_sources {
+            assert!(
+                first
+                    .record("test.TargetA")
+                    .unwrap()
+                    .fields
+                    .contains_key("sources")
+            );
+        }
+    }
 }
 
 #[test]

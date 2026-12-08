@@ -1732,6 +1732,7 @@ fn signed_approval(
             "plan the change, read each approval's restatement, and apply it with signoff.restatementSha256",
         )
     })?;
+    // norn-guard: allow-stub-boundary-arg
     let verified = verify_signoff(kinds, "approval", &canonical, &[], claimed)?;
     if request.expected_version != from_revision {
         return Err(version_conflict());

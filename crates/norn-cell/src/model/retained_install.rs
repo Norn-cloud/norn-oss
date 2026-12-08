@@ -27,7 +27,8 @@ impl Model {
                 && self.inner.property_types == other.inner.property_types
                 && self.inner.binding_indexes == other.inner.binding_indexes
                 && self.inner.path_equations == other.inner.path_equations
-                && self.law_artifacts() == other.law_artifacts())
+                && self.law_artifacts() == other.law_artifacts()
+                && self.setting_artifacts() == other.setting_artifacts())
     }
 
     pub(crate) fn retained_install_catalog(

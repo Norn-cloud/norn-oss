@@ -1,24 +1,76 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::access::AccessCondition;
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, AggregateFunction, ArtifactEnvelope, UpsertWriteMode,
+    ActionEffectProgram, ActionRoot, AggregateFunction, ArtifactEnvelope, MarkingId,
+    UpsertWriteMode,
 };
 
-use super::ClassificationLabel;
 use super::analysis::{
     Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels,
 };
-use super::declassify;
+use super::{ClassificationLabel, ClearanceIndex, declassify, intersect_clauses};
 use crate::Diagnostic;
 use crate::entity_instance::{EffectiveCatalog, EffectiveObjectType};
 
 const PC: &str = "action.pc";
+
+struct PermittedActionCallers {
+    unrestricted: bool,
+    roles: BTreeSet<String>,
+}
+
+fn rule_permits_action(rule: &norn_ir::access::AccessRule, action_id: &str) -> bool {
+    rule.actions.iter().any(|candidate| candidate == action_id)
+}
+
+fn permitted_action_callers(
+    action: &ActionRoot,
+    clearance: &ClearanceIndex,
+) -> Option<PermittedActionCallers> {
+    let access_ref = action.access.as_ref()?;
+    let policy = clearance.action_policy(access_ref.artifact_id.as_str())?;
+    if !policy.generic_rules.is_empty() {
+        return None;
+    }
+    let mut matched = false;
+    let mut unrestricted = false;
+    let mut roles = BTreeSet::new();
+    for rule in &policy.rules {
+        if !rule_permits_action(rule, &action.action_id) {
+            continue;
+        }
+        matched = true;
+        let role_clauses: Vec<BTreeSet<String>> = rule
+            .all_of
+            .iter()
+            .filter_map(|condition| match condition {
+                AccessCondition::Role(required) => Some(required.any_of.iter().cloned().collect()),
+                AccessCondition::Rel(_)
+                | AccessCondition::Context(_)
+                | AccessCondition::Resource(_)
+                | AccessCondition::Marking(_)
+                | AccessCondition::Entitlement(_) => None,
+            })
+            .collect();
+        if role_clauses.is_empty() {
+            unrestricted = true;
+        } else if let Some(rule_roles) = intersect_clauses(role_clauses) {
+            roles.extend(rule_roles);
+        }
+    }
+    (matched && (unrestricted || !roles.is_empty())).then_some(PermittedActionCallers {
+        unrestricted,
+        roles,
+    })
+}
 
 pub(super) fn check(
     artifact: &ArtifactEnvelope,
     action: &ActionRoot,
     catalog: &EffectiveCatalog,
     markings: &Markings,
+    clearance: &ClearanceIndex,
 ) -> Vec<Diagnostic> {
     let declassifications = declassify::validate(artifact, action, markings);
     let mut analysis = ActionAnalysis {
@@ -38,9 +90,28 @@ pub(super) fn check(
     }
     analysis.local_effect();
     analysis.outbound_effects();
-    analysis
-        .flow
-        .findings_with_declassifications(artifact, markings, declassifications)
+    let callers = permitted_action_callers(action, clearance);
+    analysis.flow.findings_with_clearance(
+        artifact,
+        markings,
+        declassifications,
+        &|pc_origins: &BTreeSet<String>| {
+            let Some(callers) = &callers else {
+                return false;
+            };
+            pc_origins.iter().all(|marking_id| {
+                markings.contains_key(&MarkingId(marking_id.clone()))
+                    && if callers.unrestricted {
+                        clearance.unconditional_reveals(marking_id)
+                    } else {
+                        callers
+                            .roles
+                            .iter()
+                            .all(|role| clearance.role_reveals(role, marking_id))
+                    }
+            })
+        },
+    )
 }
 
 struct ActionAnalysis<'a> {
@@ -147,7 +218,7 @@ impl ActionAnalysis<'_> {
                     object,
                     target.object_id_field,
                 ) {
-                    self.flow.pc_edge(PC, "/payload/effectProgram");
+                    self.flow.local_pc_edge(PC, "/payload/effectProgram");
                     self.flow.sink(
                         "/payload/effectProgram".into(),
                         occurrence.clone(),
@@ -187,7 +258,7 @@ impl ActionAnalysis<'_> {
                 {
                     self.flow.seed(PC, guards_labels(&step.guards, object));
                 }
-                self.flow.pc_edge(PC, pointer);
+                self.flow.local_pc_edge(PC, pointer);
                 self.flow.sink(
                     pointer.into(),
                     property_label(lifecycle.as_str()),
@@ -201,7 +272,7 @@ impl ActionAnalysis<'_> {
                         field.as_str(),
                     ])
                     .pointer;
-                    self.flow.pc_edge(PC, &pointer);
+                    self.flow.local_pc_edge(PC, &pointer);
                     if let Some(source) = self.inputs.get(input.as_str()) {
                         self.flow.edge(source, &pointer);
                     }
@@ -216,7 +287,7 @@ impl ActionAnalysis<'_> {
                 let pointer = "/payload/effectProgram";
                 let occurrence =
                     lattice(self.markings, object.markings.iter().cloned()).unwrap_or_default();
-                self.flow.pc_edge(PC, pointer);
+                self.flow.local_pc_edge(PC, pointer);
                 for source in self.inputs.values() {
                     self.flow.edge(source, pointer);
                 }
@@ -254,6 +325,17 @@ impl ActionAnalysis<'_> {
                 "Synchronous rule invocation",
             );
         }
+        if !self.action.create_links.is_empty()
+            && !matches!(
+                self.action.effect_program,
+                Some(ActionEffectProgram::UpsertInputObject {
+                    write_mode: UpsertWriteMode::CreateOnly,
+                    ..
+                })
+            )
+        {
+            self.public_sink("/payload/createLinks".into(), "Link mutation");
+        }
     }
 
     fn public_sink(&mut self, pointer: String, description: &'static str) {
@@ -287,5 +369,5 @@ fn guards_classified_creation(
             && action
                 .quantity_effect
                 .as_ref()
-                .is_none_or(|effect| effect.balance_versions_field != id_field))
+                .is_none_or(|effect| effect.balance_versions_field.as_deref() != Some(id_field)))
 }

@@ -113,7 +113,8 @@ pub use action::{
     ActionIntervalBound, ActionLinkSource, ActionQuantityEffect, ActionQuantityOperation,
     ActionQuantityParameter, ActionRoot, ActionRuleRef, ActionUiEffect, ActionUiEffects,
     ActionWrite, CLOCK_NOW_ISO_STAMP, CLOCK_NOW_MILLIS_STAMP, MAX_INTENT_REF_BYTES,
-    MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, TraceContext, TraceContextError, WriteChange,
+    MAX_TRACE_ID_BYTES, McpTool, McpToolAnnotations, SliceReadPolicy, TraceContext,
+    TraceContextError, WriteChange,
 };
 pub use aggregate_input::{ActionAggregateInput, AggregateFunction, AggregateWindow};
 pub use business_pack::{
@@ -298,8 +299,8 @@ pub mod canonical {
 
 pub mod verification;
 pub use verification::{
-    LawException, LawIR, LawModality, LawProvenance, LawResponse, LawRoot, LawScope, LawSeverity,
-    LawStateScope, LawTiming,
+    LawEffectiveAt, LawException, LawIR, LawModality, LawProvenance, LawResponse, LawRoot,
+    LawScope, LawSettingBinding, LawSeverity, LawStateScope, LawTiming,
 };
 
 pub const SUPPORTED_IR_VERSION: &str = "0.1";
@@ -875,7 +876,7 @@ impl JsonValue {
 /// diagnostic contract change), so the lenient root stays the wire decoder
 /// and the strict root stays the typed view of an accepted payload.
 pub struct PayloadField<T, V = JsonValue> {
-    value: Option<V>,
+    value: Option<Box<V>>,
     contract: PhantomData<fn() -> T>,
 }
 
@@ -891,16 +892,13 @@ impl<T, V> PayloadField<T, V> {
 
     /// A member that was present on the wire with this raw JSON value.
     #[must_use]
-    pub const fn present(value: V) -> Self {
-        Self {
-            value: Some(value),
-            contract: PhantomData,
-        }
+    pub fn present(value: V) -> Self {
+        Self::from_option(Some(value))
     }
 
-    const fn from_option(value: Option<V>) -> Self {
+    fn from_option(value: Option<V>) -> Self {
         Self {
-            value,
+            value: value.map(Box::new),
             contract: PhantomData,
         }
     }
@@ -913,8 +911,8 @@ impl<T, V> PayloadField<T, V> {
 
     /// Borrow the declared JSON value when this field was present on the wire.
     #[must_use]
-    pub const fn as_value(&self) -> Option<&V> {
-        self.value.as_ref()
+    pub fn as_value(&self) -> Option<&V> {
+        self.value.as_deref()
     }
 }
 
@@ -926,7 +924,10 @@ impl<T, V> Default for PayloadField<T, V> {
 
 impl<T, V: Clone> Clone for PayloadField<T, V> {
     fn clone(&self) -> Self {
-        Self::from_option(self.value.clone())
+        Self {
+            value: self.value.clone(),
+            contract: PhantomData,
+        }
     }
 }
 
@@ -1190,6 +1191,7 @@ define_payload_root!(ActionPayload {
         writes => "writes" as Vec<ActionWrite>,
         compensation => "compensation" as ActionCompensation,
         access => "access" as AccessRef,
+        slice_read_policy => "sliceReadPolicy" as SliceReadPolicy,
         independent_of => "independentOf" as Vec<PropertyId>,
         ui_effects => "uiEffects" as ActionUiEffects,
         interval => "interval" as ActionInterval
@@ -1400,7 +1402,8 @@ define_payload_root!(
         optional {
             condition => "condition" as ZenExpression,
             timing => "timing" as LawTiming,
-            exceptions => "exceptions" as Vec<LawException>
+            exceptions => "exceptions" as Vec<LawException>,
+            settings => "settings" as Vec<LawSettingBinding>
         }
     }
 );

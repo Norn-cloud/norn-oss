@@ -22,7 +22,7 @@ use norn_api::object_query::ObjectQueryParams;
 use norn_api::refusal::Refusal;
 use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::authoring::CommandOutput;
 
@@ -32,9 +32,9 @@ use super::dev_auth::{
     validate_request_headers,
 };
 use super::http_wire::{
-    HttpRequest, HttpResponse, disclosed_ok, encoded_json_response, method_not_allowed,
-    parse_query, percent_decode_path, read_http_request, refusal_response, synthetic_refusal,
-    write_http_response,
+    HttpRequest, HttpResponse, attach_bad_request_hint, bad_request_with_hint, disclosed_ok,
+    encoded_json_response, method_not_allowed, parse_query, percent_decode_path, read_http_request,
+    refusal_response, synthetic_refusal, write_http_response,
 };
 use super::pack::PackInput;
 
@@ -50,9 +50,11 @@ pub(crate) struct DevArgs {
     /// Compiled JSON artifact file or directory to install on startup.
     #[arg(long, conflicts_with = "source")]
     pub(crate) artifacts: Option<PathBuf>,
-    /// Base pack(s) (JSON or `TypeScript`) installed before the app pack.
+    /// Base pack(s) (JSON, `TypeScript`, or `std`/`foundation`) installed before the app pack.
     #[arg(long = "base")]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
     /// Explicit organization scope (`scope.orgId`).
     #[arg(long)]
     pub(crate) org: String,
@@ -98,12 +100,16 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
             .as_ref()
             .map(|artifacts| PackInput::Artifacts(artifacts.clone()))
     };
+    let effective_base = crate::authoring::base_packs::expand_foundation_base(
+        args.foundation.foundation,
+        &args.base,
+    );
     let cell = match boot_local_cell(
         &args.org,
         &args.env,
         None,
         args.db.as_deref(),
-        &args.base,
+        &effective_base,
         app_pack.as_ref(),
     ) {
         Ok(cell) => cell,
@@ -232,11 +238,29 @@ pub(super) fn dispatch_http_request(
     if let Err(resp) = authenticate_dev_session(&req.headers, auth) {
         return resp;
     }
+    if req.path == "/" {
+        if req.method != "GET" {
+            return method_not_allowed("GET");
+        }
+        return index_response(cell);
+    }
     if req.path == "/health" {
         if req.method != "GET" {
             return method_not_allowed("GET");
         }
         return health_response(cell);
+    }
+    if req.path == "/openapi.json" {
+        if req.method != "GET" {
+            return method_not_allowed("GET");
+        }
+        return openapi_response(cell);
+    }
+    if req.path == "/v1/capabilities" {
+        if req.method != "GET" {
+            return method_not_allowed("GET");
+        }
+        return capabilities_response(cell);
     }
     if req.path == "/v1/defs" || req.path == "/v1/definitions" {
         if req.method != "GET" {
@@ -277,13 +301,69 @@ pub(super) fn dispatch_http_request(
     )
 }
 
+fn dev_routes_catalog(org: &str, env: &str) -> Value {
+    json!([
+        { "method": "GET", "path": "/", "description": "Dev server discovery index" },
+        { "method": "GET", "path": "/health", "description": "Cell health and bound scope" },
+        { "method": "GET", "path": "/openapi.json", "description": "OpenAPI schema for Norn core contracts and local dev routes" },
+        { "method": "GET", "path": "/v1/capabilities", "description": "Discoverable local cell capabilities and routes" },
+        { "method": "GET", "path": format!("/v1/definitions?orgId={org}&environmentId={env}"), "description": "Read active definitions (alias: /v1/defs)" },
+        { "method": "GET", "path": format!("/v1/objects/{{type}}?orgId={org}&environmentId={env}"), "description": "Query objects of a type" },
+        { "method": "GET", "path": format!("/v1/objects/{{type}}/{{id}}?orgId={org}&environmentId={env}"), "description": "Fetch one object by id" },
+        { "method": "POST", "path": format!("/v1/actions/{{actionId}}:call?orgId={org}&environmentId={env}"), "description": "Invoke a governed action" },
+        { "method": "POST", "path": format!("{PLAN_PATH}?orgId={org}&environmentId={env}"), "description": "Plan a definitions update" },
+        { "method": "POST", "path": format!("{APPLY_PATH}?orgId={org}&environmentId={env}"), "description": "Apply a definitions update" },
+    ])
+}
+
+fn dev_auth_metadata() -> Value {
+    json!({
+        "tokenHeaders": [
+            "Authorization: Bearer <NORN_DEV_TOKEN>",
+            "X-Norn-Dev-Token: <NORN_DEV_TOKEN>",
+        ],
+        "actorHeaders": [
+            "X-Norn-Actor: <actor>",
+            "X-Norn-Roles: <role1,role2>",
+        ],
+        "note": "Send Authorization: Bearer <NORN_DEV_TOKEN> or X-Norn-Dev-Token on every request. Use X-Norn-Dev-Token (not Authorization) when also sending X-Norn-Actor and X-Norn-Roles.",
+    })
+}
+
+fn index_response(cell: &LocalCell) -> HttpResponse {
+    let org = cell.scope().org_id.as_str();
+    let env = cell.scope().environment_id.as_str();
+    let body = json!({
+        "format": "norn/dev-index@1",
+        "status": "ok",
+        "scope": { "orgId": org, "environmentId": env },
+        "auth": dev_auth_metadata(),
+        "routes": dev_routes_catalog(org, env),
+        "examples": {
+            "health": "curl -H \"Authorization: Bearer $NORN_DEV_TOKEN\" 'http://127.0.0.1:4040/health'",
+            "capabilities": "curl -H \"Authorization: Bearer $NORN_DEV_TOKEN\" 'http://127.0.0.1:4040/v1/capabilities'",
+            "openapi": "curl -H \"Authorization: Bearer $NORN_DEV_TOKEN\" 'http://127.0.0.1:4040/openapi.json'",
+            "definitions": format!("curl -H \"X-Norn-Dev-Token: $NORN_DEV_TOKEN\" -H 'X-Norn-Actor: dev' -H 'X-Norn-Roles: owner' 'http://127.0.0.1:4040/v1/definitions?orgId={org}&environmentId={env}'"),
+            "objects": format!("curl -H \"X-Norn-Dev-Token: $NORN_DEV_TOKEN\" -H 'X-Norn-Actor: dev' -H 'X-Norn-Roles: owner' 'http://127.0.0.1:4040/v1/objects/<Type>?orgId={org}&environmentId={env}'"),
+        },
+    });
+    HttpResponse {
+        status: 200,
+        body: body.to_string(),
+    }
+}
+
 fn health_response(cell: &LocalCell) -> HttpResponse {
+    let org = cell.scope().org_id.as_str();
+    let env = cell.scope().environment_id.as_str();
     let mut obj = Map::new();
     obj.insert("ok".to_owned(), Value::Bool(true));
-    obj.insert("org".to_owned(), Value::from(cell.scope().org_id.as_str()));
+    obj.insert("status".to_owned(), Value::from("ok"));
+    obj.insert("org".to_owned(), Value::from(org));
+    obj.insert("env".to_owned(), Value::from(env));
     obj.insert(
-        "env".to_owned(),
-        Value::from(cell.scope().environment_id.as_str()),
+        "scope".to_owned(),
+        json!({ "orgId": org, "environmentId": env }),
     );
     HttpResponse {
         status: 200,
@@ -291,8 +371,63 @@ fn health_response(cell: &LocalCell) -> HttpResponse {
     }
 }
 
+fn openapi_response(cell: &LocalCell) -> HttpResponse {
+    let org = cell.scope().org_id.as_str();
+    let env = cell.scope().environment_id.as_str();
+    match norn_api::openapi::openapi_json() {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(mut doc) => {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert(
+                        "x-norn-dev".to_owned(),
+                        json!({
+                            "scope": { "orgId": org, "environmentId": env },
+                            "routes": dev_routes_catalog(org, env),
+                        }),
+                    );
+                }
+                HttpResponse {
+                    status: 200,
+                    body: doc.to_string(),
+                }
+            }
+            Err(_) => HttpResponse {
+                status: 200,
+                body: raw,
+            },
+        },
+        Err(err) => refusal_response(&Refusal::host(err)),
+    }
+}
+
+fn capabilities_response(cell: &LocalCell) -> HttpResponse {
+    let org = cell.scope().org_id.as_str();
+    let env = cell.scope().environment_id.as_str();
+    let active_version = cell.active_definitions_version().ok().flatten();
+    let body = json!({
+        "format": "norn/dev-capabilities@1",
+        "scope": { "orgId": org, "environmentId": env },
+        "activeDefinitionsVersion": active_version,
+        "openapi": "/openapi.json",
+        "auth": dev_auth_metadata(),
+        "routes": dev_routes_catalog(org, env),
+    });
+    HttpResponse {
+        status: 200,
+        body: body.to_string(),
+    }
+}
+
+fn scope_hint(cell: &LocalCell) -> String {
+    let org = cell.scope().org_id.as_str();
+    let env = cell.scope().environment_id.as_str();
+    format!(
+        "Include ?orgId={org}&environmentId={env} (or X-Norn-Org-Id / X-Norn-Environment-Id headers), and pass X-Norn-Actor and X-Norn-Roles with X-Norn-Dev-Token."
+    )
+}
+
 fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
-    let (scope, query_map) = match extract_scope_and_query(req) {
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(err_response) => return err_response,
     };
@@ -300,7 +435,13 @@ fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
         None => None,
         Some(raw) => match raw.parse::<u64>() {
             Ok(ver) => Some(ver),
-            Err(_err) => return refusal_response(&Refusal::invalid("version must be a u64")),
+            Err(_err) => {
+                return bad_request_with_hint(
+                    "request.invalid",
+                    "version must be a u64",
+                    "Pass an unsigned integer ?version=<u64> or omit version to read the active definitions.",
+                );
+            }
         },
     };
     let actor = extract_actor(&req.headers);
@@ -311,36 +452,36 @@ fn route_defs(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
     };
     match cell.get_defs(&defs_query, actor.as_ref()) {
         Ok(defs) => encoded_json_response(200, serde_json::to_string(&defs)),
-        Err(refusal) => refusal_response(&refusal),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
 fn route_plan(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
-    let (scope, _query_map) = match extract_scope_and_query(req) {
+    let (scope, _query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
     let actor = extract_actor(&req.headers);
     match cell.plan_definitions(&scope, actor.as_ref(), &req.body) {
         Ok(plan) => encoded_json_response(200, serde_json::to_string(&plan)),
-        Err(refusal) => refusal_response(&refusal),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
 fn route_apply(cell: &LocalCell, req: &HttpRequest) -> HttpResponse {
-    let (scope, _query_map) = match extract_scope_and_query(req) {
+    let (scope, _query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
     let actor = extract_actor(&req.headers);
     match cell.apply_definitions(&scope, actor.as_ref(), &req.body) {
         Ok(applied) => encoded_json_response(200, serde_json::to_string(&applied)),
-        Err(refusal) => refusal_response(&refusal),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 
 fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpResponse {
-    let (scope, query_map) = match extract_scope_and_query(req) {
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(err_response) => return err_response,
     };
@@ -348,16 +489,32 @@ fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpR
         None => None,
         Some(raw) => match raw.parse::<u64>() {
             Ok(ver) => Some(ver),
-            Err(_err) => return refusal_response(&Refusal::invalid("version must be a u64")),
+            Err(_err) => {
+                return bad_request_with_hint(
+                    "request.invalid",
+                    "version must be a u64",
+                    "Pass an unsigned integer ?version=<u64> or omit version to target active definitions.",
+                );
+            }
         },
     };
     let stripped = raw_segment.strip_suffix(":call").unwrap_or(raw_segment);
     if stripped.is_empty() || stripped.contains('/') {
-        return refusal_response(&Refusal::invalid("actionId path segment is invalid"));
+        return bad_request_with_hint(
+            "request.invalid",
+            "actionId path segment is invalid",
+            "Call POST /v1/actions/{actionId}:call with a non-empty actionId.",
+        );
     }
     let action_id = match percent_decode_path(stripped) {
         Ok(id) => id,
-        Err(err) => return refusal_response(&Refusal::invalid(err)),
+        Err(err) => {
+            return bad_request_with_hint(
+                "request.invalid",
+                &err,
+                "Percent-encode special characters in the {actionId} path segment.",
+            );
+        }
     };
     let actor = extract_actor(&req.headers);
     let query = ActionQuery {
@@ -372,12 +529,15 @@ fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpR
         Ok(ActionAnswer::Pending(pending)) => {
             encoded_json_response(202, serde_json::to_string(&pending))
         }
-        Err(refusal) => refusal_response(&refusal),
+        Err(refusal) => attach_bad_request_hint(
+            refusal_response(&refusal),
+            "Send JSON body {\"input\":{...},\"idempotencyKey\":\"...\"} with X-Norn-Actor, X-Norn-Roles, and ?orgId=...&environmentId=...",
+        ),
     }
 }
 
 fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpResponse {
-    let (scope, query_map) = match extract_scope_and_query(req) {
+    let (scope, query_map) = match extract_scope_and_query(cell, req) {
         Ok(pair) => pair,
         Err(err_response) => return err_response,
     };
@@ -387,7 +547,13 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
         [raw_type] if !raw_type.is_empty() => {
             let object_type = match percent_decode_path(raw_type) {
                 Ok(ty) => ty,
-                Err(err) => return refusal_response(&Refusal::invalid(err)),
+                Err(err) => {
+                    return bad_request_with_hint(
+                        "request.invalid",
+                        &err,
+                        "Percent-encode special characters in the {type} path segment.",
+                    );
+                }
             };
             let params = ObjectQueryParams {
                 limit: query_map.get("limit").cloned(),
@@ -397,7 +563,9 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
             };
             match cell.query_objects(&scope, actor.as_ref(), &object_type, &params) {
                 Ok(page) => disclosed_ok(&page),
-                Err(refusal) => refusal_response(&refusal),
+                Err(refusal) => {
+                    attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell))
+                }
             }
         }
         [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
@@ -405,12 +573,18 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                 match (percent_decode_path(raw_type), percent_decode_path(raw_id)) {
                     (Ok(ty), Ok(id)) => (ty, id),
                     (Err(err), _) | (_, Err(err)) => {
-                        return refusal_response(&Refusal::invalid(err));
+                        return bad_request_with_hint(
+                            "request.invalid",
+                            &err,
+                            "Percent-encode special characters in /v1/objects/{type}/{id}.",
+                        );
                     }
                 };
             match cell.get_object(&scope, actor.as_ref(), &object_type, &id) {
                 Ok(record) => disclosed_ok(&record),
-                Err(refusal) => refusal_response(&refusal),
+                Err(refusal) => {
+                    attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell))
+                }
             }
         }
         _ => synthetic_refusal(
@@ -424,10 +598,12 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
 }
 
 fn extract_scope_and_query(
+    cell: &LocalCell,
     req: &HttpRequest,
 ) -> Result<(ScopeQuery, BTreeMap<String, String>), HttpResponse> {
-    let query_map =
-        parse_query(&req.query).map_err(|err| refusal_response(&Refusal::invalid(err)))?;
+    let hint = scope_hint(cell);
+    let query_map = parse_query(&req.query)
+        .map_err(|err| bad_request_with_hint("request.invalid", &err, &hint))?;
     let header_org = single_header(&req.headers, "x-norn-org-id")
         .or_else(|| single_header(&req.headers, "x-norn-org"))
         .map(str::to_owned);
@@ -439,21 +615,40 @@ fn extract_scope_and_query(
     if let (Some(q), Some(h)) = (&query_org, &header_org)
         && q != h
     {
-        return Err(refusal_response(&Refusal::invalid(
+        return Err(bad_request_with_hint(
+            "request.invalid",
             "conflicting orgId query parameter and header",
-        )));
+            &hint,
+        ));
     }
     if let (Some(q), Some(h)) = (&query_env, &header_env)
         && q != h
     {
-        return Err(refusal_response(&Refusal::invalid(
+        return Err(bad_request_with_hint(
+            "request.invalid",
             "conflicting environmentId query parameter and header",
-        )));
+            &hint,
+        ));
+    }
+    let org_id = query_org.or(header_org);
+    let environment_id = query_env.or(header_env);
+    if org_id.is_none() || environment_id.is_none() {
+        let missing = match (&org_id, &environment_id) {
+            (None, None) => "orgId and environmentId",
+            (None, Some(_)) => "orgId",
+            (Some(_), None) => "environmentId",
+            (Some(_), Some(_)) => "",
+        };
+        return Err(bad_request_with_hint(
+            "scope.missing",
+            &format!("missing required scope parameter(s): {missing}"),
+            &hint,
+        ));
     }
     Ok((
         ScopeQuery {
-            org_id: query_org.or(header_org),
-            environment_id: query_env.or(header_env),
+            org_id,
+            environment_id,
         },
         query_map,
     ))

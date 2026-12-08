@@ -44,20 +44,60 @@ pub fn lifecycle_diagrams(artifacts_json: &str) -> Result<String, JsError> {
 }
 
 #[cfg(feature = "checker")]
-/// `lawHonesty(artifactsJson)`: see [`crate::law_honesty_json`].
+/// `lawHonesty(artifactsJson, contextJson?)`: see [`crate::law_honesty_with_context_json`].
 ///
 /// # Errors
 ///
 /// Throws on invalid input.
 #[wasm_bindgen(js_name = lawHonesty)]
-pub fn law_honesty(artifacts_json: &str) -> Result<String, JsError> {
-    crate::law_honesty_json(artifacts_json).map_err(JsError::from)
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn law_honesty(artifacts_json: &str, context_json: Option<String>) -> Result<String, JsError> {
+    crate::law_honesty_with_context_json(artifacts_json, context_json.as_deref().unwrap_or("null"))
+        .map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]
+/// `ruleGrades(artifactsJson, contextJson?)`: see [`crate::rule_grades_with_context_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
 #[wasm_bindgen(js_name = ruleGrades)]
-pub fn rule_grades(artifacts_json: &str) -> Result<String, JsError> {
-    crate::rule_grades_json(artifacts_json).map_err(JsError::from)
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn rule_grades(artifacts_json: &str, context_json: Option<String>) -> Result<String, JsError> {
+    crate::rule_grades_with_context_json(artifacts_json, context_json.as_deref().unwrap_or("null"))
+        .map_err(JsError::from)
+}
+
+#[cfg(feature = "checker")]
+/// `gradesSidecar(artifactsJson, reportJson, contextJson?)`: see
+/// [`crate::grades_sidecar_with_context_json`].
+///
+/// # Errors
+///
+/// Throws on invalid input.
+#[wasm_bindgen(js_name = gradesSidecar)]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes an optional string argument by value"
+)]
+pub fn grades_sidecar(
+    artifacts_json: &str,
+    report_json: &str,
+    context_json: Option<String>,
+) -> Result<String, JsError> {
+    crate::grades_sidecar_with_context_json(
+        artifacts_json,
+        context_json.as_deref().unwrap_or("null"),
+        report_json,
+    )
+    .map_err(JsError::from)
 }
 
 #[cfg(feature = "checker")]

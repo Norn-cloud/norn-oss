@@ -1,6 +1,19 @@
 {
   "artifactId": "tracking.run.create.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "tracking.Experiment.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "tracking.Run.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

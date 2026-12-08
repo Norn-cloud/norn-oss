@@ -85,41 +85,49 @@ impl ApprovedContract {
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
     ) -> Result<Batch, ChallengeError> {
         let challenge = self.challenge(source, registry)?;
-        let views = ScopedViews::new(&source.artifacts, &source.base, registry);
-        let laws = challenge.body().get("lawStatements");
-        let goals = challenge
-            .body()
-            .get("obligations")
-            .and_then(Value::as_array)
-            .ok_or(ChallengeError::Closure)?
-            .iter()
-            .filter(|goal| {
-                let kind = goal.get("goal").and_then(|goal| goal.get("kind"));
-                kind.and_then(Value::as_str) == Some("translation_preserves")
-            })
-            .map(|goal| {
-                let id = goal
-                    .get("law")
-                    .and_then(Value::as_u64)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .and_then(|index| laws?.get(index)?.get("artifactId")?.as_str())
-                    .ok_or(ChallengeError::Closure)?;
-                let law = source
-                    .base
-                    .iter()
-                    .chain(&source.artifacts)
-                    .find(|artifact| {
-                        artifact.kind() == ArtifactKind::Law && artifact.artifact_id == id
-                    });
-                let lowered = law.map_or_else(
-                    || Err("governing law artifact absent".into()),
-                    |law| lower(views.known(law), id),
-                );
-                Ok((id.to_owned(), lowered))
-            })
-            .collect::<Result<_, ChallengeError>>()?;
-        Ok(Batch { challenge, goals })
+        from_challenge(challenge, source, registry)
     }
+}
+
+pub(crate) fn from_challenge(
+    challenge: Challenge,
+    source: &DefinitionSource,
+    registry: &BTreeSet<norn_ir::PropertyTypeName>,
+) -> Result<Batch, ChallengeError> {
+    let views = ScopedViews::new(&source.artifacts, &source.base, registry);
+    let laws = challenge.body().get("lawStatements");
+    let goals = challenge
+        .body()
+        .get("obligations")
+        .and_then(Value::as_array)
+        .ok_or(ChallengeError::Closure)?
+        .iter()
+        .filter(|goal| {
+            let kind = goal.get("goal").and_then(|goal| goal.get("kind"));
+            kind.and_then(Value::as_str) == Some("translation_preserves")
+        })
+        .map(|goal| {
+            let id = goal
+                .get("law")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| laws?.get(index)?.get("artifactId")?.as_str())
+                .ok_or(ChallengeError::Closure)?;
+            let law = source
+                .base
+                .iter()
+                .chain(&source.artifacts)
+                .find(|artifact| {
+                    artifact.kind() == ArtifactKind::Law && artifact.artifact_id == id
+                });
+            let lowered = law.map_or_else(
+                || Err("governing law artifact absent".into()),
+                |law| lower(views.known(law), id),
+            );
+            Ok((id.to_owned(), lowered))
+        })
+        .collect::<Result<_, ChallengeError>>()?;
+    Ok(Batch { challenge, goals })
 }
 
 type Lowered<T> = Result<T, String>;

@@ -31,7 +31,7 @@ use crate::codec::hash_json;
 use crate::compute::freshness::MappingDatasetCache;
 use crate::error::CellError;
 use crate::identity::IdentityCache;
-use retained::{ReplayDefinitions, canonical_law_artifacts};
+use retained::{ReplayDefinitions, canonical_law_artifacts, canonical_setting_artifacts};
 
 fn canonical_binding_indexes(indexes: &[BindingIndexSpec]) -> Vec<BindingIndexSpec> {
     let mut merged = BTreeMap::<(String, String), BindingIndexMode>::new();
@@ -231,6 +231,7 @@ struct ModelInner {
     ddl_hash: String,
     definitions_hash: String,
     law_artifacts: Arc<[ArtifactEnvelope]>,
+    setting_artifacts: Arc<[ArtifactEnvelope]>,
     export_ddl: OnceLock<String>,
     freshness: MappingDatasetCache,
     identity: IdentityCache,
@@ -263,7 +264,7 @@ impl Model {
         input: &SqliteDdlInput<'_>,
         interfaces: &[InterfaceDef],
     ) -> Result<Self, CellError> {
-        Self::new_with_binding_indexes(input, interfaces, &[], &[], &BTreeMap::new())
+        Self::new_with_binding_indexes(input, interfaces, &[], &[], &[], &BTreeMap::new())
     }
 
     fn new_with_binding_indexes(
@@ -271,6 +272,7 @@ impl Model {
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
         law_artifacts: &[ArtifactEnvelope],
+        setting_artifacts: &[ArtifactEnvelope],
         path_equations: &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     ) -> Result<Self, CellError> {
         let model = Self::project_with_binding_indexes(
@@ -278,6 +280,7 @@ impl Model {
             interfaces,
             binding_indexes,
             law_artifacts,
+            setting_artifacts,
             path_equations,
         )?;
         crate::identity::validate_model(&model.inner.effective_objects, input.object_types)?;
@@ -289,9 +292,11 @@ impl Model {
         interfaces: &[InterfaceDef],
         binding_indexes: &[BindingIndexSpec],
         law_artifacts: &[ArtifactEnvelope],
+        setting_artifacts: &[ArtifactEnvelope],
         path_equations: &BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
     ) -> Result<Self, CellError> {
         let law_artifacts = canonical_law_artifacts(law_artifacts)?;
+        let setting_artifacts = canonical_setting_artifacts(setting_artifacts)?;
         let mut schema = project_sqlite_ddl(input)?;
         let defs: BTreeMap<String, &ObjectTypeDef> = input
             .object_types
@@ -340,6 +345,7 @@ impl Model {
             },
             binding_indexes: binding_indexes.clone(),
             law_artifacts: law_artifacts.clone(),
+            setting_artifacts: setting_artifacts.clone(),
             path_equations: path_equations.clone(),
         })?;
         let registry = std::collections::BTreeSet::new();
@@ -367,6 +373,7 @@ impl Model {
                     },
                 );
         let law_artifacts = Arc::from(law_artifacts);
+        let setting_artifacts = Arc::from(setting_artifacts);
         let definition_work = Arc::new(norn_kernel::DefinitionWork::with_retained_laws(
             Arc::clone(&law_artifacts),
         ));
@@ -387,6 +394,7 @@ impl Model {
                 ddl_hash,
                 definitions_hash,
                 law_artifacts,
+                setting_artifacts,
                 export_ddl: OnceLock::new(),
                 freshness: MappingDatasetCache::default(),
                 identity: IdentityCache::default(),
@@ -455,6 +463,7 @@ impl Model {
             interfaces,
             binding_indexes,
             &[],
+            &[],
             &BTreeMap::new(),
         )
     }
@@ -469,6 +478,7 @@ impl Model {
             .with_interfaces(self.interfaces())
             .with_property_types(self.property_types())
             .with_path_equations(&self.inner.path_equations)
+            .with_settings(&self.inner.setting_artifacts)
             .with_definition_work(std::sync::Arc::clone(&self.inner.definition_work))
     }
 
@@ -481,6 +491,7 @@ impl Model {
         norn_kernel::TypeCatalog::new(self.object_types())
             .with_interfaces(self.interfaces())
             .with_governing_laws(&self.inner.law_artifacts)
+            .with_settings(&self.inner.setting_artifacts)
             .governing_laws(&norn_ir::ObjectTypeName(object_type.to_owned()))
             .map(|laws| laws.into_iter().cloned().collect())
             .map_err(|error| match error {
@@ -877,6 +888,7 @@ impl Model {
             interfaces: self.inner.interfaces.clone(),
             binding_indexes: self.inner.binding_indexes.clone(),
             law_artifacts: self.law_artifacts().to_vec(),
+            setting_artifacts: self.setting_artifacts().to_vec(),
             path_equations: self.inner.path_equations.clone(),
         }
     }
@@ -895,6 +907,7 @@ impl Model {
             &snapshot.interfaces,
             &snapshot.binding_indexes,
             &snapshot.law_artifacts,
+            &snapshot.setting_artifacts,
             &snapshot.path_equations,
         )
     }
@@ -911,6 +924,7 @@ impl Model {
             &snapshot.interfaces,
             &snapshot.binding_indexes,
             &snapshot.law_artifacts,
+            &snapshot.setting_artifacts,
             &snapshot.path_equations,
         )
     }
@@ -1176,6 +1190,9 @@ pub struct ModelDefinitionSnapshot {
     /// Exact governing `LawIR` artifacts; included in the model hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub law_artifacts: Vec<ArtifactEnvelope>,
+    /// Exact effective-dated `Setting` artifacts; included in the model hash when non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setting_artifacts: Vec<ArtifactEnvelope>,
     /// Retained PATH-EQ-1 declarations, included in the definitions hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub path_equations: BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,

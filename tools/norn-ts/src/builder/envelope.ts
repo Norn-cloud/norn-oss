@@ -15,11 +15,11 @@ export interface EnvelopeOptions {
   readonly registryPackagePath?: string
 }
 
-/** Exact entity/rule dependency pins supported by the typed definition profile. */
+/** Exact artifact dependency pins supported by the typed definition profile. */
 export interface DependencyPin {
   readonly artifactId: string
   readonly version: string
-  readonly kind?: "entity" | "rule"
+  readonly kind?: "entity" | "rule" | "action" | "policy" | "setting"
 }
 export function pinnedDependencies(pins: ReadonlyArray<DependencyPin> | undefined, kind: "entity" | "rule"): ReadonlyArray<Json> {
   return (pins ?? []).map(pin => ({artifactId:pin.artifactId,version:pin.version,kind:pin.kind ?? kind,required:true}))

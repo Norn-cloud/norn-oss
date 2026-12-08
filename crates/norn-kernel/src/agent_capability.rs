@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::tool_effect::Effect as ToolEffect;
+use norn_checker::Effect as ToolEffect;
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use serde::{Deserialize, Serialize};
 

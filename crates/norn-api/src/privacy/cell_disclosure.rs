@@ -74,6 +74,24 @@ pub(crate) fn object_disclosed<E: SqlEngine>(
     )
 }
 
+/// Check cell-owned disclosure for a queried/listed row when markings exist.
+pub(crate) fn queried_row_disclosed<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    catalog: Option<&MarkingCatalog>,
+    has_markings: bool,
+    key: (&str, &str),
+) -> Result<bool, Refusal> {
+    if !has_markings {
+        return Ok(true);
+    }
+    let Some(catalog) = catalog else {
+        return Ok(true);
+    };
+    let cell = host.cell()?;
+    Ok(object_disclosed(host, cell.store(), actor, catalog, key))
+}
+
 /// Check that every live cell-stored row of `object_type` passes the Cell-owned
 /// public export disclosure boundary without withholding rows or fields
 /// (including `local_only`, classified occurrence/identity, and unknown lineage).

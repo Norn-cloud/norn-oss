@@ -224,8 +224,8 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             ),
             param(
                 "base",
-                ParamKind::Text,
-                "Optional retained base artifact array JSON file.",
+                ParamKind::TextList,
+                "Optional retained base artifact array JSON files or foundation alias.",
             ),
         ],
         required: &["definitions"],
@@ -612,7 +612,9 @@ fn confine_opt_path(slot: &mut Option<PathBuf>, workspace_root: &Path) -> Result
 
 fn confine_all(paths: &mut [PathBuf], workspace_root: &Path) -> Result<(), Refusal> {
     for path in paths {
-        *path = confine_path(path, workspace_root)?;
+        if !crate::authoring::base_packs::is_foundation_alias(path) {
+            *path = confine_path(path, workspace_root)?;
+        }
     }
     Ok(())
 }
@@ -728,9 +730,13 @@ fn run_mcp_verify(
     workspace_root: &Path,
 ) -> Result<CallOutput, Refusal> {
     match &mut verify_args.backend {
-        crate::verify::Backend::Smt { definitions, base } => {
+        crate::verify::Backend::Smt {
+            definitions, base, ..
+        } => {
             *definitions = confine_path(definitions, workspace_root)?;
-            confine_opt_path(base, workspace_root)?;
+            for entry in base {
+                *entry = confine_path(entry, workspace_root)?;
+            }
         }
         crate::verify::Backend::Quint { .. } => {
             return Err(Refusal::invalid(

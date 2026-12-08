@@ -25,12 +25,16 @@ pub mod explicit;
 pub mod finite;
 mod induction;
 pub use induction::describe_challenge_limit;
+/// Multi-layer base stratification, tenant-aware challenges, and law-scoped explain induction.
+pub mod layers;
 /// Conditional lifecycle inventory and finite relations.
 pub mod lifecycle;
 #[cfg(test)]
 mod lifecycle_finite_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+/// Ring-0 pure-Rust proof discharge orchestrator and in-process LIA solver.
+pub mod prove;
 pub mod quint;
 #[cfg(test)]
 mod quint_tests;
@@ -58,43 +62,14 @@ const INTERPRETATION_GOAL_KINDS: [&str; 6] = [
     "mapping_law_preservation",
 ];
 
-/// Reuse the production induction generator for a read-only explanation.
-/// This supplies no approval, solver evidence or activation authority.
-/// Returns the generator's law order (artifact ids) with its goals.
-/// # Errors
-/// Refuses incomplete or oversized writer relations.
+#[cfg(test)]
 pub(crate) fn explain_induction(
     pool: &[ArtifactEnvelope],
     writers: &BTreeSet<crate::verification::LawWriter>,
     boundaries: &BTreeSet<String>,
     registry: &BTreeSet<norn_ir::PropertyTypeName>,
 ) -> Result<(Vec<String>, Vec<Value>), ChallengeError> {
-    let law_count = pool
-        .iter()
-        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
-        .count();
-    if law_count.saturating_mul(
-        writers
-            .len()
-            .saturating_add(boundaries.len())
-            .saturating_add(3),
-    ) > 16_384
-    {
-        return Err(ChallengeError::Limit);
-    }
-    let laws = pool
-        .iter()
-        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
-        .map(|artifact| {
-            exact_artifact_digest(artifact).map(|digest| (artifact.artifact_id.clone(), digest))
-        })
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
-    preflight_goal_bytes(&laws, writers, boundaries)?;
-    let order = laws.keys().cloned().collect();
-    Ok((
-        order,
-        induction::build(pool, &laws, writers, boundaries, registry)?.goals,
-    ))
+    layers::explain_induction_scoped(pool, None, writers, boundaries, registry)
 }
 
 /// Why a fixed challenge could not be reconstructed or a submission was rejected.
@@ -489,7 +464,15 @@ impl ApprovedContract {
         assumptions: Value,
         assurance: Value,
     ) -> Result<Self, ChallengeError> {
-        Self::approve_checked(source, registry, None, semantics, assumptions, assurance)
+        Self::approve_checked(
+            source,
+            registry,
+            None,
+            None,
+            semantics,
+            assumptions,
+            assurance,
+        )
     }
 
     /// LAYER-CHALLENGE-1: approve only against independently checked retained input.
@@ -507,6 +490,7 @@ impl ApprovedContract {
             source,
             retained.registry(),
             Some(retained),
+            None,
             semantics,
             assumptions,
             assurance,
@@ -517,6 +501,7 @@ impl ApprovedContract {
         source: &DefinitionSource,
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
         retained: Option<&RetainedLayers>,
+        tenant: Option<crate::TenantLayer<'_>>,
         semantics: Value,
         assumptions: Value,
         assurance: Value,
@@ -525,7 +510,7 @@ impl ApprovedContract {
         let context = &EntityArtifactSetContext {
             registry,
             base: &source.base,
-            tenant: None,
+            tenant,
         };
         admit_with_authority(source, context, retained)?;
         for profile in [&semantics, &assumptions, &assurance] {
@@ -564,7 +549,7 @@ impl ApprovedContract {
         source: &DefinitionSource,
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
     ) -> Result<Challenge, ChallengeError> {
-        self.challenge_checked(source, registry, None)
+        self.challenge_checked(source, registry, None, None)
     }
 
     /// Reconstruct all goals from the approved retained authority and candidate.
@@ -575,7 +560,7 @@ impl ApprovedContract {
         source: &DefinitionSource,
         retained: &RetainedLayers,
     ) -> Result<Challenge, ChallengeError> {
-        self.challenge_checked(source, retained.registry(), Some(retained))
+        self.challenge_checked(source, retained.registry(), Some(retained), None)
     }
 
     fn challenge_checked(
@@ -583,6 +568,7 @@ impl ApprovedContract {
         source: &DefinitionSource,
         registry: &BTreeSet<norn_ir::PropertyTypeName>,
         retained: Option<&RetainedLayers>,
+        tenant: Option<crate::TenantLayer<'_>>,
     ) -> Result<Challenge, ChallengeError> {
         if self.retained.as_deref() != retained.map(RetainedLayers::exact_digest) {
             return Err(ChallengeError::InvalidSubmission);
@@ -591,7 +577,7 @@ impl ApprovedContract {
         let context = &EntityArtifactSetContext {
             registry,
             base: &source.base,
-            tenant: None,
+            tenant,
         };
         let receipt = admit_with_authority(source, context, retained)?;
         if law_refs(artifacts, context.base)? != self.laws
@@ -807,6 +793,7 @@ fn admit(
     if !context.base.is_empty() {
         let full_context = EntityArtifactSetContext {
             base: &[],
+            tenant: None,
             ..*context
         };
         let checked = check_artifact_set_with_receipt(

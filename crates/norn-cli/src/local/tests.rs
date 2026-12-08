@@ -139,72 +139,91 @@ fn loopback_bind_rejects_non_loopback_and_accepts_loopback() -> TestResult {
 }
 
 #[test]
-fn norn_dev_requires_session_token_and_rejects_ambiguous_headers() -> TestResult {
+fn norn_dev_auth_discovery_and_actionable_bad_request_hints() -> TestResult {
     let pack = PackInput::Source(crm_source_path());
+    let base = [PathBuf::from("std")];
     let cell =
-        boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+        boot_local_cell("org_demo", "dev", None, None, &base, Some(&pack)).map_err(boot_err)?;
     let auth = test_auth();
-    let tok = auth.token();
-    let bearer = format!("Bearer {tok}");
-    for (headers, expected) in [
-        (&[][..], 401),
-        (&[("x-norn-dev-token", "wrong")][..], 401),
-        (&[("authorization", bearer.as_str())][..], 200),
-    ] {
-        assert_eq!(
-            dispatch_http_request(
-                &cell,
-                &auth,
-                &make_http_request("GET", "/health", "", headers, "")
-            )
-            .status,
-            expected,
-            "{headers:?}"
-        );
-    }
+    let (tok, bearer) = (auth.token(), format!("Bearer {}", auth.token()));
     let q = "orgId=org_demo&environmentId=dev";
-    for bad in [
-        vec![
+    let get = |p: &str, query: &str, h: &[(&str, &str)]| {
+        dispatch_http_request(&cell, &auth, &make_http_request("GET", p, query, h, ""))
+    };
+    let bearer_hdr = [("authorization", bearer.as_str())];
+    for (path, ptr, expected) in [
+        ("/", "/format", "norn/dev-index@1"),
+        ("/health", "/status", "ok"),
+        ("/v1/capabilities", "/format", "norn/dev-capabilities@1"),
+        ("/openapi.json", "/x-norn-dev/scope/orgId", "org_demo"),
+    ] {
+        let resp = get(path, "", &bearer_hdr);
+        assert_eq!(resp.status, 200, "{path}: {}", resp.body);
+        assert!(!resp.body.contains(tok), "{path} must not echo token");
+        let doc: Value = serde_json::from_str(&resp.body)?;
+        assert_eq!(doc.pointer(ptr).and_then(Value::as_str), Some(expected));
+    }
+    let tok_hdr = [("x-norn-dev-token", tok)];
+    let bad_hdrs: &[&[(&str, &str)]] = &[
+        &[
             ("authorization", bearer.as_str()),
             ("x-norn-actor", "u1"),
             ("x-norn-roles", "viewer"),
         ],
-        vec![
+        &[
             ("x-norn-dev-token", tok),
             ("x-norn-org", "org_demo"),
             ("x-norn-org-id", "other_org"),
             ("x-norn-actor", "u1"),
             ("x-norn-roles", "viewer"),
         ],
-        vec![
+        &[
             ("x-norn-dev-token", tok),
             ("x-norn-actor", "u1"),
             ("x-norn-actor", "u2"),
             ("x-norn-roles", "viewer"),
         ],
-        vec![
+        &[
             ("x-norn-dev-token", tok),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-key", "a"),
         ],
-        vec![
+        &[
             ("x-norn-dev-token", tok),
             ("x-norn-represents-type", "crm.Account"),
             ("x-norn-represents-key", "a"),
             ("x-norn-represents-key", "b"),
         ],
-    ] {
-        assert_eq!(
-            dispatch_http_request(
-                &cell,
-                &auth,
-                &make_http_request("GET", "/v1/defs", q, &bad, "")
-            )
-            .status,
+    ];
+    for bad in bad_hdrs {
+        let resp = get("/v1/defs", q, bad);
+        assert_eq!(resp.status, 400, "{bad:?}");
+        let doc: Value = serde_json::from_str(&resp.body)?;
+        assert!(doc.get("hint").and_then(Value::as_str).is_some(), "{doc}");
+    }
+    let wrong = [("x-norn-dev-token", "wrong")];
+    for (path, query, headers, status, needle) in [
+        ("/health", "", &[][..], 401, Some("X-Norn-Dev-Token")),
+        ("/health", "", &wrong[..], 401, Some("X-Norn-Dev-Token")),
+        (
+            "/v1/objects/crm.Contact",
+            "",
+            &tok_hdr[..],
             400,
-            "{bad:?}"
-        );
+            Some("orgId"),
+        ),
+        ("/v1/defs", q, &tok_hdr[..], 403, None),
+        ("/v1/nope", "", &tok_hdr[..], 404, None),
+    ] {
+        let resp = get(path, query, headers);
+        assert_eq!(resp.status, status, "{path}: {}", resp.body);
+        let doc: Value = serde_json::from_str(&resp.body)?;
+        let hint = doc.get("hint").and_then(Value::as_str);
+        assert_eq!(hint.is_some(), needle.is_some(), "{path}: {doc}");
+        if let Some(want) = needle {
+            assert!(hint.is_some_and(|h| h.contains(want)), "{path}: {doc}");
+        }
     }
     Ok(())
 }

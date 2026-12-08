@@ -153,6 +153,8 @@ export interface ActionDef extends Localized {
   readonly quantityEffect?: ActionQuantityEffect
   /** ActionIR `access`: the policy artifact that authorizes calls. */
   readonly access?: { readonly artifactId: string; readonly version?: string }
+  /** Authorization policy for internal slice and aggregate reads; defaults to `"action_governed"`. */
+  readonly sliceReadPolicy?: "action_governed" | "explicit_grant"
   readonly independentOf?: ReadonlyArray<string>
   readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
   readonly interval?: ActionInterval
@@ -312,6 +314,7 @@ export function lowerAction(def: ActionDef, options: EnvelopeOptions): ActionBui
     synchronousRule: def.synchronousRule,
     compensation: def.compensation === undefined ? undefined : { actionId: def.compensation },
     access: def.access,
+    sliceReadPolicy: def.sliceReadPolicy === "explicit_grant" ? "explicit_grant" : undefined,
     independentOf: omitEmpty(def.independentOf ?? []),
     interval: def.interval === undefined ? undefined : { start: { ...def.interval.start }, end: { ...def.interval.end } },
     extensions:

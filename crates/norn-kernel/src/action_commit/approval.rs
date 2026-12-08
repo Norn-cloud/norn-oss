@@ -311,6 +311,14 @@ where
         self.0
             .read_predicate_for_action(predicate, max_members, max_bytes, authorize)
     }
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: crate::FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+        self.0.fact_property_markings(key, version, properties)
+    }
     fn commit(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,

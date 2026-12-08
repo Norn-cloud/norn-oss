@@ -124,3 +124,5 @@ mod synchronous_action;
 #[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;
+#[path = "wave3_runtime.rs"]
+mod wave3_runtime;

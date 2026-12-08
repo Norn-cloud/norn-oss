@@ -1864,7 +1864,10 @@ pub(crate) struct ParkedSettlement {
 /// ID-NORMALIZED-RETAINED: only verified-prefix callers select retained input.
 #[derive(Clone, Copy)]
 enum CommitOrigin<'a> {
-    Host(Option<&'a ParkedSettlement>),
+    Host {
+        settlement: Option<&'a ParkedSettlement>,
+        auto_fence: bool,
+    },
     Current,
     Provisioning(&'a str, &'a ProvisionIdentity<'a>),
     Retained(&'a crate::export::ExportRecord),
@@ -2686,10 +2689,34 @@ impl<E: SqlEngine> CellStore<E> {
         >,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
+        self.commit_guarded_submitted_with_fence(batch, submitted, settlement, false, guard, probe)
+    }
+
+    pub(crate) fn commit_guarded_submitted_with_fence<T: Default, X>(
+        &mut self,
+        batch: &CommitBatch,
+        submitted: Option<&Value>,
+        settlement: Option<&ParkedSettlement>,
+        auto_fence: bool,
+        guard: impl FnOnce(
+            &StoreReader<'_, E>,
+        ) -> Result<
+            (
+                norn_kernel::CommitSeal,
+                T,
+                Option<crate::link_guard::VerifiedMappingProof>,
+            ),
+            X,
+        >,
+        probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
+    ) -> Result<(T, CommitOutcome), GuardedError<X>> {
         let guard = |reader: &StoreReader<'_, E>| {
             guard(reader).map(|(_seal, admitted, proof)| (admitted, proof))
         };
-        let origin = CommitOrigin::Host(settlement);
+        let origin = CommitOrigin::Host {
+            settlement,
+            auto_fence,
+        };
         self.commit_guarded_inner(batch, None, submitted, origin, guard, probe)
     }
 
@@ -3018,7 +3045,7 @@ impl<E: SqlEngine> CellStore<E> {
             self.refuse_fork_write()?;
             let retained = match origin {
                 CommitOrigin::Retained(record) => Some(record),
-                CommitOrigin::Host(_) | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
+                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => None,
             };
             let actual_version = active_definition_version(&self.conn)?;
             if let Some(expected) = *self.action_definitions_version.lock().map_err(|error| {
@@ -3123,8 +3150,31 @@ impl<E: SqlEngine> CellStore<E> {
             }
             let floor = crate::quantity::clock_floor(&self.conn)?;
             let mut reconciled = effective_batch.clone();
-            if matches!(origin, CommitOrigin::Host(_)) && prior_receipt.is_none() && crate::function_receipt::follows_floor(&self.conn, &reconciled)? {
+            if matches!(origin, CommitOrigin::Host { .. }) && prior_receipt.is_none() && crate::function_receipt::follows_floor(&self.conn, &reconciled)? {
                 reconciled.logical_time = reconciled.logical_time.max(floor);
+            }
+            if matches!(origin, CommitOrigin::Host { auto_fence: true, .. })
+                && let Some(requests) = reconciled.quantity.as_mut()
+            {
+                if let Some(prior) = &prior_receipt {
+                    if let Some(prior_requests) = prior.body.quantity.as_ref()
+                        && requests.0.len() == prior_requests.0.len()
+                        && requests.0.iter().zip(&prior_requests.0).all(|(req, prev)| {
+                            req.version == prev.version
+                                && req.ledger_id == prev.ledger_id
+                                && req.operation == prev.operation
+                        })
+                    {
+                        for (req, prev) in requests.0.iter_mut().zip(&prior_requests.0) {
+                            req.balance_versions.clone_from(&prev.balance_versions);
+                        }
+                    }
+                } else {
+                    for request in &mut requests.0 {
+                        request.balance_versions =
+                            crate::quantity::balance_versions(&self.conn, &reconciled.world, request)?;
+                    }
+                }
             }
             if let Some(prior) = &prior_receipt
                 && prior.body.quantity.is_some() != reconciled.quantity.is_some()
@@ -3192,7 +3242,7 @@ impl<E: SqlEngine> CellStore<E> {
             if effective_batch.logical_time < reader.clock_floor()? {
                 return Err(CellError::Quantity(norn_kernel::quantity::QuantityError::ClockRegression).into());
             }
-            if let CommitOrigin::Host(Some(settle)) = origin
+            if let CommitOrigin::Host { settlement: Some(settle), .. } = origin
                 && !self.record_parked_in_tx(&settle.command_id, settle.generation, &settle.outcome)?
             {
                 let (command_id, generation) = (settle.command_id.clone(), settle.generation);
@@ -3331,7 +3381,7 @@ impl<E: SqlEngine> CellStore<E> {
             probe(CommitPoint::FactsApplied)?;
             let guard_origin = match origin {
                 CommitOrigin::Retained(_) => crate::link_guard::CommitGuardOrigin::Retained,
-                CommitOrigin::Host(_) => crate::link_guard::CommitGuardOrigin::Host,
+                CommitOrigin::Host { .. } => crate::link_guard::CommitGuardOrigin::Host,
                 CommitOrigin::Current | CommitOrigin::Provisioning(..) => {
                     crate::link_guard::CommitGuardOrigin::DirectStore
                 }
@@ -3417,7 +3467,7 @@ impl<E: SqlEngine> CellStore<E> {
             let receipt = writer.write_receipt(body)?;
             let record_storage_version = match origin {
                 CommitOrigin::Retained(record) => record.storage_version.as_option(),
-                CommitOrigin::Host(_) | CommitOrigin::Current | CommitOrigin::Provisioning(..) => Some(crate::engine_release::STORAGE_VERSION),
+                CommitOrigin::Host { .. } | CommitOrigin::Current | CommitOrigin::Provisioning(..) => Some(crate::engine_release::STORAGE_VERSION),
             };
             let allow_dispute = matches!(origin, CommitOrigin::Retained(_)) || mapping_proof.is_some_and(crate::link_guard::VerifiedMappingProof::allows_dispute_resolution);
             crate::mapping_conflict_scoped::record_commit_dispute_resolutions(&self.conn, effective_batch, commit_seq, &receipt.hash, record_storage_version, allow_dispute, &entries)?;
@@ -3612,6 +3662,7 @@ mod identity_history_tests {
             interfaces: vec![],
             binding_indexes: vec![],
             law_artifacts: vec![],
+            setting_artifacts: vec![],
             path_equations: std::collections::BTreeMap::new(),
         }
     }

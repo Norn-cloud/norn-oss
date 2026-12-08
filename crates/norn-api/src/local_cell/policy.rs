@@ -427,8 +427,26 @@ impl Authorizer for LocalPolicy {
             #[cfg(not(feature = "scenario-harness"))]
             Err(_) => return Err(ActionDenial::Invisible),
         }
-        let declared = self
-            .snapshot()
+        let snapshot = self.snapshot();
+        if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+            let ok = snapshot.action_declares_slice_type(
+                request.action,
+                request.declared_type,
+                Some(&request.target.object_type),
+            ) && snapshot
+                .authorize_action(
+                    &actor,
+                    &request.action.action_id,
+                    &EvalStage::PreStorage { scope: &self.scope },
+                )
+                .is_ok();
+            return if ok {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
+        }
+        let declared = snapshot
             .authorize_slice_read(
                 &actor,
                 request.target.object_type.as_str(),
@@ -480,6 +498,21 @@ impl Authorizer for LocalPolicy {
             Err(_) => return Err(ActionDenial::Invisible),
         }
         let snapshot = self.snapshot();
+        if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+            let ok = snapshot.action_declares_slice_type(request.action, request.object_type, None)
+                && snapshot
+                    .authorize_action(
+                        &actor,
+                        &request.action.action_id,
+                        &EvalStage::PreStorage { scope: &self.scope },
+                    )
+                    .is_ok();
+            return if ok {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
+        }
         if request.is_multi_row()
             && !snapshot.authorize_full_slice_read(
                 &actor,
@@ -542,6 +575,13 @@ impl Authorizer for LocalPolicy {
             roles: active.roles,
             role_table: LOCAL_ROLE_TABLE.to_owned(),
             accountable_person: Some(active.user_id),
+        })
+    }
+
+    fn reveal(&self, actor: &str, marking_id: &str) -> bool {
+        Self::active_matching(Some(actor)).is_some_and(|active| {
+            self.snapshot()
+                .authorize_reveal(&active, marking_id, &self.scope)
         })
     }
 

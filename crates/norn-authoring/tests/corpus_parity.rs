@@ -190,18 +190,7 @@ fn standalone_in_memory_profile_checks_enforced_without_disk_packages()
     vfs.add_file("/support/bad.ts", "export const now = Date.now()\n")?;
     vfs.add_file(
         "/app/entry.ts",
-        r#"import { Norn } from "@norn/authoring"
-import { now } from "../support/bad.ts"
-import "../support/bad.ts"
-
-let count = 0
-export const badNum = -1e400
-export const refNow = now
-export const fnHandle = Norn.fn<{ readonly x: number }, { readonly y: number }>({
-  id: "demo.fn",
-  version: "1",
-})
-"#,
+        include_str!("fixtures/standalone-reject.ts"),
     )?;
 
     let reports = checker.check_vfs(vfs, &["/app/entry.ts"], None)?;

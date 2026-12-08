@@ -84,12 +84,14 @@ describe("Norn.type / action / access goldens", () => {
     })
     const ref = S.record({ contact_id: S.text() })
     const common = { version: "0.1.0", scopeRequired: ["orgId", "environmentId"], ledgered: true, input: ref, output: ref }
-    const upsert = A.action({ ...common, id: "crm.contact.upsert", title: "Upsert contact", idempotent: true, input: S.record({ contact_id: S.text(), email: S.text() }, ["email"]), writes: [{ entityKind: contact.name, change: "created" }, { entityKind: contact.name, change: "modified" }], effect: A.upsertInputObject(contact, "contact_id") })
-    const restore = A.action({ ...common, id: "crm.contact.restore", title: "Restore contact", idempotent: false, writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "restore") })
-    const archive = A.action({ ...common, id: "crm.contact.archive", title: "Archive contact", description: "Archive a contact; restoring it compensates.", idempotent: false, ledgerCategory: "crm.contact", preconditions: ["len(contact_id) > 0"], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "archive"), compensation: restore.id })
+    const contactDep = { artifactId: "crm.Contact.entity", version: "0.1.0", kind: "entity" as const }
+    const upsert = A.action({ ...common, id: "crm.contact.upsert", title: "Upsert contact", idempotent: true, dependencies: [contactDep], input: S.record({ contact_id: S.text(), email: S.text() }, ["email"]), writes: [{ entityKind: contact.name, change: "created" }, { entityKind: contact.name, change: "modified" }], effect: A.upsertInputObject(contact, "contact_id") })
+    const restore = A.action({ ...common, id: "crm.contact.restore", title: "Restore contact", idempotent: false, dependencies: [contactDep], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "restore") })
+    const archive = A.action({ ...common, id: "crm.contact.archive", title: "Archive contact", description: "Archive a contact; restoring it compensates.", idempotent: false, dependencies: [contactDep, { artifactId: "crm.contact.restore.action", version: "0.1.0", kind: "action" }], ledgerCategory: "crm.contact", preconditions: ["len(contact_id) > 0"], writes: [{ entityKind: contact.name, change: "modified" }], effect: A.fireTransition(contact, "contact_id", "status", "archive"), compensation: restore.id })
     const tenant = { dimensions: ["org", "environment"] } as const
     const policy = P.access({
       id: "crm.contact.access", title: "Contact access", version: "0.1.0",
+      dependencies: [contactDep],
       rules: [
         { ruleId: "staff_manage_contacts", actions: [upsert.id, archive.id, restore.id], resourceType: contact.name, scope: tenant, allOf: [{ role: { anyOf: ["Staff"] } }] },
         { ruleId: "owners_read_contacts", actions: ["norn.read"], resourceType: contact.name, scope: tenant, allOf: [{ role: { anyOf: ["Staff"] } }, { rel: { from: "resource", role: "account" } }] },

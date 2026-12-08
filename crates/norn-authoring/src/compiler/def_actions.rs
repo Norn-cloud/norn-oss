@@ -10,15 +10,14 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
-use super::def_helpers::{
-    ACCESS, DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES,
-};
+use super::def_fields::{MeasureSpec, append_measure_derives};
+use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_slices::{ActionExprTarget, infer_action_writes};
 use super::schema::NullableMode;
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
-    is_string_literal_like, pinned_dependencies,
+    is_string_literal_like, pinned_dependencies, push_pin_if_absent,
 };
 use super::value_schema::{ExpansionBudget, InputGroup, ObjectSchema, SchemaLabels, ValueSchema};
 
@@ -48,6 +47,7 @@ const ACTION_ALLOWED: &[&str] = &[
     "compensation",
     "dependencies",
     "access",
+    "sliceReadPolicy",
     "fromCaller",
     "independentOf",
     "distinctFrom",
@@ -67,6 +67,12 @@ struct ActionPayloadSpec<'a> {
     effect_json: Option<Value>,
     owned_child_deps: &'a [DependencyPin],
     sync_rule: Option<Value>,
+    measure: Option<&'a MeasureSpec>,
+}
+
+pub(super) struct ActionEffectBundle {
+    pub json: Option<Value>,
+    pub measure: Option<MeasureSpec>,
 }
 
 pub(super) struct ActionParts {
@@ -75,7 +81,7 @@ pub(super) struct ActionParts {
     pub version: String,
     pub input_schema: ObjectSchema,
     pub output_schema: ObjectSchema,
-    pub effect_json: Option<Value>,
+    pub effect: ActionEffectBundle,
     pub owned_child_deps: Vec<DependencyPin>,
     pub sync_rule: Option<Value>,
     pub env_deps: Vec<Value>,
@@ -118,7 +124,27 @@ impl DefinitionCompiler<'_> {
             &mut extra_deps,
         )?;
         let owned_child_deps = extra_deps.clone();
+        let active_measure = self.resolve_upsert_measure(
+            checker,
+            expansion,
+            &members,
+            effect_json.as_ref(),
+            &mut input_schema,
+        )?;
         self.apply_action_input_ui(checker, &members, &mut input_schema)?;
+        let access_for_deps = members
+            .get("access")
+            .map(|acc| self.compile_access_ref(checker, acc))
+            .transpose()?;
+        let self_artifact_id = format!("{id}.action");
+        self.append_action_auto_deps(
+            checker,
+            &members,
+            &self_artifact_id,
+            None,
+            access_for_deps.as_ref(),
+            &mut extra_deps,
+        )?;
         let (env_deps, sync_rule) =
             self.collect_action_deps_and_sync_rule(checker, &members, extra_deps)?;
 
@@ -134,7 +160,10 @@ impl DefinitionCompiler<'_> {
                 version,
                 input_schema,
                 output_schema,
-                effect_json,
+                effect: ActionEffectBundle {
+                    json: effect_json,
+                    measure: active_measure,
+                },
                 owned_child_deps,
                 sync_rule,
                 env_deps,
@@ -158,7 +187,7 @@ impl DefinitionCompiler<'_> {
             version,
             input_schema,
             output_schema,
-            effect_json,
+            effect,
             owned_child_deps,
             sync_rule,
             env_deps,
@@ -176,9 +205,10 @@ impl DefinitionCompiler<'_> {
                 artifact_id: &artifact_id,
                 input_schema: &input_schema,
                 output_schema: &output_schema,
-                effect_json,
+                effect_json: effect.json,
                 owned_child_deps: &owned_child_deps,
                 sync_rule,
+                measure: effect.measure.as_ref(),
             },
         )?;
         if let (Some(access), Some(payload)) = (access, payload.as_object_mut()) {
@@ -293,12 +323,7 @@ impl DefinitionCompiler<'_> {
             }
         }
         for dep in extra_deps {
-            if !all_deps
-                .iter()
-                .any(|e| e.artifact_id == dep.artifact_id && e.version == dep.version)
-            {
-                all_deps.push(dep);
-            }
+            push_pin_if_absent(&mut all_deps, None, dep);
         }
         let mut env_deps = pinned_dependencies(&all_deps, "entity");
         let sync_rule = match members.get("synchronousRule") {
@@ -374,14 +399,7 @@ impl DefinitionCompiler<'_> {
         payload.insert("inputSchema".to_owned(), spec.input_schema.to_json());
         payload.insert("outputSchema".to_owned(), spec.output_schema.to_json());
 
-        self.append_action_reads_and_guards(
-            checker,
-            expansion,
-            spec.members,
-            spec.artifact_id,
-            spec.input_schema,
-            &mut payload,
-        )?;
+        self.append_action_reads_and_guards(checker, expansion, &spec, &mut payload)?;
         self.append_action_mutations(
             checker,
             expansion,
@@ -417,6 +435,24 @@ impl DefinitionCompiler<'_> {
         }
         if let Some(acc) = spec.members.get("access") {
             payload.insert("access".to_owned(), self.compile_access_ref(checker, acc)?);
+        }
+        if let Some(policy_node) = spec.members.get("sliceReadPolicy") {
+            let policy = self.string(checker, policy_node)?;
+            match policy.as_str() {
+                "action_governed" => {}
+                "explicit_grant" => {
+                    payload.insert("sliceReadPolicy".to_owned(), Value::String(policy));
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!(
+                            "sliceReadPolicy must be \"action_governed\" or \"explicit_grant\", got {policy:?}"
+                        ),
+                        policy_node,
+                    ));
+                }
+            }
         }
         if let Some(ind) = spec.members.get("independentOf") {
             let list = self.strings(checker, ind)?;
@@ -506,11 +542,15 @@ impl DefinitionCompiler<'_> {
         &mut self,
         checker: &mut Checker,
         expansion: &mut ExpansionBudget,
-        members: &Members,
-        artifact_id: &str,
-        input_schema: &ObjectSchema,
+        spec: &ActionPayloadSpec<'_>,
         payload: &mut Map<String, Value>,
     ) -> Result<(), CompileError> {
+        let (members, artifact_id, input_schema, measure) = (
+            spec.members,
+            spec.artifact_id,
+            spec.input_schema,
+            spec.measure,
+        );
         if let Some(slice_node) = members.get("slice") {
             let mut slice = Vec::new();
             for entry in self.list(checker, slice_node)? {
@@ -572,6 +612,9 @@ impl DefinitionCompiler<'_> {
                 }
                 derives.push(Value::Object(d));
             }
+        }
+        if let Some(measure) = measure {
+            append_measure_derives(measure, &mut derives);
         }
         if !derives.is_empty() {
             payload.insert("derive".to_owned(), Value::Array(derives));
@@ -695,8 +738,14 @@ impl DefinitionCompiler<'_> {
             let cm = self.closed_record(
                 checker,
                 entry,
-                &["link", "targetType", "targetIdField", "source"],
-                &["link", "targetType", "targetIdField"],
+                &[
+                    "link",
+                    "targetType",
+                    "targetIdField",
+                    "targetIdsField",
+                    "source",
+                ],
+                &["link", "targetType"],
             )?;
             let mut obj = Map::new();
             obj.insert(
@@ -711,10 +760,27 @@ impl DefinitionCompiler<'_> {
                     OBJECT_TYPES,
                 )?),
             );
-            obj.insert(
-                "targetIdField".to_owned(),
-                Value::String(self.string(checker, Self::member(&cm, "targetIdField", entry)?)?),
-            );
+            match (cm.get("targetIdField"), cm.get("targetIdsField")) {
+                (Some(single), None) => {
+                    obj.insert(
+                        "targetIdField".to_owned(),
+                        Value::String(self.string(checker, single)?),
+                    );
+                }
+                (None, Some(many)) => {
+                    obj.insert(
+                        "targetIdsField".to_owned(),
+                        Value::String(self.string(checker, many)?),
+                    );
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "createLinks entry must declare exactly one of targetIdField or targetIdsField",
+                        entry,
+                    ));
+                }
+            }
             if let Some(src_node) = cm.get("source") {
                 let sm = self.closed_record(
                     checker,
@@ -865,78 +931,5 @@ impl DefinitionCompiler<'_> {
             );
         }
         Ok(out)
-    }
-
-    fn compile_access_ref(
-        &self,
-        checker: &mut Checker,
-        input: P<Node>,
-    ) -> Result<Value, CompileError> {
-        let mut target = input;
-        let unwrapped = Self::unwrap(input);
-        if unwrapped.kind() == Kind::ArrowFunction {
-            let arrow = unwrapped.as_arrow_function();
-            let is_async = arrow
-                .modifiers()
-                .is_some_and(|m| m.nodes().iter().any(|n| n.kind() == Kind::AsyncKeyword));
-            let has_params = arrow
-                .parameters()
-                .is_some_and(|params| !params.nodes().is_empty());
-            let Some(body) = arrow.body() else {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "access thunk must return a Norn.access definition",
-                    input,
-                ));
-            };
-            if is_async || has_params || body.kind() == Kind::Block {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "access thunk must be a zero-argument arrow returning a Norn.access definition",
-                    input,
-                ));
-            }
-            target = body;
-        }
-        if self.deref(checker, target)?.kind() == Kind::CallExpression {
-            let (call, members) = self.referenced(
-                checker,
-                target,
-                &[ACCESS],
-                "a Norn.access definition (or { artifactId, version? })",
-            )?;
-            let mut obj = Map::new();
-            obj.insert(
-                "artifactId".to_owned(),
-                Value::String(format!(
-                    "{}.policy",
-                    self.string(checker, Self::member(&members, "id", call)?)?
-                )),
-            );
-            obj.insert(
-                "version".to_owned(),
-                Value::String(self.string(checker, Self::member(&members, "version", call)?)?),
-            );
-            return Ok(Value::Object(obj));
-        }
-        let m = self.closed_record(checker, target, &["artifactId", "version"], &["artifactId"])?;
-        let aid_node = Self::member(&m, "artifactId", target)?;
-        let artifact_id = self.string(checker, aid_node)?;
-        if artifact_id.strip_suffix(".policy").is_none() {
-            return Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "access names a policy artifact: <policy id>.policy",
-                aid_node,
-            ));
-        }
-        let mut obj = Map::new();
-        obj.insert("artifactId".to_owned(), Value::String(artifact_id));
-        if let Some(v) = m.get("version") {
-            obj.insert(
-                "version".to_owned(),
-                Value::String(self.string(checker, v)?),
-            );
-        }
-        Ok(Value::Object(obj))
     }
 }

@@ -1,0 +1,86 @@
+{
+  "ruleId": "pricing.table.decimal",
+  "ruleVersion": "2.0",
+  "contract": "decide",
+  "scopeRequired": [],
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "slice": {
+        "type": "object",
+        "properties": {
+          "amount": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } },
+          "tier": { "type": "string" }
+        },
+        "required": ["amount", "tier"],
+        "additionalProperties": false
+      },
+      "event": {
+        "type": "object",
+        "properties": { "kind": { "type": "string" } },
+        "required": ["kind"],
+        "additionalProperties": false
+      }
+    },
+    "required": ["slice", "event"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "facts": {
+        "type": "array",
+        "items": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+      },
+      "commands": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "actionId": { "type": "string" },
+            "total": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } }
+          },
+          "required": ["actionId", "total"],
+          "additionalProperties": false
+        }
+      },
+      "timers": {
+        "type": "array",
+        "items": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"], "additionalProperties": false }
+      }
+    },
+    "required": ["facts", "commands", "timers"],
+    "additionalProperties": false
+  },
+  "graph": {
+    "nodes": [
+      { "id": "in", "name": "in", "type": "inputNode" },
+      {
+        "id": "tbl",
+        "name": "tbl",
+        "type": "decisionTableNode",
+        "content": {
+          "hitPolicy": "first",
+          "executionMode": "single",
+          "passThrough": false,
+          "inputs": [{ "id": "cond", "name": "Condition" }],
+          "outputs": [
+            { "id": "out_facts", "name": "Facts", "field": "facts" },
+            { "id": "out_cmds", "name": "Commands", "field": "commands" },
+            { "id": "out_timers", "name": "Timers", "field": "timers" }
+          ],
+          "rules": [
+            { "_id": "r1", "cond": "slice.tier == 'gold'", "out_facts": "[]", "out_cmds": "[{actionId:'p',total:slice.amount + 0.2}]", "out_timers": "[]" },
+            { "_id": "r2", "cond": "slice.tier == 'silver'", "out_facts": "[]", "out_cmds": "[{actionId:'p',total:slice.amount + 0.2}]", "out_timers": "[]" },
+            { "_id": "r3", "cond": "", "out_facts": "[]", "out_cmds": "[{actionId:'p',total:slice.amount * 1.1}]", "out_timers": "[]" }
+          ]
+        }
+      },
+      { "id": "out", "name": "out", "type": "outputNode" }
+    ],
+    "edges": [
+      { "id": "e1", "sourceId": "in", "targetId": "tbl" },
+      { "id": "e2", "sourceId": "tbl", "targetId": "out" }
+    ]
+  }
+}

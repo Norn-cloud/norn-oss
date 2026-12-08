@@ -6,14 +6,16 @@ use norn_ir::{
 };
 
 use crate::cell_host::{
-    CellCommit, CellHost, FactExpectation, FactKey, FactState, JsonObject, LinkReadExpectation,
-    PredicateObject, PredicateQuery, PredicateReadExpectation,
+    CellCommit, CellHost, FactKey, FactState, JsonObject, LinkReadExpectation, PredicateObject,
+    PredicateQuery, PredicateReadExpectation,
 };
 use crate::decision_commit::{FactSlice, TypeCatalog};
 use crate::limits::SliceMeter;
 
 use super::host_failure;
-use super::receipt::{SliceReadMode, patch_read_properties};
+use super::reference_proof::{
+    SliceReadMode, action_alias_reads, build_reference_property_reads, prepare_slice_plan,
+};
 use super::types::{
     ActionAuthorizer, ActionCall, ActionParameterPin, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, ActionReferenceReads, ActionRefusal,
@@ -23,59 +25,43 @@ fn reference_action(
     catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
     authorizer: &dyn ActionAuthorizer,
-    target: &FactKey,
+    _target: &FactKey,
 ) -> bool {
-    let Some(ActionEffectProgram::UpsertInputObject {
-        object_kind,
-        object_id_field,
-        write_mode,
-        ..
-    }) = &action.effect_program
-    else {
+    if !authorizer.supports_action_reference_lineage(action) || action.synchronous_rule.is_some() {
+        return false;
+    }
+    let existing_target = match &action.effect_program {
+        Some(ActionEffectProgram::UpsertInputObject {
+            write_mode: UpsertWriteMode::CreateOnly,
+            ..
+        }) => false,
+        Some(
+            ActionEffectProgram::UpsertInputObject {
+                write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
+                ..
+            }
+            | ActionEffectProgram::FireTransition {
+                accept_receipt: None,
+                ..
+            },
+        ) => true,
+        Some(
+            ActionEffectProgram::UpsertInputObject {
+                write_mode: UpsertWriteMode::DraftOnly { .. },
+                ..
+            }
+            | ActionEffectProgram::FireTransition {
+                accept_receipt: Some(_),
+                ..
+            }
+            | ActionEffectProgram::MutateParentWithRows { .. },
+        )
+        | None => return false,
+    };
+    let Some(aliases) = action_alias_reads(catalog, action) else {
         return false;
     };
-    let patch = matches!(
-        write_mode,
-        UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly
-    );
-    authorizer.supports_action_reference_lineage(action)
-        && matches!(
-            write_mode,
-            UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly
-        )
-        && action.commands.is_empty()
-        && action.synchronous_rule.is_none()
-        && (!patch || action.aggregates.is_empty())
-        && (patch || !action.slice.is_empty())
-        && (!patch
-            || (norn_expr::schema::first_slice_derivation_index(action).is_none()
-                && action.create_links.is_empty()
-                && action.quantity_effect.is_none()
-                && catalog.lifecycles(&target.object_type).is_empty()
-                && catalog
-                    .ancestry(&target.object_type)
-                    .iter()
-                    .all(|ty| ty.accounting_leg.is_none())
-                && patch_read_properties(catalog, action, target).is_some()))
-        && (patch || super::receipt::create_slice_property_reads(catalog, action, target).is_some())
-        && action.slice.iter().all(|entry| {
-            !entry.optional
-                && match &entry.key {
-                    SliceKey::Property { from, property } => {
-                        from == "input"
-                            && (!patch
-                                || (entry.object_type.as_str() == object_kind.as_str()
-                                    && property.as_str() == object_id_field.as_str()))
-                    }
-                    SliceKey::Predicate { .. } => !patch,
-                    SliceKey::Link { .. }
-                    | SliceKey::Parameter { .. }
-                    | SliceKey::TriggerObject
-                    | SliceKey::TriggerBefore
-                    | SliceKey::TriggerAfter
-                    | SliceKey::TriggerChanges => false,
-                }
-        })
+    existing_target || !aliases.is_empty()
 }
 
 pub(super) fn reference_read_proof<E, C, I>(
@@ -87,33 +73,13 @@ pub(super) fn reference_read_proof<E, C, I>(
     effective_input: &JsonObject,
 ) -> Option<ActionReferenceReads> {
     if !reference_action(catalog, action, authorizer, target)
-        || !commit.effects.is_empty()
         || commit.consumes.is_some()
-        || !commit.link_reads.is_empty()
-        || commit
-            .writes
-            .iter()
-            .any(|write| write.expected.0 != 0 && write.key != *target)
-    {
-        return None;
-    }
-    let patch = matches!(
-        action.effect_program,
-        Some(ActionEffectProgram::UpsertInputObject {
-            write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
-            ..
+        || commit.writes.iter().any(|write| {
+            write.expected.0 != 0
+                && write.key != *target
+                && write.key.object_type.as_str()
+                    != crate::naming_series::NAMING_SERIES_COUNTER_TYPE
         })
-    );
-    if patch
-        && (!commit.predicate_reads.is_empty()
-            || commit
-                .reads
-                .iter()
-                .any(|r| r.expected.0 != 0 && r.key != *target)
-            || !commit
-                .writes
-                .iter()
-                .any(|w| w.key == *target && w.expected.0 != 0))
     {
         return None;
     }
@@ -124,54 +90,20 @@ pub(super) fn reference_read_proof<E, C, I>(
         .flat_map(|read| &read.members)
         .map(|member| model.canonical(&member.key))
         .collect();
-    let mut references: Vec<FactExpectation> = commit
-        .reads
-        .iter()
-        .filter(|read| {
-            !predicate_members.contains(&model.canonical(&read.key))
-                && !super::receipt::overlaps_predicate_or_aggregate_type(
-                    catalog,
-                    action,
-                    &read.key.object_type,
-                )
-        })
-        .cloned()
-        .collect();
-    references.extend(
-        commit
-            .writes
+    let (references, property_reads) = build_reference_property_reads(
+        catalog,
+        action,
+        commit,
+        target,
+        effective_input,
+        &predicate_members,
+    )?;
+    let laws_digest = ActionReferenceReads::governing_laws_digest(
+        catalog
+            .law_artifacts
             .iter()
-            .filter(|write| {
-                write.expected.0 != 0
-                    && !predicate_members.contains(&model.canonical(&write.key))
-                    && !super::receipt::overlaps_predicate_or_aggregate_type(
-                        catalog,
-                        action,
-                        &write.key.object_type,
-                    )
-            })
-            .map(|write| FactExpectation {
-                key: write.key.clone(),
-                expected: write.expected,
-            }),
-    );
-    if references.is_empty() {
-        return None;
-    }
-    let property_reads = if patch {
-        let reference = references.iter().find(|read| read.key == *target)?.clone();
-        vec![(reference, patch_read_properties(catalog, action, target)?)]
-    } else {
-        super::receipt::create_reference_property_reads(
-            catalog,
-            action,
-            target,
-            effective_input,
-            &mut references,
-            &predicate_members,
-        )?
-    };
-    let laws_digest = ActionReferenceReads::governing_laws_digest(catalog.law_artifacts.iter())?;
+            .chain(catalog.setting_artifacts.iter()),
+    )?;
     Some(ActionReferenceReads {
         reads: commit.reads.clone(),
         references,
@@ -181,6 +113,7 @@ pub(super) fn reference_read_proof<E, C, I>(
         link_reads: commit.link_reads.clone(),
         predicate_reads: commit.predicate_reads.clone(),
         event_count: commit.events.len(),
+        effect_count: commit.effects.len(),
         laws_digest,
     })
 }
@@ -191,6 +124,7 @@ pub(super) struct LoadedActionSlice {
     pub(super) reference_only: bool,
     pub(super) values: JsonObject,
     pub(super) entry_keys: BTreeMap<String, Option<FactKey>>,
+    pub(super) entry_list_keys: BTreeMap<String, Vec<FactKey>>,
     pub(super) link_reads: Vec<LinkReadExpectation>,
     pub(super) precondition_keys: BTreeSet<FactKey>,
     /// Folded aggregate inputs, by declared name.
@@ -645,7 +579,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
     let reserved_bytes = meter.bytes();
     let mut reference_only = context.host.supports_reference_reads()
         && reference_action(catalog, call.action, context.authorizer, action_target);
-    let read_plan = super::receipt::prepare_slice_plan(
+    let read_plan = prepare_slice_plan(
         context.host,
         catalog,
         call.action,
@@ -682,6 +616,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         mut facts,
         values,
         entry_keys,
+        entry_list_keys,
         link_reads,
         precondition_keys,
         parameter_pins,
@@ -689,7 +624,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         ..
     } = state;
     if reference_only {
-        restore_projected_patch_target(call.action, &mut facts, action_target, target_state)?;
+        restore_projected_action_target(catalog, &mut facts, action_target, target_state)?;
     }
     reconcile_action_target_snapshot::<H::Error>(catalog, &mut facts, action_target, target_state)?;
 
@@ -718,6 +653,7 @@ pub(super) fn load_action_slice<H: CellHost + ?Sized>(
         reference_only,
         values,
         entry_keys,
+        entry_list_keys,
         link_reads,
         precondition_keys,
         aggregates,
@@ -773,38 +709,39 @@ fn load_action_aggregates<H: CellHost + ?Sized>(
     Ok(values)
 }
 
-/// Replace a projected expression operand with the complete authorized row
-/// used to construct the write, after verifying the slice observed the same version.
-fn restore_projected_patch_target<X>(
-    action: &ActionRoot,
+/// Replace a projected expression operand for the existing action target with
+/// the complete authorized row used to construct the write, after verifying
+/// the slice observed the same version and matching projected values.
+fn restore_projected_action_target<X>(
+    catalog: &TypeCatalog<'_>,
     facts: &mut FactSlice,
     action_target: &FactKey,
     target_state: &FactState,
 ) -> Result<(), ActionRefusal<X>> {
-    if matches!(
-        action.effect_program,
-        Some(ActionEffectProgram::UpsertInputObject {
-            write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
-            ..
-        })
-    ) && let Some(observed) = facts.get_mut(action_target)
-    {
-        if observed.version != target_state.version
-            || !observed
-                .values
-                .as_ref()
-                .zip(target_state.values.as_ref())
-                .is_some_and(|(projected, full)| {
-                    projected.iter().all(|(k, v)| full.get(k) == Some(v))
-                })
-        {
-            return Err(ActionRefusal::StalePreconditionRead {
-                key: action_target.clone(),
-                link: None,
-            });
-        }
-        observed.clone_from(target_state);
+    if !target_state.exists() {
+        return Ok(());
     }
+    let model = crate::CommitModel::new(catalog);
+    let target_identity = model.canonical(action_target);
+    let Some((_, observed)) = facts
+        .iter_mut()
+        .find(|(key, _)| model.canonical(key) == target_identity)
+    else {
+        return Ok(());
+    };
+    if observed.version != target_state.version
+        || !observed
+            .values
+            .as_ref()
+            .zip(target_state.values.as_ref())
+            .is_some_and(|(projected, full)| projected.iter().all(|(k, v)| full.get(k) == Some(v)))
+    {
+        return Err(ActionRefusal::StalePreconditionRead {
+            key: action_target.clone(),
+            link: None,
+        });
+    }
+    observed.clone_from(target_state);
     Ok(())
 }
 
@@ -1012,4 +949,4 @@ pub(super) fn authorize_slice_type<X>(
     Ok(())
 }
 
-pub(super) use super::preconditions::check_action_preconditions;
+pub(super) use super::preconditions::{PreconditionContext, check_action_preconditions};

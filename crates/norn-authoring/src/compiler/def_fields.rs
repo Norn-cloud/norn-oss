@@ -8,11 +8,29 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_snake_ident;
-use super::def_helpers::{DefinitionCompiler, OBJECT_TYPES};
+use super::def_helpers::{DefinitionCompiler, Members, OBJECT_TYPES};
 use super::schema::{MAX_SCHEMA_DEPTH, ProjectedProperty, PropertyProjection};
 use super::types::CompileError;
-use super::value_schema::ExpansionBudget;
-use super::value_types::{PropertyAdditivity, PropertyType, registry_value_type};
+use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
+use super::value_types::{
+    DecimalDenomination, DecimalType, EnumValue, PropertyAdditivity, PropertyType, UnitRef,
+    registry_value_type,
+};
+
+pub(super) const MEASURE_COLS: [&str; 4] = [
+    "unit_system",
+    "unit_code",
+    "unit_precision",
+    "amount_unscaled",
+];
+
+#[derive(Clone, Debug)]
+pub(super) struct MeasureSpec {
+    pub field_name: String,
+    pub system: String,
+    pub code: String,
+    pub precision: usize,
+}
 
 #[derive(Default)]
 pub(super) struct ObjectFields {
@@ -20,6 +38,7 @@ pub(super) struct ObjectFields {
     pub defaults: BTreeMap<String, Value>,
     pub marks: BTreeMap<String, Vec<String>>,
     pub links: Vec<Value>,
+    pub measure: Option<MeasureSpec>,
 }
 
 #[derive(Default)]
@@ -67,10 +86,55 @@ impl DefinitionCompiler<'_> {
                 result.links.push(json!({"id":name,"target":target_name,"cardinality":{"from":"many","to":"one","required":true}}));
                 continue;
             }
-            let schema = self.schemas.read(checker, base)?;
-            self.schemas.bounded(&schema, expansion)?;
-            let mut projection = self.schemas.property(&schema)?;
-            projection.nullable |= mods.optional;
+            let mut projection = if base.kind() == Kind::CallExpression
+                && self.call_id(checker, base).as_deref() == Some("@norn/authoring#Norn.measure")
+            {
+                if mods.optional {
+                    return Err(field_error(
+                        "Norn.measure cannot be optional; core.Measure requires non-null measure columns",
+                        field,
+                    ));
+                }
+                if result.measure.is_some() {
+                    return Err(field_error(
+                        "at most one Norn.measure field is supported per object",
+                        field,
+                    ));
+                }
+                if is_measure_col(name) {
+                    return Err(field_error(
+                        "Norn.measure field name collides with core.Measure properties",
+                        field,
+                    ));
+                }
+                let spec = self.read_measure_spec(checker, base, name)?;
+                let scale = u32::try_from(spec.precision).unwrap_or(0);
+                let unit = UnitRef {
+                    system: spec.system.clone(),
+                    code: spec.code.clone(),
+                };
+                result.measure = Some(spec);
+                PropertyProjection {
+                    prop_type: PropertyType::Decimal(Box::new(DecimalType {
+                        scale,
+                        denomination: DecimalDenomination {
+                            unit: Some(unit),
+                            currency_source: None,
+                            per_unit: None,
+                        },
+                        rounding: None,
+                        additivity: None,
+                        unit_source: Vec::new(),
+                    })),
+                    nullable: false,
+                }
+            } else {
+                let schema = self.schemas.read(checker, base)?;
+                self.schemas.bounded(&schema, expansion)?;
+                let mut proj = self.schemas.property(&schema)?;
+                proj.nullable |= mods.optional;
+                proj
+            };
             if let Some(aggregation) = mods.aggregation {
                 set_aggregation(&mut projection.prop_type, aggregation, field)?;
             }
@@ -94,10 +158,124 @@ impl DefinitionCompiler<'_> {
                 projection,
             });
         }
+        if result.measure.is_some() {
+            append_measure_properties(&mut result.projected, fields)?;
+        }
         validate_bindings(&result, fields)?;
         let result = Rc::new(result);
         self.fields.insert(fields, Rc::clone(&result));
         Ok(result)
+    }
+
+    pub(super) fn resolve_upsert_measure(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+        effect_json: Option<&Value>,
+        input_schema: &mut ObjectSchema,
+    ) -> Result<Option<MeasureSpec>, CompileError> {
+        let is_upsert = effect_json
+            .and_then(|v| v.get("kind"))
+            .and_then(Value::as_str)
+            == Some("upsert_input_object");
+        if !is_upsert {
+            return Ok(None);
+        }
+        let Some(effect_node) = members.get("effect") else {
+            return Ok(None);
+        };
+        let eff_members = self.record(checker, effect_node)?;
+        let Some(target_node) = eff_members.get("type") else {
+            return Ok(None);
+        };
+        let Ok((_, target_members)) =
+            self.referenced(checker, target_node, OBJECT_TYPES, "a Norn.type definition")
+        else {
+            return Ok(None);
+        };
+        let Some(measure) = self.object_measure(checker, expansion, &target_members)? else {
+            return Ok(None);
+        };
+        if !input_schema.properties.contains_key(&measure.field_name)
+            || input_schema
+                .required
+                .iter()
+                .any(|req| is_measure_col(req.as_str()))
+        {
+            return Ok(None);
+        }
+        apply_measure_action_input(&measure, input_schema, false);
+        Ok(Some(measure))
+    }
+
+    pub(super) fn object_measure(
+        &mut self,
+        checker: &mut Checker,
+        expansion: &mut ExpansionBudget,
+        members: &Members,
+    ) -> Result<Option<MeasureSpec>, CompileError> {
+        let Some(fields_node) = members.get("fields") else {
+            return Ok(None);
+        };
+        Ok(self
+            .object_fields(checker, expansion, fields_node)?
+            .measure
+            .clone())
+    }
+
+    fn read_measure_spec(
+        &self,
+        checker: &mut Checker,
+        call: P<Node>,
+        field_name: &str,
+    ) -> Result<MeasureSpec, CompileError> {
+        let [arg] = call.as_call_expression().arguments().nodes() else {
+            return Err(field_error(
+                "Norn.measure takes one spec object ({ system, code, precision })",
+                call,
+            ));
+        };
+        let keys = &["system", "code", "precision"];
+        let spec = self.closed_record(checker, *arg, keys, keys)?;
+        let sys_node = Self::member(&spec, "system", call)?;
+        let system = self.string(checker, sys_node)?;
+        if system != "ucum" && system != "qudt" {
+            return Err(field_error(
+                "Norn.measure system must be \"ucum\" or \"qudt\"",
+                sys_node,
+            ));
+        }
+        let code_node = Self::member(&spec, "code", call)?;
+        let code = self.string(checker, code_node)?;
+        if code.trim().is_empty() {
+            return Err(field_error(
+                "Norn.measure code must be a non-empty string",
+                code_node,
+            ));
+        }
+        let prec_node = self.deref(checker, Self::member(&spec, "precision", call)?)?;
+        let precision = if prec_node.kind() == Kind::NumericLiteral
+            && !prec_node.text().is_empty()
+            && prec_node.text().bytes().all(|b| b.is_ascii_digit())
+        {
+            prec_node.text().parse::<usize>().ok()
+        } else {
+            None
+        }
+        .filter(|&p| p <= 18)
+        .ok_or_else(|| {
+            field_error(
+                "Norn.measure precision must be an integer literal from 0 to 18",
+                prec_node,
+            )
+        })?;
+        Ok(MeasureSpec {
+            field_name: field_name.to_owned(),
+            system,
+            code,
+            precision,
+        })
     }
 
     fn field_modifiers(
@@ -190,6 +368,153 @@ impl DefinitionCompiler<'_> {
 
 pub(super) fn field_error(message: &str, node: P<Node>) -> CompileError {
     CompileError::new("NORN-FLOW-LITERAL", message, node)
+}
+
+fn is_measure_col(name: &str) -> bool {
+    matches!(
+        name,
+        "unit_system" | "unit_code" | "unit_precision" | "amount_unscaled"
+    )
+}
+
+fn append_measure_properties(
+    projected: &mut Vec<ProjectedProperty>,
+    at: P<Node>,
+) -> Result<(), CompileError> {
+    if projected.iter().any(|p| is_measure_col(&p.id)) {
+        return Err(field_error(
+            "Norn.measure expands core.Measure properties automatically; remove manual declarations",
+            at,
+        ));
+    }
+    projected.push(ProjectedProperty {
+        id: "unit_system".to_owned(),
+        projection: PropertyProjection {
+            prop_type: PropertyType::Enum {
+                values: vec![
+                    EnumValue {
+                        value: "ucum".to_owned(),
+                        description: None,
+                    },
+                    EnumValue {
+                        value: "qudt".to_owned(),
+                        description: None,
+                    },
+                ],
+            },
+            nullable: false,
+        },
+    });
+    projected.push(ProjectedProperty {
+        id: "unit_code".to_owned(),
+        projection: PropertyProjection {
+            prop_type: PropertyType::Text { format: None },
+            nullable: false,
+        },
+    });
+    projected.push(ProjectedProperty {
+        id: "unit_precision".to_owned(),
+        projection: PropertyProjection {
+            prop_type: PropertyType::Integer { additivity: None },
+            nullable: false,
+        },
+    });
+    projected.push(ProjectedProperty {
+        id: "amount_unscaled".to_owned(),
+        projection: PropertyProjection {
+            prop_type: PropertyType::Text { format: None },
+            nullable: false,
+        },
+    });
+    Ok(())
+}
+
+pub(super) fn apply_measure_entity_extras(
+    fields: &ObjectFields,
+    self_artifact_id: &str,
+    dependencies: &mut Vec<super::types::DependencyPin>,
+    obj_type: &mut serde_json::Map<String, Value>,
+) {
+    if fields.measure.is_none() {
+        return;
+    }
+    super::types::push_pin_if_absent(
+        dependencies,
+        Some(self_artifact_id),
+        super::types::DependencyPin {
+            artifact_id: "core.Measure.interface".to_owned(),
+            version: "0.1.0".to_owned(),
+            kind: Some("entity".to_owned()),
+        },
+    );
+    let impls = obj_type
+        .entry("implements".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(arr) = impls.as_array_mut()
+        && !arr.iter().any(|v| v.as_str() == Some("core.Measure"))
+    {
+        arr.push(Value::String("core.Measure".to_owned()));
+    }
+}
+
+pub(super) fn apply_measure_action_input(
+    measure: &MeasureSpec,
+    input: &mut ObjectSchema,
+    strip_required: bool,
+) {
+    if !input.properties.contains_key(&measure.field_name) {
+        return;
+    }
+    if strip_required {
+        input
+            .required
+            .retain(|name| !MEASURE_COLS.contains(&name.as_str()));
+    }
+    let defs: [(&str, ValueSchema); 4] = [
+        (
+            "unit_system",
+            ValueSchema::text_enum(vec!["ucum".to_owned(), "qudt".to_owned()]),
+        ),
+        ("unit_code", ValueSchema::text()),
+        ("unit_precision", ValueSchema::integer()),
+        ("amount_unscaled", ValueSchema::text()),
+    ];
+    for (col, schema) in defs {
+        if !input.properties.contains_key(col) {
+            input.properties.insert(col.to_owned(), schema);
+            input.property_order.push(col.to_owned());
+        }
+    }
+}
+
+pub(super) fn append_measure_derives(measure: &MeasureSpec, derives: &mut Vec<Value>) {
+    let escaped_code = measure.code.replace('\\', "\\\\").replace('\'', "\\'");
+    let entries: [(&str, String); 4] = [
+        ("unit_system", format!("'{}'", measure.system)),
+        ("unit_code", format!("'{escaped_code}'")),
+        ("unit_precision", measure.precision.to_string()),
+        (
+            "amount_unscaled",
+            super::def_ledger_post::decimal_to_unscaled(&measure.field_name, measure.precision),
+        ),
+    ];
+    let existing: BTreeMap<String, bool> = derives
+        .iter()
+        .filter_map(|d| {
+            d.get("field")
+                .and_then(Value::as_str)
+                .map(|s| (s.to_owned(), true))
+        })
+        .collect();
+    for (col, expr) in entries {
+        if !existing.contains_key(col) {
+            derives.push(json!({
+                "field": col,
+                "expression": expr,
+                "inputRequired": false,
+            }));
+        }
+    }
 }
 
 fn valid_default(projection: &PropertyProjection, value: &Value) -> bool {

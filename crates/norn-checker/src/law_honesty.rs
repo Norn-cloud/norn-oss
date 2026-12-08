@@ -5,6 +5,8 @@
 //! `norn check`, WASM consumers, and `CheckReceipt` projections never conflate
 //! "structurally admitted" with "enforced at commit" or "formally proved".
 
+use std::collections::BTreeMap;
+
 use crate::law_support::classify_law_support;
 use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR};
 use serde_json::{Map, Value, json};
@@ -129,6 +131,18 @@ pub fn classify_law(artifact_id: &str, law: &LawIR) -> LawReceiptEntry {
 /// explicitly as `DeclaredOnly` + `Unknown` rather than silently omitted.
 #[must_use]
 pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEntry> {
+    // norn-guard: allow-stub-boundary-arg
+    classify_law_honesty_with_evidence(artifacts, &BTreeMap::new())
+}
+
+/// Classifies every `Law` artifact envelope in `artifacts` in deterministic
+/// order by `(artifact_id, law_id)`, attaching verified proof statuses and
+/// evidence digests from `proofs`.
+#[must_use]
+pub fn classify_law_honesty_with_evidence(
+    artifacts: &[ArtifactEnvelope],
+    proofs: &BTreeMap<(String, String), (LawProofStatus, Option<String>)>,
+) -> Vec<LawReceiptEntry> {
     let mut entries = Vec::new();
     for artifact in artifacts {
         if artifact.kind() != ArtifactKind::Law {
@@ -137,7 +151,16 @@ pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEnt
         let decoded = serde_json::to_value(artifact.payload.to_json_value())
             .and_then(serde_json::from_value::<LawIR>);
         match decoded {
-            Ok(law) => entries.push(classify_law(&artifact.artifact_id, &law)),
+            Ok(law) => {
+                let mut entry = classify_law(&artifact.artifact_id, &law);
+                if let Some((proof, digest)) =
+                    proofs.get(&(entry.artifact_id.clone(), entry.law_id.clone()))
+                {
+                    entry.proof = *proof;
+                    entry.evidence_digest.clone_from(digest);
+                }
+                entries.push(entry);
+            }
             Err(error) => entries.push(LawReceiptEntry {
                 artifact_id: artifact.artifact_id.clone(),
                 law_id: artifact.name.clone(),

@@ -113,7 +113,15 @@ impl DefinitionCompiler<'_> {
         auto_interface: Option<&str>,
         members: &Members,
     ) -> Result<LoweredDef, CompileError> {
-        let base = self.type_base(checker, expansion, call, members)?;
+        let mut base = self.type_base(checker, expansion, call, members)?;
+        let self_artifact_id = format!("{}.entity", base.name);
+        self.append_entity_auto_deps(
+            checker,
+            members,
+            &self_artifact_id,
+            &base.projected,
+            &mut base.dependencies,
+        )?;
         let prop_ids: Vec<String> = base.projected.iter().map(|p| p.id.clone()).collect();
         let mut prop_markings = self.property_markings(checker, members, &prop_ids)?;
         let protected_ids =
@@ -155,6 +163,12 @@ impl DefinitionCompiler<'_> {
         )?;
         if let Some(fields) = &object_fields {
             super::def_object::merge_field_links(fields, &mut obj_type, call)?;
+            super::def_fields::apply_measure_entity_extras(
+                fields,
+                &self_artifact_id,
+                &mut base.dependencies,
+                &mut obj_type,
+            );
         }
         self.apply_object_states(checker, expansion, members, &mut obj_type)?;
         let extensions = self.build_object_extensions(checker, expansion, call, members)?;
@@ -465,7 +479,15 @@ impl DefinitionCompiler<'_> {
         options: &EnvelopeOptions,
     ) -> Result<LoweredDef, CompileError> {
         let members = self.meta(checker, call, INTERFACE_ALLOWED)?;
-        let base = self.type_base(checker, expansion, call, &members)?;
+        let mut base = self.type_base(checker, expansion, call, &members)?;
+        let self_artifact_id = format!("{}.interface", base.name);
+        self.append_interface_auto_deps(
+            checker,
+            &members,
+            &self_artifact_id,
+            &base.projected,
+            &mut base.dependencies,
+        )?;
         let prop_ids: Vec<String> = base.projected.iter().map(|p| p.id.clone()).collect();
         let prop_markings = self.property_markings(checker, &members, &prop_ids)?;
         let localized = self.localized(checker, &members)?;
@@ -964,25 +986,5 @@ impl DefinitionCompiler<'_> {
             labels: None,
             at: Some(self.at(call)),
         })
-    }
-
-    fn consumption_mode(
-        &mut self,
-        checker: &mut Checker,
-        members: &Members,
-    ) -> Result<Option<String>, CompileError> {
-        let Some(node) = members.get("consumption") else {
-            return Ok(None);
-        };
-        let mode = self.string(checker, node)?;
-        match mode.as_str() {
-            "unrestricted" => Ok(None),
-            "affine" | "linear" => Ok(Some(mode)),
-            _ => Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "consumption must be unrestricted, affine, or linear",
-                node,
-            )),
-        }
     }
 }

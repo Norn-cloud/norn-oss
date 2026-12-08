@@ -225,7 +225,7 @@
           {
             "artifactId": "core.analytics.Restatement.entity",
             "version": "0.1.0",
-            "digest": "fda4660c4f4fc87364c2c37efd2710b227434882ea2b4299d986d94d2294df55"
+            "digest": "40726288e75848d02150014166afbe91af2bc88ee45f5378dd86e3edacb256ad"
           },
           {
             "artifactId": "core.analytics.RestatementEvidence.interface",
@@ -235,17 +235,17 @@
           {
             "artifactId": "core.analytics.restatement.access.policy",
             "version": "0.1.0",
-            "digest": "8467e8946a0a6a40bc7d53e9bf4e4edf10e68de41977d6ed4b226d68181df8e3"
+            "digest": "71ea050c4274dc44cf2138a8f33d041e7720587dac03456dc75ea6955a6b80cc"
           },
           {
             "artifactId": "core.analytics.restatement.activate.action",
             "version": "0.1.0",
-            "digest": "c167bf8fbac6a1b1512769f0e51a99438be6360375939a42575d67af5394f9e1"
+            "digest": "411b2c37934a4591920833f3b7012309aaae486610e97798fc46641bfcb6b328"
           },
           {
             "artifactId": "core.analytics.restatement.approve.action",
             "version": "0.1.0",
-            "digest": "c9b6906d0daf80825a919b8aa2c0d3ccc7bbab3be08d9b94428820908187bc1a"
+            "digest": "cd6295e39fe75cc778986ff58e8eaae232bf827899f2a232e9192c5eb9fd1747"
           },
           {
             "artifactId": "core.analytics.restatement_policy.law",
@@ -260,7 +260,7 @@
           {
             "artifactId": "core.units",
             "version": "1.0.0",
-            "digest": "b3e25c00f7f722c9aca02f668a35628f77e5bc7b53b63f2794667ddecf68f0b7"
+            "digest": "3796fdecc9b8088f8fb118efd72b35f22af2fdee78649a085ca1435ce9f8da13"
           },
           {
             "artifactId": "core.value_types.entity",
@@ -311,7 +311,7 @@
         "laws": [
           "core.analytics.restatement_policy"
         ],
-        "digest": "d13c8a925a8d7860123d58808193d9b8c12dd5f866ff624ce97ed1f792e6597c"
+        "digest": "b18f323478072efd740879fa83a24f97bcceea6b1470a56c7d006f458390cad2"
       }
     }
   }

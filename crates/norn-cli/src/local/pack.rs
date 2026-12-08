@@ -245,9 +245,20 @@ fn load_base_layers_with_budget(
     let mut base_artifacts = Vec::new();
     let mut questions = Vec::new();
     let mut seen_base_ids = BTreeSet::new();
+    let mut loaded_foundation = false;
     let _base_stage = crate::cache::stage("base_compile");
     for base_path in base_paths {
-        let loaded = load_auto_pack_budgeted(&mut questions, base_path, scope, &mut budget)?;
+        let loaded = if crate::authoring::base_packs::is_foundation_alias(base_path) {
+            if loaded_foundation {
+                continue;
+            }
+            loaded_foundation = true;
+            let raw = crate::authoring::base_packs::FOUNDATION_ARTIFACTS_JSON;
+            charge_budget(&mut budget, raw.len(), Path::new("<foundation>"))?;
+            parse_raw_bundle_and_questions(&mut questions, raw, Path::new("<foundation>"))?
+        } else {
+            load_auto_pack_budgeted(&mut questions, base_path, scope, &mut budget)?
+        };
         for raw in loaded {
             let Some(id) = artifact_id_of(&raw) else {
                 return Err(PackLoadError::Io(format!(

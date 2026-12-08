@@ -217,6 +217,11 @@ fn classify_row_lowering(
             "a law that reads a link has no dataset semantics",
         );
     }
+    if !law.settings.is_empty() {
+        return LawRowLoweringSupport::ResiduePerRow(
+            "setting-bound predicate laws settle via per-row effective-dated parameter resolution",
+        );
+    }
     if !law.exceptions.is_empty() {
         return LawRowLoweringSupport::ResiduePerRow(
             "excepted predicate laws settle via per-row exception fold",
@@ -260,6 +265,11 @@ fn classify_proof(law: &LawIR, runtime: LawRuntimeSupport, reads_links: bool) ->
     if reads_links {
         return LawProofSupport::RuntimeOnly(
             "link-reading laws are outside single-object finite-state checks",
+        );
+    }
+    if !law.settings.is_empty() {
+        return LawProofSupport::RuntimeOnly(
+            "setting-bound laws are runtime-enforced; parameter values are effective-dated",
         );
     }
     match &law.response {

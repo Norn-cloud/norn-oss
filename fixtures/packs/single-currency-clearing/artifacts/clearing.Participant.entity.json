@@ -12,6 +12,12 @@
       "kind": "entity",
       "required": true,
       "version": "0.2.0"
+    },
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
     }
   ],
   "irVersion": "0.1",

@@ -244,11 +244,19 @@ fn adapt_entity(
 /// structurally isomorphic entities across different domains yield identical hashes.
 fn object_type_to_graph(def: &ObjectTypeDef) -> StructuralGraph {
     let mut g = StructuralGraph::default();
+    let mut sorted_ifaces: Vec<&str> = def
+        .implements
+        .iter()
+        .map(norn_ir::InterfaceName::as_str)
+        .collect();
+    sorted_ifaces.sort_unstable();
+    sorted_ifaces.dedup();
     let root = g.add_node(format!(
-        "entity:v2:imm={}:has_parent={}:iface_count={}",
+        "entity:v2:imm={}:role={:?}:has_parent={}:ifaces={}",
         def.immutable,
+        def.role,
         def.extends.is_some(),
-        def.implements.len()
+        sorted_ifaces.join(",")
     ));
     for prop in &def.properties {
         let ptype = serde_json::to_string(&prop.property_type).unwrap_or_default();

@@ -24,7 +24,7 @@ use crate::{
     privacy::{
         self, DisclosedObject, DisclosedObjectPage, DisclosedObjectQueryPage,
         DisclosedQueriedObject,
-        cell_disclosure::object_disclosed,
+        cell_disclosure::{object_disclosed, queried_row_disclosed},
         disclosure::{
             DisclosedListed, project_listed_row, project_object, project_object_page,
             project_object_query_page, project_queried_object,
@@ -731,6 +731,14 @@ fn scan_listed_where<E: SqlEngine>(
                 if index.is_none() {
                     scan.quarantined = scan.quarantined.saturating_add(1);
                 }
+            } else if !queried_row_disclosed(
+                host,
+                actor,
+                Some(&catalog),
+                markings.is_some(),
+                (&row.object_type, &row.id),
+            )? {
+                continue;
             } else {
                 let listed = project_listed_row(
                     host,
@@ -740,7 +748,7 @@ fn scan_listed_where<E: SqlEngine>(
                     markings.as_ref(),
                     row,
                 );
-                if object_query::matches(filter, values(&listed)) {
+                if object_query::matches(filter, listed.comparable_values()) {
                     scan.listed.push(listed);
                 }
             }
@@ -760,11 +768,6 @@ fn scan_listed_where<E: SqlEngine>(
             return Ok(scan);
         }
     }
-}
-
-/// The values a query may compare: none for a withheld row.
-const fn values(listed: &DisclosedListed) -> object_query::RowValues<'_> {
-    listed.comparable_values()
 }
 
 /// The 413 for a sort or filter over more visible rows than one scan reads.
@@ -871,7 +874,7 @@ pub fn get_object_query_within<E: SqlEngine>(
     if !query.sort.is_empty() {
         matched.sort_by_cached_key(|&listed| {
             (
-                object_query::sort_values(&query.sort, values(listed)),
+                object_query::sort_values(&query.sort, listed.comparable_values()),
                 listed.id(),
             )
         });
@@ -967,21 +970,20 @@ pub fn get_queried_object<E: SqlEngine>(
     let readable = permitted(host, access, &actor, &row, Values)
         && question_sources_permitted(host, access, &actor, &sources, Values);
     let (quarantined, catalog, markings) = locked(host, access, &mut start, |reader| {
-        if readable {
-            let catalog = host.marking_catalog(reader)?;
-            Ok((
-                reader
-                    .observation_is_quarantined(MAIN_WORLD, &row)
-                    .map_err(Refusal::host)?,
-                privacy::row_markings(reader, &catalog, &row)?,
-                Some(catalog),
-            ))
-            .map(|(held, markings, catalog)| (held, catalog, markings))
-        } else {
-            Ok((false, None, None))
+        if !readable {
+            return Ok((false, None, None));
         }
+        let catalog = host.marking_catalog(reader)?;
+        let held = reader
+            .observation_is_quarantined(MAIN_WORLD, &row)
+            .map_err(Refusal::host)?;
+        let markings = privacy::row_markings(reader, &catalog, &row)?;
+        Ok((held, Some(catalog), markings))
     })?;
-    if quarantined {
+    let key = (row.object_type.as_str(), row.id.as_str());
+    if quarantined
+        || !queried_row_disclosed(host, &actor, catalog.as_ref(), markings.is_some(), key)?
+    {
         return Err(not_found());
     }
     Ok(project_queried_object(

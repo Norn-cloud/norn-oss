@@ -1,0 +1,70 @@
+{
+  "ruleVersion": "2.0",
+  "ruleId": "document.review.decide",
+  "contract": "decide",
+  "scopeRequired": ["orgId"],
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["slice", "event"],
+    "properties": {
+      "slice": { "type": "object", "additionalProperties": false, "required": [], "properties": {} },
+      "event": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["document"],
+        "properties": { "document": { "type": "string" } }
+      }
+    }
+  },
+  "outputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["commands", "timers", "facts"],
+    "properties": {
+      "commands": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": [], "properties": {} } },
+      "timers": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": [], "properties": {} } },
+      "facts": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "objectType", "key", "property", "value"],
+          "properties": {
+            "op": { "type": "string", "enum": ["set"] },
+            "objectType": { "type": "string", "enum": ["document.Document"] },
+            "key": { "type": "string" },
+            "property": { "type": "string", "enum": ["reviewed"] },
+            "value": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  },
+  "graph": {
+    "contentType": "application/vnd.gorules.decision",
+    "nodes": [
+      { "id": "in", "name": "in", "type": "inputNode" },
+      {
+        "id": "decision",
+        "name": "decision",
+        "type": "decisionTableNode",
+        "content": {
+          "hitPolicy": "first",
+          "inputs": [{ "id": "condition", "name": "condition", "type": "expression" }],
+          "outputs": [
+            { "field": "facts", "id": "facts", "name": "facts" },
+            { "field": "commands", "id": "commands", "name": "commands" },
+            { "field": "timers", "id": "timers", "name": "timers" }
+          ],
+          "rules": [{ "_id": "row", "condition": "", "facts": "[]", "commands": "[]", "timers": "[]" }]
+        }
+      },
+      { "id": "out", "name": "out", "type": "outputNode" }
+    ],
+    "edges": [
+      { "id": "in", "sourceId": "in", "targetId": "decision", "type": "edge" },
+      { "id": "decision", "sourceId": "decision", "targetId": "out", "type": "edge" }
+    ]
+  }
+}

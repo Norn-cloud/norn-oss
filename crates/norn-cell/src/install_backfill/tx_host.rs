@@ -67,7 +67,12 @@ impl<S: SqlEngine> BackfillTxHost<'_, S> {
         }
         check_commit_identifiers(&commit)?;
         let (references, property_reads) = proof
-            .filter(|p| p.matches_governing_laws(self.step_laws))
+            .filter(|p| {
+                p.matches_governing_laws_and_settings(
+                    self.step_laws,
+                    self.model.setting_artifacts(),
+                )
+            })
             .map_or((&[][..], &[][..]), |p| {
                 (p.reference_reads(), p.property_reads())
             });
@@ -675,6 +680,15 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
         Ok(Some(reads))
     }
 
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        crate::link_lineage::fact_property_markings(&self.reader(), key, version, properties)
+    }
+
     fn commit(
         &mut self,
         commit: CellCommit<FactEvent, JsonObject, JsonObject>,
@@ -720,6 +734,25 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
             )));
         }
         self.commit_in_tx(commit, Some(proof), None, references.as_ref())
+    }
+
+    fn commit_action_with_quantity_mode(
+        &mut self,
+        commit: CellCommit<FactEvent, JsonObject, JsonObject>,
+        stamp: Option<norn_kernel::CreatorStampProof>,
+        references: Option<ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            norn_kernel::QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        if quantity.is_some() {
+            return Err(CommitError::Host(CellError::DefinitionMigrationRefused(
+                "migration backfill actions may not post quantity reservations".to_owned(),
+            )));
+        }
+        self.commit_in_tx(commit, stamp, None, references.as_ref())
     }
 
     fn commit_owned_rows(

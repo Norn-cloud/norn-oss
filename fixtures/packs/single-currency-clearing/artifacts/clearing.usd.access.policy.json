@@ -1,6 +1,37 @@
 {
   "artifactId": "clearing.usd.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "clearing.PaymentInstruction.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.LiquidityHold.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.ClearingEntry.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.Participant.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "clearing.LiquidityBook.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

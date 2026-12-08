@@ -563,9 +563,11 @@ impl ActionAuthorizer for Race<'_> {
     fn authorize_read(&self, _: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
-
     fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
+    }
+    fn reveals_marking(&self, _: &str, _: &str) -> bool {
+        true
     }
 }
 
@@ -689,10 +691,11 @@ fn visible(cell: &Host, key: &FactKey) -> TestResult<(u64, JsonObject)> {
     let reader = cell.store().read();
     let (ty, id) = (key.object_type.as_str(), key.key.as_str());
     let mut row = reader.object(MAIN_WORLD, ty, id)?.ok_or("visible row")?;
-    let occurrence = reader
+    let occ = reader
         .fact_occurrence_markings(MAIN_WORLD, ty, id, None)?
         .ok_or("markings")?;
-    assert_eq!(occurrence, std::collections::BTreeSet::new());
+    let expected: Vec<_> = (ty == "dst.Note").then_some(SECRET).into_iter().collect();
+    assert_eq!(occ.iter().map(String::as_str).collect::<Vec<_>>(), expected);
     let props = reader
         .effective_markings(MAIN_WORLD, ty, id, None)?
         .ok_or("properties")?;

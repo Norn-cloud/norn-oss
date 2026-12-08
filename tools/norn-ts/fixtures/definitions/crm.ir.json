@@ -142,7 +142,14 @@
   },
   {
     "artifactId": "crm.contact.upsert.action",
-    "dependencies": [],
+    "dependencies": [
+      {
+        "artifactId": "crm.Contact.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "0.1.0"
+      }
+    ],
     "irVersion": "0.1",
     "kind": "action",
     "lifecycle": "draft",
@@ -214,7 +221,14 @@
   },
   {
     "artifactId": "crm.contact.restore.action",
-    "dependencies": [],
+    "dependencies": [
+      {
+        "artifactId": "crm.Contact.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "0.1.0"
+      }
+    ],
     "irVersion": "0.1",
     "kind": "action",
     "lifecycle": "draft",
@@ -281,7 +295,20 @@
   },
   {
     "artifactId": "crm.contact.archive.action",
-    "dependencies": [],
+    "dependencies": [
+      {
+        "artifactId": "crm.Contact.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "0.1.0"
+      },
+      {
+        "artifactId": "crm.contact.restore.action",
+        "kind": "action",
+        "required": true,
+        "version": "0.1.0"
+      }
+    ],
     "irVersion": "0.1",
     "kind": "action",
     "lifecycle": "draft",
@@ -356,7 +383,14 @@
   },
   {
     "artifactId": "crm.contact.access.policy",
-    "dependencies": [],
+    "dependencies": [
+      {
+        "artifactId": "crm.Contact.entity",
+        "kind": "entity",
+        "required": true,
+        "version": "0.1.0"
+      }
+    ],
     "irVersion": "0.1",
     "kind": "policy",
     "lifecycle": "draft",

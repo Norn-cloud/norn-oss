@@ -127,6 +127,8 @@ impl DecisionTableNodeHandler {
     /// produce a boolean; the error aborts the table (strict errors; upstream treated
     /// both as a non-match).
     fn evaluate_cell(
+        ctx: &DecisionTableContext,
+        row_id: &str,
         input: &DecisionTableInputField,
         rule_value: &str,
         isolate: &mut Isolate,
@@ -141,8 +143,22 @@ impl DecisionTableNodeHandler {
         };
         match &input.field {
             None => {
+                let cell_key = format!("{row_id}:{}", input.id);
+                let binding = ctx
+                    .extensions
+                    .contracts
+                    .as_ref()
+                    .and_then(|contracts| contracts.expression(&ctx.id, &cell_key, rule_value));
+                isolate.set_meter(ctx.extensions.meter.as_ref().map(|meter| {
+                    if binding.as_ref().is_some_and(|b| b.exact) {
+                        meter.with_exact_arithmetic(None)
+                    } else {
+                        meter.clone()
+                    }
+                }));
+                let expr = binding.as_ref().map_or(rule_value, |b| b.source.as_str());
                 let result = isolate
-                    .run_standard(rule_value)
+                    .run_standard(expr)
                     .map_err(|err| error(rule_value, err.to_string()))?;
                 result.as_bool().ok_or_else(|| {
                     error(
@@ -152,6 +168,7 @@ impl DecisionTableNodeHandler {
                 })
             }
             Some(field) => {
+                isolate.set_meter(ctx.extensions.meter.clone());
                 isolate
                     .set_reference(field)
                     .map_err(|err| error(field, err.to_string()))?;
@@ -232,6 +249,7 @@ impl DecisionTableNodeHandler {
                 return Ok(false);
             }
         }
+        let row_id = rule.get("_id").map(Deref::deref).unwrap_or("");
         for input in ctx.node.inputs.iter() {
             let Some(rule_value) = rule.get(&input.id) else {
                 continue;
@@ -240,7 +258,7 @@ impl DecisionTableNodeHandler {
                 continue;
             }
 
-            let passed = Self::evaluate_cell(input, rule_value, isolate)?;
+            let passed = Self::evaluate_cell(ctx, row_id, input, rule_value, isolate)?;
             if !passed {
                 return Ok(false);
             }
@@ -251,11 +269,27 @@ impl DecisionTableNodeHandler {
     /// Norn: evaluates one output cell. A failure aborts the table (strict errors;
     /// upstream dropped the whole row result).
     fn evaluate_output(
+        ctx: &DecisionTableContext,
+        row_id: &str,
         output: &zen_types::decision::DecisionTableOutputField,
         rule_value: &str,
         isolate: &mut Isolate,
     ) -> Result<Variable, StrictEvaluationError> {
-        isolate.run_standard(rule_value).map_err(|err| {
+        let cell_key = format!("{row_id}:{}", output.id);
+        let binding = ctx
+            .extensions
+            .contracts
+            .as_ref()
+            .and_then(|contracts| contracts.expression(&ctx.id, &cell_key, rule_value));
+        isolate.set_meter(ctx.extensions.meter.as_ref().map(|meter| {
+            if binding.as_ref().is_some_and(|b| b.exact) {
+                meter.with_exact_arithmetic(None)
+            } else {
+                meter.clone()
+            }
+        }));
+        let expr = binding.as_ref().map_or(rule_value, |b| b.source.as_str());
+        isolate.run_standard(expr).map_err(|err| {
             StrictEvaluationError::new(
                 StrictErrorSite::DecisionTableOutput,
                 &output.id,
@@ -271,6 +305,7 @@ impl DecisionTableNodeHandler {
         isolate: &mut Isolate,
         include_scalars: bool,
     ) -> Result<Option<(Option<Variable>, Vec<(usize, Variable)>)>, StrictEvaluationError> {
+        let row_id = rule.get("_id").map(Deref::deref).unwrap_or("");
         let scalars = include_scalars.then(Variable::empty_object);
         let mut collects = Vec::new();
         for (column_idx, output) in ctx.node.outputs.iter().enumerate() {
@@ -285,7 +320,8 @@ impl DecisionTableNodeHandler {
                 continue;
             }
 
-            let value = Self::evaluate_output(output, rule_value, isolate)?.deep_clone();
+            let value =
+                Self::evaluate_output(ctx, row_id, output, rule_value, isolate)?.deep_clone();
             if collect {
                 collects.push((column_idx, value));
             } else if let Some(scalars) = &scalars {
@@ -358,6 +394,7 @@ impl DecisionTableNodeHandler {
             return Ok(None);
         }
 
+        let row_id = rule.get("_id").map(Deref::deref).unwrap_or("");
         let outputs = Variable::empty_object();
         for output in ctx.node.outputs.iter() {
             let (path, _) = output.write_path();
@@ -371,7 +408,7 @@ impl DecisionTableNodeHandler {
                 continue;
             }
 
-            let res = Self::evaluate_output(output, rule_value, isolate)?;
+            let res = Self::evaluate_output(ctx, row_id, output, rule_value, isolate)?;
             outputs.dot_insert(path, res.deep_clone());
         }
 

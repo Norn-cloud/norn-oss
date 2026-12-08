@@ -1,0 +1,193 @@
+//! Ring-1 proof discharge orchestration for `norn check` and `norn check --prove`.
+//!
+//! Runs Ring-0 pure-Rust proof discharge by default (via the context-aware
+//! checker ABI), and when `--prove` is passed and `z3` is available on `PATH`,
+//! also runs SMT translation-preservation proofs and Z3-driven agreement to
+//! upgrade laws to `CheckedProof` / `Grade::Proved` without ever mutating
+//! `CheckReceipt` or `receiptSha256`.
+
+use std::collections::BTreeSet;
+
+use norn_api::kernel_set::proof;
+use norn_ir::verification::translation::TranslationStatus;
+use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use serde_json::Value;
+
+use crate::explain_support::LawHonestyEntry;
+
+struct Z3AgreementSolver;
+
+impl proof::Solver for Z3AgreementSolver {
+    fn run(&mut self, script: &str) -> Result<String, String> {
+        crate::verify::z3_script(script)
+    }
+}
+
+/// Load the `GRADE-1` sidecar and `LAW-HONESTY-1` entries for a `norn check`
+/// report, applying full context (`base`, `registry`, `tenant`), Ring-0 proof
+/// discharge, and optional external Z3 `--prove` upgrades.
+pub(crate) fn load_grades_and_honesty(
+    artifacts_json: &str,
+    context_json: &str,
+    report_json: &str,
+    prove: bool,
+) -> (Option<Value>, Option<Vec<LawHonestyEntry>>) {
+    if !prove || !crate::verify::z3_available() {
+        let grades =
+            crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
+        let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
+            artifacts_json,
+            context_json,
+        );
+        return (grades, honesty);
+    }
+
+    if let Some(pair) = load_with_z3(artifacts_json, context_json, report_json) {
+        return pair;
+    }
+    let grades = crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
+    let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
+        artifacts_json,
+        context_json,
+    );
+    (grades, honesty)
+}
+
+fn load_with_z3(
+    artifacts_json: &str,
+    context_json: &str,
+    report_json: &str,
+) -> Option<(Option<Value>, Option<Vec<LawHonestyEntry>>)> {
+    let report: Value = serde_json::from_str(report_json).ok()?;
+    let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
+    let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(artifacts_json).ok()?;
+    let (base, base_json, registry) = parse_context_parts(context_json)?;
+
+    let mut solver = Z3AgreementSolver;
+    let mut proof_report = if admitted {
+        proof::prove_admitted_artifact_set(&envelopes, &base, &registry, Some(&mut solver))
+    } else {
+        proof::ProofReport::default()
+    };
+
+    if admitted {
+        upgrade_translation_proofs_with_z3(
+            artifacts_json,
+            &base_json,
+            &registry,
+            &envelopes,
+            &mut proof_report,
+        );
+    }
+
+    let honesty_entries: Vec<LawHonestyEntry> =
+        proof::classify_law_honesty_with_evidence(&envelopes, &proof_report.laws)
+            .into_iter()
+            .map(|entry| LawHonestyEntry {
+                artifact_id: entry.artifact_id,
+                law_id: entry.law_id,
+                enforcement: entry.enforcement.as_str().to_owned(),
+                proof: entry.proof.as_str().to_owned(),
+                evidence_digest: entry.evidence_digest,
+                reason: entry.reason,
+                grade: None,
+            })
+            .collect();
+
+    let grades_sidecar = build_sidecar_with_solver(
+        &report,
+        &envelopes,
+        &base,
+        &registry,
+        &proof_report.evidence,
+        admitted,
+        &mut solver,
+    );
+
+    Some((grades_sidecar, Some(honesty_entries)))
+}
+
+fn parse_context_parts(
+    context_json: &str,
+) -> Option<(Vec<ArtifactEnvelope>, String, BTreeSet<PropertyTypeName>)> {
+    let context: Value = serde_json::from_str(context_json).ok()?;
+    let base_value = context
+        .get("base")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let base_json = serde_json::to_string(&base_value).ok()?;
+    let base: Vec<ArtifactEnvelope> = serde_json::from_value(base_value).ok()?;
+    let registry: BTreeSet<PropertyTypeName> = context
+        .get("registry")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    Some((base, base_json, registry))
+}
+
+fn upgrade_translation_proofs_with_z3(
+    artifacts_json: &str,
+    base_json: &str,
+    registry: &BTreeSet<PropertyTypeName>,
+    envelopes: &[ArtifactEnvelope],
+    proof_report: &mut proof::ProofReport,
+) {
+    let Ok(batch) = proof::translation_with_diagnostics(artifacts_json, base_json, registry) else {
+        return;
+    };
+    let challenge_sha = batch.challenge.sha256().to_owned();
+    for (law_artifact_id, goal) in batch.goals {
+        let Ok(queries) = goal else {
+            continue;
+        };
+        let status = proof::classify(
+            crate::verify::answer_smt(&queries.preservation),
+            crate::verify::answer_smt(&queries.non_vacuity),
+        );
+        if matches!(status, TranslationStatus::ProvedUnderAssumptions { .. })
+            && let Some(law_id) = law_id_for_artifact(envelopes, &law_artifact_id)
+        {
+            proof_report.record_law_proof(
+                &law_artifact_id,
+                &law_id,
+                proof::LawProofStatus::CheckedProof,
+                Some(challenge_sha.clone()),
+            );
+        }
+    }
+}
+
+fn law_id_for_artifact(envelopes: &[ArtifactEnvelope], artifact_id: &str) -> Option<String> {
+    let artifact = envelopes
+        .iter()
+        .find(|item| item.artifact_id == artifact_id)?;
+    let value = serde_json::to_value(artifact.payload.to_json_value()).ok()?;
+    value.get("id").and_then(Value::as_str).map(str::to_owned)
+}
+
+fn build_sidecar_with_solver(
+    report: &Value,
+    envelopes: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+    evidence: &[proof::Evidence],
+    admitted: bool,
+    solver: &mut dyn proof::Solver,
+) -> Option<Value> {
+    let receipt = report.get("receiptSha256").and_then(Value::as_str)?;
+    let raw_pins = report
+        .pointer("/receipt/artifactSet/artifacts")
+        .and_then(Value::as_array)?;
+    let mut pins = Vec::with_capacity(raw_pins.len());
+    for entry in raw_pins {
+        let field = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        pins.push(proof::ArtifactRef {
+            artifact_id: field("artifactId")?,
+            version: field("version")?,
+            sha256: field("sha256")?,
+        });
+    }
+    let grading =
+        proof::grade_rules_with_solver(envelopes, base, registry, evidence, admitted, Some(solver));
+    proof::sidecar(&grading, receipt, &pins).ok()
+}

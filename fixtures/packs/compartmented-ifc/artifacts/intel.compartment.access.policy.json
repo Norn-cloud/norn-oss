@@ -1,6 +1,19 @@
 {
   "artifactId": "intel.compartment.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "intel.Dossier.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "intel.Dispatch.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

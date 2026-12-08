@@ -1,6 +1,13 @@
 {
   "artifactId": "messaging.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "messaging.ApprovalReply.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

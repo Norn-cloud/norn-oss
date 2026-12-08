@@ -7,6 +7,7 @@ mod cell_ops;
 mod cell_render;
 mod cell_source;
 mod check_grades;
+mod check_prove;
 mod check_render;
 #[cfg(test)]
 mod cli_contract;
@@ -60,7 +61,16 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     pub(crate) strict_anchoring: bool,
     #[command(flatten)]
+    pub(crate) proof: CheckProofArgs,
+    #[command(flatten)]
     pub(crate) output: CheckOutputArgs,
+}
+
+#[derive(Debug, Args, Default)]
+pub(crate) struct CheckProofArgs {
+    /// Run full SMT proof discharge (using `z3` when available on `PATH`) in addition to Ring-0 provers.
+    #[arg(long)]
+    pub(crate) prove: bool,
 }
 
 #[derive(Debug, Args, Default)]
@@ -111,9 +121,11 @@ pub(crate) struct CheckArtifactArgs {
     /// Checker context JSON (registry, base and tenant layers); optional when `--org`/`--env` or `norn.json` scope is known.
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
-    /// Repeatable base pack path (artifact JSON file, JSON artifact directory, or `.ts` authoring source) merged into `context.base`.
+    /// Repeatable base pack path (artifact JSON file, JSON artifact directory, `.ts` authoring source, or `std`/`foundation`) merged into `context.base`.
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: authoring::base_packs::FoundationArgs,
     /// Refuse artifact sets with unwaived non-trivial `STRUCT-FP-1` duplicate Objects.
     #[arg(long)]
     pub(crate) forbid_structural_duplicates: bool,
@@ -353,6 +365,10 @@ fn run_check_args_with_boundary(
         .into();
     }
     let policy = red_team::CheckPolicy::from(args);
+    let effective_base = authoring::base_packs::expand_foundation_base(
+        args.artifact_input.foundation.foundation,
+        &args.artifact_input.base,
+    );
     if let Some(source_path) = &args.source_input.source {
         if args.artifact_input.artifacts.is_some() {
             return authoring::CommandOutput::usage_or_io_error(
@@ -364,7 +380,7 @@ fn run_check_args_with_boundary(
             &authoring::CheckSourceRequest {
                 source: source_path,
                 context: args.artifact_input.context.as_deref(),
-                base: &args.artifact_input.base,
+                base: &effective_base,
                 scope: crate::authoring::ExplicitScope {
                     org: args.scope.org.as_deref(),
                     env: args.scope.env.as_deref(),
@@ -396,7 +412,7 @@ fn run_check_args_with_boundary(
             &authoring::CheckArtifactsRequest {
                 artifacts: artifacts_path,
                 context: args.artifact_input.context.as_deref(),
-                base: &args.artifact_input.base,
+                base: &effective_base,
                 scope: crate::authoring::ExplicitScope {
                     org: args.scope.org.as_deref(),
                     env: args.scope.env.as_deref(),

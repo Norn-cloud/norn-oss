@@ -29,7 +29,7 @@ fn inline_layout(mut a: Value) -> Value {
     let vp: Value = serde_json::from_str(r#"{"x":12.5,"y":-4,"zoom":1.25}"#).expect("vp");
     let g = a
         .pointer_mut("/payload/graph")
-        .expect("graph")
+        .expect("g")
         .as_object_mut()
         .expect("obj");
     g.insert("viewport".into(), vp);
@@ -37,8 +37,10 @@ fn inline_layout(mut a: Value) -> Value {
         ("nodes", "description", "editor-only node description"),
         ("edges", "targetHandle", "editor-target"),
     ] {
-        let obj = g[arr][0].as_object_mut().expect(arr);
-        obj.insert(k.into(), Value::String(v.into()));
+        g[arr][0]
+            .as_object_mut()
+            .expect(arr)
+            .insert(k.into(), Value::String(v.into()));
     }
     a
 }
@@ -165,21 +167,23 @@ fn check_matches_the_checker_called_directly() {
         let fsm = fsm_v
             .as_object()
             .map(|_| serde_json::from_value(fsm_v.clone()).expect("fsm"));
-        let cand = norn_ir::runtime::encode(&artifacts).expect("fixture");
-        let inst = norn_ir::runtime::encode(&base).expect("fixture");
+        let (cand, inst) = (
+            norn_ir::runtime::encode(&artifacts).expect("fixture"),
+            norn_ir::runtime::encode(&base).expect("fixture"),
+        );
         let srcs = norn_checker::receipt::ReceiptSources::new(
             cand.as_array().expect("fixture"),
             inst.as_array().expect("fixture"),
         )
         .expect("fixture");
-        let registry = BTreeSet::new();
+        let reg = BTreeSet::new();
         let ctx = EntityArtifactSetContext {
-            registry: &registry,
+            registry: &reg,
             base: &base,
             tenant,
         };
-        let limits = ResourceLimitProfile::norn_limits_v1();
-        let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &limits, fsm.as_ref())
+        let lim = ResourceLimitProfile::norn_limits_v1();
+        let direct = check_artifact_set_with_flow_source_map(&srcs, &ctx, &lim, fsm.as_ref())
             .expect("receipt");
         let out = run(&c);
         let abi: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{out}: {e}"));
@@ -188,5 +192,18 @@ fn check_matches_the_checker_called_directly() {
         assert_eq!(abi["diagnostics"].to_string(), diag, "{name}: diagnostics");
         assert_eq!(abi["receipt"].to_string(), rcpt, "{name}: receipt");
         assert_eq!(abi["admitted"], direct.receipt.admitted, "{name}: admitted");
+    }
+    let base = read("fixtures/law-ir/entities.json");
+    let laws = read("fixtures/law-ir/laws.json");
+    let pv = |s: String| serde_json::from_str::<Value>(&s).expect("json");
+    for t in ["", r#","tenant":{"tenantId":"t1","namespace":"acme"}"#] {
+        let ctx = format!(r#"{{"base":{base}{t}}}"#);
+        let obs = pv(w::analyze_obligations_json(&laws, &ctx).expect("obs"));
+        let hon = pv(w::law_honesty_with_context_json(&laws, &ctx).expect("hon"));
+        let arr = hon.as_array().expect("entries");
+        let chk = w::check_artifact_set_json(&laws, &ctx).expect("chk");
+        let side = pv(w::grades_sidecar_with_context_json(&laws, &ctx, &chk).expect("side"));
+        assert!(obs["format"].is_string() && side["format"].is_string());
+        assert!(!arr.is_empty() && arr.iter().all(|e| e["proof"] != "unknown"));
     }
 }

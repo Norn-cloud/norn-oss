@@ -18,7 +18,10 @@ export const Invoice = E.objectType({
   title: "Invoice",
   version: "0.1.0",
   description: "An invoice for an exact amount.",
-  dependencies: [{ artifactId: "core.units", version: "1.0.0", kind: "entity" }],
+  dependencies: [
+    { artifactId: "core.units", version: "1.0.0", kind: "entity" },
+    { artifactId: "billing.Billable.interface", version: "0.1.0", kind: "entity" },
+  ],
   implements: [Billable],
   properties: [
     E.property("number", E.text()),

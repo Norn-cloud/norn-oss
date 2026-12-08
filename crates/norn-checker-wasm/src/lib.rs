@@ -33,7 +33,7 @@ mod analysis;
 pub use analysis::{
     analyze_anchoring_json, analyze_ontology_lint_json, analyze_red_team_json,
     analyze_structural_json, analyze_structural_with_context_json, explain_code_json,
-    law_honesty_json, ripple_effects_json,
+    law_honesty_json, law_honesty_with_context_json, ripple_effects_json,
 };
 #[cfg(feature = "checker")]
 mod checker;
@@ -42,7 +42,10 @@ mod grades;
 #[cfg(feature = "checker")]
 pub use checker::*;
 #[cfg(feature = "checker")]
-pub use grades::{grades_sidecar_json, rule_grades_json};
+pub use grades::{
+    grades_sidecar_json, grades_sidecar_with_context_json, rule_grades_json,
+    rule_grades_with_context_json,
+};
 #[cfg(feature = "checker")]
 mod obligations;
 #[cfg(feature = "checker")]

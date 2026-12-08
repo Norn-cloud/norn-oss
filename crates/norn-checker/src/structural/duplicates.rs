@@ -8,7 +8,9 @@
 //! `>= 4` structural members), and `--base` duplicates are surfaced in
 //! `nonTrivialDuplicates` with fail-closed `distinctFrom` waiver resolution.
 
-use norn_ir::{ObjectTypeDef, Property, PropertyType};
+use std::collections::BTreeSet;
+
+use norn_ir::{ConceptRole, InterfaceName, ObjectTypeDef, Property, PropertyType};
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::entity;
@@ -245,6 +247,20 @@ fn collect_near_duplicates(
     }
 }
 
+fn same_object_contract(candidate: &ObjectTypeDef, base: &ObjectTypeDef) -> bool {
+    let candidate_role = candidate.role.unwrap_or(ConceptRole::Thing);
+    let base_role = base.role.unwrap_or(ConceptRole::Thing);
+    let candidate_ifaces: BTreeSet<&str> = candidate
+        .implements
+        .iter()
+        .map(InterfaceName::as_str)
+        .collect();
+    let base_ifaces: BTreeSet<&str> = base.implements.iter().map(InterfaceName::as_str).collect();
+    candidate.immutable == base.immutable
+        && candidate_role == base_role
+        && candidate_ifaces == base_ifaces
+}
+
 fn collect_base_duplicates(
     candidate: &StructuralIndex,
     base: &StructuralIndex,
@@ -268,22 +284,20 @@ fn collect_base_duplicates(
             continue;
         }
         let is_exact = matched.similarity_bps == EXACT_SIMILARITY_BPS;
-        let is_high_coverage = matched.base_coverage_bps >= NON_TRIVIAL_NEAR_DUPLICATE_BPS
-            && structural_member_count(base_def) >= NON_TRIVIAL_MIN_MEMBERS;
-        if !is_exact && !is_high_coverage {
+        let is_high_similarity = matched.similarity_bps >= NON_TRIVIAL_NEAR_DUPLICATE_BPS
+            && matched.base_coverage_bps >= NON_TRIVIAL_NEAR_DUPLICATE_BPS
+            && structural_member_count(candidate_def) >= NON_TRIVIAL_MIN_MEMBERS
+            && structural_member_count(base_def) >= NON_TRIVIAL_MIN_MEMBERS
+            && same_object_contract(candidate_def, base_def);
+        if !is_exact && !is_high_similarity {
             continue;
         }
         let waiver_reason = waiver_for(candidate_def, base_def.name.as_str());
-        let similarity_bps = if is_exact {
-            EXACT_SIMILARITY_BPS
-        } else {
-            matched.base_coverage_bps
-        };
         findings.push(NonTrivialDuplicate {
             kind: NonTrivialDuplicateKind::BaseDuplicate,
             left_id: matched.candidate_id.clone(),
             right_id: matched.base_id.clone(),
-            similarity_bps,
+            similarity_bps: matched.similarity_bps,
             waived: waiver_reason.is_some(),
             waiver_reason,
             suggestion: format!(

@@ -17,9 +17,7 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-
-//! JDM fixture coverage for admitted nodes, strict errors, and admission
-//! refusals, plus the Lean hit-policy cases run against the real evaluator.
+//! JDM fixture coverage and Lean hit-policy cases against the real evaluator.
 
 use std::path::Path;
 
@@ -35,8 +33,7 @@ fn zen_admitted_node_corpus() {
         .collect();
     paths.sort();
     assert!(paths.len() >= 12, "corpus shrank: {paths:?}");
-    let mut failures = Vec::new();
-    let mut checked = 0;
+    let (mut failures, mut checked) = (Vec::new(), 0);
     for path in &paths {
         checked += check_fixture(path, &mut failures);
     }
@@ -63,9 +60,15 @@ fn lean_l1_hit_policy_corpus_matches_real_evaluator() {
         let mut fixture = original.clone();
         let nodes = fixture["rule"]["graph"]["nodes"].as_array_mut().unwrap();
         let table = &mut nodes[1]["content"];
-        table["hitPolicy"] = serde_json::json!(fields[1]);
-        table["outputPath"] = serde_json::json!("hit");
-        table["inputs"][0]["field"] = serde_json::json!("slice.amount");
+        (
+            table["hitPolicy"],
+            table["outputPath"],
+            table["inputs"][0]["field"],
+        ) = (
+            serde_json::json!(fields[1]),
+            serde_json::json!("hit"),
+            serde_json::json!("slice.amount"),
+        );
         table["rules"] = serde_json::json!([
             {"_id":"negative", "c_over":"<= 0", "o_decision":"'-1'"},
             {"_id":"always", "c_over":"", "o_decision":"'1'"},
@@ -86,8 +89,8 @@ fn lean_l1_hit_policy_corpus_matches_real_evaluator() {
         )
         .unwrap();
         let actual = serde_json::to_value(evaluated.output).unwrap();
-        let includes = |source| {
-            norn_expr::UnaryTest::compile(source)
+        let includes = |s| {
+            norn_expr::UnaryTest::compile(s)
                 .unwrap()
                 .evaluate(
                     &norn_expr::Value::Null,
@@ -100,7 +103,7 @@ fn lean_l1_hit_policy_corpus_matches_real_evaluator() {
         assert_eq!(includes("> 0"), amount > 0);
         let expected: Vec<_> = fields[3]
             .split(',')
-            .map(|value| serde_json::json!({"actionId":value}))
+            .map(|v| serde_json::json!({"actionId":v}))
             .collect();
         assert_eq!(actual["commands"], serde_json::json!(expected), "{line}");
         assert_eq!(actual["facts"], serde_json::json!([]));

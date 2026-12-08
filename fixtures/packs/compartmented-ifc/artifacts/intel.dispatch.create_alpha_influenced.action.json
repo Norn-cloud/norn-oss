@@ -1,6 +1,25 @@
 {
   "artifactId": "intel.dispatch.create_alpha_influenced.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "intel.Dossier.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "intel.Dispatch.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "intel.compartment.access.policy",
+      "kind": "policy",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

@@ -24,59 +24,32 @@ fn key() -> ScopeKey {
     }
 }
 
-fn provenance() -> Value {
-    json!({ "source": "authoring_sdk", "sourcePath": "src/reads_tests.rs" })
-}
-
 fn scope_json() -> Value {
     json!({ "orgId": "org_a", "environmentId": "prod" })
 }
 
 /// A synthetic till shift: who counted it and the amount expected.
 pub(crate) fn till_entity() -> Value {
-    json!({
-        "artifactId": "hr.CashTillShift.entity", "dependencies": [], "irVersion": "0.1",
-        "kind": "entity", "lifecycle": "active", "name": "Cash till shift", "namespace": "hr",
-        "payload": { "entityVersion": "2.0", "objectType": {
-            "name": TILL, "identity": [{ "name": "primary", "properties": ["id"] }],
-            "properties": [
-                { "id": "id", "type": { "kind": "text" } },
-                { "id": "cashier_id", "type": { "kind": "text" } },
-                { "id": "expected", "type": { "kind": "integer" } }
-            ]
-        }},
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+    json!({"artifactId":"hr.CashTillShift.entity","dependencies":[],"irVersion":"0.1","kind":"entity","lifecycle":"active","name":"Cash till shift","namespace":"hr","payload":{"entityVersion":"2.0","objectType":{"name":TILL,"identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"cashier_id","type":{"kind":"text"}},{"id":"expected","type":{"kind":"integer"}}]}},"provenance":{"source":"authoring_sdk","sourcePath":"src/reads_tests.rs"},"scope":scope_json(),"version":"1.0.0"})
 }
 
 /// A policy artifact of `rules` and `generic` rules.
 pub(crate) fn policy(id: &str, rules: &Value, generic: &Value) -> Value {
-    json!({
-        "artifactId": id, "dependencies": [], "irVersion": "0.1", "kind": "policy",
-        "lifecycle": "active", "name": "till access", "namespace": "hr",
-        "payload": { "accessVersion": "0.1", "policyId": id.trim_end_matches(".policy"), "rules": rules, "genericRules": generic },
-        "provenance": provenance(), "scope": scope_json(), "version": "1.0.0"
-    })
+    json!({"artifactId":id,"dependencies":[],"irVersion":"0.1","kind":"policy","lifecycle":"active","name":"till access","namespace":"hr","payload":{"accessVersion":"0.1","policyId":id.trim_end_matches(".policy"),"rules":rules,"genericRules":generic},"provenance":{"source":"authoring_sdk","sourcePath":"src/reads_tests.rs"},"scope":scope_json(),"version":"1.0.0"})
 }
 
 /// One `norn.read` rule on the till over `all_of`.
 pub(crate) fn read_rule(rule_id: &str, all_of: &Value) -> Value {
-    json!({ "ruleId": rule_id, "actions": ["norn.read"], "resourceType": TILL, "scope": { "dimensions": ["org", "environment"] }, "allOf": all_of })
+    json!({"ruleId":rule_id,"actions":["norn.read"],"resourceType":TILL,"scope":{"dimensions":["org","environment"]},"allOf":all_of})
 }
 
 /// The till's declared reads: a store manager reads every shift, a cashier only their own.
 pub(crate) fn till_rules() -> Value {
     json!([
-        read_rule(
-            "manager",
-            &json!([{ "role": { "anyOf": ["store_manager"] } }])
-        ),
+        read_rule("manager", &json!([{"role":{"anyOf":["store_manager"]}}])),
         read_rule(
             "own_shift",
-            &json!([
-                { "role": { "anyOf": ["cashier"] } },
-                { "resource": { "name": "cashier_id", "op": "eq", "value": { "principalAttribute": "id" } } }
-            ])
+            &json!([{"role":{"anyOf":["cashier"]}},{"resource":{"name":"cashier_id","op":"eq","value":{"principalAttribute":"id"}}}])
         )
     ])
 }
@@ -87,22 +60,21 @@ fn compiled(artifacts: &[Value]) -> Result<DeclaredReads, String> {
 
 fn caller(subject: &str, roles: &[&str]) -> Caller {
     Caller {
-        subject_id: subject.to_owned(),
-        roles: roles.iter().map(|role| (*role).to_owned()).collect(),
+        subject_id: subject.into(),
+        roles: roles.iter().map(|r| (*r).into()).collect(),
         actor_kind: "user",
         role_table: "test",
-        accountable_person: Some(subject.to_owned()),
-        attributes: std::collections::BTreeMap::new(),
+        accountable_person: Some(subject.into()),
+        attributes: BTreeMap::new(),
     }
 }
 
 fn shift(cashier: &str) -> BTreeMap<String, AttrValue> {
-    let values = RuntimeObject::from([
-        ("id".to_owned(), RuntimeValue::from("shift-1")),
-        ("cashier_id".to_owned(), RuntimeValue::from(cashier)),
-        ("expected".to_owned(), RuntimeValue::from("12345")),
-    ]);
-    row_attributes(&values)
+    row_attributes(&RuntimeObject::from([
+        ("id".into(), RuntimeValue::from("shift-1")),
+        ("cashier_id".into(), RuntimeValue::from(cashier)),
+        ("expected".into(), RuntimeValue::from("12345")),
+    ]))
 }
 
 fn decide(reads: &DeclaredReads, who: &Caller, capability: &str, stage: ReadStage<'_>) -> bool {
@@ -136,13 +108,7 @@ fn row_values_carry_scalars_and_the_row_marker() {
 /// for nobody.
 #[test]
 fn generic_entitlement_rules_govern_every_business_type_and_deny() -> TestResult {
-    let generic = json!([{
-        "ruleId": "entitlement.owner_only",
-        "target": { "kind": "allAdmittedObjectTypes" },
-        "actions": { "kind": "allAdmittedActions" },
-        "scope": { "dimensions": ["org"] },
-        "allOf": [{ "entitlement": { "kind": "ownerOnly" } }]
-    }]);
+    let generic = json!([{"ruleId":"entitlement.owner_only","target":{"kind":"allAdmittedObjectTypes"},"actions":{"kind":"allAdmittedActions"},"scope":{"dimensions":["org"]},"allOf":[{"entitlement":{"kind":"ownerOnly"}}]}]);
     let reads = compiled(&[
         till_entity(),
         policy("hr.entitlements.policy", &json!([]), &generic),
@@ -182,15 +148,15 @@ fn a_row_request_is_never_decided_as_its_collection() -> TestResult {
         ("hr.till_variance", super::collection_attributes(), true),
         ("shift-9", both, false),
     ] {
-        let mut request = crate::actions::collection_access_key(
+        let mut req = crate::actions::collection_access_key(
             &key(),
             &cashier.subject_id,
             ReadCapability::Values,
             TILL,
         );
-        request.resource_mut().id = id.to_owned();
-        request.resource_mut().attributes = attributes;
-        assert!(reads.permits_request(&cashier, &request) == allowed, "{id}");
+        req.resource_mut().id = id.to_owned();
+        req.resource_mut().attributes = attributes;
+        assert!(reads.permits_request(&cashier, &req) == allowed, "{id}");
     }
     Ok(())
 }
@@ -218,13 +184,12 @@ fn custom_principal_attributes_scope_declared_reads() -> TestResult {
         .attributes
         .insert("branch_code".into(), AttrValue::String("north".into()));
     let mut multi = caller("user:mgr-r", &["regional_manager"]);
-    multi.attributes.insert(
-        "branch_codes".into(),
-        AttrValue::Set(vec![
-            AttrValue::String("north".into()),
-            AttrValue::String("east".into()),
-        ]),
-    );
+    let codes = ["north", "east"]
+        .map(|s| AttrValue::String(s.into()))
+        .to_vec();
+    multi
+        .attributes
+        .insert("branch_codes".into(), AttrValue::Set(codes));
     let unclaimed = caller("user:mgr-none", &["branch_manager"]);
     for (label, who, branch, allowed) in [
         ("eq match", &north, "north", true),
@@ -287,19 +252,26 @@ mod parity {
 
     #[test]
     fn local_and_hosted_read_policy_matrix() -> TestResult {
-        let docs = include_str!("../tests/fixtures/read_policy_parity.json");
+        let mut raw_docs: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/read_policy_parity.json"))?;
+        let extra: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/wave2_action_governed.json"))?;
+        raw_docs.extend(extra);
+        let docs = serde_json::to_string(&raw_docs)?;
         let scope: CellScope = serde_json::from_value(scope_json())?;
         let query: ScopeQuery = serde_json::from_value(scope_json())?;
-        let artifacts = retained_artifacts(docs)?;
+        let artifacts = retained_artifacts(&docs)?;
         let model = serving_model(&artifacts)?;
         let hosted = ReadPolicy::compile(model.object_types(), &scope, &DEMO_GRANTS)?;
-        let reads = super::super::compile_set(docs)?;
         super::super::install(
             &hosted.reads_slot(),
             super::super::CompiledFrom::Nothing,
-            Ok(reads),
+            Ok(super::super::compile_set(&docs)?),
         );
-        let raw: Vec<Box<RawValue>> = serde_json::from_str(docs)?;
+        let actions =
+            crate::actions::ActionPolicy::compile(&model, &artifacts, &scope).map_err(|e| e.0)?;
+        *hosted.action_slot().write().map_err(|_p| "poison")? = actions.map(std::sync::Arc::new);
+        let raw: Vec<Box<RawValue>> = serde_json::from_str(&docs)?;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("parity.sqlite");
         let local = LocalCell::open_file(
@@ -436,31 +408,11 @@ mod parity {
                 gate.then(|| local_visible.into_iter().filter(|v| *v).count()),
                 "{role} local collection"
             );
-            let type_gate = ActionReadTypeAuthzRequest {
-                action: &keyed,
-                scope: &scope_map,
-                actor: SUBJECT,
-                input: &own,
-                object_type: &base,
-            };
-            let row = ActionReadAuthzRequest {
-                action: &keyed,
-                scope: &scope_map,
-                actor: SUBJECT,
-                input: &own,
-                declared_type: &base,
-                target: &target,
-                target_values: Some(&own),
-            };
             for (action, allow) in [(&keyed, keyed_ok), (&count, full_ok)] {
-                let gate = ActionReadTypeAuthzRequest {
-                    action,
-                    ..type_gate
-                };
-                let hosted_ok = hosted.action_read_type(&gate).is_ok()
-                    && (gate.is_multi_row() || hosted.action_read(&row).is_ok());
+                let (type_ok, row_ok) =
+                    check_action_reads(&hosted, action, &scope_map, &base, &target, &own);
                 assert_eq!(
-                    (hosted_ok, call(&who, role, action)),
+                    (type_ok && row_ok, call(&who, role, action)),
                     (allow, allow),
                     "{role} {}",
                     action.action_id
@@ -480,6 +432,63 @@ mod parity {
         writer.commit(remove)?;
         assert!(!point(&delegate, "own"));
         assert!(point(&actor("store_manager"), "own"));
+        let (auto_ref, auto) = (
+            action("hr.shift.auto_ref.action")?,
+            action("hr.shift.auto.action")?,
+        );
+        assert!(
+            hosted.supports_action_reference_lineage(&auto_ref)
+                && !hosted.supports_action_reference_lineage(&keyed)
+        );
+        for (label, roles, with_attr, allowed) in [
+            ("ops-with-attr", &["member", "ops"][..], true, true),
+            ("ops-missing-attr", &["member", "ops"][..], false, false),
+            ("wrong-role", &["member", "cashier"][..], true, false),
+        ] {
+            let mut who = caller(SUBJECT, roles);
+            if with_attr {
+                who.attributes.insert(
+                    "allowed_cashier".into(),
+                    norn_kernel::authz::AttrValue::String(SUBJECT.into()),
+                );
+            }
+            hosted.caller().record(Some(who));
+            assert_eq!(
+                check_action_reads(&hosted, &auto, &scope_map, &base, &target, &own),
+                (allowed, allowed),
+                "{label}"
+            );
+        }
         Ok(())
+    }
+
+    fn check_action_reads(
+        hosted: &ReadPolicy,
+        action: &ActionRoot,
+        scope: &std::collections::BTreeMap<String, String>,
+        base: &norn_ir::ObjectTypeName,
+        target: &FactKey,
+        vals: &RuntimeObject,
+    ) -> (bool, bool) {
+        let gate = ActionReadTypeAuthzRequest {
+            action,
+            scope,
+            actor: SUBJECT,
+            input: vals,
+            object_type: base,
+        };
+        let row = ActionReadAuthzRequest {
+            action,
+            scope,
+            actor: SUBJECT,
+            input: vals,
+            declared_type: base,
+            target,
+            target_values: Some(vals),
+        };
+        (
+            hosted.action_read_type(&gate).is_ok(),
+            gate.is_multi_row() || hosted.action_read(&row).is_ok(),
+        )
     }
 }

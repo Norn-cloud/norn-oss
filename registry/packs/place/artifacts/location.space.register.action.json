@@ -1,6 +1,13 @@
 {
   "artifactId": "location.space.register.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "location.Space.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.3.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

@@ -294,6 +294,7 @@ pub(super) fn read_norn_manifest_from_dir(
     let _validated_base_packs = base_packs::parse_manifest_base_packs(&parsed, &manifest_display)?;
     let _validated_strict_anchoring =
         base_packs::parse_manifest_strict_anchoring(&parsed, &manifest_display)?;
+    let _validated_foundation = base_packs::parse_manifest_foundation(&parsed, &manifest_display)?;
     let org_id = parsed
         .pointer("/scope/orgId")
         .and_then(Value::as_str)
@@ -988,16 +989,17 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
 
-    let output = match policy.with_manifest(manifest_strict_anchoring).check(
-        &compiled.artifacts_json,
-        &context_json,
-        &base_scope.scope,
-    ) {
-        Ok(output) => output,
-        Err(err) => CommandOutput::usage_or_io_error(&err),
-    };
+    let effective_policy = policy.with_manifest(manifest_strict_anchoring);
+    let prove = effective_policy.prove();
+    let output =
+        match effective_policy.check(&compiled.artifacts_json, &context_json, &base_scope.scope) {
+            Ok(output) => output,
+            Err(err) => CommandOutput::usage_or_io_error(&err),
+        };
     crate::check_render::CheckRun {
         output,
         artifacts_json: Some(compiled.artifacts_json),
+        context_json: Some(context_json),
+        prove,
     }
 }

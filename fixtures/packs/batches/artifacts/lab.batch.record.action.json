@@ -6,6 +6,18 @@
       "kind": "entity",
       "required": true,
       "version": "1.0.0"
+    },
+    {
+      "artifactId": "lab.Batch.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "lab.batch.access.policy",
+      "kind": "policy",
+      "required": true,
+      "version": "0.1.0"
     }
   ],
   "irVersion": "0.1",

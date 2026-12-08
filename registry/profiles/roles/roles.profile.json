@@ -65,7 +65,7 @@
           {
             "artifactId": "org.Membership.entity",
             "version": "0.1.0",
-            "digest": "0825edcc7ce116637934a8fcffa76a34da4ddfbd7b9b71971c1f1a1b8f6dc6b8"
+            "digest": "171d7834bef34d329364ce0da94c9475cf217ca763699cb1aa687f8d1e681a70"
           },
           {
             "artifactId": "org.Membership.valid_date_range.law",
@@ -75,7 +75,7 @@
           {
             "artifactId": "org.OrgUnit.entity",
             "version": "0.1.0",
-            "digest": "b9977bcfb275992d542c6b1db38e95f12386d2fa58a5c4f3ca93dc000922f7d8"
+            "digest": "3851974d00f824aa520d87295109fa0b2e81cd07ed6b18eba56e70e569b3902d"
           },
           {
             "artifactId": "org.OrgUnit.kind_is_organization.law",
@@ -92,7 +92,7 @@
           "org.Membership.valid_date_range",
           "org.OrgUnit.kind_is_organization"
         ],
-        "digest": "797a23bf00c647375567ca6e97bc3691bf8c00ff930dc675b2d4a8c10edda895"
+        "digest": "a20c3986886ee0782406a9cf5123c6a7652aedf2ac09f208561b001f542fd09e"
       }
     }
   }

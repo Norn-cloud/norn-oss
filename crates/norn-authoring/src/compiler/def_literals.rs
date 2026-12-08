@@ -548,10 +548,13 @@ impl DefinitionCompiler<'_> {
         let kind = match pin.get("kind") {
             Some(k) => {
                 let s = self.string(checker, k)?;
-                if s != "entity" && s != "rule" {
+                if !matches!(
+                    s.as_str(),
+                    "entity" | "rule" | "policy" | "action" | "setting"
+                ) {
                     return Err(CompileError::new(
                         "NORN-FLOW-LITERAL",
-                        "dependency kind must be entity or rule",
+                        "dependency kind must be entity, rule, policy, action, or setting",
                         input,
                     ));
                 }
@@ -612,6 +615,26 @@ impl DefinitionCompiler<'_> {
             dependencies,
             projected,
         })
+    }
+
+    pub(crate) fn consumption_mode(
+        &mut self,
+        checker: &mut Checker,
+        members: &Members,
+    ) -> Result<Option<String>, CompileError> {
+        let Some(node) = members.get("consumption") else {
+            return Ok(None);
+        };
+        let mode = self.string(checker, node)?;
+        match mode.as_str() {
+            "unrestricted" => Ok(None),
+            "affine" | "linear" => Ok(Some(mode)),
+            _ => Err(CompileError::new(
+                "NORN-FLOW-LITERAL",
+                "consumption must be unrestricted, affine, or linear",
+                node,
+            )),
+        }
     }
 
     pub(crate) fn assert_expansion(

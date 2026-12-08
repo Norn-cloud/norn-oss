@@ -319,23 +319,38 @@ pub fn rules_with_pin_findings(
     artifacts: &[ArtifactEnvelope],
     registry: &BTreeSet<PropertyTypeName>,
 ) -> (Vec<Rule>, Vec<Diagnostic>) {
+    // norn-guard: allow-stub-boundary-arg
+    rules_with_base_and_pin_findings(artifacts, &[], registry)
+}
+
+fn artifact_payload_value(artifact: &ArtifactEnvelope) -> (&ArtifactEnvelope, Value) {
+    let payload = serde_json::to_value(artifact.payload.to_json_value()).unwrap_or(Value::Null);
+    (artifact, payload)
+}
+
+/// Collect rules declared by `artifacts` while resolving effective object types,
+/// invariants, and profile pins across `base` + `artifacts`.
+#[must_use]
+pub fn rules_with_base_and_pin_findings(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+    registry: &BTreeSet<PropertyTypeName>,
+) -> (Vec<Rule>, Vec<Diagnostic>) {
     let mut pin_findings = Vec::new();
-    let protection = verified_protection(artifacts, &mut pin_findings);
-    let payloads: Vec<(&ArtifactEnvelope, Value)> = artifacts
-        .iter()
-        .map(|artifact| {
-            let payload = serde_json::to_value(artifact.payload.to_json_value());
-            (artifact, payload.unwrap_or(Value::Null))
-        })
-        .collect();
+    let full_pool: Vec<ArtifactEnvelope> = base.iter().chain(artifacts).cloned().collect();
+    let protection = verified_protection(&full_pool, &mut pin_findings);
+    let full_payloads: Vec<(&ArtifactEnvelope, Value)> =
+        full_pool.iter().map(artifact_payload_value).collect();
+    let candidate_payloads: Vec<(&ArtifactEnvelope, Value)> =
+        artifacts.iter().map(artifact_payload_value).collect();
     let mut pool = Pool {
-        catalog: EffectiveCatalog::from_artifacts_with_registry(artifacts, registry),
+        catalog: EffectiveCatalog::from_artifacts_with_registry(&full_pool, registry),
         protection,
-        invariants: invariants(&payloads),
+        invariants: invariants(&full_payloads),
         rules: Vec::new(),
         artifact: "",
     };
-    for (artifact, payload) in &payloads {
+    for (artifact, payload) in &candidate_payloads {
         pool.artifact = artifact.artifact_id.as_str();
         let kind = artifact.kind();
         if kind == ArtifactKind::Law {

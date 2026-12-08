@@ -1,5 +1,5 @@
 //! Lower a trusted, closed `ActionIR` quantity effect to the existing v2 contract.
-use crate::{ActionCall, ActionRefusal};
+use crate::{ActionCall, ActionRefusal, QuantityFenceMode};
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
     QuantityResolution,
@@ -9,7 +9,7 @@ use norn_ir::{ActionQuantityOperation, RuntimeObject, RuntimeValue};
 pub(crate) fn prepare_quantity_action<X>(
     call: &ActionCall<'_>,
     input: &RuntimeObject,
-) -> Result<Option<(QuantityRequest, String)>, ActionRefusal<X>> {
+) -> Result<Option<(QuantityRequest, String, QuantityFenceMode)>, ActionRefusal<X>> {
     let Some(effect) = &call.action.quantity_effect else {
         return Ok(None);
     };
@@ -24,11 +24,15 @@ pub(crate) fn prepare_quantity_action<X>(
             .map(str::to_owned)
             .ok_or_else(|| invalid(field))
     };
-    let versions = input
-        .get(&effect.balance_versions_field)
-        .ok_or_else(|| invalid(&effect.balance_versions_field))?;
-    let balance_versions = norn_ir::runtime::decode(versions)
-        .map_err(|_decoding_error| invalid(&effect.balance_versions_field))?;
+    let (balance_versions, fence_mode) = match effect.balance_versions_field.as_deref() {
+        Some(field) => {
+            let versions = input.get(field).ok_or_else(|| invalid(field))?;
+            let decoded =
+                norn_ir::runtime::decode(versions).map_err(|_decoding_error| invalid(field))?;
+            (decoded, QuantityFenceMode::Explicit)
+        }
+        None => (Vec::new(), QuantityFenceMode::AutoResolve),
+    };
     let bind =
         |parameters: &std::collections::BTreeMap<String, norn_ir::ActionQuantityParameter>| {
             parameters
@@ -94,5 +98,6 @@ pub(crate) fn prepare_quantity_action<X>(
             operation,
         },
         key,
+        fence_mode,
     )))
 }

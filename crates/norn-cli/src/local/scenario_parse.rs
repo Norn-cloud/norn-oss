@@ -104,7 +104,10 @@ pub(super) fn parse_scenario(
         || Ok(cli_default_pack(args)),
         |v| parse_pack_object(v, base_dir).map(Some),
     )?;
-    let mut base_packs = args.pack.base.clone();
+    let mut base_packs = crate::authoring::base_packs::expand_foundation_base(
+        args.pack.foundation.foundation,
+        &args.pack.base,
+    );
     if let Some(val) = obj.get("basePacks") {
         let items = val
             .as_array()
@@ -113,7 +116,11 @@ pub(super) fn parse_scenario(
             let text = item.as_str().ok_or_else(|| {
                 format!("{}: `basePacks[{idx}]` must be a string", path.display())
             })?;
-            base_packs.push(resolve_rel(base_dir, text));
+            if crate::authoring::base_packs::is_foundation_alias(Path::new(text)) {
+                base_packs.push(PathBuf::from(text));
+            } else {
+                base_packs.push(resolve_rel(base_dir, text));
+            }
         }
     }
     let function_authorities =

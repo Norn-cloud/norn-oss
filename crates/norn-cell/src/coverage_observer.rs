@@ -18,15 +18,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use norn_ir::quantity_ledger::QuantityRequest;
 use norn_ir::{
     ArtifactKind, ArtifactPayload, DataQualityFinding, DataQualityOutcome, DataQualityRuleRef,
     JsonValue, LawIR, LawModality, LawResponse, ObjectTypeName, RuntimeValue,
 };
+use norn_kernel::action_commit::ActionReferenceReads;
 use norn_kernel::cell_host::{FactKey, FactMutation, FactState};
 use norn_kernel::{
-    BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, DecisionRefusal, DueTimer,
-    FactEvent, LinkKey, LinkReadTarget, LinkState, ObservationAuthorization, ObservationEvent,
-    Observed, OwnedRowsCommitProof, Performed, PredicateObject, PredicateQuery,
+    BoundedFact, CellCommit, CellHost, CommitError, CommitReceipt, CreatorStampProof,
+    DecisionRefusal, DueTimer, FactEvent, LinkKey, LinkReadTarget, LinkState,
+    ObservationAuthorization, ObservationEvent, Observed, OwnedRowsCommitProof, Performed,
+    PredicateObject, PredicateQuery, QuantityFenceMode,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -704,6 +707,34 @@ struct SubjectHoldCtx<'a, S: SqlEngine> {
     finding_violated: &'a BTreeSet<(String, String, String)>,
 }
 
+fn eval_single_law<S: SqlEngine>(
+    model: &crate::model::Model,
+    reader: &crate::read::StoreReader<'_, S>,
+    artifact: &norn_ir::ArtifactEnvelope,
+    key: &FactKey,
+    effective_values: &norn_kernel::cell_host::JsonObject,
+) -> Option<Vec<norn_kernel::governing_laws::LawFailure>> {
+    let single = [artifact.clone()];
+    let catalog = model
+        .type_catalog()
+        .with_governing_laws(&single)
+        .with_settings(model.setting_artifacts());
+    let mut links = crate::link_laws::CurrentLinks {
+        reader,
+        world: MAIN_WORLD,
+        subject: key.clone(),
+    };
+    let mut remaining = norn_kernel::TurnFuel::new(1_000_000);
+    norn_kernel::governing_laws::evaluate_linked(
+        &catalog,
+        key,
+        effective_values,
+        &mut links,
+        &mut remaining,
+    )
+    .ok()
+}
+
 fn evaluate_single_law_hold<S: SqlEngine>(
     model: &crate::model::Model,
     reader: &crate::read::StoreReader<'_, S>,
@@ -714,46 +745,15 @@ fn evaluate_single_law_hold<S: SqlEngine>(
 ) -> bool {
     match &law.response {
         LawResponse::Predicate { .. } => {
-            if !linked_law_condition_active(model, reader, artifact, law, key, effective_values) {
-                return false;
-            }
-            let single = [artifact.clone()];
-            let catalog = model.type_catalog().with_governing_laws(&single);
-            let mut links = crate::link_laws::CurrentLinks {
-                reader,
-                world: MAIN_WORLD,
-                subject: key.clone(),
-            };
-            let mut remaining = norn_kernel::TurnFuel::new(1_000_000);
-            norn_kernel::governing_laws::evaluate_linked(
-                &catalog,
-                key,
-                effective_values,
-                &mut links,
-                &mut remaining,
-            )
-            .is_ok_and(|failures| failures.is_empty())
+            linked_law_condition_active(model, reader, artifact, law, key, effective_values)
+                && eval_single_law(model, reader, artifact, key, effective_values)
+                    .is_some_and(|failures| failures.is_empty())
         }
         LawResponse::Invariant { .. } => {
-            if !matches!(law.modality, LawModality::Always {}) || law.condition.is_some() {
-                return false;
-            }
-            let single = [artifact.clone()];
-            let catalog = model.type_catalog().with_governing_laws(&single);
-            let mut links = crate::link_laws::CurrentLinks {
-                reader,
-                world: MAIN_WORLD,
-                subject: key.clone(),
-            };
-            let mut remaining = norn_kernel::TurnFuel::new(1_000_000);
-            norn_kernel::governing_laws::evaluate_linked(
-                &catalog,
-                key,
-                effective_values,
-                &mut links,
-                &mut remaining,
-            )
-            .is_ok_and(|failures| failures.is_empty())
+            matches!(law.modality, LawModality::Always {})
+                && law.condition.is_none()
+                && eval_single_law(model, reader, artifact, key, effective_values)
+                    .is_some_and(|failures| failures.is_empty())
         }
         LawResponse::Action { .. }
         | LawResponse::Transition { .. }
@@ -788,22 +788,7 @@ fn linked_law_condition_active<S: SqlEngine>(
     };
     let mut probe_env = artifact.clone();
     probe_env.payload = payload_val;
-    let single = [probe_env];
-    let catalog = model.type_catalog().with_governing_laws(&single);
-    let mut links = crate::link_laws::CurrentLinks {
-        reader,
-        world: MAIN_WORLD,
-        subject: key.clone(),
-    };
-    let mut remaining = norn_kernel::TurnFuel::new(1_000_000);
-    norn_kernel::governing_laws::evaluate_linked(
-        &catalog,
-        key,
-        effective_values,
-        &mut links,
-        &mut remaining,
-    )
-    .is_ok_and(|failures| {
+    eval_single_law(model, reader, &probe_env, key, effective_values).is_some_and(|failures| {
         failures
             .iter()
             .any(|failure| failure.outcome == DataQualityOutcome::NotSatisfied)
@@ -819,9 +804,27 @@ fn rule_ref_id(rule_ref: &DataQualityRuleRef) -> String {
 }
 
 fn decode_law_artifact(artifact: &norn_ir::ArtifactEnvelope) -> Option<LawIR> {
-    serde_json::to_string(&artifact.payload.to_json_value())
-        .ok()
-        .and_then(|text| serde_json::from_str::<LawIR>(&text).ok())
+    artifact.payload.to_json_value().decode().ok()
+}
+
+impl<E, C, I, S: SqlEngine> ObservedSqliteCell<E, C, I, S> {
+    fn run_observed<F>(
+        &mut self,
+        commit: CellCommit<E, C, I>,
+        observed: bool,
+        run: F,
+    ) -> Result<CommitReceipt, CommitError<CellError>>
+    where
+        F: FnOnce(
+            &mut SqliteCell<E, C, I, S>,
+            CellCommit<E, C, I>,
+        ) -> Result<CommitReceipt, CommitError<CellError>>,
+    {
+        let targets = Self::capture_commit_targets(&commit);
+        let result = run(&mut self.inner, commit);
+        self.record_commit_outcome(&targets, observed, &result);
+        result
+    }
 }
 
 impl<E, C, I, S: SqlEngine> CellHost for ObservedSqliteCell<E, C, I, S>
@@ -902,62 +905,68 @@ where
         self.inner
             .read_link_targets(source, link, max_targets, max_key_bytes)
     }
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: norn_kernel::FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        self.inner.fact_property_markings(key, version, properties)
+    }
     fn commit(
         &mut self,
         commit: CellCommit<E, C, I>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self.inner.commit(commit);
-        self.record_commit_outcome(&targets, false, &result);
-        result
+        self.run_observed(commit, false, SqliteCell::commit)
     }
     fn commit_action_references(
         &mut self,
         commit: CellCommit<E, C, I>,
-        proof: norn_kernel::action_commit::ActionReferenceReads,
-        quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
+        proof: ActionReferenceReads,
+        quantity: Option<(&QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self.inner.commit_action_references(commit, proof, quantity);
-        self.record_commit_outcome(&targets, false, &result);
-        result
+        self.run_observed(commit, false, |c, x| {
+            c.commit_action_references(x, proof, quantity)
+        })
     }
     fn commit_action_quantity(
         &mut self,
         commit: CellCommit<E, C, I>,
-        requests: &[norn_ir::quantity_ledger::QuantityRequest],
+        requests: &[QuantityRequest],
         idempotency_key: &str,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self
-            .inner
-            .commit_action_quantity(commit, requests, idempotency_key);
-        self.record_commit_outcome(&targets, false, &result);
-        result
+        self.run_observed(commit, false, |c, x| {
+            c.commit_action_quantity(x, requests, idempotency_key)
+        })
     }
     fn commit_owned_rows(
         &mut self,
         commit: CellCommit<E, C, I>,
         proof: OwnedRowsCommitProof,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self.inner.commit_owned_rows(commit, proof);
-        self.record_commit_outcome(&targets, false, &result);
-        result
+        self.run_observed(commit, false, |c, x| c.commit_owned_rows(x, proof))
     }
     fn commit_stamped(
         &mut self,
         commit: CellCommit<E, C, I>,
-        proof: norn_kernel::CreatorStampProof,
-        references: Option<norn_kernel::action_commit::ActionReferenceReads>,
-        quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
+        proof: CreatorStampProof,
+        references: Option<ActionReferenceReads>,
+        quantity: Option<(&QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self
-            .inner
-            .commit_stamped(commit, proof, references, quantity);
-        self.record_commit_outcome(&targets, false, &result);
-        result
+        self.run_observed(commit, false, |c, x| {
+            c.commit_stamped(x, proof, references, quantity)
+        })
+    }
+    fn commit_action_with_quantity_mode(
+        &mut self,
+        commit: CellCommit<E, C, I>,
+        stamp: Option<CreatorStampProof>,
+        references: Option<ActionReferenceReads>,
+        quantity: Option<(&QuantityRequest, &str, QuantityFenceMode)>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        self.run_observed(commit, false, |c, x| {
+            c.commit_action_with_quantity_mode(x, stamp, references, quantity)
+        })
     }
     fn commit_observed(
         &mut self,
@@ -967,10 +976,7 @@ where
     where
         E: From<ObservationEvent>,
     {
-        let targets = Self::capture_commit_targets(&commit);
-        let result = self.inner.commit_observed(commit, authorization);
-        self.record_commit_outcome(&targets, true, &result);
-        result
+        self.run_observed(commit, true, |c, x| c.commit_observed(x, authorization))
     }
     fn perform(&mut self) -> Result<Option<Performed<I>>, CellError> {
         self.inner.perform()

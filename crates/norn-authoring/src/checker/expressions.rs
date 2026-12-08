@@ -812,6 +812,7 @@ fn is_action_context_property(id: &str) -> bool {
             | "@norn/traits#TraitDefinition.laws"
             | "@norn/authoring#Norn.ActionExprContext.input"
             | "@norn/authoring#Norn.ActionExprContext.slice"
+            | "@norn/authoring#Norn.DecisionSliceContext.slice"
             | "@norn/authoring#Norn.ActionExprContext.aggregates"
             | "@norn/authoring#Norn.ActionExprContext.actor"
             | "@norn/authoring#Norn.ActionExprContext.clock"

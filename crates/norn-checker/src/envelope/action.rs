@@ -47,6 +47,7 @@ pub(super) fn validate_action_payload(
             "writes",
             "compensation",
             "access",
+            "sliceReadPolicy",
             "uiEffects",
             "quantityEffect",
             "createLinks",

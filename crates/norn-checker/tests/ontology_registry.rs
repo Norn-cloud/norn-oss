@@ -310,7 +310,7 @@ fn foundation_quantity_units_pack_is_active_and_pinned() {
         .sha256;
     assert_eq!(
         digest,
-        "ab42376ed854d79755c6ade956957b445924131eb10bb0e9f5a5c80f11880101"
+        "6761796d0fdcc33a5ba28169866cb69d5554013565e7b74231612c29c22b7b29"
     );
     let payload = envelope_payload(ACTIVE_PACK);
     validate_ontology_pack(&payload).expect("active quantity-units must validate");
@@ -318,6 +318,7 @@ fn foundation_quantity_units_pack_is_active_and_pinned() {
     for (term, parent) in [
         ("norn.measure.unit.gram", "norn.measure.unit"),
         ("norn.measure.unit.milligram", "norn.measure.unit"),
+        ("norn.measure.unit.month", "norn.measure.unit"),
         ("norn.measure.unit.day", "norn.measure.unit"),
         ("norn.measure.unit.hour", "norn.measure.unit"),
         ("norn.measure.unit.minute", "norn.measure.unit"),

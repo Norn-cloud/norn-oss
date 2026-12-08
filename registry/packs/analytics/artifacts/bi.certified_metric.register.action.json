@@ -1,6 +1,19 @@
 {
   "artifactId": "bi.certified_metric.register.action",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "analytics.Analyst.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "bi.CertifiedMetric.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "action",
   "lifecycle": "active",

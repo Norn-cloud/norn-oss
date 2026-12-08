@@ -14,6 +14,7 @@ pub(crate) struct CommitProofs<'a> {
 #[derive(Default)]
 pub(crate) struct CommitAttachments<'a> {
     pub(crate) quantity: Option<(&'a [norn_ir::quantity_ledger::QuantityRequest], &'a str)>,
+    pub(crate) quantity_auto_fence: bool,
     pub(crate) bookkeeping: Option<norn_ir::RuntimeValue>,
     pub(crate) settling: Option<crate::store::ParkedSettlement>,
 }
@@ -58,5 +59,50 @@ impl<'a> CommitOptions<'a> {
     pub(crate) fn with_authorization(mut self, auth: &'a ObservationAuthorization) -> Self {
         self.proofs.authorization = Some(auth);
         self
+    }
+
+    pub(crate) fn for_action_proofs(
+        stamp: Option<norn_kernel::CreatorStampProof>,
+        quantity: Option<(
+            &'a norn_ir::quantity_ledger::QuantityRequest,
+            &'a str,
+            norn_kernel::QuantityFenceMode,
+        )>,
+    ) -> Self {
+        Self {
+            proofs: CommitProofs {
+                stamp,
+                ..Default::default()
+            },
+            attachments: CommitAttachments {
+                quantity: quantity.map(|(r, k, _)| (std::slice::from_ref(r), k)),
+                quantity_auto_fence: matches!(
+                    quantity,
+                    Some((_, _, norn_kernel::QuantityFenceMode::AutoResolve))
+                ),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn for_owned_rows(
+        proof: OwnedRowsCommitProof,
+        quantity: Option<&'a (norn_ir::quantity_ledger::QuantityRequest, String)>,
+    ) -> Self {
+        let quantity_auto_fence =
+            proof.quantity_fence_mode() == norn_kernel::QuantityFenceMode::AutoResolve;
+        Self {
+            proofs: CommitProofs {
+                owned_rows: Some(proof),
+                ..Default::default()
+            },
+            attachments: CommitAttachments {
+                quantity: quantity.map(|(r, k)| (std::slice::from_ref(r), k.as_str())),
+                quantity_auto_fence,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 }

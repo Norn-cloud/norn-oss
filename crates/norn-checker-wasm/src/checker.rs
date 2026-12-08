@@ -111,9 +111,9 @@ struct ContextInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TenantInput {
-    tenant_id: String,
-    namespace: ExtensionNamespace,
+pub(crate) struct TenantInput {
+    pub(crate) tenant_id: String,
+    pub(crate) namespace: ExtensionNamespace,
 }
 
 fn parse_json(argument: &'static str, text: &str) -> Result<Value, AbiError> {

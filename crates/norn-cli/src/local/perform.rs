@@ -69,8 +69,13 @@ pub(crate) struct PerformPack {
         help = "Compiled JSON artifact file or directory installed before the call."
     )]
     pub(crate) artifacts: Option<PathBuf>,
-    #[arg(long = "base", help = "Base pack(s) installed before the app pack.")]
+    #[arg(
+        long = "base",
+        help = "Base pack(s) (or `std`/`foundation`) installed before the app pack."
+    )]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
 }
 
 pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
@@ -92,12 +97,16 @@ pub(crate) fn execute_perform(args: &PerformArgs) -> CommandOutput {
         (None, Some(artifacts)) => Some(PackInput::Artifacts(artifacts.clone())),
         (None, None) => None,
     };
+    let effective_base = crate::authoring::base_packs::expand_foundation_base(
+        args.pack.foundation.foundation,
+        &args.pack.base,
+    );
     let cell = match boot_local_cell(
         &args.org,
         &args.env,
         args.clock_ms,
         args.db.as_deref(),
-        &args.pack.base,
+        &effective_base,
         pack.as_ref(),
     ) {
         Ok(cell) => cell,

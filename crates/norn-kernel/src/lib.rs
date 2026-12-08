@@ -61,6 +61,8 @@ pub mod authz;
 mod authz_action;
 pub mod cell_commitment;
 pub mod cell_host;
+mod cell_host_proofs;
+mod cell_host_stage;
 mod commit;
 mod commit_check;
 mod commit_order;
@@ -194,7 +196,7 @@ pub use cell_host::{
     FactWrite, LedgerSeq, LinkKey, LinkMutation, LinkReadExpectation, LinkReadTarget, LinkState,
     LinkWrite, ObservationId, Observed, OwnedRowsCommitProof, Performed, PredicateActionRead,
     PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Provenance,
-    SerializationLane, WrittenLinkVersion, WrittenVersion, check_commit,
+    QuantityFenceMode, SerializationLane, WrittenLinkVersion, WrittenVersion, check_commit,
 };
 pub use creator_stamp::{CreatorStampProof, check_commit_stamped};
 pub use decider::{

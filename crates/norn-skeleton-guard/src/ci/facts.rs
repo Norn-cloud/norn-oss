@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use syn::visit::Visit;
 
 use crate::production_ast::{production, source_crate};
-use crate::{GUARD_CRATE, dead_enum_variants, laws, quality, runtime_reachability, source_guards};
+use crate::{
+    GUARD_CRATE, constructed_variants, dead_enum_variants, laws, quality, runtime_reachability,
+    source_guards,
+};
 
 use super::lint;
 
@@ -17,6 +20,8 @@ pub(crate) struct FileFacts {
     pub(crate) occurrences: source_guards::FileOccurrences,
     pub(crate) reachability: runtime_reachability::Reachability,
     pub(crate) variants: dead_enum_variants::FileVariants,
+    #[serde(default)]
+    pub(crate) constructed_variants: constructed_variants::FileConstructed,
     pub(crate) laws: laws::LawFacts,
     pub(crate) lint: Vec<lint::Hit>,
     pub(crate) proof: Vec<lint::Hit>,
@@ -70,11 +75,13 @@ impl FileFacts {
             }
             if !matches!(krate, GUARD_CRATE | "norn-testkit") {
                 facts.occurrences = source_guards::summarize(
+                    krate,
                     text,
                     syntax,
                     crate::disclosure_boundary::boundary_crate(krate),
                 );
                 facts.variants = dead_enum_variants::summarize(krate, syntax);
+                facts.constructed_variants = constructed_variants::summarize(krate, syntax);
             }
             facts.reachability = runtime_reachability::summarize(
                 krate,

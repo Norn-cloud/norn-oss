@@ -263,7 +263,7 @@ pub use crate::connector_policy::{
 /// decide twice per row, so the PDP of each grant is built once per rules
 /// revision and kept in `granted`. A PDP is a pure value of the
 /// rules and the grant, so a kept one decides exactly as a fresh one would.
-struct ReadRules {
+pub(crate) struct ReadRules {
     rules: RwLock<Pdp>,
     /// The PDP of each grant over the current `rules`, emptied under the
     /// rules' write lock whenever they are replaced.
@@ -346,7 +346,7 @@ impl ReadRules {
     /// The PDP of `subject`'s grant of `capabilities` in `key`, over the
     /// current rules: the kept one, or built and kept. `None` (deny) when the
     /// rules are poisoned or the grant does not compile.
-    fn granted(
+    pub(crate) fn granted(
         &self,
         key: &ScopeKey,
         subject: &str,
@@ -532,12 +532,12 @@ impl ReadPolicy {
     /// recompiles, so a type added later is decided like every other.
     #[must_use]
     pub fn role_reads(&self) -> RoleReads {
-        RoleReads {
-            base: Arc::clone(&self.base),
-            reads: Arc::clone(&self.reads),
-            key: self.key.clone(),
-            table: self.table,
-        }
+        RoleReads::new(
+            Arc::clone(&self.base),
+            Arc::clone(&self.reads),
+            self.key.clone(),
+            self.table,
+        )
     }
 
     /// The installed action policy, if any.
@@ -593,6 +593,38 @@ impl ReadPolicy {
             collection_access_key(&self.key, actor, ReadCapability::Values, object_type);
         id.clone_into(&mut request.resource_mut().id);
         authz::authorize(&pdp, &request).is_ok().then_some(request)
+    }
+
+    /// Pre-storage action authorization for `ActionGoverned` internal slice
+    /// reads on this hosted cell.
+    fn action_governed_slice_permits(
+        &self,
+        actor: &str,
+        scope: &std::collections::BTreeMap<String, String>,
+        action: &norn_ir::ActionRoot,
+        declared_type: &ObjectTypeName,
+        concrete_type: Option<&ObjectTypeName>,
+    ) -> bool {
+        if scope.len() != 2
+            || scope.get("orgId") != Some(&self.key.org)
+            || scope.get("environmentId") != self.key.environment.as_ref()
+            || !self.reads_type(actor, declared_type.as_str())
+            || concrete_type.is_some_and(|ty| !self.reads_type(actor, ty.as_str()))
+        {
+            return false;
+        }
+        let (Some(caller), Some(policy)) = (self.member(actor), self.action_policy()) else {
+            return false;
+        };
+        let Some(object_kind) = action
+            .effect_program
+            .as_ref()
+            .map(|effect| effect.target().object_kind)
+        else {
+            return false;
+        };
+        policy.action_declares_slice_type(action, declared_type, concrete_type)
+            && policy.permits_pre_storage(&caller, &action.action_id, object_kind)
     }
 
     /// An object read inside an action: its grant, and the declared read
@@ -795,6 +827,17 @@ impl Authorizer for ReadPolicy {
         let _kept = self.base.recompile(object_types);
     }
 
+    fn supports_action_reference_lineage(&self, action: &norn_ir::ActionRoot) -> bool {
+        let policy = self.action_policy();
+        let reads = crate::reads::current(&self.reads);
+        crate::action_lineage::supports_action_reference_lineage(
+            action,
+            policy.as_deref(),
+            reads.as_deref(),
+            false,
+        )
+    }
+
     fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
@@ -807,7 +850,19 @@ impl Authorizer for ReadPolicy {
     }
 
     fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.action_reads_row(request) {
+        let allowed =
+            if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+                self.action_governed_slice_permits(
+                    request.actor,
+                    request.scope,
+                    request.action,
+                    request.declared_type,
+                    Some(&request.target.object_type),
+                )
+            } else {
+                self.action_reads_row(request)
+            };
+        if allowed {
             Ok(())
         } else {
             Err(ActionDenial::Invisible)
@@ -818,6 +873,19 @@ impl Authorizer for ReadPolicy {
         &self,
         request: &ActionReadTypeAuthzRequest<'_>,
     ) -> Result<(), ActionDenial> {
+        if request.action.slice_read_policy == norn_ir::SliceReadPolicy::ActionGoverned {
+            return if self.action_governed_slice_permits(
+                request.actor,
+                request.scope,
+                request.action,
+                request.object_type,
+                None,
+            ) {
+                Ok(())
+            } else {
+                Err(ActionDenial::Invisible)
+            };
+        }
         let object_type = request.object_type.as_str();
         if self
             .action_grant(request.actor, request.scope, object_type, object_type)
@@ -956,86 +1024,7 @@ pub fn role_subject(role: &str) -> String {
     format!("norn:role/{role}")
 }
 
-/// The cell's read PDP, asked what one declared role alone may read
-/// (`GET /v1/access?objectType=`). Each answer is the PDP's own decision for
-/// a principal holding exactly the grant the table gives that role, as a
-/// caller holding only that role would be decided; nothing here grants.
-pub struct RoleReads {
-    base: Arc<ReadRules>,
-    reads: crate::reads::ReadsSlot,
-    key: ScopeKey,
-    table: &'static GrantTable,
-}
-
-impl std::fmt::Debug for RoleReads {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RoleReads")
-            .field("table", &self.table.version)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RoleReads {
-    /// The roles the declared table names, in its order.
-    #[must_use]
-    pub fn roles(&self) -> Vec<&'static str> {
-        self.table.entries.iter().map(|(role, _)| *role).collect()
-    }
-
-    /// The table's identity.
-    #[must_use]
-    pub fn table(&self) -> &'static str {
-        self.table.version
-    }
-
-    /// The declared grant table backing this cell's read policy.
-    #[must_use]
-    pub const fn grant_table(&self) -> &'static GrantTable {
-        self.table
-    }
-
-    /// Whether `role` alone may read `capability` of `object_type`: the PDP's
-    /// decision, as for any caller holding only that role. The kernel's own
-    /// call records are read by definition writers only, as for a caller. A
-    /// type the declared read rules govern is permitted only when
-    /// they let the role read every row whatever its values.
-    #[must_use]
-    pub fn permits(&self, role: &str, capability: ReadCapability, object_type: &str) -> bool {
-        self.granted(role, capability, object_type)
-            && crate::reads::current(&self.reads).is_some_and(|reads| {
-                let subject = role_subject(role);
-                let caller = Caller::for_role(subject.clone(), role.to_owned(), self.table.version);
-                reads.unconditional(
-                    &caller,
-                    &collection_access_key(&self.key, &subject, capability, object_type),
-                )
-            })
-    }
-
-    /// The grant table's and the host rules' answer for `role` alone.
-    fn granted(&self, role: &str, capability: ReadCapability, object_type: &str) -> bool {
-        let roles = [role.to_owned()];
-        let kernel_record = object_type == norn_kernel::ACTION_CALL_TYPE
-            || object_type == norn_kernel::OWNED_ROWS_TYPE;
-        if kernel_record && !self.table.writes_definitions(&roles) {
-            return false;
-        }
-        let capabilities = self.table.capabilities(&roles);
-        if capabilities.is_empty() {
-            return false;
-        }
-        let subject = role_subject(role);
-        self.base
-            .granted(&self.key, &subject, &capabilities)
-            .is_some_and(|pdp| {
-                authz::authorize(
-                    &pdp,
-                    &collection_access_key(&self.key, &subject, capability, object_type),
-                )
-                .is_ok()
-            })
-    }
-}
+pub use crate::role_reads::RoleReads;
 
 /// The cell's object read mapping (HOST-READ-2/3): the collection request, or
 /// for one row the same request naming that row's id and type. Nothing in a

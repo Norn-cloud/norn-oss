@@ -52,6 +52,7 @@ pub(crate) fn open(root: &Path, args: &Value) -> Result<ExploreSession, Refusal>
         json: false,
         pack: crate::local::scenario::TestPack {
             base: Vec::new(),
+            foundation: crate::authoring::base_packs::FoundationArgs::default(),
             source: None,
             artifacts: None,
         },

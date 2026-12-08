@@ -1712,6 +1712,9 @@
     "ontology.lint.incomplete_provenance": {
       "message": "the provenance of this {$source} artifact is missing {$members}"
     },
+    "ontology.lint.law_magic_constant": {
+      "message": "law {$lawId} embeds numeric literal {$literal} without binding effective-dated settings; bind policy thresholds via Norn.setting"
+    },
     "ontology.lint.mega_object": {
       "message": "object type {$name} declares {$count} properties and links, more than {$max}; split it into the concepts it combines"
     },

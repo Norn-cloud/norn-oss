@@ -12,7 +12,10 @@ use crate::dead_enum_variants::{self, Variants};
 use crate::production_ast::{ModuleGraph, source_crate};
 use crate::runtime_reachability::read_baseline;
 use crate::workspace_policy::read;
-use crate::{Violation, disclosure_boundary, no_float_money, perf_antipatterns, violation};
+use crate::{
+    Violation, disclosure_boundary, no_float_money, perf_antipatterns, stub_boundary_args,
+    violation,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Allowance {
@@ -20,6 +23,7 @@ pub(crate) enum Allowance {
     Sql,
     Float,
     Disclosure,
+    StubBoundary,
 }
 
 pub(crate) fn allowance(comment: &str) -> Option<Allowance> {
@@ -32,6 +36,7 @@ pub(crate) fn allowance(comment: &str) -> Option<Allowance> {
         "allow-loop-sql" => Some(Allowance::Sql),
         "allow-float" => Some(Allowance::Float),
         "allow-raw-disclosure" => Some(Allowance::Disclosure),
+        "allow-stub-boundary-arg" => Some(Allowance::StubBoundary),
         _ => None,
     }
 }
@@ -81,6 +86,11 @@ impl Allowances {
                 .binary_search(&(line.saturating_sub(1), allowance))
                 .is_ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn scan_for_test(text: &str) -> Self {
+        Self::scan(text)
+    }
 }
 
 pub(crate) type Counts = BTreeMap<String, usize>;
@@ -124,6 +134,7 @@ pub(crate) enum Rule {
     Sql,
     Float,
     Disclosure,
+    StubBoundary,
 }
 
 impl Rule {
@@ -134,6 +145,7 @@ impl Rule {
             Self::Sql => "loop-sql",
             Self::Float => no_float_money::GUARD,
             Self::Disclosure => disclosure_boundary::GUARD,
+            Self::StubBoundary => stub_boundary_args::GUARD,
         }
     }
 }
@@ -154,9 +166,16 @@ pub(crate) struct FileOccurrences {
     pub(crate) money: Occurrences,
     pub(crate) inline_money: Occurrences,
     pub(crate) disclosure: Occurrences,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stub_boundary: Occurrences,
 }
 
-pub(crate) fn summarize(text: &str, syntax: &syn::File, boundary: bool) -> FileOccurrences {
+pub(crate) fn summarize(
+    krate: &str,
+    text: &str,
+    syntax: &syn::File,
+    boundary: bool,
+) -> FileOccurrences {
     let allowances = Allowances::scan(text);
     let mut facts = FileOccurrences::default();
     perf_antipatterns::Scan::new(&mut facts.perf, &allowances).visit_file(syntax);
@@ -174,6 +193,13 @@ pub(crate) fn summarize(text: &str, syntax: &syn::File, boundary: bool) -> FileO
     {
         disclosure_boundary::Scan {
             findings: &mut facts.disclosure,
+            allowances: &allowances,
+        }
+        .visit_file(syntax);
+    }
+    if stub_boundary_args::scans(krate) {
+        stub_boundary_args::Scan {
+            findings: &mut facts.stub_boundary,
             allowances: &allowances,
         }
         .visit_file(syntax);
@@ -213,6 +239,7 @@ struct Scans {
     money: Option<Counted>,
     variants: Option<Variants>,
     disclosure: Option<Counted>,
+    stub_boundary: Option<Vec<Violation>>,
 }
 
 impl Scans {
@@ -253,6 +280,9 @@ impl Scans {
                 ),
             );
         }
+        if let Some(stub_boundary) = self.stub_boundary {
+            checks.insert(stub_boundary_args::GUARD, stub_boundary);
+        }
         Ok(checks)
     }
 }
@@ -276,11 +306,13 @@ pub(crate) fn check(
         variants: chosen
             .contains(&dead_enum_variants::GUARD)
             .then(Variants::default),
+        stub_boundary: chosen.contains(&stub_boundary_args::GUARD).then(Vec::new),
     };
     if scans.perf.is_none()
         && scans.money.is_none()
         && scans.variants.is_none()
         && scans.disclosure.is_none()
+        && scans.stub_boundary.is_none()
     {
         return Ok(BTreeMap::new());
     }
@@ -312,6 +344,15 @@ pub(crate) fn check(
                 &facts.inline_money
             };
             money.record(file, hits, false);
+        }
+        if let Some(stub_boundary) = &mut scans.stub_boundary {
+            let path = file.display();
+            for Occurrence(rule, line, column, detail) in &facts.stub_boundary {
+                stub_boundary.push(violation(
+                    rule.label(),
+                    format!("{path}:{line}:{column}: {detail}"),
+                ));
+            }
         }
     }
     scans.finish(

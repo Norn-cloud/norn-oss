@@ -11,10 +11,16 @@ use std::collections::BTreeMap;
 /// Characters of the sidecar digest shown in text.
 const DIGEST_PREFIX_LEN: usize = 12;
 
-/// The sidecar for `raw`, a check report computed from `artifacts_json`; `None` for a
-/// document without a receipt.
-pub(crate) fn load(artifacts_json: &str, raw: &str) -> Option<Value> {
-    let text = norn_checker_wasm::grades_sidecar_json(artifacts_json, raw).ok()?;
+/// The sidecar for `raw`, a check report computed from `artifacts_json` and
+/// `context_json`; `None` for a document without a receipt.
+pub(crate) fn load_with_context(
+    artifacts_json: &str,
+    context_json: &str,
+    raw: &str,
+) -> Option<Value> {
+    let text =
+        norn_checker_wasm::grades_sidecar_with_context_json(artifacts_json, context_json, raw)
+            .ok()?;
     serde_json::from_str(&text).ok()
 }
 

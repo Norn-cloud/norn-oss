@@ -41,6 +41,7 @@ mod preconditions;
 mod predicate;
 mod receipt;
 mod record_codec;
+mod reference_proof;
 mod series;
 mod slice;
 pub mod trace;
@@ -596,7 +597,7 @@ where
             writes: &writes,
             links: &created_links,
             effects: &prepared.effects,
-            quantity: quantity.as_ref().map(|(request, _)| request),
+            quantity: quantity.as_ref().map(|(request, _, _)| request),
         },
         capture,
     )?;
@@ -610,7 +611,7 @@ where
         link_reads,
         predicate_reads,
     };
-    let reference_reads = (reference_only && !generated_key)
+    let reference_reads = reference_only
         .then(|| {
             reference_read_proof(
                 catalog,
@@ -624,22 +625,14 @@ where
         .flatten();
     let stamp =
         creator_stamp.map(|stamp| crate::CreatorStampProof::new(stamp, &commit, limits.max_events));
-    let result = if let Some(proof) = stamp {
-        let quantity = quantity
+    let result = host.commit_action_with_quantity_mode(
+        commit,
+        stamp,
+        reference_reads,
+        quantity
             .as_ref()
-            .map(|(request, key)| (request, key.as_str()));
-        host.commit_stamped(commit, proof, reference_reads, quantity)
-    } else if let Some((request, key)) = quantity {
-        if let Some(proof) = reference_reads {
-            host.commit_action_references(commit, proof, Some((&request, &key)))
-        } else {
-            host.commit_action_quantity(commit, std::slice::from_ref(&request), &key)
-        }
-    } else if let Some(proof) = reference_reads {
-        host.commit_action_references(commit, proof, None)
-    } else {
-        host.commit(commit)
-    };
+            .map(|(request, key, mode)| (request, key.as_str(), *mode)),
+    );
     match result {
         Ok(receipt) => {
             if let Some(meter) = meter {

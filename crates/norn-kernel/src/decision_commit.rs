@@ -97,6 +97,7 @@ pub struct TypeCatalog<'a> {
     pub(crate) action_rules: &'a [crate::SynchronousRule],
     pub(crate) transition_guards: crate::independence::TransitionGuardBinding<'a>,
     pub(crate) law_artifacts: &'a [norn_ir::ArtifactEnvelope],
+    pub(crate) setting_artifacts: &'a [norn_ir::ArtifactEnvelope],
     pub(crate) path_equations:
         Option<&'a BTreeMap<ObjectTypeName, Vec<norn_ir::entity::PathEquation>>>,
     types: ObjectTypeIndex<'a>,
@@ -180,6 +181,7 @@ impl<'a> TypeCatalog<'a> {
             ),
             path_equations: None,
             law_artifacts: &[],
+            setting_artifacts: &[],
             interfaces: BTreeMap::new(),
             extensions: Vec::new(),
             property_types: &[],
@@ -281,6 +283,13 @@ impl<'a> TypeCatalog<'a> {
     pub fn with_governing_laws(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
         self.law_artifacts = artifacts;
         self.laws = crate::governing_laws::LawMemo::default();
+        self
+    }
+
+    /// Bind the retained effective-dated setting artifacts read by governing laws.
+    #[must_use]
+    pub fn with_settings(mut self, artifacts: &'a [norn_ir::ArtifactEnvelope]) -> Self {
+        self.setting_artifacts = artifacts;
         self
     }
 

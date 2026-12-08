@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::tool_effect::Effect as ToolEffect;
+use norn_checker::Effect as ToolEffect;
 use norn_kernel::agent_capability::{
     AgentCapabilityKind, AgentCapabilityRefusal, AgentInvocationRequest,
     AgentStepCapabilityManifest, ArtifactSliceKind, ConnectorEffectGate, HiddenActingPrincipal,

@@ -6,13 +6,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_checker::TenantLayer;
+use norn_checker::obligations::layers::build_challenge_for_context;
 use norn_checker::obligations::{
-    ApprovedContract, ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
+    ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
 };
 use norn_ir::{ArtifactEnvelope, PropertyTypeName, ResourceLimitProfile};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+
+use crate::checker::TenantInput;
 
 /// Format tag of the [`analyze_obligations_json`] summary document.
 pub const OBLIGATIONS_SUMMARY_FORMAT: &str = "norn-checker/obligations-summary@1";
@@ -28,7 +32,7 @@ struct ObligationsContextInput {
     #[serde(default)]
     registry: BTreeSet<PropertyTypeName>,
     #[serde(default)]
-    tenant: Value,
+    tenant: Option<TenantInput>,
     #[serde(default)]
     limits: Option<ResourceLimitProfile>,
     #[serde(default)]
@@ -61,11 +65,6 @@ pub fn analyze_obligations_json(
             .unwrap_or_default();
 
     drop(context.flow_source_map);
-    if !context.tenant.is_null() {
-        return Ok(unavailable_summary(
-            "obligation summary requires a non-tenant base/candidate layer",
-        ));
-    }
     if context
         .limits
         .as_ref()
@@ -89,17 +88,18 @@ pub fn analyze_obligations_json(
             return Ok(unavailable_summary(&reason));
         }
     };
-    let contract = match ApprovedContract::approve(
+    let tenant = context.tenant.as_ref().map(|tenant| TenantLayer {
+        tenant_id: &tenant.tenant_id,
+        namespace: &tenant.namespace,
+    });
+    let challenge = match build_challenge_for_context(
         &source,
         &context.registry,
+        tenant,
         json!({ "exprProfile": norn_checker::receipt::EXPR_PROFILE }),
         json!({ "mode": "read_only_summary" }),
         json!({ "status": "generated_unproved" }),
     ) {
-        Ok(contract) => contract,
-        Err(error) => return Ok(unavailable_summary(&error.to_string())),
-    };
-    let challenge = match contract.challenge(&source, &context.registry) {
         Ok(challenge) => challenge,
         Err(error) => {
             let reason = if error == ChallengeError::Limit {

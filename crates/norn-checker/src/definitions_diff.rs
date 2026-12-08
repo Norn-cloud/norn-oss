@@ -36,11 +36,11 @@ pub struct AdditivityChange {
 }
 
 /// The maximum number of IDs included for each ledger diff section.
-pub const LEDGER_DIFF_ID_LIMIT: usize = 100;
+pub(crate) const LEDGER_DIFF_ID_LIMIT: usize = 100;
 /// The maximum number of detailed narrowing rows included in one ledger event.
-pub const LEDGER_DIFF_NARROWING_LIMIT: usize = 20;
+pub(crate) const LEDGER_DIFF_NARROWING_LIMIT: usize = 20;
 /// The maximum total number of member IDs included across narrowing rows.
-pub const LEDGER_DIFF_NARROWING_MEMBER_ID_LIMIT: usize = 64;
+pub(crate) const LEDGER_DIFF_NARROWING_MEMBER_ID_LIMIT: usize = 64;
 
 fn owned_collection_bound_widened(old: &Value, new: &Value) -> bool {
     let (Ok(mut old), Ok(new)) = (

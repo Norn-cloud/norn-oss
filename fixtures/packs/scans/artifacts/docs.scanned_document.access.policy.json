@@ -1,6 +1,19 @@
 {
   "artifactId": "docs.scanned_document.access.policy",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "docs.ScannedDocument.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    },
+    {
+      "artifactId": "docs.DocumentLine.entity",
+      "kind": "entity",
+      "required": true,
+      "version": "0.1.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "policy",
   "lifecycle": "active",

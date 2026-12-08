@@ -12,7 +12,9 @@ use crate::naming_series::type_series;
 use super::input::check_action_record_size;
 use super::post_slice::apply_post_slice_derivations;
 use super::series::commit_upsert_series;
-use super::slice::{ActionSliceContext, check_action_preconditions, load_action_slice};
+use super::slice::{
+    ActionSliceContext, PreconditionContext, check_action_preconditions, load_action_slice,
+};
 use super::transition::{WriterTarget, writer_output};
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionInputPreparation,
@@ -32,8 +34,9 @@ pub(super) fn upsert_stored_input(
     let mut values = input.clone();
     if let Some(definition) = catalog.effective_type(object_type) {
         for binding in &action.create_links {
-            if definition.property(&binding.target_id_field).is_none() {
-                values.remove(&binding.target_id_field);
+            let field = binding.input_field();
+            if !field.is_empty() && definition.property(field).is_none() {
+                values.remove(field);
             }
         }
         if action.synchronous_rule.is_some() {
@@ -302,11 +305,48 @@ where
         &slice,
         usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),
     )?;
+    if !state.exists()
+        && rule.is_none()
+        && matches!(
+            write_mode,
+            UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert
+        )
+    {
+        let mut proposed_values =
+            upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
+        if let Some(field) = action
+            .quantity_effect
+            .as_ref()
+            .and_then(|quantity| quantity.balance_versions_field.as_deref())
+        {
+            proposed_values.remove(field);
+        }
+        authorizer
+            .authorize(&crate::ActionAuthzRequest {
+                action,
+                scope: &call.scope,
+                actor: &call.actor,
+                input: &preparation.effective_input,
+                target: &target,
+                target_values: Some(&proposed_values),
+            })
+            .map_err(|denial| match denial {
+                crate::ActionDenial::Forbidden { reason } => {
+                    ActionRefusal::PermissionDenied { reason }
+                }
+                crate::ActionDenial::Invisible => ActionRefusal::TargetNotFound,
+            })?;
+    }
     preparation.precondition_outcomes = check_action_preconditions(
-        catalog,
-        action,
-        &preparation.effective_input,
-        &slice,
+        &PreconditionContext {
+            host,
+            catalog,
+            action,
+            actor: &call.actor,
+            authorizer,
+            input: &preparation.effective_input,
+            slice: &slice,
+        },
         &mut preparation.remaining_fuel,
         &mut preparation.receipt_evidence_bytes,
         usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),
@@ -323,8 +363,10 @@ where
 
     let mut business_input =
         upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
-    if let Some(quantity) = &action.quantity_effect {
-        business_input.remove(&quantity.balance_versions_field);
+    if let Some(quantity) = &action.quantity_effect
+        && let Some(field) = &quantity.balance_versions_field
+    {
+        business_input.remove(field);
     }
     let stamp = if matches!(write_mode, UpsertWriteMode::CreateOnly) && !state.exists() {
         creator_stamp(catalog, call, &target, &business_input)

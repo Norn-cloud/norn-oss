@@ -64,6 +64,7 @@ pub type JsonObject = norn_ir::RuntimeObject;
 /// One exact runtime value ([`norn_ir::RuntimeValue`]).
 pub type JsonValue = norn_ir::RuntimeValue;
 
+pub use crate::cell_host_proofs::{OwnedRowsCommitProof, QuantityFenceMode};
 use crate::constitution::{CommitAttribution, present_non_null as present};
 use crate::effect::{CommandId, Effect, Generation, Timer, TimerId};
 use crate::observations::LogicalTime;
@@ -72,78 +73,6 @@ pub use crate::predicate_read::{
     PredicateReadMember,
 };
 use crate::snapshot_observe::{ObservationAuthorization, ObservationEvent};
-
-/// One-use in-process authority for the kernel's atomic owned-row commit.
-///
-/// The proof has no wire representation and no public constructor. It is
-/// created only after the kernel has prepared and authorized the complete
-/// parent/child mutation, then consumed by the host admission check.
-pub struct OwnedRowsCommitProof {
-    quantity: Option<(norn_ir::quantity_ledger::QuantityRequest, String)>,
-    max_events: u32,
-    consumes: Option<Consumed>,
-    reads: Vec<FactExpectation>,
-    writes: Vec<FactWrite>,
-    links: Vec<LinkWrite>,
-    link_reads: Vec<LinkReadExpectation>,
-    predicate_reads: Vec<PredicateReadExpectation>,
-}
-
-impl OwnedRowsCommitProof {
-    pub(crate) fn new<E, C, T>(
-        commit: &CellCommit<E, C, T>,
-        max_events: u32,
-        quantity: Option<(norn_ir::quantity_ledger::QuantityRequest, String)>,
-    ) -> Self {
-        Self {
-            quantity,
-            max_events,
-            consumes: commit.consumes.clone(),
-            reads: commit.reads.clone(),
-            writes: commit.writes.clone(),
-            links: commit.links.clone(),
-            link_reads: commit.link_reads.clone(),
-            predicate_reads: commit.predicate_reads.clone(),
-        }
-    }
-
-    /// Kernel-prepared quantity intent and action identity, if this transaction
-    /// has one. Hosts must commit it atomically with the owned-row writes.
-    #[must_use]
-    pub fn quantity(&self) -> Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)> {
-        self.quantity
-            .as_ref()
-            .map(|(request, key)| (request, key.as_str()))
-    }
-
-    pub(crate) const fn max_events(&self) -> u32 {
-        self.max_events
-    }
-
-    pub(crate) const fn consumes(&self) -> Option<&Consumed> {
-        self.consumes.as_ref()
-    }
-
-    pub(crate) fn reads(&self) -> &[FactExpectation] {
-        &self.reads
-    }
-
-    pub(crate) fn writes(&self) -> &[FactWrite] {
-        &self.writes
-    }
-
-    pub(crate) fn links(&self) -> &[LinkWrite] {
-        &self.links
-    }
-
-    pub(crate) fn link_reads(&self) -> &[LinkReadExpectation] {
-        &self.link_reads
-    }
-
-    pub(crate) fn predicate_reads(&self) -> &[PredicateReadExpectation] {
-        &self.predicate_reads
-    }
-}
 
 /// Identity of one ontology object in a cell: its type and identity key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -946,166 +875,9 @@ pub enum CommitError<X> {
     Host(#[source] X),
 }
 
+pub(crate) use crate::cell_host_stage::Admission;
+pub use crate::cell_host_stage::{Authorized, Checked, CommitSeal, Committed, Proposed};
 pub use crate::commit_check::{CommitModel, CommitView, check_commit, check_commit_owned_rows};
-
-/// K3: the commit pipeline as types, `Proposed → Authorized → Checked
-/// → Committed`. Each stage is reachable only from the previous one, so a host
-/// that stores a [`Checked`] commit has run the shared admission check on that
-/// exact commit, under the admission its authority selected.
-///
-/// The stages borrow the commit: hosts build their storage batch from the same
-/// value they check.
-#[derive(Debug)]
-pub struct Proposed<'c, E, C, T> {
-    pub(crate) commit: &'c CellCommit<E, C, T>,
-}
-
-/// The admission a proposed commit was authorized under.
-pub(crate) enum Admission<'c> {
-    /// An ordinary commit: [`check_commit`].
-    Plain,
-    /// A kernel-prepared parent and owned-row commit: [`check_commit_owned_rows`].
-    OwnedRows(Box<OwnedRowsCommitProof>),
-    /// A sealed observation: [`crate::check_commit_observed`].
-    Observed(&'c ObservationAuthorization),
-    /// A kernel-prepared governed create: [`crate::check_commit_stamped`].
-    Stamped(Box<crate::CreatorStampProof>),
-}
-
-/// A proposed commit with the admission its authority selected.
-pub struct Authorized<'c, E, C, T> {
-    pub(crate) commit: &'c CellCommit<E, C, T>,
-    pub(crate) admission: Admission<'c>,
-}
-
-/// A commit that passed the shared admission check, with the versions it
-/// assigns. Only [`Authorized::check`] constructs one.
-#[derive(Debug)]
-pub struct Checked<'c, E, C, T> {
-    commit: &'c CellCommit<E, C, T>,
-    versions: CommitVersions,
-}
-
-/// P3 (one write door): proof that [`Authorized::check`] admitted a commit.
-///
-/// Minted only by [`Checked::seal`], consuming the stage: no public constructor,
-/// not `Clone`. A host's write door (`norn-cell`'s guarded commit) demands one
-/// from its in-transaction guard, so an unchecked commit cannot be written.
-///
-/// ```compile_fail,E0451
-/// // A seal cannot be forged outside the kernel.
-/// let _ = norn_kernel::cell_host::CommitSeal { _admitted: () };
-/// ```
-///
-/// ```compile_fail,E0451
-/// // Nor a `Checked` stage built without running the check.
-/// use norn_kernel::{CellCommit, Checked, CommitVersions};
-/// fn forge(commit: &CellCommit<(), (), ()>, versions: CommitVersions) -> Checked<'_, (), (), ()> {
-///     Checked { commit, versions }
-/// }
-/// ```
-///
-/// ```compile_fail,E0599
-/// // Nor copied to commit a second time.
-/// fn twice(seal: norn_kernel::cell_host::CommitSeal) {
-///     let _again = seal.clone();
-/// }
-/// ```
-#[derive(Debug)]
-#[must_use = "a seal is the proof the write door consumes"]
-pub struct CommitSeal {
-    _admitted: (),
-}
-
-/// A checked commit the host applied, with its receipt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Committed {
-    receipt: CommitReceipt,
-}
-
-impl<'c, E, C, T> Proposed<'c, E, C, T> {
-    /// Propose `commit`.
-    #[must_use]
-    pub const fn new(commit: &'c CellCommit<E, C, T>) -> Self {
-        Self { commit }
-    }
-}
-
-impl<'c, E: 'static, C, T: Serialize> Authorized<'c, E, C, T> {
-    /// Run the shared admission check for this commit's admission.
-    ///
-    /// # Errors
-    ///
-    /// The first failed check, or [`CommitError::Host`] if a lookup failed.
-    pub fn check<V: CommitView + ?Sized>(
-        self,
-        model: &CommitModel<'_, '_>,
-        view: &V,
-    ) -> Result<Checked<'c, E, C, T>, CommitError<V::Error>> {
-        let versions = match self.admission {
-            Admission::Plain => check_commit(self.commit, model, view),
-            Admission::OwnedRows(proof) => {
-                check_commit_owned_rows(self.commit, model, view, *proof)
-            }
-            Admission::Observed(authorization) => {
-                crate::check_commit_observed(self.commit, model, view, authorization)
-            }
-            Admission::Stamped(proof) => {
-                crate::check_commit_stamped(self.commit, model, view, &proof)
-            }
-        }?;
-        Ok(Checked {
-            commit: self.commit,
-            versions,
-        })
-    }
-}
-
-impl<'c, E, C, T> Checked<'c, E, C, T> {
-    /// The checked commit.
-    #[must_use]
-    pub const fn commit(&self) -> &'c CellCommit<E, C, T> {
-        self.commit
-    }
-
-    /// The versions the commit assigns.
-    #[must_use]
-    pub const fn versions(&self) -> &CommitVersions {
-        &self.versions
-    }
-
-    /// Assigned versions for a host storing the checked commit.
-    #[must_use]
-    pub fn into_versions(self) -> CommitVersions {
-        self.versions
-    }
-
-    /// Consume this stage into the versions the commit assigns and the
-    /// [`CommitSeal`] a host's write door demands as proof of admission.
-    pub fn seal(self) -> (CommitSeal, CommitVersions) {
-        (CommitSeal { _admitted: () }, self.versions)
-    }
-
-    /// Record that the host applied this commit with `receipt`.
-    #[must_use]
-    pub fn committed(self, receipt: CommitReceipt) -> Committed {
-        Committed { receipt }
-    }
-}
-
-impl Committed {
-    /// The commit's receipt.
-    #[must_use]
-    pub const fn receipt(&self) -> &CommitReceipt {
-        &self.receipt
-    }
-
-    /// The commit's receipt, by value.
-    #[must_use]
-    pub fn into_receipt(self) -> CommitReceipt {
-        self.receipt
-    }
-}
 
 /// How a host orders commits that touch an object ().
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1271,6 +1043,22 @@ pub trait CellHost {
         objects.truncate(max_members.saturating_add(1));
         Ok(PredicateActionRead::Admitted(objects))
     }
+    /// Effective dynamic and schema markings on `key` at `version` for
+    /// `properties` (`Some(&[])` inspects occurrence only; `Some(props)`
+    /// inspects occurrence plus each named property; `None` inspects
+    /// occurrence plus all stored properties). Returns `Ok(None)` when the
+    /// host does not track dynamic marking snapshots.
+    ///
+    /// # Errors
+    /// A host storage error.
+    fn fact_property_markings(
+        &self,
+        _key: &FactKey,
+        _version: FactVersion,
+        _properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+        Ok(None)
+    }
     /// **commit**: atomically consume the delivery, apply writes and links,
     /// append events, and enqueue effects after [`check_commit`] admits it.
     ///
@@ -1355,6 +1143,42 @@ pub trait CellHost {
                 self.commit_action_quantity(commit, std::slice::from_ref(request), key)
             }
             None => self.commit(commit),
+        }
+    }
+
+    /// Commit an action with optional creator stamp, reference proof, and
+    /// quantity fence resolution mode. The default implementation forwards
+    /// explicit fences to the existing methods and refuses auto-resolution.
+    ///
+    /// # Errors
+    /// A commit refusal; nothing was applied.
+    fn commit_action_with_quantity_mode(
+        &mut self,
+        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        stamp: Option<crate::CreatorStampProof>,
+        references: Option<crate::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        if matches!(quantity, Some((_, _, QuantityFenceMode::AutoResolve))) {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        let q = quantity.map(|(request, key, _)| (request, key));
+        if let Some(proof) = stamp {
+            self.commit_stamped(commit, proof, references, q)
+        } else if let Some((request, key)) = q {
+            if let Some(proof) = references {
+                self.commit_action_references(commit, proof, Some((request, key)))
+            } else {
+                self.commit_action_quantity(commit, std::slice::from_ref(request), key)
+            }
+        } else if let Some(proof) = references {
+            self.commit_action_references(commit, proof, None)
+        } else {
+            self.commit(commit)
         }
     }
 

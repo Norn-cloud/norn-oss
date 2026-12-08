@@ -1,6 +1,13 @@
 {
   "artifactId": "compute.Agent.entity",
-  "dependencies": [],
+  "dependencies": [
+    {
+      "artifactId": "core.Agent.interface",
+      "kind": "entity",
+      "required": true,
+      "version": "0.2.0"
+    }
+  ],
   "irVersion": "0.1",
   "kind": "entity",
   "lifecycle": "active",

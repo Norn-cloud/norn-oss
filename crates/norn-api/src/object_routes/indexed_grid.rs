@@ -10,7 +10,7 @@ use norn_ir::RuntimeValue;
 use super::{
     Cursor, DevHost, DisclosedListed, DisclosedObjectQueryPage, NornAppliedQuery, NornQueryTotal,
     ObjectAccess, Refusal, grid_visibility, locked, object_query, project_listed_row,
-    project_object_query_page, rows_with_sources, snapshot_moved, values,
+    project_object_query_page, queried_row_disclosed, rows_with_sources, snapshot_moved,
 };
 use object_query::{Kind, ObjectQuery, Op, Operand, Scalar};
 
@@ -217,7 +217,7 @@ impl Position {
     }
 
     fn includes(&self, query: &ObjectQuery, row: &DisclosedListed) -> bool {
-        object_query::matches(&query.filter, values(row))
+        object_query::matches(&query.filter, row.comparable_values())
             && match self {
                 Self::ById(_) | Self::Equality(_) => true,
                 Self::Sorted(_) => position_key(query, row).is_some(),
@@ -230,7 +230,7 @@ fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
     let sort = query.sort.first()?;
     key(
         &sort.kind,
-        &object_query::stored(values(row)?.get(&sort.property), &sort.kind)?,
+        &object_query::stored(row.comparable_values()?.get(&sort.property), &sort.kind)?,
     )
 }
 
@@ -245,16 +245,29 @@ fn disclose<E: SqlEngine>(
     let (held, catalog, markings) = locked(host, access, start, |reader| {
         super::held_and_marked(host, reader, &visible)
     })?;
-    Ok(visible
-        .into_iter()
-        .zip(held)
-        .zip(markings)
-        .filter_map(|(((readable, row), held), marks)| {
-            (!held).then(|| {
-                project_listed_row(host, actor, readable, Some(&catalog), marks.as_ref(), row)
-            })
-        })
-        .collect())
+    let mut out = Vec::new();
+    for (((readable, row), held), marks) in visible.into_iter().zip(held).zip(markings) {
+        if held
+            || !queried_row_disclosed(
+                host,
+                actor,
+                Some(&catalog),
+                marks.is_some(),
+                (&row.object_type, &row.id),
+            )?
+        {
+            continue;
+        }
+        out.push(project_listed_row(
+            host,
+            actor,
+            readable,
+            Some(&catalog),
+            marks.as_ref(),
+            row,
+        ));
+    }
+    Ok(out)
 }
 
 fn resume<E: SqlEngine>(
@@ -280,7 +293,7 @@ fn resume<E: SqlEngine>(
     let row = disclose(host, access, actor, candidates, start)?
         .into_iter()
         .next()
-        .filter(|row| object_query::matches(&query.filter, values(row)))
+        .filter(|row| object_query::matches(&query.filter, row.comparable_values()))
         .ok_or_else(object_query::cursor_invalid)?;
     Ok(match plan {
         Plan::ById => Position::ById(Some(id.to_owned())),

@@ -13,9 +13,11 @@ pub(crate) struct ExplainArgs {
     /// A JSON artifact array or directory of artifact envelopes.
     #[arg(long)]
     pub(crate) defs: Option<PathBuf>,
-    /// Installed base layer artifact JSON file or directory (repeatable).
+    /// Installed base layer artifact JSON file, directory, or `std`/`foundation` (repeatable).
     #[arg(long)]
     pub(crate) base: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) foundation: crate::authoring::base_packs::FoundationArgs,
     /// Installed base, registry and tenant checker context.
     #[arg(long)]
     pub(crate) context: Option<PathBuf>,
@@ -76,9 +78,13 @@ pub(crate) fn execute(args: &ExplainArgs) -> Result<(String, bool), String> {
         .as_deref()
         .ok_or_else(|| format!("--defs <PATH> is required for `norn explain {}`", args.kind))?;
     let artifacts = definitions(defs_path)?;
+    let effective_base = crate::authoring::base_packs::expand_foundation_base(
+        args.foundation.foundation,
+        &args.base,
+    );
     let context = crate::explain_support::build_context_json(
         args.context.as_deref(),
-        &args.base,
+        &effective_base,
         read,
         definitions,
     )?;
@@ -272,144 +278,91 @@ mod tests {
 
     #[test]
     fn real_command_parses_and_projects_the_shared_abi_in_both_formats() {
-        let mut pool: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../../../fixtures/law-ir/entities.json")).unwrap();
-        pool.extend(
-            serde_json::from_str::<Vec<serde_json::Value>>(include_str!(
-                "../../../fixtures/law-ir/laws.json"
-            ))
-            .unwrap(),
+        let dir = tempfile::tempdir().unwrap();
+        let ent = include_str!("../../../fixtures/law-ir/entities.json");
+        let law = include_str!("../../../fixtures/law-ir/laws.json");
+        let mut pool: Vec<serde_json::Value> = serde_json::from_str(ent).unwrap();
+        pool.extend(serde_json::from_str::<Vec<serde_json::Value>>(law).unwrap());
+        let write = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let all_p = write("all.json", &serde_json::to_string(&pool).unwrap());
+        let base_p = write("b.json", ent);
+        let defs_p = write("d.json", law);
+        let ctx_p = dir.path().join("c.json");
+        let (all, b, d, c) = (
+            all_p.to_str().unwrap(),
+            base_p.to_str().unwrap(),
+            defs_p.to_str().unwrap(),
+            ctx_p.to_str().unwrap(),
         );
-        let temp =
-            std::env::temp_dir().join(format!("norn-explain-cli-{}.json", std::process::id()));
-        std::fs::write(&temp, serde_json::to_string(&pool).unwrap()).unwrap();
-        for format in ["json", "text"] {
-            let cli = crate::Cli::try_parse_from([
+        let parse = |argv: &[&str]| match crate::Cli::try_parse_from(argv).unwrap().command {
+            crate::Command::Explain(args) => args,
+            _ => panic!("wrong command"),
+        };
+        for fmt in ["json", "text"] {
+            let args = parse(&[
                 "norn",
                 "explain",
                 "law",
                 "erpnext.no_unpaid_ship",
                 "--defs",
-                temp.to_str().unwrap(),
+                all,
                 "--format",
-                format,
-            ])
-            .unwrap();
-            let crate::Command::Explain(args) = cli.command else {
-                panic!("wrong command");
-            };
+                fmt,
+            ]);
             let (text, admitted) = execute(&args).unwrap();
             assert!(admitted);
-            if format == "json" {
-                let response: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(response["format"], "norn/explain@2");
+            if fmt == "json" {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(v["format"], "norn/explain@2");
                 assert_eq!(
                     text.as_bytes(),
-                    norn_ir::canonical::canonical_json_of(&response).unwrap()
+                    norn_ir::canonical::canonical_json_of(&v).unwrap()
                 );
-                assert_eq!(response["report"]["laws"][0]["proof"], "unknown");
+                assert_eq!(v["report"]["laws"][0]["proof"], "unknown");
             } else {
-                assert!(text.contains("proof unknown"));
-                assert!(text.contains("preservation"));
+                assert!(text.contains("proof structural") && text.contains("preservation"));
                 assert!(text.contains("fixtures/law-ir/laws.source.ts"));
             }
         }
-        std::fs::remove_file(temp).unwrap();
-    }
-
-    #[test]
-    fn explain_repeatable_base_merges_base_artifacts_without_context_file() {
-        let base_path =
-            std::env::temp_dir().join(format!("norn-explain-base-{}.json", std::process::id()));
-        let defs_path =
-            std::env::temp_dir().join(format!("norn-explain-defs-{}.json", std::process::id()));
-        std::fs::write(
-            &base_path,
-            include_str!("../../../fixtures/law-ir/entities.json"),
-        )
-        .unwrap();
-        std::fs::write(
-            &defs_path,
-            include_str!("../../../fixtures/law-ir/laws.json"),
-        )
-        .unwrap();
-
-        let cli = crate::Cli::try_parse_from([
-            "norn",
-            "explain",
-            "law",
-            "erpnext.no_unpaid_ship",
-            "--defs",
-            defs_path.to_str().unwrap(),
-            "--base",
-            base_path.to_str().unwrap(),
-            "--format",
-            "json",
-        ])
-        .unwrap();
-        let crate::Command::Explain(args) = cli.command else {
-            panic!("wrong command");
-        };
-        let (out, admitted) = execute(&args).unwrap();
-        let _rm_base = std::fs::remove_file(&base_path);
-        let _rm_defs = std::fs::remove_file(&defs_path);
-        assert!(admitted, "expected --base merge to admit: {out}");
-        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["admitted"], true);
-        assert_eq!(
-            parsed["report"]["laws"][0]["law"]["id"],
-            "erpnext.no_unpaid_ship"
-        );
-    }
-
-    #[test]
-    fn explain_base_refuses_explicit_null_context_and_null_base() {
-        let pid = std::process::id();
-        let base_path = std::env::temp_dir().join(format!("norn-explain-null-base-{pid}.json"));
-        let defs_path = std::env::temp_dir().join(format!("norn-explain-null-defs-{pid}.json"));
-        let ctx_path = std::env::temp_dir().join(format!("norn-explain-null-ctx-{pid}.json"));
-        std::fs::write(
-            &base_path,
-            include_str!("../../../fixtures/law-ir/entities.json"),
-        )
-        .unwrap();
-        std::fs::write(
-            &defs_path,
-            include_str!("../../../fixtures/law-ir/laws.json"),
-        )
-        .unwrap();
-
-        for (raw_ctx, expected_fragment) in [
-            ("null", "JSON object"),
-            ("", "JSON object"),
-            (r#"{"base": null}"#, "JSON array"),
+        for (raw_ctx, frag) in [
+            (None, None),
+            (Some("null"), Some("JSON object")),
+            (Some(""), Some("JSON object")),
+            (Some(r#"{"base": null}"#), Some("JSON array")),
         ] {
-            std::fs::write(&ctx_path, raw_ctx).unwrap();
-            let cli = crate::Cli::try_parse_from([
+            let mut argv = vec![
                 "norn",
                 "explain",
                 "law",
                 "erpnext.no_unpaid_ship",
                 "--defs",
-                defs_path.to_str().unwrap(),
+                d,
                 "--base",
-                base_path.to_str().unwrap(),
-                "--context",
-                ctx_path.to_str().unwrap(),
-            ])
-            .unwrap();
-            let crate::Command::Explain(args) = cli.command else {
-                panic!("wrong command");
-            };
-            let err = execute(&args).unwrap_err();
-            assert!(
-                err.contains(expected_fragment),
-                "expected `{expected_fragment}` refusal for context `{raw_ctx}`, got: {err}"
-            );
+                b,
+                "--format",
+                "json",
+            ];
+            if let Some(raw) = raw_ctx {
+                std::fs::write(&ctx_p, raw).unwrap();
+                argv.extend(["--context", c]);
+            }
+            let args = parse(&argv);
+            if let Some(frag) = frag {
+                assert!(execute(&args).unwrap_err().contains(frag));
+            } else {
+                let (out, admitted) = execute(&args).unwrap();
+                assert!(admitted, "{out}");
+                let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(v["admitted"], true);
+                assert_eq!(
+                    v["report"]["laws"][0]["law"]["id"],
+                    "erpnext.no_unpaid_ship"
+                );
+            }
         }
-
-        let _rm_base = std::fs::remove_file(&base_path);
-        let _rm_defs = std::fs::remove_file(&defs_path);
-        let _rm_ctx = std::fs::remove_file(&ctx_path);
     }
 }

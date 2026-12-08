@@ -95,6 +95,43 @@ pub struct LawIR {
     )]
     #[schemars(length(min = 1))]
     pub exceptions: Vec<LawException>,
+    /// Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.
+    /// Omitted when empty so laws without settings keep their canonical bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<LawSettingBinding>,
+}
+
+/// How a governing law selects the effective instant for a bound `Norn.setting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LawEffectiveAt {
+    /// Read a required stored `Date` or `Timestamp` property from `self`.
+    Property {
+        /// Property name on `self`.
+        property: String,
+    },
+}
+
+/// One effective-dated `Norn.setting` binding exposed as `settings.<alias>`
+/// inside a governing law's predicates and exceptions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LawSettingBinding {
+    /// Local identifier bound under `settings.<alias>`.
+    pub alias: String,
+    /// Stable setting key resolved via effective-dated parameter resolution.
+    pub setting_key: String,
+    /// Expected typed value kind of the resolved setting.
+    pub value_type: crate::SettingValueType,
+    /// Effective instant selector on the governed subject.
+    pub effective_at: LawEffectiveAt,
+    /// Explicit scope precedence order (highest precedence first).
+    #[serde(
+        deserialize_with = "crate::rule::parameter_scopes",
+        serialize_with = "crate::rule::parameter_scopes_wire"
+    )]
+    #[schemars(schema_with = "crate::rule::parameter_scopes_schema")]
+    pub precedence: Vec<crate::ScopeRef>,
 }
 
 /// One declared exception. When its condition holds and no exception that

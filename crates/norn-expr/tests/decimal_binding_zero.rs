@@ -261,59 +261,44 @@ fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResu
 #[test]
 fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() -> TestResult {
     let parent = interface_def("toy.Parent", &[], &[("x", "g"), ("y", "g")], false, &[])?;
-    let child_inherited = interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?;
-    let child_redeclared = interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?;
-
-    let inherited_interfaces = [parent.clone(), child_inherited];
-    let redeclared_interfaces = [parent, child_redeclared];
-    let inherited_env = interface_env(&inherited_interfaces, "toy.Child")?;
-    let redeclared_env = interface_env(&redeclared_interfaces, "toy.Child")?;
-
+    let inh = interface_env(
+        &[
+            parent.clone(),
+            interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?,
+        ],
+        "toy.Child",
+    )?;
+    let red = interface_env(
+        &[
+            parent,
+            interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?,
+        ],
+        "toy.Child",
+    )?;
     assert!(
         compile("self.x == self.y")?
-            .check_typed(&inherited_env, &Type::Bool)
-            .is_ok(),
-        "inheriting both x and y from toy.Parent must admit self.x == self.y"
+            .check_typed(&inh, &Type::Bool)
+            .is_ok()
     );
     assert_refused(
-        &redeclared_env,
+        &red,
         "self.x == self.y",
         &Type::Bool,
         "core.values.unit_mismatch",
     )?;
-
-    for env in [&inherited_env, &redeclared_env] {
+    for env in [&inh, &red] {
         assert_eq!(env.reference()?.version, 3);
-        assert!(
-            env.reference_at_version(TypeEnvVersion::V1).is_err(),
-            "DecimalBinding environments must refuse historical V1 serialization"
-        );
+        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
     }
-    assert_ne!(
-        inherited_env.to_canonical_value(),
-        redeclared_env.to_canonical_value(),
-        "norn.expr.env/3 canonical env value must include decimalBindingOwners"
-    );
-    assert_ne!(
-        inherited_env.content_sha256()?,
-        redeclared_env.content_sha256()?,
-        "inheriting vs redeclaring an identical DecimalBinding must produce distinct /3 env hashes"
-    );
-    assert_ne!(
-        inherited_env.reference()?,
-        redeclared_env.reference()?,
-        "inheriting vs redeclaring an identical DecimalBinding must produce distinct /3 receipt refs"
-    );
+    assert_ne!(inh.to_canonical_value(), red.to_canonical_value());
+    assert_ne!(inh.content_sha256()?, red.content_sha256()?);
+    assert_ne!(inh.reference()?, red.reference()?);
     assert_eq!(
-        inherited_env.reference_at_version(TypeEnvVersion::V2)?,
-        redeclared_env.reference_at_version(TypeEnvVersion::V2)?,
-        "historical norn.expr.env/2 projection must stay byte-identical without decimalBindingOwners"
+        inh.reference_at_version(TypeEnvVersion::V2)?,
+        red.reference_at_version(TypeEnvVersion::V2)?
     );
-    let v2_json = String::from_utf8(inherited_env.canonical_json_at_version(TypeEnvVersion::V2)?)?;
-    assert!(
-        !v2_json.contains("decimalBindingOwners"),
-        "historical norn.expr.env/2 preimage must omit decimalBindingOwners"
-    );
+    let v2 = String::from_utf8(inh.canonical_json_at_version(TypeEnvVersion::V2)?)?;
+    assert!(!v2.contains("decimalBindingOwners"));
     Ok(())
 }
 
@@ -322,18 +307,7 @@ fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_
 -> TestResult {
     let all = test_interfaces()?;
     let concrete: ObjectTypeDef = serde_json::from_str(
-        r#"{
-            "name": "toy.DualUnit",
-            "implements": ["toy.I1", "toy.I2"],
-            "properties": [
-                {"id": "a", "type": {"kind": "decimal", "scale": 3, "unit": {"system": "ucum", "code": "g"}}},
-                {"id": "b", "type": {"kind": "decimal", "scale": 3, "unit": {"system": "ucum", "code": "mL"}}},
-                {"id": "flag", "type": {"kind": "boolean"}}
-            ],
-            "links": [
-                {"id": "peer", "target": "toy.I2", "cardinality": {"from": "many", "to": "one", "required": true}}
-            ]
-        }"#,
+        r#"{"name":"toy.DualUnit","implements":["toy.I1","toy.I2"],"properties":[{"id":"a","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"g"}}},{"id":"b","type":{"kind":"decimal","scale":3,"unit":{"system":"ucum","code":"mL"}}},{"id":"flag","type":{"kind":"boolean"}}],"links":[{"id":"peer","target":"toy.I2","cardinality":{"from":"many","to":"one","required":true}}]}"#,
     )?;
     let defs = EntityDefinitions {
         property_types: &[],
@@ -341,34 +315,25 @@ fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_
         object_types: &[concrete],
         extensions: &[],
     };
-    let concrete_env =
+    let env =
         ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
             .map_err(|err| format!("concrete env: {err:?}"))?
-            .bind_self(&ObjectTypeName("toy.DualUnit".to_owned()))
+            .bind_self(&ObjectTypeName("toy.DualUnit".into()))
             .map_err(|err| format!("bind self: {err:?}"))?;
-
-    for source in ["self.a > 0", "self.b > 0", "self.a + self.a > 0"] {
-        let checked = compile(source)?.check_typed(&concrete_env, &Type::Bool);
-        assert!(checked.is_ok(), "{source} should be admitted: {checked:?}");
+    for src in ["self.a > 0", "self.b > 0", "self.a + self.a > 0"] {
+        assert!(
+            compile(src)?.check_typed(&env, &Type::Bool).is_ok(),
+            "{src}"
+        );
     }
-    for source in [
-        "self.a == self.b",
-        "self.a + self.b > 0",
-        "self.a - self.b == 0",
+    let i3 = interface_env(&all, "toy.I3")?;
+    for (target_env, src) in [
+        (&env, "self.a == self.b"),
+        (&env, "self.a + self.b > 0"),
+        (&env, "self.a - self.b == 0"),
+        (&i3, "self.a == self.b"),
     ] {
-        assert_refused(
-            &concrete_env,
-            source,
-            &Type::Bool,
-            "core.values.unit_mismatch",
-        )?;
+        assert_refused(target_env, src, &Type::Bool, "core.values.unit_mismatch")?;
     }
-
-    let i3_env = interface_env(&all, "toy.I3")?;
-    assert_refused(
-        &i3_env,
-        "self.a == self.b",
-        &Type::Bool,
-        "core.values.unit_mismatch",
-    )
+    Ok(())
 }

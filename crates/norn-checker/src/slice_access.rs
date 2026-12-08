@@ -134,6 +134,9 @@ pub(crate) fn check_slice_read_admission(
         let Some(action) = decode_action(artifact) else {
             continue;
         };
+        if action.slice_read_policy != norn_ir::SliceReadPolicy::ExplicitGrant {
+            continue;
+        }
         let Some(caller_roles) = action_roles.get(&action.action_id) else {
             continue;
         };
@@ -294,4 +297,73 @@ fn intersections_in(view: &crate::entity_scopes::ScopedView<'_>) -> Vec<Diagnost
         }
     }
     diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity_scopes::ScopedViews;
+    use serde_json::json;
+
+    #[test]
+    fn slice_read_policy_controls_missing_slice_warning() {
+        let env = |id: &str, kind: &str, payload: serde_json::Value| -> ArtifactEnvelope {
+            serde_json::from_value(json!({
+                "artifactId": id, "version": "1.0.0", "irVersion": "0.1",
+                "scope": {"orgId": "o", "environmentId": "e"}, "lifecycle": "draft",
+                "kind": kind, "namespace": "hr", "name": id, "dependencies": [],
+                "provenance": {"source": "system"}, "payload": payload
+            }))
+            .expect("artifact")
+        };
+        let entity = env(
+            "hr.Party.entity",
+            "entity",
+            json!({
+                "entityVersion": "2.0",
+                "objectType": {"name": "hr.Party", "properties": [{"id": "id", "type": {"kind": "text"}}]}
+            }),
+        );
+        let policy = env(
+            "hr.access.policy",
+            "policy",
+            json!({
+                "accessVersion": "0.1", "policyId": "hr.access",
+                "rules": [
+                    {"ruleId": "read", "actions": ["norn.read"], "resourceType": "hr.Party",
+                     "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["admin"]}}]},
+                    {"ruleId": "call", "actions": ["hr.act"], "resourceType": "hr.Party",
+                     "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": ["member"]}}]}
+                ]
+            }),
+        );
+        for (mode, expected_warning) in [("action_governed", false), ("explicit_grant", true)] {
+            let action = env(
+                "hr.act.action",
+                "action",
+                json!({
+                    "actionId": "hr.act", "idempotent": true, "ledgered": true,
+                    "sliceReadPolicy": mode, "scopeRequired": ["orgId", "environmentId"],
+                    "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+                    "outputSchema": {"type": "object", "properties": {}},
+                    "access": {"artifactId": "hr.access.policy", "version": "1.0.0"},
+                    "slice": [{"name": "p", "objectType": "hr.Party", "key": {"property": {"from": "input", "property": "id"}}}],
+                    "writes": [{"entityKind": "hr.Party", "change": "modified"}],
+                    "effectProgram": {"kind": "upsert_input_object", "objectIdField": "id", "objectKind": "hr.Party", "entityArtifactId": "hr.Party.entity", "entityArtifactVersion": "1.0.0"}
+                }),
+            );
+            let candidates = [entity.clone(), policy.clone(), action];
+            let registry = BTreeSet::new();
+            let ctx = crate::EntityArtifactSetContext {
+                registry: &registry,
+                base: &[],
+                tenant: None,
+            };
+            let views = ScopedViews::new(&candidates, &[], &registry);
+            let has_warn = check_slice_read_admission(&candidates, &ctx, &views)
+                .iter()
+                .any(|d| d.code.as_str() == MISSING_SLICE_READ_POLICY);
+            assert_eq!(has_warn, expected_warning, "{mode}");
+        }
+    }
 }
