@@ -88,9 +88,9 @@ pub(super) fn reference_actions(
                 | None => return false,
             };
             let action_ok = action.access.is_none()
-                || governed
-                    .get(&action.action_id)
-                    .is_some_and(|rules| !rules.is_empty() && rules.iter().all(role_only));
+                || governed.get(&action.action_id).is_some_and(|rules| {
+                    !rules.is_empty() && rules.iter().all(|rule| role_only(rule))
+                });
             if !action_ok {
                 return false;
             }
@@ -115,10 +115,48 @@ pub(super) fn reference_actions(
         .collect()
 }
 
-fn role_only(rule: &PolicyRule) -> bool {
+fn role_only(rule: &AccessRule) -> bool {
     rule.all_of
         .iter()
         .all(|condition| matches!(condition, AccessCondition::Role(_)))
+}
+
+fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&AccessRule]) -> bool {
+    let required_scope: BTreeSet<&str> = rule.scope.dimensions.iter().map(String::as_str).collect();
+    rule.all_of.iter().any(|condition| {
+        let AccessCondition::Role(role) = condition else {
+            return false;
+        };
+        !role.any_of.is_empty()
+            && role.any_of.iter().all(|role_name| {
+                unconditional.iter().any(|grant| {
+                    grant
+                        .scope
+                        .dimensions
+                        .iter()
+                        .all(|dim| required_scope.contains(dim.as_str()))
+                        && grant.all_of.iter().all(|cond| match cond {
+                            AccessCondition::Role(grant_role) => {
+                                grant_role.any_of.iter().any(|r| r == role_name)
+                            }
+                            AccessCondition::Rel(_)
+                            | AccessCondition::Context(_)
+                            | AccessCondition::Resource(_)
+                            | AccessCondition::Marking(_)
+                            | AccessCondition::Entitlement(_) => false,
+                        })
+                })
+            })
+    })
+}
+
+fn governor_has_unsubsumed_conditional_rule<'a>(
+    rules: impl Iterator<Item = &'a AccessRule> + Clone,
+) -> bool {
+    let unconditional: Vec<&AccessRule> = rules.clone().filter(|rule| role_only(rule)).collect();
+    rules
+        .filter(|rule| !role_only(rule))
+        .any(|rule| !rule_subsumed_by_unconditional_roles(rule, &unconditional))
 }
 
 /// A read of any ancestor may return a concrete row governed by every policy
@@ -128,11 +166,22 @@ pub(super) fn row_independent_types(
     reads: &RulesByType,
     slice_reads: &RulesByType,
 ) -> BTreeSet<String> {
-    let conditional: BTreeSet<_> = reads
-        .iter()
-        .chain(slice_reads)
-        .filter(|(_, rules)| !rules.iter().all(role_only))
-        .map(|(ty, _)| ty.clone())
+    let governors: BTreeSet<&str> = reads
+        .keys()
+        .chain(slice_reads.keys())
+        .map(String::as_str)
+        .collect();
+    let conditional: BTreeSet<String> = governors
+        .into_iter()
+        .filter(|governor| {
+            let empty: &[PolicyRule] = &[];
+            let direct = reads.get(*governor).map_or(empty, Vec::as_slice);
+            let slice = slice_reads.get(*governor).map_or(empty, Vec::as_slice);
+            governor_has_unsubsumed_conditional_rule(
+                direct.iter().chain(slice.iter()).map(|rule| &**rule),
+            )
+        })
+        .map(str::to_owned)
         .collect();
     let mut safe: BTreeSet<_> = ancestry.values().flatten().cloned().collect();
     for lineage in ancestry

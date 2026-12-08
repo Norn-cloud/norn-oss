@@ -133,6 +133,27 @@ fn collect_create_law_property_reads<'a>(
     Some(())
 }
 
+/// Resolve `action.synchronous_rule` uniquely in `catalog.action_rules`,
+/// returning `Some(None)` when no rule is attached and `None` if missing or
+/// ambiguous.
+pub(super) fn resolve_synchronous_rule<'a>(
+    catalog: &'a TypeCatalog<'_>,
+    action: &ActionRoot,
+) -> Option<Option<&'a crate::SynchronousRule>> {
+    let Some(pin) = &action.synchronous_rule else {
+        return Some(None);
+    };
+    let mut matching = catalog
+        .action_rules
+        .iter()
+        .filter(|rule| rule.reference() == pin);
+    let rule = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    Some(Some(rule))
+}
+
 /// Exact stored operands for each input-keyed point slice. An omitted alias
 /// retains full lineage. Predicate, link, parameter, and chained slices stay
 /// on full lineage while allowing independent point slices to remain precise.
@@ -235,6 +256,29 @@ pub(super) fn action_alias_reads<'a>(
                 }
             } else {
                 alias_properties.remove(head.as_str());
+            }
+        }
+    }
+    if let Some(rule) = resolve_synchronous_rule(catalog, action)? {
+        let declared = rule.declared_slice_properties()?;
+        for (&alias, entry) in &entries {
+            match declared.get(alias) {
+                Some(Some(props)) => {
+                    if props
+                        .iter()
+                        .all(|prop| non_computed_property(catalog, &entry.object_type, prop))
+                    {
+                        if let Some(target_props) = alias_properties.get_mut(alias) {
+                            target_props.extend(props.iter().cloned());
+                        }
+                    } else {
+                        alias_properties.remove(alias);
+                    }
+                }
+                Some(None) => {
+                    alias_properties.remove(alias);
+                }
+                None => {}
             }
         }
     }
@@ -551,183 +595,55 @@ pub(super) fn target_read_properties(
     Some(properties.into_iter().collect())
 }
 
-/// Whether any object type in `catalog` declares classification markings (or
-/// fails effective-view resolution, which fails closed).
-pub(super) fn catalog_declares_markings(catalog: &TypeCatalog<'_>) -> bool {
-    catalog.object_type_names().into_iter().any(|ty| {
-        catalog.effective_type(&ty).is_none_or(|effective| {
-            !effective.markings.is_empty()
-                || effective
-                    .properties
-                    .iter()
-                    .any(|prop| !prop.markings.is_empty())
-        })
-    })
-}
-
-fn collect_type_schema_markings(
-    catalog: &TypeCatalog<'_>,
-    object_type: &ObjectTypeName,
-    markings: &mut BTreeSet<String>,
-) {
-    for ty in catalog.object_type_names() {
-        if !crate::governing_laws::reaches(catalog, &ty, object_type) {
-            continue;
-        }
-        let Some(effective) = catalog.effective_type(&ty) else {
-            continue;
-        };
-        markings.extend(effective.markings.iter().map(|id| id.as_str().to_owned()));
-        for prop in &effective.properties {
-            markings.extend(prop.markings.iter().map(|id| id.as_str().to_owned()));
-        }
-    }
-}
-
-fn created_write_schema_markings<E, C, I>(
-    catalog: &TypeCatalog<'_>,
-    commit: &CellCommit<E, C, I>,
-) -> BTreeSet<String> {
-    let mut markings = BTreeSet::new();
-    for write in &commit.writes {
-        if write.expected.0 != 0 {
-            continue;
-        }
-        let Some(effective) = catalog.effective_type(&write.key.object_type) else {
-            continue;
-        };
-        markings.extend(effective.markings.iter().map(|id| id.as_str().to_owned()));
-        if let crate::cell_host::FactMutation::Put { values } = &write.mutation {
-            for prop in &effective.properties {
-                if values
-                    .get(prop.id.as_str())
-                    .is_some_and(|val| !matches!(val, RuntimeValue::Null))
-                {
-                    markings.extend(prop.markings.iter().map(|id| id.as_str().to_owned()));
-                }
-            }
-        }
-    }
-    markings
-}
-
-/// Collect the known classification markings that the verified caller holds
-/// `norn.reveal` authority for on a governed action creating or modifying
-/// links. On `CreateOnly` actions, only markings already declared on the
-/// created object's schema (or non-null written properties) are eligible, so
-/// unclassified creations under classified predicates still fail closed.
-/// Never clears `norn.unknown-lineage` or actions without an `access` policy.
-pub(super) fn cleared_link_markings_for_commit<H: CellHost + ?Sized, E, C, I>(
-    host: &H,
+/// Whether `action` qualifies for kernel-proved reference/property-scoped
+/// lineage under `authorizer`.
+pub(super) fn reference_action(
     catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
-    actor: &str,
     authorizer: &dyn super::types::ActionAuthorizer,
-    commit: &CellCommit<E, C, I>,
-) -> BTreeSet<String> {
-    if commit.links.is_empty() || commit.consumes.is_some() || action.access.is_none() {
-        return BTreeSet::new();
+    _target: &FactKey,
+) -> bool {
+    if !authorizer.supports_action_reference_lineage(action) {
+        return false;
     }
-    let mut candidates = BTreeSet::new();
-    for read in &commit.reads {
-        collect_type_schema_markings(catalog, &read.key.object_type, &mut candidates);
-        if read.expected.0 != 0
-            && let Ok(Some(marks)) = host.fact_property_markings(&read.key, read.expected, None)
-        {
-            candidates.extend(marks);
-        }
-    }
-    for write in &commit.writes {
-        collect_type_schema_markings(catalog, &write.key.object_type, &mut candidates);
-        if write.expected.0 != 0
-            && let Ok(Some(marks)) = host.fact_property_markings(&write.key, write.expected, None)
-        {
-            candidates.extend(marks);
-        }
-    }
-    for link in &commit.links {
-        for endpoint in [&link.key.source, &link.key.target] {
-            collect_type_schema_markings(catalog, &endpoint.object_type, &mut candidates);
-            if let Ok(Some(bounded)) = host.load_reference(endpoint, 65_536)
-                && bounded.state.version.0 != 0
-                && let Ok(Some(marks)) =
-                    host.fact_property_markings(endpoint, bounded.state.version, Some(&[]))
-            {
-                candidates.extend(marks);
-            }
-        }
-    }
-    for read in &commit.link_reads {
-        for target in &read.targets {
-            match host.link_markings(&target.key) {
-                Ok(crate::cell_host::LinkMarkingsLookup::Known(marks)) => {
-                    candidates.extend(marks);
-                }
-                Ok(crate::cell_host::LinkMarkingsLookup::Unavailable) | Err(_) => {
-                    if catalog_declares_markings(catalog) {
-                        return BTreeSet::new();
-                    }
-                }
-            }
-        }
-    }
-    for read in &commit.predicate_reads {
-        collect_type_schema_markings(catalog, &read.predicate.object_type, &mut candidates);
-        for member in &read.members {
-            if member.version.0 != 0
-                && let Ok(Some(marks)) =
-                    host.fact_property_markings(&member.key, member.version, None)
-            {
-                candidates.extend(marks);
-            }
-        }
-    }
-    let is_create_only = matches!(
-        action.effect_program,
+    let has_sync_rule = match resolve_synchronous_rule(catalog, action) {
+        Some(Some(_)) => true,
+        Some(None) => false,
+        None => return false,
+    };
+    let existing_target = match &action.effect_program {
         Some(norn_ir::ActionEffectProgram::UpsertInputObject {
             write_mode: norn_ir::UpsertWriteMode::CreateOnly,
             ..
-        })
-    );
-    candidates.remove("norn.unknown-lineage");
-    let mut target_marks = if is_create_only {
-        created_write_schema_markings(catalog, commit)
-    } else {
-        BTreeSet::new()
+        }) => false,
+        Some(norn_ir::ActionEffectProgram::UpsertInputObject {
+            write_mode: norn_ir::UpsertWriteMode::Upsert | norn_ir::UpsertWriteMode::UpdateOnly,
+            ..
+        }) if !has_sync_rule => true,
+        Some(norn_ir::ActionEffectProgram::FireTransition {
+            accept_receipt: None,
+            ..
+        }) => true,
+        Some(
+            norn_ir::ActionEffectProgram::UpsertInputObject {
+                write_mode:
+                    norn_ir::UpsertWriteMode::Upsert
+                    | norn_ir::UpsertWriteMode::UpdateOnly
+                    | norn_ir::UpsertWriteMode::DraftOnly { .. },
+                ..
+            }
+            | norn_ir::ActionEffectProgram::FireTransition {
+                accept_receipt: Some(_),
+                ..
+            }
+            | norn_ir::ActionEffectProgram::MutateParentWithRows { .. },
+        )
+        | None => return false,
     };
-    let ordered: Vec<String> = candidates.into_iter().collect();
-    let (mut cand_bits, mut created_bits, mut clearance_bits) = (0_u64, 0_u64, 0_u64);
-    let mut cleared = BTreeSet::new();
-    for (idx, marking) in ordered.iter().enumerate() {
-        let in_created = !is_create_only || target_marks.remove(marking);
-        let actor_cleared = authorizer.reveals_marking(actor, marking);
-        if let Some(bit) = u32::try_from(idx)
-            .ok()
-            .and_then(|shift| 1_u64.checked_shl(shift))
-        {
-            cand_bits |= bit;
-            if in_created {
-                created_bits |= bit;
-            }
-            if actor_cleared {
-                clearance_bits |= bit;
-            }
-        } else if in_created && actor_cleared {
-            cleared.insert(marking.clone());
-        }
-    }
-    let kept_bits =
-        super::ifc_core::create_only_cleared_markings(cand_bits, created_bits, clearance_bits);
-    for (idx, marking) in ordered.into_iter().enumerate() {
-        if let Some(bit) = u32::try_from(idx)
-            .ok()
-            .and_then(|shift| 1_u64.checked_shl(shift))
-            && (kept_bits & bit) != 0_u64
-        {
-            cleared.insert(marking);
-        }
-    }
-    cleared
+    let Some(aliases) = action_alias_reads(catalog, action) else {
+        return false;
+    };
+    existing_target || !aliases.is_empty()
 }
 
 /// Host read strategy for one action slice fact.
@@ -944,15 +860,28 @@ pub(super) fn build_reference_property_reads<E, C, I>(
         canonical_slice_properties(catalog, action, effective_input, &by_alias)?;
     let model = crate::CommitModel::new(catalog);
     let target_canonical = model.canonical(target);
+    let secondary_writes: BTreeSet<FactKey> = commit
+        .writes
+        .iter()
+        .filter(|write| {
+            write.expected.0 != 0
+                && write.key != *target
+                && write.key.object_type.as_str()
+                    != crate::naming_series::NAMING_SERIES_COUNTER_TYPE
+        })
+        .map(|write| model.canonical(&write.key))
+        .collect();
     let mut references = Vec::new();
     let mut property_reads = Vec::new();
     let is_predicate_member = |key: &FactKey| predicate_members.contains(key);
+    let is_secondary_write = |key: &FactKey| secondary_writes.contains(key);
     for read in &commit.reads {
         if read.expected.0 == 0 {
             continue;
         }
         let canonical = model.canonical(&read.key);
         if is_predicate_member(&canonical)
+            || is_secondary_write(&canonical)
             || overlaps_full_slice_or_aggregate_type(catalog, action, &read.key.object_type)
         {
             continue;

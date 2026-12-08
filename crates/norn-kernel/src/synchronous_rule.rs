@@ -70,6 +70,18 @@ pub enum SynchronousRuleError {
     Canonical(#[from] norn_ir::canonical::CanonicalJsonError),
 }
 
+/// How a captured action slice is projected before validating against a
+/// synchronous writer's closed `slice` input schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SliceProjection {
+    /// Strip only undeclared object-type extension properties.
+    ExtensionsOnly,
+    /// Project each binding down to the closed property set declared in the
+    /// writer's `slice` schema (sound when the action runs under proved
+    /// reference-lineage projection).
+    DeclaredSchema,
+}
+
 impl SynchronousRule {
     /// Load a writer from an admitted artifact set; no callbacks or IO survive.
     ///
@@ -130,6 +142,18 @@ impl SynchronousRule {
         self.decision.principal_inputs()
     }
 
+    /// Exact closed property sets declared for each slice binding in this
+    /// writer's `slice` schema (`None` for non-object / opaque bindings).
+    pub(crate) fn declared_slice_properties(
+        &self,
+    ) -> Option<BTreeMap<String, Option<BTreeSet<String>>>> {
+        self.decision.declared_slice_properties()
+    }
+
+    pub(crate) fn reference(&self) -> &ActionRuleRef {
+        &self.reference
+    }
+
     /// TXN-RULE-1: evaluate only the captured action slice, the trusted actor
     /// and the host-resolved principal inputs (PRINCIPAL-INPUT-1).
     #[allow(
@@ -143,6 +167,7 @@ impl SynchronousRule {
         input: &JsonObject,
         slice: &JsonObject,
         slice_keys: &BTreeMap<String, Option<FactKey>>,
+        projection: SliceProjection,
         principal: Option<&crate::principal_inputs::ActionPrincipalInputs>,
         fuel: &mut norn_expr::TurnFuel,
     ) -> Result<DecisionOutput, ActionRefusal<X>> {
@@ -162,14 +187,23 @@ impl SynchronousRule {
             ),
         ]));
         let mut slice = slice.clone();
-        if !self.extensions.0.is_empty() {
-            self.decision
-                .project_slice_extensions(&mut slice, |binding, property| {
-                    slice_keys
-                        .get(binding)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|object| self.extensions.contains(catalog, object, property))
-                });
+        match projection {
+            SliceProjection::DeclaredSchema => {
+                self.decision.project_slice_to_schema(&mut slice);
+            }
+            SliceProjection::ExtensionsOnly => {
+                if !self.extensions.0.is_empty() {
+                    self.decision
+                        .project_slice_extensions(&mut slice, |binding, property| {
+                            slice_keys
+                                .get(binding)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|object| {
+                                    self.extensions.contains(catalog, object, property)
+                                })
+                        });
+                }
+            }
         }
         let values =
             crate::decision_commit::expr_value(&RuntimeValue::Object(slice)).map_err(refused)?;

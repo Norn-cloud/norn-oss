@@ -150,7 +150,9 @@ fn server_derived_expression(
         } else {
             "clock.nowIso"
         }),
-        None | Some(PropertyOrigin::Caller) if prop.protected => Some("actor.subjectId"),
+        None | Some(PropertyOrigin::Caller) if prop.protected && index.property_is_text(prop) => {
+            Some("actor.subjectId")
+        }
         _ => None,
     }
 }

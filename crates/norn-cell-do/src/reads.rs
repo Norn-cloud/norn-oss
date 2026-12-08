@@ -104,15 +104,51 @@ fn scalar(value: &RuntimeValue) -> Option<AttrValue> {
     }
 }
 
-fn has_conditional_read_rule(docs: &[AccessIr]) -> bool {
-    docs.iter().any(|doc| {
-        doc.rules.iter().any(|rule| {
-            !rule
-                .all_of
-                .iter()
-                .all(|cond| matches!(cond, AccessCondition::Role(_)))
-        })
+fn is_role_only_rule(rule: &AccessRule) -> bool {
+    rule.all_of
+        .iter()
+        .all(|cond| matches!(cond, AccessCondition::Role(_)))
+}
+
+fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&AccessRule]) -> bool {
+    let required_scope: BTreeSet<&str> = rule.scope.dimensions.iter().map(String::as_str).collect();
+    rule.all_of.iter().any(|cond| {
+        let AccessCondition::Role(role) = cond else {
+            return false;
+        };
+        !role.any_of.is_empty()
+            && role.any_of.iter().all(|role_name| {
+                unconditional.iter().any(|grant| {
+                    grant
+                        .scope
+                        .dimensions
+                        .iter()
+                        .all(|dim| required_scope.contains(dim.as_str()))
+                        && grant.all_of.iter().all(|g| match g {
+                            AccessCondition::Role(grant_role) => {
+                                grant_role.any_of.iter().any(|r| r == role_name)
+                            }
+                            AccessCondition::Rel(_)
+                            | AccessCondition::Context(_)
+                            | AccessCondition::Resource(_)
+                            | AccessCondition::Marking(_)
+                            | AccessCondition::Entitlement(_) => false,
+                        })
+                })
+            })
     })
+}
+
+fn has_conditional_read_rule(docs: &[AccessIr]) -> bool {
+    let unconditional: Vec<&AccessRule> = docs
+        .iter()
+        .flat_map(|doc| doc.rules.iter())
+        .filter(|rule| is_role_only_rule(rule))
+        .collect();
+    docs.iter()
+        .flat_map(|doc| doc.rules.iter())
+        .filter(|rule| !is_role_only_rule(rule))
+        .any(|rule| !rule_subsumed_by_unconditional_roles(rule, &unconditional))
 }
 
 /// What a read request asks about.

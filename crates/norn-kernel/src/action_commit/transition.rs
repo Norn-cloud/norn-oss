@@ -275,12 +275,18 @@ where
     H: CellHost + ?Sized,
 {
     let action = call.action;
+    let projection = if slice.reference_only {
+        crate::synchronous_rule::SliceProjection::DeclaredSchema
+    } else {
+        crate::synchronous_rule::SliceProjection::ExtensionsOnly
+    };
     let output = rule.evaluate(
         catalog,
         call,
         &preparation.effective_input,
         &slice.values,
         &slice.entry_keys,
+        projection,
         principal,
         &mut preparation.remaining_fuel,
     )?;
@@ -341,6 +347,30 @@ where
                 entry.insert(state);
             }
         } else {
+            if slice.reference_only && !primary {
+                let observed = slice.facts.get(&key).ok_or_else(|| {
+                    crate::synchronous_rule::refused(
+                        "a modified object is outside the captured slice",
+                    )
+                })?;
+                let full = host.load(&key).map_err(host_failure)?;
+                if !full.exists()
+                    || full.version != observed.version
+                    || !observed
+                        .values
+                        .as_ref()
+                        .zip(full.values.as_ref())
+                        .is_some_and(|(projected, complete)| {
+                            projected.iter().all(|(k, v)| complete.get(k) == Some(v))
+                        })
+                {
+                    return Err(ActionRefusal::StalePreconditionRead {
+                        key: key.clone(),
+                        link: None,
+                    });
+                }
+                slice.facts.insert(key.clone(), full);
+            }
             let state = slice.facts.get(&key).ok_or_else(|| {
                 crate::synchronous_rule::refused("a modified object is outside the captured slice")
             })?;

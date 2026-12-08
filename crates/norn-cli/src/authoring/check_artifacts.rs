@@ -164,15 +164,19 @@ fn check_artifacts(
         && req.boundary_root.is_none()
         && let Ok(cwd) = std::env::current_dir()
         && let Ok(cwd_dir) = TrustedDir::open(&cwd)
-        && let Ok(cwd_opts) = read_project_options(&cwd_dir, None, explicit.is_none(), &mut budget)
-        && cwd_opts.3.is_some()
     {
-        (
-            project_scope,
-            strict_anchoring,
-            manifest_foundation,
-            manifest_hash,
-        ) = cwd_opts;
+        let cwd_opts = match read_project_options(&cwd_dir, None, explicit.is_none(), &mut budget) {
+            Ok(opts) => opts,
+            Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
+        };
+        if cwd_opts.3.is_some() {
+            (
+                project_scope,
+                strict_anchoring,
+                manifest_foundation,
+                manifest_hash,
+            ) = cwd_opts;
+        }
     }
     let effective_base = base_packs::expand_foundation_base(manifest_foundation, req.base);
     let scope = explicit

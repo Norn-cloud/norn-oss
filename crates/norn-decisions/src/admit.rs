@@ -72,7 +72,7 @@ pub struct AdmittedDecision {
     binding: DecisionBinding,
     pub(crate) tzdb_sha256: String,
     decision: Decision,
-    slice_schema: Arc<Schema>,
+    pub(crate) slice_schema: Arc<Schema>,
     event_schema: Arc<Schema>,
     principal: Option<crate::principal::PrincipalContract>,
     output_schema: Schema,
@@ -283,16 +283,6 @@ impl AdmittedDecision {
     #[must_use]
     pub const fn engine_tag(&self) -> &'static str {
         ENGINE_TAG
-    }
-
-    /// Omit undeclared extension properties from captured slice records.
-    /// The caller identifies extension properties from the admitted definitions.
-    pub fn project_slice_extensions(
-        &self,
-        slice: &mut RuntimeObject,
-        is_extension: impl Fn(&str, &str) -> bool,
-    ) {
-        crate::schema::project_slice_extensions(&self.slice_schema, slice, is_extension);
     }
 
     /// Validates `slice` against the decide input schema's `slice` record.
