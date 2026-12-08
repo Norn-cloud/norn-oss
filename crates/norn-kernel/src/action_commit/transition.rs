@@ -112,6 +112,7 @@ where
         SliceMeter::for_profile(&ResourceLimitProfile::norn_limits_v1()),
     )?;
     apply_post_slice_derivations(
+        (&*host, authorizer),
         catalog,
         call,
         &mut preparation,

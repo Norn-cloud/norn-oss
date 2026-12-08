@@ -106,61 +106,6 @@ fn collect_entry_markings<H: CellHost + ?Sized>(
     Ok(())
 }
 
-fn collect_precondition_expressions(action: &ActionRoot) -> Vec<&str> {
-    let mut expressions: Vec<&str> = action
-        .preconditions
-        .iter()
-        .map(norn_ir::ZenExpression::as_str)
-        .collect();
-    if action.derive.is_empty() {
-        return expressions;
-    }
-    let mut watched_fields = BTreeSet::new();
-    let mut watch_all = false;
-    for expr in &expressions {
-        if let Ok(paths) = norn_expr::expression_read_paths_with_closures(expr, "input") {
-            for path in paths {
-                if let Some(field) = path.first() {
-                    watched_fields.insert(field.clone());
-                } else {
-                    watch_all = true;
-                }
-            }
-        } else {
-            watch_all = true;
-        }
-        for step in &action.derive {
-            if norn_expr::expression_read_paths_with_closures(expr, &step.field)
-                .is_ok_and(|paths| !paths.is_empty())
-            {
-                watched_fields.insert(step.field.clone());
-            }
-        }
-    }
-    fn set_contains(set: &BTreeSet<String>, field: &str) -> bool {
-        set.contains(field)
-    }
-    for step in action.derive.iter().rev() {
-        if !watch_all && !set_contains(&watched_fields, step.field.as_str()) {
-            continue;
-        }
-        let expr = step.expression.as_str();
-        expressions.push(expr);
-        if let Ok(paths) = norn_expr::expression_read_paths_with_closures(expr, "input") {
-            for path in paths {
-                if let Some(field) = path.first() {
-                    watched_fields.insert(field.clone());
-                } else {
-                    watch_all = true;
-                }
-            }
-        } else {
-            watch_all = true;
-        }
-    }
-    expressions
-}
-
 fn collect_aggregate_markings<H: CellHost + ?Sized>(
     ctx: &PreconditionContext<'_, H>,
     aggregate: &norn_ir::ActionAggregateInput,
@@ -220,12 +165,14 @@ fn collect_aggregate_markings<H: CellHost + ?Sized>(
 
 /// Enforce that the verified caller holds `norn.reveal` authority for every
 /// schema or dynamic marking on slice and aggregate properties read by
-/// `action.preconditions`. Fails closed with opaque `TargetNotFound` BEFORE
-/// evaluating any precondition expression so uncleared callers gain no oracle.
-fn enforce_precondition_reveal_clearance<H: CellHost + ?Sized>(
+/// `action.preconditions` or by any `action.derive` step, referenced or not,
+/// since every derivation can refuse. Fails closed with opaque
+/// `TargetNotFound` BEFORE evaluating any of them so uncleared callers gain
+/// no commit-or-refusal oracle.
+pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
     ctx: &PreconditionContext<'_, H>,
 ) -> Result<(), ActionRefusal<H::Error>> {
-    if ctx.action.preconditions.is_empty()
+    if (ctx.action.preconditions.is_empty() && ctx.action.derive.is_empty())
         || (ctx.action.slice.is_empty() && ctx.action.aggregates.is_empty())
     {
         return Ok(());
@@ -243,7 +190,18 @@ fn enforce_precondition_reveal_clearance<H: CellHost + ?Sized>(
         .map(|aggregate| (aggregate.name.as_str(), aggregate))
         .collect();
     let mut markings = BTreeSet::new();
-    for expr in collect_precondition_expressions(ctx.action) {
+    let derivations = ctx
+        .action
+        .derive
+        .iter()
+        .map(|step| step.expression.as_str());
+    for expr in ctx
+        .action
+        .preconditions
+        .iter()
+        .map(norn_ir::ZenExpression::as_str)
+        .chain(derivations)
+    {
         if !ctx.action.slice.is_empty() {
             match norn_expr::expression_read_paths_with_closures(expr, "slice") {
                 Ok(paths) => {
@@ -307,7 +265,7 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
     receipt_evidence_bytes: &mut usize,
     max_receipt_bytes: usize,
 ) -> Result<Vec<ActionPreconditionOutcome>, ActionRefusal<H::Error>> {
-    enforce_precondition_reveal_clearance(ctx)?;
+    enforce_action_reveal_clearance(ctx)?;
     let catalog = ctx.catalog;
     let action = ctx.action;
     if action.preconditions.is_empty() {
@@ -499,12 +457,8 @@ mod tests {
         m.insert("leave_days_delta".to_owned(), n);
         m
     }
-    #[test]
-    fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
-        let cell = StubHost;
-        let (types, ok_in) = (Vec::new(), test_input("-1.2500"));
-        let catalog = TypeCatalog::new(&types);
-        let slice = LoadedActionSlice {
+    fn empty_slice() -> LoadedActionSlice {
+        LoadedActionSlice {
             facts: BTreeMap::new(),
             reference_only: false,
             values: JsonObject::new(),
@@ -515,7 +469,49 @@ mod tests {
             aggregates: JsonObject::new(),
             predicate_reads: Vec::new(),
             parameter_pins: Vec::new(),
-        };
+        }
+    }
+    fn context<'a>(
+        action: &'a ActionRoot,
+        catalog: &'a TypeCatalog<'a>,
+        input: &'a JsonObject,
+        slice: &'a LoadedActionSlice,
+    ) -> PreconditionContext<'a, StubHost> {
+        PreconditionContext {
+            host: &StubHost,
+            catalog,
+            action,
+            actor: "user:t",
+            authorizer: &AllowAll,
+            input,
+            slice,
+        }
+    }
+    #[rustfmt::skip]
+    #[test]
+    fn an_unreferenced_derive_reading_a_marked_field_refuses_an_uncleared_caller() {
+        let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([{"name":"demo.Drawer","properties":[{"id":"n","type":{"kind":"text"}},{"id":"secret","markings":["count.secret"],"type":{"kind":"integer"}}]}])).expect("types");
+        let (catalog, mut slice) = (TypeCatalog::new(&types), empty_slice());
+        let input = BTreeMap::from([("f0".into(), RuntimeValue::String("v0".into()))]);
+        slice.values.insert("d".into(), RuntimeValue::Object(BTreeMap::from([("n".into(), RuntimeValue::String("ok".into())), ("secret".into(), RuntimeValue::Number(Decimal::from(0_i64)))])));
+        let key = json!({"property": {"from": "input", "property": "f0"}});
+        for (expr, refused) in [("100 / slice.d.secret", true), ("slice.d.n", false)] {
+            let mut action = test_action(&[]);
+            (action.input_schema, action.slice, action.derive) = serde_json::from_value(json!([{"type":"object","additionalProperties":false,"properties":{"f0":{"type":"string"},"f1":{"type":"string"}},"required":["f0","f1"]}, [{"name":"d","objectType":"demo.Drawer","key":key}], [{"field":"f1","expression":expr,"inputRequired":false}]])).expect("action fields");
+            let ctx = context(&action, &catalog, &input, &slice);
+            let call = super::super::types::ActionCall { action: &action, action_artifact_id: "a", action_version: "1", scope: BTreeMap::new(), actor: "user:t".into(), approved_intent: None, input: input.clone(), idempotency_key: "k".into(), object_type: None, turn: crate::decision_commit::DecisionTurn { id: "t".into(), now: crate::observations::LogicalTime::from_millis(1), world: crate::observations::World::Main, consumes: None }, trace: None };
+            let mut prep = super::super::input::prepare_action_input::<&'static str>(&action, &input).expect("prep");
+            let post = super::super::post_slice::apply_post_slice_derivations((&StubHost, &AllowAll), &catalog, &call, &mut prep, &slice, 65_536);
+            assert_eq!(matches!(enforce_action_reveal_clearance(&ctx), Err(ActionRefusal::TargetNotFound)), refused, "{expr}");
+            assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{expr}");
+            assert_eq!(post.is_ok(), !refused, "ok:{expr}");
+        }
+    }
+    #[test]
+    fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
+        let (types, ok_in) = (Vec::new(), test_input("-1.2500"));
+        let catalog = TypeCatalog::new(&types);
+        let slice = empty_slice();
         let mut ps: Vec<_> = (0..10_usize)
             .map(|i| format!("input.f{i} == 'v{i}'"))
             .collect();
@@ -524,15 +520,7 @@ mod tests {
         let fifteen = ps.join(" and ");
         let run = |expr: &str, input: &JsonObject, fuel: u64| {
             let action = test_action(&[expr]);
-            let ctx = PreconditionContext {
-                host: &cell,
-                catalog: &catalog,
-                action: &action,
-                actor: "user:t",
-                authorizer: &AllowAll,
-                input,
-                slice: &slice,
-            };
+            let ctx = context(&action, &catalog, input, &slice);
             let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
             check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
         };

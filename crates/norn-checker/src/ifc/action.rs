@@ -83,6 +83,7 @@ pub(super) fn check(
     for (index, step) in action.derive.iter().enumerate() {
         let node = format!("/payload/derive/{index}");
         analysis.expression(step.expression.as_str(), &node);
+        analysis.flow.edge(&node, PC);
         analysis.inputs.insert(step.field.as_str(), node);
     }
     for condition in &action.preconditions {

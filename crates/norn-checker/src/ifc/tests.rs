@@ -18,11 +18,14 @@ const MARKINGS: &str = include_str!(
 const ACTION: &str = include_str!(
     "../../../../fixtures/packs/compartmented-ifc/artifacts/intel.dispatch.create_alpha_influenced.action.json"
 );
+const MULTI_SHIFT: &str = include_str!("../../../../fixtures/ifc/multi-shift-derive.json");
 
-fn run(raw: Value) -> Vec<String> {
+fn findings(raw: Value, base: impl IntoIterator<Item = Value>) -> Vec<String> {
     let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
-    let base =
-        [DOSSIER, DISPATCH, MARKINGS].map(|json| serde_json::from_str(json).expect("fixture"));
+    let base: Vec<ArtifactEnvelope> = base
+        .into_iter()
+        .map(|json| serde_json::from_value(json).expect("base"))
+        .collect();
     let views = ScopedViews::new(&candidate, &base, &BTreeSet::new());
     check(&candidate, &base, &views)
         .into_iter()
@@ -30,27 +33,53 @@ fn run(raw: Value) -> Vec<String> {
         .collect()
 }
 
+fn run_with(raw: Value, policies: &[Value]) -> Vec<String> {
+    let base =
+        [DOSSIER, DISPATCH, MARKINGS].map(|json| serde_json::from_str(json).expect("fixture"));
+    findings(raw, base.into_iter().chain(policies.iter().cloned()))
+}
+
+fn run(raw: Value) -> Vec<String> {
+    run_with(raw, &[])
+}
+
+fn object<'a>(value: &'a mut Value, pointer: &str) -> &'a mut serde_json::Map<String, Value> {
+    value
+        .pointer_mut(pointer)
+        .and_then(Value::as_object_mut)
+        .expect("object")
+}
+
+#[test]
+fn multi_shift_fixture_joins_every_fallible_derive_read_into_the_action_pc() {
+    let fixture: Value = serde_json::from_str(MULTI_SHIFT).expect("fixture");
+    let rows = |key: &str| fixture.get(key).and_then(Value::as_array).expect("rows");
+    for action_id in ["close_shift", "open_shift", "open_shift_with_ratio"] {
+        let id = json!(format!("demo.drawer.{action_id}"));
+        let case = rows("cases")
+            .iter()
+            .find(|case| case.pointer("/action/payload/actionId") == Some(&id))
+            .expect("case");
+        let found = findings(
+            case.get("action").cloned().expect("action"),
+            rows("base").clone(),
+        );
+        assert_eq!(Some(&json!(found)), case.get("v1Findings"), "{action_id}");
+    }
+}
+
 #[test]
 fn action_data_dependencies_and_pc_reach_their_sinks() {
     let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
     assert_eq!(run(action.clone()), Vec::<String>::new());
     let mut without_link = action.clone();
-    let payload = without_link
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .expect("action root");
+    let payload = object(&mut without_link, "/payload");
     assert!(payload.remove("createLinks").is_some());
     assert_eq!(run(without_link.clone()), Vec::<String>::new());
-    let effect = without_link
-        .pointer_mut("/payload/effectProgram")
-        .and_then(Value::as_object_mut)
-        .expect("effect program");
+    let effect = object(&mut without_link, "/payload/effectProgram");
     effect.insert("objectIdField".into(), json!("dossier_id"));
     assert_eq!(run(without_link), ["/payload/effectProgram"]);
-    let payload = action
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .expect("action root");
+    let payload = object(&mut action, "/payload");
     payload.insert(
         "derive".into(),
         json!([
@@ -100,10 +129,7 @@ fn flow_branch_pc_reaches_a_downstream_output() {
 #[test]
 fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
     let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
-    let payload = action
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .expect("action root");
+    let payload = object(&mut action, "/payload");
     payload.insert("preconditions".into(), json!(["slice.dossier.code != ''"]));
     payload.insert("ledgerCategory".into(), json!("ifc.declassification"));
     payload.insert(
@@ -124,32 +150,21 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
     assert_eq!(run(action.clone()), Vec::<String>::new());
 
     let mut unaudited = action.clone();
-    unaudited
-        .pointer_mut("/payload")
-        .and_then(Value::as_object_mut)
-        .expect("root")
-        .remove("ledgerCategory");
+    object(&mut unaudited, "/payload").remove("ledgerCategory");
     assert_eq!(
         run(unaudited),
         ["/payload/derive/1", "/payload/ledgerCategory"]
     );
 
     let mut residual = action.clone();
-    residual
-        .pointer_mut("/payload/derive/1")
-        .and_then(Value::as_object_mut)
-        .expect("derive")
-        .insert(
-            "expression".into(),
-            json!("input.alpha_note + slice.dossier.beta_brief"),
-        );
+    object(&mut residual, "/payload/derive/1").insert(
+        "expression".into(),
+        json!("input.alpha_note + slice.dossier.beta_brief"),
+    );
     assert_eq!(run(residual), ["/payload/derive/1"]);
 
     let mut implicit_pc = action;
-    let pc_payload = implicit_pc
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .expect("root");
+    let pc_payload = object(&mut implicit_pc, "/payload");
     pc_payload.insert(
         "preconditions".into(),
         json!(["slice.dossier.alpha_brief != ''"]),
@@ -193,10 +208,7 @@ fn build_cleared_action(
     variant: &ClearedSinkVariant,
 ) -> Value {
     let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
-    let payload = action
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .expect("payload");
+    let payload = object(&mut action, "/payload");
     payload.insert(
         "effectProgram".into(),
         json!({
@@ -247,24 +259,6 @@ fn build_cleared_action(
 
 #[test]
 fn cleared_caller_precondition_ifc_matrix() {
-    let run_with_policies = |raw: Value, policies: &[Value]| -> Vec<String> {
-        let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
-        let mut base: Vec<ArtifactEnvelope> = [DOSSIER, DISPATCH, MARKINGS]
-            .into_iter()
-            .map(|j| serde_json::from_str(j).expect("fixture"))
-            .collect();
-        base.extend(
-            policies
-                .iter()
-                .cloned()
-                .map(|p| serde_json::from_value(p).expect("policy")),
-        );
-        let views = ScopedViews::new(&candidate, &base, &BTreeSet::new());
-        check(&candidate, &base, &views)
-            .into_iter()
-            .map(|finding| finding.span.expect("location").pointer)
-            .collect()
-    };
     let policy = |id: &str, rules: Value| {
         json!({
             "artifactId": id, "version": "1.0.0", "irVersion": "0.1", "scope": {},
@@ -326,11 +320,7 @@ fn cleared_caller_precondition_ifc_matrix() {
                 ));
             }
             let expected = if cleared { &[][..] } else { refused };
-            assert_eq!(
-                run_with_policies(action, &policies),
-                expected,
-                "{vlabel}-{clabel}"
-            );
+            assert_eq!(run_with(action, &policies), expected, "{vlabel}-{clabel}");
         }
     }
     for (label, variant, expected) in [
@@ -350,6 +340,6 @@ fn cleared_caller_precondition_ifc_matrix() {
             policy(&call_policy_id, json!([action_rule(admin)])),
             policy(&reveal_policy_id, json!([reveal_rule(admin)])),
         ];
-        assert_eq!(run_with_policies(action, &policies), expected, "{label}");
+        assert_eq!(run_with(action, &policies), expected, "{label}");
     }
 }
