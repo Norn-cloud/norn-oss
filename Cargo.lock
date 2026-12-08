@@ -4588,6 +4588,7 @@ dependencies = [
  "ascent",
  "jsonschema",
  "norn-canonical",
+ "norn-core",
  "norn-datalog",
  "norn-expr",
  "norn-ir",

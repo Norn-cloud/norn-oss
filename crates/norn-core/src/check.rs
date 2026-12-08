@@ -103,6 +103,7 @@ pub struct AdmittedCore {
     params: Vec<Abs>,
     reads: BTreeMap<ReadPath, CoreType>,
     costs: BTreeMap<ValueId, u64>,
+    matches: BTreeMap<TableId, MatchReport>,
 }
 
 impl AdmittedCore {
@@ -146,6 +147,13 @@ impl AdmittedCore {
     #[must_use]
     pub const fn range(&self) -> &Abs {
         &self.range
+    }
+
+    /// The match authority's report of each table, over the scrutinee
+    /// ranges admission inferred.
+    #[must_use]
+    pub const fn match_reports(&self) -> &BTreeMap<TableId, MatchReport> {
+        &self.matches
     }
 
     #[must_use]
@@ -196,12 +204,14 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         dead: 0,
         costs: BTreeMap::new(),
         reads: BTreeMap::new(),
+        matches: BTreeMap::new(),
     };
     let (range, cost_bound) = analyzer.block(&program.body, &Env::new())?;
     let Analyzer {
         traps,
         costs,
         reads,
+        matches,
         ..
     } = analyzer;
     let report = TotalityReport {
@@ -223,6 +233,7 @@ pub fn admit_core(program: CoreProgram, env: &CoreEnv) -> Result<AdmittedCore, C
         params,
         reads,
         costs,
+        matches,
     })
 }
 
@@ -237,6 +248,7 @@ struct Analyzer<'p> {
     dead: u32,
     costs: BTreeMap<ValueId, u64>,
     reads: BTreeMap<ReadPath, CoreType>,
+    matches: BTreeMap<TableId, MatchReport>,
 }
 
 /// An operation's inferred abstraction, its fuel beyond the binding's own,
@@ -549,6 +561,7 @@ impl<'p> Analyzer<'p> {
         if !collect && report.exhaustiveness != Exhaustiveness::Exhaustive {
             kinds.insert(TrapKind::OutOfRange);
         }
+        self.matches.insert(table_id, report);
         let body = match joined {
             Some(abs) => abs,
             None => Abs::of(target).map_err(typed)?,
