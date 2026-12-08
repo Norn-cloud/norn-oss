@@ -3,9 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// ASOF-KNOWLEDGE-1: cutoff-bound reader for historical evaluation.
 mod as_of;
-/// VIEW-ENGINE-1: admitted transforms lowered to `DataFusion`.
-#[cfg(feature = "datafusion")]
-mod df_transform;
 pub mod fork;
 /// QUERY-FRESH-1: model-derived required external sources and live freshness.
 pub(crate) mod freshness;
@@ -333,7 +330,10 @@ fn millis_coordinates(millis: u64) -> Option<(i64, u32)> {
     let nanos = millis.rem_euclid(1000).checked_mul(1_000_000)?;
     Some((seconds, u32::try_from(nanos).ok()?))
 }
-pub(crate) fn refused(code: &'static str) -> CellError {
+/// Construct a standard refusal error for a compute violation.
+#[doc(hidden)]
+#[must_use]
+pub fn refused(code: &'static str) -> CellError {
     CellError::ComputeRefused(code)
 }
 impl From<math::BoundExceeded> for CellError {

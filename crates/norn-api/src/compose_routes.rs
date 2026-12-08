@@ -313,7 +313,8 @@ fn run_compose_engine(
     sql: &str,
     limits: ComposeLimits,
 ) -> Result<NornComposeReceipt, Refusal> {
-    let receipt = norn_cell::compose::compose_views(views, sql, limits).map_err(map_refusal)?;
+    let receipt =
+        norn_olap_datafusion::compose::compose_views(views, sql, limits).map_err(map_refusal)?;
     Ok(NornComposeReceipt {
         snapshot_seq: receipt.snapshot_seq,
         input_receipt_digests: receipt.input_receipt_digests,

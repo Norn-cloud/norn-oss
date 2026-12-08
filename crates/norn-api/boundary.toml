@@ -3,6 +3,7 @@ ring = "One"
 allowed_norn = [
   "norn-ir",
   "norn-cell",
+  "norn-olap-datafusion",
   "norn-checker",
   "norn-ui-checker",
   "norn-kernel",

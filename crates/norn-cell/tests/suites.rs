@@ -39,9 +39,6 @@ mod constitution;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "dataset_laws.rs"]
 mod dataset_laws;
-#[cfg(all(feature = "datafusion", feature = "duckdb"))]
-#[path = "dataset_laws_datafusion.rs"]
-mod dataset_laws_datafusion;
 #[path = "definition_scope.rs"]
 mod definition_scope;
 #[allow(

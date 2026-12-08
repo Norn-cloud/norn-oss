@@ -1,7 +1,15 @@
 //! QUERY-ENGINE-1: frontier parity, bulk typing and staged dataset publication.
 use super::analytics_backend::{self, Engine, Settings};
-use super::query_support::{CLOCK, TYPE, WORLD, fixture, fixture_model, load_batch, object_type};
-use crate::suites::builders::{add_link, delete_row, put_row};
+use super::query_support::{CLOCK, TYPE, fixture, fixture_model, load_batch, object_type};
+const WORLD: &str = norn_cell::MAIN_WORLD;
+
+fn main_context() -> QueryContext {
+    let mut ctx = fixture_model().2;
+    ctx.world = WORLD.into();
+    ctx
+}
+use super::query_support::governed::GovernedCommit as _;
+use crate::suites::builders::{delete_row, put_row};
 use norn_cell::analytics::{
     self, EvaluateRequest, EvaluateResponse, FileFormat, FileSource, GroupKey, LandRequest,
     LoadRequest, MembersRequest, MembershipDigest, ProfileRequest, Source, StoreRequest,
@@ -9,7 +17,6 @@ use norn_cell::analytics::{
 };
 use norn_cell::compute::{Engine as Answered, QueryContext, QueryResult};
 use norn_cell::dataset_manifest::ManifestPins;
-use norn_cell::test_door::TestCommit as _;
 use norn_cell::{
     CellError, CellStore, CommitBatch, FactWriteRow, KnowledgeCutoff, LinkChange, Model,
 };
@@ -261,7 +268,7 @@ fn mirror_histories_match_live_and_historical_envelopes() {
         let scales = [tc.draw(gs::integers::<u64>().max_value(7)), tc.draw(gs::integers::<u64>().max_value(7))];
         let object = conversion(scales);
         let mut store = cell(std::slice::from_ref(&object));
-        let ctx = fixture_model().2;
+        let ctx = main_context();
         let shapes = [
             json!([]), json!([{"path":{"property":"metal"}}]),
             json!([{"path":{"property":"occurred_at"},"grain":"month"},{"path":{"property":"metal"}}]),
@@ -270,26 +277,33 @@ fn mirror_histories_match_live_and_historical_envelopes() {
         ];
         let query = || plan(&object, tc.draw(gs::booleans()), 100, tc.draw(gs::sampled_from(&shapes)), tc.draw(gs::booleans()));
         let mut live = BTreeSet::new();
+        let mut deleted = BTreeSet::new();
+        let mut commits = 0_u64;
         let mut cutoffs = Vec::new();
         let keys = ["a", "b", "c", "d", "quote'\";--"];
         for tick in 1..=tc.draw(gs::integers::<u64>().min_value(3).max_value(12)) {
             let key = tc.draw(gs::sampled_from(&keys));
+            if deleted.contains(key) {
+                continue;
+            }
             let amount = || if tc.draw(gs::booleans()) {
                 tc.draw(gs::sampled_from(&[-128, -1, 0, 1, 128, 9_000_000_000_000_000]))
             } else {
                 tc.draw(gs::integers::<i64>().min_value(-5000).max_value(4999))
             };
             let fact = if tc.draw(gs::booleans()) && live.remove(key) {
+                deleted.insert(key);
                 delete_row(TYPE, key)
             } else {
                 live.insert(key);
                 row(key, (amount(), tc.draw(gs::booleans()).then(amount)), tc.draw(gs::sampled_from(&TIMES)), tc.draw(gs::sampled_from(&METALS)), scales)
             };
             apply(&mut store, tick, vec![fact], Vec::new());
+            commits += 1;
             consider(parity(&store, &engine, &query(), &ctx));
             cutoffs.push(KnowledgeCutoff {
                 recorded_at: norn_kernel::LogicalTime::from_millis(CLOCK.saturating_add(tick)),
-                frontier: tick,
+                frontier: commits,
             });
         }
         for cutoff in cutoffs {
@@ -304,8 +318,11 @@ fn mirror_histories_match_live_and_historical_envelopes() {
 #[test]
 fn original_yield_tracks_correction_and_retraction() {
     let (_dir, engine) = engine();
-    let (mut original, question, ctx) = fixture();
-    original.commit(&load_batch()).expect("yield population");
+    let (mut original, question, mut ctx) = fixture();
+    ctx.world = WORLD.into();
+    let mut initial = load_batch();
+    initial.world = WORLD.into();
+    original.commit(&initial).expect("yield population");
     parity(&original, &engine, &question, &ctx).expect("initial yield");
     let key = "SYN-MELT-15-1";
     let fix = row(key, (75_000, Some(72_000)), TIMES[0], "gold", [3, 3]);
@@ -327,7 +344,7 @@ fn mirror_refusals_preserve_the_last_visible_generation() {
     let (dir, engine) = engine();
     let plan = metal_plan(100);
     let mut store = cell(&[conversion([3, 3])]);
-    let ctx = fixture_model().2;
+    let ctx = main_context();
     let fact = |key| row(key, (1000, Some(400)), TIMES[0], "gold", [3, 3]);
     apply(&mut store, 0, vec![fact("a")], Vec::new());
     sync(&store, &engine, WORLD);
@@ -450,7 +467,7 @@ fn overflow_pages_reconstruct_member_digests() {
     let (_dir, engine) = engine();
     let (narrow, wide) = (metal_plan(3), metal_plan(100));
     let mut store = cell(&[conversion([3, 3])]);
-    let ctx = fixture_model().2;
+    let ctx = main_context();
     let writes = (0..9)
         .map(|i| {
             let metal = if i % 2 == 0 { "gold" } else { "silver" };
@@ -626,7 +643,7 @@ fn loaded_rows_match_the_cell_population_and_timestamp_order() {
     use hegel::generators as gs;
     let (_dir, engine) = engine();
     let plan = metal_plan(100);
-    let ctx = fixture_model().2;
+    let ctx = main_context();
     #[rustfmt::skip]
     let times = [
         "1900-01-01T00:00:00+00:00", "1969-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z",
@@ -753,7 +770,7 @@ fn snapshot_and_linked_time_histories_match_the_cell() {
         assert_eq!(plan.as_of(), !linked);
         let mut store = cell(&types);
         let (_dir, engine) = engine();
-        let ctx = fixture_model().2;
+        let ctx = main_context();
         let mut targets = BTreeMap::new();
         for tick in 1..=tc.draw(gs::integers::<u64>().min_value(4).max_value(10)) {
             let id = tc.draw(gs::sampled_from(&["a", "b", "c"]));
@@ -768,12 +785,12 @@ fn snapshot_and_linked_time_histories_match_the_cell() {
             let mut edges = Vec::new();
             if linked {
                 if let Some(target) = targets.remove(id) {
-                    edges.push(LinkChange::Remove { object_type: "demo.Stock".into(), link: "event".into(), source: id.into(), target, target_type: None });
+                    edges.push(LinkChange::Remove { object_type: "demo.Stock".into(), link: "event".into(), source: id.into(), target, target_type: Some("demo.Event".into()) });
                 }
                 if tc.draw(gs::booleans()) {
                     let target = format!("e{tick}");
                     writes.push(put_row("demo.Event", &target, BTreeMap::from([("at".into(), V::from(at))])));
-                    edges.push(add_link("demo.Stock", "event", id, &target));
+                    edges.push(LinkChange::Add { object_type: "demo.Stock".into(), link: "event".into(), source: id.into(), target: target.clone(), target_type: Some("demo.Event".into()), values: BTreeMap::new() });
                     targets.insert(id, target);
                 }
             }
