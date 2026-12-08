@@ -212,11 +212,15 @@ mod tests {
 
     #[test]
     fn compose_contract_cases() {
-        for case in [
-            valid_left_join_and_lag_window_produces_honest_receipt as fn(),
-            refuses_snapshot_skew_unit_mismatch_non_additive_sum_fan_out_and_ddl as fn(),
-        ] {
+        let cases: [fn(); 2] = [
+            valid_left_join_and_lag_window_produces_honest_receipt,
+            refuses_snapshot_skew_unit_mismatch_non_additive_sum_fan_out_and_ddl,
+        ];
+        let mut ran = 0_usize;
+        for case in cases {
             case();
+            ran += 1;
         }
+        assert_eq!(ran, cases.len());
     }
 }

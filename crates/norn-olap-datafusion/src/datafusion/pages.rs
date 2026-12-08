@@ -471,11 +471,15 @@ mod tests {
 
     #[test]
     fn page_header_and_accounting_cases() {
-        for case in [
-            a_run_pays_for_every_page_it_touches as fn(),
-            a_page_header_is_read_for_its_sizes_and_rows as fn(),
-        ] {
+        let cases: [fn(); 2] = [
+            a_run_pays_for_every_page_it_touches,
+            a_page_header_is_read_for_its_sizes_and_rows,
+        ];
+        let mut ran = 0_usize;
+        for case in cases {
             case();
+            ran += 1;
         }
+        assert_eq!(ran, cases.len());
     }
 }

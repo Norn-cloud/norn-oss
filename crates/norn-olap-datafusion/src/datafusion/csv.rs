@@ -325,13 +325,17 @@ mod tests {
 
     #[test]
     fn csv_splitting_and_bounds_cases() {
-        for case in [
-            records_split_as_duckdb_splits_them as fn(),
-            a_line_without_an_end_refuses_at_its_bound_without_reading_past_it as fn(),
-            a_line_of_commas_refuses_at_its_field_bound as fn(),
-            an_open_quote_over_many_lines_is_linear_and_bounded as fn(),
-        ] {
+        let cases: [fn(); 4] = [
+            records_split_as_duckdb_splits_them,
+            a_line_without_an_end_refuses_at_its_bound_without_reading_past_it,
+            a_line_of_commas_refuses_at_its_field_bound,
+            an_open_quote_over_many_lines_is_linear_and_bounded,
+        ];
+        let mut ran = 0_usize;
+        for case in cases {
             case();
+            ran += 1;
         }
+        assert_eq!(ran, cases.len());
     }
 }

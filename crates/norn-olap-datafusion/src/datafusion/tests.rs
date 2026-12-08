@@ -245,14 +245,18 @@ fn held_parts_merge_in_key_order_with_ties() {
 
 #[test]
 fn datafusion_core_cases() {
-    for case in [
-        a_cell_past_its_bound_refuses_and_leaves_nothing_staged as fn(),
-        a_footer_past_its_bound_refuses_before_it_is_parsed as fn(),
-        landings_are_bounded_and_idle_ones_expire_with_their_files as fn(),
-        a_parquet_source_decodes_only_declared_columns_as_dictionary_views as fn(),
-        wide_parquet_rows_load_in_batches_their_size_allows as fn(),
-        held_parts_merge_in_key_order_with_ties as fn(),
-    ] {
+    let cases: [fn(); 6] = [
+        a_cell_past_its_bound_refuses_and_leaves_nothing_staged,
+        a_footer_past_its_bound_refuses_before_it_is_parsed,
+        landings_are_bounded_and_idle_ones_expire_with_their_files,
+        a_parquet_source_decodes_only_declared_columns_as_dictionary_views,
+        wide_parquet_rows_load_in_batches_their_size_allows,
+        held_parts_merge_in_key_order_with_ties,
+    ];
+    let mut ran = 0_usize;
+    for case in cases {
         case();
+        ran += 1;
     }
+    assert_eq!(ran, cases.len());
 }

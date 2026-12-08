@@ -279,12 +279,16 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
 
 #[test]
 fn datafusion_compact_cases() {
-    for case in [
-        a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound as fn(),
-        a_merge_past_its_bound_or_out_of_order_refuses as fn(),
-        compaction_keeps_up_under_a_memory_limit_below_the_history as fn(),
-        a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none as fn(),
-    ] {
+    let cases: [fn(); 4] = [
+        a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound,
+        a_merge_past_its_bound_or_out_of_order_refuses,
+        compaction_keeps_up_under_a_memory_limit_below_the_history,
+        a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none,
+    ];
+    let mut ran = 0_usize;
+    for case in cases {
         case();
+        ran += 1;
     }
+    assert_eq!(ran, cases.len());
 }

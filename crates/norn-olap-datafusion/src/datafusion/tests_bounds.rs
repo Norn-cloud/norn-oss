@@ -254,13 +254,17 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
 
 #[test]
 fn datafusion_bounds_cases() {
-    for case in [
-        a_skewed_row_group_loads_in_batches_its_pages_allow as fn(),
-        a_huge_dictionary_page_refuses_before_it_decodes as fn(),
-        a_typed_row_without_its_number_refuses_the_trusted_pass as fn(),
-        held_rows_and_chunks_stay_within_the_batch_bound as fn(),
-        a_chunk_is_handed_on_before_it_passes_its_flush_bound as fn(),
-    ] {
+    let cases: [fn(); 5] = [
+        a_skewed_row_group_loads_in_batches_its_pages_allow,
+        a_huge_dictionary_page_refuses_before_it_decodes,
+        a_typed_row_without_its_number_refuses_the_trusted_pass,
+        held_rows_and_chunks_stay_within_the_batch_bound,
+        a_chunk_is_handed_on_before_it_passes_its_flush_bound,
+    ];
+    let mut ran = 0_usize;
+    for case in cases {
         case();
+        ran += 1;
     }
+    assert_eq!(ran, cases.len());
 }
