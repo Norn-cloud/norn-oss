@@ -1637,7 +1637,6 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
         .link_markings("main", "demo.Item", "parent", "child", "parent")?;
     drop(held);
     assert_eq!(lm, BTreeSet::from(["pii.contact".to_owned()]));
-    let (version, snap) = cell.prepare_read().map_err(rerr)?;
     for (lbl, act, rev, links) in [
         ("cleared", &cleared, true, 1_usize),
         ("uncleared", &uncleared, false, 0),
@@ -1664,6 +1663,7 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
         } else {
             assert_eq!(res.err().ok_or("denied")?.status, 403, "{lbl}");
         }
+        let (version, snap) = cell.prepare_read().map_err(rerr)?;
         let acc = super::policy::LocalObjectAccess {
             snapshot: Arc::clone(&snap),
             host: &cell.host,
