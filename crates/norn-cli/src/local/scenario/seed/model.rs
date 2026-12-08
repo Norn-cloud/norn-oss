@@ -117,7 +117,7 @@ impl EffectiveTarget {
         for _ in 0..props.len() {
             let mut swapped = false;
             for i in 0..props.len() {
-                for j in (i + 1)..props.len() {
+                for j in i.saturating_add(1)..props.len() {
                     if let (Some(left), Some(right)) = (
                         props.get(i).and_then(|k| self.lifecycles.get(*k)),
                         props.get(j).copied(),
