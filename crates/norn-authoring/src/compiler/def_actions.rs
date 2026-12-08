@@ -11,9 +11,7 @@ use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
 use super::def_fields::{MeasureSpec, append_measure_derives};
-use super::def_helpers::{
-    ACCESS, DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES,
-};
+use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_slices::{ActionExprTarget, infer_action_writes};
 use super::schema::NullableMode;
@@ -933,78 +931,5 @@ impl DefinitionCompiler<'_> {
             );
         }
         Ok(out)
-    }
-
-    pub(super) fn compile_access_ref(
-        &self,
-        checker: &mut Checker,
-        input: P<Node>,
-    ) -> Result<Value, CompileError> {
-        let mut target = input;
-        let unwrapped = Self::unwrap(input);
-        if unwrapped.kind() == Kind::ArrowFunction {
-            let arrow = unwrapped.as_arrow_function();
-            let is_async = arrow
-                .modifiers()
-                .is_some_and(|m| m.nodes().iter().any(|n| n.kind() == Kind::AsyncKeyword));
-            let has_params = arrow
-                .parameters()
-                .is_some_and(|params| !params.nodes().is_empty());
-            let Some(body) = arrow.body() else {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "access thunk must return a Norn.access definition",
-                    input,
-                ));
-            };
-            if is_async || has_params || body.kind() == Kind::Block {
-                return Err(CompileError::new(
-                    "NORN-FLOW-LITERAL",
-                    "access thunk must be a zero-argument arrow returning a Norn.access definition",
-                    input,
-                ));
-            }
-            target = body;
-        }
-        if self.deref(checker, target)?.kind() == Kind::CallExpression {
-            let (call, members) = self.referenced(
-                checker,
-                target,
-                &[ACCESS],
-                "a Norn.access definition (or { artifactId, version? })",
-            )?;
-            let mut obj = Map::new();
-            obj.insert(
-                "artifactId".to_owned(),
-                Value::String(format!(
-                    "{}.policy",
-                    self.string(checker, Self::member(&members, "id", call)?)?
-                )),
-            );
-            obj.insert(
-                "version".to_owned(),
-                Value::String(self.string(checker, Self::member(&members, "version", call)?)?),
-            );
-            return Ok(Value::Object(obj));
-        }
-        let m = self.closed_record(checker, target, &["artifactId", "version"], &["artifactId"])?;
-        let aid_node = Self::member(&m, "artifactId", target)?;
-        let artifact_id = self.string(checker, aid_node)?;
-        if artifact_id.strip_suffix(".policy").is_none() {
-            return Err(CompileError::new(
-                "NORN-FLOW-LITERAL",
-                "access names a policy artifact: <policy id>.policy",
-                aid_node,
-            ));
-        }
-        let mut obj = Map::new();
-        obj.insert("artifactId".to_owned(), Value::String(artifact_id));
-        if let Some(v) = m.get("version") {
-            obj.insert(
-                "version".to_owned(),
-                Value::String(self.string(checker, v)?),
-            );
-        }
-        Ok(Value::Object(obj))
     }
 }

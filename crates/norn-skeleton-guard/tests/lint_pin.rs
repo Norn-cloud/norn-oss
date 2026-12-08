@@ -21,38 +21,9 @@ fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
     violations.iter().map(|v| v.rule).collect()
 }
 
-const WORKSPACE: &str = r#"[workspace]
-members = []
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
-unreachable_pub = "warn"
-
-[workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-unwrap_used = "deny"
-"#;
-
-const GUARD: &str = r#"[package]
-name = "guard"
-
-[lints.rust]
-unsafe_code = "forbid"
-unreachable_pub = "warn"
-
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-unwrap_used = "deny"
-"#;
-
-const CLIPPY: &str = r#"allow-unwrap-in-tests = true
-allow-dbg-in-tests = false
-too-many-arguments-threshold = 7
-disallowed-methods = [
-  { path = "std::process::exit", reason = "x" },
-]
-"#;
-
+const WORKSPACE: &str = "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\nunreachable_pub = \"warn\"\n[workspace.lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\nunwrap_used = \"deny\"\n";
+const GUARD: &str = "[package]\nname = \"guard\"\n[lints.rust]\nunsafe_code = \"forbid\"\nunreachable_pub = \"warn\"\n[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\nunwrap_used = \"deny\"\n";
+const CLIPPY: &str = "allow-unwrap-in-tests = true\nallow-dbg-in-tests = false\ntoo-many-arguments-threshold = 7\ndisallowed-methods = [\n  { path = \"std::process::exit\", reason = \"x\" },\n]\n";
 const MEMBER: &str = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";
 const SRC: &str = "crates/a/src/lib.rs";
 const LIB: &str = "#![deny(clippy::disallowed_types)]\n";
@@ -64,11 +35,15 @@ fn write(root: &Path, rel: &str, text: &str) {
 }
 
 fn seed(root: &Path) {
-    write(root, "Cargo.toml", WORKSPACE);
-    write(root, "crates/norn-skeleton-guard/Cargo.toml", GUARD);
-    write(root, "clippy.toml", CLIPPY);
-    write(root, "crates/a/Cargo.toml", MEMBER);
-    write(root, SRC, LIB);
+    for (rel, text) in [
+        ("Cargo.toml", WORKSPACE),
+        ("crates/norn-skeleton-guard/Cargo.toml", GUARD),
+        ("clippy.toml", CLIPPY),
+        ("crates/a/Cargo.toml", MEMBER),
+        (SRC, LIB),
+    ] {
+        write(root, rel, text);
+    }
 }
 
 /// Applies `edit` to `rel` (relative to a freshly seeded tree pinned before
@@ -77,60 +52,34 @@ fn after(rel: &str, edit: impl FnOnce(&str) -> String) -> Vec<Violation> {
     let dir = tempfile::tempdir().expect("tempdir");
     seed(dir.path());
     let pin = current_pin(dir.path()).expect("pin").to_string();
-    let unmodified = check_lint_pin(dir.path(), &pin).expect("ok");
-    assert_eq!(unmodified, Vec::<Violation>::new());
+    assert_eq!(check_lint_pin(dir.path(), &pin).expect("ok"), []);
     let text = std::fs::read_to_string(dir.path().join(rel)).expect("read");
     write(dir.path(), rel, &edit(&text));
     check_lint_pin(dir.path(), &pin).expect("ok")
 }
 
 #[test]
-fn weakening_the_workspace_lints_fails_and_raising_passes() {
-    let unwrap = "unwrap_used = \"deny\"";
-    let guard = "crates/norn-skeleton-guard/Cargo.toml";
-    let root = "Cargo.toml";
+#[rustfmt::skip]
+fn lint_pin_and_clippy_toml_rules_are_enforced() {
     let lower = &["lint-lowered"][..];
-    let safe = "unsafe_code = \"forbid\"";
-    let pub_warn = "unreachable_pub = \"warn\"";
-    let pub_deny = "unreachable_pub = \"deny\"";
-    let extra_lint = "unwrap_used = \"deny\"\nexpect_used = \"warn\"";
-    let cases = [
-        (root, unwrap, "unwrap_used = \"warn\"", lower),
-        (root, safe, "unsafe_code = \"allow\"", lower),
-        (root, "unwrap_used = \"deny\"\n", "", &["lint-removed"]),
-        (root, "priority = -1", "priority = 1", &["lint-changed"]),
-        (root, pub_warn, pub_deny, &[]),
-        (root, unwrap, extra_lint, &[]),
-        (guard, unwrap, "unwrap_used = \"allow\"", lower),
-    ];
-    for (rel, from, to, want) in cases {
+    let weak = &["clippy-toml-weakened"][..];
+    for (rel, from, to, want) in [
+        ("Cargo.toml", "unwrap_used = \"deny\"", "unwrap_used = \"warn\"", lower),
+        ("Cargo.toml", "unsafe_code = \"forbid\"", "unsafe_code = \"allow\"", lower),
+        ("Cargo.toml", "unwrap_used = \"deny\"\n", "", &["lint-removed"]),
+        ("Cargo.toml", "priority = -1", "priority = 1", &["lint-changed"]),
+        ("Cargo.toml", "unreachable_pub = \"warn\"", "unreachable_pub = \"deny\"", &[]),
+        ("Cargo.toml", "unwrap_used = \"deny\"", "unwrap_used = \"deny\"\nexpect_used = \"warn\"", &[]),
+        ("crates/norn-skeleton-guard/Cargo.toml", "unwrap_used = \"deny\"", "unwrap_used = \"allow\"", lower),
+        ("clippy.toml", "allow-dbg-in-tests = false", "allow-dbg-in-tests = true", weak),
+        ("clippy.toml", "allow-dbg-in-tests = false", "allow-dbg-in-tests = false\nallow-print-in-tests = true", weak),
+        ("clippy.toml", "allow-unwrap-in-tests = true", "allow-unwrap-in-tests = false", &[]),
+        ("clippy.toml", "  { path = \"std::process::exit\", reason = \"x\" },\n", "", weak),
+        ("clippy.toml", "]\n", "  { path = \"std::env::var\", reason = \"y\" },\n]\n", &[]),
+        ("clippy.toml", "too-many-arguments-threshold = 7", "too-many-arguments-threshold = 12", &["clippy-toml-changed"]),
+    ] {
         let v = after(rel, |text| text.replace(from, to));
         assert_eq!(rules_of(&v), want, "{rel}: {from} -> {to}\n{}", render(&v));
-    }
-}
-
-#[test]
-fn weakening_clippy_toml_fails_and_tightening_passes() {
-    let dbg = "allow-dbg-in-tests = false";
-    let weakened = &["clippy-toml-weakened"][..];
-    let dbg_print = "allow-dbg-in-tests = false\nallow-print-in-tests = true";
-    let unwrap = "allow-unwrap-in-tests = true";
-    let exit = "  { path = \"std::process::exit\", reason = \"x\" },\n";
-    let added = "  { path = \"std::env::var\", reason = \"y\" },\n]\n";
-    let threshold = "too-many-arguments-threshold = 7";
-    let raised = "too-many-arguments-threshold = 12";
-    let changed = &["clippy-toml-changed"][..];
-    let cases = [
-        (dbg, "allow-dbg-in-tests = true", weakened),
-        (dbg, dbg_print, weakened),
-        (unwrap, "allow-unwrap-in-tests = false", &[]),
-        (exit, "", weakened),
-        ("]\n", added, &[]),
-        (threshold, raised, changed),
-    ];
-    for (from, to, want) in cases {
-        let v = after("clippy.toml", |text| text.replace(from, to));
-        assert_eq!(rules_of(&v), want, "{from} -> {to}\n{}", render(&v));
     }
 }
 
@@ -206,54 +155,25 @@ fn shadow_clippy_toml_files_are_rejected() {
 }
 
 #[test]
-fn weakening_rivet_workspace_lints_fails() {
+#[rustfmt::skip]
+fn rivet_workspace_and_inner_allow_ratchets_are_enforced() {
     let dir = tempfile::tempdir().expect("tempdir");
     seed(dir.path());
     let rel = "crates/norn-cell-rivet/Cargo.toml";
     write(dir.path(), rel, &format!("{MEMBER}\n{WORKSPACE}"));
     let pin = current_pin(dir.path()).expect("pin").to_string();
-    let unmodified = check_lint_pin(dir.path(), &pin).expect("ok");
-    assert_eq!(unmodified, Vec::<Violation>::new());
-    let weakened = format!(
-        "{MEMBER}\n{}",
-        WORKSPACE.replace("unwrap_used = \"deny\"", "unwrap_used = \"warn\"")
-    );
-    write(dir.path(), rel, &weakened);
-    let v = check_lint_pin(dir.path(), &pin).expect("ok");
-    assert_eq!(rules_of(&v), ["lint-lowered"], "{}", render(&v));
-}
+    assert_eq!(check_lint_pin(dir.path(), &pin).expect("ok"), []);
+    write(dir.path(), rel, &format!("{MEMBER}\n{}", WORKSPACE.replace("unwrap_used = \"deny\"", "unwrap_used = \"warn\"")));
+    assert_eq!(rules_of(&check_lint_pin(dir.path(), &pin).expect("ok")), ["lint-lowered"]);
 
-#[test]
-fn inner_allows_are_counted_per_lint() {
-    let source = r#"
-        #![allow(clippy::unwrap_used, clippy::expect_used, reason = "x")]
-        #![cfg_attr(test, expect(dead_code, reason = "x"))]
-        #![deny(clippy::panic)]
-        #[allow(clippy::indexing_slicing, reason = "an item allow is not crate-level")]
-        fn f() {}
-        mod m { #![allow(unreachable_pub, reason = "module-level counts too")] }
-    "#;
-    let counts = count_source(source, false).expect("parses");
-    assert_eq!(counts.get(INNER_ALLOW), Some(&4), "{counts:?}");
-}
+    let source = "#![allow(clippy::unwrap_used, clippy::expect_used, reason = \"x\")]\n#![cfg_attr(test, expect(dead_code, reason = \"x\"))]\n#![deny(clippy::panic)]\n#[allow(clippy::indexing_slicing, reason = \"x\")]\nfn f() {}\nmod m { #![allow(unreachable_pub, reason = \"x\")] }\n";
+    assert_eq!(count_source(source, false).expect("parses").get(INNER_ALLOW), Some(&4));
 
-#[test]
-fn a_new_crate_level_allow_fails_the_ratchet() {
-    let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, SRC, "#![allow(unreachable_pub, reason = \"x\")]\n");
-    let found = ratchet_counts(dir.path()).expect("scan");
-    let baseline = serde_json::json!({ "ratchets": ratchets_json(&found) }).to_string();
-    assert!(
-        baseline.contains("crates/a/src/lib.rs: unreachable_pub"),
-        "{baseline}"
-    );
+    let baseline = serde_json::json!({ "ratchets": ratchets_json(&ratchet_counts(root).expect("scan")) }).to_string();
+    assert!(baseline.contains("crates/a/src/lib.rs: unreachable_pub"), "{baseline}");
     write(root, SRC, "#![allow(clippy::pedantic, reason = \"x\")]\n");
-    let v = check_ratchets(&ratchet_counts(dir.path()).expect("scan"), &baseline).expect("ok");
-    assert_eq!(
-        rules_of(&v),
-        ["ratchet-exceeded", "ratchet-stale"],
-        "{}",
-        render(&v)
-    );
+    let v = check_ratchets(&ratchet_counts(root).expect("scan"), &baseline).expect("ok");
+    assert_eq!(rules_of(&v), ["ratchet-exceeded", "ratchet-stale"], "{}", render(&v));
 }

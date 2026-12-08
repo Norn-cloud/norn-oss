@@ -311,8 +311,11 @@ pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
             org,
             env,
         } => {
-            let defs_json =
-                load_artifacts_array(&[definitions.clone()], org.as_deref(), env.as_deref())?;
+            let defs_json = load_artifacts_array(
+                std::slice::from_ref(definitions),
+                org.as_deref(),
+                env.as_deref(),
+            )?;
             let base_json = load_artifacts_array(base, org.as_deref(), env.as_deref())?;
             let batch =
                 proof::translation_with_diagnostics(&defs_json, &base_json, &BTreeSet::new())?;
@@ -364,9 +367,12 @@ mod tests {
         let bs = bad.to_str().expect("utf8");
         let b1s = b1.to_str().expect("utf8");
         let b2s = b2.to_str().expect("utf8");
-        for argv in [vec![
-            "norn", "smt", bs, "--base", b1s, "--base", b2s, "--org", "acme", "--env", "prod",
-        ]] {
+        for argv in [
+            vec![
+                "norn", "smt", bs, "--base", b1s, "--base", b2s, "--org", "acme", "--env", "prod",
+            ],
+            vec!["norn", "smt", bs, "--base", "std", "--base", b1s],
+        ] {
             let parsed = Harness::try_parse_from(argv).expect("parse");
             let err = execute(&parsed.args).expect_err("missing base entities must fail");
             assert!(err.contains("erpnext.") && err.contains('['), "{err}");

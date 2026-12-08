@@ -314,8 +314,12 @@ where
     {
         let mut proposed_values =
             upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
-        if let Some(quantity) = &action.quantity_effect {
-            proposed_values.remove(&quantity.balance_versions_field);
+        if let Some(field) = action
+            .quantity_effect
+            .as_ref()
+            .and_then(|quantity| quantity.balance_versions_field.as_deref())
+        {
+            proposed_values.remove(field);
         }
         authorizer
             .authorize(&crate::ActionAuthzRequest {

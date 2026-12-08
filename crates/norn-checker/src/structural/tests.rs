@@ -397,66 +397,32 @@ mod suite {
     }
 
     #[test]
+    #[rustfmt::skip]
     fn non_trivial_duplicate_classification_and_distinct_from_waivers() {
         use NonTrivialDuplicateKind as K;
         let lk = json!([prop("id", "text"), prop("name", "text")]);
         let lr = analyze_structural_with_base(
-            &[
-                mk("demo.TaxCategory", &lk, json!([])),
-                mk("demo.Season", &lk, json!([])),
-            ],
+            &[mk("demo.TaxCategory", &lk, json!([])), mk("demo.Season", &lk, json!([]))],
             &[mk("base.Currency", &lk, json!([]))],
         );
-        assert_eq!(
-            (
-                lr.fingerprints.len(),
-                lr.exact_clusters.len(),
-                lr.non_trivial_duplicates.len()
-            ),
-            (2, 1, 0)
-        );
-        assert_eq!(
-            lr.to_json_value().get("nonTrivialDuplicates"),
-            Some(&json!([]))
-        );
+        assert_eq!((lr.fingerprints.len(), lr.exact_clusters.len(), lr.non_trivial_duplicates.len()), (2, 1, 0));
+        assert_eq!(lr.to_json_value().get("nonTrivialDuplicates"), Some(&json!([])));
 
-        let bp = json!(
-            (0..10)
-                .map(|i| prop(&format!("f{i}"), if i == 0 { "text" } else { "integer" }))
-                .collect::<Vec<_>>()
-        );
+        let bp = json!((0..10).map(|i| prop(&format!("f{i}"), if i == 0 { "text" } else { "integer" })).collect::<Vec<_>>());
         let mut np = bp.as_array().cloned().unwrap_or_default();
         np.push(prop("extra_note", "text"));
         let np = Value::Array(np);
         let rep = analyze_structural_with_base(
-            &[
-                mk("demo.PayA", &bp, json!([])),
-                mk("demo.PayB", &bp, json!([])),
-                mk("demo.PayNear", &np, json!([])),
-            ],
+            &[mk("demo.PayA", &bp, json!([])), mk("demo.PayB", &bp, json!([])), mk("demo.PayNear", &np, json!([]))],
             &[mk("base.Payment", &bp, json!([]))],
         );
         for (k, l, r, min) in [
             (K::CandidateExact, "demo.PayA", "demo.PayB", 10_000),
-            (
-                K::CandidateNear,
-                "demo.PayA",
-                "demo.PayNear",
-                NON_TRIVIAL_NEAR_DUPLICATE_BPS,
-            ),
+            (K::CandidateNear, "demo.PayA", "demo.PayNear", NON_TRIVIAL_NEAR_DUPLICATE_BPS),
             (K::BaseDuplicate, "demo.PayA", "base.Payment", 10_000),
-            (
-                K::BaseDuplicate,
-                "demo.PayNear",
-                "base.Payment",
-                NON_TRIVIAL_NEAR_DUPLICATE_BPS,
-            ),
+            (K::BaseDuplicate, "demo.PayNear", "base.Payment", NON_TRIVIAL_NEAR_DUPLICATE_BPS),
         ] {
-            assert!(rep.non_trivial_duplicates.iter().any(|x| x.kind == k
-                && x.left_id == l
-                && x.right_id == r
-                && x.similarity_bps >= min
-                && !x.waived));
+            assert!(rep.non_trivial_duplicates.iter().any(|x| x.kind == k && x.left_id == l && x.right_id == r && x.similarity_bps >= min && !x.waived));
         }
 
         let wa = json!([{"target": "demo.PayA", "reason": "self"}, {"target": "demo.PayB", "reason": "   "}, {"target": "base.Payment", "reason": "  Settlement ledger  "}]);
@@ -466,141 +432,45 @@ mod suite {
             &[mk("base.Payment", &bp, json!([]))],
         );
         assert_eq!(waived.exact_clusters.len(), 1);
-        for (k, want) in [
-            (K::CandidateExact, "Regulatory boundary"),
-            (K::BaseDuplicate, "Settlement ledger"),
-        ] {
-            let found = waived
-                .non_trivial_duplicates
-                .iter()
-                .find(|x| x.kind == k && x.left_id == "demo.PayA")
-                .map(|x| (x.waived, x.waiver_reason.as_deref()));
-            assert_eq!(found, Some((true, Some(want))));
+        for (k, want) in [(K::CandidateExact, "Regulatory boundary"), (K::BaseDuplicate, "Settlement ledger")] {
+            assert_eq!(
+                waived.non_trivial_duplicates.iter().find(|x| x.kind == k && x.left_id == "demo.PayA").map(|x| (x.waived, x.waiver_reason.as_deref())),
+                Some((true, Some(want)))
+            );
         }
 
-        let blank = analyze_structural(&[
-            mk(
-                "demo.PayA",
-                &bp,
-                json!([{"target": "demo.PayB", "reason": " \t "}]),
-            ),
-            mk("demo.PayB", &bp, json!([])),
-        ]);
-        assert_eq!(
-            blank
-                .non_trivial_duplicates
-                .first()
-                .map(|x| (x.waived, x.waiver_reason.as_deref())),
-            Some((false, None))
-        );
+        let blank = analyze_structural(&[mk("demo.PayA", &bp, json!([{"target": "demo.PayB", "reason": " \t "}])), mk("demo.PayB", &bp, json!([]))]);
+        assert_eq!(blank.non_trivial_duplicates.first().map(|x| (x.waived, x.waiver_reason.as_deref())), Some((false, None)));
     }
 
     #[test]
+    #[rustfmt::skip]
     fn distinct_schemas_and_contracts_do_not_false_positive_against_foundation_base() {
-        let obj =
-            |id: &str, role: Option<&str>, imm: bool, ifaces: &[&str], props: Value, pk: bool| {
-                let mut def = json!({"name": id, "properties": props});
-                if let Some(r) = role {
-                    def["role"] = json!(r);
-                }
-                if imm {
-                    def["immutable"] = json!(true);
-                }
-                if !ifaces.is_empty() {
-                    def["implements"] = json!(ifaces);
-                }
-                if pk {
-                    def["identity"] = json!([{"name": "primary", "properties": ["id"]}]);
-                }
-                envelope(
-                    "demo",
-                    id,
-                    "entity",
-                    &json!({"entityVersion": "2.0", "objectType": def}),
-                )
-            };
-        let ntext = |id: &str| json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}});
-        let attestation = obj(
-            "gov.Attestation",
-            Some("thing"),
-            false,
-            &[],
-            json!([
-                prop("id", "text"),
-                prop("subject_ref", "text"),
-                prop("attestor_principal", "text"),
-                prop("evidence_digest", "text")
-            ]),
-            true,
-        );
-        let link_claim = obj(
-            "norn.ObservedLinkClaim",
-            None,
-            false,
-            &[],
-            json!([
-                prop("observation_id", "text"),
-                prop("source_scope", "text"),
-                prop("source_type", "text"),
-                prop("source_key", "text"),
-                prop("role", "text"),
-                ntext("target_type"),
-                ntext("target_key"),
-                prop("evidence", "text")
-            ]),
-            false,
-        );
-        let employee = obj(
-            "erp.Employee",
-            Some("thing"),
-            false,
-            &[],
-            json!([
-                prop("id", "text"),
-                prop("code", "text"),
-                prop("full_name", "text"),
-                prop("email", "text"),
-                prop("dept", "text"),
-                prop("hire_date", "date"),
-                json!({"id": "salary", "type": {"kind": "decimal", "scale": 2}}),
-                prop("currency", "text"),
-                prop("active", "boolean")
-            ]),
-            true,
-        );
-        let measure_posting = obj(
-            "erp.CostPosting",
-            Some("happening"),
-            true,
-            &["core.Measure"],
-            json!([
-                prop("p1", "text"),
-                prop("p2", "text"),
-                prop("p3", "text"),
-                prop("p4", "text"),
-                prop("p5", "text"),
-                ntext("o1"),
-                ntext("o2"),
-                prop("p6", "text")
-            ]),
-            false,
-        );
-        let attestation_clone = obj(
-            "erp.SignedProof",
-            Some("thing"),
-            false,
-            &[],
-            json!([
-                prop("id", "text"),
-                prop("target_ref", "text"),
-                prop("signer", "text"),
-                prop("digest", "text")
-            ]),
-            true,
-        );
-        let base = [attestation, link_claim];
-        let report =
-            analyze_structural_with_base(&[employee, measure_posting, attestation_clone], &base);
+        let mk_props = |specs: &[(&str, &str)]| -> Value {
+            json!(specs.iter().map(|&(id, k)| match k {
+                "ntext" => json!({"id": id, "type": {"kind": "text"}, "constraints": {"nullable": true}}),
+                "dec2" => json!({"id": id, "type": {"kind": "decimal", "scale": 2}}),
+                other => prop(id, other),
+            }).collect::<Vec<_>>())
+        };
+        let obj = |id, role: Option<&str>, imm, ifaces: &[&str], specs: &[(&str, &str)], pk| {
+            let mut def = json!({"name": id, "properties": mk_props(specs)});
+            if let Some(r) = role { def["role"] = json!(r); }
+            if imm { def["immutable"] = json!(true); }
+            if !ifaces.is_empty() { def["implements"] = json!(ifaces); }
+            if pk { def["identity"] = json!([{"name": "primary", "properties": ["id"]}]); }
+            envelope("demo", id, "entity", &json!({"entityVersion": "2.0", "objectType": def}))
+        };
+        let base = [
+            obj("gov.Attestation", Some("thing"), false, &[], &[("id","text"),("subject_ref","text"),("attestor_principal","text"),("evidence_digest","text")], true),
+            obj("norn.ObservedLinkClaim", None, false, &[], &[("observation_id","text"),("source_scope","text"),("source_type","text"),("source_key","text"),("role","text"),("target_type","ntext"),("target_key","ntext"),("evidence","text")], false),
+        ];
+        let cands = [
+            obj("erp.Employee", Some("thing"), false, &[], &[("id","text"),("code","text"),("full_name","text"),("email","text"),("dept","text"),("hire_date","date"),("salary","dec2"),("currency","text"),("active","boolean")], true),
+            obj("erp.CostPosting", Some("happening"), true, &["core.Measure"], &[("p1","text"),("p2","text"),("p3","text"),("p4","text"),("p5","text"),("o1","ntext"),("o2","ntext"),("p6","text")], false),
+            obj("erp.SignedProof", Some("thing"), false, &[], &[("id","text"),("target_ref","text"),("signer","text"),("digest","text")], true),
+        ];
+        let report = analyze_structural_with_base(&cands, &base);
         for (cand, target, expect_dup, expect_bps) in [
             ("erp.Employee", "gov.Attestation", false, 0),
             ("erp.CostPosting", "norn.ObservedLinkClaim", false, 0),

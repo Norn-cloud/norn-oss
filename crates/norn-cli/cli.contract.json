@@ -925,6 +925,20 @@
           "default": [],
           "values": []
         },
+        "prove": {
+          "long": "prove",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": false,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": [
+            "true",
+            "false"
+          ]
+        },
         "source": {
           "long": "source",
           "short": null,
@@ -2709,7 +2723,7 @@
               "aliases": [],
               "positional": false,
               "takes_value": true,
-              "multiple": false,
+              "multiple": true,
               "required": false,
               "default": [],
               "values": []
@@ -2736,6 +2750,28 @@
               "default": [],
               "values": []
             },
+            "env": {
+              "long": "env",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "org": {
+              "long": "org",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
             "output": {
               "long": "output",
               "short": null,
@@ -2758,7 +2794,7 @@
               "aliases": [],
               "positional": false,
               "takes_value": true,
-              "multiple": false,
+              "multiple": true,
               "required": false,
               "default": [],
               "values": []
@@ -2771,6 +2807,28 @@
               "takes_value": true,
               "multiple": false,
               "required": true,
+              "default": [],
+              "values": []
+            },
+            "env": {
+              "long": "env",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
+              "default": [],
+              "values": []
+            },
+            "org": {
+              "long": "org",
+              "short": null,
+              "aliases": [],
+              "positional": false,
+              "takes_value": true,
+              "multiple": false,
+              "required": false,
               "default": [],
               "values": []
             }

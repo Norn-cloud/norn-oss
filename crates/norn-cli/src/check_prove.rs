@@ -42,18 +42,15 @@ pub(crate) fn load_grades_and_honesty(
         return (grades, honesty);
     }
 
-    match load_with_z3(artifacts_json, context_json, report_json) {
-        Some(pair) => pair,
-        None => {
-            let grades =
-                crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
-            let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
-                artifacts_json,
-                context_json,
-            );
-            (grades, honesty)
-        }
+    if let Some(pair) = load_with_z3(artifacts_json, context_json, report_json) {
+        return pair;
     }
+    let grades = crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
+    let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
+        artifacts_json,
+        context_json,
+    );
+    (grades, honesty)
 }
 
 fn load_with_z3(
