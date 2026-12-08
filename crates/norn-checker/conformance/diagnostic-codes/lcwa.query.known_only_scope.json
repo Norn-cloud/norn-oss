@@ -1,0 +1,7 @@
+{
+  "code": "lcwa.query.known_only_scope",
+  "message": "question {question} answers over the observed rows of {slice} only",
+  "severity": "info",
+  "since": "0.2.0",
+  "tier": "T3"
+}

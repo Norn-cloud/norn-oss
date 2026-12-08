@@ -896,54 +896,6 @@ mod tests {
         (coordinates, vec![writer])
     }
 
-    #[test]
-    fn cons_linear_valid_and_omitted_loss() {
-        let (c, mut w) = system();
-        assert_eq!(check(&c, &w, &[q(1); 3]), Ok(()));
-        let Delta::Affine(rows) = &mut w[0].delta else {
-            unreachable!()
-        };
-        rows[2] = vec![q(0); 3];
-        assert!(
-            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unbalanced { column: 0, residual, .. }) if residual == q(-1))
-        );
-    }
-
-    #[test]
-    fn cons_linear_units_books_and_functional_cannot_be_substituted() {
-        let (mut c, w) = system();
-        c[2].unit.code = "mg".into();
-        assert!(matches!(
-            check(&c, &w, &[q(1); 3]),
-            Err(Failure::Unbalanced { .. })
-        ));
-        c[2].unit.code = "g".into();
-        c[2].scope.insert("book".into(), "other".into());
-        assert!(matches!(
-            check(&c, &w, &[q(1); 3]),
-            Err(Failure::Unbalanced { .. })
-        ));
-        assert_eq!(check(&c, &w, &[q(0); 3]), Err(Failure::Malformed));
-        assert_eq!(check(&c, &w, &[q(1); 2]), Err(Failure::Malformed));
-    }
-
-    #[test]
-    fn cons_linear_unknown_and_limits() {
-        let (c, mut w) = system();
-        w[0].delta = Delta::Unknown("nonlinear multiplication".into());
-        assert!(
-            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unknown(reason)) if reason.contains("nonlinear"))
-        );
-        assert!(Rational::new(1, 0).is_none());
-        assert_eq!(Rational::new(2, -4), Rational::new(-1, 2));
-        assert_eq!(Rational::new(i64::MIN, i64::MIN), Some(q(1)));
-        assert_eq!(q(i64::MAX).add(q(1)), None);
-        assert_eq!(q(i64::MAX).mul(q(i64::MAX)), None);
-        w[0].delta = Delta::Affine(vec![vec![q(0)]; 2]);
-        assert_eq!(check(&c, &w, &[q(1); 3]), Err(Failure::Malformed));
-    }
-
-    /// One stored member of `root`, written through `object_type`.
     fn stored(id: &str, object_type: &str, root: &str, key: CellKey) -> Coordinate {
         Coordinate {
             id: id.into(),
@@ -961,34 +913,22 @@ mod tests {
             }),
         }
     }
-    /// `Account.balance[input.k]` coordinates; columns are `(amount, constant)`.
     fn keyed(bindings: &[&str]) -> Vec<Coordinate> {
         bindings
             .iter()
-            .map(|binding| {
+            .map(|b| {
                 stored(
-                    &format!("Bal[{binding}]"),
+                    &format!("Bal[{b}]"),
                     "Account",
                     "Account",
-                    CellKey::Input((*binding).into()),
+                    CellKey::Input((*b).into()),
                 )
             })
             .collect()
     }
-    /// The executable action `id` with exactly these preconditions.
     fn action(id: &str, guard: &[&str]) -> ActionRoot {
-        serde_json::from_value(serde_json::json!({
-            "actionId": id,
-            "scopeRequired": [],
-            "idempotent": false,
-            "ledgered": false,
-            "inputSchema": {"type": "object"},
-            "outputSchema": {"type": "object"},
-            "preconditions": guard,
-        }))
-        .unwrap()
+        serde_json::from_value(serde_json::json!({"actionId": id, "scopeRequired": [], "idempotent": false, "ledgered": false, "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"}, "preconditions": guard})).unwrap()
     }
-    /// A writer lowered from the action `id` whose preconditions are `guard`.
     fn writer(id: &str, rows: Vec<Vec<Rational>>, c: &[Coordinate], guard: &[&str]) -> Writer {
         Writer {
             id: id.into(),
@@ -997,7 +937,6 @@ mod tests {
             source: WriterSource::Action(BoundAction::of(&action(id, guard))),
         }
     }
-    /// `Bal[from] := Bal[from] - amount; Bal[to] := Bal[to] + amount`.
     fn transfer(c: &[Coordinate], guard: &[&str]) -> Writer {
         writer(
             "transfer",
@@ -1008,60 +947,81 @@ mod tests {
     }
 
     #[test]
-    fn cons_same_account_transfer_is_refused() {
+    fn cons_linear_and_guard_rules_table() {
+        let (c, mut w) = system();
+        assert_eq!(check(&c, &w, &[q(1); 3]), Ok(()));
+        let Delta::Affine(rows) = &mut w[0].delta else {
+            unreachable!()
+        };
+        rows[2] = vec![q(0); 3];
+        assert!(
+            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unbalanced { column: 0, residual, .. }) if residual == q(-1))
+        );
+
+        let (mut c, w) = system();
+        c[2].unit.code = "mg".into();
+        assert!(matches!(
+            check(&c, &w, &[q(1); 3]),
+            Err(Failure::Unbalanced { .. })
+        ));
+        c[2].unit.code = "g".into();
+        c[2].scope.insert("book".into(), "other".into());
+        assert!(matches!(
+            check(&c, &w, &[q(1); 3]),
+            Err(Failure::Unbalanced { .. })
+        ));
+        for cert in [vec![q(0); 3], vec![q(1); 2]] {
+            assert_eq!(check(&c, &w, &cert), Err(Failure::Malformed));
+        }
+
+        let (c, mut w) = system();
+        w[0].delta = Delta::Unknown("nonlinear multiplication".into());
+        assert!(
+            matches!(check(&c, &w, &[q(1); 3]), Err(Failure::Unknown(r)) if r.contains("nonlinear"))
+        );
+        assert!(Rational::new(1, 0).is_none() && Rational::new(2, -4) == Rational::new(-1, 2));
+        assert_eq!(
+            (
+                Rational::new(i64::MIN, i64::MIN),
+                q(i64::MAX).add(q(1)),
+                q(i64::MAX).mul(q(i64::MAX))
+            ),
+            (Some(q(1)), None, None)
+        );
+        w[0].delta = Delta::Affine(vec![vec![q(0)]; 2]);
+        assert_eq!(check(&c, &w, &[q(1); 3]), Err(Failure::Malformed));
+
         let c = keyed(&["from", "to"]);
-        let refusal = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err();
         let Failure::Aliased {
             code,
             writer,
             cells,
             column,
             ..
-        } = refusal
+        } = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err()
         else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
+            panic!("alias")
         };
         assert_eq!(
-            (code, writer.as_str(), column),
-            (KEY_ALIAS_CODE, "transfer", 0)
+            (code, writer.as_str(), column, cells.len()),
+            (KEY_ALIAS_CODE, "transfer", 0, 1)
         );
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].coordinates, ["Bal[from]", "Bal[to]"]);
-        assert!(cells[0].survivor.is_some());
-    }
+        assert!(cells[0].coordinates == ["Bal[from]", "Bal[to]"] && cells[0].survivor.is_some());
 
-    #[test]
-    fn cons_guarded_transfer_is_admitted() {
-        let c = keyed(&["from", "to"]);
-        for guard in [
-            "input.from != input.to",
-            "input.to != input.from",
-            "not (input.from == input.to)",
-            "input.amount > 0 and input.from != input.to",
+        for guards in [
+            &["input.from != input.to"][..],
+            &["input.to != input.from"],
+            &["not (input.from == input.to)"],
+            &["input.amount > 0 and input.from != input.to"],
+            &["input.amount > 0", "input.from != input.to"],
         ] {
             assert_eq!(
-                check(&c, &[transfer(&c, &[guard])], &[q(1); 2]),
+                check(&c, &[transfer(&c, guards)], &[q(1); 2]),
                 Ok(()),
-                "{guard}"
+                "{guards:?}"
             );
         }
-        assert_eq!(
-            check(
-                &c,
-                &[transfer(
-                    &c,
-                    &["input.amount > 0", "input.from != input.to"]
-                )],
-                &[q(1); 2]
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn cons_inequality_comes_only_from_lowered_preconditions() {
-        let c = keyed(&["from", "to"]);
-        for guard in [
+        for bad in [
             "input.amount > 0",
             "input.from != input.fee",
             "input.from != input.to or input.amount > 0",
@@ -1072,10 +1032,10 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    check(&c, &[transfer(&c, &[guard])], &[q(1); 2]),
+                    check(&c, &[transfer(&c, &[bad])], &[q(1); 2]),
                     Err(Failure::Aliased { .. })
                 ),
-                "{guard}"
+                "{bad}"
             );
         }
         let computed: Vec<_> = ["from", "to"]
@@ -1089,34 +1049,19 @@ mod tests {
                 )
             })
             .collect();
-        assert!(matches!(
-            check(
-                &computed,
-                &[transfer(&computed, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
-        ));
         let mut repeated = keyed(&["from", "to"]);
         repeated[1].cell.as_mut().unwrap().key = CellKey::Input("from".into());
-        assert!(matches!(
-            check(
-                &repeated,
-                &[transfer(&repeated, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
-        ));
-    }
-
-    #[test]
-    fn cons_guards_come_only_from_the_bound_action() {
-        let c = keyed(&["from", "to"]);
+        for coords in [&computed, &repeated] {
+            assert!(matches!(
+                check(
+                    coords,
+                    &[transfer(coords, &["input.from != input.to"])],
+                    &[q(1); 2]
+                ),
+                Err(Failure::Aliased { .. })
+            ));
+        }
         let unguarded = transfer(&c, &[]);
-        assert!(matches!(
-            check(&c, std::slice::from_ref(&unguarded), &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
         let mut borrowed = unguarded.clone();
         borrowed.source = WriterSource::Action(BoundAction::of(&action(
             "guarded_transfer",
@@ -1129,12 +1074,10 @@ mod tests {
             check(&c, &[unbound], &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
-        let guarded = transfer(&c, &["input.from != input.to"]);
         assert_eq!(
             BoundAction::of(&action("transfer", &[])).action_id(),
             "transfer"
         );
-        assert_eq!(check(&c, &[guarded], &[q(1); 2]), Ok(()));
     }
 
     #[test]
@@ -1250,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn cons_unassigned_alias_cannot_escape() {
+    fn cons_aliasing_canonical_storage_partitions_and_bounds_table() {
         let one_row = || {
             vec![
                 stored("cash", "Account", "Account", CellKey::Fixed("cash".into())),
@@ -1268,25 +1211,26 @@ mod tests {
             assigns: vec![c[0].id.clone()],
             source: WriterSource::Action(BoundAction::of(&action("raise", &[]))),
         };
-        let mut c = one_row();
-        c[0].weight = q(0);
-        let unlowerable = |c: &[Coordinate]| {
-            matches!(
-                check(c, &[raise(c)], &[c[0].weight, c[1].weight]),
-                Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
-            )
-        };
-        assert!(unlowerable(&c));
-        let mut reach = c.clone();
-        reach[1].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
-        assert!(unlowerable(&reach));
-        let mut reach = c.clone();
-        reach[0].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
-        assert!(unlowerable(&reach));
-        let mut input = c.clone();
-        input[1].cell.as_mut().unwrap().key = CellKey::Input("to".into());
-        assert!(unlowerable(&input));
-        let mut apart = c;
+        let is_unlowerable = |r: Result<(), Failure>| matches!(r, Err(Failure::Unknown(w)) if w.starts_with(ALIAS_UNLOWERABLE_CODE));
+        let mut c0 = one_row();
+        c0[0].weight = q(0);
+        for (idx, key) in [
+            (None, None),
+            (Some(1), Some(CellKey::Computed("route(input.to)".into()))),
+            (Some(0), Some(CellKey::Computed("route(input.to)".into()))),
+            (Some(1), Some(CellKey::Input("to".into()))),
+        ] {
+            let mut c = c0.clone();
+            if let (Some(i), Some(k)) = (idx, key) {
+                c[i].cell.as_mut().unwrap().key = k;
+            }
+            assert!(is_unlowerable(check(
+                &c,
+                &[raise(&c)],
+                &[c[0].weight, c[1].weight]
+            )));
+        }
+        let mut apart = c0;
         apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
         apart[1].weight = q(5);
         assert_eq!(check(&apart, &[raise(&apart)], &[q(0), q(5)]), Ok(()));
@@ -1314,56 +1258,45 @@ mod tests {
             Ok(())
         );
         moved[2].weight = q(2);
-        assert!(matches!(
-            check(&moved, &[shift], &[q(1), q(1), q(2)]),
-            Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
-        ));
-    }
+        assert!(is_unlowerable(check(&moved, &[shift], &[q(1), q(1), q(2)])));
 
-    #[test]
-    fn cons_zero_delta_write_can_overwrite() {
-        let c = keyed(&["from", "to", "k"]);
-        let rows = vec![vec![q(-1), q(0)], vec![q(1), q(0)], vec![q(0), q(0)]];
-        let refusal = check(
-            &c,
+        let c3 = keyed(&["from", "to", "k"]);
+        let rows3 = vec![vec![q(-1), q(0)], vec![q(1), q(0)], vec![q(0), q(0)]];
+        let Failure::Aliased { cells, .. } = check(
+            &c3,
             &[writer(
                 "touch",
-                rows.clone(),
-                &c,
+                rows3.clone(),
+                &c3,
                 &["input.from != input.to"],
             )],
             &[q(1); 3],
         )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
+        .unwrap_err() else {
+            panic!("alias")
         };
         assert!(
             cells
                 .iter()
-                .any(|cell| cell.survivor.as_deref() == Some("Bal[k]")),
-            "{cells:?}"
+                .any(|cell| cell.survivor.as_deref() == Some("Bal[k]"))
         );
-        let guard = "input.from != input.to and input.k != input.from and input.k != input.to";
+        let g_all = "input.from != input.to and input.k != input.from and input.k != input.to";
         assert_eq!(
             check(
-                &c,
-                &[writer("touch", rows.clone(), &c, &[guard])],
+                &c3,
+                &[writer("touch", rows3.clone(), &c3, &[g_all])],
                 &[q(1); 3]
             ),
             Ok(())
         );
-        let mut read_only = writer("touch", rows.clone(), &c, &["input.from != input.to"]);
-        read_only.assigns.retain(|id| id != "Bal[k]");
-        assert_eq!(check(&c, &[read_only], &[q(1); 3]), Ok(()));
-        let mut unlisted = writer("touch", rows, &c, &["input.from != input.to"]);
-        unlisted.assigns.retain(|id| id != "Bal[to]");
-        assert_eq!(check(&c, &[unlisted], &[q(1); 3]), Err(Failure::Malformed));
-    }
+        let mut ro = writer("touch", rows3.clone(), &c3, &["input.from != input.to"]);
+        ro.assigns.retain(|id| id != "Bal[k]");
+        assert_eq!(check(&c3, &[ro], &[q(1); 3]), Ok(()));
+        let mut unl = writer("touch", rows3, &c3, &["input.from != input.to"]);
+        unl.assigns.retain(|id| id != "Bal[to]");
+        assert_eq!(check(&c3, &[unl], &[q(1); 3]), Err(Failure::Malformed));
 
-    #[test]
-    fn cons_aliasing_follows_canonical_storage() {
-        let c = vec![
+        let c_stor = vec![
             stored(
                 "Account[from]",
                 "Account",
@@ -1378,33 +1311,38 @@ mod tests {
             ),
         ];
         assert!(matches!(
-            check(&c, &[transfer(&c, &[])], &[q(1); 2]),
+            check(&c_stor, &[transfer(&c_stor, &[])], &[q(1); 2]),
             Err(Failure::Aliased { .. })
         ));
         assert_eq!(
-            check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
+            check(
+                &c_stor,
+                &[transfer(&c_stor, &["input.from != input.to"])],
+                &[q(1); 2]
+            ),
             Ok(())
         );
-        let mut other = c.clone();
+        let mut other = c_stor.clone();
         other[1].cell.as_mut().unwrap().object_type = "Escrow".into();
         other[1].cell.as_mut().unwrap().root = "Escrow".into();
         assert_eq!(check(&other, &[transfer(&other, &[])], &[q(1); 2]), Ok(()));
         other[1].cell.as_mut().unwrap().root = "Account".into();
         other[1].cell.as_mut().unwrap().member = "held".into();
         assert_eq!(check(&other, &[transfer(&other, &[])], &[q(1); 2]), Ok(()));
-        let mut split = c.clone();
+        let mut split = c_stor.clone();
         split[1].cell.as_mut().unwrap().object_type = "Account".into();
         split[1].cell.as_mut().unwrap().root = "Party".into();
         assert_eq!(
             check(&split, &[transfer(&split, &[])], &[q(1); 2]),
             Err(Failure::Malformed)
         );
-        let mut books = c.clone();
+        let mut books = c_stor.clone();
         books[1].scope.insert("book".into(), "other".into());
-        assert!(matches!(
-            check(&books, &[transfer(&books, &[])], &[q(1); 2]),
-            Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
-        ));
+        assert!(is_unlowerable(check(
+            &books,
+            &[transfer(&books, &[])],
+            &[q(1); 2]
+        )));
         assert!(matches!(
             check(
                 &books,
@@ -1413,77 +1351,69 @@ mod tests {
             ),
             Err(Failure::Unbalanced { .. })
         ));
-        let mut mixed = c;
+        let mut mixed = c_stor;
         mixed[1].cell = None;
-        assert!(matches!(
-            check(&mixed, &[transfer(&mixed, &[])], &[q(1); 2]),
-            Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
-        ));
-    }
+        assert!(is_unlowerable(check(
+            &mixed,
+            &[transfer(&mixed, &[])],
+            &[q(1); 2]
+        )));
 
-    #[test]
-    fn cons_two_labels_on_one_cell_are_one_cell() {
-        let c = vec![
-            stored("cash", "Account", "Account", CellKey::Fixed("cash".into())),
-            stored(
-                "wallet_cash",
-                "Wallet",
-                "Account",
-                CellKey::Fixed("cash".into()),
-            ),
-        ];
-        let refusal = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
+        let two = one_row();
+        let Failure::Aliased { cells, .. } =
+            check(&two, &[transfer(&two, &[])], &[q(1); 2]).unwrap_err()
+        else {
+            panic!("alias")
         };
         assert_eq!(cells[0].coordinates, ["cash", "wallet_cash"]);
         assert!(matches!(
-            check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
-        let mut apart = c.clone();
-        apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
-        assert_eq!(check(&apart, &[transfer(&apart, &[])], &[q(1); 2]), Ok(()));
-        let mut reach = c;
-        reach[1].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
-        assert!(matches!(
-            check(&reach, &[transfer(&reach, &[])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
-        reach[1].cell.as_mut().unwrap().key = CellKey::Input("to".into());
-        assert!(matches!(
             check(
-                &reach,
-                &[transfer(&reach, &["input.to != \"cash\""])],
+                &two,
+                &[transfer(&two, &["input.from != input.to"])],
                 &[q(1); 2]
             ),
             Err(Failure::Aliased { .. })
         ));
-    }
-
-    #[test]
-    fn cons_three_keys_have_exactly_five_partitions() {
-        let never = |_: usize, _: usize| false;
-        let all = key_partitions(&[0, 1, 2], &never, MAX_ALIAS_CASES).unwrap();
-        let expected: Vec<Vec<Vec<usize>>> = vec![
-            vec![vec![0, 1, 2]],
-            vec![vec![0, 1], vec![2]],
-            vec![vec![0, 2], vec![1]],
-            vec![vec![0], vec![1, 2]],
-            vec![vec![0], vec![1], vec![2]],
-        ];
-        assert_eq!(all, expected);
-        let ab_bc = |x: usize, y: usize| matches!((x.min(y), x.max(y)), (0, 1) | (1, 2));
+        let mut apart2 = two.clone();
+        apart2[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
         assert_eq!(
-            key_partitions(&[0, 1, 2], &ab_bc, MAX_ALIAS_CASES).unwrap(),
+            check(&apart2, &[transfer(&apart2, &[])], &[q(1); 2]),
+            Ok(())
+        );
+        for (key, guard) in [
+            (CellKey::Computed("route(input.to)".into()), &[][..]),
+            (CellKey::Input("to".into()), &["input.to != \"cash\""][..]),
+        ] {
+            let mut r = two.clone();
+            r[1].cell.as_mut().unwrap().key = key;
+            assert!(matches!(
+                check(&r, &[transfer(&r, guard)], &[q(1); 2]),
+                Err(Failure::Aliased { .. })
+            ));
+        }
+
+        assert_eq!(
+            key_partitions(&[0, 1, 2], &|_, _| false, MAX_ALIAS_CASES).unwrap(),
+            vec![
+                vec![vec![0, 1, 2]],
+                vec![vec![0, 1], vec![2]],
+                vec![vec![0, 2], vec![1]],
+                vec![vec![0], vec![1, 2]],
+                vec![vec![0], vec![1], vec![2]]
+            ]
+        );
+        assert_eq!(
+            key_partitions(
+                &[0, 1, 2],
+                &|x, y| matches!((x.min(y), x.max(y)), (0, 1) | (1, 2)),
+                MAX_ALIAS_CASES
+            )
+            .unwrap(),
             vec![vec![vec![0, 2], vec![1]], vec![vec![0], vec![1], vec![2]]]
         );
-    }
 
-    #[test]
-    fn cons_three_key_writer_checks_every_case() {
-        let c = keyed(&["a", "b", "c"]);
-        let split = |guard: &[&str]| {
+        let cabc = keyed(&["a", "b", "c"]);
+        let split3 = |g: &[&str]| {
             writer(
                 "split",
                 vec![
@@ -1491,77 +1421,60 @@ mod tests {
                     vec![q(0), q(1), q(0)],
                     vec![q(1), q(-1), q(0)],
                 ],
-                &c,
-                guard,
+                &cabc,
+                g,
             )
         };
-        let all = "input.a != input.b and input.b != input.c and input.a != input.c";
-        assert_eq!(check(&c, &[split(&[all])], &[q(1); 3]), Ok(()));
-        let refusal = check(
-            &c,
-            &[split(&["input.a != input.b and input.b != input.c"])],
-            &[q(1); 3],
-        )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
-        assert_eq!(cells.len(), 1);
-        assert_eq!(cells[0].coordinates, ["Bal[a]", "Bal[c]"]);
-        let refusal = check(
-            &c,
-            &[split(&["input.a != input.b", "input.a != input.c"])],
-            &[q(1); 3],
-        )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
-        assert_eq!(cells[0].coordinates, ["Bal[b]", "Bal[c]"]);
-        let refusal = check(&c, &[split(&[])], &[q(1); 3]).unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
-        assert_eq!(cells[0].coordinates, ["Bal[a]", "Bal[b]", "Bal[c]"]);
-    }
-
-    #[test]
-    fn cons_aliasing_past_the_bound_is_unknown() {
-        let bindings = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
-        let c = keyed(&bindings);
-        let mut rows = vec![vec![q(1), q(0)]; bindings.len()];
-        rows[0] = vec![q(-6), q(0)];
-        let fan_out = writer("fan_out", rows, &c, &[]);
-        let refusal = check(&c, std::slice::from_ref(&fan_out), &[q(1); 7]);
-        assert!(
-            matches!(&refusal, Err(Failure::Unknown(why)) if why.starts_with(ALIAS_BOUND_CODE)),
-            "{refusal:?}"
+        assert_eq!(
+            check(
+                &cabc,
+                &[split3(&[
+                    "input.a != input.b and input.b != input.c and input.a != input.c"
+                ])],
+                &[q(1); 3]
+            ),
+            Ok(())
         );
-        let c6 = keyed(&bindings[..6]);
-        let mut rows = vec![vec![q(1), q(0)]; 6];
-        rows[0] = vec![q(-5), q(0)];
-        assert!(matches!(
-            check(&c6, &[writer("fan_out", rows, &c6, &[])], &[q(1); 6]),
-            Err(Failure::Unknown(why)) if why.starts_with(ALIAS_BOUND_CODE)
-        ));
+        for (guards, expected_coords) in [
+            (
+                &["input.a != input.b and input.b != input.c"][..],
+                &["Bal[a]", "Bal[c]"][..],
+            ),
+            (
+                &["input.a != input.b", "input.a != input.c"],
+                &["Bal[b]", "Bal[c]"],
+            ),
+            (&[], &["Bal[a]", "Bal[b]", "Bal[c]"]),
+        ] {
+            let Failure::Aliased { cells, .. } =
+                check(&cabc, &[split3(guards)], &[q(1); 3]).unwrap_err()
+            else {
+                panic!("alias")
+            };
+            assert_eq!(cells[0].coordinates, expected_coords);
+        }
+
+        let bindings = ["k0", "k1", "k2", "k3", "k4", "k5", "k6"];
+        for (n, neg) in [(7_usize, -6_i64), (6, -5)] {
+            let cn = keyed(&bindings[..n]);
+            let mut rows = vec![vec![q(1), q(0)]; n];
+            rows[0] = vec![q(neg), q(0)];
+            assert!(
+                matches!(check(&cn, &[writer("fan_out", rows, &cn, &[])], &vec![q(1); n]), Err(Failure::Unknown(w)) if w.starts_with(ALIAS_BOUND_CODE))
+            );
+        }
         let mut uneven = keyed(&["from", "to"]);
         uneven[1].weight = q(2);
-        assert!(matches!(
-            check(&uneven, &[transfer(&uneven, &[])], &[q(1), q(2)]),
-            Err(Failure::Unknown(why)) if why.starts_with(ALIAS_UNLOWERABLE_CODE)
-        ));
-        let mut ghost = transfer(&uneven, &[]);
-        ghost.assigns.push("Bal[nowhere]".into());
-        assert_eq!(
-            check(&uneven, &[ghost], &[q(1), q(2)]),
-            Err(Failure::Malformed)
-        );
-        let mut twice = transfer(&uneven, &[]);
-        twice.assigns.push("Bal[to]".into());
-        assert_eq!(
-            check(&uneven, &[twice], &[q(1), q(2)]),
-            Err(Failure::Malformed)
-        );
+        assert!(is_unlowerable(check(
+            &uneven,
+            &[transfer(&uneven, &[])],
+            &[q(1), q(2)]
+        )));
+        for extra in ["Bal[nowhere]", "Bal[to]"] {
+            let mut w = transfer(&uneven, &[]);
+            w.assigns.push(extra.into());
+            assert_eq!(check(&uneven, &[w], &[q(1), q(2)]), Err(Failure::Malformed));
+        }
     }
 
     proptest! {

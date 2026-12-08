@@ -168,7 +168,8 @@ fn call() -> CallFixture {
     }
 }
 #[test]
-fn action_authorizer_maps_real_pdp_allow_and_deny() {
+fn action_authorizer_maps_pdp_verdicts_and_rejects_mapper_mismatches() {
+    type Mutate = fn(&mut Mapped);
     let call = call();
     let request = action_request(
         &call.action,
@@ -190,32 +191,9 @@ fn action_authorizer_maps_real_pdp_allow_and_deny() {
             reason: DenyReason::Capability.code().to_owned(),
         })
     );
-}
-#[test]
-fn action_authorizer_preserves_shell_visibility_denial() {
-    let call = call();
-    let request = action_request(
-        &call.action,
-        &call.scope,
-        &call.input,
-        &call.target,
-        Some(&call.values),
-    );
     let authorizer =
         PdpActionAuthorizer::new(pdp(&["doc.approve"]), |_| Err(ActionDenial::Invisible));
     assert_eq!(authorizer.authorize(&request), Err(ActionDenial::Invisible));
-}
-#[test]
-fn action_authorizer_rejects_mapper_target_and_scope_mismatches() {
-    type Mutate = fn(&mut Mapped);
-    let call = call();
-    let request = action_request(
-        &call.action,
-        &call.scope,
-        &call.input,
-        &call.target,
-        Some(&call.values),
-    );
     let mismatches: [(&str, Mutate); 5] = [
         ("subject", |mapped| mapped.subject = "mallory".to_owned()),
         ("action id", |mapped| {

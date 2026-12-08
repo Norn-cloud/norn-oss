@@ -3136,73 +3136,49 @@ mod field_authority_tests {
     }
 
     #[test]
-    fn protected_delete_then_recreate_is_refused() {
-        let object = counter();
-        let catalog = TypeCatalog::new([&object]);
+    fn protected_and_refused_effective_view_rules_table() {
+        let obj = counter();
+        let cat = TypeCatalog::new([&obj]);
         let key = FactKey::new("test.Counter", "one");
-        let values = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        let [delete, create]: [FactChange; 2] = serde_json::from_str(
-            r#"[
-            {"op":"delete","objectType":"test.Counter","key":"one"},
-            {"op":"create","objectType":"test.Counter","key":"one","values":{}}
-        ]"#,
-        )
-        .unwrap();
+        let vals = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
+        let ch: [FactChange; 5] = serde_json::from_str(r#"[{"op":"delete","objectType":"test.Counter","key":"one"},{"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},{"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},{"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"},{"op":"create","objectType":"test.Counter","key":"one","values":{}}]"#).unwrap();
         for origin in [
             AdmissionOrigin::Command,
             AdmissionOrigin::Observation,
             AdmissionOrigin::OwnedRows,
         ] {
-            let mut working = working(&key, &values);
-            for (change, code) in [
-                (&delete, "decision.invalid_output"),
-                (&create, "decision.object_exists"),
+            let mut w = working(&key, &vals);
+            for (c, code) in [
+                (&ch[0], "decision.invalid_output"),
+                (&ch[4], "decision.object_exists"),
             ] {
-                let error = apply(&catalog, &mut working, change, origin, None).unwrap_err();
-                assert_eq!(error.code(), code);
-                let entry = working.get(&key).unwrap();
-                assert_eq!(entry.values.as_ref(), Some(&values));
-                assert!(!entry.written);
+                assert_eq!(
+                    apply(&cat, &mut w, c, origin, None).unwrap_err().code(),
+                    code
+                );
+                let e = w.get(&key).unwrap();
+                assert!(e.values.as_ref() == Some(&vals) && !e.written);
             }
+        }
+        let ref_cat = refused_catalog(&obj);
+        assert!(ref_cat.effective_view_refused(&obj.name));
+        for c in &ch[..4] {
+            let mut w = working(&key, &vals);
+            assert_eq!(
+                apply(&ref_cat, &mut w, c, AdmissionOrigin::Command, None)
+                    .unwrap_err()
+                    .code(),
+                "decision.invalid_output"
+            );
+            let e = w.get(&key).unwrap();
+            assert!(e.values.as_ref() == Some(&vals) && !e.written);
         }
     }
 
-    /// A catalog that declares `object` but whose effective view is refused:
-    /// the checker produced no effective type for it.
     fn refused_catalog(object: &ObjectTypeDef) -> TypeCatalog<'_> {
         let catalog = TypeCatalog::new([object]);
         assert!(catalog.refuse_effective_view_for_test());
         catalog
-    }
-
-    #[test]
-    fn refused_effective_view_refuses_every_change_kind() {
-        let object = counter();
-        let catalog = refused_catalog(&object);
-        assert!(catalog.effective_view_refused(&object.name));
-        let key = FactKey::new("test.Counter", "one");
-        let values = JsonObject::from([("total".into(), JsonValue::from(2_i64))]);
-        let changes: [FactChange; 4] = serde_json::from_str(r#"[
-            {"op":"delete","objectType":"test.Counter","key":"one"},
-            {"op":"create","objectType":"test.Counter","key":"one","values":{"total":1}},
-            {"op":"set","objectType":"test.Counter","key":"one","property":"total","value":3},
-            {"op":"transition","objectType":"test.Counter","key":"one","lifecycle":"total","transition":"close"}
-        ]"#).unwrap();
-        for change in &changes {
-            let mut working = working(&key, &values);
-            let error = apply(
-                &catalog,
-                &mut working,
-                change,
-                AdmissionOrigin::Command,
-                None,
-            )
-            .unwrap_err();
-            assert_eq!(error.code(), "decision.invalid_output", "{change:?}");
-            let entry = working.get(&key).unwrap();
-            assert_eq!(entry.values.as_ref(), Some(&values));
-            assert!(!entry.written);
-        }
     }
 
     /// ACTOR-STAMP-1: a creator stamp admits exactly its own create, of its

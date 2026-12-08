@@ -1,0 +1,7 @@
+{
+  "code": "consumption.claim.compensation_resurrects",
+  "message": "compensation {comp_id} of {action_id} resurrects or re-spends a consumed claim",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

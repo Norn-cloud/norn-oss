@@ -1,0 +1,5 @@
+name = "norn-core"
+ring = "Zero"
+allowed_norn = ["norn-ir"]
+dev_only_norn = ["norn-expr"]
+third_party = []

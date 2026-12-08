@@ -349,6 +349,22 @@
       "message": "حمولة BusinessPackIR غير صالحة عند {$path}: {$detail}",
       "review": "needs_review"
     },
+    "cardinality.config.unanchored_spec": {
+      "message": "البذرة {$source} تعلن نسخًا من {$object_type}، وهو إعداد افتراضيًا فقط: لا يعلن أي مرساة لفئة الكثافة",
+      "review": "needs_review"
+    },
+    "cardinality.config.untracked_write": {
+      "message": "الإجراء {$action} يغيّر نوع كائن الإعداد {$object_type} دون إلحاق حدث بالدفتر",
+      "review": "needs_review"
+    },
+    "cardinality.master.missing_identity_key": {
+      "message": "البذرة {$source} تعلن نسخًا من نوع الكائن الرئيسي {$object_type}، الذي لا يعلن مفتاح هوية لمطابقتها به",
+      "review": "needs_review"
+    },
+    "cardinality.seed.transactional_forbidden": {
+      "message": "البذرة {$source} تعلن نسخًا من نوع الكائن المعاملاتي {$object_type}، الذي {$reason}؛ أنشئها من خلال {$creators}",
+      "review": "needs_review"
+    },
     "cli.compile.source_refused": {
       "message": "تعذّر تصريف مصادر المشروع: {$detail}",
       "review": "needs_review"
@@ -527,6 +543,46 @@
     },
     "consumption.affine.terminal_resurrection": {
       "message": "نوع كائن {$object_type} في دورة حياة {$lifecycle} يغادر الانتقال {$transition} الحالة النهائية {$state}",
+      "review": "needs_review"
+    },
+    "consumption.claim.aliased_binding": {
+      "message": "الإجراء {$action_id} يربط {$binding} مرتين بأوضاع مطالبة غير متوافقة",
+      "review": "needs_review"
+    },
+    "consumption.claim.compensation_not_append_only": {
+      "message": "التعويض {$comp_id} للإجراء {$action_id} لا ينتج مفتاح مطالبة بديل جديد",
+      "review": "needs_review"
+    },
+    "consumption.claim.compensation_resurrects": {
+      "message": "التعويض {$comp_id} للإجراء {$action_id} يعيد إحياء أو إنفاق مطالبة مستهلكة",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_no_escalation": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار مؤقت إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_no_role_discharge": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار مشغل أو مسموح لدور إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_undischargeable": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.non_terminal_consume": {
+      "message": "الإجراء {$action_id} يستهلك {$binding} من {$object_type} دون إطلاق انتقال نهائي",
+      "review": "needs_review"
+    },
+    "consumption.claim.pin_ends_claim": {
+      "message": "الإجراء {$action_id} يثبت {$binding} من {$object_type} أثناء إنهاء أو حذف تلك المطالبة",
+      "review": "needs_review"
+    },
+    "consumption.claim.unknown_type": {
+      "message": "الإجراء {$action_id} يربط نوع كائن غير معروف {$object_type}",
+      "review": "needs_review"
+    },
+    "consumption.claim.unrestricted_binding": {
+      "message": "الإجراء {$action_id} يربط {$binding} من نوع كائن غير مقيد {$object_type}",
       "review": "needs_review"
     },
     "consumption.inheritance.weakened": {
@@ -1175,6 +1231,30 @@
     },
     "layout.validation.orphaned_entry": {
       "message": "التخطيط {$kind} ذو المعرّف {$id} ليس له مُدخل دلالي مطابق وقد أُزيل",
+      "review": "needs_review"
+    },
+    "lcwa.connector.missing_envelope": {
+      "message": "الموصل {$connector} يغطي {$objectType} بوضع {$mode} دون غلاف اكتمال محدد النطاق",
+      "review": "needs_review"
+    },
+    "lcwa.connector.zero_max_lag": {
+      "message": "الموصل {$connector} يعلن غلاف اكتمال لـ {$objectType} بقيمة maxLagMs تساوي 0",
+      "review": "needs_review"
+    },
+    "lcwa.declaration.duplicate_closure": {
+      "message": "الإغلاق الخاص بـ {$subject} مُعلن أكثر من مرة",
+      "review": "needs_review"
+    },
+    "lcwa.law.unhandled_unknown": {
+      "message": "قانون الكتابة {$law} يجمع الشريحة المفتوحة {$slice} دون سياسة onUnknown",
+      "review": "needs_review"
+    },
+    "lcwa.query.known_only_scope": {
+      "message": "السؤال {$question} يجيب على الصفوف المرصودة فقط من {$slice}",
+      "review": "needs_review"
+    },
+    "lcwa.query.silent_cwa_over_open": {
+      "message": "السؤال {$question} يجمع الشريحة المفتوحة {$slice} كأنها مكتملة",
       "review": "needs_review"
     },
     "ledger.account.duplicate": {

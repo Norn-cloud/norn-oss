@@ -263,6 +263,18 @@
     "business_pack.validation.invalid_payload": {
       "message": "BusinessPackIR payload is invalid at {$path}: {$detail}"
     },
+    "cardinality.config.unanchored_spec": {
+      "message": "seed {$source} declares instances of {$object_type}, which is config only by default: it declares no cardinality anchor"
+    },
+    "cardinality.config.untracked_write": {
+      "message": "action {$action} changes config object type {$object_type} without appending a ledger event"
+    },
+    "cardinality.master.missing_identity_key": {
+      "message": "seed {$source} declares instances of master object type {$object_type}, which declares no identity key to reconcile them by"
+    },
+    "cardinality.seed.transactional_forbidden": {
+      "message": "seed {$source} declares instances of transactional object type {$object_type}, which {$reason}; create them through {$creators}"
+    },
     "cli.compile.source_refused": {
       "message": "The project's sources did not compile: {$detail}"
     },
@@ -397,6 +409,36 @@
     },
     "consumption.affine.terminal_resurrection": {
       "message": "object type {$object_type} lifecycle {$lifecycle} transition {$transition} leaves terminal state {$state}"
+    },
+    "consumption.claim.aliased_binding": {
+      "message": "action {$action_id} binds {$binding} twice with incompatible claim modes"
+    },
+    "consumption.claim.compensation_not_append_only": {
+      "message": "compensation {$comp_id} of {$action_id} produces no fresh replacement claim key"
+    },
+    "consumption.claim.compensation_resurrects": {
+      "message": "compensation {$comp_id} of {$action_id} resurrects or re-spends a consumed claim"
+    },
+    "consumption.claim.linear_no_escalation": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no timer path to a terminal state"
+    },
+    "consumption.claim.linear_no_role_discharge": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no triggered or role-invocable path to a terminal state"
+    },
+    "consumption.claim.linear_undischargeable": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no path to a terminal state"
+    },
+    "consumption.claim.non_terminal_consume": {
+      "message": "action {$action_id} consumes {$binding} of {$object_type} without firing a terminal transition"
+    },
+    "consumption.claim.pin_ends_claim": {
+      "message": "action {$action_id} pins {$binding} of {$object_type} while terminating or deleting that claim"
+    },
+    "consumption.claim.unknown_type": {
+      "message": "action {$action_id} binds unknown object type {$object_type}"
+    },
+    "consumption.claim.unrestricted_binding": {
+      "message": "action {$action_id} binds {$binding} of unrestricted object type {$object_type}"
     },
     "consumption.inheritance.weakened": {
       "message": "{$kind} {$name} declares consumption {$declared}, which weakens inherited {$inherited} from {$source}"
@@ -883,6 +925,24 @@
     },
     "layout.validation.orphaned_entry": {
       "message": "layout {$kind} id {$id} has no matching semantic entry and was pruned"
+    },
+    "lcwa.connector.missing_envelope": {
+      "message": "connector {$connector} covers {$objectType} as {$mode} without a scoped completeness envelope"
+    },
+    "lcwa.connector.zero_max_lag": {
+      "message": "connector {$connector} declares a completeness envelope for {$objectType} with maxLagMs 0"
+    },
+    "lcwa.declaration.duplicate_closure": {
+      "message": "closure for {$subject} is declared more than once"
+    },
+    "lcwa.law.unhandled_unknown": {
+      "message": "write law {$law} folds the open slice {$slice} without an onUnknown policy"
+    },
+    "lcwa.query.known_only_scope": {
+      "message": "question {$question} answers over the observed rows of {$slice} only"
+    },
+    "lcwa.query.silent_cwa_over_open": {
+      "message": "question {$question} folds the open slice {$slice} as if it were complete"
     },
     "ledger.account.duplicate": {
       "message": "duplicate account id `{$accountId}`"

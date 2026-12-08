@@ -21,12 +21,8 @@ mod suite {
         .expect("structural fixture envelope")
     }
 
-    fn entity(id: &str, kind: &str, props: &Value, immutable: bool) -> ArtifactEnvelope {
-        let mut def = json!({"name": id, "properties": props});
-        if immutable {
-            def["immutable"] = json!(true);
-        }
-        let payload = json!({"entityVersion": "2.0", (kind): def});
+    fn entity(id: &str, kind: &str, props: &Value) -> ArtifactEnvelope {
+        let payload = json!({"entityVersion": "2.0", (kind): {"name": id, "properties": props}});
         envelope("demo", id, "entity", &payload)
     }
 
@@ -37,14 +33,15 @@ mod suite {
     #[test]
     #[allow(clippy::expect_used, reason = "test asserts expected structural match")]
     fn root_attributes_and_directed_edge_sources_change_advisory_similarity() {
+        let a = json!({"name": "demo.A", "properties": [prop("item", "text")], "immutable": true});
         let artifacts = [
-            entity("demo.A", "objectType", &json!([prop("item", "text")]), true),
-            entity(
-                "demo.B",
-                "objectType",
-                &json!([prop("item", "text")]),
-                false,
+            envelope(
+                "demo",
+                "demo.A",
+                "entity",
+                &json!({"entityVersion": "2.0", "objectType": a}),
             ),
+            entity("demo.B", "objectType", &json!([prop("item", "text")])),
         ];
         let mut index = StructuralIndex::with_entity_shapes(entity::shapes(&artifacts));
         adapters::index_artifacts(
@@ -112,17 +109,11 @@ mod suite {
     #[test]
     #[allow(clippy::expect_used, reason = "test asserts expected base match")]
     fn containment_finds_specializations_and_checks_interface_reuse() {
-        let base = entity(
-            "demo.Contract",
-            "interface",
-            &json!([prop("code", "text")]),
-            false,
-        );
+        let base = entity("demo.Contract", "interface", &json!([prop("code", "text")]));
         let candidate = entity(
             "demo.Record",
             "objectType",
             &json!([prop("code", "text"), prop("amount", "integer")]),
-            false,
         );
         let report = analyze_structural_with_base(&[candidate], &[base]);
         let matched = report.base_matches.first().expect("contained interface");
@@ -156,7 +147,6 @@ mod suite {
             "demo.Record",
             "objectType",
             &json!([prop("one", "text"), prop("two", "integer")]),
-            false,
         );
         let incompatible = entity(
             "demo.Contract",
@@ -166,14 +156,8 @@ mod suite {
                 prop("two", "integer"),
                 prop("missing", "boolean")
             ]),
-            false,
         );
-        let parent = entity(
-            "demo.Parent",
-            "objectType",
-            &json!([prop("one", "text")]),
-            false,
-        );
+        let parent = entity("demo.Parent", "objectType", &json!([prop("one", "text")]));
         let report = analyze_structural_with_base(&[candidate], &[incompatible, parent]);
         assert!(
             report
@@ -204,8 +188,8 @@ mod suite {
             json!(props)
         };
         let report = analyze_structural(&[
-            entity("demo.Left", "objectType", &with_extra("text"), false),
-            entity("demo.Right", "objectType", &with_extra("boolean"), false),
+            entity("demo.Left", "objectType", &with_extra("text")),
+            entity("demo.Right", "objectType", &with_extra("boolean")),
         ]);
         let matched = report.near_duplicates.first().expect("similar entities");
         let weights = |features: &[FeatureCount]| features.iter().map(|f| f.count).sum::<usize>();

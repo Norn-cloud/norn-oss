@@ -1,0 +1,7 @@
+{
+  "code": "consumption.claim.aliased_binding",
+  "message": "action {action_id} binds {binding} twice with incompatible claim modes",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -27,93 +27,51 @@ const AMT: &str = "erpnext.approved_amount.law";
 const RULE_P: &str = r#"{"ruleId":"erpnext.identity","ruleVersion":"2.0","contract":"sub_decision","scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"approved":{"type":"boolean"}},"required":["approved"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"approved":{"type":"boolean"}},"required":["approved"]},"graph":{"nodes":[{"id":"input","name":"input","type":"inputNode"},{"id":"output","name":"output","type":"outputNode"}],"edges":[{"id":"edge","sourceId":"input","targetId":"output"}]}}"#;
 const ACT_P: &str = r#"{"actionId":"A","scopeRequired":["orgId","environmentId"],"idempotent":false,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"targetId":{"type":"string"}},"required":["targetId"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"targetId":{"type":"string"}},"required":["targetId"]},"writes":[{"entityKind":"K","change":"modified"}],"effectProgram":{"kind":"fire_transition","objectIdField":"targetId","objectKind":"K","entityArtifactId":"E","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"T"}}"#;
 
-fn j(s: &str) -> Value {
-    serde_json::from_str(s).expect("j")
-}
-fn ts(v: &(impl serde::Serialize + ?Sized)) -> String {
-    serde_json::to_string(v).expect("s")
-}
-fn patch(base: &[Value], i: usize, ptr: &str, val: Value) -> Vec<Value> {
-    let mut d = base.to_vec();
-    ir::set_member(&mut d[i], ptr, val);
-    d
-}
 #[rustfmt::skip]
-fn pool() -> Vec<Value> {
-    let mut d = j(include_str!("../../../fixtures/law-ir/entities.json")).as_array().expect("e").clone();
-    d.extend(j(include_str!("../../../fixtures/law-ir/laws.json")).as_array().expect("l").clone());
-    d
-}
-fn ds(c: &[Value], b: &[Value]) -> Src {
-    Src::parse(&ts(c), &ts(b)).expect("s")
-}
-fn dsc(d: &[Value]) -> Src {
-    let a: Vec<Env> = serde_json::from_value(json!(d)).expect("a");
-    assert_eq!(crate::checker_fixture::check_set(&a, &[]), []);
-    ds(d, &[])
-}
+fn j(s: &str) -> Value { serde_json::from_str(s).expect("j") }
 #[rustfmt::skip]
-fn app(s: &Src) -> App {
-    let p = j(r#"{"expression":"norn-zen/6","numeric":"exact-decimal","time":"logical-millis","missing":"distinct-null","refusal":"atomic"}"#);
-    App::approve(s, &Reg::new(), p, j(r#"{"axioms":[],"host":"single-cell"}"#), j(r#"{"required":"checked-proof"}"#)).expect("a")
-}
+fn ts(v: &(impl serde::Serialize + ?Sized)) -> String { serde_json::to_string(v).expect("s") }
 #[rustfmt::skip]
-fn app_err(s: &Src, reg: &Reg) -> Option<E> {
-    App::approve(s, reg, j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"required":"checked-proof"}"#)).err()
-}
-fn ch_of(d: &[Value]) -> Challenge {
-    let s = dsc(d);
-    app(&s).challenge(&s, &Reg::new()).expect("c")
-}
-fn goals(c: &Challenge) -> &[Value] {
-    c.body()["obligations"].as_array().expect("g")
-}
-fn writers(c: &Challenge) -> &[Value] {
-    c.body()["writerStatements"].as_array().expect("w")
-}
-fn tr_w(ty: &str, tr: &str) -> W {
-    W::Transition {
-        object_type: ty.into(),
-        property: "status".into(),
-        transition: tr.into(),
-    }
-}
+fn patch(base: &[Value], i: usize, ptr: &str, val: Value) -> Vec<Value> { let mut d = base.to_vec(); ir::set_member(&mut d[i], ptr, val); d }
+#[rustfmt::skip]
+fn pool() -> Vec<Value> { let mut d = j(include_str!("../../../fixtures/law-ir/entities.json")).as_array().expect("e").clone(); d.extend(j(include_str!("../../../fixtures/law-ir/laws.json")).as_array().expect("l").clone()); d }
+#[rustfmt::skip]
+fn ds(c: &[Value], b: &[Value]) -> Src { Src::parse(&ts(c), &ts(b)).expect("s") }
+#[rustfmt::skip]
+fn dsc(d: &[Value]) -> Src { let a: Vec<Env> = serde_json::from_value(json!(d)).expect("a"); assert_eq!(crate::checker_fixture::check_set(&a, &[]), []); ds(d, &[]) }
+#[rustfmt::skip]
+fn app(s: &Src) -> App { let p = j(r#"{"expression":"norn-zen/6","numeric":"exact-decimal","time":"logical-millis","missing":"distinct-null","refusal":"atomic"}"#); App::approve(s, &Reg::new(), p, j(r#"{"axioms":[],"host":"single-cell"}"#), j(r#"{"required":"checked-proof"}"#)).expect("a") }
+#[rustfmt::skip]
+fn app_err(s: &Src, reg: &Reg) -> Option<E> { App::approve(s, reg, j(r#"{"expression":"norn-zen/6"}"#), j(r#"{"axioms":[]}"#), j(r#"{"required":"checked-proof"}"#)).err() }
+#[rustfmt::skip]
+fn ch_of(d: &[Value]) -> Challenge { let s = dsc(d); app(&s).challenge(&s, &Reg::new()).expect("c") }
+#[rustfmt::skip]
+fn goals(c: &Challenge) -> &[Value] { c.body()["obligations"].as_array().expect("g") }
+#[rustfmt::skip]
+fn writers(c: &Challenge) -> &[Value] { c.body()["writerStatements"].as_array().expect("w") }
+#[rustfmt::skip]
+fn tr_w(ty: &str, tr: &str) -> W { W::Transition { object_type: ty.into(), property: "status".into(), transition: tr.into() } }
 #[rustfmt::skip]
 fn gpos(c: &Challenge, law: &str, kind: &str, w: Option<&W>) -> usize {
     let li = c.body()["lawStatements"].as_array().expect("l").iter().position(|r| r["artifactId"] == law).expect("l");
     let wi = w.map(|w| writers(c).iter().position(|r| r["identity"] == w.to_json()).expect("w"));
     goals(c).iter().position(|g| g["law"] == json!(li) && g["goal"]["kind"] == kind && wi.is_none_or(|i| g["goal"]["writer"] == json!(i))).expect("g")
 }
-fn inv(c: &Challenge, b: &Value) {
-    assert_eq!(c.bind_submission(b), Err(E::InvalidSubmission));
-}
+#[rustfmt::skip]
+fn inv(c: &Challenge, b: &Value) { assert_eq!(c.bind_submission(b), Err(E::InvalidSubmission)); }
+#[rustfmt::skip]
 fn assert_no_goal_may_be_omitted(challenge: &Challenge) {
-    for index in 0..goals(challenge).len() {
-        let mut body = challenge.body().clone();
-        body["obligations"]
-            .as_array_mut()
-            .expect("goals")
-            .remove(index);
-        inv(challenge, &body);
-    }
-}
-fn diff(a: &Challenge, b: &Challenge) {
-    assert_ne!(a.sha256(), b.sha256());
-    inv(a, b.body());
-    inv(b, a.body());
+    for index in 0..goals(challenge).len() { let mut body = challenge.body().clone(); body["obligations"].as_array_mut().expect("goals").remove(index); inv(challenge, &body); }
 }
 #[rustfmt::skip]
-fn rule(id: &str) -> Value {
-    let mut r = pool()[3].clone();
-    (r["artifactId"], r["kind"], r["dependencies"], r["payload"]) = (json!(id), json!("rule"), json!([]), j(RULE_P));
-    r
-}
+fn diff(a: &Challenge, b: &Challenge) { assert_ne!(a.sha256(), b.sha256()); inv(a, b.body()); inv(b, a.body()); }
+#[rustfmt::skip]
+fn rule(id: &str) -> Value { let mut r = pool()[3].clone(); (r["artifactId"], r["kind"], r["dependencies"], r["payload"]) = (json!(id), json!("rule"), json!([]), j(RULE_P)); r }
 #[rustfmt::skip]
 fn v2_ext(b0: &Value, ns: &str, prop: &str) -> Value {
     let mut e = b0.clone();
     (e["artifactId"], e["namespace"]) = (json!(format!("{ns}.SalesOrder.extension")), json!(ns));
-    let p = json!({"namespace":ns,"target":"erpnext.SalesOrder","properties":[ir::primitive_property(prop,"boolean")]});
-    e["payload"] = ir::entity_extension(p);
+    e["payload"] = ir::entity_extension(json!({"namespace":ns,"target":"erpnext.SalesOrder","properties":[ir::primitive_property(prop,"boolean")]}));
     e
 }
 
@@ -127,21 +85,11 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
     assert!(c0.writers().contains(&so) && c0.writers().contains(&tr_w("erpnext.PurchaseOrder", "approved")));
     c0.bind_submission(c0.body()).expect("echo");
     assert_no_goal_may_be_omitted(&c0);
-    for (p, v) in [
-        ("/assumptions/axioms", j(r#"["false"]"#)),
-        ("/semantics/numeric", json!("float")),
-        ("/assurance/required", json!("sampled")),
-        ("/obligations/0/goal", j(r#"{"kind":"trivial"}"#)),
-        ("/obligations/0/statement/rule", json!("trivial")),
-        ("/obligations/0/assessment", json!("proven")),
-    ] {
-        let mut a = c0.body().clone();
-        ir::set_member(&mut a, p, v);
-        inv(&c0, &a);
+    for (p, v) in [("/assumptions/axioms", j(r#"["false"]"#)), ("/semantics/numeric", json!("float")), ("/assurance/required", json!("sampled")),
+        ("/obligations/0/goal", j(r#"{"kind":"trivial"}"#)), ("/obligations/0/statement/rule", json!("trivial")), ("/obligations/0/assessment", json!("proven"))] {
+        let mut a = c0.body().clone(); ir::set_member(&mut a, p, v); inv(&c0, &a);
     }
-    let mut dup = c0.body().clone();
-    dup["obligations"].as_array_mut().expect("g").push(goals(&c0)[0].clone());
-    inv(&c0, &dup);
+    let mut dup = c0.body().clone(); dup["obligations"].as_array_mut().expect("g").push(goals(&c0)[0].clone()); inv(&c0, &dup);
 
     let mut rp = docs.clone();
     let cur = j(r#"{"id":"currency","type":{"kind":"ref","name":"iso4217.currency_code"}}"#);
@@ -149,24 +97,15 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
     let reg = Reg::from([norn_ir::PropertyTypeName("iso4217.currency_code".into())]);
     assert_eq!(app_err(&ds(&rp, &[]), &reg), Some(E::NotAdmitted));
 
-    for (i, p, v) in [
-        (3, "/payload/response/expression", json!("false")),
-        (3, "/payload/condition", json!("false")),
-        (1, "/payload/objectType/invariants/0/expression", json!("true")),
-    ] {
+    for (i, p, v) in [(3, "/payload/response/expression", json!("false")), (3, "/payload/condition", json!("false")), (1, "/payload/objectType/invariants/0/expression", json!("true"))] {
         assert_eq!(auth.challenge(&dsc(&patch(&docs, i, p, v)), &r0), Err(E::LawChanged));
     }
-    let mut rem = docs.clone();
-    rem.remove(3);
+    let mut rem = docs.clone(); rem.remove(3);
     assert_eq!(auth.challenge(&dsc(&rem), &r0), Err(E::LawChanged));
 
-    let raw = |lit: &str| {
-        ts(&patch(&docs, 1, "/payload/objectType/properties/1/defaultValue", json!("RAW"))).replace("\"RAW\"", lit)
-    };
+    let raw = |lit: &str| ts(&patch(&docs, 1, "/payload/objectType/properties/1/defaultValue", json!("RAW"))).replace("\"RAW\"", lit);
     assert!(Src::parse(&raw("9007199254740992"), "[]").is_ok());
-    for lit in ["1e-999999", "9007199254740993", "1.0000000000000000000000000001"] {
-        assert_eq!(Src::parse(&raw(lit), "[]").err(), Some(E::LossyInput));
-    }
+    for lit in ["1e-999999", "9007199254740993", "1.0000000000000000000000000001"] { assert_eq!(Src::parse(&raw(lit), "[]").err(), Some(E::LossyInput)); }
     assert_eq!(Src::parse("[]", &raw("9007199254740993")).err(), Some(E::LossyInput));
 
     let mut rev = docs.clone();
@@ -191,11 +130,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
 
     let many = |n: usize| -> Vec<Value> {
         let mut out = docs[..3].to_vec();
-        for i in 0..n {
-            let mut l = docs[3].clone();
-            (l["artifactId"], l["payload"]["id"]) = (json!(format!("erpnext.law_{i}")), json!(format!("erpnext.law_{i}")));
-            out.push(l);
-        }
+        for i in 0..n { let mut l = docs[3].clone(); (l["artifactId"], l["payload"]["id"]) = (json!(format!("erpnext.law_{i}")), json!(format!("erpnext.law_{i}"))); out.push(l); }
         out
     };
     assert_eq!(Src::parse(&" ".repeat(8_388_609), "[]").err(), Some(E::Limit));
@@ -204,11 +139,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
 
     let mut fan = docs.clone();
     let mut big = rule(&"w".repeat(4_194_304));
-    let deps: Vec<_> = (0..500).map(|i| {
-        let id = format!("erpnext.writer_{i}");
-        fan.push(rule(&id));
-        json!({"artifactId":id,"kind":"rule","version":"0.1.0","required":true})
-    }).collect();
+    let deps: Vec<_> = (0..500).map(|i| { let id = format!("erpnext.writer_{i}"); fan.push(rule(&id)); json!({"artifactId":id,"kind":"rule","version":"0.1.0","required":true}) }).collect();
     big["dependencies"] = json!(deps);
     fan.push(big);
     let typed: Vec<Env> = serde_json::from_value(json!(fan)).expect("a");
@@ -219,9 +150,7 @@ fn inventory_mutations_registry_weakening_literals_and_limits() {
 
     let mut pre = many(50);
     let pa = app(&dsc(&pre));
-    for i in 0..100 {
-        pre.push(rule(&format!("writer_{i}_{}", "w".repeat(256))));
-    }
+    for i in 0..100 { pre.push(rule(&format!("writer_{i}_{}", "w".repeat(256)))); }
     assert_eq!(pa.challenge(&dsc(&pre), &r0), Err(E::Limit));
 }
 
@@ -258,24 +187,13 @@ fn transition_frames_guards_inheritance_and_vacuity() {
     assert_eq!(wrel(&c1, &so)["rule"], "transition_only");
     assert_eq!(asmt(&c1, "preservation", Some(&so)), "transition_frame");
     inv(&c1, bch.body());
-    for f in ["lawStatements", "writerStatements", "inductionRules", "closure"] {
-        let mut a = c1.body().clone();
-        a[f] = j(r#"{"replacement":"unbound"}"#);
-        inv(&c1, &a);
-    }
+    for f in ["lawStatements", "writerStatements", "inductionRules", "closure"] { let mut a = c1.body().clone(); a[f] = j(r#"{"replacement":"unbound"}"#); inv(&c1, &a); }
     let idx = gpos(&c1, SHIP, "preservation", Some(&so));
-    for f in ["law", "writer"] {
-        let mut a = c1.body().clone();
-        a["obligations"][idx]["statement"][f] = json!(9999);
-        inv(&c1, &a);
-    }
+    for f in ["law", "writer"] { let mut a = c1.body().clone(); a["obligations"][idx]["statement"][f] = json!(9999); inv(&c1, &a); }
 
     let mut child = grd[0].clone();
-    (child["artifactId"], child["dependencies"], child["payload"]["objectType"]) = (
-        json!("erpnext.SpecialOrder.entity"),
-        json!([ir::dependency("erpnext.SalesOrder.entity", "entity", "0.1.0")]),
-        j(r#"{"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"}"#),
-    );
+    (child["artifactId"], child["dependencies"], child["payload"]["objectType"]) =
+        (json!("erpnext.SpecialOrder.entity"), json!([ir::dependency("erpnext.SalesOrder.entity", "entity", "0.1.0")]), j(r#"{"name":"erpnext.SpecialOrder","extends":"erpnext.SalesOrder"}"#));
     grd.push(child);
     let inh = ch_of(&grd);
     let cw = tr_w("erpnext.SpecialOrder", "shipped");
@@ -320,9 +238,7 @@ fn assert_verbatim_profiles(registry: &Reg) {
         assert_eq!(app_p(json!({"text":t})).err(), Some(E::Limit));
     }
     let mut deep = json!("e\u{301}");
-    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH {
-        deep = json!([deep]);
-    }
+    for _ in 0..=norn_canonical::MAX_JSON_NESTING_DEPTH { deep = json!([deep]); }
     assert_eq!(app_p(json!({"nested":deep})).err(), Some(E::LossyInput));
 }
 
@@ -381,9 +297,7 @@ fn unicode_verbatim_profiles_sources_and_public_challenges() {
         assert!(Src::parse(&t, "[]").err() == Some(e.clone()) && Src::parse("[]", &t).err() == Some(e));
     }
     let nr = ts(&patch(&pool(), 0, "/payload/extensions", json!({"test.unicode/0.1.0":{"é":"one","e\u{301}":"two"}})));
-    for b in [false, true] {
-        assert_eq!(app_err(&layer(&nr, b), &r0), Some(E::NotAdmitted));
-    }
+    for b in [false, true] { assert_eq!(app_err(&layer(&nr, b), &r0), Some(E::NotAdmitted)); }
 
     let pd = patch(&pool(), 3, "/payload/response/expression", json!("len('é') == 2"));
     let pr = ts(&pd);
@@ -398,11 +312,7 @@ fn unicode_verbatim_profiles_sources_and_public_challenges() {
     let pe = dsc(&patch(&pd, 3, "/payload/response/expression", json!("len('é') == 3")));
     assert_eq!(pa.challenge(&pe, &r0), Err(E::LawChanged));
     assert_ne!(pc.body()["closure"][SHIP], app(&pe).challenge(&pe, &r0).expect("c").body()["closure"][SHIP]);
-    for v in 1..=7 {
-        let mut b = pc.body().clone();
-        b["generator"] = json!(format!("norn.application-obligations/{v}"));
-        inv(&pc, &b);
-    }
+    for v in 1..=7 { let mut b = pc.body().clone(); b["generator"] = json!(format!("norn.application-obligations/{v}")); inv(&pc, &b); }
 
     let mk_ind = |expr: &str| {
         let d = patch(&patch(&pool(), 3, "/payload/modality", j(r#"{"kind":"always"}"#)), 3, "/payload/response/expression", json!(expr));

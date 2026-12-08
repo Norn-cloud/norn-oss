@@ -20,6 +20,9 @@ path = "tests/suites.rs"
 norn-ir = { path = "../norn-ir" }
 # Norn-owned exact values (`Value`, `Number`) and the evaluation budget.
 norn-expr = { path = "../norn-expr" }
+# Coverage analysis over the match tables `lower_jdm` emits, and exact
+# fixed-point bounds at a column scale.
+norn-match = { path = "../norn-match" }
 zen-engine = { workspace = true }
 # Decoding validated fact items into the canonical `norn_ir::FactChange`.
 thiserror = "2.0.20"

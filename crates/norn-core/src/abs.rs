@@ -1,0 +1,599 @@
+//! The abstract domain: every value a [`CoreType`] admits, narrowed to the
+//! intervals, lengths and enum members the analyzer can prove. Conformance to a
+//! declared type is defined twice over one table, on abstractions ([`fit`]) and
+//! on values ([`conform`]), so the analyzer predicts every trap the evaluator
+//! raises.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::core::TrapKind;
+use norn_ir::v2::ty::{CoreType, DecimalTy};
+use norn_ir::{Rounding, UnitRef};
+
+use crate::num::{self, MAX_MANTISSA, MAX_SCALE, Num};
+use crate::value::{DATE_MAX, DATE_MIN, Date, Dec, Value};
+
+/// An over-approximation of the values one program point can hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Abs {
+    Bool,
+    Int {
+        lo: i64,
+        hi: i64,
+    },
+    /// Mantissas in `lo..=hi` at `scale`, of `unit` when it is a quantity.
+    Dec {
+        scale: u8,
+        lo: i128,
+        hi: i128,
+        unit: Option<UnitRef>,
+    },
+    Currency,
+    Text {
+        max_bytes: u32,
+    },
+    Enum(BTreeSet<String>),
+    Instant,
+    Date {
+        lo: Date,
+        hi: Date,
+    },
+    Duration,
+    Opt {
+        may_none: bool,
+        inner: Box<Abs>,
+    },
+    List {
+        max_len: u32,
+        elem: Box<Abs>,
+    },
+    Record(BTreeMap<String, Abs>),
+    Json,
+}
+
+/// A runtime conformance failure: a trap, or a value of the wrong shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fault {
+    Trap(TrapKind),
+    Shape,
+}
+
+impl From<TrapKind> for Fault {
+    fn from(kind: TrapKind) -> Self {
+        Self::Trap(kind)
+    }
+}
+
+pub(crate) fn is_currency(text: &str) -> bool {
+    text.len() == 3 && text.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+fn dec_bounds(ty: &DecimalTy) -> Result<(i128, i128), String> {
+    if ty.scale > MAX_SCALE {
+        return Err(format!("decimal scale {} exceeds {MAX_SCALE}", ty.scale));
+    }
+    let lo = num::parse_at(ty.lo.as_str(), ty.scale);
+    let hi = num::parse_at(ty.hi.as_str(), ty.scale);
+    match lo.zip(hi) {
+        Some((lo, hi)) if lo <= hi => Ok((lo, hi)),
+        Some(_) | None => Err(format!(
+            "decimal bounds [{}, {}] are not an interval at scale {}",
+            ty.lo.as_str(),
+            ty.hi.as_str(),
+            ty.scale
+        )),
+    }
+}
+
+pub(crate) fn dec_target(ty: &CoreType) -> Option<(&DecimalTy, Option<&UnitRef>)> {
+    match ty {
+        CoreType::Decimal(dec) => Some((dec, None)),
+        CoreType::Quantity(quantity) => Some((&quantity.amount, Some(&quantity.unit))),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Enum { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::Option { .. }
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => None,
+    }
+}
+
+impl Abs {
+    /// Every value `ty` admits.
+    ///
+    /// # Errors
+    ///
+    /// A message when `ty` is ill-formed: an empty range or enum, or a
+    /// decimal bound that is malformed or finer than its scale.
+    pub fn of(ty: &CoreType) -> Result<Self, String> {
+        Ok(match ty {
+            CoreType::Bool => Self::Bool,
+            CoreType::Int(range) if range.lo <= range.hi => Self::Int {
+                lo: range.lo,
+                hi: range.hi,
+            },
+            CoreType::Int(range) => return Err(format!("empty int range {range:?}")),
+            CoreType::Decimal(_) | CoreType::Quantity(_) => {
+                let (dec, unit) = dec_target(ty).ok_or("decimal")?;
+                let (lo, hi) = dec_bounds(dec)?;
+                Self::Dec {
+                    scale: dec.scale,
+                    lo,
+                    hi,
+                    unit: unit.cloned(),
+                }
+            }
+            CoreType::Currency => Self::Currency,
+            CoreType::Text { max_bytes } => Self::Text {
+                max_bytes: *max_bytes,
+            },
+            CoreType::Enum { values } if values.is_empty() => return Err("empty enum".into()),
+            CoreType::Enum { values } => Self::Enum(values.clone()),
+            CoreType::Instant => Self::Instant,
+            CoreType::Date => Self::Date {
+                lo: DATE_MIN,
+                hi: DATE_MAX,
+            },
+            CoreType::Duration => Self::Duration,
+            CoreType::Option { inner } => Self::Opt {
+                may_none: true,
+                inner: Box::new(Self::of(inner)?),
+            },
+            CoreType::List { elem, max_len } => Self::List {
+                max_len: *max_len,
+                elem: Box::new(Self::of(elem)?),
+            },
+            CoreType::Record { members } => Self::Record(
+                members
+                    .iter()
+                    .map(|(name, ty)| Ok((name.clone(), Self::of(ty)?)))
+                    .collect::<Result<_, String>>()?,
+            ),
+            CoreType::JsonExt => Self::Json,
+        })
+    }
+
+    /// Whether `value` is one of the values this abstraction admits.
+    #[must_use]
+    pub fn contains(&self, value: &Value) -> bool {
+        match (self, value) {
+            (Self::Bool, Value::Bool(_))
+            | (Self::Instant, Value::Instant(_))
+            | (Self::Duration, Value::Duration(_))
+            | (Self::Json, Value::Json(_)) => true,
+            (Self::Int { lo, hi }, Value::Int(n)) => (lo..=hi).contains(&n),
+            (Self::Dec { scale, lo, hi, .. }, Value::Dec(dec)) => {
+                dec.scale() == *scale && (lo..=hi).contains(&&dec.mantissa())
+            }
+            (Self::Currency, Value::Text(text)) => is_currency(text),
+            (Self::Text { max_bytes }, Value::Text(text)) => {
+                u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes)
+            }
+            (Self::Enum(values), Value::Text(text)) => values.contains(text),
+            (Self::Date { lo, hi }, Value::Date(date)) => (lo..=hi).contains(&date),
+            (Self::Opt { may_none, .. }, Value::None) => *may_none,
+            (Self::Opt { inner, .. }, Value::Some(value)) => inner.contains(value),
+            (Self::List { max_len, elem }, Value::List(items)) => {
+                u32::try_from(items.len()).is_ok_and(|len| len <= *max_len)
+                    && items.iter().all(|item| elem.contains(item))
+            }
+            (Self::Record(members), Value::Record(fields)) => {
+                members.keys().eq(fields.keys())
+                    && members
+                        .values()
+                        .zip(fields.values())
+                        .all(|(member, field)| member.contains(field))
+            }
+            _ => false,
+        }
+    }
+
+    /// The fuel one structural walk of a value of this shape costs.
+    #[must_use]
+    pub fn weight(&self) -> u64 {
+        match self {
+            Self::Text { max_bytes } => {
+                1_u64.saturating_add(u64::from(*max_bytes).checked_div(64).unwrap_or(0))
+            }
+            Self::Opt { inner, .. } => inner.weight().saturating_add(1),
+            Self::List { max_len, elem } => u64::from(*max_len)
+                .saturating_mul(elem.weight())
+                .saturating_add(1),
+            Self::Record(members) => members
+                .values()
+                .fold(1, |sum: u64, member| sum.saturating_add(member.weight())),
+            Self::Bool
+            | Self::Int { .. }
+            | Self::Dec { .. }
+            | Self::Currency
+            | Self::Enum(_)
+            | Self::Instant
+            | Self::Date { .. }
+            | Self::Duration
+            | Self::Json => 1,
+        }
+    }
+
+    /// The numeric interval as mantissas at a scale, if numeric.
+    pub(crate) fn interval(&self) -> Option<(Num, Num)> {
+        match self {
+            Self::Int { lo, hi } => Some((
+                Num {
+                    m: i128::from(*lo),
+                    s: 0,
+                },
+                Num {
+                    m: i128::from(*hi),
+                    s: 0,
+                },
+            )),
+            Self::Dec { scale, lo, hi, .. } => {
+                Some((Num { m: *lo, s: *scale }, Num { m: *hi, s: *scale }))
+            }
+            Self::Bool
+            | Self::Currency
+            | Self::Text { .. }
+            | Self::Enum(_)
+            | Self::Instant
+            | Self::Date { .. }
+            | Self::Duration
+            | Self::Opt { .. }
+            | Self::List { .. }
+            | Self::Record(_)
+            | Self::Json => None,
+        }
+    }
+
+    pub(crate) fn unit(&self) -> Option<&UnitRef> {
+        match self {
+            Self::Dec { unit, .. } => unit.as_ref(),
+            Self::Bool
+            | Self::Int { .. }
+            | Self::Currency
+            | Self::Text { .. }
+            | Self::Enum(_)
+            | Self::Instant
+            | Self::Date { .. }
+            | Self::Duration
+            | Self::Opt { .. }
+            | Self::List { .. }
+            | Self::Record(_)
+            | Self::Json => None,
+        }
+    }
+
+    /// The least abstraction over both, when they share a shape.
+    pub(crate) fn join(&self, other: &Self) -> Option<Self> {
+        Some(match (self, other) {
+            (Self::Int { lo, hi }, Self::Int { lo: lo2, hi: hi2 }) => Self::Int {
+                lo: *lo.min(lo2),
+                hi: *hi.max(hi2),
+            },
+            (
+                Self::Dec {
+                    scale,
+                    lo,
+                    hi,
+                    unit,
+                },
+                Self::Dec {
+                    scale: scale2,
+                    lo: lo2,
+                    hi: hi2,
+                    unit: unit2,
+                },
+            ) if scale == scale2 && unit == unit2 => Self::Dec {
+                scale: *scale,
+                lo: *lo.min(lo2),
+                hi: *hi.max(hi2),
+                unit: unit.clone(),
+            },
+            (Self::Text { max_bytes }, Self::Text { max_bytes: other }) => Self::Text {
+                max_bytes: *max_bytes.max(other),
+            },
+            (Self::Enum(values), Self::Enum(other)) => {
+                Self::Enum(values.union(other).cloned().collect())
+            }
+            (Self::Date { lo, hi }, Self::Date { lo: lo2, hi: hi2 }) => Self::Date {
+                lo: *lo.min(lo2),
+                hi: *hi.max(hi2),
+            },
+            (
+                Self::Opt { may_none, inner },
+                Self::Opt {
+                    may_none: none2,
+                    inner: inner2,
+                },
+            ) => Self::Opt {
+                may_none: *may_none || *none2,
+                inner: Box::new(inner.join(inner2)?),
+            },
+            (
+                Self::List { max_len, elem },
+                Self::List {
+                    max_len: len2,
+                    elem: elem2,
+                },
+            ) => Self::List {
+                max_len: *max_len.max(len2),
+                elem: Box::new(elem.join(elem2)?),
+            },
+            (Self::Record(members), Self::Record(other)) if members.keys().eq(other.keys()) => {
+                Self::Record(
+                    members
+                        .iter()
+                        .zip(other.values())
+                        .map(|((name, a), b)| Some((name.clone(), a.join(b)?)))
+                        .collect::<Option<_>>()?,
+                )
+            }
+            (a, b) if a == b => a.clone(),
+            _ => return None,
+        })
+    }
+}
+
+/// The interval `[lo, hi]` of a numeric fit, recording an overflow and
+/// clamping when it leaves `[min, max]`.
+fn clamp(
+    (lo, hi): (i128, i128),
+    (min, max): (i128, i128),
+    traps: &mut BTreeSet<TrapKind>,
+) -> (i128, i128) {
+    if lo < min || hi > max {
+        traps.insert(TrapKind::Overflow);
+    }
+    (lo.clamp(min, max), hi.clamp(min, max))
+}
+
+pub(crate) fn clamp_int(lo: i128, hi: i128, traps: &mut BTreeSet<TrapKind>) -> Abs {
+    let (lo, hi) = clamp(
+        (lo, hi),
+        (i128::from(i64::MIN), i128::from(i64::MAX)),
+        traps,
+    );
+    let lo = i64::try_from(lo).unwrap_or(i64::MIN);
+    let hi = i64::try_from(hi).unwrap_or(i64::MAX);
+    Abs::Int { lo, hi }
+}
+
+pub(crate) fn clamp_dec(
+    (lo, hi): (i128, i128),
+    scale: u8,
+    unit: Option<UnitRef>,
+    traps: &mut BTreeSet<TrapKind>,
+) -> Abs {
+    let (lo, hi) = clamp(
+        (lo, hi),
+        (0_i128.saturating_sub(MAX_MANTISSA), MAX_MANTISSA),
+        traps,
+    );
+    Abs::Dec {
+        scale,
+        lo,
+        hi,
+        unit,
+    }
+}
+
+/// Narrow `[lo, hi]` to the declared `[min, max]`, recording `kind` when some
+/// value falls outside it.
+fn within<T: Ord + Copy>(
+    (lo, hi): (T, T),
+    (min, max): (T, T),
+    kind: TrapKind,
+    traps: &mut BTreeSet<TrapKind>,
+) -> (T, T) {
+    if lo < min || hi > max {
+        traps.insert(kind);
+    }
+    if lo.max(min) <= hi.min(max) {
+        (lo.max(min), hi.min(max))
+    } else {
+        (min, max)
+    }
+}
+
+fn fit_dec(
+    inferred: &Abs,
+    target: &DecimalTy,
+    unit: Option<&UnitRef>,
+    traps: &mut BTreeSet<TrapKind>,
+) -> Result<Abs, String> {
+    let (lo, hi) = inferred.interval().ok_or("expected a number")?;
+    if inferred.unit() != unit {
+        return Err(format!("unit {:?} does not fit {unit:?}", inferred.unit()));
+    }
+    let scale = target.scale;
+    let mut local = BTreeSet::new();
+    let (lo_m, hi_m) = match lo.s.checked_sub(scale) {
+        None | Some(0) => (
+            num::upscale(lo.m, lo.s, scale).unwrap_or_else(|_| {
+                local.insert(TrapKind::Overflow);
+                0_i128.saturating_sub(MAX_MANTISSA)
+            }),
+            num::upscale(hi.m, hi.s, scale).unwrap_or_else(|_| {
+                local.insert(TrapKind::Overflow);
+                MAX_MANTISSA
+            }),
+        ),
+        Some(drop) => {
+            let unit_m = num::pow10(drop).ok_or("scale")?;
+            let floor = num::floor_ceil(lo.m, unit_m).ok_or("scale")?.0;
+            let (hi_floor, ceil) = num::floor_ceil(hi.m, unit_m).ok_or("scale")?;
+            let exact = lo == hi && floor == hi_floor && floor == ceil;
+            if Rounding::effective(target.rounding) == Rounding::Refuse && !exact {
+                local.insert(TrapKind::RoundingRequired);
+            }
+            (floor, ceil)
+        }
+    };
+    traps.extend(local);
+    let bounds = dec_bounds(target)?;
+    let (lo, hi) = within((lo_m, hi_m), bounds, TrapKind::OutOfRange, traps);
+    Ok(Abs::Dec {
+        scale,
+        lo,
+        hi,
+        unit: unit.cloned(),
+    })
+}
+
+/// The abstraction of `inferred` after conforming to the declared `ty`, with
+/// every trap conformance may raise.
+///
+/// # Errors
+///
+/// A message when `inferred` cannot have type `ty`.
+pub(crate) fn fit(
+    inferred: &Abs,
+    ty: &CoreType,
+    traps: &mut BTreeSet<TrapKind>,
+) -> Result<Abs, String> {
+    if let Some((target, unit)) = dec_target(ty) {
+        return fit_dec(inferred, target, unit, traps);
+    }
+    Ok(match (inferred, ty) {
+        (Abs::Bool, CoreType::Bool) => Abs::Bool,
+        (Abs::Currency, CoreType::Currency) => Abs::Currency,
+        (Abs::Instant, CoreType::Instant) => Abs::Instant,
+        (Abs::Duration, CoreType::Duration) => Abs::Duration,
+        (Abs::Json, CoreType::JsonExt) => Abs::Json,
+        (Abs::Date { lo, hi }, CoreType::Date) => Abs::Date { lo: *lo, hi: *hi },
+        (Abs::Int { lo, hi }, CoreType::Int(range)) => {
+            let (lo, hi) = within(
+                (*lo, *hi),
+                (range.lo, range.hi),
+                TrapKind::OutOfRange,
+                traps,
+            );
+            Abs::Int { lo, hi }
+        }
+        (Abs::Text { max_bytes }, CoreType::Text { max_bytes: max }) => {
+            if max_bytes > max {
+                traps.insert(TrapKind::TextTooLong);
+            }
+            Abs::Text {
+                max_bytes: *max_bytes.min(max),
+            }
+        }
+        (Abs::Enum(values), CoreType::Enum { values: declared }) => {
+            if !values.is_subset(declared) {
+                traps.insert(TrapKind::OutOfRange);
+            }
+            let kept: BTreeSet<String> = values.intersection(declared).cloned().collect();
+            Abs::Enum(if kept.is_empty() {
+                declared.clone()
+            } else {
+                kept
+            })
+        }
+        (Abs::Opt { may_none, inner }, CoreType::Option { inner: ty }) => Abs::Opt {
+            may_none: *may_none,
+            inner: Box::new(fit(inner, ty, traps)?),
+        },
+        (inferred, CoreType::Option { inner: ty }) => Abs::Opt {
+            may_none: false,
+            inner: Box::new(fit(inferred, ty, traps)?),
+        },
+        (
+            Abs::List { max_len, elem },
+            CoreType::List {
+                elem: ty,
+                max_len: max,
+            },
+        ) => {
+            if max_len > max {
+                traps.insert(TrapKind::ListTooLong);
+            }
+            Abs::List {
+                max_len: *max_len.min(max),
+                elem: Box::new(fit(elem, ty, traps)?),
+            }
+        }
+        (Abs::Record(fields), CoreType::Record { members }) if fields.keys().eq(members.keys()) => {
+            Abs::Record(
+                fields
+                    .iter()
+                    .zip(members.values())
+                    .map(|((name, field), ty)| Ok((name.clone(), fit(field, ty, traps)?)))
+                    .collect::<Result<_, String>>()?,
+            )
+        }
+        (inferred, ty) => return Err(format!("{inferred:?} does not fit {ty:?}")),
+    })
+}
+
+/// `value` conformed to the declared `ty`: rescaled, wrapped, or trapped.
+pub(crate) fn conform(value: Value, ty: &CoreType) -> Result<Value, Fault> {
+    if let Some((target, _)) = dec_target(ty) {
+        let number = value.num().ok_or(Fault::Shape)?;
+        let mode = Rounding::effective(target.rounding);
+        let m = num::rescale(number.m, number.s, target.scale, mode)?;
+        let (lo, hi) = dec_bounds(target).map_err(|_error| Fault::Shape)?;
+        if !(lo..=hi).contains(&m) {
+            return Err(TrapKind::OutOfRange.into());
+        }
+        return Dec::new(m, target.scale)
+            .map(Value::Dec)
+            .ok_or(Fault::Trap(TrapKind::Overflow));
+    }
+    match (value, ty) {
+        (value @ Value::Bool(_), CoreType::Bool)
+        | (value @ Value::Instant(_), CoreType::Instant)
+        | (value @ Value::Duration(_), CoreType::Duration)
+        | (value @ Value::Json(_), CoreType::JsonExt)
+        | (value @ Value::Date(_), CoreType::Date)
+        | (value @ Value::None, CoreType::Option { .. }) => Ok(value),
+        (Value::Int(n), CoreType::Int(range)) if (range.lo..=range.hi).contains(&n) => {
+            Ok(Value::Int(n))
+        }
+        (Value::Int(_), CoreType::Int(_)) => Err(TrapKind::OutOfRange.into()),
+        (Value::Text(text), CoreType::Currency) if is_currency(&text) => Ok(Value::Text(text)),
+        (Value::Text(text), CoreType::Text { max_bytes }) => {
+            if u32::try_from(text.len()).is_ok_and(|len| len <= *max_bytes) {
+                Ok(Value::Text(text))
+            } else {
+                Err(TrapKind::TextTooLong.into())
+            }
+        }
+        (Value::Text(text), CoreType::Enum { values }) => {
+            if values.contains(&text) {
+                Ok(Value::Text(text))
+            } else {
+                Err(TrapKind::OutOfRange.into())
+            }
+        }
+        (Value::Some(inner), CoreType::Option { inner: ty }) => {
+            Ok(Value::Some(Box::new(conform(*inner, ty)?)))
+        }
+        (value, CoreType::Option { inner: ty }) => Ok(Value::Some(Box::new(conform(value, ty)?))),
+        (Value::List(items), CoreType::List { elem, max_len }) => {
+            if !u32::try_from(items.len()).is_ok_and(|len| len <= *max_len) {
+                return Err(TrapKind::ListTooLong.into());
+            }
+            items
+                .into_iter()
+                .map(|item| conform(item, elem))
+                .collect::<Result<_, _>>()
+                .map(Value::List)
+        }
+        (Value::Record(fields), CoreType::Record { members })
+            if fields.keys().eq(members.keys()) =>
+        {
+            fields
+                .into_iter()
+                .zip(members.values())
+                .map(|((name, field), ty)| Ok((name, conform(field, ty)?)))
+                .collect::<Result<_, Fault>>()
+                .map(Value::Record)
+        }
+        _ => Err(Fault::Shape),
+    }
+}

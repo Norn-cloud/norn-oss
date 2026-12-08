@@ -84,7 +84,7 @@ fn set_company(cell: &mut Cell, active: bool) {
     cell.commit(commit).expect("company update");
 }
 #[test]
-fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
+fn generated_create_uses_derived_slice_rechecks_replay_and_refuses_stale_slices() {
     let definitions = types();
     let catalog = TypeCatalog::new(&definitions);
     let action = action();
@@ -125,16 +125,9 @@ fn generated_create_uses_derived_scope_and_slice_and_rechecks_replay() {
     };
     assert_eq!(replayed, record);
     assert_eq!(cell.ledger().len(), before_replay);
-}
-#[test]
-fn generated_create_refuses_stale_slice_without_allocating_a_number() {
-    let definitions = types();
-    let catalog = TypeCatalog::new(&definitions);
-    let action = action();
-    let invocation = call(&action);
-    let mut cell = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
-    set_company(&mut cell, true);
-    let mut host = HookCell::on_commit_once(cell, |inner| set_company(inner, false));
+    let mut fresh = Cell::new(|command: &Command<JsonObject>| command.payload.clone());
+    set_company(&mut fresh, true);
+    let mut host = HookCell::on_commit_once(fresh, |inner| set_company(inner, false));
     let before = host.cell().ledger().len();
     let refusal = commit_action(&mut host, &catalog, &invocation, &AllowGenerated)
         .expect_err("slice fact changed before commit");

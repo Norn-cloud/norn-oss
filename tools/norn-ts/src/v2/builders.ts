@@ -1,0 +1,158 @@
+/**
+ * Typed v2 authoring builders. Every call returns inert data with no callback, so the native
+ * compiler (`crates/norn-authoring/src/compiler/v2`) lowers the same source to `RulePayloadV3`
+ * (`ruleVersion: "3"`) and `ActionContractV2` (`actionVersion: "2"`).
+ */
+import {
+  type BindingMode,
+  type CalendarDate,
+  type ClaimHandle,
+  type Currency,
+  type Decimal,
+  type DecimalString,
+  type IsoDate,
+  type ObjectTypeName,
+  type QualifiedId,
+  type Rounding,
+  mint,
+} from "./brand.ts"
+
+declare const valueType: unique symbol
+
+/** A `T.*` type descriptor whose values have TypeScript type `V`. */
+export type TypeSpec<V> = { readonly kind: string; readonly spec?: unknown; readonly [valueType]?: V }
+/** An `E.*` expression whose value has TypeScript type `V`. */
+export type Expr<V> = { readonly op: string; readonly args: ReadonlyArray<unknown>; readonly [valueType]?: V }
+/** An expression or a literal of the same type. */
+export type Operand<V> =
+  | Expr<V>
+  | (V extends boolean ? boolean : never)
+  | (V extends number ? number : never)
+  | (V extends string ? string : never)
+
+type ValueOf<S> = S extends TypeSpec<infer V> ? V : never
+type Numeric = number | Decimal
+
+const type = <V>(kind: string, spec?: unknown): TypeSpec<V> => (spec === undefined ? { kind } : { kind, spec })
+const expr = <V>(op: string, ...args: ReadonlyArray<unknown>): Expr<V> => ({ op, args })
+
+/** Refined core types (`norn_ir::v2::ty::CoreType`). */
+export const T = {
+  bool: (): TypeSpec<boolean> => type("bool"),
+  int: (range: { readonly lo: number; readonly hi: number }): TypeSpec<number> => type("int", range),
+  decimal: (spec: { readonly scale: number; readonly lo: DecimalString; readonly hi: DecimalString; readonly rounding?: Rounding }): TypeSpec<Decimal> =>
+    type("decimal", spec),
+  currency: <C extends string = string>(): TypeSpec<Currency<C>> => type("currency"),
+  text: (spec: { readonly maxBytes: number }): TypeSpec<string> => type("text", spec),
+  enum: <const V extends readonly [string, ...string[]]>(values: V): TypeSpec<V[number]> => type("enum", values),
+  instant: (): TypeSpec<string> => type("instant"),
+  date: (): TypeSpec<CalendarDate> => type("date"),
+  duration: (): TypeSpec<string> => type("duration"),
+  option: <V>(inner: TypeSpec<V>): TypeSpec<V | null> => type("option", inner),
+  list: <V>(elem: TypeSpec<V>, spec: { readonly maxLen: number }): TypeSpec<ReadonlyArray<V>> => type("list", [elem, spec]),
+  record: <const M extends Readonly<Record<string, TypeSpec<unknown>>>>(members: M): TypeSpec<{ readonly [K in keyof M]: ValueOf<M[K]> }> =>
+    type("record", members),
+} as const
+
+/** Core expressions. Division and month shifts always state their rounding or overflow mode. */
+export const E = {
+  param: <V = unknown>(name: string): Expr<V> => expr("param", name),
+  read: <V = unknown>(alias: string, ...path: readonly [string, ...string[]]): Expr<V> => expr("read", alias, ...path),
+  exists: (alias: string, ...path: readonly [string, ...string[]]): Expr<boolean> => expr("exists", alias, ...path),
+  bool: (value: boolean): Expr<boolean> => expr("bool", value),
+  int: (value: number): Expr<number> => expr("int", value),
+  dec: (value: DecimalString): Expr<Decimal> => expr("dec", value),
+  text: (value: string): Expr<string> => expr("text", value),
+  date: (value: IsoDate): Expr<CalendarDate> => expr("date", value),
+  add: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("add", lhs, rhs),
+  sub: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("sub", lhs, rhs),
+  mul: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<Numeric>): Expr<V> => expr("mul", lhs, rhs),
+  div: (num: Operand<Numeric>, den: Operand<Numeric>, spec: { readonly scale: number; readonly rounding: Rounding }): Expr<Decimal> =>
+    expr("div", num, den, spec),
+  min: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("min", lhs, rhs),
+  max: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("max", lhs, rhs),
+  neg: <V extends Numeric>(value: Operand<V>): Expr<V> => expr("neg", value),
+  abs: <V extends Numeric>(value: Operand<V>): Expr<V> => expr("abs", value),
+  eq: <V>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("eq", lhs, rhs),
+  ne: <V>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("ne", lhs, rhs),
+  lt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("lt", lhs, rhs),
+  le: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("le", lhs, rhs),
+  gt: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("gt", lhs, rhs),
+  ge: <V extends Numeric | CalendarDate>(lhs: Operand<V>, rhs: Operand<V>): Expr<boolean> => expr("ge", lhs, rhs),
+  and: (lhs: Operand<boolean>, rhs: Operand<boolean>): Expr<boolean> => expr("and", lhs, rhs),
+  or: (lhs: Operand<boolean>, rhs: Operand<boolean>): Expr<boolean> => expr("or", lhs, rhs),
+  not: (value: Operand<boolean>): Expr<boolean> => expr("not", value),
+  isSome: <V>(value: Expr<V | null>): Expr<boolean> => expr("isSome", value),
+  len: (value: Expr<string | ReadonlyArray<unknown>>): Expr<number> => expr("len", value),
+  if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
+  dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
+    expr("dateAddMonths", date, months, mode),
+} as const
+
+/** One bounded object read (`norn_ir::SliceDeclaration`), keyed by the trigger or an earlier entry. */
+export type SliceEntry =
+  | { readonly objectType: ObjectTypeName; readonly key: "trigger"; readonly optional?: boolean }
+  | { readonly objectType: ObjectTypeName; readonly from: string; readonly property: string; readonly optional?: boolean }
+  | { readonly objectType: ObjectTypeName; readonly from: string; readonly link: string; readonly optional?: boolean }
+
+type Params = Readonly<Record<string, TypeSpec<unknown>>>
+type Bindings = Readonly<Record<string, ObjectTypeName>>
+type NoBindings = Readonly<Record<never, ObjectTypeName>>
+type Handles<B extends Bindings, M extends BindingMode> = { readonly [K in keyof B]: ClaimHandle<M, B[K]> }
+
+/** A RuleIR v3 rule definition. */
+export interface RuleDefinition<Id extends QualifiedId, P extends Params, O> {
+  readonly kind: "rule"
+  readonly id: Id
+  readonly params: P
+  readonly output: TypeSpec<O>
+  readonly slice?: Readonly<Record<string, SliceEntry>>
+  readonly body: Expr<O>
+}
+
+/** A boolean RuleIR v3 rule that must hold. */
+export interface LawDefinition<Id extends QualifiedId, P extends Params> {
+  readonly kind: "law"
+  readonly id: Id
+  readonly params: P
+  readonly slice?: Readonly<Record<string, SliceEntry>>
+  readonly holds: Expr<boolean>
+}
+
+/** A v2 action claim contract and typed handles on every bound resource. */
+export interface AffineAction<Id extends QualifiedId, C extends Bindings, Pr extends Bindings, Pi extends Bindings> {
+  readonly kind: "affine"
+  readonly actionId: Id
+  readonly consumes: Handles<C, "consume">
+  readonly produces: Handles<Pr, "produce">
+  readonly pins: Handles<Pi, "pin">
+}
+
+const handles = <B extends Bindings, M extends BindingMode>(bindings: B | undefined, mode: M): Handles<B, M> =>
+  mint<Handles<B, M>>(Object.fromEntries(Object.entries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
+
+/** Typed v2 definition builders. */
+export const Norn = {
+  rule: <const Id extends QualifiedId, const P extends Params, O>(spec: Omit<RuleDefinition<Id, P, O>, "kind">): RuleDefinition<Id, P, O> => ({
+    kind: "rule",
+    ...spec,
+  }),
+  law: <const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P> => ({
+    kind: "law",
+    ...spec,
+  }),
+  affine: <const Id extends QualifiedId, const C extends Bindings = NoBindings, const Pr extends Bindings = NoBindings, const Pi extends Bindings = NoBindings>(spec: {
+    readonly id: Id
+    readonly consumes?: C
+    readonly produces?: Pr
+    readonly pins?: Pi
+  }): AffineAction<Id, C, Pr, Pi> => ({
+    kind: "affine",
+    actionId: spec.id,
+    consumes: handles(spec.consumes, "consume"),
+    produces: handles(spec.produces, "produce"),
+    pins: handles(spec.pins, "pin"),
+  }),
+  /** Lower `value`'s label under `marking` for the named `purpose` (`Op::Declassify`). */
+  declassify: <V>(value: Expr<V>, marking: string, purpose: string): Expr<V> => expr("declassify", value, marking, purpose),
+} as const

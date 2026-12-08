@@ -779,6 +779,7 @@ pub(crate) fn call_tool(
         Command::Mcp(_)
         | Command::Remote(_)
         | Command::Cell(_)
+        | Command::Apply(_)
         | Command::Source(_)
         | Command::Profile(_)
         | Command::Question(_)
