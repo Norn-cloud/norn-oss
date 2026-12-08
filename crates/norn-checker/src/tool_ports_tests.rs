@@ -49,16 +49,10 @@ fn local_references_resolve_and_nullable_unions_collapse() {
         panic!("record")
     };
     assert!(matches!(fields["owner"].port, PortType::Nullable(_)));
-}
-
-#[test]
-fn typed_maps_lower_and_free_objects_are_refused() {
     assert_eq!(
         port(&json!({"type": "object", "additionalProperties": {"type": "number"}})),
         PortType::Map(Box::new(PortType::Number))
     );
-    assert_eq!(refused(&json!({"type": "object"})).reason, Reason::Untyped);
-    assert_eq!(refused(&json!({})).reason, Reason::Untyped);
 }
 
 #[test]
@@ -69,34 +63,22 @@ fn refusals_name_the_subschema_and_the_reason() {
     }));
     assert_eq!(unsupported.path, "/properties/a~1b/oneOf");
     assert_eq!(unsupported.reason.code(), "tool_port.union");
-    assert_eq!(
-        refused(&json!({"type": "array"})).reason,
-        Reason::UntypedItems
-    );
-    assert_eq!(
-        refused(&json!({"enum": [1, 2]})).reason,
-        Reason::NonStringEnum
-    );
-    assert_eq!(
-        refused(&json!({"allOf": []})).reason,
-        Reason::Combinator("allOf".to_owned())
-    );
-    assert_eq!(
-        refused(&json!({"$ref": "https://example.com/schema"})).reason,
-        Reason::Reference("https://example.com/schema".to_owned())
-    );
-}
-
-#[test]
-fn recursive_references_are_refused() {
-    let schema = json!({
-        "$ref": "#/$defs/node",
-        "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}
-    });
-    assert_eq!(
-        refused(&schema).reason,
-        Reason::Recursive("#/$defs/node".to_owned())
-    );
+    let node = json!({"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}});
+    let url = "https://example.com/schema";
+    for (schema, reason) in [
+        (json!({"type": "object"}), Reason::Untyped),
+        (json!({}), Reason::Untyped),
+        (json!({"type": "array"}), Reason::UntypedItems),
+        (json!({"enum": [1, 2]}), Reason::NonStringEnum),
+        (json!({"allOf": []}), Reason::Combinator("allOf".to_owned())),
+        (json!({"$ref": url}), Reason::Reference(url.to_owned())),
+        (
+            json!({"$ref": "#/$defs/node", "$defs": {"node": node}}),
+            Reason::Recursive("#/$defs/node".to_owned()),
+        ),
+    ] {
+        assert_eq!(refused(&schema).reason, reason, "{schema}");
+    }
 }
 
 #[test]

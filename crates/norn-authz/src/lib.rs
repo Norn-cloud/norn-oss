@@ -29,6 +29,7 @@
 //! crate and `cedar-policy` (default features off) must build for that target;
 //! CI's `wasm32` job builds `norn-authz` for it on every change.
 
+pub mod access_analysis;
 mod admit;
 mod base;
 mod diag;

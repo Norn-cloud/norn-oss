@@ -161,7 +161,7 @@ proptest! {
     }
 }
 #[test]
-fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() {
+fn foreign_delivery_and_shape_refusals_precede_pending_probes_and_keep_their_codes() {
     let types = law_object_types();
     let catalog = TypeCatalog::new(&types);
     let model = CommitModel::new(&catalog);
@@ -199,12 +199,6 @@ fn foreign_and_unknown_delivery_consumption_refuses_before_pending_or_effects() 
         check_commit(&proposal, &model, &local).expect("co-located delivery");
         assert_eq!(local.pending_calls.get(), 1);
     }
-}
-#[test]
-fn shape_refusal_returns_before_probing_atomic_ownership() {
-    let types = law_object_types();
-    let catalog = TypeCatalog::new(&types);
-    let model = CommitModel::new(&catalog);
     let foreign_key = FactKey::new(law_key(1).object_type.as_str(), "foreign");
     let duplicate_proposal: CellCommit<(), (), ()> = CellCommit {
         reads: vec![
@@ -228,9 +222,6 @@ fn shape_refusal_returns_before_probing_atomic_ownership() {
         matches!(result, Err(CommitError::DuplicateKey { .. })),
         "pre-storage shape refusal must not be overwritten by atomic_ownership, got {result:?}"
     );
-}
-#[test]
-fn boundary_code_survives_refusal_adapters() {
     let commit: CommitError<Infallible> = CommitError::AtomicBoundary { key: law_key(1) };
     let decision: norn_kernel::DecisionRefusal<Infallible> =
         norn_kernel::DecisionRefusal::AtomicBoundary { key: law_key(1) };

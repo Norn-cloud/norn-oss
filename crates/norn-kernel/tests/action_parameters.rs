@@ -341,23 +341,17 @@ fn parameter_resolution_fences_candidate_edits_and_phantom_links() {
     }
 }
 #[test]
-fn omitted_parent_does_not_skip_setting_type_authorization() {
+fn omitted_parent_keeps_type_authorization_and_intent_binds_parameter_version() {
     let types = types();
     let rules = [tax_rule()];
     let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
-    let action = action(true);
-    let mut call = request(&action, "omitted", JUNE_END);
+    let parented = action(true);
+    let mut call = request(&parented, "omitted", JUNE_END);
     call.input.remove("registry_id");
     assert!(matches!(
         commit_action(&mut seeded(&["omitted"]), &catalog, &call, &DenySettingType),
         Err(ActionRefusal::TargetNotFound)
     ));
-}
-#[test]
-fn approved_intent_binds_parameter_version_even_when_the_value_is_unchanged() {
-    let types = types();
-    let rules = [tax_rule()];
-    let catalog = TypeCatalog::new(&types).with_action_rules(&rules);
     let action = action(false);
     let mut store = seeded(&["approved"]);
     let mut call = request(&action, "approved", JUNE_END);

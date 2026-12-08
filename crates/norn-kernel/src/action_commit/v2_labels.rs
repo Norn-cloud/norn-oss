@@ -1,0 +1,342 @@
+//! Ring-0 instantiation of symbolic v2 information-flow labels.
+//!
+//! [`instantiate`] resolves a [`LabelExpr`] against the markings the pinned
+//! snapshot carries: per-row, per-property `fact_property_markings` and the
+//! markings of every traversed link. Lineage the host cannot supply refuses
+//! the commit; nothing falls back to a weaker label. [`clear`] then checks the
+//! three summary levels: `commit_pc` and `write_set_pc` against the caller's
+//! clearance, each write against its property's sink, and each
+//! declassification against residency and the caller's clearance.
+//!
+//! Inert for v1: no v1 commit path calls this module.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::MarkingId;
+use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
+use norn_ir::v2::core::ReadPath;
+use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
+
+use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLookup};
+
+/// The markings of one pinned snapshot, by read path. `Ok(None)` means the
+/// host cannot supply that lineage.
+pub trait SnapshotMarkings {
+    /// The host's read failure.
+    type Error;
+    /// Occurrence and property markings of the row `path` reads.
+    ///
+    /// # Errors
+    /// A host read failure.
+    fn row_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, Self::Error>;
+    /// Markings of every link `path` traverses.
+    ///
+    /// # Errors
+    /// A host read failure.
+    fn link_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, Self::Error>;
+}
+
+/// A [`CellHost`] read at the rows and links one commit's slice resolved.
+#[derive(Debug, Clone, Copy)]
+pub struct HostSnapshot<'a, H: ?Sized> {
+    pub host: &'a H,
+    pub rows: &'a BTreeMap<ReadPath, (FactKey, FactVersion)>,
+    pub links: &'a BTreeMap<ReadPath, Vec<LinkKey>>,
+}
+
+impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
+    type Error = H::Error;
+
+    fn row_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
+        let Some((key, version)) = self.rows.get(path) else {
+            return Ok(None);
+        };
+        let property = [path.property.as_str()];
+        self.host
+            .fact_property_markings(key, *version, Some(property.as_slice()))
+    }
+
+    fn link_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
+        let Some(keys) = self.links.get(path) else {
+            return Ok(None);
+        };
+        let mut markings = BTreeSet::new();
+        for key in keys {
+            match self.host.link_markings(key)? {
+                LinkMarkingsLookup::Known(found) => markings.extend(found),
+                LinkMarkingsLookup::Unavailable => return Ok(None),
+            }
+        }
+        Ok(Some(markings))
+    }
+}
+
+/// Which check a label failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClearanceStage {
+    CommitPc,
+    WriteSetPc,
+    Write,
+    Declassify,
+}
+
+/// Why a v2 commit's labels refuse it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelRefusal<E> {
+    /// The host failed to read markings.
+    Host(E),
+    /// The host cannot supply the lineage of `path`.
+    LineageUnavailable { path: ReadPath },
+    /// The snapshot carries a marking the catalog does not declare.
+    UnknownMarking { marking: MarkingId },
+    /// `label` does not flow to `bound` at `stage`.
+    Uncleared {
+        stage: ClearanceStage,
+        label: LabelSet,
+        bound: LabelSet,
+    },
+    /// A written property has no declared sink label.
+    MissingSink {
+        object_type: ObjectTypeName,
+        property: PropertyId,
+    },
+    /// A declassification would drop `local_only` residency.
+    LocalOnlyStripped { rule: String },
+}
+
+impl<E> LabelRefusal<E> {
+    /// Stable refusal code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Host(_) => "ifc.v2.host",
+            Self::LineageUnavailable { .. } => "ifc.v2.lineage_unavailable",
+            Self::UnknownMarking { .. } => "ifc.v2.unknown_marking",
+            Self::Uncleared { .. } => "ifc.v2.uncleared",
+            Self::MissingSink { .. } => "ifc.v2.missing_sink",
+            Self::LocalOnlyStripped { .. } => "ifc.v2.local_only_stripped",
+        }
+    }
+}
+
+/// The concrete labels of one cleared summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearedLabels {
+    pub commit_pc: LabelSet,
+    pub write_set_pc: LabelSet,
+    /// One per [`IfcSummary::writes`], in order.
+    pub writes: Vec<LabelSet>,
+}
+
+fn known<E>(
+    catalog: &LabelCatalog,
+    path: &ReadPath,
+    found: Result<Option<BTreeSet<String>>, E>,
+) -> Result<LabelSet, LabelRefusal<E>> {
+    let markings = found
+        .map_err(LabelRefusal::Host)?
+        .ok_or_else(|| LabelRefusal::LineageUnavailable { path: path.clone() })?;
+    let ids: Vec<MarkingId> = markings.into_iter().map(MarkingId).collect();
+    catalog
+        .label(&ids)
+        .map_err(|unknown| LabelRefusal::UnknownMarking { marking: unknown.0 })
+}
+
+/// The concrete label `expr` names in `snapshot`.
+///
+/// # Errors
+///
+/// [`LabelRefusal`] when the host fails, cannot supply a lineage, or returns
+/// a marking `catalog` does not declare.
+pub fn instantiate<S: SnapshotMarkings + ?Sized>(
+    expr: &LabelExpr,
+    snapshot: &S,
+    catalog: &LabelCatalog,
+) -> Result<LabelSet, LabelRefusal<S::Error>> {
+    match expr {
+        LabelExpr::Static { label } => Ok(catalog.normalize(label)),
+        LabelExpr::RowMarkings { path } => known(catalog, path, snapshot.row_markings(path)),
+        LabelExpr::LinkMarkings { path } => known(catalog, path, snapshot.link_markings(path)),
+        LabelExpr::Join { parts } => parts.iter().try_fold(LabelSet::default(), |acc, part| {
+            Ok(catalog.join(&acc, &instantiate(part, snapshot, catalog)?))
+        }),
+    }
+}
+
+fn bounded<E>(
+    catalog: &LabelCatalog,
+    stage: ClearanceStage,
+    label: LabelSet,
+    bound: &LabelSet,
+) -> Result<LabelSet, LabelRefusal<E>> {
+    if catalog.flows_to(&label, bound) {
+        Ok(label)
+    } else {
+        Err(LabelRefusal::Uncleared {
+            stage,
+            label,
+            bound: bound.clone(),
+        })
+    }
+}
+
+/// Instantiate and clear every label of `summary` for a caller holding
+/// `clearance`, writing into properties labelled by `sinks`.
+///
+/// # Errors
+///
+/// The first [`LabelRefusal`], in summary order: `commit_pc` (joined with
+/// every implicit read), `write_set_pc`, declassifications, then writes.
+pub fn clear<S: SnapshotMarkings + ?Sized>(
+    summary: &IfcSummary,
+    snapshot: &S,
+    catalog: &LabelCatalog,
+    clearance: &LabelSet,
+    sinks: &BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+) -> Result<ClearedLabels, LabelRefusal<S::Error>> {
+    let mut commit = instantiate(&summary.commit_pc, snapshot, catalog)?;
+    for read in &summary.implicit_reads {
+        commit = catalog.join(&commit, &instantiate(&read.label, snapshot, catalog)?);
+    }
+    let commit_pc = bounded(catalog, ClearanceStage::CommitPc, commit, clearance)?;
+    let write_set = instantiate(&summary.write_set_pc, snapshot, catalog)?;
+    let write_set = catalog.join(&write_set, &commit_pc);
+    let write_set_pc = bounded(catalog, ClearanceStage::WriteSetPc, write_set, clearance)?;
+    for site in &summary.declassify {
+        let from = instantiate(&site.from, snapshot, catalog)?;
+        if from.local_only && !site.to.local_only {
+            return Err(LabelRefusal::LocalOnlyStripped {
+                rule: site.rule.clone(),
+            });
+        }
+        bounded(catalog, ClearanceStage::Declassify, from, clearance)?;
+    }
+    let mut writes = Vec::with_capacity(summary.writes.len());
+    for write in &summary.writes {
+        let key = (write.object_type.clone(), write.property.clone());
+        let sink = sinks.get(&key).ok_or_else(|| LabelRefusal::MissingSink {
+            object_type: key.0.clone(),
+            property: key.1.clone(),
+        })?;
+        let label = instantiate(&write.label, snapshot, catalog)?;
+        let label = catalog.join(&label, &write_set_pc);
+        writes.push(bounded(catalog, ClearanceStage::Write, label, sink)?);
+    }
+    Ok(ClearedLabels {
+        commit_pc,
+        write_set_pc,
+        writes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use norn_checker::ifc::v2::lattice::LabelCatalog;
+    use norn_checker::ifc::v2::summary::{SummaryInput, WriteTarget, summarize};
+    use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
+    use norn_ir::v2::core::{CoreProgram, ReadPath, TotalityReport};
+    use norn_ir::v2::label::{IfcSummary, LabelSet};
+    use serde_json::{from_value, json};
+
+    use super::{SnapshotMarkings, clear, instantiate};
+
+    struct Snap(Option<BTreeSet<String>>);
+
+    impl SnapshotMarkings for Snap {
+        type Error = ();
+        fn row_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> {
+            Ok(self.0.clone())
+        }
+        fn link_markings(&self, _: &ReadPath) -> Result<Option<BTreeSet<String>>, ()> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn fixture() -> (
+        LabelCatalog,
+        LabelSet,
+        BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+    ) {
+        let m = json!({"id":"pii.salary","label":"S","severity":"high","category":"pii","mask":{"kind":"null"}});
+        let cat = LabelCatalog::new([&from_value(m).expect("m")]);
+        let sec = cat
+            .label([&norn_ir::MarkingId("pii.salary".into())])
+            .expect("s");
+        let k = |n: &str| (ObjectTypeName("hr.E".into()), PropertyId(n.into()));
+        let sinks = [(k("band"), sec.clone()), (k("state"), LabelSet::default())].into();
+        (cat, sec, sinks)
+    }
+
+    fn shift(fallible: bool) -> IfcSummary {
+        let (cat, _, sinks) = fixture();
+        let ty = json!({"kind": "int", "lo": 0, "hi": 9});
+        let fun = if fallible { "add" } else { "max" };
+        let ops = [
+            json!({"kind": "read", "path": {"alias": "emp", "property": "salary"}}),
+            json!({"kind": "const", "value": {"kind": "int", "value": 1}}),
+            json!({"kind": "bin", "fun": fun, "lhs": 0, "rhs": 1}),
+            json!({"kind": "const", "value": {"kind": "int", "value": 7}}),
+        ];
+        let lets: Vec<_> = (0..)
+            .zip(ops)
+            .map(|(id, op)| json!({"id": id, "ty": ty, "op": op}))
+            .collect();
+        let p: CoreProgram =
+            from_value(json!({"params": [], "body": {"lets": lets, "result": 3}})).expect("p");
+        let traps =
+            [json!([]), json!([{"at": 2, "kind": "overflow"}])][usize::from(fallible)].clone();
+        let tot: TotalityReport = from_value(json!({"traps": traps, "costBound": 4})).expect("t");
+        let writes: Vec<_> = sinks
+            .into_iter()
+            .zip([2, 3])
+            .map(|(((object_type, property), sink), v_id)| WriteTarget {
+                object_type,
+                property,
+                value: from_value(json!(v_id)).expect("id"),
+                sink,
+            })
+            .collect();
+        summarize(&cat, &SummaryInput::new(&p, &tot, &writes)).summary
+    }
+
+    fn run(fallible: bool, secret: i64, lineage: bool) -> Result<Vec<Option<i64>>, &'static str> {
+        let (cat, _, sinks) = fixture();
+        let snap = Snap(lineage.then(|| BTreeSet::from(["pii.salary".to_owned()])));
+        let cleared = clear(&shift(fallible), &snap, &cat, &LabelSet::default(), &sinks)
+            .map_err(|r| r.code())?;
+        let band = if fallible {
+            secret.checked_add(1)
+        } else {
+            Some(secret.max(1))
+        };
+        let values = [band.ok_or("trap")?, 7];
+        Ok(cleared
+            .writes
+            .iter()
+            .zip(values)
+            .map(|(l, v)| (*l == LabelSet::default()).then_some(v))
+            .collect())
+    }
+
+    #[test]
+    fn noninterference_and_multi_shift_precision_over_secret_derives() {
+        let (cat, sec, _) = fixture();
+        for fallible in [false, true] {
+            let views =
+                BTreeSet::from([i64::MIN, -1, 0, 1, i64::MAX].map(|s| run(fallible, s, true)));
+            assert_eq!(
+                views.len(),
+                1,
+                "low view depends on secret (fallible={fallible})"
+            );
+            assert_eq!(run(fallible, 0, false), Err("ifc.v2.lineage_unavailable"));
+        }
+        assert_eq!(run(false, i64::MAX, true), Ok(vec![None, Some(7)]));
+        assert_eq!(run(true, 0, true), Err("ifc.v2.uncleared"));
+        let snap = Snap(Some(BTreeSet::from(["pii.salary".to_owned()])));
+        assert_eq!(instantiate(&shift(true).commit_pc, &snap, &cat), Ok(sec));
+    }
+}

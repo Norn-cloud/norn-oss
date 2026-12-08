@@ -896,6 +896,13 @@ mod tests {
         (coordinates, vec![writer])
     }
 
+    fn aliased(result: Result<(), Failure>) -> Vec<AliasedCell> {
+        let Err(Failure::Aliased { cells, .. }) = result else {
+            panic!("expected an aliasing refusal, got {result:?}");
+        };
+        cells
+    }
+
     #[test]
     fn cons_linear_valid_and_omitted_loss() {
         let (c, mut w) = system();
@@ -1089,23 +1096,17 @@ mod tests {
                 )
             })
             .collect();
-        assert!(matches!(
-            check(
-                &computed,
-                &[transfer(&computed, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
+        aliased(check(
+            &computed,
+            &[transfer(&computed, &["input.from != input.to"])],
+            &[q(1); 2],
         ));
         let mut repeated = keyed(&["from", "to"]);
         repeated[1].cell.as_mut().unwrap().key = CellKey::Input("from".into());
-        assert!(matches!(
-            check(
-                &repeated,
-                &[transfer(&repeated, &["input.from != input.to"])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
+        aliased(check(
+            &repeated,
+            &[transfer(&repeated, &["input.from != input.to"])],
+            &[q(1); 2],
         ));
     }
 
@@ -1113,10 +1114,7 @@ mod tests {
     fn cons_guards_come_only_from_the_bound_action() {
         let c = keyed(&["from", "to"]);
         let unguarded = transfer(&c, &[]);
-        assert!(matches!(
-            check(&c, std::slice::from_ref(&unguarded), &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(check(&c, std::slice::from_ref(&unguarded), &[q(1); 2]));
         let mut borrowed = unguarded.clone();
         borrowed.source = WriterSource::Action(BoundAction::of(&action(
             "guarded_transfer",
@@ -1125,10 +1123,7 @@ mod tests {
         assert_eq!(check(&c, &[borrowed], &[q(1); 2]), Err(Failure::Malformed));
         let mut unbound = unguarded;
         unbound.source = WriterSource::Unbound;
-        assert!(matches!(
-            check(&c, &[unbound], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(check(&c, &[unbound], &[q(1); 2]));
         let guarded = transfer(&c, &["input.from != input.to"]);
         assert_eq!(
             BoundAction::of(&action("transfer", &[])).action_id(),
@@ -1148,18 +1143,17 @@ mod tests {
             .push(ZenExpression("input.from != input.to".into()));
         let mut probe = transfer(&c, &[]);
         probe.source = WriterSource::Action(BoundAction::of(&forged));
-        assert!(matches!(
-            super::check(&c, std::slice::from_ref(&probe), &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
+        aliased(super::check(
+            &c,
+            std::slice::from_ref(&probe),
+            &[q(1); 2],
+            &installed,
         ));
-        assert!(matches!(
-            super::check(
-                &c,
-                std::slice::from_ref(&probe),
-                &[q(1); 2],
-                &InstalledActions::none()
-            ),
-            Err(Failure::Aliased { .. })
+        aliased(super::check(
+            &c,
+            std::slice::from_ref(&probe),
+            &[q(1); 2],
+            &InstalledActions::none(),
         ));
         let guarded = action("transfer", &["input.from != input.to"]);
         let installed = InstalledActions::pin(std::slice::from_ref(&guarded)).unwrap();
@@ -1216,10 +1210,7 @@ mod tests {
             BoundAction::of(&edited).digest
         );
         let installed = InstalledActions::pin(std::slice::from_ref(&original)).unwrap();
-        assert!(matches!(
-            super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(super::check(&c, &[bind(&edited)], &[q(1); 2], &installed));
         let installed = InstalledActions::pin(std::slice::from_ref(&edited)).unwrap();
         assert_eq!(
             super::check(&c, &[bind(&edited)], &[q(1); 2], &installed),
@@ -1243,10 +1234,7 @@ mod tests {
         let installed = InstalledActions::pin(std::slice::from_ref(&original)).unwrap();
         let mut writer = transfer(&c, &[]);
         writer.source = WriterSource::Action(BoundAction::of(&edited));
-        assert!(matches!(
-            super::check(&c, &[writer], &[q(1); 2], &installed),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(super::check(&c, &[writer], &[q(1); 2], &installed));
     }
 
     #[test]
@@ -1324,7 +1312,7 @@ mod tests {
     fn cons_zero_delta_write_can_overwrite() {
         let c = keyed(&["from", "to", "k"]);
         let rows = vec![vec![q(-1), q(0)], vec![q(1), q(0)], vec![q(0), q(0)]];
-        let refusal = check(
+        let cells = aliased(check(
             &c,
             &[writer(
                 "touch",
@@ -1333,11 +1321,7 @@ mod tests {
                 &["input.from != input.to"],
             )],
             &[q(1); 3],
-        )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
+        ));
         assert!(
             cells
                 .iter()
@@ -1377,10 +1361,7 @@ mod tests {
                 CellKey::Input("to".into()),
             ),
         ];
-        assert!(matches!(
-            check(&c, &[transfer(&c, &[])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(check(&c, &[transfer(&c, &[])], &[q(1); 2]));
         assert_eq!(
             check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
             Ok(())
@@ -1432,32 +1413,24 @@ mod tests {
                 CellKey::Fixed("cash".into()),
             ),
         ];
-        let refusal = check(&c, &[transfer(&c, &[])], &[q(1); 2]).unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
+        let cells = aliased(check(&c, &[transfer(&c, &[])], &[q(1); 2]));
         assert_eq!(cells[0].coordinates, ["cash", "wallet_cash"]);
-        assert!(matches!(
-            check(&c, &[transfer(&c, &["input.from != input.to"])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
+        aliased(check(
+            &c,
+            &[transfer(&c, &["input.from != input.to"])],
+            &[q(1); 2],
         ));
         let mut apart = c.clone();
         apart[1].cell.as_mut().unwrap().key = CellKey::Fixed("bank".into());
         assert_eq!(check(&apart, &[transfer(&apart, &[])], &[q(1); 2]), Ok(()));
         let mut reach = c;
         reach[1].cell.as_mut().unwrap().key = CellKey::Computed("route(input.to)".into());
-        assert!(matches!(
-            check(&reach, &[transfer(&reach, &[])], &[q(1); 2]),
-            Err(Failure::Aliased { .. })
-        ));
+        aliased(check(&reach, &[transfer(&reach, &[])], &[q(1); 2]));
         reach[1].cell.as_mut().unwrap().key = CellKey::Input("to".into());
-        assert!(matches!(
-            check(
-                &reach,
-                &[transfer(&reach, &["input.to != \"cash\""])],
-                &[q(1); 2]
-            ),
-            Err(Failure::Aliased { .. })
+        aliased(check(
+            &reach,
+            &[transfer(&reach, &["input.to != \"cash\""])],
+            &[q(1); 2],
         ));
     }
 
@@ -1497,31 +1470,20 @@ mod tests {
         };
         let all = "input.a != input.b and input.b != input.c and input.a != input.c";
         assert_eq!(check(&c, &[split(&[all])], &[q(1); 3]), Ok(()));
-        let refusal = check(
+        let cells = aliased(check(
             &c,
             &[split(&["input.a != input.b and input.b != input.c"])],
             &[q(1); 3],
-        )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
+        ));
         assert_eq!(cells.len(), 1);
         assert_eq!(cells[0].coordinates, ["Bal[a]", "Bal[c]"]);
-        let refusal = check(
+        let cells = aliased(check(
             &c,
             &[split(&["input.a != input.b", "input.a != input.c"])],
             &[q(1); 3],
-        )
-        .unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
+        ));
         assert_eq!(cells[0].coordinates, ["Bal[b]", "Bal[c]"]);
-        let refusal = check(&c, &[split(&[])], &[q(1); 3]).unwrap_err();
-        let Failure::Aliased { cells, .. } = refusal else {
-            panic!("expected an aliasing refusal, got {refusal:?}");
-        };
+        let cells = aliased(check(&c, &[split(&[])], &[q(1); 3]));
         assert_eq!(cells[0].coordinates, ["Bal[a]", "Bal[b]", "Bal[c]"]);
     }
 
