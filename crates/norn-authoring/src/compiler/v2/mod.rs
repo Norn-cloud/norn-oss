@@ -3,6 +3,13 @@
 //! canonical [`norn_ir::v2`] payloads (`ruleVersion: "3"`,
 //! `actionVersion: "2"`) plus an out-of-band [`OriginMap`].
 //!
+//! The functional "define it once" builders (`Norn.domain`, `Norn.object`,
+//! `Norn.refusal`, `Norn.action`, the domain form of `Norn.law`, and
+//! `Norn.match` inside their lambdas) also lower every pure lambda to a
+//! structured [`CoreProgram`], kept in [`Output::core_programs`] by rule id and
+//! paired with its payload by [`Output::compiled_rules`]. No `class`,
+//! `extends` or `Story` construct is accepted.
+//!
 //! A v2 module is a closed grammar checked syntactically on the `tsrs` AST:
 //! imports come only from [`SDK_MODULE`], top-level statements are imports,
 //! type declarations and `const` bindings, and every value is a builder call
@@ -14,16 +21,24 @@
 //!
 //! v1 modules never reach this pass, so every v1 artifact keeps its bytes.
 
+mod anf;
+mod core_ty;
+mod core_zen;
 mod defs;
+mod dx;
+mod dx_action;
 mod expr;
 mod guard;
+mod lambda;
+mod model;
+mod pattern;
 mod syntax;
 mod types;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::claims::ActionContractV2;
-use norn_ir::v2::core::RulePayloadV3;
+use norn_ir::v2::core::{CoreProgram, RulePayloadV3};
 use norn_ir::v2::proof::OriginMap;
 use serde::Serialize;
 use tsrs_ast::{Kind, Node, NodeFlags, SourceFile};
@@ -32,6 +47,10 @@ use tsrs_core::P;
 use crate::compiler::types::{CompileError, CompilerLimits};
 use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagnostic};
 
+pub use self::model::{
+    ActionDecl, CompiledV2Rule, DomainDecl, GuardDecl, LifecycleDecl, LinkDecl, ObjectDecl,
+    PropertyDecl, RefusalDecl, WriteDecl,
+};
 use self::syntax::{Builder, Scope};
 
 /// The module specifier every v2 authoring import names.
@@ -65,6 +84,14 @@ pub enum DefinitionKind {
     Law,
     /// `Norn.affine`: an action's durable claim contract.
     Affine,
+    /// `Norn.domain`: a namespace's version, scope and access defaults.
+    Domain,
+    /// `Norn.object`: an anchored object type.
+    Object,
+    /// `Norn.refusal`: a structured refusal.
+    Refusal,
+    /// `Norn.action`: a claim contract with a pure `decide` lambda.
+    Action,
 }
 
 /// The canonical payload one definition lowers to.
@@ -75,6 +102,14 @@ pub enum Payload {
     Rule(RulePayloadV3),
     /// A v2 action claim contract (`Norn.affine`).
     Action(ActionContractV2),
+    /// A domain's defaults (`Norn.domain`).
+    Domain(DomainDecl),
+    /// An object type (`Norn.object`).
+    Object(Box<ObjectDecl>),
+    /// A structured refusal (`Norn.refusal`).
+    Refusal(RefusalDecl),
+    /// An action and everything derived from its `decide` lambda (`Norn.action`).
+    ActionDecl(Box<ActionDecl>),
 }
 
 /// One lowered top-level v2 definition.
@@ -97,6 +132,37 @@ pub struct Output {
     pub definitions: Vec<Definition>,
     /// Source spans keyed by `<file>#<binding>[.<member>]`, never hashed.
     pub origins: OriginMap,
+    /// The structured core program of every lambda-derived rule, by rule id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub core_programs: BTreeMap<String, CoreProgram>,
+}
+
+impl Output {
+    /// Every `RuleIR` v3 payload that has a structured core program, paired
+    /// with it, in declaration order.
+    #[must_use]
+    pub fn compiled_rules(&self) -> Vec<CompiledV2Rule> {
+        let mut rules: Vec<&RulePayloadV3> = Vec::new();
+        for definition in &self.definitions {
+            match &definition.payload {
+                Payload::Rule(rule) => rules.push(rule),
+                Payload::Object(object) => rules.extend(&object.invariants),
+                Payload::ActionDecl(action) => rules.extend(model::action_rules(action)),
+                Payload::Action(_) | Payload::Domain(_) | Payload::Refusal(_) => {}
+            }
+        }
+        rules
+            .into_iter()
+            .filter_map(|payload| {
+                self.core_programs
+                    .get(&payload.rule_id)
+                    .map(|core| CompiledV2Rule {
+                        payload: payload.clone(),
+                        core: core.clone(),
+                    })
+            })
+            .collect()
+    }
 }
 
 /// The result of compiling one v2 module.
@@ -159,33 +225,72 @@ fn compile_source_file(source: P<SourceFile>, options: &Options) -> Outcome {
     };
     let mut output = Output::default();
     let mut ids = BTreeSet::new();
+    let mut registry = dx::Registry::default();
     for (binding, call, builder) in definitions(&scope, source, &mut diagnostics) {
-        match defs::lower(&scope, builder, &binding, call, &mut output.origins) {
-            Ok((kind, id, payload)) => {
-                if ids.insert(id.clone()) {
-                    output.definitions.push(Definition {
-                        binding,
-                        kind,
-                        payload,
-                    });
-                } else {
-                    diagnostics.push(
-                        CompileError::new(
-                            "NORN-V2-NAME",
-                            format!("duplicate definition id {id:?}"),
-                            call,
-                        )
-                        .into_diagnostic(),
-                    );
-                }
+        let lowered = if is_domain_form(builder, call) {
+            dx::lower(
+                &scope,
+                &mut registry,
+                builder,
+                &binding,
+                call,
+                &mut output.origins,
+            )
+        } else {
+            defs::lower(&scope, builder, &binding, call, &mut output.origins).map(
+                |(kind, id, payload)| dx::Declared {
+                    kind,
+                    id,
+                    payload,
+                    cores: Vec::new(),
+                },
+            )
+        };
+        let declared = match lowered {
+            Ok(declared) => declared,
+            Err(err) => {
+                diagnostics.push(err.into_diagnostic());
+                continue;
             }
-            Err(err) => diagnostics.push(err.into_diagnostic()),
+        };
+        let clash = declared
+            .cores
+            .iter()
+            .map(|(rule_id, _)| rule_id)
+            .find(|rule_id| output.core_programs.contains_key(*rule_id));
+        if let Some(id) =
+            clash.or_else(|| (!ids.insert(declared.id.clone())).then_some(&declared.id))
+        {
+            diagnostics.push(
+                CompileError::new(
+                    "NORN-V2-NAME",
+                    format!("duplicate definition id {id:?}"),
+                    call,
+                )
+                .into_diagnostic(),
+            );
+            continue;
         }
+        output.core_programs.extend(declared.cores);
+        output.definitions.push(Definition {
+            binding,
+            kind: declared.kind,
+            payload: declared.payload,
+        });
     }
     if diagnostics.is_empty() {
         Outcome::Ok(Box::new(output))
     } else {
         Outcome::Err { diagnostics }
+    }
+}
+
+/// Whether `call` is a domain-form builder: every new builder, and `Norn.law(domain, spec)`.
+fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
+    match builder {
+        Builder::Domain | Builder::Object | Builder::Refusal | Builder::Action => true,
+        Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
+        Builder::Rule | Builder::Affine => false,
     }
 }
 
@@ -270,17 +375,33 @@ fn statement_error(node: P<Node>) -> ProfileDiagnostic {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
+    /// Each `probes.json` case compiles one module and matches a golden file
+    /// or JSON-pointer probes (`null` probes an absent value).
     #[test]
-    fn fixtures_lower_to_golden_payloads_or_source_mapped_refusals() {
+    fn fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
-        for name in ["accepted", "forgery", "refused"] {
-            let text = std::fs::read_to_string(dir.join(format!("{name}.ts"))).unwrap();
-            let out =
-                super::compile_source(&format!("/{name}.ts"), &text, &super::Options::default());
-            let actual =
-                crate::canonical_json(&serde_json::to_value(out.unwrap()).unwrap()).unwrap();
-            let golden = dir.join(format!("{name}.json"));
-            assert_eq!(actual, std::fs::read_to_string(&golden).unwrap(), "{name}");
+        let manifest = std::fs::read_to_string(dir.join("probes.json")).unwrap();
+        for case in serde_json::from_str::<Vec<Value>>(&manifest).unwrap() {
+            let file = case["file"].as_str().unwrap();
+            let name = file.rsplit('/').next().unwrap();
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let out = super::compile_source(&format!("/{name}"), &text, &super::Options::default());
+            let out = out.unwrap();
+            if let super::Outcome::Ok(output) = &out {
+                let rules = output.compiled_rules().len();
+                assert_eq!(rules, output.core_programs.len(), "{name}");
+            }
+            let actual = serde_json::to_value(out).unwrap();
+            if let Some(golden) = case["golden"].as_str() {
+                let golden = std::fs::read_to_string(dir.join(golden)).unwrap();
+                assert_eq!(crate::canonical_json(&actual).unwrap(), golden, "{name}");
+            }
+            for (pointer, expected) in case["probes"].as_object().into_iter().flatten() {
+                let found = actual.pointer(pointer).unwrap_or(&Value::Null);
+                assert_eq!(found, expected, "{name} {pointer}");
+            }
         }
     }
 }

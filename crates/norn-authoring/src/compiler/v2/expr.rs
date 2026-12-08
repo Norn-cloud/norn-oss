@@ -334,7 +334,7 @@ fn missing_overflow_mode(node: P<Node>) -> CompileError {
     )
 }
 
-fn int_text(value: i64) -> String {
+pub(super) fn int_text(value: i64) -> String {
     if value < 0 {
         format!("({value})")
     } else {
@@ -342,11 +342,11 @@ fn int_text(value: i64) -> String {
     }
 }
 
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
-fn is_iso_date(text: &str) -> bool {
+pub(super) fn is_iso_date(text: &str) -> bool {
     let digits = |range: std::ops::Range<usize>| {
         text.get(range)
             .filter(|part| part.bytes().all(|b| b.is_ascii_digit()))

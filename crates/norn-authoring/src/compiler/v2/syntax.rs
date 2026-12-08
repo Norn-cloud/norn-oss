@@ -24,6 +24,14 @@ pub(super) enum Namespace {
     Norn,
     Type,
     Expr,
+    Pat,
+}
+
+/// What a local name imported from the SDK stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Import {
+    Namespace(Namespace),
+    Marking,
 }
 
 /// A top-level definition builder.
@@ -32,6 +40,10 @@ pub(super) enum Builder {
     Rule,
     Law,
     Affine,
+    Domain,
+    Object,
+    Refusal,
+    Action,
 }
 
 /// The members of one closed object literal, in source order.
@@ -66,9 +78,7 @@ pub(super) type Entry = (&'static str, P<Node>, P<Node>);
 pub(super) struct Scope {
     file: String,
     tool_root: String,
-    norn: Option<&'static str>,
-    ty: Option<&'static str>,
-    ex: Option<&'static str>,
+    imports: BTreeMap<&'static str, Import>,
     consts: BTreeMap<&'static str, P<Node>>,
 }
 
@@ -77,9 +87,7 @@ impl Scope {
         let mut scope = Self {
             file: relative_virtual_path(tool_root, source.file_name()),
             tool_root: tool_root.to_owned(),
-            norn: None,
-            ty: None,
-            ex: None,
+            imports: BTreeMap::new(),
             consts: BTreeMap::new(),
         };
         for &stmt in source.as_node().statements() {
@@ -97,7 +105,11 @@ impl Scope {
                 }
             }
         }
-        if scope.norn.is_none() {
+        if !scope
+            .imports
+            .values()
+            .any(|import| *import == Import::Namespace(Namespace::Norn))
+        {
             return Err(CompileError::new(
                 "NORN-V2-IMPORT",
                 format!("a v2 authoring module imports {{ Norn }} from \"{SDK_MODULE}\""),
@@ -136,12 +148,15 @@ impl Scope {
             }
             let local = specifier.name().text();
             let imported = specifier.property_name().map_or(local, |name| name.text());
-            match imported {
-                "Norn" => self.norn = Some(local),
-                "T" => self.ty = Some(local),
-                "E" => self.ex = Some(local),
-                _ => {}
-            }
+            let import = match imported {
+                "Norn" => Import::Namespace(Namespace::Norn),
+                "T" => Import::Namespace(Namespace::Type),
+                "E" => Import::Namespace(Namespace::Expr),
+                "P" => Import::Namespace(Namespace::Pat),
+                "marking" => Import::Marking,
+                _ => continue,
+            };
+            self.imports.insert(local, import);
         }
         Ok(())
     }
@@ -183,14 +198,7 @@ impl Scope {
         if receiver.kind() != Kind::Identifier {
             return None;
         }
-        let name = Some(receiver.text());
-        let namespace = if name == self.norn {
-            Namespace::Norn
-        } else if name == self.ty {
-            Namespace::Type
-        } else if name == self.ex {
-            Namespace::Expr
-        } else {
+        let Some(&Import::Namespace(namespace)) = self.imports.get(receiver.text()) else {
             return None;
         };
         Some((namespace, access.name().text(), call))
@@ -205,8 +213,24 @@ impl Scope {
             "rule" => Some(Builder::Rule),
             "law" => Some(Builder::Law),
             "affine" => Some(Builder::Affine),
+            "domain" => Some(Builder::Domain),
+            "object" => Some(Builder::Object),
+            "refusal" => Some(Builder::Refusal),
+            "action" => Some(Builder::Action),
             _ => None,
         }
+    }
+
+    /// The call node of an inline `marking(id, spec)` wrapper.
+    pub(super) fn marking_call(&self, input: P<Node>) -> Option<P<Node>> {
+        let call = self.deref(input);
+        if call.kind() != Kind::CallExpression {
+            return None;
+        }
+        let callee = Self::unwrap(call.as_call_expression().expression());
+        (callee.kind() == Kind::Identifier
+            && self.imports.get(callee.text()) == Some(&Import::Marking))
+        .then_some(call)
     }
 
     pub(super) fn origin_key(&self, binding: &str, member: &str) -> String {
