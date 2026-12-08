@@ -205,6 +205,7 @@ share_cache "${CARGO_HOME:-$HOME/.cargo}" "$runner_home/.cargo"
 share_cache "${RUSTUP_HOME:-$HOME/.rustup}" "$runner_home/.rustup"
 share_cache "$HOME/.local/bin" "$runner_home/.local/bin"
 share_cache "${XDG_DATA_HOME:-$HOME/.local/share}/mbx" "$runner_home/.local/share/mbx"
+share_cache "${XDG_CACHE_HOME:-$HOME/.cache}/mbx" "$runner_home/.cache/mbx"
 share_cache "$HOME/.bun" "$runner_home/.bun"
 share_cache "$HOME/.cache/uv" "$runner_home/.cache/uv"
 if [[ -d $HOME/norn-verification-tools ]]; then
@@ -231,6 +232,13 @@ mbx --version
 cargo-public-api --version
 rustc +1.100.0 --version
 rustc +nightly-2026-08-18 --version
+
+# Drop unpacked crate sources so snapshot lower-layer copy-up does not change
+# ctime/ino mid-compile (which causes mbx to discard compilation results).
+# Keep $HOME/.cargo/registry/cache (.crate tarballs), $HOME/.cache/mbx
+# (compiled artifact cache), $HOME/.local/share/mbx (Cargo shims),
+# $HOME/.bun, $HOME/.cache/uv, and pre-installed toolchains.
+rm -rf -- "$HOME/.cargo/registry/src" "$HOME/.cargo/.package-cache" "$HOME/.cargo/.package-cache-mutate"
 PROVISION
 
 new_args=(new --type "$type" --ttl "$ttl" --no-env --fail-fast --json)

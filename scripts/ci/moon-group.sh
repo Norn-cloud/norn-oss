@@ -32,13 +32,14 @@ if [[ ${targets[0]} == scripts:secrets && ${#targets[@]} -gt 1 ]]; then
   targets=("${targets[@]:1}")
 fi
 # Activate mbx compiler cache when an R2/S3 remote is configured OR when a
-# pre-warmed local mbx cache already exists on the runner image.
+# pre-warmed local mbx artifact cache already exists on the runner image.
 mbx_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx"
+mbx_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/mbx"
 mbx_has_remote=0
 if [[ -n ${NORN_MBX_BUCKET:-} && -n ${NORN_MBX_ENDPOINT:-} && -n ${AWS_ACCESS_KEY_ID:-} && -n ${AWS_SECRET_ACCESS_KEY:-} ]]; then
   mbx_has_remote=1
 fi
-if { ((mbx_has_remote)) || [[ -d $mbx_data_dir ]]; } && command -v mbx > /dev/null 2>&1; then
+if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/null 2>&1; then
   if ((mbx_has_remote)); then
     export MBX_REMOTE_URL="s3://${NORN_MBX_BUCKET}/mbx-oss"
     export MBX_REMOTE_NAMESPACE="norn-oss"
@@ -80,7 +81,7 @@ if { ((mbx_has_remote)) || [[ -d $mbx_data_dir ]]; } && command -v mbx > /dev/nu
     if ((mbx_has_remote)); then
       echo "::notice title=mbx remote cache::enabled (mode=$MBX_REMOTE_MODE, namespace=$MBX_REMOTE_NAMESPACE)"
     else
-      echo "::notice title=mbx local cache::enabled (pre-warmed dir=$mbx_data_dir)"
+      echo "::notice title=mbx local cache::enabled (pre-warmed dir=$mbx_cache_dir)"
     fi
   fi
 fi
