@@ -3,9 +3,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use norn_ir::canonical::{canonical_json_of, domain_hash_hex};
+use norn_ir::canonical::{canonical_json_of, canonicalize_json, domain_hash_hex, parse_json};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, value::RawValue};
 
 use crate::authoring::CommandOutput;
 
@@ -90,6 +90,18 @@ pub(crate) struct XaCManifest {
     resources: Vec<ManifestResource>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(crate) struct RawJson(Box<RawValue>);
+
+impl PartialEq for RawJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+impl Eq for RawJson {}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ManifestResource {
@@ -98,7 +110,7 @@ pub(crate) struct ManifestResource {
     tier: ManifestTier,
     action: String,
     #[serde(default)]
-    fields: BTreeMap<String, Value>,
+    fields: BTreeMap<String, RawJson>,
     #[serde(default)]
     delete_policy: DeletePolicy,
 }
@@ -116,15 +128,25 @@ pub(crate) struct LiveObject {
     object_type: String,
     key: String,
     #[serde(default)]
-    fields: BTreeMap<String, Value>,
+    version: Option<u64>,
+    #[serde(default)]
+    fields: BTreeMap<String, RawJson>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActionCallInput {
+    object_type: String,
+    key: String,
+    fields: BTreeMap<String, RawJson>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ActionCallSpec {
     action: String,
     idempotency_key: String,
-    input: Value,
+    input: ActionCallInput,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -257,6 +279,7 @@ impl fmt::Display for ApplyError {
 }
 
 pub(crate) fn parse_manifest(text: &str) -> Result<XaCManifest, String> {
+    parse_json(text).map_err(|error| format!("invalid manifest: {error}"))?;
     let manifest: XaCManifest =
         serde_json::from_str(text).map_err(|error| format!("invalid manifest: {error}"))?;
     if manifest.format != MANIFEST_FORMAT {
@@ -268,6 +291,7 @@ pub(crate) fn parse_manifest(text: &str) -> Result<XaCManifest, String> {
 }
 
 pub(crate) fn parse_state(text: &str) -> Result<Vec<LiveObject>, String> {
+    parse_json(text).map_err(|error| format!("invalid state: {error}"))?;
     let state: LiveSnapshot =
         serde_json::from_str(text).map_err(|error| format!("invalid state: {error}"))?;
     if state.format != STATE_FORMAT {
@@ -294,6 +318,7 @@ pub(crate) fn plan_apply(
     }
     let mut current = BTreeMap::new();
     for object in live {
+        validate_live(object)?;
         let id = (object.object_type.as_str(), object.key.as_str());
         if current.insert(id, object).is_some() {
             return Err(duplicate(Origin::State, id));
@@ -381,22 +406,44 @@ fn admit(
     Ok(())
 }
 
+fn validate_live(object: &LiveObject) -> Result<(), ApplyError> {
+    let reason = if object.object_type.trim().is_empty() {
+        Some("objectType must be non-empty")
+    } else if object.key.trim().is_empty() {
+        Some("key must be non-empty")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        return Err(ApplyError::InvalidResource {
+            object_type: object.object_type.clone(),
+            key: object.key.clone(),
+            reason,
+        });
+    }
+    Ok(())
+}
+
+fn canonical_field(
+    resource: &ManifestResource,
+    name: &str,
+    raw: &RawJson,
+) -> Result<Vec<u8>, ApplyError> {
+    canonicalize_json(raw.0.get()).map_err(|error| ApplyError::NonCanonicalField {
+        object_type: resource.object_type.clone(),
+        key: resource.key.clone(),
+        field: name.to_owned(),
+        reason: error.to_string(),
+    })
+}
+
 fn canonical_fields<'a>(
     resource: &ManifestResource,
-    fields: &'a BTreeMap<String, Value>,
+    fields: &'a BTreeMap<String, RawJson>,
 ) -> Result<BTreeMap<&'a str, Vec<u8>>, ApplyError> {
     fields
         .iter()
-        .map(|(name, value)| {
-            canonical_json_of(value)
-                .map(|bytes| (name.as_str(), bytes))
-                .map_err(|error| ApplyError::NonCanonicalField {
-                    object_type: resource.object_type.clone(),
-                    key: resource.key.clone(),
-                    field: name.clone(),
-                    reason: error.to_string(),
-                })
-        })
+        .map(|(name, raw)| canonical_field(resource, name, raw).map(|bytes| (name.as_str(), bytes)))
         .collect()
 }
 
@@ -409,22 +456,30 @@ fn plan_resource(
     let step = match live {
         None => PlanStep::Create {
             delete_policy,
-            call: action_call(resource)?,
+            call: action_call(resource, "create", None, None)?,
         },
         Some(live) => {
-            let current = canonical_fields(resource, &live.fields)?;
-            let changed_fields: Vec<String> = desired
-                .iter()
-                .filter(|(name, bytes)| current.get(*name) != Some(*bytes))
-                .map(|(name, _bytes)| (*name).to_owned())
-                .collect();
+            let mut managed_live = BTreeMap::new();
+            let mut changed_fields = Vec::new();
+            for (name, wanted_bytes) in &desired {
+                match live.fields.get(*name) {
+                    Some(raw) => {
+                        let live_bytes = canonical_field(resource, name, raw)?;
+                        managed_live.insert(*name, raw);
+                        if &live_bytes != wanted_bytes {
+                            changed_fields.push((*name).to_owned());
+                        }
+                    }
+                    None => changed_fields.push((*name).to_owned()),
+                }
+            }
             if changed_fields.is_empty() {
                 PlanStep::Noop { delete_policy }
             } else {
                 PlanStep::Update {
                     delete_policy,
                     changed_fields,
-                    call: action_call(resource)?,
+                    call: action_call(resource, "update", Some(managed_live), live.version)?,
                 }
             }
         }
@@ -437,21 +492,41 @@ fn plan_resource(
     })
 }
 
-fn action_call(resource: &ManifestResource) -> Result<ActionCallSpec, ApplyError> {
-    let input = json!({
-        "objectType": resource.object_type,
-        "key": resource.key,
-        "fields": resource.fields,
-    });
-    let idempotency_key = domain_hash_hex(
-        CALL_DOMAIN,
-        &json!({ "action": resource.action, "input": input }),
-    )
-    .map_err(|error| ApplyError::NonCanonicalField {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallCommitment<'a> {
+    op: &'static str,
+    from: Option<BTreeMap<&'a str, &'a RawJson>>,
+    version: Option<u64>,
+    action: &'a str,
+    input: &'a ActionCallInput,
+}
+
+fn action_call(
+    resource: &ManifestResource,
+    op: &'static str,
+    from: Option<BTreeMap<&str, &RawJson>>,
+    version: Option<u64>,
+) -> Result<ActionCallSpec, ApplyError> {
+    let input = ActionCallInput {
         object_type: resource.object_type.clone(),
         key: resource.key.clone(),
-        field: String::new(),
-        reason: error.to_string(),
+        fields: resource.fields.clone(),
+    };
+    let commitment = CallCommitment {
+        op,
+        from,
+        version,
+        action: &resource.action,
+        input: &input,
+    };
+    let idempotency_key = domain_hash_hex(CALL_DOMAIN, &commitment).map_err(|error| {
+        ApplyError::NonCanonicalField {
+            object_type: resource.object_type.clone(),
+            key: resource.key.clone(),
+            field: String::new(),
+            reason: error.to_string(),
+        }
     })?;
     Ok(ActionCallSpec {
         action: resource.action.clone(),
@@ -489,17 +564,29 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
         None => Vec::new(),
     };
     let classes: Option<BTreeMap<String, ResourceTier>> = match &args.classes {
-        Some(path) => Some(
-            serde_json::from_str(&read_input(path, "tier classes")?)
-                .map_err(|error| format!("{}: invalid tier classes: {error}", path.display()))?,
-        ),
+        Some(path) => {
+            let text = read_input(path, "tier classes")?;
+            parse_json(&text)
+                .map_err(|error| format!("{}: invalid tier classes: {error}", path.display()))?;
+            Some(
+                serde_json::from_str(&text).map_err(|error| {
+                    format!("{}: invalid tier classes: {error}", path.display())
+                })?,
+            )
+        }
         None => None,
     };
-    let declared: BTreeMap<&str, ResourceTier> = manifest
-        .resources
-        .iter()
-        .map(|resource| (resource.object_type.as_str(), resource.tier.into()))
-        .collect();
+    let mut by_id: BTreeMap<(&str, &str), ResourceTier> = BTreeMap::new();
+    for resource in &manifest.resources {
+        by_id.insert(
+            (resource.object_type.as_str(), resource.key.as_str()),
+            resource.tier.into(),
+        );
+    }
+    let mut declared: BTreeMap<&str, ResourceTier> = BTreeMap::new();
+    for ((object_type, _), tier) in by_id {
+        declared.entry(object_type).or_insert(tier);
+    }
     let classifier = |object_type: &str| {
         classes
             .as_ref()
@@ -624,6 +711,7 @@ mod tests {
             ("duplicate live object", vec![store("a", &a)], vec![(STORE, "a", a.clone()), (STORE, "a", a.clone())], &[], false, Err("apply.duplicate_resource")),
             ("declared tier contradicts classifier", vec![store("a", &a)], vec![], &[(STORE, Master)], false, Err("apply.tier_mismatch")),
             ("empty key", vec![store(" ", &a)], vec![], &[], false, Err("apply.invalid_resource")),
+            ("empty live key", vec![store("a", &a)], vec![(STORE, " ", json!({}))], &[], false, Err("apply.invalid_resource")),
             ("strict drift reports config only", vec![store("a", &a), customer.clone()], drifted.clone(), &[("crm.Customer", Master)], true, Ok(vec!["+crm.Customer/c", "+ops.Store/a", "!ops.Store/z"])),
             ("no drift without strict", vec![store("a", &a), customer], drifted, &[("crm.Customer", Master)], false, Ok(vec!["+crm.Customer/c", "+ops.Store/a"])),
         ];
@@ -647,10 +735,14 @@ mod tests {
             assert_eq!(super::canonical_text(&first), super::canonical_text(&again));
             let live: Vec<LiveObject> = first.steps.iter().map(|step| {
                 let PlanStep::Create { call, .. } = &step.step else { panic!("expected create, got {step:?}") };
-                serde_json::from_value(call.input.clone()).unwrap()
+                LiveObject { object_type: call.input.object_type.clone(), key: call.input.key.clone(), version: None, fields: call.input.fields.clone() }
             }).collect();
             let settled = plan_apply(&parsed, &live, &classify, true).unwrap().summary;
             assert_eq!((settled.create, settled.update, settled.noop, settled.drift), (0, 0, resources.len(), 0));
+            let PlanStep::Create { call: create_call, .. } = &first.steps[0].step else { panic!("create") };
+            let mutated = parse_state(&state(&[(STORE, &live[0].key, json!({"name": "Z"}))])).unwrap();
+            let PlanStep::Update { call: revert_call, .. } = &plan_apply(&parsed, &mutated, &classify, false).unwrap().steps[0].step else { panic!("update") };
+            assert_ne!(create_call.idempotency_key, revert_call.idempotency_key);
         }
     }
 
@@ -665,6 +757,7 @@ mod tests {
             (with("owner", json!("ops")), Some("unknown field `owner`")),
             (json!({"format": "norn.apply/1", "resources": [], "extra": 1}).to_string(), Some("unknown field `extra`")),
             (json!({"format": "norn.apply/2", "resources": []}).to_string(), Some("format must be `norn.apply/1`")),
+            (r#"{"format":"norn.apply/1","resources":[{"objectType":"ops.Store","key":"a","tier":"config","action":"ops.Store.upsert","fields":{"r":1,"r":2}}]}"#.to_owned(), Some("duplicate")),
         ];
         for (text, refusal) in cases {
             match (parse_manifest(&text), refusal) {
