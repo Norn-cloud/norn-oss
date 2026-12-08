@@ -3601,6 +3601,7 @@ version = "0.1.0"
 dependencies = [
  "norn-expr",
  "norn-ir",
+ "norn-match",
  "thiserror 2.0.20",
  "zen-engine",
 ]
@@ -3636,6 +3637,13 @@ dependencies = [
  "norn-ir",
  "serde",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "norn-match"
+version = "0.1.0"
+dependencies = [
+ "norn-ir",
 ]
 
 [[package]]

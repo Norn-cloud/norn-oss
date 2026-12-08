@@ -1,0 +1,28 @@
+[package]
+name = "norn-match"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Match-table exhaustiveness, overlap and budgeted decision-DAG compilation (ring 0)"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "suites"
+path = "tests/suites.rs"
+
+[dependencies]
+# The frozen v2 match-table contract (`norn_ir::v2::matching`).
+norn-ir = { path = "../norn-ir" }
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The JDM bridge (`norn_decisions::lower_jdm`) is tested here, against the
+# analyses its tables feed.
+norn-decisions = { path = "../norn-decisions" }
+norn-testkit = { path = "../norn-testkit" }

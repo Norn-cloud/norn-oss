@@ -22,6 +22,7 @@
     "crates/norn-intake-gateway/README.md": 2048,
     "crates/norn-ir/README.md": 4096,
     "crates/norn-kernel/README.md": 4096,
+    "crates/norn-match/README.md": 2048,
     "crates/norn-olap-datafusion/README.md": 384,
     "crates/norn-projections/README.md": 4096,
     "crates/norn-skeleton-guard/README.md": 4096,
