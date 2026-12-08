@@ -1,0 +1,29 @@
+{
+  "base_lc": [{"property":"state","initial":["open"],"terminal":["done"],"transitions":[{"id":"finish","from":["open"],"to":"done"},{"id":"hold","from":["open"],"to":"wait"},{"id":"expire","from":["open","wait"],"to":"done","trigger":{"kind":"timer","afterSeconds":60}},{"id":"reopen","from":["done"],"to":"open"}]}],
+  "loop_lc": [{"property":"state","initial":["open"],"terminal":["done"],"transitions":[{"id":"finish","from":["open"],"to":"done"},{"id":"ping","from":["open"],"to":"wait","trigger":{"kind":"timer","afterSeconds":10}},{"id":"pong","from":["wait"],"to":"open","trigger":{"kind":"timer","afterSeconds":10}}]}],
+  "noterm_lc": [{"property":"state","initial":["open"],"terminal":[],"transitions":[{"id":"hold","from":["open"],"to":"wait"}]}],
+  "access": [
+    {"accessVersion":"0.1","policyId":"pol.gen","rules":[],"genericRules":[{"ruleId":"g1","target":{"kind":"allAdmittedObjectTypes"},"actions":{"kind":"allAdmittedActions"},"scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":["ops"]}}]}]},
+    {"accessVersion":"0.1","policyId":"pol.empty","rules":[{"ruleId":"r1","actions":["fin_loop"],"resourceType":"acme.LinLoop","scope":{"dimensions":["org"]},"allOf":[{"role":{"anyOf":[]}}]}]}
+  ],
+  "actions": [
+    {"actionVersion":"0.1","actionId":"spend","name":"spend","inputSchema":{"type":"object"},"writes":[],"compensation":{"actionId":"comp_ok"},"access":{"artifactId":"pol.gen"},"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.Coupon","entityArtifactId":"acme.Coupon.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"finish"}},
+    {"actionVersion":"0.1","actionId":"comp_ok","name":"comp_ok","inputSchema":{"type":"object"},"writes":[],"effectProgram":{"kind":"upsertInputObject","objectIdField":"id","objectKind":"acme.Refund","entityArtifactId":"acme.Refund.entity","entityArtifactVersion":"0.1.0","writeMode":"createOnly"}},
+    {"actionVersion":"0.1","actionId":"spend_vip","name":"spend_vip","inputSchema":{"type":"object"},"writes":[],"compensation":{"actionId":"comp_bad"},"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.VipCoupon","entityArtifactId":"acme.VipCoupon.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"finish"}},
+    {"actionVersion":"0.1","actionId":"comp_bad","name":"comp_bad","inputSchema":{"type":"object"},"writes":[],"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.Coupon","entityArtifactId":"acme.Coupon.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"reopen"}},
+    {"actionVersion":"0.1","actionId":"hold_only","name":"hold_only","inputSchema":{"type":"object"},"writes":[],"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.Coupon","entityArtifactId":"acme.Coupon.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"hold"}},
+    {"actionVersion":"0.1","actionId":"fin_ok","name":"fin_ok","inputSchema":{"type":"object"},"writes":[],"access":{"artifactId":"pol.gen"},"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.LinOk","entityArtifactId":"acme.LinOk.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"finish"}},
+    {"actionVersion":"0.1","actionId":"fin_loop","name":"fin_loop","inputSchema":{"type":"object"},"writes":[],"access":{"artifactId":"pol.empty"},"effectProgram":{"kind":"fireTransition","objectIdField":"id","objectKind":"acme.LinLoop","entityArtifactId":"acme.LinLoop.entity","entityArtifactVersion":"0.1.0","lifecycle":"state","transition":"finish"}}
+  ],
+  "cases": [
+    {"name":"ok_comp","contracts":[{"actionId":"spend","bindings":[{"name":"c","objectType":"acme.Coupon","mode":"consume"}]},{"actionId":"comp_ok","bindings":[{"name":"r","objectType":"acme.Refund","mode":"produce"}]}],"want":[]},
+    {"name":"unk_free","contracts":[{"actionId":"spend","bindings":[{"name":"a","objectType":"acme.Nope","mode":"consume"},{"name":"b","objectType":"acme.Free","mode":"pin"}]}],"want":["consumption.claim.unknown_type","consumption.claim.unrestricted_binding"]},
+    {"name":"alias_diff","contracts":[{"actionId":"spend","bindings":[{"name":"x","objectType":"acme.Coupon","mode":"consume"},{"name":"x","objectType":"acme.Coupon","mode":"consume"},{"name":"p","objectType":"acme.Coupon","mode":"pin"},{"name":"p","objectType":"acme.Refund","mode":"pin"}]}],"want":["consumption.claim.aliased_binding","consumption.claim.non_terminal_consume","consumption.claim.pin_ends_claim"]},
+    {"name":"non_term","contracts":[{"actionId":"hold_only","bindings":[{"name":"c","objectType":"acme.Coupon","mode":"consume"}]}],"want":["consumption.claim.non_terminal_consume"]},
+    {"name":"pin_ends","contracts":[{"actionId":"spend","bindings":[{"name":"c","objectType":"acme.Coupon","mode":"pin"}]}],"want":["consumption.claim.pin_ends_claim"]},
+    {"name":"comp_bad","contracts":[{"actionId":"spend_vip","bindings":[{"name":"v","objectType":"acme.VipCoupon","mode":"consume"}]},{"actionId":"comp_bad","bindings":[{"name":"c","objectType":"acme.Coupon","mode":"pin"}]}],"want":["consumption.claim.compensation_resurrects","consumption.claim.compensation_not_append_only"]},
+    {"name":"lin_ok","contracts":[{"actionId":"fin_ok","bindings":[{"name":"l","objectType":"acme.LinOk","mode":"consume"}]}],"want":[]},
+    {"name":"lin_loop","contracts":[{"actionId":"fin_loop","bindings":[{"name":"l","objectType":"acme.LinLoop","mode":"consume"}]}],"want":["consumption.claim.linear_no_escalation","consumption.claim.linear_no_role_discharge"]},
+    {"name":"lin_noterm","contracts":[{"actionId":"hold_only","bindings":[{"name":"l","objectType":"acme.LinNoTerm","mode":"produce"}]}],"want":["consumption.claim.linear_undischargeable","consumption.claim.linear_no_escalation"]}
+  ]
+}

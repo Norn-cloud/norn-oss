@@ -529,6 +529,46 @@
       "message": "نوع كائن {$object_type} في دورة حياة {$lifecycle} يغادر الانتقال {$transition} الحالة النهائية {$state}",
       "review": "needs_review"
     },
+    "consumption.claim.aliased_binding": {
+      "message": "الإجراء {$action_id} يربط {$binding} مرتين بأوضاع مطالبة غير متوافقة",
+      "review": "needs_review"
+    },
+    "consumption.claim.compensation_not_append_only": {
+      "message": "التعويض {$comp_id} للإجراء {$action_id} لا ينتج مفتاح مطالبة بديل جديد",
+      "review": "needs_review"
+    },
+    "consumption.claim.compensation_resurrects": {
+      "message": "التعويض {$comp_id} للإجراء {$action_id} يعيد إحياء أو إنفاق مطالبة مستهلكة",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_no_escalation": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار مؤقت إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_no_role_discharge": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار مشغل أو مسموح لدور إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.linear_undischargeable": {
+      "message": "النوع الخطي {$object_type} في دورة الحياة {$lifecycle} والحالة {$state} ليس له مسار إلى حالة نهائية",
+      "review": "needs_review"
+    },
+    "consumption.claim.non_terminal_consume": {
+      "message": "الإجراء {$action_id} يستهلك {$binding} من {$object_type} دون إطلاق انتقال نهائي",
+      "review": "needs_review"
+    },
+    "consumption.claim.pin_ends_claim": {
+      "message": "الإجراء {$action_id} يثبت {$binding} من {$object_type} أثناء إنهاء أو حذف تلك المطالبة",
+      "review": "needs_review"
+    },
+    "consumption.claim.unknown_type": {
+      "message": "الإجراء {$action_id} يربط نوع كائن غير معروف {$object_type}",
+      "review": "needs_review"
+    },
+    "consumption.claim.unrestricted_binding": {
+      "message": "الإجراء {$action_id} يربط {$binding} من نوع كائن غير مقيد {$object_type}",
+      "review": "needs_review"
+    },
     "consumption.inheritance.weakened": {
       "message": "{$kind} {$name} يعلن استهلاك {$declared}، مما يضعف الاستهلاك الموروث {$inherited} من {$source}",
       "review": "needs_review"

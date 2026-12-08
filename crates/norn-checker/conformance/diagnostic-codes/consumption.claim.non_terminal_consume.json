@@ -1,0 +1,7 @@
+{
+  "code": "consumption.claim.non_terminal_consume",
+  "message": "action {action_id} consumes {binding} of {object_type} without firing a terminal transition",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

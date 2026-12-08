@@ -398,6 +398,36 @@
     "consumption.affine.terminal_resurrection": {
       "message": "object type {$object_type} lifecycle {$lifecycle} transition {$transition} leaves terminal state {$state}"
     },
+    "consumption.claim.aliased_binding": {
+      "message": "action {$action_id} binds {$binding} twice with incompatible claim modes"
+    },
+    "consumption.claim.compensation_not_append_only": {
+      "message": "compensation {$comp_id} of {$action_id} produces no fresh replacement claim key"
+    },
+    "consumption.claim.compensation_resurrects": {
+      "message": "compensation {$comp_id} of {$action_id} resurrects or re-spends a consumed claim"
+    },
+    "consumption.claim.linear_no_escalation": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no timer path to a terminal state"
+    },
+    "consumption.claim.linear_no_role_discharge": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no triggered or role-invocable path to a terminal state"
+    },
+    "consumption.claim.linear_undischargeable": {
+      "message": "linear object type {$object_type} lifecycle {$lifecycle} state {$state} has no path to a terminal state"
+    },
+    "consumption.claim.non_terminal_consume": {
+      "message": "action {$action_id} consumes {$binding} of {$object_type} without firing a terminal transition"
+    },
+    "consumption.claim.pin_ends_claim": {
+      "message": "action {$action_id} pins {$binding} of {$object_type} while terminating or deleting that claim"
+    },
+    "consumption.claim.unknown_type": {
+      "message": "action {$action_id} binds unknown object type {$object_type}"
+    },
+    "consumption.claim.unrestricted_binding": {
+      "message": "action {$action_id} binds {$binding} of unrestricted object type {$object_type}"
+    },
     "consumption.inheritance.weakened": {
       "message": "{$kind} {$name} declares consumption {$declared}, which weakens inherited {$inherited} from {$source}"
     },

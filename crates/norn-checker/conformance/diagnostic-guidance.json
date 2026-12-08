@@ -536,6 +536,46 @@
     "fix": "Remove outgoing transitions from terminal states so consumed affine or linear instances cannot be resurrected."
   },
   {
+    "code": "consumption.claim.aliased_binding",
+    "fix": "Bind each claim name once per action contract, or use pin for every shared reference."
+  },
+  {
+    "code": "consumption.claim.compensation_not_append_only",
+    "fix": "Make the compensation append-only by producing a fresh claim-bearing replacement key."
+  },
+  {
+    "code": "consumption.claim.compensation_resurrects",
+    "fix": "Do not transition out of a terminal state or mutate, consume, or pin a consumed claim lineage in a compensation."
+  },
+  {
+    "code": "consumption.claim.linear_no_escalation",
+    "fix": "Add an acyclic timer transition path from every reachable non-terminal state of a linear type to a terminal state."
+  },
+  {
+    "code": "consumption.claim.linear_no_role_discharge",
+    "fix": "Permit a satisfiable AccessIr rule (or timer/event trigger) along a path from every reachable non-terminal state to a terminal state."
+  },
+  {
+    "code": "consumption.claim.linear_undischargeable",
+    "fix": "Declare at least one terminal state and a directed transition path to it from every reachable state of a linear type."
+  },
+  {
+    "code": "consumption.claim.non_terminal_consume",
+    "fix": "Back each consume binding with a FireTransition effect entering a terminal state of the bound type."
+  },
+  {
+    "code": "consumption.claim.pin_ends_claim",
+    "fix": "Change the binding mode to consume or remove the terminal transition or deletion from the pinning action."
+  },
+  {
+    "code": "consumption.claim.unknown_type",
+    "fix": "Reference a declared object type in the action contract bindings."
+  },
+  {
+    "code": "consumption.claim.unrestricted_binding",
+    "fix": "Mark the object type affine or linear, or remove the claim binding."
+  },
+  {
     "code": "consumption.inheritance.weakened",
     "fix": "Raise or omit the declared consumption mode so subtypes and implementers never weaken an inherited affine or linear consumption discipline."
   },
