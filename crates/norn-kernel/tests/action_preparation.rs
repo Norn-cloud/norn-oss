@@ -25,40 +25,12 @@ impl norn_kernel::ActionAuthorizer for Allow {
     }
 }
 fn action() -> ActionRoot {
-    serde_json::from_value(json!({
-        "actionId": "test.target.create",
-        "scopeRequired": ["orgId", "environmentId"],
-        "idempotent": true,
-        "ledgered": true,
-        "inputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {"code": {"type": "string"}},
-            "required": ["code"]
-        },
-        "outputSchema": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {}
-        },
-        "derive": [{"field": "code", "expression": "upper(trim(input.code))"}],
-        "writes": [{"entityKind": "test.Target", "change": "created"}],
-        "effectProgram": {
-            "kind": "upsert_input_object",
-            "objectKind": "test.Target",
-            "objectIdField": "code",
-            "entityArtifactId": "test.Target.entity",
-            "entityArtifactVersion": "1.0.0",
-            "writeMode": {"kind": "create_only"}
-        }
-    }))
-    .unwrap()
+    serde_json::from_str(r#"{"actionId":"test.target.create","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{"type":"object","additionalProperties":false,"properties":{"code":{"type":"string"}},"required":["code"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"derive":[{"field":"code","expression":"upper(trim(input.code))"}],"writes":[{"entityKind":"test.Target","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectKind":"test.Target","objectIdField":"code","entityArtifactId":"test.Target.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}}"#).unwrap()
 }
 fn types() -> Vec<ObjectTypeDef> {
-    serde_json::from_value(json!([{
-        "name": "test.Target",
-        "properties": [{"id": "code", "type": {"kind": "text"}}]
-    }]))
+    serde_json::from_str(
+        r#"[{"name":"test.Target","properties":[{"id":"code","type":{"kind":"text"}}]}]"#,
+    )
     .unwrap()
 }
 fn input(code: &str) -> JsonObject {
@@ -100,10 +72,57 @@ fn assert_rejected_preparation(
         "{label}"
     );
 }
+#[test]
+fn actor_preparation_binding_and_null_derivation_refuse() {
+    let act = action();
+    let raw = input(" c26 ");
+    let definitions = types();
+    let catalog = TypeCatalog::new(&definitions);
+    let prep = prepare_action_input_for_call::<Infallible>(
+        &act,
+        &raw,
+        "test.target.create.action",
+        "1.0.0",
+        "test:caller",
+    )
+    .unwrap();
+    let mut other = call(&act, raw.clone(), "1.0.0");
+    other.actor = "person:other".into();
+    assert_rejected_preparation("different principal", prep, &other, &catalog);
+    assert!(
+        prepare_action_input_for_call::<Infallible>(
+            &act,
+            &raw,
+            "test.target.create.action",
+            "1.0.0",
+            ""
+        )
+        .is_err()
+    );
+    let mut derived = act;
+    derived.derive = vec![norn_ir::ActionInputDerivation {
+        field: "code".into(),
+        expression: ZenExpression("actor.subjectId".into()),
+        input_required: false,
+    }];
+    let null_in: JsonObject = serde_json::from_value(json!({ "code": null })).unwrap();
+    let err = prepare_action_input_for_call::<Infallible>(
+        &derived,
+        &null_in,
+        "test.target.create.action",
+        "1.0.0",
+        "person:authenticated",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, norn_kernel::ActionRefusal::InvalidInput { ref field } if field == "code"),
+        "{err:?}"
+    );
+}
 struct PrincipalOnly<'a>(&'a str);
 impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
-    fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if request.actor == self.0 {
+    fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        if r.actor == self.0 {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
@@ -111,30 +130,6 @@ impl norn_kernel::ActionAuthorizer for PrincipalOnly<'_> {
             })
         }
     }
-}
-/// a field the action derives from the actor refuses when the
-/// caller sends it at all, `null` included.
-#[test]
-fn a_caller_null_in_an_actor_derived_field_refuses() {
-    let mut action = action();
-    action.derive = vec![norn_ir::ActionInputDerivation {
-        field: "code".into(),
-        expression: ZenExpression("actor.subjectId".into()),
-        input_required: false,
-    }];
-    let raw: JsonObject = serde_json::from_value(json!({ "code": null })).unwrap();
-    let error = prepare_action_input_for_call::<Infallible>(
-        &action,
-        &raw,
-        "test.target.create.action",
-        "1.0.0",
-        "person:authenticated",
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, norn_kernel::ActionRefusal::InvalidInput { ref field } if field == "code"),
-        "{error:?}"
-    );
 }
 proptest::proptest! {
     #[test]
@@ -174,75 +169,57 @@ proptest::proptest! {
     }
 }
 #[test]
-fn prepared_input_token_rejects_any_changed_call_binding_principal_or_unbound_use() {
-    let action = action();
-    let mut changed_action = action.clone();
-    changed_action
-        .derive
-        .first_mut()
-        .expect("fixture has a derivation")
-        .expression = ZenExpression("lower(trim(input.code))".to_owned());
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
+fn prepared_input_token_binding_unbound_and_size_bounds_refuse() {
+    let act = action();
+    let mut changed = act.clone();
+    changed.derive[0].expression = ZenExpression("lower(trim(input.code))".into());
+    let defs = types();
+    let catalog = TypeCatalog::new(&defs);
     let raw = input(" c26 ");
-    let wrong_input = call(&action, input("different"), "1.0.0");
-    let wrong_version = call(&action, raw.clone(), "2.0.0");
-    let mut wrong_artifact = call(&action, raw.clone(), "1.0.0");
-    wrong_artifact.action_artifact_id = "test.other.action";
-    let wrong_action = call(&changed_action, raw.clone(), "1.0.0");
-    let mut other_principal = call(&action, raw.clone(), "1.0.0");
-    other_principal.actor = "person:other".into();
-    for (label, wrong_call) in [
-        ("raw input", &wrong_input),
-        ("action version", &wrong_version),
-        ("action artifact", &wrong_artifact),
-        ("action definition", &wrong_action),
-        ("different principal", &other_principal),
+    let mut wrong_art = call(&act, raw.clone(), "1.0.0");
+    wrong_art.action_artifact_id = "test.other.action";
+    let base_call = call(&act, raw.clone(), "1.0.0");
+    assert_rejected_preparation(
+        "unbound",
+        prepare_action_input::<Infallible>(&act, &raw).unwrap(),
+        &base_call,
+        &catalog,
+    );
+    for (label, wrong) in [
+        ("raw input", call(&act, input("different"), "1.0.0")),
+        ("action version", call(&act, raw.clone(), "2.0.0")),
+        ("action artifact", wrong_art),
+        ("action definition", call(&changed, raw.clone(), "1.0.0")),
     ] {
-        let preparation = prepare_action_input_for_call::<Infallible>(
-            &action,
+        let p = prepare_action_input_for_call::<Infallible>(
+            &act,
             &raw,
             "test.target.create.action",
             "1.0.0",
             "test:caller",
         )
         .unwrap();
-        assert_rejected_preparation(label, preparation, wrong_call, &catalog);
+        assert_rejected_preparation(label, p, &wrong, &catalog);
     }
-    assert!(
-        prepare_action_input_for_call::<Infallible>(
-            &action,
-            &raw,
-            "test.target.create.action",
-            "1.0.0",
-            ""
-        )
-        .is_err()
-    );
-    let preparation = prepare_action_input::<Infallible>(&action, &raw).unwrap();
-    let unbound = call(&action, raw.clone(), "1.0.0");
-    assert_rejected_preparation("unbound preparation", preparation, &unbound, &catalog);
-}
-#[test]
-fn oversized_raw_input_is_refused_by_its_bound_before_normalization() {
-    let action = action();
     let max = usize::try_from(
         norn_kernel::ResourceLimitProfile::norn_limits_v1()
             .slice
             .max_canonical_bytes,
     )
     .unwrap();
-    let raw: JsonObject =
-        serde_json::from_value(json!({"code": "x".repeat(max + 1), "extra": 1})).unwrap();
-    let refusal = prepare_action_input::<Infallible>(&action, &raw).unwrap_err();
-    assert_eq!(refusal.code(), "action.input_bound_exceeded");
-    let within: JsonObject = serde_json::from_value(json!({"code": "x", "extra": 1})).unwrap();
-    assert_eq!(
-        prepare_action_input::<Infallible>(&action, &within)
-            .unwrap_err()
-            .code(),
-        "action.invalid_input"
-    );
+    for (len, code) in [
+        (max + 1, "action.input_bound_exceeded"),
+        (1, "action.invalid_input"),
+    ] {
+        let obj: JsonObject =
+            serde_json::from_value(json!({"code": "x".repeat(len), "extra": 1})).unwrap();
+        assert_eq!(
+            prepare_action_input::<Infallible>(&act, &obj)
+                .unwrap_err()
+                .code(),
+            code
+        );
+    }
 }
 const PAYOUT: &str = "test.Payout";
 fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
@@ -258,22 +235,14 @@ fn payout_actions() -> (Vec<ObjectTypeDef>, [ActionRoot; 4]) {
             {"id":"fail","from":["requested"],"to":"failed"},{"id":"retry","from":["failed"],"to":"requested"}
         ]}]}
     ]"#);
-    let build = |name: &str,
-                 change,
-                 fields: &[(&str, &str)],
-                 kind,
-                 specifics: serde_json::Value| {
-        let mut effect = json!({"kind":kind,"objectKind":PAYOUT,"objectIdField":"id",
-            "entityArtifactId":"test.Payout.entity","entityArtifactVersion":"1.0.0"});
-        effect
-            .as_object_mut()
+    let build = |name, change, fields: &[(&str, &str)], kind, spec: serde_json::Value| {
+        let mut eff = json!({"kind":kind,"objectKind":PAYOUT,"objectIdField":"id","entityArtifactId":"test.Payout.entity","entityArtifactVersion":"1.0.0"});
+        eff.as_object_mut()
             .unwrap()
-            .extend(specifics.as_object().unwrap().clone());
-        jv::<ActionRoot>(json!({
-            "actionId":format!("test.payout.{name}"),"scopeRequired":["orgId","environmentId"],
-            "idempotent":true,"ledgered":true,"inputSchema":scalar_schema(fields),"outputSchema":scalar_schema(&[]),
-            "writes":[{"entityKind":PAYOUT,"change":change}],"effectProgram":effect
-        }))
+            .extend(spec.as_object().unwrap().clone());
+        jv::<ActionRoot>(
+            json!({"actionId":format!("test.payout.{name}"),"scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":scalar_schema(fields),"outputSchema":scalar_schema(&[]),"writes":[{"entityKind":PAYOUT,"change":change}],"effectProgram":eff}),
+        )
     };
     let mut create = build(
         "create",
@@ -350,18 +319,22 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
         json!({"id":"p","payslip":"s","stamped_at":"2020-01-01T00:00:00Z"}),
     );
     assert!(
-        matches!(commit_action(&mut host,&catalog,&spoof,&AllowAll),Err(AR::InvalidInput { field }) if field == "stamped_at")
+        matches!(commit_action(&mut host, &catalog, &spoof, &AllowAll), Err(AR::InvalidInput { field }) if field == "stamped_at")
     );
-    assert_eq!(host.ledger(), []);
-    assert!(matches!(
-        commit_action(&mut host, &catalog, &create_call, &AllowAll).unwrap(),
-        AO::Committed { .. }
-    ));
+    assert!(
+        host.ledger().is_empty()
+            && matches!(
+                commit_action(&mut host, &catalog, &create_call, &AllowAll).unwrap(),
+                AO::Committed { .. }
+            )
+    );
     assert_eq!(
-        fact_value(&host, &key, "stamped_at"),
-        Some("2025-11-26T00:00:00Z".into())
+        (
+            fact_value(&host, &key, "stamped_at"),
+            fact_value(&host, &key, "generation")
+        ),
+        (Some("2025-11-26T00:00:00Z".into()), Some(1_i64.into()))
     );
-    assert_eq!(fact_value(&host, &key, "generation"), Some(1_i64.into()));
     let change = req(&tamper, "tamper", json!({"id":"p","payslip":"other"}));
     assert!(
         format!(
@@ -372,7 +345,7 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     );
     let invalid = rec(json!({"id":"p","extra":"unrecognized"}));
     assert!(matches!(
-        prepare_action_input_for_call::<std::convert::Infallible>(
+        prepare_action_input_for_call::<Infallible>(
             &retry,
             &invalid,
             "test.payout.retry.action",
@@ -383,22 +356,29 @@ fn clock_and_slice_derivations_are_owned_by_the_action_turn() {
     ));
     let forged = req(&retry, "forged", json!({"id":"p","next_generation":99}));
     assert!(
-        matches!(commit_action(&mut host,&catalog,&forged,&AllowAll),Err(AR::InvalidInput { field }) if field == "next_generation")
+        matches!(commit_action(&mut host, &catalog, &forged, &AllowAll), Err(AR::InvalidInput { field }) if field == "next_generation")
     );
     assert_eq!(host.ledger().len(), 1);
     for (action, id, expected, generation) in [
         (&fail, "fail", "failed", 1_i64),
         (&retry, "retry", "requested", 2),
     ] {
-        let call = req(action, id, json!({"id":"p"}));
         assert!(matches!(
-            commit_action(&mut host, &catalog, &call, &AllowAll).unwrap(),
+            commit_action(
+                &mut host,
+                &catalog,
+                &req(action, id, json!({"id":"p"})),
+                &AllowAll
+            )
+            .unwrap(),
             AO::Committed { .. }
         ));
-        assert_eq!(fact_value(&host, &key, "state"), Some(expected.into()));
         assert_eq!(
-            fact_value(&host, &key, "generation"),
-            Some(generation.into())
+            (
+                fact_value(&host, &key, "state"),
+                fact_value(&host, &key, "generation")
+            ),
+            (Some(expected.into()), Some(generation.into()))
         );
     }
     assert_eq!(host.ledger().len(), 3);
