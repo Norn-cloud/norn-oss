@@ -5,6 +5,7 @@ mod analysis;
 mod declassify;
 mod flow;
 mod label;
+pub mod v2;
 
 pub use declassify::{DECLASSIFICATION_SLOT, DeclassificationContract, DeclassificationRule};
 pub use label::{ClassificationLabel, ClassificationLevel};

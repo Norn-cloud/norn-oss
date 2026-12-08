@@ -256,26 +256,16 @@ mod tests {
 
     #[test]
     fn remove_rejects_values_and_add_rejects_null_values() {
-        let with_values = serde_json::json!({
-            "op": "remove",
-            "sourceType": "a.Source",
-            "sourceKey": "s-1",
-            "link": "rel",
-            "targetType": "a.Target",
-            "targetKey": "t-1",
-            "values": {}
-        });
-        assert!(serde_json::from_value::<LinkChange>(with_values).is_err());
-
-        let with_null_values = serde_json::json!({
-            "op": "add",
-            "sourceType": "a.Source",
-            "sourceKey": "s-1",
-            "link": "rel",
-            "targetType": "a.Target",
-            "targetKey": "t-1",
-            "values": null
-        });
-        assert!(serde_json::from_value::<LinkChange>(with_null_values).is_err());
+        for (op, values) in [
+            ("remove", serde_json::json!({})),
+            ("add", serde_json::Value::Null),
+        ] {
+            let change = serde_json::json!({ "op": op, "sourceType": "a.Source", "sourceKey": "s-1",
+                "link": "rel", "targetType": "a.Target", "targetKey": "t-1", "values": values });
+            assert!(
+                serde_json::from_value::<LinkChange>(change).is_err(),
+                "{op}"
+            );
+        }
     }
 }

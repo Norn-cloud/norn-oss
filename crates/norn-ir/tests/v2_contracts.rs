@@ -1,0 +1,49 @@
+//! `norn_ir::v2`: frozen contracts keep canonical bytes and derive schemas; ids index checked.
+
+use norn_canonical::canonical_json_of;
+use norn_ir::v2::idx::{Idx, IdxVec, ValueId};
+use norn_ir::v2::{claims, core as program, label, matching, proof};
+use serde_json::Value;
+
+type Roundtrip = fn(&Value) -> Result<bool, Box<dyn std::error::Error>>;
+
+fn roundtrips<T: serde::Serialize + serde::de::DeserializeOwned + schemars::JsonSchema>(
+    wire: &Value,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let typed: T = serde_json::from_value(wire.clone())?;
+    assert!(schemars::schema_for!(T).as_object().is_some());
+    Ok(canonical_json_of(&typed)? == canonical_json_of(wire)?)
+}
+
+#[test]
+fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
+    let corpus: Value = serde_json::from_str(include_str!("fixtures/v2/contracts.json")).unwrap();
+    let contracts: [(&str, Roundtrip); 12] = [
+        ("coreProgram", roundtrips::<program::CoreProgram>),
+        ("rulePayloadV3", roundtrips::<program::RulePayloadV3>),
+        ("totalityReport", roundtrips::<program::TotalityReport>),
+        ("footprintMap", roundtrips::<program::FootprintMap>),
+        ("ifcSummary", roundtrips::<label::IfcSummary>),
+        ("actionContractV2", roundtrips::<claims::ActionContractV2>),
+        ("claimDelta", roundtrips::<claims::ClaimDelta>),
+        ("claimView", roundtrips::<claims::ClaimView>),
+        ("matchReport", roundtrips::<matching::MatchReport>),
+        ("matchSteps", roundtrips::<Vec<matching::MatchStep>>),
+        ("proofOutcomes", roundtrips::<Vec<proof::ProofOutcome>>),
+        ("originMap", roundtrips::<proof::OriginMap>),
+    ];
+    for (key, roundtrip) in contracts {
+        let outcome = roundtrip(&corpus[key]).map_err(|error| error.to_string());
+        assert_eq!(outcome, Ok(true), "{key}");
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn idx_vec_hands_out_dense_ids_with_checked_reads(items in proptest::collection::vec(proptest::num::u32::ANY, 0..16)) {
+        let mut values = IdxVec::<ValueId, u32>::new();
+        let ids: Vec<ValueId> = items.iter().map(|item| values.push(*item).unwrap()).collect();
+        proptest::prop_assert_eq!(ids.iter().map(|id| values.get(*id).copied()).collect::<Vec<_>>(), items.iter().copied().map(Some).collect::<Vec<_>>());
+        proptest::prop_assert_eq!(values.get(ValueId::from_raw(u32::try_from(items.len()).unwrap())), None);
+    }
+}

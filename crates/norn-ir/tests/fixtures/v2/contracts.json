@@ -1,0 +1,703 @@
+{
+  "actionContractV2": {
+    "actionId": "inventory.close_lot",
+    "actionVersion": "2",
+    "bindings": [
+      {
+        "mode": "consume",
+        "name": "lot",
+        "objectType": "inventory.Lot"
+      },
+      {
+        "mode": "produce",
+        "name": "receipt",
+        "objectType": "inventory.Receipt"
+      },
+      {
+        "mode": "pin",
+        "name": "site",
+        "objectType": "inventory.Site"
+      }
+    ]
+  },
+  "claimDelta": {
+    "consume": [
+      {
+        "objectId": "L1",
+        "objectType": "inventory.Lot"
+      }
+    ],
+    "pin": [
+      {
+        "objectId": "S1",
+        "objectType": "inventory.Site"
+      }
+    ]
+  },
+  "claimView": {
+    "claim": {
+      "objectId": "L1",
+      "objectType": "inventory.Lot"
+    },
+    "state": "consumed"
+  },
+  "coreProgram": {
+    "body": {
+      "lets": [
+        {
+          "id": 0,
+          "op": {
+            "kind": "read",
+            "path": {
+              "alias": "order",
+              "hops": [
+                "customer"
+              ],
+              "property": "name"
+            }
+          },
+          "ty": {
+            "inner": {
+              "kind": "text",
+              "maxBytes": 64
+            },
+            "kind": "option"
+          }
+        },
+        {
+          "id": 1,
+          "op": {
+            "kind": "exists",
+            "path": {
+              "alias": "order",
+              "property": "total"
+            }
+          },
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": 2,
+          "op": {
+            "kind": "param",
+            "param": 1
+          },
+          "ty": {
+            "kind": "instant"
+          }
+        },
+        {
+          "id": 3,
+          "op": {
+            "arg": 0,
+            "fun": "is-some",
+            "kind": "un"
+          },
+          "ty": {
+            "kind": "duration"
+          }
+        },
+        {
+          "id": 4,
+          "op": {
+            "fun": "ge",
+            "kind": "bin",
+            "lhs": 1,
+            "rhs": 2
+          },
+          "ty": {
+            "kind": "json-ext"
+          }
+        },
+        {
+          "id": 5,
+          "op": {
+            "den": 2,
+            "kind": "div",
+            "num": 1,
+            "rounding": "floor",
+            "scale": 2
+          },
+          "ty": {
+            "elem": {
+              "kind": "bool"
+            },
+            "kind": "list",
+            "maxLen": 8
+          }
+        },
+        {
+          "id": 6,
+          "op": {
+            "date": 2,
+            "kind": "date-add-months",
+            "mode": "clamp",
+            "months": 1
+          },
+          "ty": {
+            "kind": "date"
+          }
+        },
+        {
+          "id": 7,
+          "op": {
+            "kind": "const",
+            "value": {
+              "kind": "decimal",
+              "value": "1.50"
+            }
+          },
+          "ty": {
+            "kind": "record",
+            "members": {
+              "on": {
+                "kind": "date"
+              }
+            }
+          }
+        },
+        {
+          "id": 8,
+          "op": {
+            "acc": 9,
+            "elem": 10,
+            "init": 1,
+            "kind": "fold",
+            "list": 5,
+            "step": {
+              "lets": [],
+              "result": 4294967295
+            }
+          },
+          "ty": {
+            "kind": "enum",
+            "values": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        {
+          "id": 11,
+          "op": {
+            "cond": 1,
+            "kind": "if",
+            "otherwise": {
+              "lets": [
+                {
+                  "id": 12,
+                  "op": {
+                    "kind": "const",
+                    "value": {
+                      "kind": "none"
+                    }
+                  },
+                  "ty": {
+                    "kind": "bool"
+                  }
+                }
+              ],
+              "result": 12
+            },
+            "then": {
+              "lets": [],
+              "result": 4294967295
+            }
+          },
+          "ty": {
+            "kind": "bool"
+          }
+        },
+        {
+          "id": 13,
+          "op": {
+            "kind": "match",
+            "scrutinees": [
+              1,
+              2
+            ],
+            "table": 0
+          },
+          "ty": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          }
+        },
+        {
+          "id": 14,
+          "op": {
+            "kind": "unwrap",
+            "value": 0
+          },
+          "ty": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          }
+        },
+        {
+          "id": 15,
+          "op": {
+            "field": "on",
+            "kind": "field",
+            "record": 7
+          },
+          "ty": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          }
+        },
+        {
+          "id": 16,
+          "op": {
+            "kind": "declassify",
+            "rule": "public_total",
+            "value": 15
+          },
+          "ty": {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          }
+        }
+      ],
+      "result": 4294967295
+    },
+    "params": [
+      {
+        "name": "amount",
+        "ty": {
+          "hi": "9.50",
+          "kind": "decimal",
+          "lo": "0.00",
+          "rounding": "half_even",
+          "scale": 2
+        }
+      },
+      {
+        "name": "weight",
+        "ty": {
+          "amount": {
+            "hi": "1.000",
+            "lo": "0.000",
+            "scale": 3
+          },
+          "kind": "quantity",
+          "unit": {
+            "code": "kg",
+            "system": "ucum"
+          }
+        }
+      }
+    ],
+    "tables": [
+      {
+        "arms": [
+          {
+            "body": {
+              "lets": [],
+              "result": 4294967295
+            },
+            "pats": [
+              {
+                "hi": 0,
+                "kind": "int-range",
+                "lo": -9223372036854775808
+              },
+              {
+                "kind": "wild"
+              }
+            ]
+          },
+          {
+            "body": {
+              "lets": [],
+              "result": 4294967295
+            },
+            "pats": [
+              {
+                "kind": "bool",
+                "value": true
+              },
+              {
+                "inner": {
+                  "hi": "1.0",
+                  "kind": "dec-interval",
+                  "lo": "0.0",
+                  "scale": 1
+                },
+                "kind": "some"
+              }
+            ]
+          },
+          {
+            "body": {
+              "lets": [],
+              "result": 4294967295
+            },
+            "pats": [
+              {
+                "kind": "enum-in",
+                "values": [
+                  "a",
+                  "b"
+                ]
+              },
+              {
+                "kind": "text-in",
+                "values": [
+                  "x"
+                ]
+              }
+            ]
+          },
+          {
+            "body": {
+              "lets": [],
+              "result": 4294967295
+            },
+            "pats": [
+              {
+                "kind": "none"
+              },
+              {
+                "kind": "none"
+              }
+            ]
+          }
+        ],
+        "columns": [
+          {
+            "hi": 9223372036854775807,
+            "kind": "int",
+            "lo": -9223372036854775808
+          },
+          {
+            "inner": {
+              "kind": "currency"
+            },
+            "kind": "option"
+          }
+        ],
+        "hitPolicy": "first"
+      }
+    ]
+  },
+  "footprintMap": {
+    "input": {
+      "reads": [
+        {
+          "alias": "order",
+          "hops": [
+            "customer"
+          ],
+          "property": "name"
+        }
+      ]
+    },
+    "pending": {},
+    "snapshot": {
+      "exists": [
+        {
+          "alias": "order",
+          "hops": [
+            "customer"
+          ],
+          "property": "name"
+        }
+      ],
+      "reads": [
+        {
+          "alias": "order",
+          "property": "total"
+        }
+      ]
+    }
+  },
+  "ifcSummary": {
+    "commitPc": {
+      "kind": "join",
+      "parts": [
+        {
+          "kind": "static",
+          "label": {
+            "bits": 18446744073709551615,
+            "level": 255,
+            "localOnly": true,
+            "overflow": [
+              "pii"
+            ]
+          }
+        },
+        {
+          "kind": "row-markings",
+          "path": {
+            "alias": "order",
+            "hops": [
+              "customer"
+            ],
+            "property": "name"
+          }
+        }
+      ]
+    },
+    "declassify": [
+      {
+        "at": 4294967295,
+        "from": {
+          "kind": "static",
+          "label": {
+            "bits": 18446744073709551615,
+            "level": 255,
+            "localOnly": true,
+            "overflow": [
+              "pii"
+            ]
+          }
+        },
+        "rule": "public_total",
+        "to": {
+          "bits": 0,
+          "level": 0,
+          "localOnly": false
+        }
+      }
+    ],
+    "implicitReads": [
+      {
+        "guard": 0,
+        "label": {
+          "kind": "static",
+          "label": {
+            "bits": 18446744073709551615,
+            "level": 255,
+            "localOnly": true,
+            "overflow": [
+              "pii"
+            ]
+          }
+        }
+      }
+    ],
+    "writeSetPc": {
+      "kind": "link-markings",
+      "path": {
+        "alias": "order",
+        "hops": [
+          "customer"
+        ],
+        "property": "name"
+      }
+    },
+    "writes": [
+      {
+        "label": {
+          "kind": "static",
+          "label": {
+            "bits": 18446744073709551615,
+            "level": 255,
+            "localOnly": true,
+            "overflow": [
+              "pii"
+            ]
+          }
+        },
+        "objectType": "sales.Order",
+        "property": "total",
+        "value": 4294967295
+      }
+    ]
+  },
+  "matchReport": {
+    "exhaustiveness": {
+      "kind": "missing",
+      "rows": [
+        [
+          {
+            "kind": "none"
+          },
+          {
+            "kind": "wild"
+          }
+        ]
+      ]
+    },
+    "overlaps": [
+      [
+        0,
+        4294967295
+      ]
+    ],
+    "unreachable": [
+      4294967295
+    ]
+  },
+  "matchSteps": [
+    {
+      "arm": 4294967295,
+      "table": 0
+    },
+    {
+      "table": 4294967295
+    }
+  ],
+  "originMap": {
+    "rules/discount.ts#body": {
+      "column": 2,
+      "file": "rules/discount.ts",
+      "line": 1
+    }
+  },
+  "proofOutcomes": [
+    {
+      "certificate": {
+        "kind": "farkas-lra",
+        "multipliers": [
+          "1/2",
+          "3"
+        ]
+      },
+      "kind": "proved"
+    },
+    {
+      "certificate": {
+        "cases": 18446744073709551615,
+        "kind": "finite-enumeration"
+      },
+      "kind": "proved"
+    },
+    {
+      "certificate": {
+        "digest": "00ff",
+        "kernel": "lean",
+        "kind": "external-kernel"
+      },
+      "kind": "proved"
+    },
+    {
+      "kind": "unknown",
+      "reason": "bound exceeded"
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "kind": "missing-match-pattern",
+        "row": [
+          {
+            "kind": "wild"
+          }
+        ],
+        "table": 0
+      }
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "arm": 1,
+        "coveredBy": [
+          0
+        ],
+        "kind": "redundant-match-arm",
+        "table": 0
+      }
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "kind": "ifc-flow-path",
+        "path": [
+          0,
+          4294967295
+        ],
+        "sink": {
+          "bits": 0,
+          "level": 0,
+          "localOnly": false
+        },
+        "source": {
+          "kind": "static",
+          "label": {
+            "bits": 18446744073709551615,
+            "level": 255,
+            "localOnly": true,
+            "overflow": [
+              "pii"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "independence": "dependent",
+        "kind": "row-dependency",
+        "path": {
+          "alias": "order",
+          "hops": [
+            "customer"
+          ],
+          "property": "name"
+        }
+      }
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "kind": "claim-violation",
+        "refusal": {
+          "claim": {
+            "objectId": "L1",
+            "objectType": "inventory.Lot"
+          },
+          "kind": "already-consumed"
+        }
+      }
+    },
+    {
+      "kind": "refuted",
+      "witness": {
+        "assignment": {
+          "x": {
+            "kind": "int",
+            "value": -9223372036854775808
+          }
+        },
+        "kind": "law-counterexample",
+        "law": "conservation",
+        "node": 4294967295
+      }
+    }
+  ],
+  "rulePayloadV3": {
+    "body": "amount > 0",
+    "output": {
+      "kind": "bool"
+    },
+    "params": {
+      "amount": {
+        "hi": 9223372036854775807,
+        "kind": "int",
+        "lo": -9223372036854775808
+      }
+    },
+    "ruleId": "sales.discount",
+    "ruleVersion": "3"
+  },
+  "totalityReport": {
+    "costBound": 18446744073709551615,
+    "traps": [
+      {
+        "at": 4294967295,
+        "kind": "div-by-zero"
+      },
+      {
+        "at": 0,
+        "kind": "date-overflow"
+      }
+    ]
+  }
+}

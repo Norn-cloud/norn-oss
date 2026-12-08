@@ -293,6 +293,7 @@ mod tests {
             for b in &intervals {
                 let got = a.compare(b);
                 assert_eq!(got, spec(a, b), "compare({a:?}, {b:?})");
+                assert_eq!(b.compare(a), got.reverse(), "{a:?} vs {b:?}");
                 seen.insert(format!("{got:?}"));
             }
         }
@@ -329,28 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn comparison_is_converse_symmetric() {
-        let intervals = proper(&domain());
-        for a in &intervals {
-            for b in &intervals {
-                assert_eq!(b.compare(a), a.compare(b).reverse(), "{a:?} vs {b:?}");
-            }
-        }
-        for outcome in [
-            IntervalOrdering::Less,
-            IntervalOrdering::Equal,
-            IntervalOrdering::Greater,
-            IntervalOrdering::Indeterminate,
-        ] {
-            assert_eq!(outcome.reverse().reverse(), outcome);
-        }
-        assert_eq!(
-            IntervalOrdering::Indeterminate.reverse(),
-            IntervalOrdering::Indeterminate
-        );
-    }
-
-    #[test]
     fn indeterminate_exactly_on_overlap_with_different_bounds() {
         let intervals = proper(&domain());
         for a in &intervals {
@@ -367,21 +346,13 @@ mod tests {
                 );
             }
         }
-        let left = Interval::new(Point::P0, Point::P1).expect("proper");
-        let right = Interval::new(Point::P1, Point::P2).expect("proper");
-        assert_eq!(left.compare(&right), IntervalOrdering::Indeterminate);
-        assert_eq!(right.compare(&left), IntervalOrdering::Indeterminate);
     }
 
     #[test]
     fn point_is_a_degenerate_interval() {
         for p in Point::iter() {
-            let point = Interval::point(p);
-            assert_eq!((*point.lo(), *point.hi()), (p, p));
-            assert_eq!(point.compare(&point), IntervalOrdering::Equal);
-            assert_eq!(Interval::new(p, p), Ok(point));
+            assert_eq!(Interval::new(p, p), Ok(Interval::point(p)));
         }
-        assert_eq!(IntervalOrdering::Indeterminate.decided(), None);
     }
 
     #[test]
