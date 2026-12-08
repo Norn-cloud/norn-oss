@@ -175,9 +175,11 @@ fn check_mode(
 
     if let Some(expected_reads) = &test.reads_with_spans {
         assert_eq!(
-            &result.reads, expected_reads,
+            &result.reads,
+            expected_reads,
             "[{file_name}:{}:{mode}] reads_with_spans mismatch.\n  Expression: {}\n  Expected: {}\n  Got: {}",
-            test.name, test.expression,
+            test.name,
+            test.expression,
             serde_json::to_string_pretty(expected_reads).unwrap(),
             serde_json::to_string_pretty(&result.reads).unwrap()
         );
@@ -194,9 +196,11 @@ fn check_mode(
             .map(|r| r.without_via_alias())
             .collect();
         assert_eq!(
-            actual, expected,
+            actual,
+            expected,
             "[{file_name}:{}:{mode}] references mismatch.\n  Expression: {}\n  Expected: {}\n  Got: {}",
-            test.name, test.expression,
+            test.name,
+            test.expression,
             serde_json::to_string_pretty(expected_refs).unwrap(),
             serde_json::to_string_pretty(&result.references).unwrap()
         );
@@ -213,7 +217,9 @@ fn check_mode(
         assert!(
             errors.is_empty(),
             "[{file_name}:{}:{mode}] Expected no error diagnostics, but got: {:?}\n  Expression: {}",
-            test.name, errors, test.expression
+            test.name,
+            errors,
+            test.expression
         );
     }
 }
@@ -288,7 +294,9 @@ fn check_result(file_name: &str, test: &TestCase, result: &ExpressionAnalysis) {
         assert!(
             errors.is_empty(),
             "[{file_name}:{}:{mode}] Expected no error diagnostics, but got: {:?}\n  Expression: {}",
-            test.name, errors, test.expression
+            test.name,
+            errors,
+            test.expression
         );
     }
 }
@@ -303,7 +311,11 @@ fn check_diagnostics(
     assert!(
         result.diagnostics.len() >= expected_diags.len(),
         "[{file_name}:{}:{mode}] Expected at least {} diagnostics, got {}.\n  Expression: {}\n  Diagnostics: {:?}",
-        test.name, expected_diags.len(), result.diagnostics.len(), test.expression, result.diagnostics
+        test.name,
+        expected_diags.len(),
+        result.diagnostics.len(),
+        test.expression,
+        result.diagnostics
     );
 
     for (i, expected) in expected_diags.iter().enumerate() {
@@ -405,7 +417,11 @@ fn run_completion_test_file(file_name: &str, toml_data: &str) {
             assert!(
                 labels.contains(&inc.as_str()),
                 "[{file_name}:{}] Expected completion '{}' not found.\n  Expression: {:?} @ pos {}\n  Got: {:?}",
-                test.name, inc, test.expression, test.pos, labels
+                test.name,
+                inc,
+                test.expression,
+                test.pos,
+                labels
             );
         }
 
@@ -413,7 +429,11 @@ fn run_completion_test_file(file_name: &str, toml_data: &str) {
             assert!(
                 !labels.contains(&exc.as_str()),
                 "[{file_name}:{}] Unexpected completion '{}' found.\n  Expression: {:?} @ pos {}\n  Got: {:?}",
-                test.name, exc, test.expression, test.pos, labels
+                test.name,
+                exc,
+                test.expression,
+                test.pos,
+                labels
             );
         }
     }

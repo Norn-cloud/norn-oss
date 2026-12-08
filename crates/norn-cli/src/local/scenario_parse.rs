@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use norn_api::local_cell::LocalActor;
 mod fixtures;
+mod reveal;
 use fixtures::{parse_actor_attributes, parse_retain_step, parse_upload_step};
 use norn_ir::{RuntimeObject, RuntimeValue};
+use reveal::parse_reveal_step;
 
 use super::pack::{MAX_PACK_BYTES, PackInput};
 use super::scenario::{
@@ -32,6 +34,7 @@ const VALID_STEP_OPS: &[&str] = &[
     "action",
     "seed",
     "get_object",
+    "reveal",
     "list_objects",
     "retain_function_receipt",
     "upload",
@@ -289,6 +292,7 @@ pub(super) fn parse_step(
         "action" => parse_action_step(obj, ctx).map(ScenarioStep::Action),
         "seed" => parse_seed_step(obj, ctx),
         "get_object" => parse_get_object_step(obj, ctx),
+        "reveal" => parse_reveal_step(obj, ctx),
         "list_objects" => parse_list_objects_step(obj, ctx),
         "retain_function_receipt" => parse_retain_step(obj, ctx),
         "upload" => parse_upload_step(obj, ctx),

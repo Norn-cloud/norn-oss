@@ -32,6 +32,7 @@
 
 mod approval;
 mod automation_input;
+mod ifc_core;
 mod input;
 mod input_schema;
 mod owned_rows;

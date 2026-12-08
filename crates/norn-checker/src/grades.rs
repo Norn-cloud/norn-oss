@@ -3,8 +3,8 @@
 //!
 //! | Grade | When |
 //! |---|---|
-//! | Proved | a universal obligation is discharged (frame, exhaustive finite or checked proof), its evidence identity is `Current`, and agreement passed on solver-chosen inputs |
-//! | Checked | the rule is enforced at commit and agreement passed, without a universal proof; current bounded evidence counts here too |
+//! | Proved | a complete universal obligation is discharged (exhaustive finite or checked proof covering the full theorem), its evidence identity is `Current`, and agreement passed on solver-chosen inputs |
+//! | Checked | the rule is enforced at commit and agreement passed, without a complete universal proof; current bounded or preservation-only (`FrameProved`) evidence counts here too |
 //! | Unknown | anything else: not enforced, no symbolic model, stale evidence, or a disagreement |
 //!
 //! A model that disagrees with the evaluator reads Unknown under `MODEL_DISAGREEMENT`,
@@ -125,12 +125,12 @@ impl Grading {
     }
 }
 
+/// Whether `proof` discharges a complete universal theorem (not preservation-only
+/// [`LawProofStatus::FrameProved`], which leaves initialization open).
 const fn universal(proof: LawProofStatus) -> bool {
     matches!(
         proof,
-        LawProofStatus::FrameProved
-            | LawProofStatus::ExhaustiveFinite
-            | LawProofStatus::CheckedProof
+        LawProofStatus::ExhaustiveFinite | LawProofStatus::CheckedProof
     )
 }
 
@@ -175,6 +175,10 @@ pub fn grade(rule: &Rule, verdict: &Verdict, evidence: Option<&Evidence>) -> (Gr
         Verdict::Passed { solver } if rule.enforcement.is_enforced() => {
             let reason = if proof.is_some_and(universal) && !solver {
                 "enforced and proved, but no solver chose the agreement inputs"
+            } else if proof == Some(LawProofStatus::FrameProved) && *solver {
+                "enforced; preservation is frame-proved and agreement passed on solver-chosen inputs, but initialization is not universally proved"
+            } else if proof == Some(LawProofStatus::FrameProved) {
+                "enforced; preservation is frame-proved and agreement passed on the finite enumeration, without a universal initialization proof"
             } else if *solver {
                 "enforced; agreement passed on solver-chosen inputs, without a universal proof"
             } else {

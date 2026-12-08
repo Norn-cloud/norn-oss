@@ -34,16 +34,16 @@ use norn_testkit::hegel::{self, generators as gs};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::path::Path;
 const ORDER: &str = "commerce.SalesOrder";
 const NAMED: &str = "commerce.NamedOrder";
 const CHILD: &str = "commerce.OwnedSeriesLine";
 const T25: u64 = 1_767_225_600_000;
 const T26: u64 = 1_767_243_600_000;
+type Cat<'a> = TypeCatalog<'a>;
+type Req<'a> = ActionCall<'a>;
+type Err = AR<Infallible>;
 fn fix(p: &str) -> Value {
-    let f = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures")
-        .join(p);
+    let f = format!("{}/../../fixtures/{p}", env!("CARGO_MANIFEST_DIR"));
     j(&std::fs::read_to_string(f).unwrap())
 }
 fn base_act() -> Value {
@@ -59,24 +59,17 @@ fn order_types() -> Vec<ObjectTypeDef> {
     ]
 }
 fn imm_types() -> Vec<ObjectTypeDef> {
-    let mut d = order_types().remove(0);
-    let mut v = serde_json::to_value(&d).unwrap();
-    v["properties"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|p| p["id"] == "status")
-        .unwrap()["type"]["values"]
+    let mut v = serde_json::to_value(order_types().remove(0)).unwrap();
+    let ps = v["properties"].as_array_mut().unwrap();
+    let st = ps.iter_mut().find(|p| p["id"] == "status").unwrap();
+    st["type"]["values"]
         .as_array_mut()
         .unwrap()
         .push(json!({"value": "submitted"}));
-    d = jv(v);
+    let mut d: ObjectTypeDef = jv(v);
     d.lifecycles[0].immutable = vec!["submitted".into(), "cancelled".into()];
-    let c = d.lifecycles[0]
-        .transitions
-        .iter_mut()
-        .find(|t| t.id.as_str() == "cancel")
-        .unwrap();
+    let ts = &mut d.lifecycles[0].transitions;
+    let c = ts.iter_mut().find(|t| t.id.as_str() == "cancel").unwrap();
     c.from = vec!["draft".into(), "approved".into(), "submitted".into()];
     vec![d]
 }
@@ -113,7 +106,7 @@ fn upsert_for(id: &str, kind: &str, mode: Value) -> ActionRoot {
     p["effectProgram"]["writeMode"] = mode;
     jv(p)
 }
-fn call<'a>(action: &'a ActionRoot, so: &str, key: &str) -> ActionCall<'a> {
+fn call<'a>(action: &'a ActionRoot, so: &str, key: &str) -> Req<'a> {
     ActionCall {
         action,
         action_artifact_id: "fixture.action",
@@ -128,7 +121,7 @@ fn call<'a>(action: &'a ActionRoot, so: &str, key: &str) -> ActionCall<'a> {
         trace: None,
     }
 }
-fn gcall<'a>(a: &'a ActionRoot, k: &str) -> ActionCall<'a> {
+fn gcall<'a>(a: &'a ActionRoot, k: &str) -> Req<'a> {
     let mut c = call(a, "SO-1", k);
     c.input = j(
         r#"{"so_number":"SO-1","modified":"2026-10-09 13:00:00","owner":"norn:rule/hold","rows":[{"item_code":"ITEM-1","qty":3},{"item_code":"ITEM-2","qty":5}]}"#,
@@ -137,11 +130,8 @@ fn gcall<'a>(a: &'a ActionRoot, k: &str) -> ActionCall<'a> {
 }
 fn seed(c: &mut Cell, ty: &str, so: &str, st: &str) -> FK {
     let k = fk(ty, so);
-    c.commit(create_commit(
-        k.clone(),
-        rec(json!({"so_number": so, "status": st})),
-    ))
-    .unwrap();
+    let v = rec(json!({"so_number": so, "status": st}));
+    c.commit(create_commit(k.clone(), v)).unwrap();
     k
 }
 fn draft_order(key: &str) -> (Cell, FK) {
@@ -150,31 +140,32 @@ fn draft_order(key: &str) -> (Cell, FK) {
     (cell, order)
 }
 #[track_caller]
-fn ca(c: &mut Cell, cat: &TypeCatalog<'_>, r: &ActionCall<'_>) -> AO {
+fn ca(c: &mut Cell, cat: &Cat<'_>, r: &Req<'_>) -> AO {
     commit_action(c, cat, r, &AllowWithNamingSeries).unwrap()
 }
 #[track_caller]
-fn bad(
-    c: &mut Cell,
-    cat: &TypeCatalog<'_>,
-    r: &ActionCall<'_>,
-    a: &dyn ActionAuthorizer,
-    code: &str,
-) -> AR<Infallible> {
+fn ok_c(o: AO) -> (CommitReceipt, ACR, FV) {
+    let AO::Committed {
+        receipt,
+        record,
+        target_version,
+    } = o
+    else {
+        panic!()
+    };
+    (receipt, record, target_version)
+}
+#[track_caller]
+fn bad(c: &mut Cell, k: &Cat<'_>, r: &Req<'_>, a: &dyn ActionAuthorizer, cd: &str) -> Err {
     let l = c.ledger().len();
-    let e = commit_action(c, cat, r, a).unwrap_err();
-    assert_eq!((e.code(), c.ledger().len()), (code, l), "{e}");
+    let e = commit_action(c, k, r, a).unwrap_err();
+    assert_eq!((e.code(), c.ledger().len()), (cd, l), "{e}");
     assert!(!e.to_string().is_empty());
     e
 }
 #[track_caller]
-fn assert_refused(
-    c: &mut Cell,
-    cat: &TypeCatalog<'_>,
-    req: &ActionCall<'_>,
-    code: &str,
-) -> AR<Infallible> {
-    bad(c, cat, req, &AllowWithNamingSeries, code)
+fn assert_refused(c: &mut Cell, k: &Cat<'_>, r: &Req<'_>, cd: &str) -> Err {
+    bad(c, k, r, &AllowWithNamingSeries, cd)
 }
 fn okey(o: AO) -> String {
     match o {
@@ -184,12 +175,12 @@ fn okey(o: AO) -> String {
 struct MatchKey;
 impl ActionAuthorizer for MatchKey {
     fn authorize(&self, r: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if r.input.get("name").and_then(JV::as_str) == Some(r.target.key.as_str()) {
+        let ok = r.input.get("name").and_then(JV::as_str) == Some(r.target.key.as_str());
+        let reason = "authz.generated_key_mismatch".into();
+        if ok {
             Ok(())
         } else {
-            Err(ActionDenial::Forbidden {
-                reason: "authz.generated_key_mismatch".into(),
-            })
+            Err(ActionDenial::Forbidden { reason })
         }
     }
 }
@@ -214,7 +205,7 @@ fn ns_act(id: &str, ty: &str) -> ActionRoot {
     a.commands.clear();
     a
 }
-fn ncall<'a>(a: &'a ActionRoot, co: &str, ik: &str, ms: u64) -> ActionCall<'a> {
+fn ncall<'a>(a: &'a ActionRoot, co: &str, ik: &str, ms: u64) -> Req<'a> {
     let mut c = call(a, "", ik);
     c.input = JsonObject::from([("company".into(), JV::from(co))]);
     c.turn.now = LogicalTime::from_millis(ms);
@@ -248,11 +239,8 @@ fn owned_types(ps: bool, cs: bool) -> Vec<ObjectTypeDef> {
             r#"[{"name":"primary","properties":["name"],"namingSeries":{"pattern":"LINE-{#####}","timezone":"UTC","scopeFields":[],"resetPolicy":"never","gapPolicy":"gapless_within_commit"}}]"#,
         );
     }
-    vec![
-        p,
-        base,
-        j(r#"{"name":"commerce.OwnedSeriesLine","extends":"commerce.OwnedSeriesBase"}"#),
-    ]
+    let line = j(r#"{"name":"commerce.OwnedSeriesLine","extends":"commerce.OwnedSeriesBase"}"#);
+    vec![p, base, line]
 }
 fn owned_act() -> ActionRoot {
     let mut a = ns_act("commerce.named_order.rows", NAMED);
@@ -268,7 +256,7 @@ fn owned_act() -> ActionRoot {
     ));
     a
 }
-fn ocall<'a>(a: &'a ActionRoot, k: &str, ver: &str, v: Value, rs: Value) -> ActionCall<'a> {
+fn ocall<'a>(a: &'a ActionRoot, k: &str, ver: &str, v: Value, rs: Value) -> Req<'a> {
     let mut r = call(a, "", k);
     let mut m = json!({"name": "ORDER-1", "version": ver});
     m["values"] = v;
@@ -276,54 +264,39 @@ fn ocall<'a>(a: &'a ActionRoot, k: &str, ver: &str, v: Value, rs: Value) -> Acti
     r.input = rec(m);
     r
 }
-fn owned_create<'a>(action: &'a ActionRoot, key: &str, rows: Value) -> ActionCall<'a> {
-    ocall(
-        action,
-        key,
-        "0",
-        json!({"name": "ORDER-1", "company": "ACME"}),
-        rows,
-    )
+fn owned_create<'a>(a: &'a ActionRoot, k: &str, rs: Value) -> Req<'a> {
+    ocall(a, k, "0", json!({"name": "ORDER-1", "company": "ACME"}), rs)
+}
+fn sub_req<'a>(a: &'a ActionRoot, k: &str, v: &str, val: Value, rs: Value) -> Req<'a> {
+    let mut r = ocall(a, k, v, val, rs);
+    r.object_type = Some(OTN("commerce.SpecialOrder".into()));
+    r
 }
 fn oadd(id: &str) -> Value {
     json!({"collection":"lines","op":"add","rowId":id,"expectedVersion":"0","values":{"name":format!("LINE-{id}"),"label":"line"}})
 }
-fn ref_own(cell: &mut Cell, catalog: &TypeCatalog<'_>, request: &ActionCall<'_>) -> AR<Infallible> {
-    let ledger = cell.ledger().to_vec();
-    let parent = fk(NAMED, "ORDER-1");
-    let row = fk(CHILD, "row-c");
-    let record = fk(
+fn ref_own(c: &mut Cell, cat: &Cat<'_>, r: &Req<'_>) -> Err {
+    let led = c.ledger().to_vec();
+    let (p, row) = (fk(NAMED, "ORDER-1"), fk(CHILD, "row-c"));
+    let rk = fk(
         ACTION_CALL_TYPE,
-        &format!("{}/{}", request.action.action_id, request.idempotency_key),
+        &format!("{}/{}", r.action.action_id, r.idempotency_key),
     );
-    let manifest = owned_rows_manifest_key(&parent, "lines").unwrap();
-    let keys = ledger
-        .iter()
-        .flat_map(|entry| entry.written.iter().map(|write| &write.key))
-        .chain([&parent, &row, &record, &manifest])
-        .collect::<BTreeSet<_>>();
-    let new_edge = LinkKey::new(parent.clone(), "lines", row.clone());
-    let edges = ledger
-        .iter()
-        .flat_map(|entry| entry.linked.iter().map(|write| &write.key))
-        .chain([&new_edge])
-        .collect::<BTreeSet<_>>();
-    let snapshot = |cell: &Cell| {
-        let facts = keys
-            .iter()
-            .map(|key| cell.load(key).unwrap())
-            .collect::<Vec<_>>();
-        let links = edges
-            .iter()
-            .map(|key| cell.load_link(key).unwrap())
-            .collect::<Vec<_>>();
-        (facts, links)
+    let man = owned_rows_manifest_key(&p, "lines").unwrap();
+    let wk = led.iter().flat_map(|e| e.written.iter().map(|w| &w.key));
+    let ks: BTreeSet<_> = wk.chain([&p, &row, &rk, &man]).collect();
+    let ne = LinkKey::new(p.clone(), "lines", row.clone());
+    let lk = led.iter().flat_map(|e| e.linked.iter().map(|w| &w.key));
+    let es: BTreeSet<_> = lk.chain([&ne]).collect();
+    let snap = |c: &Cell| {
+        let fs: Vec<_> = ks.iter().map(|k| c.load(k).unwrap()).collect();
+        let ls: Vec<_> = es.iter().map(|k| c.load_link(k).unwrap()).collect();
+        (fs, ls)
     };
-    let before = snapshot(cell);
-    let refused = commit_action(cell, catalog, request, &AllowWithNamingSeries).unwrap_err();
-    assert_eq!(snapshot(cell), before);
-    assert!(cell.ledger() == ledger.as_slice() && cell.outbox().is_empty());
-    refused
+    let bef = snap(c);
+    let e = commit_action(c, cat, r, &AllowWithNamingSeries).unwrap_err();
+    assert!(snap(c) == bef && c.ledger() == led.as_slice() && c.outbox().is_empty());
+    e
 }
 fn many_owned(n: usize) -> (Vec<ObjectTypeDef>, ActionRoot) {
     let mut ds = owned_types(false, false);
@@ -353,14 +326,7 @@ enum Acc {
     Invis,
 }
 #[derive(Clone, Copy, Debug)]
-struct OStep {
-    act: OAct,
-    ord: usize,
-    slot: u8,
-    ch_actor: bool,
-    ch_in: bool,
-    acc: Acc,
-}
+struct OStep(OAct, usize, u8, bool, bool, Acc);
 fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     use OAct::{Approve, Cancel, Invoice, Upsert};
     let defs = imm_types();
@@ -373,21 +339,18 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     if let Some(norn_ir::JsonValue::Object(ps)) = ap.input_schema.get_mut("properties") {
         ps.insert("note".into(), j(r#"{"type":"string"}"#));
     }
+    let up = upsert_for(
+        "commerce.sales_order.create",
+        ORDER,
+        json!({"kind": "upsert"}),
+    );
+    let inv_a = act("commerce.sales_order.submit_invoice", "invoice");
+    let can_a = act("commerce.sales_order.cancel", "cancel");
     let acts = BTreeMap::from([
-        (
-            Upsert,
-            upsert_for(
-                "commerce.sales_order.create",
-                ORDER,
-                json!({"kind": "upsert"}),
-            ),
-        ),
+        (Upsert, up),
         (Approve, ap),
-        (
-            Invoice,
-            act("commerce.sales_order.submit_invoice", "invoice"),
-        ),
-        (Cancel, act("commerce.sales_order.cancel", "cancel")),
+        (Invoice, inv_a),
+        (Cancel, can_a),
     ]);
     let forb = DenyAction(ActionDenial::Forbidden {
         reason: "cedar_deny".into(),
@@ -398,31 +361,25 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
     for (i, s) in [(1, "draft"), (2, "submitted"), (3, "draft")] {
         seed(&mut c, ORDER, &ks[i].key, s);
     }
-    let mut st = [
-        (None, 0_u64),
-        (Some("draft"), 1),
-        (Some("submitted"), 1),
-        (Some("draft"), 1),
-    ];
-    let mut done = BTreeMap::<_, ACR>::new();
-    let mut cmds = 0_usize;
+    let dr = Some("draft");
+    let mut st = [(None, 0_u64), (dr, 1), (Some("submitted"), 1), (dr, 1)];
+    let (mut done, mut cmds) = (BTreeMap::<_, ACR>::new(), 0_usize);
     for (i, s) in steps.iter().enumerate() {
-        let (tgt, (cur, ver)) = (&ks[s.ord], st[s.ord]);
-        let mut req = call(&acts[&s.act], &tgt.key, &format!("slot-{}", s.slot));
-        let prev = done.get(&(s.act, s.slot));
+        let (tgt, (cur, ver)) = (&ks[s.1], st[s.1]);
+        let mut req = call(&acts[&s.0], &tgt.key, &format!("slot-{}", s.2));
+        let prev = done.get(&(s.0, s.2));
         req.turn.id = format!("st-{i}");
         req.turn.now = LogicalTime::from_millis(if prev.is_some() { 2_000 } else { 1_000 });
         if prev.is_some() {
-            req.action_artifact_id = "fixture.action.v2";
-            req.action_version = "0.2.0";
+            (req.action_artifact_id, req.action_version) = ("fixture.action.v2", "0.2.0");
         }
-        if s.ch_actor {
+        if s.3 {
             req.actor = "agent:other".into();
         }
-        if s.ch_in {
+        if s.4 {
             req.input.insert("note".into(), "changed".into());
         }
-        let auth: &dyn ActionAuthorizer = match s.acc {
+        let auth: &dyn ActionAuthorizer = match s.5 {
             Acc::Allow => &AllowWithNamingSeries,
             Acc::Forbid => &forb,
             Acc::Invis => &inv,
@@ -431,7 +388,7 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
         let rid = format!("{}/{}", req.action.action_id, req.idempotency_key);
         let rk = fk(ACTION_CALL_TYPE, &rid);
         let rb = c.load(&rk).unwrap();
-        let exp = match (cur, s.acc, prev, s.act) {
+        let exp = match (cur, s.5, prev, s.0) {
             (None, _, _, Approve | Invoice | Cancel)
             | (None, _, Some(_), Upsert)
             | (_, Acc::Invis, _, _) => Err("action.target_not_found"),
@@ -467,69 +424,52 @@ fn assert_order_trace(steps: &[OStep], with_cmd: bool) {
                 }
             }
             Ok(None) => {
-                assert_eq!(
-                    res.unwrap(),
-                    AO::Replayed {
-                        record: prev.unwrap().clone()
-                    }
-                );
+                let want = AO::Replayed {
+                    record: prev.unwrap().clone(),
+                };
+                assert_eq!(res.unwrap(), want);
                 assert_eq!((c.load(&rk).unwrap(), c.ledger().len()), (rb, lb));
             }
             Ok(Some(next)) => {
-                let AO::Committed {
-                    receipt,
-                    record,
-                    target_version,
-                } = res.unwrap()
-                else {
-                    panic!()
-                };
+                let (receipt, record, tv) = ok_c(res.unwrap());
                 let nv = ver.saturating_add(1);
-                st[s.ord] = (Some(next), nv);
+                st[s.1] = (Some(next), nv);
                 assert_eq!(
-                    (target_version, &record.object, &record.actor),
+                    (tv, &record.object, &record.actor),
                     (FV(nv), tgt, &req.actor)
                 );
                 assert_eq!((&record.input, &record.turn), (&req.input, &req.turn.id));
-                assert_eq!(
-                    (record.action_artifact_id(), record.action_version()),
-                    (Some("fixture.action"), Some("0.1.0"))
-                );
+                let meta = (record.action_artifact_id(), record.action_version());
+                assert_eq!(meta, (Some("fixture.action"), Some("0.1.0")));
                 let e = c.ledger().last().unwrap();
-                assert_eq!(
-                    (
-                        e.seq,
-                        c.ledger().len(),
-                        e.written.len(),
-                        e.linked.is_empty()
-                    ),
-                    (receipt.seq, lb.saturating_add(1), 2, true)
+                let got = (
+                    e.seq,
+                    c.ledger().len(),
+                    e.written.len(),
+                    e.linked.is_empty(),
                 );
-                if matches!((s.act, with_cmd), (Approve, true)) {
-                    assert!(
-                        matches!(e.events.as_slice(), [FE::Transitioned { .. }, FE::Modified { .. }, FE::CommandEnqueued { generation: 0, action_call, .. }] if action_call == &rid)
-                    );
+                assert_eq!(got, (receipt.seq, lb.saturating_add(1), 2, true));
+                if matches!((s.0, with_cmd), (Approve, true)) {
+                    assert!(matches!(
+                        e.events.as_slice(),
+                        [FE::Transitioned { .. }, FE::Modified { .. }, FE::CommandEnqueued { generation: 0, action_call, .. }] if action_call == &rid
+                    ));
                     cmds = cmds.saturating_add(1);
                     let cm = c.outbox().last().unwrap();
                     assert_eq!(cm.id.0, format!("{}/command/0", req.turn.id));
-                    assert_eq!(
-                        cm.payload.get("type"),
-                        Some(&JV::from("norn.connector.command/v1"))
-                    );
-                    assert_eq!(cm.payload.get("name"), Some(&JV::from(tgt.key.as_str())));
-                    assert_eq!(cm.payload.get("actionCall"), Some(&JV::from(rid.as_str())));
-                    assert!(
-                        !cm.payload.contains_key("expectedModified")
-                            && !cm.payload.contains_key("childMerges")
-                    );
+                    let p = &cm.payload;
+                    assert_eq!(p.get("type"), Some(&JV::from("norn.connector.command/v1")));
+                    assert_eq!(p.get("name"), Some(&JV::from(tgt.key.as_str())));
+                    assert_eq!(p.get("actionCall"), Some(&JV::from(rid.as_str())));
+                    assert!(!p.contains_key("expectedModified") && !p.contains_key("childMerges"));
                 }
-                if s.act != Upsert {
+                if s.0 != Upsert {
                     assert_eq!(
                         (record.from.as_str(), record.to.as_str()),
                         (cur.unwrap(), next)
                     );
                 }
-                done.insert((s.act, s.slot), record);
+                done.insert((s.0, s.2), record);
             }
         }
         assert!(c.outbox().len() == cmds && c.timers().is_empty());
@@ -553,14 +493,7 @@ fn action_history_preflight_limits_and_boundary_refusals() {
             let slot = tc.draw(gs::integers::<u8>().max_value(3));
             let ch_actor = tc.draw(gs::booleans());
             let ch_in = act == Approve && tc.draw(gs::booleans());
-            steps.push(OStep {
-                act,
-                ord,
-                slot,
-                ch_actor,
-                ch_in,
-                acc,
-            });
+            steps.push(OStep(act, ord, slot, ch_actor, ch_in, acc));
         }
         assert_order_trace(&steps, tc.draw(gs::booleans()));
     })
@@ -588,22 +521,15 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
                 *v += 1;
                 (yr, *v)
             });
-            let out = commit_action(
-                &mut c,
-                &cat,
-                &ncall(&a, co, &format!("{co}-{sl}"), now),
-                &MatchKey,
-            )
-            .unwrap();
+            let req = ncall(&a, co, &format!("{co}-{sl}"), now);
+            let out = commit_action(&mut c, &cat, &req, &MatchKey).unwrap();
             let tgt = format!("SO-{co}-{p}-{n:05}");
-            assert_eq!(
-                (
-                    matches!(out, AO::Replayed { .. }),
-                    okey(out),
-                    c.ledger().len()
-                ),
-                (rep, tgt.clone(), alloc.len())
+            let got = (
+                matches!(out, AO::Replayed { .. }),
+                okey(out),
+                c.ledger().len(),
             );
+            assert_eq!(got, (rep, tgt.clone(), alloc.len()));
             if !rep && emit_cmd {
                 assert_eq!(c.outbox().last().unwrap().payload["name"], JV::from(tgt));
             }
@@ -623,9 +549,8 @@ fn naming_series_inheritance_collisions_races_history_seeds_privacy_and_parallel
 }
 #[test]
 fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
-    let defs = owned_types(false, false);
+    let (defs, mut qact) = (owned_types(false, false), owned_act());
     let cat = TypeCatalog::new(&defs);
-    let mut qact = owned_act();
     let mut qsch = serde_json::to_value(&qact.input_schema).unwrap();
     qsch["properties"]["versions"] = j(
         r#"{"type":"array","items":{"type":"object","properties":{"account":{"type":"string"},"unit":{"type":"string"},"layer":{"type":"string"},"version":{"type":"integer"}},"required":["account","unit","layer","version"],"additionalProperties":false}}"#,
@@ -641,27 +566,20 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         r#"{"versions":[],"reservation":"hold","posting":"posted"}"#,
     ));
     let qe = ref_own(&mut new_cell().with_types(defs.clone()), &cat, &qreq);
-    assert!(
-        matches!(qe, AR::Decision(DR::InvalidOutput { reason }) if reason == "observation authorization did not match its prepared commit")
-    );
+    assert!(matches!(
+        qe,
+        AR::Decision(DR::InvalidOutput { reason }) if reason == "observation authorization did not match its prepared commit"
+    ));
     let items = serde_json::to_string(&(0..160).collect::<Vec<_>>()).unwrap();
     let guard = format!("sum(map({items}, sum(map({items}, # * 2)))) > 0");
     let deriv = format!("{guard} ? 'derived' : ''");
     let cost = |s: &str| {
-        norn_expr::Expression::compile(s)
-            .unwrap()
-            .evaluate(
-                &norn_expr::Value::Null,
-                norn_expr::EvaluationBudget::default(),
-            )
-            .unwrap()
-            .units_used()
+        let e = norn_expr::Expression::compile(s).unwrap();
+        let b = norn_expr::EvaluationBudget::default();
+        e.evaluate(&norn_expr::Value::Null, b).unwrap().units_used()
     };
-    let (gc, dc, flim) = (
-        cost(&guard),
-        cost(&deriv),
-        ResourceLimitProfile::norn_limits_v1().turn.fuel_units,
-    );
+    let flim = ResourceLimitProfile::norn_limits_v1().turn.fuel_units;
+    let (gc, dc) = (cost(&guard), cost(&deriv));
     let mut fdefs = owned_types(false, false);
     fdefs[0].owned_collections[0].max_rows.0 = 100;
     let fcat = TypeCatalog::new(&fdefs);
@@ -682,42 +600,39 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
             collections[0].preconditions = jv(json!([guard]));
         }
         a.preconditions = jv(json!([guard]));
-        let within =
-            usize::try_from((flim - gc) / (u64::from(dr) * dc + u64::from(gr) * gc)).unwrap();
+        let d = u64::from(dr) * dc + u64::from(gr) * gc;
+        let within = usize::try_from((flim - gc) / d).unwrap();
         for cnt in [within, within + 1] {
             let mut c = new_cell().with_types(fdefs.clone());
-            let mut rows = Vec::with_capacity(cnt);
-            for i in 0..cnt {
-                let mut r = oadd(&format!("row-{i}"));
-                if dr {
-                    r["values"].as_object_mut().unwrap().remove("label");
-                }
-                rows.push(r);
-            }
+            let rows: Vec<_> = (0..cnt)
+                .map(|i| {
+                    let mut r = oadd(&format!("row-{i}"));
+                    if dr {
+                        r["values"].as_object_mut().unwrap().remove("label");
+                    }
+                    r
+                })
+                .collect();
             let req = owned_create(&a, "rf", json!(rows));
             let res =
                 commit_action_with_limits(&mut c, &fcat, &req, &AllowWithNamingSeries, &flims);
             if cnt == within {
                 assert!(res.is_ok() && c.ledger().len() == 1);
             } else {
-                assert!(
-                    matches!(res.unwrap_err(), AR::ExpressionBudgetExceeded { limit } if limit == flim)
-                );
+                let err = res.unwrap_err();
+                assert!(matches!(err, AR::ExpressionBudgetExceeded { limit } if limit == flim));
                 assert!(c.ledger().is_empty());
             }
         }
     }
     let (sdefs, act) = (owned_types(true, true), owned_act());
-    let (scat, mut fresh, mut sc) = (
+    let (scat, mut fresh) = (
         TypeCatalog::new(&sdefs),
         new_cell().with_types(sdefs.clone()),
-        new_cell().with_types(defs.clone()),
     );
-    ca(
-        &mut sc,
-        &cat,
-        &owned_create(&act, "seed", json!([oadd("row-a"), oadd("row-b")])),
-    );
+    let mut sc = new_cell().with_types(defs.clone());
+    let seed_r = owned_create(&act, "seed", json!([oadd("row-a"), oadd("row-b")]));
+    ca(&mut sc, &cat, &seed_r);
     sc = sc.with_types(sdefs.clone());
     let cseed = NamingCounterSeed {
         object_type: OTN("commerce.OwnedSeriesBase".into()),
@@ -727,23 +642,17 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         current: 7,
     };
     seed_ns(&mut sc, &scat, &[nseed(NAMED, 7), cseed]).unwrap();
-    let e = ref_own(
-        &mut fresh,
-        &scat,
-        &ocall(&act, "mp", "0", json!({"company": "ACME"}), json!([])),
+    let mp = ocall(&act, "mp", "0", json!({"company": "ACME"}), json!([]));
+    assert!(
+        matches!(ref_own(&mut fresh, &scat, &mp), AR::InvalidInput { field } if field == "name")
     );
-    assert!(matches!(e, AR::InvalidInput { field } if field == "name"));
+    let urow = j(
+        r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"name":"OTHER"}}]"#,
+    );
     for (k, v, rs, f) in [
         ("mc", json!({}), json!([oadd("row-c")]), "rows"),
         ("rp", json!({"name": "OTHER"}), json!([]), "values"),
-        (
-            "rc",
-            json!({}),
-            j(
-                r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"name":"OTHER"}}]"#,
-            ),
-            "rows",
-        ),
+        ("rc", json!({}), urow, "rows"),
     ] {
         let e = ref_own(&mut sc, &scat, &ocall(&act, k, "1", v, rs));
         assert!(matches!(e, AR::InvalidInput { field } if field == f));
@@ -754,33 +663,23 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
             .derive
             .insert(PropertyId("name".into()), ZenExpression("\"OTHER\"".into()));
     }
+    let dn = ocall(&dact, "dn", "1", json!({}), json!([]));
     assert!(matches!(
-        ref_own(
-            &mut sc,
-            &scat,
-            &ocall(&dact, "dn", "1", json!({}), json!([]))
-        ),
+        ref_own(&mut sc, &scat, &dn),
         AR::UnsupportedEffect { .. }
     ));
     let ed_rows: Value = j(
         r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"edited"}},{"collection":"lines","op":"reorder","rowIds":[{"rowId":"row-b","expectedVersion":"1"},{"rowId":"row-a","expectedVersion":"1"}]}]"#,
     );
-    let AO::Committed {
-        receipt, record, ..
-    } = ca(
-        &mut sc,
-        &scat,
-        &ocall(&act, "ed", "1", json!({"company": "ACME"}), ed_rows),
-    )
-    else {
-        panic!()
-    };
+    let ed = ocall(&act, "ed", "1", json!({"company": "ACME"}), ed_rows);
+    let (receipt, record, _) = ok_c(ca(&mut sc, &scat, &ed));
     assert!(receipt.linked.is_empty() && record.row_operations.len() == 2);
+    let ns_t = NAMING_SERIES_COUNTER_TYPE;
     assert!(
         receipt
             .written
             .iter()
-            .all(|w| w.key.object_type.as_str() != NAMING_SERIES_COUNTER_TYPE)
+            .all(|w| w.key.object_type.as_str() != ns_t)
     );
     assert_eq!(
         fact_value(&sc, &fk(CHILD, "row-a"), "label"),
@@ -796,13 +695,11 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         new_cell().with_types(mdefs.clone()),
     );
     ca(&mut mc, &mcat, &owned_create(&mact, "cm", json!([])));
-    let AO::Committed { receipt, .. } = ca(
+    let (receipt, ..) = ok_c(ca(
         &mut mc,
         &mcat,
         &ocall(&mact, "rm", "1", json!({}), json!([])),
-    ) else {
-        panic!()
-    };
+    ));
     assert_eq!(
         (
             receipt.written.len(),
@@ -811,11 +708,8 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         (1, true)
     );
     let mrows: Vec<_> = (0..33).map(|i| json!({"collection":format!("lines{i}"),"op":"add","rowId":format!("r-{i}"),"expectedVersion":"0","values":{"name":format!("L-{i}"),"label":"l"}})).collect();
-    let e = ref_own(
-        &mut mc,
-        &mcat,
-        &ocall(&mact, "tm", "1", json!({}), json!(mrows)),
-    );
+    let tm = ocall(&mact, "tm", "1", json!({}), json!(mrows));
+    let e = ref_own(&mut mc, &mcat, &tm);
     assert!(matches!(
         e,
         AR::Decision(DR::EnvelopeExceeded {
@@ -826,8 +720,9 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     ));
     let max_r = usize::try_from(ResourceLimitProfile::norn_limits_v1().slice.max_records).unwrap();
     let (bdefs, bact) = many_owned(max_r + 1);
+    let mut bc = new_cell().with_types(bdefs.clone());
     let e = ref_own(
-        &mut new_cell().with_types(bdefs.clone()),
+        &mut bc,
         &TypeCatalog::new(&bdefs),
         &owned_create(&bact, "ts", json!([])),
     );
@@ -845,59 +740,41 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
         collections.push(j(r#"{"id":"extras"}"#));
     }
     let mut sub_c = new_cell().with_types(sub_defs.clone());
-    let mut sseed = ocall(
-        &sub_act,
-        "ss",
-        "0",
-        json!({"name": "ORDER-1", "company": "ACME"}),
-        json!([
-            oadd("row-a"),
-            j::<Value>(
-                r#"{"collection":"extras","op":"add","rowId":"extra-a","expectedVersion":"0","values":{"name":"EXTRA","label":"u"}}"#
-            )
-        ]),
+    let ex_add: Value = j(
+        r#"{"collection":"extras","op":"add","rowId":"extra-a","expectedVersion":"0","values":{"name":"EXTRA","label":"u"}}"#,
     );
-    sseed.object_type = Some(OTN(sub.into()));
-    ca(&mut sub_c, &sub_cat, &sseed);
+    let ss_val = json!({"name": "ORDER-1", "company": "ACME"});
+    ca(
+        &mut sub_c,
+        &sub_cat,
+        &sub_req(&sub_act, "ss", "0", ss_val, json!([oadd("row-a"), ex_add])),
+    );
     let (sp, sck) = (fk(sub, "ORDER-1"), fk(CHILD, "extra-a"));
-    let sm = owned_rows_manifest_key(&sp, "extras").unwrap();
-    let slk = LinkKey::new(sp, "extras", sck.clone());
-    let pres = (
-        sub_c.load(&sm).unwrap(),
-        sub_c.load(&sck).unwrap(),
-        sub_c.load_link(&slk).unwrap(),
+    let (sm, slk) = (
+        owned_rows_manifest_key(&sp, "extras").unwrap(),
+        LinkKey::new(sp, "extras", sck.clone()),
+    );
+    let snap_ex = |c: &Cell| {
+        (
+            c.load(&sm).unwrap(),
+            c.load(&sck).unwrap(),
+            c.load_link(&slk).unwrap(),
+        )
+    };
+    let pres = snap_ex(&sub_c);
+    let up_row = j(
+        r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"e"}}]"#,
     );
     for (k, v, val, rs) in [
         ("bp", "1", json!({"company": "OTHER"}), json!([])),
-        (
-            "br",
-            "2",
-            json!({}),
-            j(
-                r#"[{"collection":"lines","op":"update","rowId":"row-a","expectedVersion":"1","values":{"label":"e"}}]"#,
-            ),
-        ),
+        ("br", "2", json!({}), up_row),
     ] {
-        let mut r = ocall(&act, k, v, val, rs);
-        r.object_type = Some(OTN(sub.into()));
-        ca(&mut sub_c, &sub_cat, &r);
-        assert_eq!(
-            (
-                sub_c.load(&sm).unwrap(),
-                sub_c.load(&sck).unwrap(),
-                sub_c.load_link(&slk).unwrap()
-            ),
-            pres
-        );
+        ca(&mut sub_c, &sub_cat, &sub_req(&act, k, v, val, rs));
+        assert_eq!(snap_ex(&sub_c), pres);
     }
-    let mut ur = ocall(
-        &act,
-        "ur",
-        "3",
-        json!({}),
-        j(r#"[{"collection":"extras","op":"remove","rowId":"extra-a","expectedVersion":"1"}]"#),
-    );
-    ur.object_type = Some(OTN(sub.into()));
+    let rm_ex =
+        j(r#"[{"collection":"extras","op":"remove","rowId":"extra-a","expectedVersion":"1"}]"#);
+    let ur = sub_req(&act, "ur", "3", json!({}), rm_ex);
     assert!(matches!(
         ref_own(&mut sub_c, &sub_cat, &ur),
         AR::InvalidInput { .. }
@@ -913,8 +790,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     {
         *parent_delete_field = Some("delete".into());
     }
-    let mut dr = ocall(&del_a, "ud", "3", json!({}), json!([]));
-    dr.object_type = Some(OTN(sub.into()));
+    let mut dr = sub_req(&del_a, "ud", "3", json!({}), json!([]));
     dr.input.insert("delete".into(), JV::Bool(true));
     assert!(matches!(
         ref_own(&mut sub_c, &sub_cat, &dr),
@@ -924,8 +800,7 @@ fn owned_rows_quantity_fuel_series_manifests_subtypes_and_protected_fields() {
     if let Some(AEP::MutateParentWithRows { collections, .. }) = &mut inc.effect_program {
         collections.pop();
     }
-    let mut ir = ocall(&inc, "mc", "3", json!({}), json!([]));
-    ir.object_type = Some(OTN(sub.into()));
+    let ir = sub_req(&inc, "mc", "3", json!({}), json!([]));
     assert!(matches!(
         ref_own(&mut sub_c, &sub_cat, &ir),
         AR::UnsupportedEffect { .. }
@@ -981,22 +856,18 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         .as_array_mut()
         .unwrap()
         .push(json!("receipt"));
-    rpay["effectProgram"]["acceptReceipt"] = json!({"referenceField":"receipt","manifestDigest":format!("sha256:{}","a".repeat(64)),"digestProperty":"so_number","resultBindings":{"customer":"customer"}});
+    let da = format!("sha256:{}", "a".repeat(64));
+    rpay["effectProgram"]["acceptReceipt"] = json!({"referenceField":"receipt","manifestDigest":da,"digestProperty":"so_number","resultBindings":{"customer":"customer"}});
     let (ract, defs) = (jv::<ActionRoot>(rpay), order_types());
     let cat = TypeCatalog::new(&defs);
-    let rref =
-        receipt_binding::ReceiptReference::parse(&JV::from(format!("sha256:{}", "a".repeat(64))))
-            .unwrap();
+    let rref = receipt_binding::ReceiptReference::parse(&JV::from(da)).unwrap();
     let rman = norn_ir::function::Digest(format!("sha256:{}", "b".repeat(64)));
     hegel::Hegel::new(|tc| {
         let (mut c, _) = draft_order("SO-1");
         assert!(c.resolve_accepted_receipt(&rref, &rman).unwrap().is_none());
         let mut req = call(&ract, "SO-1", "re");
-        req.input.insert(
-            "receipt".into(),
-            tc.draw(gs::sampled_from(vec!["", "bad", "sha256:aaa"]))
-                .into(),
-        );
+        let rv = tc.draw(gs::sampled_from(vec!["", "bad", "sha256:aaa"]));
+        req.input.insert("receipt".into(), rv.into());
         let e1 = commit_action(&mut c, &cat, &req, &AllowWithNamingSeries).unwrap_err();
         assert!(matches!(
             e1.code(),
@@ -1047,13 +918,16 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         let mut r = afix["rule"].clone();
         if ro != 0 {
             let f = &mut r["graph"]["nodes"][1]["content"]["rules"][0]["out_facts"];
-            *f = json!(f.as_str().unwrap().replace(
-                "slice.credit.balance + event.input.amount",
-                &format!("slice.credit.balance + event.input.amount + ({ro})")
-            ));
+            let rep = format!("slice.credit.balance + event.input.amount + ({ro})");
+            *f = json!(
+                f.as_str()
+                    .unwrap()
+                    .replace("slice.credit.balance + event.input.amount", &rep)
+            );
         }
+        let sref = aact.synchronous_rule.clone().unwrap();
         let rs = [load_sync_rule(
-            aact.synchronous_rule.clone().unwrap(),
+            sref,
             &jv(r),
             norn_expr::check::CHECKER_PROFILE,
             "lr",
@@ -1077,22 +951,17 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             req.input = rec(json!({"from": "from", "to": "to", "amount": amt}));
             (cl, req)
         });
-        let rep = CheckedLaw::check(&coords, &ws, &cons::InstalledActions::none(), &[])
-            .replay(&c, &AllowAll, cases);
+        let law = CheckedLaw::check(&coords, &ws, &cons::InstalledActions::none(), &[]);
+        let rep = law.replay(&c, &AllowAll, cases);
         assert_eq!((rep.evidence_kind, rep.replay_outcomes.len()), (ek, 4));
+        let want_ag = if mo != ro {
+            Agreement::Misread
+        } else {
+            Agreement::Matches
+        };
         for (o, amt) in rep.replay_outcomes.iter().zip([4_i64, 10, 0, 11]) {
             if let Actual::Committed { change: Ok(ch), .. } = &o.actual {
-                assert_eq!(
-                    (ch.conserved(), o.agreement),
-                    (
-                        ro == 0,
-                        if mo != ro {
-                            Agreement::Misread
-                        } else {
-                            Agreement::Matches
-                        }
-                    )
-                );
+                assert_eq!((ch.conserved(), o.agreement), (ro == 0, want_ag));
             } else {
                 assert!(amt == 0 || amt == 11);
             }
@@ -1106,17 +975,17 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
         ),
         (Ok(()), Ok(()))
     );
-    assert!(
-        matches!(run_ag(-1, -1, EvidenceKind::Refuted), Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1))
+    assert!(matches!(
+        run_ag(-1, -1, EvidenceKind::Refuted),
+        Err(Failure::Unbalanced { column: 1, residual, .. }) if residual == q(-1)
+    ));
+    let (ws, ext) = ([mk_w(Delta::Unknown("nl".into()))], ["ext".into()]);
+    let ulaw = CheckedLaw::check(&coords, &ws, &cons::InstalledActions::none(), &ext);
+    assert_eq!(
+        ulaw.replay::<Cell>(&TypeCatalog::new(&ats), &AllowAll, [])
+            .evidence_kind,
+        EvidenceKind::Unknown
     );
-    let unr = CheckedLaw::check(
-        &coords,
-        &[mk_w(Delta::Unknown("nl".into()))],
-        &cons::InstalledActions::none(),
-        &["ext".into()],
-    )
-    .replay::<Cell>(&TypeCatalog::new(&ats), &AllowAll, []);
-    assert_eq!(unr.evidence_kind, EvidenceKind::Unknown);
     let ids = [
         None,
         Some(""),
@@ -1141,7 +1010,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
             assert_eq!(retained_person_matches(a, b), a.is_none() || a == b);
         }
     }
-    let idig = |c: &Cell, ct: &TypeCatalog<'_>, cl: &ActionCall<'_>| match prepare_action_intent(
+    let idig = |c: &Cell, ct: &Cat<'_>, cl: &Req<'_>| match prepare_action_intent(
         c,
         ct,
         cl,
@@ -1156,8 +1025,7 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let dig = idig(&ic, &cat, &gr);
     assert!(dig.is_some() && ic.ledger().len() == 1);
     let mut o1 = gr.clone();
-    o1.approved_intent = dig.clone();
-    o1.turn.id = "other".into();
+    (o1.approved_intent, o1.turn.id) = (dig.clone(), "other".into());
     assert_refused(&mut ic, &cat, &o1, "action.approved_intent_changed");
     ic.commit(put_commit(
         itgt,
@@ -1173,26 +1041,20 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
     let mut o3 = gr;
     o3.approved_intent = reg;
     assert!(matches!(ca(&mut ic, &cat, &o3), AO::Committed { .. }));
-    let (mut unicode_cell, _) = draft_order("SO-1");
+    let (mut uc, _) = draft_order("SO-1");
     let guarded = approve_guarded("input.modified", "input.owner", "input.rows");
-    let mut composed = gcall(&guarded, "ao");
-    composed.input.insert("owner".into(), "caf\u{e9}".into());
-    let approved = idig(&unicode_cell, &cat, &composed);
-    composed.input.insert("owner".into(), "cafe\u{301}".into());
-    assert!(approved.is_some() && approved != idig(&unicode_cell, &cat, &composed));
-    composed.approved_intent = approved;
-    assert_refused(
-        &mut unicode_cell,
-        &cat,
-        &composed,
-        "action.approved_intent_changed",
-    );
-    let (nts, mut nc, na) = (
-        ns_types("gapless_within_commit", "year"),
-        new_cell(),
+    let mut comp = gcall(&guarded, "ao");
+    comp.input.insert("owner".into(), "caf\u{e9}".into());
+    let approved = idig(&uc, &cat, &comp);
+    comp.input.insert("owner".into(), "cafe\u{301}".into());
+    assert!(approved.is_some() && approved != idig(&uc, &cat, &comp));
+    comp.approved_intent = approved;
+    assert_refused(&mut uc, &cat, &comp, "action.approved_intent_changed");
+    let (nts, mut nc) = (ns_types("gapless_within_commit", "year"), new_cell());
+    let (na, ncat) = (
         ns_act("commerce.named_order.create", NAMED),
+        TypeCatalog::new(&nts),
     );
-    let ncat = TypeCatalog::new(&nts);
     let (mut f1, f2) = (ncall(&na, "ACME", "c1", T25), ncall(&na, "ACME", "c2", T25));
     let Ok(Prepared::Commit(gc)) = prepare_action_intent(&nc, &ncat, &f1, &AllowAction) else {
         panic!()
@@ -1244,52 +1106,59 @@ fn synchronous_rules_links_receipts_agreement_trace_intent_and_tombstones() {
 fn load_sync_rule(
     rref: norn_ir::ActionRuleRef,
     root: &norn_ir::RuleRoot,
-    profile_id: &str,
-    environment_hash: &str,
+    pid: &str,
+    eh: &str,
 ) -> SynchronousRule {
     let db = DecisionBinding {
-        profile_id: profile_id.into(),
-        environment_hash: environment_hash.into(),
+        profile_id: pid.into(),
+        environment_hash: eh.into(),
     };
     SynchronousRule::admit(rref, root, &BTreeMap::new(), db).unwrap()
 }
 #[test]
 fn synchronous_writer_projects_declared_slice_across_extensions() {
-    let fixture: Value = j(include_str!("fixtures/writer-slice-extensions.json"));
-    let action: ActionRoot = jv(fixture["action"].clone());
+    let fx: Value = j(include_str!("fixtures/writer-slice-extensions.json"));
+    let action: ActionRoot = jv(fx["action"].clone());
     let pin = action.synchronous_rule.clone().unwrap();
-    let artifact: norn_ir::ArtifactEnvelope = jv(fixture["extension"].clone());
+    let art: norn_ir::ArtifactEnvelope = jv(fx["extension"].clone());
     let (order, score) = (fk("test.Order", "o1"), fk("test.Score", "o1"));
-    for (name, case) in fixture["cases"].as_object().unwrap() {
+    for (name, case) in fx["cases"].as_object().unwrap() {
         let model = case["model"].as_str().unwrap();
-        let mut types: Vec<ObjectTypeDef> = jv(fixture["types"].clone());
-        types.push(jv(fixture["scoreTypes"][model].clone()));
-        let mut root = fixture["rule"].clone();
+        let mut types: Vec<ObjectTypeDef> = jv(fx["types"].clone());
+        types.push(jv(fx["scoreTypes"][model].clone()));
+        let mut root = fx["rule"].clone();
         root["inputSchema"]["properties"]["slice"] =
-            fixture["slices"][case["schema"].as_str().unwrap()].clone();
+            fx["slices"][case["schema"].as_str().unwrap()].clone();
         root["graph"]["nodes"][1]["content"]["rules"][0]["f"] =
-            fixture["writers"][case["writer"].as_str().unwrap()].clone();
-        let installed = (model != "base").then(|| artifact.clone());
-        let origins = ActionSliceExtensions::from_artifacts(installed.as_slice()).unwrap();
-        let rules = [load_sync_rule(pin.clone(), &jv(root), "norn-zen/7", "test")
-            .with_slice_extensions(origins)];
+            fx["writers"][case["writer"].as_str().unwrap()].clone();
+        let inst = (model != "base").then(|| art.clone());
+        let orig = ActionSliceExtensions::from_artifacts(inst.as_slice()).unwrap();
+        let r = load_sync_rule(pin.clone(), &jv(root), "norn-zen/7", "test")
+            .with_slice_extensions(orig);
+        let rules = [r];
         let mut cell = new_cell().with_types(types.clone());
-        for (key, values) in [(&order, &fixture["initial"]), (&score, &case["record"])] {
-            cell.commit(create_commit(key.clone(), rec(values.clone())))
+        for (k, v) in [(&order, &fx["initial"]), (&score, &case["record"])] {
+            cell.commit(create_commit(k.clone(), rec(v.clone())))
                 .unwrap();
         }
-        if installed.is_some() {
+        if inst.is_some() {
             assert_eq!(fact_value(&cell, &score, "tenant__note"), Some(JV::Null));
         }
-        let catalog = TypeCatalog::new(&types)
+        let cat = TypeCatalog::new(&types)
             .with_action_rules(&rules)
             .with_transition_guards(&[]);
         let mut req = call(&action, "o1", "k1");
         req.input = rec(case["input"].clone());
-        let result = commit_action(&mut cell, &catalog, &req, &AllowAll);
-        let refusal = result.as_ref().err().map(AR::code);
-        assert_eq!(refusal, case["refusal"].as_str(), "{name}: {result:?}");
-        let expected = rec(case["result"].clone());
-        assert_eq!(fact_values(&cell, &order), expected, "{name}");
+        let res = commit_action(&mut cell, &cat, &req, &AllowAll);
+        assert_eq!(
+            res.as_ref().err().map(AR::code),
+            case["refusal"].as_str(),
+            "{name}: {res:?}"
+        );
+        assert_eq!(
+            fact_values(&cell, &order),
+            rec(case["result"].clone()),
+            "{name}"
+        );
     }
 }

@@ -37,7 +37,7 @@ use std::marker::PhantomData;
 use std::path::Path;
 
 use norn_ir::RuntimeValue as Value;
-use norn_kernel::cell_host::{JsonObject, ObjectTypeName};
+use norn_kernel::cell_host::{JsonObject, LinkMarkingsLookup, ObjectTypeName};
 use norn_kernel::{
     BoundedFact, CellCommit, CellHost, Checked, Command, CommitError, CommitModel, CommitReceipt,
     CommitVersions, CommitView, Consumed, DueTimer, Effect, FactKey, FactMutation, FactState,
@@ -2036,11 +2036,9 @@ where
         crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
     }
 
-    fn link_markings(
-        &self,
-        key: &LinkKey,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+    fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         crate::link_lineage::link_markings_for_key(&self.store.read(), key)
+            .map(|m| m.map_or(LinkMarkingsLookup::Unavailable, LinkMarkingsLookup::Known))
     }
 
     fn commit(

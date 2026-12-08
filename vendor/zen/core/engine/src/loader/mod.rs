@@ -1,4 +1,4 @@
-use downcast_rs::{impl_downcast, DowncastSync};
+use downcast_rs::{DowncastSync, impl_downcast};
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;

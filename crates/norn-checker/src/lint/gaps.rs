@@ -457,6 +457,8 @@ fn extract_magic_numeric_literals(expr: &str) -> Vec<String> {
             }
             if let Some(raw) = expr.get(start..index)
                 && !is_trivial_numeric_literal(raw)
+                && !(is_calendar_scaling_constant(raw)
+                    && is_scaling_operator_context(prev_non_ws, next_non_ws_byte(bytes, index)))
             {
                 out.push(raw.to_owned());
             }
@@ -467,6 +469,36 @@ fn extract_magic_numeric_literals(expr: &str) -> Vec<String> {
         index = index.saturating_add(1);
     }
     out
+}
+
+fn next_non_ws_byte(bytes: &[u8], mut index: usize) -> Option<u8> {
+    while let Some(&byte) = bytes.get(index) {
+        if !byte.is_ascii_whitespace() {
+            return Some(byte);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+fn is_calendar_scaling_constant(raw: &str) -> bool {
+    if raw.starts_with('-') {
+        return false;
+    }
+    let (int_part, frac_part) = match raw.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (raw, ""),
+    };
+    let int_trimmed = int_part.trim_start_matches('0');
+    let frac_trimmed = frac_part.trim_end_matches('0');
+    matches!(
+        (int_trimmed, frac_trimmed),
+        ("12" | "24" | "60" | "365", "") | ("365", "25")
+    )
+}
+
+const fn is_scaling_operator_context(prev_non_ws: Option<u8>, next_non_ws: Option<u8>) -> bool {
+    matches!(prev_non_ws, Some(b'*' | b'/')) || matches!(next_non_ws, Some(b'*'))
 }
 
 fn is_trivial_numeric_literal(raw: &str) -> bool {
@@ -486,4 +518,20 @@ fn is_trivial_numeric_literal(raw: &str) -> bool {
         return true;
     }
     matches!((neg, trimmed), (_, "1") | (false, "100"))
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+mod tests {
+    use super::extract_magic_numeric_literals;
+
+    #[test]
+    fn calendar_scaling_factors_are_exempt_only_with_scaling_operators() {
+        for ok in ["self.a == self.m * 12", "self.m == self.a / 12", "self.a == 12 * self.m", "self.s == self.h * 60 * 60", "self.h == self.d * 24", "self.d == self.a / 365", "self.d == self.a / 365.25"] {
+            assert!(extract_magic_numeric_literals(ok).is_empty(), "{ok}");
+        }
+        for hit in ["self.d <= 12", "self.d >= 12", "self.d == 12", "self.d < 12", "self.d > 12", "self.h <= 24", "self.d <= 365", "self.r * 42"] {
+            assert!(!extract_magic_numeric_literals(hit).is_empty(), "{hit}");
+        }
+    }
 }

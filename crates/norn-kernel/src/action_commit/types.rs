@@ -627,7 +627,7 @@ pub enum ActionRefusal<X> {
         /// The maximum admitted size.
         max_bytes: usize,
     },
-    /// Row expressions exhausted the shared action expression fuel.
+    /// Action or row expressions exhausted the shared action expression fuel.
     #[error("action expression evaluation exceeded the {limit}-unit budget")]
     ExpressionBudgetExceeded {
         /// The action's shared fuel ceiling.
@@ -696,13 +696,24 @@ pub enum ActionRefusal<X> {
         /// The aggregate's object type.
         object_type: ObjectTypeName,
     },
-    /// A precondition is false or cannot be evaluated (fail-closed).
+    /// A declared action or row precondition evaluated to `false`.
     #[error("precondition `{precondition}` does not hold ({})", .reason.as_deref().unwrap_or("false"))]
     PreconditionFailed {
         /// The precondition source.
         precondition: String,
-        /// Why evaluation failed, when it failed rather than being false.
+        /// Always `None`; preparation, compilation, and runtime evaluator
+        /// failures use [`Self::PreconditionEvaluationError`] instead.
         reason: Option<String>,
+    },
+    /// A declared action or row precondition failed to prepare or evaluate to a
+    /// boolean (context/environment failure, compilation/admission refusal,
+    /// runtime evaluator error, or non-boolean result).
+    #[error("precondition `{precondition}` could not be evaluated ({reason})")]
+    PreconditionEvaluationError {
+        /// The precondition source, or empty when context/environment setup failed.
+        precondition: String,
+        /// Safe diagnostic detail describing why evaluation failed.
+        reason: String,
     },
     /// The target does not exist, or the actor may not see it.
     #[error("the target object was not found")]
@@ -775,6 +786,7 @@ impl<X> ActionRefusal<X> {
             Self::StalePreconditionRead { .. } => "action.precondition_stale_read",
             Self::StaleAggregateRead { .. } => "action.aggregate_stale_read",
             Self::PreconditionFailed { .. } => "action.precondition_failed",
+            Self::PreconditionEvaluationError { .. } => "action.precondition_evaluation_error",
             Self::TargetNotFound => "action.target_not_found",
             Self::PermissionDenied { .. } => "action.permission_denied",
             Self::ApprovedIntentChanged => "action.approved_intent_changed",

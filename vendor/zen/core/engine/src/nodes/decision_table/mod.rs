@@ -7,8 +7,8 @@ use serde::Serialize;
 use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
-use zen_expression::variable::ToVariable;
 use zen_expression::Isolate;
+use zen_expression::variable::ToVariable;
 use zen_types::decision::{
     DecisionTableContent, DecisionTableHitPolicy, DecisionTableInputField, TransformAttributes,
 };
@@ -241,13 +241,12 @@ impl DecisionTableNodeHandler {
     ) -> Result<bool, StrictEvaluationError> {
         // Norn `metering`: one unit per row considered. On exhaustion the row does not
         // match; the graph evaluator turns the exhausted meter into a typed error.
-        if let Some(meter) = &ctx.extensions.meter {
-            if meter
+        if let Some(meter) = &ctx.extensions.meter
+            && meter
                 .charge(zen_expression::meter::cost::TABLE_ROW)
                 .is_err()
-            {
-                return Ok(false);
-            }
+        {
+            return Ok(false);
         }
         let row_id = rule.get("_id").map(Deref::deref).unwrap_or("");
         for input in ctx.node.inputs.iter() {

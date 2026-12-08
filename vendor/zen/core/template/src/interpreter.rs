@@ -3,8 +3,8 @@ use std::slice::Iter;
 
 use crate::error::TemplateRenderError;
 use crate::parser::Node;
-use zen_expression::variable::Variable;
 use zen_expression::Isolate;
+use zen_expression::variable::Variable;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum InterpreterResult<'a> {

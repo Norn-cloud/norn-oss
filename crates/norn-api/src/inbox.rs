@@ -44,8 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::{
-    MAIN_WORLD, ObjectRecord, StoreReader, engine::SqlEngine, flow_run::RunQuestionSource,
-    read::LinkDirection,
+    MAIN_WORLD, ObjectRecord, engine::SqlEngine, flow_run::RunQuestionSource, read::LinkDirection,
 };
 use norn_ir::{
     ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, DataQualityFinding,
@@ -61,7 +60,6 @@ use crate::decisions::{DecisionDocument, DecisionsQuery, list_decisions};
 use crate::host::DevHost;
 use crate::object_links::{GatedFinding, gate_findings};
 use crate::object_query::ObjectQueryParams;
-use crate::object_review::SOURCE_EVIDENCE;
 use crate::object_routes::{
     ObjectAccess, SCAN_BATCH, collection, get_object_query_within, locked, permitted,
     row_and_sources_readable,
@@ -647,46 +645,34 @@ struct Review {
     applicable: Vec<String>,
 }
 
-fn neighbors<E: SqlEngine>(
-    reader: &StoreReader<'_, E>,
+pub(crate) fn neighbors<E: SqlEngine>(
+    (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
     row: &ObjectRecord,
+    start: &mut Option<(u64, Option<(u64, u64)>)>,
 ) -> Result<Neighborhood, Refusal> {
     let mut rows = Vec::new();
     let mut evidence = Vec::new();
     let mut outbound = Vec::new();
     let mut complete = true;
     for direction in [LinkDirection::In, LinkDirection::Out] {
-        let page = reader
-            .links_touching_page(
-                MAIN_WORLD,
-                &row.object_type,
-                &row.id,
-                direction,
-                None,
-                None,
-                NEIGHBOR_BOUND,
-            )
-            .map_err(Refusal::host)?;
-        complete &= !page.has_more_candidates;
-        for edge in page.items {
-            let (object_type, id) = if direction == LinkDirection::In {
-                (edge.edge.source_type, edge.edge.source)
+        let page = crate::object_links::visible_links_touching(
+            (host, access, actor),
+            (&row.object_type, &row.id),
+            direction,
+            NEIGHBOR_BOUND,
+            start,
+            crate::object_links::VisibleLinkFilter::default(),
+        )?;
+        complete &= !page.has_more;
+        for link in page.items {
+            if direction == LinkDirection::In {
+                if link.source_is_evidence {
+                    evidence.push(link.source.clone());
+                }
+                rows.push(link.source);
             } else {
-                (edge.edge.target_type, edge.edge.target)
-            };
-            if let Some(found) = reader
-                .object(MAIN_WORLD, &object_type, &id)
-                .map_err(Refusal::host)?
-            {
-                if direction == LinkDirection::In
-                    && reader.model().is_a(&found.object_type, SOURCE_EVIDENCE)
-                {
-                    evidence.push(found.clone());
-                }
-                if direction == LinkDirection::Out {
-                    outbound.push((edge.edge.link, found.clone()));
-                }
-                rows.push(found);
+                outbound.push((link.edge.edge.link, link.target.clone()));
+                rows.push(link.target);
             }
         }
     }
@@ -842,7 +828,7 @@ fn undecided(id: &str, words: &str) -> NornInboxFinding {
 
 /// A record's linked rows (either way, `None` past the bound), the evidence
 /// among them, and its outgoing links by role (`None` past the bound).
-type Neighborhood = (
+pub(crate) type Neighborhood = (
     Option<Vec<ObjectRecord>>,
     Vec<ObjectRecord>,
     Option<Vec<(String, ObjectRecord)>>,
@@ -873,6 +859,13 @@ fn record<E: SqlEngine>(
     if !permitted(host, access, actor, row, Sources) {
         return Ok(listed);
     }
+    let (raw_neighbors, evidence, outbound) =
+        if finding.values.keys().any(|path| path.contains('.')) || !definitions.callable.is_empty()
+        {
+            neighbors((host, access, actor), row, start)?
+        } else {
+            (Some(Vec::new()), Vec::new(), Some(Vec::new()))
+        };
     let review = locked(host, access, start, |reader| {
         let catalog = host.marking_catalog(reader)?;
         let markings = crate::privacy::row_markings(reader, &catalog, row)?;
@@ -884,14 +877,6 @@ fn record<E: SqlEngine>(
                 .map(|(property, _)| property.clone())
                 .collect()
         });
-        let (neighbors, evidence, outbound) =
-            if finding.values.keys().any(|path| path.contains('.'))
-                || !definitions.callable.is_empty()
-            {
-                neighbors(reader, row)?
-            } else {
-                (Some(Vec::new()), Vec::new(), Some(Vec::new()))
-            };
         let applicable = definitions
             .laws
             .iter()
@@ -906,7 +891,7 @@ fn record<E: SqlEngine>(
             })
             .map(|(id, _)| id.clone())
             .collect();
-        let neighbors = match neighbors {
+        let neighbors = match raw_neighbors {
             Some(rows) => {
                 let mut marked_rows = Some(Vec::new());
                 for neighbor in rows {

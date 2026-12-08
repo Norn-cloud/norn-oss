@@ -337,9 +337,9 @@ fn admit_summary_context(
 }
 
 /// Reconstruct a read-only candidate-scoped obligation [`Challenge`] for
-/// `source`, emitting goals only for candidate laws (with subject-relevant
-/// writers rather than the full base Cartesian product) and candidate entity
-/// lifecycles.
+/// `source`, emitting goals for candidate laws, any base-layer laws whose
+/// subject/lineage is written by a candidate writer (action, mapping, rule,
+/// connector, or transition), and candidate entity lifecycles.
 ///
 /// # Errors
 /// Returns [`ChallengeError`] if admission, stratification, closure, or goal
@@ -354,7 +354,7 @@ pub fn build_summary_challenge_for_context(
 ) -> Result<Challenge, ChallengeError> {
     let (receipt, retained_digest, effective_registry) =
         admit_summary_context(source, registry, tenant)?;
-    let candidate_laws: BTreeMap<String, String> = source
+    let mut scoped_laws: BTreeMap<String, String> = source
         .artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Law)
@@ -367,10 +367,32 @@ pub fn build_summary_challenge_for_context(
         .chain(&source.artifacts)
         .cloned()
         .collect();
-    let closure = source
-        .artifacts
+    let catalog = crate::EffectiveCatalog::from_artifacts_with_registry(&pool, &effective_registry);
+    let inventory = super::writers::WriterInventory::build(&pool, &catalog);
+    for base_law in source
+        .base
         .iter()
-        .find(|artifact| artifact.kind() == ArtifactKind::Law)
+        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
+    {
+        if scoped_laws.contains_key(&base_law.artifact_id) {
+            continue;
+        }
+        let affected = match base_law.payload.to_json_value().decode::<norn_ir::LawIR>() {
+            Ok(law) => inventory.candidate_affects_law(&source.artifacts, &law),
+            Err(_) => true,
+        };
+        if affected {
+            scoped_laws.insert(
+                base_law.artifact_id.clone(),
+                exact_artifact_digest(base_law)?,
+            );
+        }
+    }
+    let seed_law = scoped_laws
+        .keys()
+        .next()
+        .and_then(|id| pool.iter().find(|artifact| artifact.artifact_id == *id));
+    let closure = seed_law
         .map(|law| {
             crate::verification::conservative_closure(
                 law,
@@ -391,7 +413,7 @@ pub fn build_summary_challenge_for_context(
         .map_or_default(|c| c.open_boundaries.clone());
     let induction = induction::build_summary(
         &pool,
-        &candidate_laws,
+        &scoped_laws,
         &writers,
         &boundaries,
         &effective_registry,
@@ -537,4 +559,27 @@ pub(crate) fn explain_induction_scoped(
         }
     }
     Ok((all_law_ids, goals))
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "compact action-only summary invalidation test")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_only_candidate_invalidates_affected_base_law_in_summary() {
+        let base = json!([
+            {"irVersion":"0.1","artifactId":"test.Order.entity","kind":"entity","namespace":"test","name":"Order","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}}]}}},
+            {"irVersion":"0.1","artifactId":"test.SubOrder.entity","kind":"entity","namespace":"test","name":"SubOrder","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"entityVersion":"2.0","objectType":{"name":"test.SubOrder","extends":"test.Order","properties":[]}}},
+            {"irVersion":"0.1","artifactId":"test.Order.pos.law","kind":"law","namespace":"test","name":"OrderPos","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"payload":{"lawVersion":"0.1","id":"test.order_pos","owner":"test","severity":"error","rationale":"pos","provenance":{"source":"authoring_sdk","sourcePath":"base.star"},"scope":{"root":{"kind":"entity","id":"test.Order"},"objectTypes":["test.Order"]},"subject":"test.Order","modality":{"kind":"always"},"response":{"kind":"predicate","expression":"self.amount > 0"}}}
+        ]);
+        for (aid, act_id, kind, ent_id) in [("test.Order.upsert.action", "test.order.upsert", "test.Order", "test.Order.entity"), ("test.SubOrder.upsert.action", "test.sub_order.upsert", "test.SubOrder", "test.SubOrder.entity")] {
+            let cand = json!([{"irVersion":"0.1","artifactId":aid,"kind":"action","namespace":"test","name":"Up","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":ent_id,"kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"cand.star"},"payload":{"actionId":act_id,"idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"amount":{"type":"integer"}},"required":["id","amount"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":kind,"change":"created"},{"entityKind":kind,"change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":kind,"entityArtifactId":ent_id,"entityArtifactVersion":"1.0.0"}}}]);
+            let src = DefinitionSource::parse(&cand.to_string(), &base.to_string()).expect("src");
+            let ch = build_summary_challenge_for_context(&src, &BTreeSet::new(), None, &json!({"exprProfile":"norn-zen/6"}), &json!({"mode":"summary"}), &json!({"status":"generated_unproved"})).expect("ch");
+            assert!(ch.body().get("lawStatements").and_then(Value::as_array).expect("laws").iter().any(|e| e.get("artifactId").and_then(Value::as_str) == Some("test.Order.pos.law")));
+            assert!(ch.body().get("obligations").and_then(Value::as_array).expect("goals").iter().any(|g| g.pointer("/goal/kind").and_then(Value::as_str) == Some("preservation") && g.get("assessment").and_then(Value::as_str) == Some("unknown")));
+        }
+    }
 }

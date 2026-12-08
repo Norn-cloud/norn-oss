@@ -84,54 +84,34 @@ const OUTSIDE: &[&str] = &[codes::UNSUPPORTED_CONSTRUCT, codes::SYNTAX];
 
 #[test]
 fn bounded_string_controls_are_checked_at_typed_and_syntax_only_sites() {
-    for source in [
+    let lim = ResourceLimitProfile::norn_limits_v1();
+    let sep = format!("join(['x'], '{}')", "-".repeat(257));
+    for src in [
         "tokens(input.s, input.s, 1, 1)",
         "tokens(input.s, 'alnum', 257, 1)",
         "take(input.s, input.a)",
         "take(input.s, 16385)",
         "join(['x'], input.s)",
+        sep.as_str(),
     ] {
-        assert!(
-            validate_evaluation_source(source, &ResourceLimitProfile::norn_limits_v1()).is_err(),
-            "syntax-only admission accepted `{source}`"
-        );
+        assert!(validate_evaluation_source(src, &lim).is_err(), "{src}");
     }
-    let oversized_separator = format!("join(['x'], '{}')", "-".repeat(257));
-    assert!(
-        validate_evaluation_source(
-            &oversized_separator,
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .is_err(),
-        "syntax-only admission accepted an oversized separator"
-    );
-    assert!(
-        validate_unary_evaluation_source(
-            "take($, input.a) == 'x'",
-            &ResourceLimitProfile::norn_limits_v1(),
-        )
-        .is_err(),
-        "unary syntax-only admission accepted a dynamic cap"
-    );
-    validate_evaluation_source(
-        "take(input.s, 16384)",
-        &ResourceLimitProfile::norn_limits_v1(),
-    )
-    .expect("the inclusive upper cap is admitted");
-    validate_evaluation_source("join([], '-')", &ResourceLimitProfile::norn_limits_v1())
-        .expect("an empty literal string list is admitted with the builtin's expected type");
+    assert!(validate_unary_evaluation_source("take($, input.a) == 'x'", &lim).is_err());
+    validate_evaluation_source("take(input.s, 16384)", &lim).expect("upper cap");
+    validate_evaluation_source("join([], '-')", &lim).expect("empty join");
 }
 
 #[test]
 fn bounded_strings_follow_nfc_and_unicode_scalar_boundaries() {
     let input = Value::object([("s", Value::from("cafe\u{301}😀code"))]);
+    let tokens = eval("tokens(input.s, 'alnum', 8, 32)", input.clone()).unwrap();
     assert_eq!(
-        eval("tokens(input.s, 'alnum', 8, 32)", input.clone()).unwrap(),
-        Value::Array(vec![Value::from("caf"), Value::from("code")]),
+        tokens,
+        Value::Array(vec![Value::from("caf"), Value::from("code")])
     );
     assert_eq!(
         eval("take(input.s, 5)", input).unwrap(),
-        Value::from("café😀"),
+        Value::from("café😀")
     );
 }
 

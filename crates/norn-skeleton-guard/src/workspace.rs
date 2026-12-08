@@ -97,6 +97,10 @@ guards! {
     TomlFirst, "toml-first", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     DatalogLaws, "datalog-laws";
+    ActorLinkReadBoundary, crate::soundness_guards::ACTOR_LINK_READ_GUARD, WorkspaceFiles;
+    NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
+    ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
+    VerusManifest, crate::soundness_guards::VERUS_MANIFEST_GUARD, WorkspaceFiles;
 }
 
 /// Input and scope for a workspace check.
@@ -272,6 +276,10 @@ impl Workspace<'_> {
                 | "no-float-money"
                 | "disclosure-boundary"
                 | "no-stub-boundary-args"
+                | "actor-link-read-boundary"
+                | "no-precondition-error-coercion"
+                | "obligations-subtype-writer-match"
+                | "verus-manifest"
                 | "spec-links"
                 | "source-baseline-stale"
                 | "inner-level-lowered"
@@ -576,6 +584,10 @@ impl Workspace<'_> {
                 Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
                     self.check_layout_guard(spec.id, &guard, inputs, metadata, &selected)?
                 }
+                Guard::ActorLinkReadBoundary
+                | Guard::NoPreconditionErrorCoercion
+                | Guard::ObligationsSubtypeWriterMatch
+                | Guard::VerusManifest => check_soundness_guard(spec.id, root, inputs.files)?,
                 Guard::Laws
                 | Guard::IrValidators
                 | Guard::Quality
@@ -610,6 +622,24 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+}
+
+fn check_soundness_guard(
+    id: Guard,
+    root: &Path,
+    files: &[crate::workspace_files::Entry],
+) -> Result<Vec<Violation>, String> {
+    if id == Guard::ActorLinkReadBoundary {
+        crate::soundness_guards::check_actor_link_read_boundary(root, files)
+    } else if id == Guard::NoPreconditionErrorCoercion {
+        crate::soundness_guards::check_no_precondition_error_coercion(root)
+    } else if id == Guard::ObligationsSubtypeWriterMatch {
+        crate::soundness_guards::check_obligations_subtype_writer_match(root, files)
+    } else if id == Guard::VerusManifest {
+        crate::soundness_guards::check_verus_manifest(root, files)
+    } else {
+        Ok(Vec::new())
     }
 }
 

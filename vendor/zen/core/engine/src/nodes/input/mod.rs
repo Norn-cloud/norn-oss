@@ -1,6 +1,6 @@
+use crate::nodes::NodeContext;
 use crate::nodes::definition::NodeHandler;
 use crate::nodes::result::NodeResult;
-use crate::nodes::NodeContext;
 use zen_types::decision::InputNodeContent;
 use zen_types::variable::Variable;
 

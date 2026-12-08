@@ -101,9 +101,12 @@ struct LinkQuery {
     limit: usize,
 }
 
+/// One endpoint row carried across the vetted link boundary.
+pub(crate) type LinkRow = ObjectRecord;
+
 /// One endpoint row together with any persisted `RunQuestionRead` source
 /// requirements recorded on it.
-type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
+type RowWithSources = (LinkRow, Vec<norn_cell::flow_run::RunQuestionSource>);
 
 /// One link candidate with its source and target rows, when they exist, and
 /// any persisted per-link classification markings.
@@ -379,6 +382,208 @@ struct LinkScan<'q> {
     counts: Option<(BTreeMap<CountKey, u64>, bool)>,
 }
 
+/// One link edge already vetted through the actor-visible boundary: the caller
+/// holds `norn.reveal` for every persisted marking on the edge and may see both
+/// endpoints under the pinned snapshot.
+pub(crate) struct ActorVisibleLink {
+    pub(crate) edge: LinkEdgeRecord,
+    pub(crate) source: LinkRow,
+    pub(crate) target: LinkRow,
+    pub(crate) source_is_evidence: bool,
+}
+
+/// Bounded page of actor-visible links touching one object at a single
+/// snapshot; `has_more` reflects only additional actor-visible edges past
+/// `limit`, never hidden or classified ones.
+pub(crate) struct ActorVisibleLinks {
+    pub(crate) items: Vec<ActorVisibleLink>,
+    pub(crate) has_more: bool,
+}
+
+/// Filter applied inside [`visible_links_touching`] before counting toward
+/// `limit` and `has_more`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VisibleLinkFilter<'a> {
+    /// When set, keep only edges whose source type implements this interface or supertype.
+    pub(crate) source_is_a: Option<&'a str>,
+    /// When true, require `Values` capability on the neighbor endpoint as well as `Population`.
+    pub(crate) require_other_values: bool,
+}
+
+/// Whether one candidate link edge is visible to `actor`: all persisted
+/// per-link markings are revealed to `actor`, and both endpoints pass
+/// collection/row visibility and cell-owned marking disclosure.
+fn edge_visible<E: SqlEngine>(
+    (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
+    (catalog, has_markings): (&crate::privacy::MarkingCatalog, bool),
+    collections: &mut BTreeMap<String, bool>,
+    (source, target, markings): (&RowWithSources, &RowWithSources, &BTreeSet<String>),
+) -> Result<bool, Refusal> {
+    if !markings.iter().all(|marking| host.reveals(actor, marking)) {
+        return Ok(false);
+    }
+    Ok(endpoint_listed(host, access, actor, source, collections)
+        && endpoint_listed(host, access, actor, target, collections)
+        && (!has_markings
+            || (crate::privacy::cell_disclosure::queried_row_disclosed(
+                host,
+                actor,
+                Some(catalog),
+                true,
+                (&source.0.object_type, &source.0.id),
+            )? && crate::privacy::cell_disclosure::queried_row_disclosed(
+                host,
+                actor,
+                Some(catalog),
+                true,
+                (&target.0.object_type, &target.0.id),
+            )?)))
+}
+
+type VisibleBatch = (
+    crate::privacy::MarkingCatalog,
+    Option<LinkPagePosition>,
+    Vec<(Candidate, bool)>,
+);
+
+fn fetch_link_candidates<E: SqlEngine>(
+    (host, access): (&DevHost<E>, &dyn ObjectAccess),
+    (object_type, id): (&str, &str),
+    direction: LinkDirection,
+    position: Option<&LinkPagePosition>,
+    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    source_is_a: Option<&str>,
+) -> Result<VisibleBatch, Refusal> {
+    locked(host, access, start, |reader| {
+        let catalog = host.marking_catalog(reader)?;
+        let page = reader
+            .links_touching_page(
+                MAIN_WORLD,
+                object_type,
+                id,
+                direction,
+                None,
+                position,
+                SCAN_BATCH,
+            )
+            .map_err(Refusal::host)?;
+        let mut batch = Vec::with_capacity(page.items.len());
+        for item in &page.items {
+            let edge = &item.edge;
+            if source_is_a.is_some_and(|iface| !reader.model().is_a(&edge.source_type, iface)) {
+                continue;
+            }
+            let source = read_row_with_sources(reader, &edge.source_type, &edge.source)
+                .map_err(Refusal::host)?;
+            let target = read_row_with_sources(reader, &edge.target_type, &edge.target)
+                .map_err(Refusal::host)?;
+            let markings = reader
+                .link_markings(
+                    MAIN_WORLD,
+                    &edge.source_type,
+                    &edge.link,
+                    &edge.source,
+                    &edge.target,
+                )
+                .map_err(Refusal::host)?;
+            let is_evidence = reader
+                .model()
+                .is_a(&edge.source_type, crate::object_review::SOURCE_EVIDENCE);
+            batch.push(((item.clone(), source, target, markings), is_evidence));
+        }
+        Ok((catalog, page.next_after, batch))
+    })
+}
+
+/// Read up to `limit` actor-visible links touching `(object_type, id)` in
+/// `direction` under the single pinned snapshot `start`.
+///
+/// Every candidate edge is vetted against both its persisted `link_markings`
+/// (`host.reveals(actor, m)`) and endpoint visibility **before** pagination,
+/// counts, or `has_more` are computed, so hidden classified edges never leak
+/// even at a page boundary.
+///
+/// # Errors
+/// `object.snapshot_moved` on a concurrent commit, `object.scan_bound_exceeded`
+/// past [`MAX_QUERY_SCAN`] visible links, or a host failure.
+pub(crate) fn visible_links_touching<E: SqlEngine>(
+    (host, access, actor): (&DevHost<E>, &dyn ObjectAccess, &str),
+    (object_type, id): (&str, &str),
+    direction: LinkDirection,
+    limit: usize,
+    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    filter: VisibleLinkFilter<'_>,
+) -> Result<ActorVisibleLinks, Refusal> {
+    let mut position: Option<LinkPagePosition> = None;
+    let mut collections = BTreeMap::new();
+    let mut items = Vec::new();
+    let mut has_more = false;
+    let mut scanned: usize = 0;
+    loop {
+        let (catalog, next_after, batch) = fetch_link_candidates(
+            (host, access),
+            (object_type, id),
+            direction,
+            position.as_ref(),
+            start,
+            filter.source_is_a,
+        )?;
+        let has_markings = crate::privacy::declares(&catalog);
+        for ((edge, source, target, markings), source_is_evidence) in batch {
+            let (Some(source), Some(target)) = (source, target) else {
+                continue;
+            };
+            if !edge_visible(
+                (host, access, actor),
+                (&catalog, has_markings),
+                &mut collections,
+                (&source, &target, &markings),
+            )? {
+                continue;
+            }
+            if filter.require_other_values {
+                let other = match direction {
+                    LinkDirection::In => &source,
+                    LinkDirection::Out => &target,
+                    LinkDirection::Both => {
+                        if source.0.id == id && source.0.object_type == object_type {
+                            &target
+                        } else {
+                            &source
+                        }
+                    }
+                };
+                if !(permitted(host, access, actor, &other.0, Values)
+                    && question_sources_permitted(host, access, actor, &other.1, Values))
+                {
+                    continue;
+                }
+            }
+            scanned = scanned.saturating_add(1);
+            if scanned > MAX_QUERY_SCAN {
+                return Err(scan_bound_exceeded());
+            }
+            if items.len() < limit {
+                items.push(ActorVisibleLink {
+                    edge,
+                    source: source.0,
+                    target: target.0,
+                    source_is_evidence,
+                });
+            } else {
+                has_more = true;
+                break;
+            }
+        }
+        if has_more || next_after.is_none() {
+            break;
+        }
+        position = next_after;
+    }
+    locked(host, access, start, |_| Ok(()))?;
+    Ok(ActorVisibleLinks { items, has_more })
+}
+
 /// The links of one candidate batch the caller may see, in cell order, each
 /// with the end of it the requested object `(object_type, id)` is.
 fn visible_batch<E: SqlEngine>(
@@ -395,26 +600,12 @@ fn visible_batch<E: SqlEngine>(
         let (Some(source), Some(target)) = (source, target) else {
             continue;
         };
-        if !markings.iter().all(|marking| host.reveals(actor, marking)) {
-            continue;
-        }
-        if endpoint_listed(host, access, actor, &source, &mut scan.collections)
-            && endpoint_listed(host, access, actor, &target, &mut scan.collections)
-            && (!has_markings
-                || (crate::privacy::cell_disclosure::queried_row_disclosed(
-                    host,
-                    actor,
-                    Some(&scan.catalog),
-                    true,
-                    (&source.0.object_type, &source.0.id),
-                )? && crate::privacy::cell_disclosure::queried_row_disclosed(
-                    host,
-                    actor,
-                    Some(&scan.catalog),
-                    true,
-                    (&target.0.object_type, &target.0.id),
-                )?))
-        {
+        if edge_visible(
+            (host, access, actor),
+            (&scan.catalog, has_markings),
+            &mut scan.collections,
+            (&source, &target, &markings),
+        )? {
             let readable = [&source, &target].map(|(row, sources)| {
                 permitted(host, access, actor, row, Values)
                     && question_sources_permitted(host, access, actor, sources, Values)

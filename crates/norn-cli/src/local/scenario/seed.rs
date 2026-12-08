@@ -2,18 +2,17 @@
 //! `org.OrgUnit`, `gov.Consent`, and `core.TaxonomyTerm` records) through the
 //! cell's real governed admission and action execution gates.
 
+mod model;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_api::actions::ActionQuery;
 use norn_api::local_cell::{LocalActor, ScenarioCell};
 use norn_api::routes::DefinitionsQuery;
-use norn_ir::{
-    EntityRoot, InterfaceDef, ObjectTypeDef, ObjectTypeExtension, Property, PropertyOrigin,
-    PropertyType, PropertyTypeDef, PropertyUpdatePolicy, RuntimeObject, RuntimeValue, UnitSystem,
-};
-use serde::Deserialize;
+use norn_ir::{PropertyOrigin, RuntimeObject, RuntimeValue};
 use serde_json::{Map, Value, json, value::RawValue};
 
+use self::model::{EffectiveTarget, EntityIndex, find_transition_path};
 use super::{Scenario, ScenarioStep, StepScope, encode_action_body, step_scope_query};
 use crate::cache::sha256_hex;
 use crate::local::pack::encode_definitions_change_body;
@@ -25,8 +24,6 @@ const SEED_POLICY_ID: &str = "norn_seed.access";
 const SEED_POLICY_ARTIFACT_ID: &str = "norn_seed.access.policy";
 const SEED_VERSION: &str = "1.0.0";
 const SEED_OWNER_ACTOR: &str = "norn-local-owner";
-const MAX_LINEAGE_DEPTH: usize = 32;
-const MAX_REF_DEPTH: usize = 16;
 
 /// One typed link attached atomically when seeding an object.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,10 +52,21 @@ pub(crate) struct SeedTargetKey {
     pub(crate) object_type: String,
     pub(crate) id_field: Option<String>,
     pub(crate) links: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) string_values: BTreeMap<String, String>,
 }
 
 impl SeedStep {
     pub(crate) fn target_key(&self) -> SeedTargetKey {
+        let string_values = self
+            .values
+            .iter()
+            .filter_map(|(k, v)| {
+                v.as_str()
+                    .filter(|s| s.len() <= 128)
+                    .map(|s| (k.clone(), s.to_owned()))
+            })
+            .collect();
         SeedTargetKey {
             object_type: self.object_type.clone(),
             id_field: self.id_field.clone(),
@@ -67,6 +75,7 @@ impl SeedStep {
                 .iter()
                 .map(|link| (link.link.clone(), link.target_type.clone()))
                 .collect(),
+            string_values,
         }
     }
 }
@@ -86,356 +95,25 @@ pub(crate) fn collect_seed_targets(steps: &[ScenarioStep]) -> Vec<SeedTargetKey>
 
 /// Deterministic action id for a synthesized seed target shape.
 pub(crate) fn seed_action_id(key: &SeedTargetKey) -> String {
-    let encoded = serde_json::to_string(key).unwrap_or_default();
+    let encoded =
+        serde_json::to_string(&(&key.object_type, &key.id_field, &key.links)).unwrap_or_default();
     let digest = sha256_hex(encoded.as_bytes());
     let suffix = digest.get(..12).unwrap_or(&digest);
     format!("{SEED_NAMESPACE}.s_{suffix}")
 }
 
-struct IndexedObject {
-    artifact_id: String,
-    version: String,
-    def: ObjectTypeDef,
-    unit_deps: Vec<(String, String)>,
-}
-
-struct IndexedInterface {
-    artifact_id: String,
-    version: String,
-    def: InterfaceDef,
-}
-
-struct IndexedExtension {
-    ext: ObjectTypeExtension,
-    unit_deps: Vec<(String, String)>,
-}
-
-#[derive(Default)]
-struct EntityIndex {
-    object_types: BTreeMap<String, IndexedObject>,
-    interfaces: BTreeMap<String, IndexedInterface>,
-    extensions: BTreeMap<String, Vec<IndexedExtension>>,
-    property_types: BTreeMap<String, PropertyTypeDef>,
-}
-
-#[derive(Deserialize)]
-struct RawDependency {
-    #[serde(rename = "artifactId")]
-    artifact_id: String,
-    version: String,
-}
-
-#[derive(Deserialize)]
-struct RawEntityEnvelope<'a> {
-    #[serde(rename = "artifactId")]
-    artifact_id: String,
-    version: String,
-    kind: &'a str,
-    #[serde(default)]
-    dependencies: Vec<RawDependency>,
-    #[serde(borrow)]
-    payload: &'a RawValue,
-}
-
-fn unit_pack_deps(deps: &[RawDependency]) -> Vec<(String, String)> {
-    deps.iter()
-        .filter(|dep| {
-            dep.artifact_id
-                .strip_prefix("units.")
-                .and_then(|rest| rest.strip_suffix(".UnitDefinition.entity"))
-                .is_some_and(|segment| !segment.is_empty() && !segment.contains('.'))
-        })
-        .map(|dep| (dep.artifact_id.clone(), dep.version.clone()))
-        .collect()
-}
-
-impl EntityIndex {
-    fn from_raw_artifacts<'a>(artifacts: impl IntoIterator<Item = &'a Box<RawValue>>) -> Self {
-        let mut index = Self::default();
-        for raw in artifacts {
-            let Ok(env) = serde_json::from_str::<RawEntityEnvelope<'_>>(raw.get()) else {
-                continue;
-            };
-            if env.kind != "entity" {
-                continue;
-            }
-            let Ok(root) = serde_json::from_str::<EntityRoot>(env.payload.get()) else {
-                continue;
-            };
-            let unit_deps = unit_pack_deps(&env.dependencies);
-            match root {
-                EntityRoot::V2(obj) => {
-                    index.object_types.insert(
-                        obj.object_type.name.0.clone(),
-                        IndexedObject {
-                            artifact_id: env.artifact_id,
-                            version: env.version,
-                            def: obj.object_type,
-                            unit_deps,
-                        },
-                    );
-                }
-                EntityRoot::V2Interface(iface) => {
-                    index.interfaces.insert(
-                        iface.interface.name.0.clone(),
-                        IndexedInterface {
-                            artifact_id: env.artifact_id,
-                            version: env.version,
-                            def: iface.interface,
-                        },
-                    );
-                }
-                EntityRoot::V2Extension(ext) => {
-                    index
-                        .extensions
-                        .entry(ext.object_type_extension.target.0.clone())
-                        .or_default()
-                        .push(IndexedExtension {
-                            ext: ext.object_type_extension,
-                            unit_deps,
-                        });
-                }
-                EntityRoot::V2PropertyTypes(catalog) => {
-                    for pt in catalog.property_types {
-                        index.property_types.insert(pt.name.0.clone(), pt);
-                    }
-                }
-                EntityRoot::V2Markings(_) | EntityRoot::V1(_) => {}
-            }
-        }
-        index
-    }
-
-    fn collect_interface_members(
-        &self,
-        iface_name: &str,
-        properties: &mut BTreeMap<String, Property>,
-        lifecycle_props: &mut BTreeSet<String>,
-        links: &mut BTreeMap<String, String>,
-    ) {
-        let Some(iface) = self.interfaces.get(iface_name) else {
-            return;
-        };
-        let owners = iface
-            .def
-            .contract_owners(|name| self.interfaces.get(name.as_str()).map(|i| &i.def));
-        for owner in owners {
-            for lc in &owner.lifecycles {
-                lifecycle_props.insert(lc.property.0.clone());
-            }
-            for link in &owner.links {
-                links.insert(link.id.0.clone(), link.target.0.clone());
-            }
-            for prop in &owner.properties {
-                properties
-                    .entry(prop.id.0.clone())
-                    .or_insert_with(|| Property {
-                        protected: false,
-                        origin: None,
-                        immutable_after_create: PropertyUpdatePolicy::default(),
-                        id: prop.id.clone(),
-                        description: prop.description.clone(),
-                        property_type: prop.property_type.clone(),
-                        constraints: prop.constraints.clone(),
-                        default: None,
-                        markings: prop.markings.clone(),
-                        computed: None,
-                        currency_field: None,
-                        semantic_unit: None,
-                    });
-            }
-        }
-    }
-
-    fn effective_target(&self, object_type: &str) -> Option<EffectiveTarget> {
-        let leaf = self.object_types.get(object_type)?;
-        let mut lineage = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut cursor = Some(leaf);
-        for _ in 0..MAX_LINEAGE_DEPTH {
-            let Some(current) = cursor else {
-                break;
-            };
-            if !seen.insert(current.def.name.0.clone()) {
-                break;
-            }
-            lineage.push(current);
-            cursor = current
-                .def
-                .extends
-                .as_ref()
-                .and_then(|parent| self.object_types.get(parent.as_str()));
-        }
-        lineage.reverse();
-
-        let mut immutable = false;
-        let mut immutable_after_create_props: BTreeSet<String> = BTreeSet::new();
-        let mut properties: BTreeMap<String, Property> = BTreeMap::new();
-        let mut lifecycle_props: BTreeSet<String> = BTreeSet::new();
-        let mut links: BTreeMap<String, String> = BTreeMap::new();
-        let mut unit_deps: BTreeSet<(String, String)> = BTreeSet::new();
-        let mut primary_key_field: Option<String> = None;
-        let mut fallback_key_field: Option<String> = None;
-
-        for ancestor in &lineage {
-            immutable |= ancestor.def.immutable;
-            unit_deps.extend(ancestor.unit_deps.iter().cloned());
-            for iface_name in &ancestor.def.implements {
-                self.collect_interface_members(
-                    iface_name.as_str(),
-                    &mut properties,
-                    &mut lifecycle_props,
-                    &mut links,
-                );
-            }
-            for lc in &ancestor.def.lifecycles {
-                lifecycle_props.insert(lc.property.0.clone());
-            }
-            for link in &ancestor.def.links {
-                links.insert(link.id.0.clone(), link.target.0.clone());
-            }
-            for prop in &ancestor.def.properties {
-                if prop.immutable_after_create.is_create_only() {
-                    immutable_after_create_props.insert(prop.id.0.clone());
-                }
-                properties.insert(prop.id.0.clone(), prop.clone());
-            }
-            for key in &ancestor.def.identity {
-                if key.properties.len() == 1
-                    && let Some(first) = key.properties.first()
-                {
-                    if key.name.as_str() == "primary" {
-                        primary_key_field = Some(first.0.clone());
-                    } else if fallback_key_field.is_none() {
-                        fallback_key_field = Some(first.0.clone());
-                    }
-                }
-            }
-        }
-
-        for ancestor in &lineage {
-            if let Some(exts) = self.extensions.get(ancestor.def.name.as_str()) {
-                for indexed in exts {
-                    unit_deps.extend(indexed.unit_deps.iter().cloned());
-                    for prop in &indexed.ext.properties {
-                        if prop.immutable_after_create.is_create_only() {
-                            immutable_after_create_props.insert(prop.id.0.clone());
-                        }
-                        properties.insert(prop.id.0.clone(), prop.clone());
-                    }
-                    for link in &indexed.ext.links {
-                        links.insert(link.id.0.clone(), link.target.0.clone());
-                    }
-                }
-            }
-        }
-
-        Some(EffectiveTarget {
-            entity_artifact_id: leaf.artifact_id.clone(),
-            entity_version: leaf.version.clone(),
-            immutable,
-            immutable_after_create_props,
-            properties,
-            lifecycle_props,
-            links,
-            unit_deps,
-            default_id_field: primary_key_field
-                .or(fallback_key_field)
-                .unwrap_or_else(|| "id".to_owned()),
-        })
-    }
-
-    fn property_uses_ucum(&self, prop: &Property) -> bool {
-        let mut current = &prop.property_type;
-        for _ in 0..MAX_REF_DEPTH {
-            let PropertyType::Ref { name, .. } = current else {
-                break;
-            };
-            if let Some(def) = self.property_types.get(name.as_str()) {
-                current = &def.property_type;
-            } else {
-                break;
-            }
-        }
-        matches!(
-            current,
-            PropertyType::Decimal { unit, per_unit, .. }
-                if unit.as_ref().is_some_and(|u| u.system == UnitSystem::Ucum)
-                    || per_unit.as_ref().is_some_and(|u| u.system == UnitSystem::Ucum)
-        )
-    }
-
-    fn property_schema(&self, prop: &Property) -> Value {
-        let mut nullable = prop.constraints.nullable;
-        let mut current = &prop.property_type;
-        for _ in 0..MAX_REF_DEPTH {
-            let PropertyType::Ref { name, .. } = current else {
-                break;
-            };
-            if let Some(def) = self.property_types.get(name.as_str()) {
-                nullable |= def.constraints.nullable;
-                current = &def.property_type;
-            } else {
-                break;
-            }
-        }
-        let type_val = |kind: &str| {
-            if nullable {
-                json!([kind, "null"])
-            } else {
-                Value::String(kind.to_owned())
-            }
-        };
-        match current {
-            PropertyType::Text { .. }
-            | PropertyType::Timestamp { .. }
-            | PropertyType::Date {}
-            | PropertyType::Duration {} => json!({ "type": type_val("string") }),
-            PropertyType::Integer { .. } => json!({ "type": type_val("integer") }),
-            PropertyType::Boolean {} => json!({ "type": type_val("boolean") }),
-            PropertyType::Enum { values } => {
-                let enum_vals: Vec<Value> = values
-                    .iter()
-                    .map(|v| Value::String(v.value.clone()))
-                    .collect();
-                json!({ "type": type_val("string"), "enum": enum_vals })
-            }
-            PropertyType::Decimal { .. } => {
-                let mut map = Map::new();
-                map.insert("type".to_owned(), type_val("number"));
-                if let Ok(norn_type) = serde_json::to_value(current) {
-                    map.insert("nornType".to_owned(), norn_type);
-                }
-                Value::Object(map)
-            }
-            PropertyType::Ref { name, .. } => {
-                if matches!(name.as_str(), "core.quantity" | "core.money_amount") {
-                    json!({
-                        "type": type_val("number"),
-                        "nornType": { "kind": "decimal", "scale": 6 }
-                    })
-                } else {
-                    json!({ "type": type_val("string") })
-                }
-            }
-            PropertyType::DecimalBinding { .. } => json!({ "type": type_val("number") }),
-            PropertyType::Record { .. } | PropertyType::JsonExt { .. } => json!({
-                "type": ["null", "boolean", "number", "string", "array", "object"]
-            }),
-        }
-    }
-}
-
-struct EffectiveTarget {
-    entity_artifact_id: String,
-    entity_version: String,
-    immutable: bool,
-    immutable_after_create_props: BTreeSet<String>,
-    properties: BTreeMap<String, Property>,
-    lifecycle_props: BTreeSet<String>,
-    links: BTreeMap<String, String>,
-    unit_deps: BTreeSet<(String, String)>,
-    default_id_field: String,
+fn seed_transition_action_id(
+    object_type: &str,
+    id_field: &str,
+    lifecycle: &str,
+    transition: &str,
+) -> String {
+    let encoded =
+        serde_json::to_string(&("transition", object_type, id_field, lifecycle, transition))
+            .unwrap_or_default();
+    let digest = sha256_hex(encoded.as_bytes());
+    let suffix = digest.get(..12).unwrap_or(&digest);
+    format!("{SEED_NAMESPACE}.t_{suffix}")
 }
 
 fn has_key<T: Ord + std::borrow::Borrow<str>>(set: &BTreeSet<T>, key: &str) -> bool {
@@ -454,6 +132,7 @@ struct SeedActionParts {
     required: Vec<Value>,
     slice: Vec<Value>,
     create_links: Vec<Value>,
+    preconditions: Vec<String>,
     resolved_targets: Vec<String>,
     write_mode: SeedWriteMode,
     unit_deps: Vec<(String, String)>,
@@ -474,7 +153,7 @@ fn collect_seed_parts(
     let mut has_included_immutable_after_create = false;
     let mut has_included_ucum = false;
     for (prop_id, prop) in &effective.properties {
-        if has_key(&effective.lifecycle_props, prop_id)
+        if effective.lifecycles.contains_key(prop_id.as_str())
             || prop.computed.is_some()
             || prop.protected
             || matches!(
@@ -534,6 +213,15 @@ fn collect_seed_parts(
         resolved_targets.push(target_type);
     }
 
+    let has_reverses_link = key.links.iter().any(|(name, _)| name == "reverses");
+    let mut preconditions = Vec::new();
+    if effective.is_reversible_event()
+        && input_props.contains_key("is_reversal")
+        && !has_reverses_link
+    {
+        preconditions.push("input.is_reversal == false".to_owned());
+    }
+
     let write_mode =
         if effective.immutable || has_included_immutable_after_create || !create_links.is_empty() {
             SeedWriteMode::CreateOnly
@@ -552,6 +240,7 @@ fn collect_seed_parts(
         required,
         slice,
         create_links,
+        preconditions,
         resolved_targets,
         write_mode,
         unit_deps,
@@ -560,14 +249,14 @@ fn collect_seed_parts(
 
 fn seed_action_dependencies(
     index: &EntityIndex,
-    effective: EffectiveTarget,
+    effective: &EffectiveTarget,
     resolved_targets: &[String],
     unit_deps: Vec<(String, String)>,
 ) -> Vec<Value> {
     let mut dep_keys: BTreeSet<(String, String, &str)> = BTreeSet::new();
     dep_keys.insert((
-        effective.entity_artifact_id,
-        effective.entity_version,
+        effective.entity_artifact_id.clone(),
+        effective.entity_version.clone(),
         "entity",
     ));
     for target_type in resolved_targets {
@@ -591,14 +280,35 @@ fn seed_action_dependencies(
     dep_keys
         .into_iter()
         .map(|(artifact_id, version, kind)| {
-            json!({
-                "artifactId": artifact_id,
-                "version": version,
-                "kind": kind,
-                "required": true,
-            })
+            json!({ "artifactId": artifact_id, "version": version, "kind": kind, "required": true })
         })
         .collect()
+}
+
+fn wrap_seed_envelope(
+    org: &str,
+    env: &str,
+    action_id: &str,
+    title: String,
+    dependencies: Vec<Value>,
+    payload: Value,
+) -> Result<Box<RawValue>, String> {
+    let mut envelope = json!({
+        "irVersion": "0.1",
+        "artifactId": format!("{action_id}.action"),
+        "kind": "action",
+        "namespace": SEED_NAMESPACE,
+        "version": SEED_VERSION,
+        "lifecycle": "draft",
+        "scope": { "orgId": org, "environmentId": env },
+        "provenance": { "source": "system" },
+    });
+    if let Some(obj) = envelope.as_object_mut() {
+        obj.insert("name".to_owned(), Value::String(title));
+        obj.insert("dependencies".to_owned(), Value::Array(dependencies));
+        obj.insert("payload".to_owned(), payload);
+    }
+    to_raw_value(&envelope)
 }
 
 fn build_seed_action(
@@ -606,11 +316,11 @@ fn build_seed_action(
     env: &str,
     index: &EntityIndex,
     key: &SeedTargetKey,
-    effective: EffectiveTarget,
+    effective: &EffectiveTarget,
     slice_types: &mut BTreeSet<String>,
 ) -> Result<(String, Box<RawValue>), String> {
     let action_id = seed_action_id(key);
-    let parts = collect_seed_parts(index, key, &effective, slice_types)?;
+    let parts = collect_seed_parts(index, key, effective, slice_types)?;
     let mut effect = json!({
         "kind": "upsert_input_object",
         "objectKind": key.object_type,
@@ -630,10 +340,8 @@ fn build_seed_action(
             json!({ "entityKind": key.object_type, "change": "modified" }),
         ],
     };
-
     let mut output_props = Map::new();
     output_props.insert(parts.id_field.clone(), parts.id_schema);
-
     let mut payload = json!({
         "actionId": action_id,
         "title": format!("Seed {}", key.object_type),
@@ -654,10 +362,7 @@ fn build_seed_action(
         },
         "writes": writes,
         "effectProgram": effect,
-        "access": {
-            "artifactId": SEED_POLICY_ARTIFACT_ID,
-            "version": SEED_VERSION,
-        },
+        "access": { "artifactId": SEED_POLICY_ARTIFACT_ID, "version": SEED_VERSION },
     });
     if let Some(obj) = payload.as_object_mut() {
         if !parts.slice.is_empty() {
@@ -666,28 +371,81 @@ fn build_seed_action(
         if !parts.create_links.is_empty() {
             obj.insert("createLinks".to_owned(), Value::Array(parts.create_links));
         }
+        if !parts.preconditions.is_empty() {
+            obj.insert("preconditions".to_owned(), json!(parts.preconditions));
+        }
     }
-
-    let dependencies =
-        seed_action_dependencies(index, effective, &parts.resolved_targets, parts.unit_deps);
-    let envelope = json!({
-        "irVersion": "0.1",
-        "artifactId": format!("{action_id}.action"),
-        "kind": "action",
-        "namespace": SEED_NAMESPACE,
-        "name": format!("Seed {}", key.object_type),
-        "version": SEED_VERSION,
-        "lifecycle": "draft",
-        "scope": { "orgId": org, "environmentId": env },
-        "dependencies": dependencies,
-        "provenance": { "source": "system" },
-        "payload": payload,
-    });
-    Ok((action_id, to_raw_value(&envelope)?))
+    let deps = seed_action_dependencies(index, effective, &parts.resolved_targets, parts.unit_deps);
+    let raw = wrap_seed_envelope(
+        org,
+        env,
+        &action_id,
+        format!("Seed {}", key.object_type),
+        deps,
+        payload,
+    )?;
+    Ok((action_id, raw))
 }
 
-/// Synthesize governed upsert actions and a dedicated `norn_seed` access policy
-/// for all `targets` whose `ObjectType` exists in `base_artifacts` or `app_artifacts`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "transition synthesis requires scope, entity target, id field, and lifecycle edge"
+)]
+fn build_seed_transition_action(
+    org: &str,
+    env: &str,
+    index: &EntityIndex,
+    object_type: &str,
+    id_field: &str,
+    effective: &EffectiveTarget,
+    lifecycle: &str,
+    transition: &str,
+) -> Result<(String, Box<RawValue>), String> {
+    let action_id = seed_transition_action_id(object_type, id_field, lifecycle, transition);
+    let id_schema = effective
+        .properties
+        .get(id_field)
+        .map_or_else(|| json!({ "type": "string" }), |p| index.property_schema(p));
+    let mut id_props = Map::new();
+    id_props.insert(id_field.to_owned(), id_schema);
+    let title = format!("Seed {object_type} {lifecycle}.{transition}");
+    let payload = json!({
+        "actionId": action_id,
+        "title": title,
+        "scopeRequired": ["orgId", "environmentId"],
+        "idempotent": true,
+        "ledgered": true,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [id_field],
+            "properties": id_props,
+        },
+        "outputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [id_field],
+            "properties": id_props,
+        },
+        "writes": [{ "entityKind": object_type, "change": "modified" }],
+        "effectProgram": {
+            "kind": "fire_transition",
+            "objectKind": object_type,
+            "objectIdField": id_field,
+            "entityArtifactId": effective.entity_artifact_id,
+            "entityArtifactVersion": effective.entity_version,
+            "lifecycle": lifecycle,
+            "transition": transition,
+        },
+        "access": { "artifactId": SEED_POLICY_ARTIFACT_ID, "version": SEED_VERSION },
+    });
+    let deps = seed_action_dependencies(index, effective, &[], Vec::new());
+    let raw = wrap_seed_envelope(org, env, &action_id, title, deps, payload)?;
+    Ok((action_id, raw))
+}
+
+/// Synthesize governed upsert actions, transition actions, and a dedicated `norn_seed`
+/// access policy for all `targets` whose `ObjectType` exists in `base_artifacts` or `app_artifacts`.
 pub(crate) fn synthesize_seed_artifacts(
     org: &str,
     env: &str,
@@ -700,6 +458,7 @@ pub(crate) fn synthesize_seed_artifacts(
     }
     let index = EntityIndex::from_raw_artifacts(base_artifacts.iter().chain(app_artifacts.iter()));
     let mut actions = Vec::new();
+    let mut seen_actions: BTreeSet<String> = BTreeSet::new();
     let mut actions_by_type: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut slice_types: BTreeSet<String> = BTreeSet::new();
 
@@ -707,13 +466,52 @@ pub(crate) fn synthesize_seed_artifacts(
         let Some(effective) = index.effective_target(&key.object_type) else {
             continue;
         };
-        let (action_id, raw) =
-            build_seed_action(org, env, &index, key, effective, &mut slice_types)?;
-        actions.push(raw);
-        actions_by_type
-            .entry(key.object_type.clone())
-            .or_default()
-            .push(action_id);
+        let upsert_id = seed_action_id(key);
+        if seen_actions.insert(upsert_id) {
+            let (action_id, raw) =
+                build_seed_action(org, env, &index, key, &effective, &mut slice_types)?;
+            actions.push(raw);
+            actions_by_type
+                .entry(key.object_type.clone())
+                .or_default()
+                .push(action_id);
+        }
+        let id_field = key
+            .id_field
+            .as_deref()
+            .unwrap_or(effective.default_id_field.as_str());
+        for (prop, lc) in &effective.lifecycles {
+            let Some(target_state) = key.string_values.get(prop) else {
+                continue;
+            };
+            let hops = find_transition_path(
+                &key.object_type,
+                lc,
+                effective.lifecycle_default_state(prop),
+                target_state,
+            )?;
+            for tr_id in hops {
+                let tr_action_id =
+                    seed_transition_action_id(&key.object_type, id_field, prop, &tr_id);
+                if seen_actions.insert(tr_action_id) {
+                    let (aid, raw) = build_seed_transition_action(
+                        org,
+                        env,
+                        &index,
+                        &key.object_type,
+                        id_field,
+                        &effective,
+                        prop,
+                        &tr_id,
+                    )?;
+                    actions.push(raw);
+                    actions_by_type
+                        .entry(key.object_type.clone())
+                        .or_default()
+                        .push(aid);
+                }
+            }
+        }
     }
 
     if actions.is_empty() {
@@ -765,6 +563,13 @@ fn to_raw_value(value: &Value) -> Result<Box<RawValue>, String> {
     RawValue::from_string(text).map_err(|err| err.to_string())
 }
 
+struct PreparedSeed {
+    id_field: String,
+    lifecycle_props: BTreeSet<String>,
+    transition_action_ids: Vec<String>,
+    default_is_reversal: Option<bool>,
+}
+
 /// Execute one `"op": "seed"` step through the cell's governed action gate.
 pub(super) fn run_seed_step(
     cell: &ScenarioCell,
@@ -775,11 +580,11 @@ pub(super) fn run_seed_step(
     let sq = step_scope_query(scenario, &step.scope);
     let key = step.target_key();
     let action_id = seed_action_id(&key);
-    let id_field = match prepare_seed_call(cell, scenario, &sq, step, &action_id) {
-        Ok(field) => field,
+    let prepared = match prepare_seed_call(cell, scenario, &sq, step, &action_id)? {
+        Ok(prepared) => prepared,
         Err(refusal) => return Ok(check_action_result(Err(refusal), &step.expect)),
     };
-    let input = build_seed_input(step, &id_field)?;
+    let (input, id_value) = build_seed_input(step, &prepared)?;
     let idem_key = step
         .idempotency_key
         .clone()
@@ -791,7 +596,21 @@ pub(super) fn run_seed_step(
         version: None,
     };
     let actor = LocalActor::new(SEED_ROLE, vec![SEED_ROLE.to_owned()]);
-    let outcome = cell.call_action(&query, Some(&actor), &action_id, &body);
+    let mut outcome = cell.call_action(&query, Some(&actor), &action_id, &body);
+    if !prepared.transition_action_ids.is_empty() && outcome.is_ok() {
+        for (hop_idx, tr_action_id) in prepared.transition_action_ids.iter().enumerate() {
+            let mut tr_input = RuntimeObject::new();
+            tr_input.insert(prepared.id_field.clone(), id_value.clone());
+            let tr_body = encode_action_body(
+                &RuntimeValue::Object(tr_input),
+                &format!("{idem_key}:tr:{hop_idx}"),
+            )?;
+            outcome = cell.call_action(&query, Some(&actor), tr_action_id, &tr_body);
+            if outcome.is_err() {
+                break;
+            }
+        }
+    }
     Ok(check_action_result(outcome, &step.expect))
 }
 
@@ -801,39 +620,83 @@ fn prepare_seed_call(
     sq: &norn_api::scope::ScopeQuery,
     step: &SeedStep,
     action_id: &str,
-) -> Result<String, norn_api::refusal::Refusal> {
+) -> Result<Result<PreparedSeed, norn_api::refusal::Refusal>, String> {
     let owner = LocalActor::owner(SEED_OWNER_ACTOR);
     let defs_query = DefinitionsQuery {
         org_id: sq.org_id.clone(),
         environment_id: sq.environment_id.clone(),
         version: None,
     };
-    let defs = cell.get_defs(&defs_query, Some(&owner))?;
-    let expected_artifact_id = format!("{action_id}.action");
-    let mut installed = false;
+    let defs = match cell.get_defs(&defs_query, Some(&owner)) {
+        Ok(defs) => defs,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     let index = EntityIndex::from_raw_artifacts(defs.artifacts.iter());
+    let effective = index.effective_target(&step.object_type);
     let id_field = step.id_field.clone().unwrap_or_else(|| {
-        index
-            .effective_target(&step.object_type)
-            .map_or_else(|| "id".to_owned(), |target| target.default_id_field)
+        effective
+            .as_ref()
+            .map_or_else(|| "id".to_owned(), |target| target.default_id_field.clone())
     });
-    for raw in &defs.artifacts {
-        if serde_json::from_str::<Value>(raw.get())
-            .ok()
-            .and_then(|v| {
+    let mut lifecycle_props = BTreeSet::new();
+    let mut transition_action_ids = Vec::new();
+    let mut default_is_reversal = None;
+    if let Some(target) = &effective {
+        for (prop, lc) in &target.lifecycles {
+            lifecycle_props.insert(prop.clone());
+            let Some(val) = step.values.get(prop) else {
+                continue;
+            };
+            let target_state = val.as_str().ok_or_else(|| {
+                format!(
+                    "seed step for `{}`: lifecycle property `{prop}` must be a string",
+                    step.object_type
+                )
+            })?;
+            let hops = find_transition_path(
+                &step.object_type,
+                lc,
+                target.lifecycle_default_state(prop),
+                target_state,
+            )?;
+            for tr_id in hops {
+                transition_action_ids.push(seed_transition_action_id(
+                    &step.object_type,
+                    &id_field,
+                    prop,
+                    &tr_id,
+                ));
+            }
+        }
+        if target.is_reversible_event() && target.properties.contains_key("is_reversal") {
+            let has_reverses = step.links.iter().any(|l| l.link == "reverses");
+            default_is_reversal = Some(has_reverses);
+        }
+    }
+    let mut needed: BTreeSet<String> = transition_action_ids
+        .iter()
+        .map(|id| format!("{id}.action"))
+        .collect();
+    needed.insert(format!("{action_id}.action"));
+    let installed: BTreeSet<String> = defs
+        .artifacts
+        .iter()
+        .filter_map(|raw| {
+            serde_json::from_str::<Value>(raw.get()).ok().and_then(|v| {
                 v.get("artifactId")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
             })
-            .as_deref()
-            == Some(expected_artifact_id.as_str())
-        {
-            installed = true;
-            break;
-        }
-    }
-    if installed {
-        return Ok(id_field);
+        })
+        .collect();
+    let prepared = PreparedSeed {
+        id_field,
+        lifecycle_props,
+        transition_action_ids,
+        default_is_reversal,
+    };
+    if needed.is_subset(&installed) {
+        return Ok(Ok(prepared));
     }
     let base_ids: BTreeSet<&str> = defs.base_artifact_ids.iter().map(String::as_str).collect();
     let mut base_artifacts = Vec::new();
@@ -858,18 +721,31 @@ fn prepare_seed_call(
         &base_artifacts,
         &app_artifacts,
         &targets,
-    )
-    .map_err(norn_api::refusal::Refusal::host)?;
+    )?;
     if !synthesized.is_empty() {
         app_artifacts.extend(synthesized);
         let body = encode_definitions_change_body(&app_artifacts, Some(defs.version));
-        cell.apply_definitions(sq, Some(&owner), &body)?;
+        if let Err(refusal) = cell.apply_definitions(sq, Some(&owner), &body) {
+            return Ok(Err(refusal));
+        }
     }
-    Ok(id_field)
+    Ok(Ok(prepared))
 }
 
-fn build_seed_input(step: &SeedStep, id_field: &str) -> Result<RuntimeValue, String> {
+fn build_seed_input(
+    step: &SeedStep,
+    prepared: &PreparedSeed,
+) -> Result<(RuntimeValue, RuntimeValue), String> {
+    let id_field = &prepared.id_field;
     let mut input = step.values.clone();
+    for prop in &prepared.lifecycle_props {
+        input.remove(prop);
+    }
+    if let Some(rev) = prepared.default_is_reversal {
+        input
+            .entry("is_reversal".to_owned())
+            .or_insert(RuntimeValue::Bool(rev));
+    }
     if let Some(id) = &step.id {
         if let Some(existing) = input.get(id_field) {
             if existing.as_str() != Some(id.as_str()) {
@@ -878,7 +754,7 @@ fn build_seed_input(step: &SeedStep, id_field: &str) -> Result<RuntimeValue, Str
                 ));
             }
         } else {
-            input.insert(id_field.to_owned(), RuntimeValue::String(id.clone()));
+            input.insert(id_field.clone(), RuntimeValue::String(id.clone()));
         }
     } else if !input.contains_key(id_field) {
         return Err(format!(
@@ -886,13 +762,17 @@ fn build_seed_input(step: &SeedStep, id_field: &str) -> Result<RuntimeValue, Str
             step.object_type
         ));
     }
+    let id_value = input
+        .get(id_field)
+        .cloned()
+        .ok_or_else(|| format!("seed step missing `{id_field}`"))?;
     for (idx, link) in step.links.iter().enumerate() {
         input.insert(
             format!("norn_seed_link_{idx}"),
             RuntimeValue::String(link.target_id.clone()),
         );
     }
-    Ok(RuntimeValue::Object(input))
+    Ok((RuntimeValue::Object(input), id_value))
 }
 
 #[rustfmt::skip]
@@ -922,7 +802,7 @@ mod tests {
             ("demo.Child", Some("owner"), true, true, d_child, Some("demo.Party")),
             ("demo.Plain", Some("missing"), false, false, &[][..], None),
         ] {
-            let key = SeedTargetKey { object_type: ty.to_owned(), id_field: None, links: lnk.into_iter().map(|l| (l.to_owned(), None)).collect() };
+            let key = SeedTargetKey { object_type: ty.to_owned(), id_field: None, links: lnk.into_iter().map(|l| (l.to_owned(), None)).collect(), string_values: BTreeMap::new() };
             let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[key]);
             assert_eq!(res.is_ok(), ok, "{ty}");
             if let Ok(synth) = res {
@@ -938,6 +818,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn seed_synthesis_lifecycle_and_reversible_event() {
+        let p_ord = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Order","properties":[{"id":"id","type":{"kind":"text"}},{"id":"status","type":{"kind":"enum","values":[{"value":"draft"},{"value":"approved"},{"value":"fulfilled"},{"value":"orphan"}]},"default":"draft"}],"identity":[{"name":"primary","properties":["id"]}],"lifecycles":[{"property":"status","initial":["draft"],"transitions":[{"id":"approve","from":["draft"],"to":"approved"},{"id":"fulfill","from":["approved"],"to":"fulfilled"}]}]}}"#;
+        let p_rev = r#"{"entityVersion":"2.0","interface":{"name":"core.ReversibleEvent","properties":[{"id":"is_reversal","type":{"kind":"boolean"}}],"links":[{"id":"reverses","target":"core.ReversibleEvent","cardinality":{"to":"one","from":"many","required":false}}]}}"#;
+        let p_evt = r#"{"entityVersion":"2.0","objectType":{"name":"demo.Evt","immutable":true,"implements":["core.ReversibleEvent"],"properties":[{"id":"id","type":{"kind":"text"}}],"identity":[{"name":"primary","properties":["id"]}]}}"#;
+        let arts = vec![ent("demo.Order.entity", "[]", p_ord), ent("core.ReversibleEvent.interface", "[]", p_rev), ent("demo.Evt.entity", "[]", p_evt)];
+        let mk = |ty: &str, links: Vec<(&str, Option<&str>)>, st: Option<&str>| SeedTargetKey { object_type: ty.into(), id_field: None, links: links.into_iter().map(|(l, t)| (l.into(), t.map(str::to_owned))).collect(), string_values: st.map_or_default(|s| BTreeMap::from([("status".into(), s.into())])) };
+        for (st, want) in [(Some("draft"), Ok(Vec::<&str>::new())), (Some("fulfilled"), Ok(vec!["approve", "fulfill"])), (Some("orphan"), Err("orphan"))] {
+            let res = synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Order", vec![], st)]);
+            match want {
+                Ok(hops) => assert_eq!(res.expect("ok")[1..=hops.len()].iter().map(|r| serde_json::from_str::<Value>(r.get()).expect("tr")["payload"]["effectProgram"]["transition"].as_str().expect("t").to_owned()).collect::<Vec<_>>(), hops),
+                Err(sub) => assert!(matches!(res, Err(ref msg) if msg.contains(sub))),
+            }
+        }
+        let act = |links| serde_json::from_str::<Value>(synthesize_seed_artifacts("org", "dev", &arts, &[], &[mk("demo.Evt", links, None)]).expect("evt")[0].get()).expect("a");
+        assert_eq!(act(vec![])["payload"]["preconditions"], json!(["input.is_reversal == false"]));
+        let a1 = act(vec![("reverses", None)]);
+        assert!(a1["payload"].get("preconditions").is_none() && a1["payload"]["createLinks"][0]["link"] == "reverses");
     }
 
     #[test]

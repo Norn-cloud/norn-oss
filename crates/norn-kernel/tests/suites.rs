@@ -73,6 +73,9 @@ mod result_reconciliation;
 #[path = "snapshot_observe.rs"]
 mod snapshot_observe;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "stateright_ifc_migration.rs"]
+mod stateright_ifc_migration;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "stateright_timer_overlay.rs"]
 mod stateright_timer_overlay;
 #[path = "support.rs"]

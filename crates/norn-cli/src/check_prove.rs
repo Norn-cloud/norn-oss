@@ -6,11 +6,12 @@
 //! upgrade laws to `CheckedProof` / `Grade::Proved` without ever mutating
 //! `CheckReceipt` or `receiptSha256`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_api::kernel_set::proof;
 use norn_ir::verification::translation::TranslationStatus;
-use norn_ir::{ArtifactEnvelope, PropertyTypeName};
+use norn_ir::{ArtifactEnvelope, ExtensionNamespace, PropertyTypeName};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::explain_support::LawHonestyEntry;
@@ -80,44 +81,67 @@ fn load_with_z3(
     let report: Value = serde_json::from_str(report_json).ok()?;
     let admitted = report.get("admitted").and_then(Value::as_bool) == Some(true);
     let envelopes: Vec<ArtifactEnvelope> = serde_json::from_str(artifacts_json).ok()?;
-    let (base, base_json, registry) = parse_context_parts(context_json)?;
+    let parsed = parse_context_parts(context_json)?;
+    let tenant = parsed.tenant.as_ref().map(|layer| proof::TenantLayer {
+        tenant_id: &layer.tenant_id,
+        namespace: &layer.namespace,
+    });
 
     let mut solver = Z3AgreementSolver;
     let mut proof_report = if admitted {
-        proof::prove_admitted_artifact_set(&envelopes, &base, &registry, Some(&mut solver))
+        proof::prove_artifact_set_with_tenant(
+            &envelopes,
+            &parsed.base,
+            &parsed.registry,
+            tenant,
+            Some(&mut solver),
+        )
     } else {
         proof::ProofReport::default()
     };
 
+    let mut conditional_notes: BTreeMap<(String, String), String> = BTreeMap::new();
     if admitted {
         upgrade_translation_proofs_with_z3(
             artifacts_json,
-            &base_json,
-            &registry,
+            &parsed.base_json,
+            &parsed.registry,
+            tenant,
             &envelopes,
             &mut proof_report,
+            &mut conditional_notes,
         );
     }
 
     let honesty_entries: Vec<LawHonestyEntry> =
         proof::classify_law_honesty_with_evidence(&envelopes, &proof_report.laws)
             .into_iter()
-            .map(|entry| LawHonestyEntry {
-                artifact_id: entry.artifact_id,
-                law_id: entry.law_id,
-                enforcement: entry.enforcement.as_str().to_owned(),
-                proof: entry.proof.as_str().to_owned(),
-                evidence_digest: entry.evidence_digest,
-                reason: entry.reason,
-                grade: None,
+            .map(|entry| {
+                let note =
+                    conditional_notes.remove(&(entry.artifact_id.clone(), entry.law_id.clone()));
+                let reason = match (entry.reason, note) {
+                    (Some(existing), Some(extra)) => Some(format!("{existing}; {extra}")),
+                    (Some(existing), None) => Some(existing),
+                    (None, Some(extra)) => Some(extra),
+                    (None, None) => None,
+                };
+                LawHonestyEntry {
+                    artifact_id: entry.artifact_id,
+                    law_id: entry.law_id,
+                    enforcement: entry.enforcement.as_str().to_owned(),
+                    proof: entry.proof.as_str().to_owned(),
+                    evidence_digest: entry.evidence_digest,
+                    reason,
+                    grade: None,
+                }
             })
             .collect();
 
     let grades_sidecar = build_sidecar_with_solver(
         &report,
         &envelopes,
-        &base,
-        &registry,
+        &parsed.base,
+        &parsed.registry,
         &proof_report.evidence,
         admitted,
         &mut solver,
@@ -126,9 +150,21 @@ fn load_with_z3(
     Some((grades_sidecar, Some(honesty_entries)))
 }
 
-fn parse_context_parts(
-    context_json: &str,
-) -> Option<(Vec<ArtifactEnvelope>, String, BTreeSet<PropertyTypeName>)> {
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OwnedTenantLayer {
+    tenant_id: String,
+    namespace: ExtensionNamespace,
+}
+
+struct ParsedContext {
+    base: Vec<ArtifactEnvelope>,
+    base_json: String,
+    registry: BTreeSet<PropertyTypeName>,
+    tenant: Option<OwnedTenantLayer>,
+}
+
+fn parse_context_parts(context_json: &str) -> Option<ParsedContext> {
     let context: Value = serde_json::from_str(context_json).ok()?;
     let base_value = context
         .get("base")
@@ -141,17 +177,30 @@ fn parse_context_parts(
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
-    Some((base, base_json, registry))
+    let tenant = match context.get("tenant") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(serde_json::from_value::<OwnedTenantLayer>(value.clone()).ok()?),
+    };
+    Some(ParsedContext {
+        base,
+        base_json,
+        registry,
+        tenant,
+    })
 }
 
 fn upgrade_translation_proofs_with_z3(
     artifacts_json: &str,
     base_json: &str,
     registry: &BTreeSet<PropertyTypeName>,
+    tenant: Option<proof::TenantLayer<'_>>,
     envelopes: &[ArtifactEnvelope],
     proof_report: &mut proof::ProofReport,
+    conditional_notes: &mut BTreeMap<(String, String), String>,
 ) {
-    let Ok(batch) = proof::translation_with_diagnostics(artifacts_json, base_json, registry) else {
+    let Ok(batch) =
+        proof::translation_with_tenant_diagnostics(artifacts_json, base_json, registry, tenant)
+    else {
         return;
     };
     let challenge_sha = batch.challenge.sha256().to_owned();
@@ -163,15 +212,25 @@ fn upgrade_translation_proofs_with_z3(
             crate::verify::answer_smt(&queries.preservation),
             crate::verify::answer_smt(&queries.non_vacuity),
         );
-        if matches!(status, TranslationStatus::ProvedUnderAssumptions { .. })
+        if let TranslationStatus::ProvedUnderAssumptions { assumptions, .. } = status
             && let Some(law_id) = law_id_for_artifact(envelopes, &law_artifact_id)
         {
-            proof_report.record_law_proof(
-                &law_artifact_id,
-                &law_id,
-                proof::LawProofStatus::CheckedProof,
-                Some(challenge_sha.clone()),
-            );
+            if assumptions.is_empty() {
+                proof_report.record_law_proof(
+                    &law_artifact_id,
+                    &law_id,
+                    proof::LawProofStatus::CheckedProof,
+                    Some(challenge_sha.clone()),
+                );
+            } else {
+                conditional_notes.insert(
+                    (law_artifact_id, law_id),
+                    format!(
+                        "translation goal discharged conditionally under {} unverified assumption(s) (challenge {challenge_sha}); not promoted to unconditional CheckedProof",
+                        assumptions.len(),
+                    ),
+                );
+            }
         }
     }
 }
@@ -209,4 +268,18 @@ fn build_sidecar_with_solver(
     let grading =
         proof::grade_rules_with_solver(envelopes, base, registry, evidence, admitted, Some(solver));
     proof::sidecar(&grading, receipt, &pins).ok()
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "context parser unit test")]
+mod tests {
+    #[test]
+    fn parse_context_parts_preserves_tenant_and_rejects_malformed() {
+        let cases = [(r#"{"base":[],"registry":[],"tenant":{"tenantId":"t_demo","namespace":"acme"}}"#, Some(Some(("t_demo", "acme")))), ("null", Some(None)), (r#"{"tenant":123}"#, None)];
+        for (raw, expected) in cases {
+            let got = super::parse_context_parts(raw).map(|c| c.tenant.map(|t| (t.tenant_id, t.namespace)));
+            assert_eq!(got.as_ref().map(|o| o.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))), expected);
+        }
+    }
 }

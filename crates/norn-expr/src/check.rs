@@ -832,7 +832,7 @@ pub(crate) fn with_bounded_ast<T>(
 /// authorization. Callers must enforce both caps before evaluating the
 /// expression. Aliases of the same value may be assigned separate bounds;
 /// this conservatively counts their overlapping reads independently.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RootCostBounds {
     /// Maximum canonical JSON bytes of this root, including all descendants.
     pub max_canonical_bytes: u64,
@@ -846,18 +846,31 @@ pub(crate) fn check_typed_expression_in(
     env: &ZenTypeEnv,
     expected: &Type,
     limits: &ResourceLimitProfile,
+    root_bounds: Option<&BTreeMap<String, RootCostBounds>>,
     tzdb: &crate::temporal::TzdbBundle,
 ) -> Result<CheckedExpression, Vec<Diagnostic>> {
-    check_expression_with_sources_and_root_bounds(expr, env, expected, limits, None, true, tzdb)
-        .map(|(checked, _)| checked)
+    check_expression_with_sources_and_root_bounds(
+        expr,
+        env,
+        expected,
+        limits,
+        root_bounds,
+        true,
+        tzdb,
+    )
+    .map(|(checked, _)| checked)
 }
 
 /// VAL-EXACT-1: select the exact runtime only for declared reads/results or an explicit site.
-pub(crate) fn requires_exact_profile(expr: &Expression, env: &ZenTypeEnv, expected: &Type) -> bool {
+pub(crate) fn requires_exact_profile(
+    expr: &Expression,
+    env: &ZenTypeEnv,
+    expected: &Type,
+    limits: &ResourceLimitProfile,
+) -> bool {
     if expected_exact_type(expected, env) {
         return true;
     }
-    let limits = ResourceLimitProfile::norn_limits_v1();
     IntelliSense::new().with_ast(expr.source(), false, |ast, metadata| {
         let span = |node: &Node<'_>| metadata.get(&address(node)).map_or((0, 0), |m| m.span);
         if !bounds::structure(ast, expr.source(), &StructuralLimits::NORN_EXPR_4, limits.slice.max_relation_depth, span).is_empty() { return true; }

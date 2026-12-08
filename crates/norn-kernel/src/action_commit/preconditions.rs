@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_expr::{TurnFuel, Value as ExprValue};
-use norn_ir::{ActionRoot, AggregateFunction, ObjectTypeName, SliceDeclaration};
+use norn_ir::{
+    ActionRoot, AggregateFunction, ObjectTypeName, ResourceLimitProfile, SliceDeclaration,
+};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject};
 use crate::decision_commit::TypeCatalog;
@@ -308,47 +310,71 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
     enforce_precondition_reveal_clearance(ctx)?;
     let catalog = ctx.catalog;
     let action = ctx.action;
+    if action.preconditions.is_empty() {
+        return Ok(Vec::new());
+    }
     let input = ctx.input;
     let slice = ctx.slice;
     let aggregates = (!action.aggregates.is_empty()).then_some(&slice.aggregates);
+    let first_precondition = || {
+        action
+            .preconditions
+            .first()
+            .map_or_else(String::new, |expression| expression.as_str().to_owned())
+    };
     let context =
         action_expression_context(input, &slice.values, aggregates).map_err(|reason| {
-            ActionRefusal::PreconditionFailed {
-                precondition: action
-                    .preconditions
-                    .first()
-                    .map_or_else(String::new, |expression| expression.as_str().to_owned()),
-                reason: Some(reason),
+            ActionRefusal::PreconditionEvaluationError {
+                precondition: first_precondition(),
+                reason,
             }
         })?;
     let catalog_env = catalog
         .action_catalog_environment(action)
-        .map_err(|reason| ActionRefusal::PreconditionFailed {
-            precondition: String::new(),
-            reason: Some(reason),
+        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
+            precondition: first_precondition(),
+            reason,
         })?;
     let env = catalog
         .action_environment(action, Environment::Precondition, catalog_env.as_deref())
-        .map_err(|reason| ActionRefusal::PreconditionFailed {
-            precondition: String::new(),
-            reason: Some(reason),
+        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
+            precondition: first_precondition(),
+            reason,
         })?;
+    let base_limits = ResourceLimitProfile::norn_limits_v1();
+    let limits = if action.slice.is_empty() && action.aggregates.is_empty() {
+        norn_expr::action_input_expression_limits(&base_limits)
+    } else {
+        base_limits.clone()
+    };
+    let root_bounds = norn_expr::action_expression_root_bounds(&env, &base_limits);
     let mut outcomes = Vec::with_capacity(action.preconditions.len());
     for (index, precondition) in action.preconditions.iter().enumerate() {
         let source = precondition.as_str();
-        let refusal = |reason| ActionRefusal::PreconditionFailed {
+        let eval_error = |reason: String| ActionRefusal::PreconditionEvaluationError {
             precondition: source.to_owned(),
             reason,
         };
-        let expression = catalog
-            .compiled_expression(source)
-            .map_err(|error| refusal(Some(error)))?;
+        let expression = catalog.compiled_expression(source).map_err(&eval_error)?;
         let attempt = remaining_fuel.spend(|budget| {
-            expression.evaluate_admitted_metered(&context, budget, &env, &norn_expr::Type::Bool)
+            expression.evaluate_admitted_metered_with_bounds(
+                &context,
+                budget,
+                &env,
+                &norn_expr::Type::Bool,
+                &limits,
+                &root_bounds,
+            )
         });
-        let evaluated = attempt
-            .result
-            .map_err(|error| refusal(Some(error.to_string())))?;
+        let evaluated = attempt.result.map_err(|error| {
+            if matches!(error, norn_expr::ExprError::BudgetExhausted { .. }) {
+                ActionRefusal::ExpressionBudgetExceeded {
+                    limit: remaining_fuel.limit(),
+                }
+            } else {
+                eval_error(error.to_string())
+            }
+        })?;
         if let (Some(observer), ExprValue::Bool(satisfied)) = (catalog.observer, evaluated.value())
         {
             observer.precondition(index, *satisfied);
@@ -360,7 +386,7 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
                         expression: source,
                         satisfied: true,
                     })
-                    .map_err(|error| refusal(Some(error.to_string())))?;
+                    .map_err(|error| eval_error(error.to_string()))?;
                 let overhead = if outcomes.is_empty() { 24 } else { 1 };
                 let next_bytes = (*receipt_evidence_bytes)
                     .saturating_add(encoded.len())
@@ -378,17 +404,151 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
                     satisfied: true,
                 });
             }
-            ExprValue::Bool(false) => return Err(refusal(None)),
+            ExprValue::Bool(false) => {
+                return Err(ActionRefusal::PreconditionFailed {
+                    precondition: source.to_owned(),
+                    reason: None,
+                });
+            }
             ExprValue::Null
             | ExprValue::Number(_)
             | ExprValue::String(_)
             | ExprValue::Array(_)
             | ExprValue::Object(_) => {
-                return Err(refusal(Some(
+                return Err(eval_error(
                     "the expression did not evaluate to a boolean".to_owned(),
-                )));
+                ));
             }
         }
     }
     Ok(outcomes)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    reason = "unit tests construct fixtures with known-valid literals"
+)]
+mod tests {
+    use super::*;
+    use crate::action_commit::types::{ActionAuthzRequest, ActionDenial, ActionRefusal as AR};
+    use crate::cell_host::{
+        CellCommit, CommitError, CommitReceipt, DueTimer, FactKey, FactState, JsonValue, LinkKey,
+        LinkState, Observed, Performed,
+    };
+    use crate::refusal::{Refusable, RefusalCategory as RC};
+    use norn_ir::{Decimal, RuntimeValue};
+    use serde_json::{Value as SV, json};
+    struct StubHost;
+    impl CellHost for StubHost {
+        type Event = ();
+        type Command = ();
+        type Input = ();
+        type Error = std::io::Error;
+        fn load(&self, _: &FactKey) -> Result<FactState, Self::Error> {
+            Ok(FactState::default())
+        }
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, Self::Error> {
+            Ok(LinkState::default())
+        }
+        fn commit(
+            &mut self,
+            _: CellCommit<(), (), ()>,
+        ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+            Err(CommitError::ObservationAuthorization)
+        }
+        fn perform(&mut self) -> Result<Option<Performed<()>>, Self::Error> {
+            Ok(None)
+        }
+        fn observe(&mut self) -> Result<Option<Observed<()>>, Self::Error> {
+            Ok(None)
+        }
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, Self::Error> {
+            Ok(None)
+        }
+        fn publish(&mut self, _: &CommitReceipt) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+    struct AllowAll;
+    impl ActionAuthorizer for AllowAll {
+        fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+            Ok(())
+        }
+    }
+    fn test_action(preconditions: &[&str]) -> ActionRoot {
+        let mut ps: serde_json::Map<String, SV> = (0..10_usize)
+            .map(|i| (format!("f{i}"), json!({"type": "string"})))
+            .collect();
+        let dec = json!({"type": "number", "nornType": {"kind": "decimal", "scale": 4}});
+        ps.insert("leave_days_delta".to_owned(), dec);
+        let req: Vec<_> = ps.keys().cloned().map(SV::String).collect();
+        let v = json!({
+            "actionId": "work.leave.test", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true, "preconditions": preconditions, "writes": [],
+            "inputSchema": {"type": "object", "additionalProperties": false, "properties": ps, "required": req},
+            "outputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        });
+        serde_json::from_value(v).expect("action")
+    }
+    fn test_input(delta: &str) -> JsonObject {
+        let mut m: JsonObject = (0..10_usize)
+            .map(|i| (format!("f{i}"), JsonValue::String(format!("v{i}"))))
+            .collect();
+        let n = RuntimeValue::Number(Decimal::parse(delta).expect("dec"));
+        m.insert("leave_days_delta".to_owned(), n);
+        m
+    }
+    #[test]
+    fn fifteen_conjunct_exact_precondition_succeeds_and_separates_refusals() {
+        let cell = StubHost;
+        let (types, ok_in) = (Vec::new(), test_input("-1.2500"));
+        let catalog = TypeCatalog::new(&types);
+        let slice = LoadedActionSlice {
+            facts: BTreeMap::new(),
+            reference_only: false,
+            values: JsonObject::new(),
+            entry_keys: BTreeMap::new(),
+            entry_list_keys: BTreeMap::new(),
+            link_reads: Vec::new(),
+            precondition_keys: BTreeSet::new(),
+            aggregates: JsonObject::new(),
+            predicate_reads: Vec::new(),
+            parameter_pins: Vec::new(),
+        };
+        let mut ps: Vec<_> = (0..10_usize)
+            .map(|i| format!("input.f{i} == 'v{i}'"))
+            .collect();
+        ps.extend(["x1", "x2", "x3", "x4"].map(|x| format!("input.f0 != '{x}'")));
+        ps.push("input.leave_days_delta < 0".to_owned());
+        let fifteen = ps.join(" and ");
+        let run = |expr: &str, input: &JsonObject, fuel: u64| {
+            let action = test_action(&[expr]);
+            let ctx = PreconditionContext {
+                host: &cell,
+                catalog: &catalog,
+                action: &action,
+                actor: "user:t",
+                authorizer: &AllowAll,
+                input,
+                slice: &slice,
+            };
+            let (mut rem, mut ev) = (TurnFuel::new(fuel), 0_usize);
+            check_action_preconditions(&ctx, &mut rem, &mut ev, 32_768).map_err(Box::new)
+        };
+        let ok = run(&fifteen, &ok_in, 1_000_000).expect("15-conjunct passes");
+        assert!(ok.len() == 1 && ok.first().is_some_and(|o| o.satisfied));
+        let fe = run(&fifteen, &test_input("1.0000"), 1_000_000).expect_err("false");
+        assert!(matches!(*fe, AR::PreconditionFailed { reason: None, .. }));
+        assert_eq!(fe.refusal().category, RC::Precondition);
+        let be = run("input.f0 == 'v0'", &ok_in, 1).expect_err("budget");
+        assert!(matches!(*be, AR::ExpressionBudgetExceeded { limit: 1 }));
+        assert_eq!(be.refusal().category, RC::Limit);
+        for bad in ["1 +", "1 + 1", "date('not-a-date') == date('2026-01-01')"] {
+            let err = run(bad, &ok_in, 1_000_000).expect_err("eval error");
+            assert!(matches!(*err, AR::PreconditionEvaluationError { .. }));
+            assert_eq!(err.code(), "action.precondition_evaluation_error");
+            assert_eq!(err.refusal().category, RC::Invalid);
+        }
+    }
 }

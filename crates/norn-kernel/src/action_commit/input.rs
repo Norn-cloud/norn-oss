@@ -246,12 +246,16 @@ fn evaluate_action_expression(
     remaining_fuel: &mut TurnFuel,
 ) -> Result<RuntimeValue, String> {
     let expression = context.catalog.compiled_expression(source)?;
+    let limits = ResourceLimitProfile::norn_limits_v1();
+    let root_bounds = norn_expr::action_expression_root_bounds(&context.environment, &limits);
     let attempt = remaining_fuel.spend(|budget| {
-        expression.evaluate_admitted_metered(
+        expression.evaluate_admitted_metered_with_bounds(
             &context.value,
             budget,
             &context.environment,
             &norn_expr::Type::Json,
+            &limits,
+            &root_bounds,
         )
     });
     let evaluated = attempt.result.map_err(|error| error.to_string())?;
@@ -717,8 +721,22 @@ pub(super) fn prepare_action_derivation<X>(
     }
     .map_err(&fail)?;
     let expected = action_derivation_destination(eval_env.action, derivation, &env);
-    let attempt = remaining_fuel
-        .spend(|budget| expression.evaluate_admitted_metered(&context, budget, &env, &expected));
+    let base_limits = ResourceLimitProfile::norn_limits_v1();
+    let limits = match eval_env.stage {
+        DerivationStage::PreSlice { .. } => norn_expr::action_input_expression_limits(&base_limits),
+        DerivationStage::PostSlice { .. } => base_limits.clone(),
+    };
+    let root_bounds = norn_expr::action_expression_root_bounds(&env, &base_limits);
+    let attempt = remaining_fuel.spend(|budget| {
+        expression.evaluate_admitted_metered_with_bounds(
+            &context,
+            budget,
+            &env,
+            &expected,
+            &limits,
+            &root_bounds,
+        )
+    });
     let evaluated = attempt.result.map_err(|e| fail(e.to_string()))?;
     let value = expression_value_to_runtime(evaluated.value()).map_err(&fail)?;
     let encoded = norn_ir::canonical::canonical_json_of(&ActionDerivedValueRef {

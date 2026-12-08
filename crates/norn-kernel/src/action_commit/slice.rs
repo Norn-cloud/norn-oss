@@ -416,16 +416,47 @@ fn load_action_slice_parameter<H: CellHost + ?Sized>(
 
 fn link_markings_admitted<H: CellHost + ?Sized>(
     host: &H,
+    catalog: &TypeCatalog<'_>,
     authorizer: &dyn ActionAuthorizer,
     actor: &str,
     key: &crate::cell_host::LinkKey,
 ) -> Result<bool, ActionRefusal<H::Error>> {
-    let Some(link_marks) = host.link_markings(key).map_err(host_failure)? else {
-        return Ok(true);
-    };
-    Ok(link_marks
-        .iter()
-        .all(|marking_id| authorizer.reveals_marking(actor, marking_id)))
+    match host.link_markings(key).map_err(host_failure)? {
+        crate::cell_host::LinkMarkingsLookup::Known(link_marks) => {
+            let mut edge_bits = 0_u64;
+            let mut actor_bits = 0_u64;
+            for (idx, marking_id) in link_marks.iter().enumerate() {
+                let revealed = authorizer.reveals_marking(actor, marking_id);
+                if let Some(bit) = u32::try_from(idx)
+                    .ok()
+                    .and_then(|shift| 1_u64.checked_shl(shift))
+                {
+                    edge_bits |= bit;
+                    if revealed {
+                        actor_bits |= bit;
+                    }
+                } else if !revealed {
+                    return Ok(false);
+                }
+            }
+            Ok(super::ifc_core::link_edge_visible(
+                actor_bits,
+                super::ifc_core::EdgeMarkingsMask::Known(edge_bits),
+                true,
+            ))
+        }
+        crate::cell_host::LinkMarkingsLookup::Unavailable => {
+            if super::reference_proof::catalog_declares_markings(catalog) {
+                Ok(super::ifc_core::link_edge_visible(
+                    0_u64,
+                    super::ifc_core::EdgeMarkingsMask::Unavailable,
+                    true,
+                ))
+            } else {
+                Ok(true)
+            }
+        }
+    }
 }
 
 fn load_action_slice_links<H: CellHost + ?Sized>(
@@ -480,7 +511,7 @@ fn load_action_slice_links<H: CellHost + ?Sized>(
     let mut items = Vec::with_capacity(targets.len());
     let mut item_keys = Vec::with_capacity(targets.len());
     for target in &targets {
-        if !link_markings_admitted(host, authorizer, &call.actor, &target.key)? {
+        if !link_markings_admitted(host, catalog, authorizer, &call.actor, &target.key)? {
             return Err(ActionRefusal::TargetNotFound);
         }
         if !catalog

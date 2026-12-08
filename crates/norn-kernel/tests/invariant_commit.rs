@@ -10,7 +10,7 @@
 //! Shared commit admission for object and interface invariants, governing laws,
 //! and the authorized observed-data path.
 use crate::support::{
-    AllowAction, Cell as CommandCell, closed_schema, commit_links, commit_writes,
+    AllowAction, Cell as CommandCell, add_link, closed_schema, commit_links, commit_writes,
     commit_writes_and_links, create_commit, delete_fact, j, jv, main_turn, new_cell,
     observed_snapshot, put_commit, put_fact, rec as obj, remove_link,
 };
@@ -51,7 +51,23 @@ const SLINE: &str = "linklaw.SpecialLine";
 const OWNER: &str = "linklaw.Owner";
 const TASK: &str = "linklaw.Task";
 type ObsCell = MemoryCell<OE, JsonObject, JsonObject>;
+type ObsPrep = (
+    CellCommit<OE, JsonObject, JsonObject>,
+    ObservationAuthorization,
+);
 type Checked = Result<(), Box<dyn std::error::Error>>;
+macro_rules! viol {
+    ($r:expr) => {{
+        let Err(CE::Law {
+            reason: LEE::Violated(f),
+            ..
+        }) = $r
+        else {
+            panic!("expected law violation")
+        };
+        f
+    }};
+}
 fn fk(ty: &str, k: &str) -> FK {
     FK::new(ty, k)
 }
@@ -60,6 +76,13 @@ fn turn(id: &str) -> DecisionTurn {
 }
 fn cat<'a>(ts: &'a [ObjectTypeDef], ifs: &'a [InterfaceDef]) -> TypeCatalog<'a> {
     TypeCatalog::new(ts).with_interfaces(ifs)
+}
+fn ev_law(
+    c: &TypeCatalog<'_>,
+    k: &FK,
+    v: &JsonObject,
+) -> Result<Vec<governing_laws::LawFailure>, LEE> {
+    governing_laws::evaluate(c, k, v, &mut TurnFuel::default())
 }
 fn defs() -> (Vec<ObjectTypeDef>, Vec<InterfaceDef>) {
     (
@@ -81,18 +104,15 @@ fn cell() -> CommandCell {
     new_cell().with_types(ts).with_interfaces(ifs)
 }
 fn empty_cr<E, C, T>(ks: impl IntoIterator<Item = FK>) -> CellCommit<E, C, T> {
-    commit_writes(
-        ks.into_iter()
-            .map(|k| put_fact(k, FV::ABSENT, JsonObject::new()))
-            .collect(),
-    )
+    let ws = ks
+        .into_iter()
+        .map(|k| put_fact(k, FV::ABSENT, JsonObject::new()))
+        .collect();
+    commit_writes(ws)
 }
 fn last_f(c: &ObsCell) -> Vec<&DQF> {
-    c.ledger()
-        .last()
-        .unwrap()
-        .events
-        .iter()
+    let evs = &c.ledger().last().unwrap().events;
+    evs.iter()
         .filter_map(|e| {
             if let OE::DataQualityFinding { fact } = e {
                 Some(fact)
@@ -109,11 +129,9 @@ fn prep_o(
     v: &JsonObject,
     id: &str,
     p: &InstanceProvenance,
-) -> (
-    CellCommit<OE, JsonObject, JsonObject>,
-    ObservationAuthorization,
-) {
-    prepare_observed_snapshot(c, sl, &turn(id), observed_snapshot(k, v, &[], p))
+) -> ObsPrep {
+    let snap = observed_snapshot(k, v, &[], p);
+    prepare_observed_snapshot(c, sl, &turn(id), snap)
         .unwrap()
         .into_parts()
 }
@@ -138,15 +156,13 @@ fn deliv_prov() -> Provenance {
     }
 }
 fn out(facts: &Value, eff: bool) -> DecisionOutput {
-    let c = if eff {
-        json!([{"kind": "notify", "message": "t"}])
+    let (c, t) = if eff {
+        (
+            json!([{"kind": "notify", "message": "t"}]),
+            json!([{"afterMillis": 50, "timerId": "f"}]),
+        )
     } else {
-        json!([])
-    };
-    let t = if eff {
-        json!([{"afterMillis": 50, "timerId": "f"}])
-    } else {
-        json!([])
+        (json!([]), json!([]))
     };
     jv(json!({"facts": facts, "commands": c, "timers": t}))
 }
@@ -252,11 +268,8 @@ fn pnew(ty: &str, k: &str, v: Value) -> FactWrite {
     put_fact(fk(ty, k), FV::ABSENT, obj(v))
 }
 fn mk_lk(s: &FK, l: &str, t: &FK) -> LinkWrite {
-    crate::support::add_link(
-        LinkKey::new(s.clone(), l, t.clone()),
-        FV::ABSENT,
-        JsonObject::new(),
-    )
+    let lk = LinkKey::new(s.clone(), l, t.clone());
+    add_link(lk, FV::ABSENT, JsonObject::new())
 }
 fn link_adm(def: ObjectTypeDef, vals: JsonObject, exp: Option<&JsonObject>) {
     let ty_name = def.name.as_str();
@@ -265,9 +278,10 @@ fn link_adm(def: ObjectTypeDef, vals: JsonObject, exp: Option<&JsonObject>) {
     let mut host = new_cell().with_types(vec![def]);
     host.commit(empty_cr([src.clone(), tgt.clone()])).unwrap();
     let bef = [&src, &tgt].map(|key| host.load(key).unwrap());
+    let w = vec![put_fact(side.clone(), FV::ABSENT, JsonObject::new())];
     let res = host.commit(commit_writes_and_links(
-        vec![put_fact(side.clone(), FV::ABSENT, JsonObject::new())],
-        vec![crate::support::add_link(lk.clone(), FV::ABSENT, vals)],
+        w,
+        vec![add_link(lk.clone(), FV::ABSENT, vals)],
     ));
     let admitted = exp.is_some();
     if admitted {
@@ -310,15 +324,12 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
                 json!({"name":"demo.LinkDomain","links":[{"id":"related","target":"demo.LinkDomain","cardinality":{"to":"many","from":"many"},"properties":[prop]}]}),
             );
             let exp = (pl == sc).then(|| obj(json!({"reading": num})));
-            link_adm(
-                d,
-                if def {
-                    JsonObject::new()
-                } else {
-                    obj(json!({"reading": num}))
-                },
-                exp.as_ref(),
-            );
+            let iv = if def {
+                JsonObject::new()
+            } else {
+                obj(json!({"reading": num}))
+            };
+            link_adm(d, iv, exp.as_ref());
         }
     };
     hegel::Hegel::new(|tc| {
@@ -351,12 +362,10 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
         );
         let k = fk(def.name.as_str(), "row");
         let c = TypeCatalog::new([&def]).with_property_types(&pts);
+        let rval = RV::Number(norn_ir::Decimal::parse(&rate).unwrap());
         let exp = JsonObject::from([
             ("amount".into(), RV::from(i64::from(amt))),
-            (
-                "rate".into(),
-                RV::Number(norn_ir::Decimal::parse(&rate).unwrap()),
-            ),
+            ("rate".into(), rval),
         ]);
         assert_eq!(
             norn_checker::check_property_type_defs(&pts, &BTreeSet::new()).len(),
@@ -367,15 +376,11 @@ fn domains_raw_temporal_defaults_and_numeric_refs() {
                 .unwrap(),
             exp
         );
+        let mut fl = TurnFuel::new(norn_kernel::invariant_evaluation_budget());
         assert_eq!(
-            norn_kernel::evaluate_invariants(
-                &c,
-                &k,
-                &JsonObject::new(),
-                &mut TurnFuel::new(norn_kernel::invariant_evaluation_budget())
-            )
-            .unwrap()
-            .len(),
+            norn_kernel::evaluate_invariants(&c, &k, &JsonObject::new(), &mut fl)
+                .unwrap()
+                .len(),
             0
         );
         let mut cl = new_cell().with_types(vec![def]).with_property_types(pts);
@@ -639,12 +644,9 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             d.invariants[0].classification = CC::Integrity;
         }
         let c = TypeCatalog::new([&d]).with_governing_laws(&ilaw);
-        let (tgt, oth, vals) = (
-            fk(ITEM, "t"),
-            fk(ITEM, "o"),
-            obj(json!({"item_id":"t","amount":amt})),
-        );
-        let fails = governing_laws::evaluate(&c, &tgt, &vals, &mut TurnFuel::default())?;
+        let (tgt, oth) = (fk(ITEM, "t"), fk(ITEM, "o"));
+        let vals = obj(json!({"item_id":"t","amount":amt}));
+        let fails = ev_law(&c, &tgt, &vals)?;
         let mut nat = cell()
             .with_types(vec![d.clone()])
             .with_governing_laws(ilaw.to_vec());
@@ -655,16 +657,12 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         if amt > 0 {
             assert!(fails.is_empty() && res?.written.len() == 2);
         } else {
-            assert_eq!(
-                (
-                    fails.len(),
-                    c.classify_data_quality_rule(&fails[0].rule_ref)?
-                ),
-                (1, DQC::Integrity)
+            let got = (
+                fails.len(),
+                c.classify_data_quality_rule(&fails[0].rule_ref)?,
             );
-            assert!(
-                matches!(res, Err(CE::Law { reason: LEE::Violated(r), .. }) if r.rule_ref == fails[0].rule_ref)
-            );
+            assert_eq!(got, (1, DQC::Integrity));
+            assert_eq!(viol!(res).rule_ref, fails[0].rule_ref);
             assert!(
                 !nat.load(&tgt)?.exists() && !nat.load(&oth)?.exists() && nat.ledger().is_empty()
             );
@@ -709,8 +707,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         *l.pointer_mut(fld).unwrap() = val;
         let ls: [ArtifactEnvelope; 1] = [jv(l)];
         let (k, v) = (fk(ITEM, "v"), j(r#"{"item_id":"v","amount":1}"#));
-        let catalog = TypeCatalog::new([&qt]).with_governing_laws(&ls);
-        let evaluated = governing_laws::evaluate(&catalog, &k, &v, &mut TurnFuel::default());
+        let evaluated = ev_law(&TypeCatalog::new([&qt]).with_governing_laws(&ls), &k, &v);
         let committed = law_cell(vec![qt.clone()], ls.to_vec()).commit(create_commit(k, v));
         assert_eq!(
             (evaluated.unwrap_err().code(), committed.unwrap_err().code()),
@@ -722,29 +719,22 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     ifs[0].invariants[0].classification = CC::Quality;
     let mut il = serde_json::to_value(inv_law())?;
     il["payload"]["response"]["invariantId"] = json!("named_item");
-    assert!(matches!(
-        cell()
-            .with_types(ts)
-            .with_interfaces(ifs)
-            .with_governing_laws(vec![jv(il)])
-            .commit(create_commit(
-                fk(ITEM, "im"),
-                j(r#"{"item_id":"","amount":1}"#)
-            )),
-        Err(CE::Law {
-            reason: LEE::Violated(_),
-            ..
-        })
-    ));
-    assert_eq!(
-        governing_laws::evaluate(
-            &TypeCatalog::new([&qt]).with_governing_laws(&ilaw),
-            &fk(ITEM, "nf"),
-            &j(r#"{"item_id":"v","amount":1}"#),
-            &mut TurnFuel::new(0)
-        ),
-        Err(LEE::BudgetExceeded)
+    let mut nc = cell()
+        .with_types(ts)
+        .with_interfaces(ifs)
+        .with_governing_laws(vec![jv(il)]);
+    let _ = viol!(nc.commit(create_commit(
+        fk(ITEM, "im"),
+        j(r#"{"item_id":"","amount":1}"#)
+    )));
+    let c_qt = TypeCatalog::new([&qt]).with_governing_laws(&ilaw);
+    let nf = governing_laws::evaluate(
+        &c_qt,
+        &fk(ITEM, "nf"),
+        &j(r#"{"item_id":"v","amount":1}"#),
+        &mut TurnFuel::new(0),
     );
+    assert_eq!(nf, Err(LEE::BudgetExceeded));
     for act in [false, true] {
         let (ts, ifs) = defs();
         let c = cat(&ts, &ifs).with_governing_laws(&ilaw);
@@ -774,11 +764,16 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             let mut t = turn("att");
             t.consumes = Some(cons.clone());
             let sl = load_slice(&nat, [])?;
-            (commit_decision(&mut nat, &c, &sl, &t, &out(&json!([{"op":"create","objectType":ITEM,"key":k.key,"values":{"item_id":k.key,"amount":0,"status":"draft"}}]), true)).unwrap_err(), "att".into())
+            let fs = json!([{"op":"create","objectType":ITEM,"key":k.key,"values":{"item_id":k.key,"amount":0,"status":"draft"}}]);
+            (
+                commit_decision(&mut nat, &c, &sl, &t, &out(&fs, true)).unwrap_err(),
+                "att".into(),
+            )
         };
-        assert!(
-            matches!(err, DR::Law { reason: LEE::Violated(ref f), .. } if matches!(&f.rule_ref, DQR::Law { law_id, .. } if law_id == "amount_bounded"))
-        );
+        assert!(matches!(
+            err,
+            DR::Law { reason: LEE::Violated(ref f), .. } if matches!(&f.rule_ref, DQR::Law { law_id, .. } if law_id == "amount_bounded")
+        ));
         ref_rec(
             &nat,
             0,
@@ -791,34 +786,25 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         assert!(nat.observe()?.is_none());
     }
     let mut qts = [qt.clone()];
-    let pin = governing_laws::evaluate(
-        &TypeCatalog::new(&qts).with_governing_laws(&ilaw),
-        &fk(ITEM, "p"),
-        &j(r#"{"item_id":"p","amount":0}"#),
-        &mut TurnFuel::default(),
-    )?
-    .pop()
-    .unwrap()
-    .rule_ref;
+    let c_qts = TypeCatalog::new(&qts).with_governing_laws(&ilaw);
+    let pin = ev_law(&c_qts, &fk(ITEM, "p"), &j(r#"{"item_id":"p","amount":0}"#))?
+        .pop()
+        .unwrap()
+        .rule_ref;
     qts[0].invariants.clear();
-    assert_eq!(
-        TypeCatalog::new(&qts)
-            .with_governing_laws(&ilaw)
-            .classify_data_quality_rule(&pin)?,
-        DQC::Unverified
-    );
+    let cls = TypeCatalog::new(&qts)
+        .with_governing_laws(&ilaw)
+        .classify_data_quality_rule(&pin)?;
+    assert_eq!(cls, DQC::Unverified);
     qts[0] = qt.clone();
     qts[0].implements = vec![norn_ir::InterfaceName(INTERFACE.into())];
     let dup: InterfaceDef = j(
         r#"{"name":"invariant.Named","invariants":[{"id":"positive_amount","classification":"quality","expression":"true","message":"d"}]}"#,
     );
-    assert_eq!(
-        TypeCatalog::new(&qts)
-            .with_interfaces([&dup])
-            .with_governing_laws(&ilaw)
-            .classify_data_quality_rule(&pin)?,
-        DQC::Unverified
-    );
+    let dcat_dup = TypeCatalog::new(&qts)
+        .with_interfaces([&dup])
+        .with_governing_laws(&ilaw);
+    assert_eq!(dcat_dup.classify_data_quality_rule(&pin)?, DQC::Unverified);
     let (mut ts, mut ifs) = defs();
     ifs.push(j(
         r#"{"name":"invariant.Labelled","extends":["invariant.Named"]}"#,
@@ -831,28 +817,16 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     let nv = |id| obj(json!({"item_id":id,"amount":1,"status":"draft"}));
     for ty in [ITEM, SUBTYPE] {
         assert_eq!(ret.governing_laws(&OTN(ty.into()))?.len(), 1);
-        let f = governing_laws::evaluate(&ret, &fk(ty, "u"), &nv(""), &mut TurnFuel::default())?
-            .pop()
-            .unwrap();
+        let f = ev_law(&ret, &fk(ty, "u"), &nv(""))?.pop().unwrap();
         assert_eq!(ret.classify_data_quality_rule(&f.rule_ref)?, DQC::Integrity);
-        assert_eq!(
-            governing_laws::evaluate(&ret, &fk(ty, "u"), &nv("ok"), &mut TurnFuel::default())?
-                .len(),
-            0
-        );
+        assert_eq!(ev_law(&ret, &fk(ty, "u"), &nv("ok"))?.len(), 0);
     }
     let mut nat = cell()
         .with_types(ts.clone())
         .with_interfaces(ifs.clone())
         .with_governing_laws(ifl.to_vec());
     nat.commit(create_commit(fk(ITEM, "ok"), nv("ok")))?;
-    assert!(matches!(
-        nat.commit(create_commit(fk(SUBTYPE, ""), nv(""))),
-        Err(CE::Law {
-            reason: LEE::Violated(_),
-            ..
-        })
-    ));
+    let _ = viol!(nat.commit(create_commit(fk(SUBTYPE, ""), nv(""))));
     let (ts2, mut ifs2) = defs();
     ifs2[0]
         .extends
@@ -863,16 +837,14 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         json!({"root":{"kind":"entity","id":"missing.Anc"},"objectTypes":["missing.Anc"]});
     ml["payload"]["response"]["objectType"] = json!("missing.Anc");
     let mls: [ArtifactEnvelope; 1] = [jv(ml)];
-    assert!(
-        matches!(cat(&ts2, &ifs2).with_governing_laws(&mls).governing_laws(&OTN(ITEM.into())), Err(LEE::Invalid(n)) if n == "missing.Anc")
-    );
+    let c2 = cat(&ts2, &ifs2).with_governing_laws(&mls);
+    let mres = c2.governing_laws(&OTN(ITEM.into()));
+    assert!(matches!(mres, Err(LEE::Invalid(n)) if n == "missing.Anc"));
     let (ts3, ifs3) = defs();
-    assert!(matches!(
-        cat(&ts3, &ifs3)
-            .with_governing_laws(&[if_law(&[INTERFACE, ITEM], "named_item")])
-            .governing_laws(&OTN(ITEM.into())),
-        Err(LEE::UnsupportedUntilB2(_))
-    ));
+    let uls = [if_law(&[INTERFACE, ITEM], "named_item")];
+    let c3 = cat(&ts3, &ifs3).with_governing_laws(&uls);
+    let ures = c3.governing_laws(&OTN(ITEM.into()));
+    assert!(matches!(ures, Err(LEE::UnsupportedUntilB2(_))));
     let mut conc = serde_json::to_value(if_law(&[INTERFACE], "named_item"))?;
     conc["payload"]["response"]["objectType"] = json!(ITEM);
     for l in [
@@ -880,13 +852,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         if_law(&[INTERFACE], "missing"),
         jv(conc),
     ] {
+        let ls = [l];
+        let c = cat(&ts3, &ifs3).with_governing_laws(&ls);
         assert!(matches!(
-            governing_laws::evaluate(
-                &cat(&ts3, &ifs3).with_governing_laws(&[l]),
-                &fk(ITEM, "m"),
-                &nv(""),
-                &mut TurnFuel::default()
-            ),
+            ev_law(&c, &fk(ITEM, "m"), &nv("")),
             Err(LEE::Invalid(_))
         ));
     }
@@ -905,19 +874,11 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     assert!(dcat.governing_laws(&OTN("unknown.App".into())).is_err());
     hegel::Hegel::new(|tc| {
         let amt = tc.draw(gs::integers::<i64>().min_value(-100).max_value(200));
-        let k = fk(ITEM, "g");
+        let (k, iv) = (fk(ITEM, "g"), obj(json!({"item_id":"g","amount":amt})));
         let (mut sb, mut lb) = (TurnFuel::default(), TurnFuel::default());
         let ic = TypeCatalog::new([&qt]).with_governing_laws(&ilaw);
-        let sh = norn_kernel::evaluate_invariants(
-            &ic,
-            &k,
-            &obj(json!({"item_id":"g","amount":amt})),
-            &mut sb,
-        )
-        .unwrap();
-        let gv =
-            governing_laws::evaluate(&ic, &k, &obj(json!({"item_id":"g","amount":amt})), &mut lb)
-                .unwrap();
+        let sh = norn_kernel::evaluate_invariants(&ic, &k, &iv, &mut sb).unwrap();
+        let gv = governing_laws::evaluate(&ic, &k, &iv, &mut lb).unwrap();
         assert_eq!((gv.is_empty(), lb, sh.len()), (amt > 0, sb, gv.len()));
         let id = if tc.draw(gs::booleans()) { "ok" } else { "" };
         let ik = fk(
@@ -929,9 +890,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             "g",
         );
         assert_eq!(
-            governing_laws::evaluate(&ret, &ik, &nv(id), &mut TurnFuel::default())
-                .unwrap()
-                .is_empty(),
+            ev_law(&ret, &ik, &nv(id)).unwrap().is_empty(),
             !id.is_empty()
         );
         if amt > 0 {
@@ -966,13 +925,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         if ok {
             assert_eq!(r.unwrap().written.len(), 1);
         } else {
-            let CE::Law {
-                reason: LEE::Violated(f),
-                ..
-            } = r.unwrap_err()
-            else {
-                panic!()
-            };
+            let f = viol!(r);
             assert_eq!(
                 c.classify_data_quality_rule(&f.rule_ref).unwrap(),
                 DQC::Integrity
@@ -1001,14 +954,8 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         ("l", "vip", 500, true),
         ("v", "regular", 500, false),
     ] {
-        assert_eq!(
-            ac.commit(create_commit(
-                fk(ITEM, id),
-                obj(json!({"item_id":it,"amount":a}))
-            ))
-            .is_ok(),
-            ok
-        );
+        let v = obj(json!({"item_id":it,"amount":a}));
+        assert_eq!(ac.commit(create_commit(fk(ITEM, id), v)).is_ok(), ok);
     }
     let mut cyc = serde_json::to_value(with_exc(&[exc("a", "b", "true"), exc("b", "a", "true")]))?;
     cyc["payload"]["condition"] = json!("false");
@@ -1024,42 +971,31 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         (&ie, "core.laws.unsupported_semantics"),
     ] {
         let ls = std::slice::from_ref(art);
+        let cm = create_commit(rule_key.clone(), j(r#"{"item_id":"r","amount":5}"#));
         assert_eq!(
             law_cell(vec![qt.clone()], ls.to_vec())
-                .commit(create_commit(
-                    rule_key.clone(),
-                    j(r#"{"item_id":"r","amount":5}"#)
-                ))
+                .commit(cm)
                 .unwrap_err()
                 .code(),
             code
         );
+        let c = TypeCatalog::new([&qt]).with_governing_laws(ls);
         assert_eq!(
-            governing_laws::law_rule(
-                &TypeCatalog::new([&qt]).with_governing_laws(ls),
-                &rule_key.object_type,
-                art
-            )
-            .unwrap_err()
-            .code(),
+            governing_laws::law_rule(&c, &rule_key.object_type, art)
+                .unwrap_err()
+                .code(),
             code
         );
     }
+    let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
     let cpin = DQR::Law {
         artifact_id: cyc.artifact_id.clone(),
         law_id: "amount_bounded".into(),
-        version: format!(
-            "sha256:{}",
-            norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes)
-        ),
+        version: format!("sha256:{hash}"),
     };
-    assert_eq!(
-        TypeCatalog::new([&qt])
-            .with_governing_laws(std::slice::from_ref(&cyc))
-            .classify_data_quality_rule(&cpin)?,
-        DQC::Unverified
-    );
-    for (es, nb) in [
+    let cyc_c = TypeCatalog::new([&qt]).with_governing_laws(std::slice::from_ref(&cyc));
+    assert_eq!(cyc_c.classify_data_quality_rule(&cpin)?, DQC::Unverified);
+    let bad_es = [
         (vec![exc("b", "amount_bounded", "self.amount")], true),
         (vec![exc("b", "amount_bounded", "upper(5) == '5'")], false),
         (
@@ -1069,19 +1005,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             ],
             false,
         ),
-    ] {
-        let CE::Law {
-            reason: LEE::Violated(f),
-            ..
-        } = law_cell(vec![qt.clone()], vec![with_exc(&es)])
-            .commit(create_commit(
-                rule_key.clone(),
-                j(r#"{"item_id":"r","amount":5}"#),
-            ))
-            .unwrap_err()
-        else {
-            panic!()
-        };
+    ];
+    for (es, nb) in bad_es {
+        let cm = create_commit(rule_key.clone(), j(r#"{"item_id":"r","amount":5}"#));
+        let f = viol!(law_cell(vec![qt.clone()], vec![with_exc(&es)]).commit(cm));
         assert!(matches!(
             (nb, f.outcome),
             (true, DQO::NonBoolean { .. }) | (false, DQO::EvaluationFailed { .. })
@@ -1089,21 +1016,17 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     }
     let vlaw = with_exc(&[exc("b", "amount_bounded", "self.item_id == 'vip'")]);
     let vc = TypeCatalog::new([&qt]).with_governing_laws(std::slice::from_ref(&vlaw));
-    assert_eq!(
-        (
-            governing_laws::law_rule(&vc, &rule_key.object_type, &vlaw)?
-                .0
-                .exceptions
-                .len(),
-            governing_laws::evaluate(
-                &vc,
-                &rule_key,
-                &j(r#"{"item_id":"vip","amount":500}"#),
-                &mut TurnFuel::new(0)
-            )
-        ),
-        (1, Err(LEE::BudgetExceeded))
+    let n_exc = governing_laws::law_rule(&vc, &rule_key.object_type, &vlaw)?
+        .0
+        .exceptions
+        .len();
+    let v_ev = governing_laws::evaluate(
+        &vc,
+        &rule_key,
+        &j(r#"{"item_id":"vip","amount":500}"#),
+        &mut TurnFuel::new(0),
     );
+    assert_eq!((n_exc, v_ev), (1, Err(LEE::BudgetExceeded)));
     let aexcs = [
         exc("vip", "amount_bounded", "self.item_id == 'vip'"),
         exc("huge_cap", "vip", "self.amount > 1000"),
@@ -1125,8 +1048,9 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         );
         if let [app] = rep.applied_exceptions.as_slice() {
             assert_eq!(app.applied_exception_ids, exp);
+            let cm = create_commit::<FactEvent, JsonObject, JsonObject>(ak.clone(), av);
             let aud = norn_kernel::check_commit_with_audit(
-                &create_commit::<FactEvent, JsonObject, JsonObject>(ak.clone(), av),
+                &cm,
                 &norn_kernel::CommitModel::new(&c),
                 &StoredDoc(None),
             )?;
@@ -1142,14 +1066,11 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     ll["payload"]["condition"] = json!("self.doc != null");
     ll["payload"]["exceptions"] = json!([{"id":"high_doc","overrides":"line_cap","condition":"self.doc.limit >= 1000","rationale":"r","source":{"artifactId":"line_cap.law","pointer":"/payload"}}]);
     let lart: ArtifactEnvelope = jv(ll);
+    let lc = TypeCatalog::new(&dts).with_governing_laws(std::slice::from_ref(&lart));
     assert_eq!(
-        governing_laws::law_rule(
-            &TypeCatalog::new(&dts).with_governing_laws(std::slice::from_ref(&lart)),
-            &OTN(SLINE.into()),
-            &lart
-        )
-        .unwrap_err()
-        .code(),
+        governing_laws::law_rule(&lc, &OTN(SLINE.into()), &lart)
+            .unwrap_err()
+            .code(),
         "core.laws.unsupported_semantics"
     );
     let mut lcell = law_cell(dts.clone(), vec![lart]);
@@ -1162,13 +1083,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         ],
         vec![mk_lk(&line, "doc", &doc)],
     ))?;
-    let Err(CE::Law {
-        reason: LEE::Violated(fail),
-        ..
-    }) = lcell.commit(put_commit(doc, FV(1), j(r#"{"limit":50}"#)))
-    else {
-        panic!()
-    };
+    let fail = viol!(lcell.commit(put_commit(doc, FV(1), j(r#"{"limit":50}"#))));
     let pin = fail.links.get("doc").unwrap();
     assert_eq!(
         (pin.object_type.as_str(), pin.key.as_str(), pin.version),
@@ -1180,10 +1095,10 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         .with_types(vec![qt.clone()])
         .with_governing_laws(vec![olaw.clone()]);
     for (id, it, cnt) in [("ov", "vip", 0), ("or", "regular", 1)] {
-        let ok = fk(ITEM, id);
+        let (ok, sl) = (fk(ITEM, id), load_slice(&ocell, [fk(ITEM, id)])?);
         let (cm, au) = prep_o(
             &ocat,
-            &load_slice(&ocell, [ok.clone()])?,
+            &sl,
             &ok,
             &obj(json!({"item_id":it,"amount":500})),
             id,
@@ -1204,14 +1119,12 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
                 ws.insert(0, pnew(dt, "d", json!({"limit":lim})));
             }
             let r = c.commit(commit_writes_and_links(ws, vec![mk_lk(&l, "doc", &d)]));
-            assert_eq!(
-                (
-                    r.as_ref().err().map(CE::code),
-                    c.load(&d)?.exists(),
-                    c.load(&l)?.exists()
-                ),
-                ((!ok).then_some("core.laws.violated"), pre || ok, ok)
+            let got = (
+                r.as_ref().err().map(CE::code),
+                c.load(&d)?.exists(),
+                c.load(&l)?.exists(),
             );
+            assert_eq!(got, ((!ok).then_some("core.laws.violated"), pre || ok, ok));
         }
     }
     let ots: Vec<ObjectTypeDef> = j(
@@ -1304,14 +1217,8 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
             ws,
             vec![mk_lk(&sline, "doc", &sdoc)],
         ))?;
-        let (mut cm, mut au) = prep_o(
-            &c,
-            &load_slice(&oc, [sline.clone()])?,
-            &sline,
-            &obs_v,
-            "ol",
-            &src_prov(),
-        );
+        let sl = load_slice(&oc, [sline.clone()])?;
+        let (mut cm, mut au) = prep_o(&c, &sl, &sline, &obs_v, "ol", &src_prov());
         cm.reads.push(pin.clone());
         au.refresh_link_findings(&c, &mut cm, &StoredDoc(Some(1)))?;
         let r = oc.commit_observed(cm, au);
@@ -1326,8 +1233,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         pnew(SDOC, "d", json!({"limit":1})),
         pnew(SLINE, "l", json!({"amount":1})),
     );
-    w1.expected = FV(1);
-    w2.expected = FV(1);
+    (w1.expected, w2.expected) = (FV(1), FV(1));
     let ov_cm = CellCommit::<(), (), ()> {
         writes: vec![w1.clone(), w2.clone()],
         links: vec![remove_link(
@@ -1336,31 +1242,24 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         )],
         ..CellCommit::empty()
     };
-    assert_eq!(
-        norn_kernel::check_commit(
-            &ov_cm,
-            &norn_kernel::CommitModel::new(&TypeCatalog::new(&dts).with_governing_laws(&ov_laws)),
-            &StoredDoc(Some(u64::MAX))
-        ),
-        Err(CE::Overflow)
+    let ov_cat = TypeCatalog::new(&dts).with_governing_laws(&ov_laws);
+    let ov_res = norn_kernel::check_commit(
+        &ov_cm,
+        &norn_kernel::CommitModel::new(&ov_cat),
+        &StoredDoc(Some(u64::MAX)),
     );
+    assert_eq!(ov_res, Err(CE::Overflow));
     let fts: Vec<ObjectTypeDef> = j(
         r#"[{"name":"linklaw.Line","properties":[{"id":"amount","type":{"kind":"integer"}}]},{"name":"linklaw.SpecialLine","extends":"linklaw.Line"},{"name":"linklaw.Doc","links":[{"id":"line","target":"linklaw.Line","cardinality":{"to":"one","from":"many"}}]}]"#,
     );
     let mut fc = law_cell(fts, vec![link_law("pl", DOC, "self.line.amount < 0")]);
-    let Err(CE::Law {
-        reason: LEE::Violated(ff),
-        ..
-    }) = fc.commit(commit_writes_and_links(
+    let ff = viol!(fc.commit(commit_writes_and_links(
         vec![
             pnew(DOC, "d", json!({})),
-            pnew(SLINE, "l", json!({"amount":-1})),
+            pnew(SLINE, "l", json!({"amount":-1}))
         ],
         vec![mk_lk(&fk(DOC, "d"), "line", &fk(LINE, "l"))],
-    ))
-    else {
-        panic!()
-    };
+    )));
     let fp = ff.links.get("line").unwrap();
     assert_eq!(
         (fp.object_type.as_str(), fp.key.as_str(), fp.version),
@@ -1372,11 +1271,7 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
         fk(ITEM, "pl"),
         j(r#"{"item_id":"pl","amount":101,"status":"draft"}"#),
     );
-    let viol = |c: &TypeCatalog<'_>| {
-        governing_laws::evaluate(c, &pk, &pv, &mut TurnFuel::default())
-            .unwrap()
-            .len()
-    };
+    let viol_n = |c: &TypeCatalog<'_>| ev_law(c, &pk, &pv).unwrap().len();
     let first = cat(&ts, &ifs).with_governing_laws(&strict);
     let work = first.definition_work();
     let again = cat(&ts, &ifs)
@@ -1385,21 +1280,20 @@ fn governing_laws_exceptions_and_link_laws() -> Checked {
     let mut rel_v = serde_json::to_value(direct_law())?;
     rel_v["payload"]["response"] = json!({"kind":"predicate","expression":"self.amount > 1000"});
     let relaxed: Vec<ArtifactEnvelope> = vec![jv(rel_v)];
-    assert_eq!(
-        (
-            viol(&first),
-            viol(&first.clone()),
-            viol(&again),
-            viol(&cat(&ts, &ifs).with_definition_work(std::sync::Arc::clone(&work))),
-            viol(
-                &cat(&ts, &ifs)
-                    .with_definition_work(work)
-                    .with_governing_laws(&relaxed)
-            ),
-            viol(&first.clone().with_governing_laws(&relaxed))
-        ),
-        (1, 1, 1, 0, 0, 0)
+    let c_work = cat(&ts, &ifs).with_definition_work(std::sync::Arc::clone(&work));
+    let c_rel = cat(&ts, &ifs)
+        .with_definition_work(work)
+        .with_governing_laws(&relaxed);
+    let c_frel = first.clone().with_governing_laws(&relaxed);
+    let counts = (
+        viol_n(&first),
+        viol_n(&first.clone()),
+        viol_n(&again),
+        viol_n(&c_work),
+        viol_n(&c_rel),
+        viol_n(&c_frel),
     );
+    assert_eq!(counts, (1, 1, 1, 0, 0, 0));
     let plain = |id: &str| link_law(id, DOC, "self.limit > 10");
     for (ls, over) in [
         (vec![plain("first"), inv_l.clone(), plain("last")], "first"),
@@ -1441,8 +1335,7 @@ fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
     );
     for colliding in [false, true] {
         let doc = fk("test.Doc", "d");
-        let mut writes = vec![pnew("test.Doc", "d", json!({}))];
-        let mut edges = Vec::new();
+        let (mut writes, mut edges) = (vec![pnew("test.Doc", "d", json!({}))], Vec::new());
         let balanced = [("test.Debit", "z", 100), ("test.Credit", "z", -100)];
         for (ty, id, amount) in
             balanced
@@ -1455,14 +1348,7 @@ fn multi_inverse_and_forward_many_link_laws_pin_collision_free() {
         let result = law_cell(types.clone(), vec![inv_bal.clone()])
             .commit(commit_writes_and_links(writes, edges));
         if colliding {
-            let Err(CE::Law {
-                reason: LEE::Violated(finding),
-                ..
-            }) = result
-            else {
-                panic!("expected unbalanced multi-inverse violation: {result:?}");
-            };
-            assert_eq!(finding.links.len(), 3);
+            assert_eq!(viol!(result).links.len(), 3);
         } else {
             assert!(result.is_ok());
         }

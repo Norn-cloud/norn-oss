@@ -292,29 +292,11 @@ pub fn get_object_findings<E: SqlEngine>(
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
     let row = reviewable(host, access, &actor, (object_type, id), &mut start)?;
-    let (quarantined, linked, disputes, gated) = locked(host, access, &mut start, |reader| {
-        let page = reader
-            .links_touching_page(
-                MAIN_WORLD,
-                &row.object_type,
-                &row.id,
-                LinkDirection::In,
-                None,
-                None,
-                MAX_EVIDENCE,
-            )
-            .map_err(Refusal::host)?;
-        let linked: Vec<(String, String)> = page
-            .items
-            .into_iter()
-            .filter(|edge| reader.model().is_a(&edge.edge.source_type, SOURCE_EVIDENCE))
-            .map(|edge| (edge.edge.source_type, edge.edge.source))
-            .collect();
+    let (quarantined, disputes, gated) = locked(host, access, &mut start, |reader| {
         Ok((
             reader
                 .observation_is_quarantined(MAIN_WORLD, &row)
                 .map_err(Refusal::host)?,
-            linked,
             reader
                 .source_disagreements(MAIN_WORLD, &row.object_type, &row.id, None)
                 .map_err(Refusal::host)?,
@@ -332,21 +314,25 @@ pub fn get_object_findings<E: SqlEngine>(
             .into_iter()
             .flat_map(|((), findings)| findings)
             .collect();
-    let mut evidence = Vec::new();
-    for (object_type, id) in linked {
-        let item = locked(host, access, &mut start, |reader| {
-            reader
-                .object(MAIN_WORLD, &object_type, &id)
-                .map_err(Refusal::host)
-        })?;
-        if let Some(item) = item
-            && [Population, Values]
-                .into_iter()
-                .all(|capability| permitted(host, access, &actor, &item, capability))
-        {
-            evidence.push(NornEvidenceRef { object_type, id });
-        }
-    }
+    let visible_evidence = crate::object_links::visible_links_touching(
+        (host, access, &actor),
+        (&row.object_type, &row.id),
+        LinkDirection::In,
+        MAX_EVIDENCE,
+        &mut start,
+        crate::object_links::VisibleLinkFilter {
+            source_is_a: Some(SOURCE_EVIDENCE),
+            require_other_values: true,
+        },
+    )?;
+    let evidence: Vec<NornEvidenceRef> = visible_evidence
+        .items
+        .into_iter()
+        .map(|link| NornEvidenceRef {
+            object_type: link.source.object_type,
+            id: link.source.id,
+        })
+        .collect();
     for disputed in disputes {
         if [&disputed.earlier, &disputed.later]
             .into_iter()

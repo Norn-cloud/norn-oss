@@ -916,7 +916,7 @@ where
     fn link_markings(
         &self,
         key: &LinkKey,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+    ) -> Result<norn_kernel::cell_host::LinkMarkingsLookup, CellError> {
         self.inner.link_markings(key)
     }
     fn commit(

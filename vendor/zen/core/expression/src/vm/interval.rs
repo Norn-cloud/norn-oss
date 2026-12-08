@@ -1,11 +1,11 @@
+use crate::Variable;
 use crate::lexer::Bracket;
 use crate::variable::DynamicVariable;
-use crate::vm::error::{VMError, VMResult};
 use crate::vm::VmDate;
-use crate::Variable;
+use crate::vm::error::{VMError, VMResult};
 use anyhow::anyhow;
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde_json::Value;
 use std::any::Any;
 use std::fmt::{Display, Formatter};

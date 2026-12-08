@@ -1,6 +1,6 @@
 //! Norn `metering`: graph evaluation under a deterministic operation budget.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use zen_engine::meter::{BudgetExhausted, Meter};
 use zen_engine::model::GraphContent;
 use zen_engine::{Decision, EvaluationError, EvaluationOptions};

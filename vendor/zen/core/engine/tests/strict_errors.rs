@@ -3,7 +3,7 @@
 //! Every test runs in both configurations: with the feature off it pins upstream
 //! behaviour (fallback / fall-through), with it on it asserts a typed abort.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use zen_engine::model::GraphContent;
 use zen_engine::{
     Decision, EvaluationError, EvaluationOptions, StrictErrorSite, StrictEvaluationError,

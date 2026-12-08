@@ -5,8 +5,8 @@ use crate::lexer::token::{
     Bracket, ComparisonOperator, Identifier, LogicalOperator, Operator, Token, TokenKind,
 };
 use crate::lexer::{LexerError, QuotationMark, TemplateString};
-use bumpalo::collections::Vec as BumpVec;
 use bumpalo::Bump;
+use bumpalo::collections::Vec as BumpVec;
 use std::str::FromStr;
 
 #[derive(Debug, Default)]
@@ -232,15 +232,15 @@ impl<'arena, 'self_ref> Scanner<'arena, 'self_ref> {
                 break;
             }
 
-            if c == '.' {
-                if let Some((_, p)) = self.cursor.peek() {
-                    if p == '.' {
-                        self.cursor.back();
-                        break;
-                    }
-
-                    fractal = true
+            if c == '.'
+                && let Some((_, p)) = self.cursor.peek()
+            {
+                if p == '.' {
+                    self.cursor.back();
+                    break;
                 }
+
+                fractal = true
             }
 
             end = e;

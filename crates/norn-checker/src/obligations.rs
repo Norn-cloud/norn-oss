@@ -23,6 +23,7 @@ pub mod evidence;
 pub mod explicit;
 /// Bounded declaration-to-Quint lowering, without solver execution.
 pub mod finite;
+mod frame_core;
 mod induction;
 pub use induction::describe_challenge_limit;
 /// Multi-layer base stratification, tenant-aware challenges, and law-scoped explain induction.
@@ -47,6 +48,7 @@ pub mod translation;
 #[cfg(test)]
 mod translation_tests;
 pub mod values;
+mod writers;
 
 /// Generator semantics; changing the obligation rules invalidates all challenges.
 /// Profile 9 also binds verified retained-layer authority; profile 8 bound
