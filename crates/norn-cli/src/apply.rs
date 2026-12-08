@@ -366,16 +366,19 @@ fn admit(
         });
     }
     let declared = ResourceTier::from(resource.tier);
-    match classifier(&resource.object_type) {
-        ResourceTier::Transactional => Err(ApplyError::TransactionalForbidden { object_type, key }),
-        classified if classified == declared => Ok(()),
-        classified => Err(ApplyError::TierMismatch {
+    let classified = classifier(&resource.object_type);
+    if classified == ResourceTier::Transactional {
+        return Err(ApplyError::TransactionalForbidden { object_type, key });
+    }
+    if classified != declared {
+        return Err(ApplyError::TierMismatch {
             object_type,
             key,
             declared,
             classified,
-        }),
+        });
     }
+    Ok(())
 }
 
 fn canonical_fields<'a>(
@@ -641,9 +644,9 @@ mod tests {
             let first = plan_apply(&parsed, &[], &classify, true).unwrap();
             let again = plan_apply(&parse_manifest(&manifest(&reversed)).unwrap(), &[], &classify, true).unwrap();
             assert_eq!(super::canonical_text(&first), super::canonical_text(&again));
-            let live: Vec<LiveObject> = first.steps.iter().map(|step| match &step.step {
-                PlanStep::Create { call, .. } => serde_json::from_value(call.input.clone()).unwrap(),
-                other => panic!("expected create, got {other:?}"),
+            let live: Vec<LiveObject> = first.steps.iter().map(|step| {
+                let PlanStep::Create { call, .. } = &step.step else { panic!("expected create, got {step:?}") };
+                serde_json::from_value(call.input.clone()).unwrap()
             }).collect();
             let settled = plan_apply(&parsed, &live, &classify, true).unwrap().summary;
             assert_eq!((settled.create, settled.update, settled.noop, settled.drift), (0, 0, resources.len(), 0));
