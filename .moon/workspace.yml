@@ -20,6 +20,7 @@ projects:
   norn-cell-do: "crates/norn-cell-do"
   norn-checker: "crates/norn-checker"
   norn-cli: "crates/norn-cli"
+  norn-core: "crates/norn-core"
   norn-datalog: "crates/norn-datalog"
   norn-decisions: "crates/norn-decisions"
   norn-expr: "crates/norn-expr"

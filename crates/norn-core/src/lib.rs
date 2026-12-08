@@ -1,0 +1,53 @@
+//! `norn-core`: Norn's native checker and evaluator for typed A-normal-form
+//! core programs ([`norn_ir::v2::core::CoreProgram`]).
+//!
+//! Ring 0: pure, deterministic and `wasm32`-clean. No floats, no clock, no IO
+//! and no `unsafe`; every integer operation is checked.
+//!
+//! - [`admit_core`] checks ids, scoping (every value is bound once and used
+//!   only where its binding dominates), types and range refinements, and
+//!   returns an [`AdmittedCore`] carrying:
+//!   - a [`TotalityReport`](norn_ir::v2::core::TotalityReport): every
+//!     reachable trap site and a sound static worst-case fuel bound computed
+//!     from the declared `max_len` and `max_bytes` bounds. A program is
+//!     [`Totality::Total`] iff it has no trap site and its bound is within
+//!     the environment's budget.
+//!   - the inferred [`Abs`] range of its result.
+//!   - its [`Footprints`]: the may-read prefetch set and the result's
+//!     dependencies, grouped by [`ReadSource`](norn_ir::v2::core::ReadSource),
+//!     failing closed to whole-alias reads for undeclared aliases.
+//! - [`eval`] runs an admitted program on [`ValidatedInputs`] under the fuel
+//!   budget and reports its exit, the paths it read, and the fuel it spent.
+//!
+//! Decimals are exact: a mantissa of at most 96 bits at a scale of at most 28.
+//! Each binding's declared type is a checked refinement: a value outside it
+//! traps (`OutOfRange`, `TextTooLong`, `ListTooLong`), a narrower scale is
+//! reached only by the declared rounding mode (else `RoundingRequired`), and
+//! arithmetic past the representable range traps (`Overflow`). Division traps
+//! on a zero divisor unless a dominating branch condition excludes zero, and
+//! [`add_months`] takes an explicit [`DateOverflowMode`](norn_ir::v2::core::DateOverflowMode).
+//!
+//! Every operator is defined once on abstractions and once on values, side by
+//! side in `ops` (conformance in `abs`, exact arithmetic in `num`), and the
+//! property suite in `tests/` checks on generated programs (`sampled`) that
+//! total programs never trap, every runtime trap is a reported site, observed
+//! fuel stays within the static bound, results stay inside the inferred range,
+//! and executed reads stay inside the prefetch set.
+
+#![forbid(unsafe_code)]
+
+mod abs;
+mod check;
+mod eval;
+mod footprint;
+mod num;
+mod ops;
+mod pat;
+mod value;
+
+pub use abs::Abs;
+pub use check::{AdmittedCore, CheckError, CoreEnv, ErrorCode, Totality, admit_core};
+pub use eval::{ContractError, EvalExit, EvalReport, ValidatedInputs, eval};
+pub use footprint::{Footprints, ReadSet};
+pub use num::{MAX_MANTISSA, MAX_SCALE};
+pub use value::{Date, Dec, Value, add_months};

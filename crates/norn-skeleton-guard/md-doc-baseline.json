@@ -13,6 +13,7 @@
     "crates/norn-checker-wasm/README.md": 4096,
     "crates/norn-checker/README.md": 4096,
     "crates/norn-cli/README.md": 4096,
+    "crates/norn-core/README.md": 1091,
     "crates/norn-datalog/README.md": 4096,
     "crates/norn-decisions/README.md": 4096,
     "crates/norn-expr/README.md": 20712,

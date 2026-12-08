@@ -63,7 +63,7 @@ CRATE_FILE_GROUPS: dict[str, tuple[tuple[str, ...], bool, tuple[str, ...]]] = {
     ),
     "crates-wasm-target": (
         (
-            "norn-canonical", "norn-ir", "norn-expr", "norn-checker", "norn-ui-checker",
+            "norn-canonical", "norn-ir", "norn-core", "norn-expr", "norn-checker", "norn-ui-checker",
             "norn-datalog", "norn-authz", "norn-kernel", "norn-builtins", "norn-projections",
             "norn-decisions", "norn-api", "norn-cell", "norn-checker-wasm",
         ),
