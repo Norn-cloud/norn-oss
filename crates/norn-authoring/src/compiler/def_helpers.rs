@@ -22,7 +22,7 @@ use super::types::{
     CompileError, CompilerInstant, CompilerLimits, DependencyPin, is_string_literal_like,
     source_location_of,
 };
-use super::value_schema::ValueSchema;
+use super::value_schema::{ObjectSchema, ValueSchema};
 
 /// Pending source-schema hash sentinel (`MAPPING-SOURCE-REF-1`).
 pub const PENDING_SOURCE_SHA256: &str = "pending:same-project-source-schema";
@@ -257,11 +257,12 @@ pub(crate) struct MemberLabelsData {
     pub(crate) value_labels: Option<ValueLabelEntries>,
 }
 
-/// A law subject's expression schema and temporal property path map.
+/// A law subject's expression schema, temporal property path map, and optional settings schema.
 #[derive(Clone, Debug)]
 pub(crate) struct SubjectSchema {
     pub(crate) schema: ValueSchema,
     pub(crate) temporal: BTreeMap<String, TemporalKind>,
+    pub(crate) settings: Option<ObjectSchema>,
 }
 
 /// Common lowered fields for `Norn.type` and `Norn.interfaceType`.

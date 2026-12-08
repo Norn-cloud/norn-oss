@@ -8,8 +8,13 @@ use super::{
     supported,
 };
 use crate::{FactKey, TypeCatalog, cell_host::JsonObject};
+use norn_checker::parameter::{ParameterCandidate, ParameterContext, resolve_parameter};
 use norn_expr::{TurnFuel, Value};
-use norn_ir::{ArtifactEnvelope, DataQualityOutcome, LawIR, LawModality, LawResponse};
+use norn_ir::{
+    ArtifactEnvelope, ArtifactKind, DataQualityOutcome, LawEffectiveAt, LawIR, LawModality,
+    LawResponse, SettingRoot, SettingValue, SettingValueType,
+};
+use serde::{Deserialize, de::IntoDeserializer};
 
 /// The link reads one law evaluation bound: each read's pin, the values of
 /// every to-one target and inverse-role source, by link or role, and the
@@ -210,16 +215,125 @@ fn evaluate_one_law(
     if !reads.is_empty() && links.defers() {
         return Ok(());
     }
+    let settings_bound = if law.settings.is_empty() {
+        None
+    } else {
+        Some(resolve_law_settings(eval, artifact, law)?)
+    };
     let mut bound = bind_links(eval.key, &reads, links)?;
     let displaced = bind_members(context, std::mem::take(&mut bound.members))?;
+    let has_settings = if let Some(settings_value) = settings_bound {
+        if let Value::Object(root) = context {
+            root.insert("settings".to_owned(), settings_value);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let governed = Governed {
         entry,
         artifact,
         law,
     };
     let evaluated = evaluate_bound(eval, &governed, context, bound, remaining, report);
+    if has_settings && let Value::Object(root) = context {
+        root.remove("settings");
+    }
     release_members(context, displaced)?;
     evaluated
+}
+
+fn resolve_law_settings(
+    eval: &EvalSubject<'_>,
+    artifact: &ArtifactEnvelope,
+    law: &LawIR,
+) -> Result<Value, LawEvaluationError> {
+    let mut decoded_settings = Vec::with_capacity(eval.catalog.setting_artifacts.len());
+    for env in eval.catalog.setting_artifacts {
+        if env.kind() != ArtifactKind::Setting {
+            continue;
+        }
+        let decoded: SettingRoot = SettingRoot::deserialize(
+            env.payload.to_json_value().into_deserializer(),
+        )
+        .map_err(|error: serde::de::value::Error| {
+            LawEvaluationError::Invalid(format!(
+                "{}: retained setting {} is malformed: {error}",
+                law.id, env.artifact_id
+            ))
+        })?;
+        decoded_settings.push((decoded, &env.scope));
+    }
+    let candidates: Vec<ParameterCandidate<'_>> = decoded_settings
+        .iter()
+        .map(|(setting, scope)| ParameterCandidate {
+            setting,
+            scope,
+            revision: 1,
+        })
+        .collect();
+    let mut bound = std::collections::BTreeMap::new();
+    for binding in &law.settings {
+        let LawEffectiveAt::Property { property } = &binding.effective_at;
+        let raw_effective = if let Some(norn_ir::RuntimeValue::String(text)) =
+            eval.values.get(property)
+            && !text.trim().is_empty()
+        {
+            text.trim()
+        } else {
+            return Err(LawEvaluationError::Invalid(format!(
+                "{}: setting '{}' effectiveAt property '{}' is missing or not a date/timestamp",
+                law.id, binding.alias, property
+            )));
+        };
+        let normalized_effective = if raw_effective.len() == 10 && !raw_effective.contains('T') {
+            format!("{raw_effective}T00:00:00Z")
+        } else {
+            raw_effective.to_owned()
+        };
+        let param_ctx = ParameterContext {
+            key: &binding.setting_key,
+            scope: &artifact.scope,
+            precedence: &binding.precedence,
+            effective_at: &normalized_effective,
+            revision: 1,
+        };
+        let winner = resolve_parameter(&candidates, &param_ctx, None).map_err(|error| {
+            LawEvaluationError::Invalid(format!(
+                "{}: setting '{}' ('{}' at '{}') failed to resolve: {error:?}",
+                law.id, binding.alias, binding.setting_key, normalized_effective
+            ))
+        })?;
+        let matches_type = matches!(
+            (binding.value_type, &winner.setting.value),
+            (SettingValueType::Text, SettingValue::Text(_))
+                | (SettingValueType::Number, SettingValue::Number(_))
+                | (SettingValueType::Boolean, SettingValue::Boolean(_))
+                | (SettingValueType::Json, SettingValue::Json(_))
+        );
+        if !matches_type {
+            return Err(LawEvaluationError::Invalid(format!(
+                "{}: setting '{}' resolved with mismatched value type",
+                law.id, binding.alias
+            )));
+        }
+        let runtime_value = winner.setting.value.runtime_value().map_err(|error| {
+            LawEvaluationError::Invalid(format!(
+                "{}: setting '{}' value failed to decode: {error}",
+                law.id, binding.alias
+            ))
+        })?;
+        let expr_val = crate::decision_commit::expr_value(&runtime_value).map_err(|error| {
+            LawEvaluationError::Invalid(format!(
+                "{}: setting '{}' value could not be bound: {error}",
+                law.id, binding.alias
+            ))
+        })?;
+        bound.insert(binding.alias.clone(), expr_val);
+    }
+    Ok(Value::Object(bound))
 }
 
 fn evaluate_bound(

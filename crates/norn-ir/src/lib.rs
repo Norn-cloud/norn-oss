@@ -299,8 +299,8 @@ pub mod canonical {
 
 pub mod verification;
 pub use verification::{
-    LawException, LawIR, LawModality, LawProvenance, LawResponse, LawRoot, LawScope, LawSeverity,
-    LawStateScope, LawTiming,
+    LawEffectiveAt, LawException, LawIR, LawModality, LawProvenance, LawResponse, LawRoot,
+    LawScope, LawSettingBinding, LawSeverity, LawStateScope, LawTiming,
 };
 
 pub const SUPPORTED_IR_VERSION: &str = "0.1";
@@ -1402,7 +1402,8 @@ define_payload_root!(
         optional {
             condition => "condition" as ZenExpression,
             timing => "timing" as LawTiming,
-            exceptions => "exceptions" as Vec<LawException>
+            exceptions => "exceptions" as Vec<LawException>,
+            settings => "settings" as Vec<LawSettingBinding>
         }
     }
 );

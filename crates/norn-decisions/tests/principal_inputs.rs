@@ -11,62 +11,21 @@ use super::support::{binding, rule};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn record(fields: &Json) -> Json {
-    let required: Vec<_> = fields
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, _)| key)
-        .collect();
-    json!({"type":"object","additionalProperties":false,"required":required,"properties":fields})
-}
+const BASE_RULE: &str = include_str!("fixtures/principal_input_rule.json");
 
 #[expect(clippy::indexing_slicing, reason = "fixed fixture paths")]
 fn fixture(id: &str, declaration: Option<&str>, column: Option<&str>) -> Json {
-    let mut input = json!({"slice": record(&json!({})), "event": record(&json!({"document":{"type":"string"}}))});
+    let mut rule: Json = serde_json::from_str(BASE_RULE).unwrap_or_default();
+    rule["ruleId"] = json!(id);
     if let Some(name) = column {
-        input["principal"] = record(&json!({(name): {"type":"boolean"}}));
+        rule["inputSchema"]["properties"]["principal"] = json!({"type":"object","additionalProperties":false,"required":[name],"properties":{(name):{"type":"boolean"}}});
+        rule["inputSchema"]["required"] = json!(["slice", "event", "principal"]);
     }
-    let facts = if column == Some("isReviewer") {
-        "[{op:'set', objectType:'document.Document', key:event.document, property:'reviewed', value:principal.isReviewer}]"
-    } else {
-        "[]"
-    };
-    let list = |items| json!({"type":"array","items":record(&items)});
-    let nodes = [
-        ("in", "inputNode"),
-        ("decision", "decisionTableNode"),
-        ("out", "outputNode"),
-    ];
-    let mut graph_nodes = nodes.map(|(id, kind)| json!({"id":id,"name":id,"type":kind}));
-    let outputs =
-        ["facts", "commands", "timers"].map(|field| json!({"field":field,"id":field,"name":field}));
-    let edges = [("in", "decision"), ("decision", "out")]
-        .map(|(src, dst)| json!({"id":src,"sourceId":src,"targetId":dst,"type":"edge"}));
-    graph_nodes[1]["content"] = json!({
-        "hitPolicy":"first",
-        "inputs":[{"id":"condition","name":"condition","type":"expression"}],
-        "outputs":outputs,
-        "rules":[{"_id":"row","condition":"","facts":facts,"commands":"[]","timers":"[]"}]
-    });
-    let mut rule = json!({
-        "ruleVersion":"2.0", "ruleId":id, "contract":"decide", "scopeRequired":["orgId"],
-        "inputSchema":record(&input),
-        "outputSchema":record(&json!({
-            "commands":list(json!({})), "timers":list(json!({})),
-            "facts":list(json!({
-                "op":{"type":"string","enum":["set"]},
-                "objectType":{"type":"string","enum":["document.Document"]},
-                "key":{"type":"string"}, "property":{"type":"string","enum":["reviewed"]},
-                "value":{"type":"boolean"}
-            }))
-        })),
-        "graph":{
-            "contentType":"application/vnd.gorules.decision",
-            "nodes":graph_nodes,
-            "edges":edges
-        }
-    });
+    if column == Some("isReviewer") {
+        rule["graph"]["nodes"][1]["content"]["rules"][0]["facts"] = json!(
+            "[{op:'set', objectType:'document.Document', key:event.document, property:'reviewed', value:principal.isReviewer}]"
+        );
+    }
     if let Some(name) = declaration {
         rule["principalInputs"] =
             json!([{"name":name,"kind":{"holdsRole":{"role":"reviewer","at":"resource"}}}]);
@@ -113,7 +72,6 @@ fn declared_principal_columns_require_a_typed_binding() -> TestResult {
             .to_string()
             .starts_with("decision.principal_input_unavailable")
     );
-
     for held in [true, false] {
         let bound = decision.bind_principal(
             event.clone(),
@@ -144,12 +102,12 @@ fn declared_principal_columns_require_a_typed_binding() -> TestResult {
 #[test]
 #[allow(clippy::unwrap_in_result, reason = "assertion-only refusal fixtures")]
 fn admission_requires_matching_declarations_and_schema() -> TestResult {
-    for (declaration, column) in [
+    for (decl, col) in [
         (None, REVIEWER),
         (REVIEWER, None),
         (Some("isOwner"), REVIEWER),
     ] {
-        let error = admit(ID, declaration, column).expect_err("unpaired declaration");
+        let error = admit(ID, decl, col).expect_err("unpaired declaration");
         assert!(
             matches!(&error, AdmissionError::InvalidSchema { path, .. } if path.contains("principal"))
         );
@@ -174,16 +132,15 @@ fn admission_requires_matching_declarations_and_schema() -> TestResult {
 #[test]
 fn bindings_are_scoped_to_the_decision_and_principal_schema() -> TestResult {
     let decision = admit(ID, REVIEWER, REVIEWER)?;
-    let other = admit("document.other.decide", REVIEWER, REVIEWER)?;
-    let (_, foreign_event) = typed(&other)?;
-    let principal = Value::object([("isReviewer", Value::Bool(true))]);
+    let (_, foreign_event) = typed(&admit("document.other.decide", REVIEWER, REVIEWER)?)?;
     assert!(matches!(
-        decision.bind_principal(foreign_event, principal),
+        decision.bind_principal(
+            foreign_event,
+            Value::object([("isReviewer", Value::Bool(true))])
+        ),
         Err(DecisionError::InputBinding { .. })
     ));
-
-    let owner = Some("isOwner");
-    let updated = admit(ID, owner, owner)?;
+    let updated = admit(ID, Some("isOwner"), Some("isOwner"))?;
     let (slice, event) = typed(&decision)?;
     let event = updated.bind_principal(event, Value::object([("isOwner", Value::Bool(true))]))?;
     assert!(matches!(

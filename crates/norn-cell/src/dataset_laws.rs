@@ -58,6 +58,7 @@ fn catalog(model: &Model) -> TypeCatalog<'_> {
         .with_interfaces(model.interfaces())
         .with_property_types(model.property_types())
         .with_governing_laws(model.law_artifacts())
+        .with_settings(model.setting_artifacts())
 }
 
 /// Lower one admitted ZEN source over `self` and count its row-tree nodes

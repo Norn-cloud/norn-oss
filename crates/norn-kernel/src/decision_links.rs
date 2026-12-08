@@ -716,13 +716,10 @@ pub(crate) fn prepare_action_commit_links<H: CellHost + ?Sized>(
         prepared_writes,
         decision_links,
     )?;
+    let model = CommitModel::new(catalog);
     let mut created_links = Vec::new();
+    let mut seen_keys: BTreeSet<LinkKey> = BTreeSet::new();
     for binding in &call.action.create_links {
-        let linked_target = action_link_endpoint::<H::Error>(
-            effective_input,
-            &binding.target_type,
-            &binding.target_id_field,
-        )?;
         let source = match &binding.source {
             Some(source) => action_link_endpoint::<H::Error>(
                 effective_input,
@@ -731,37 +728,74 @@ pub(crate) fn prepare_action_commit_links<H: CellHost + ?Sized>(
             )?,
             None => target.clone(),
         };
-        if CommitModel::new(catalog)
-            .link(&source.object_type, &binding.link)
-            .is_none_or(|link| link.target.as_str() != binding.target_type)
+        let Some(declared_link) = model.link(&source.object_type, &binding.link) else {
+            return Err(crate::synchronous_rule::refused(
+                "a link requires a written source and a captured or proposed target",
+            ));
+        };
+        if declared_link.target.as_str() != binding.target_type
             || !prepared_writes.iter().any(|write| {
                 write.key == source && matches!(write.mutation, FactMutation::Put { .. })
             })
-            || !(slice.get(&linked_target).is_some_and(FactState::exists)
-                || prepared_writes.iter().any(|write| {
-                    write.key == linked_target && matches!(write.mutation, FactMutation::Put { .. })
-                }))
             || (binding.source.is_some() && call.action.synchronous_rule.is_none())
-            || !created_links.iter().all(|write: &LinkWrite| {
-                write.key != LinkKey::new(source.clone(), &binding.link, linked_target.clone())
-            })
         {
             return Err(crate::synchronous_rule::refused(
                 "a link requires a written source and a captured or proposed target",
             ));
         }
-        let key = LinkKey::new(source, &binding.link, linked_target);
-        let expected = host
-            .load_link(&key)
-            .map_err(|error| ActionRefusal::Decision(DecisionRefusal::Host(error)))?
-            .version;
-        created_links.push(LinkWrite {
-            key,
-            expected,
-            mutation: LinkMutation::Add {
-                values: JsonObject::new(),
-            },
-        });
+        let targets: Vec<FactKey> = if let Some(ids_field) = &binding.target_ids_field {
+            if !binding.target_id_field.is_empty()
+                || declared_link.cardinality.to != norn_ir::Multiplicity::Many
+            {
+                return Err(crate::synchronous_rule::refused(
+                    "targetIdsField requires a to: many link without targetIdField",
+                ));
+            }
+            action_link_endpoints::<H::Error>(effective_input, &binding.target_type, ids_field)?
+        } else {
+            vec![action_link_endpoint::<H::Error>(
+                effective_input,
+                &binding.target_type,
+                &binding.target_id_field,
+            )?]
+        };
+        let dedup_many = binding.target_ids_field.is_some();
+        for linked_target in targets {
+            if !(slice.get(&linked_target).is_some_and(FactState::exists)
+                || prepared_writes.iter().any(|write| {
+                    write.key == linked_target && matches!(write.mutation, FactMutation::Put { .. })
+                }))
+            {
+                return Err(crate::synchronous_rule::refused(
+                    "a link requires a written source and a captured or proposed target",
+                ));
+            }
+            let key = LinkKey::new(source.clone(), &binding.link, linked_target);
+            if !seen_keys.insert(key.clone()) {
+                if dedup_many {
+                    continue;
+                }
+                return Err(crate::synchronous_rule::refused(
+                    "a link requires a written source and a captured or proposed target",
+                ));
+            }
+            if created_links.len() >= 16 {
+                return Err(crate::synchronous_rule::refused(
+                    "createLinks produces at most 16 links",
+                ));
+            }
+            let expected = host
+                .load_link(&key)
+                .map_err(|error| ActionRefusal::Decision(DecisionRefusal::Host(error)))?
+                .version;
+            created_links.push(LinkWrite {
+                key,
+                expected,
+                mutation: LinkMutation::Add {
+                    values: JsonObject::new(),
+                },
+            });
+        }
     }
     let decision_link_writes =
         prepare_decision_link_writes(host, catalog, slice, prepared_writes, decision_links)?;
@@ -792,4 +826,26 @@ fn action_link_endpoint<X>(
         .ok_or_else(|| ActionRefusal::InvalidInput {
             field: field.to_owned(),
         })
+}
+
+fn action_link_endpoints<X>(
+    input: &JsonObject,
+    object_type: &str,
+    field: &str,
+) -> Result<Vec<FactKey>, ActionRefusal<X>> {
+    let Some(JsonValue::Array(items)) = input.get(field) else {
+        return Err(ActionRefusal::InvalidInput {
+            field: field.to_owned(),
+        });
+    };
+    let mut keys = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(key) = item.as_str().filter(|key| !key.trim().is_empty()) else {
+            return Err(ActionRefusal::InvalidInput {
+                field: field.to_owned(),
+            });
+        };
+        keys.push(FactKey::new(object_type, key));
+    }
+    Ok(keys)
 }

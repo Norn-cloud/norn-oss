@@ -671,7 +671,7 @@ fn cons_linear_auto_lowering_certifies_sealed_pack_without_altering_digests() {
         .expect("action");
         a.quantity_effect = Some(ActionQuantityEffect {
             ledger_id: "stock".to_string(),
-            balance_versions_field: "balanceVersions".to_string(),
+            balance_versions_field: Some("balanceVersions".to_string()),
             operation: op,
         });
         a

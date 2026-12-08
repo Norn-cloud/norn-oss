@@ -345,7 +345,11 @@
           "$ref": "#/$defs/ActionLinkSource"
         },
         "targetIdField": {
-          "description": "Required input field naming a captured or proposed target.",
+          "description": "Required input field naming a single captured or proposed target.\nMutually exclusive with [`Self::target_ids_field`].",
+          "type": "string"
+        },
+        "targetIdsField": {
+          "description": "Optional string-array input field naming multiple targets for a `to: \"many\"` link.\nMutually exclusive with [`Self::target_id_field`].",
           "type": "string"
         },
         "targetType": {
@@ -356,8 +360,7 @@
       "additionalProperties": false,
       "required": [
         "link",
-        "targetType",
-        "targetIdField"
+        "targetType"
       ]
     },
     "ActionEffectProgram": {
@@ -589,7 +592,7 @@
       "type": "object",
       "properties": {
         "balanceVersionsField": {
-          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.",
+          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.\nWhen omitted, the host resolves current balance versions inside its\nsingle-writer commit transaction.",
           "type": "string"
         },
         "ledgerId": {
@@ -604,7 +607,6 @@
       "additionalProperties": false,
       "required": [
         "ledgerId",
-        "balanceVersionsField",
         "operation"
       ]
     },

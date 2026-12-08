@@ -319,12 +319,21 @@ fn law_input_changed(
     {
         return Ok(true);
     }
+    let settings_changed = previous.setting_artifacts() != candidate.setting_artifacts();
     Ok(
         match (
             previous.governing_laws(name),
             candidate.governing_laws(name),
         ) {
-            (Ok(before), Ok(after)) => before != after,
+            (Ok(before), Ok(after)) => {
+                before != after
+                    || (settings_changed
+                        && after.iter().any(|artifact| {
+                            serde_json::to_value(artifact.payload.to_json_value())
+                                .and_then(serde_json::from_value::<norn_ir::LawIR>)
+                                .is_ok_and(|law| !law.settings.is_empty())
+                        }))
+            }
             (Err(_), Ok(_) | Err(_)) | (Ok(_), Err(_)) => true,
         },
     )
@@ -367,6 +376,7 @@ pub(crate) fn validate_candidate_laws<E: SqlEngine>(
     let catalog = TypeCatalog::new(candidate.object_types())
         .with_interfaces(candidate.interfaces())
         .with_governing_laws(candidate.law_artifacts())
+        .with_settings(candidate.setting_artifacts())
         .with_property_types(candidate.property_types());
     let index = norn_kernel::governing_laws::link_law_index(&catalog).ok();
     let mut changed = BTreeSet::new();

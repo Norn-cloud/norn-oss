@@ -1,0 +1,175 @@
+{
+  "objectTypes": [
+    {
+      "name": "w3.Tag",
+      "properties": [
+        { "id": "id", "type": { "kind": "text" } },
+        { "id": "label", "type": { "kind": "text" } }
+      ]
+    },
+    {
+      "name": "w3.Order",
+      "properties": [
+        { "id": "id", "type": { "kind": "text" } },
+        { "id": "status", "type": { "kind": "enum", "values": [{ "value": "draft" }, { "value": "tagged" }] } },
+        { "id": "effective_date", "type": { "kind": "date" } },
+        { "id": "rate", "type": { "kind": "decimal", "scale": 2 } },
+        { "id": "qty", "type": { "kind": "text" }, "constraints": { "nullable": true } }
+      ],
+      "links": [
+        { "id": "tags", "target": "w3.Tag", "cardinality": { "from": "many", "to": "many" } }
+      ],
+      "lifecycles": [
+        {
+          "property": "status",
+          "initial": ["draft"],
+          "transitions": [
+            { "id": "mark_tagged", "from": ["draft"], "to": "tagged" }
+          ]
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "irVersion": "0.1", "artifactId": "w3.cap.2025", "kind": "setting", "namespace": "w3", "name": "w3.cap.2025", "version": "1.0.0",
+      "lifecycle": "active", "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+      "provenance": { "source": "authoring_sdk", "sourcePath": "test/w3.ts" },
+      "payload": { "settingVersion": "0.1", "settingKey": "w3.rate_cap", "valueType": "number", "value": "0.20", "effectiveFrom": "2025-01-01T00:00:00Z", "effectiveTo": "2026-01-01T00:00:00Z", "review": { "state": "active" }, "scopeRequired": ["orgId"] }
+    },
+    {
+      "irVersion": "0.1", "artifactId": "w3.cap.2026", "kind": "setting", "namespace": "w3", "name": "w3.cap.2026", "version": "1.0.0",
+      "lifecycle": "active", "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+      "provenance": { "source": "authoring_sdk", "sourcePath": "test/w3.ts" },
+      "payload": { "settingVersion": "0.1", "settingKey": "w3.rate_cap", "valueType": "number", "value": "0.30", "effectiveFrom": "2026-01-01T00:00:00Z", "review": { "state": "active" }, "scopeRequired": ["orgId"] }
+    },
+    {
+      "irVersion": "0.1", "artifactId": "w3.cap.2026.dup", "kind": "setting", "namespace": "w3", "name": "w3.cap.2026.dup", "version": "1.0.0",
+      "lifecycle": "active", "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+      "provenance": { "source": "authoring_sdk", "sourcePath": "test/w3.ts" },
+      "payload": { "settingVersion": "0.1", "settingKey": "w3.rate_cap", "valueType": "number", "value": "0.35", "effectiveFrom": "2026-01-01T00:00:00Z", "review": { "state": "active" }, "scopeRequired": ["orgId"] }
+    }
+  ],
+  "lawBase": {
+    "irVersion": "0.1", "artifactId": "w3.Order.rate_cap.law", "kind": "law", "namespace": "w3", "name": "w3.Order.rate_cap.law", "version": "1.0.0",
+    "lifecycle": "active", "scope": { "orgId": "org_demo", "environmentId": "dev" }, "dependencies": [],
+    "provenance": { "source": "authoring_sdk", "sourcePath": "test/w3.ts" },
+    "payload": {
+      "lawVersion": "0.1", "id": "w3.Order.rate_cap", "owner": "w3.controls", "subject": "w3.Order",
+      "provenance": { "source": "authoring_sdk" },
+      "scope": { "root": { "kind": "entity", "id": "w3.Order" }, "objectTypes": ["w3.Order"] },
+      "modality": { "kind": "always" }, "response": { "kind": "predicate", "expression": "self.rate <= settings.cap" },
+      "severity": "error", "rationale": "Order rate cap",
+      "settings": [{ "alias": "cap", "settingKey": "w3.rate_cap", "valueType": "number", "effectiveAt": { "kind": "property", "property": "effective_date" }, "precedence": [{ "orgId": "org_demo", "environmentId": "dev" }] }]
+    }
+  },
+  "lawCases": [
+    ["ok_2025", "2025-06-15", 0.18, true],
+    ["over_2025", "2025-06-15", 0.25, false],
+    ["ok_2026", "2026-06-15", 0.25, true],
+    ["missing_2024", "2024-06-15", 0.10, false]
+  ],
+  "lintCases": [
+    [false, "self.rate <= 0.25", true],
+    [false, "self.rate >= 0", false],
+    [false, "self.rate <= 100", false],
+    [true, "self.rate <= settings.cap", false]
+  ],
+  "occSteps": [
+    ["ord-1", "k-1", "10", false],
+    ["ord-1", "k-1", "10", true],
+    ["ord-2", "k-2", "15", false]
+  ],
+  "seeds": [
+    ["w3.Tag", "t1", { "id": "t1", "label": "urgent" }],
+    ["w3.Tag", "t2", { "id": "t2", "label": "vip" }],
+    ["w3.Tag", "t3", { "id": "t3", "label": "bulk" }],
+    ["w3.Order", "o1", { "id": "o1", "status": "draft", "effective_date": "2026-06-01", "rate": 0.10 }],
+    ["w3.Order", "o2", { "id": "o2", "status": "draft", "effective_date": "2026-06-01", "rate": 0.10 }]
+  ],
+  "tagAction": {
+    "actionId": "w3.order.tag",
+    "title": "Tag Order",
+    "scopeRequired": ["orgId", "environmentId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "order_id": { "type": "string" },
+        "primary_tag": { "type": "string" },
+        "extra_tags": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["order_id", "primary_tag", "extra_tags"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "order_id": { "type": "string" } },
+      "required": ["order_id"],
+      "additionalProperties": false
+    },
+    "slice": [
+      { "name": "order", "objectType": "w3.Order", "key": { "property": { "from": "input", "property": "order_id" } } },
+      { "name": "primary", "objectType": "w3.Tag", "key": { "property": { "from": "input", "property": "primary_tag" } } },
+      { "name": "all_tags", "objectType": "w3.Tag", "key": { "predicate": { "maxItems": 20 } } }
+    ],
+    "effectProgram": {
+      "kind": "fire_transition",
+      "objectKind": "w3.Order",
+      "objectIdField": "order_id",
+      "entityArtifactId": "w3.Order.entity",
+      "entityArtifactVersion": "1.0.0",
+      "lifecycle": "status",
+      "transition": "mark_tagged"
+    },
+    "createLinks": [
+      { "link": "tags", "targetType": "w3.Tag", "targetIdField": "primary_tag" },
+      { "link": "tags", "targetType": "w3.Tag", "targetIdsField": "extra_tags" }
+    ]
+  },
+  "autoOccAction": {
+    "actionId": "w3.order.create_and_post",
+    "title": "Create Order and Post",
+    "scopeRequired": ["orgId", "environmentId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "tagged"] },
+        "effective_date": { "type": "string" },
+        "rate": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } },
+        "qty": { "type": "string" }
+      },
+      "required": ["id", "status", "effective_date", "rate", "qty"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "id": { "type": "string" } },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "effectProgram": {
+      "kind": "upsert_input_object",
+      "objectKind": "w3.Order",
+      "objectIdField": "id",
+      "entityArtifactId": "w3.Order.entity",
+      "entityArtifactVersion": "1.0.0",
+      "writeMode": { "kind": "create_only" }
+    },
+    "quantityEffect": {
+      "ledgerId": "stock",
+      "operation": {
+        "kind": "post",
+        "postingIdField": "id",
+        "templateId": "ship",
+        "parameters": {
+          "q": { "field": "qty", "scale": 0 }
+        }
+      }
+    }
+  }
+}

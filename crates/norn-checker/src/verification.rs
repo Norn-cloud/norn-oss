@@ -44,7 +44,7 @@ pub mod codes {
     pub const CLOSURE_REFUSED: &str = "law.model.closure_refused";
 }
 
-fn finding(
+pub(crate) fn finding(
     code: &str,
     artifact: &ArtifactEnvelope,
     pointer: &str,
@@ -140,8 +140,13 @@ fn local(law: &LawIR, artifact: &ArtifactEnvelope) -> Vec<Diagnostic> {
         ));
     }
     check_exception_tree(law, artifact, &mut out);
+    check_settings_local(law, artifact, &mut out);
     out
 }
+
+use crate::law_settings::{
+    bind_law_settings_env, check_law_settings_effective_at, check_settings_local,
+};
 
 /// Exception-tree admission: shape, bounds and a response that an exception
 /// can lift. Sibling overlap admits: an exception only lifts its parent.
@@ -994,10 +999,12 @@ impl LawContext<'_> {
         {
             out.push(finding(codes::UNKNOWN_BINDING, artifact, "/payload/scope", "interface law scope must bind its contract; lifecycle selectors and deadlines require a concrete contract"));
         }
-        let Some(env) = self
-            .env
-            .and_then(|env| env.clone().bind_interface_self(&interface.name).ok())
-        else {
+        let Some(env) = self.env.and_then(|env| {
+            env.clone()
+                .bind_interface_self(&interface.name)
+                .and_then(|env| bind_law_settings_env(env, &law.settings))
+                .ok()
+        }) else {
             out.push(finding(
                 codes::PREDICATE_TYPE,
                 artifact,
@@ -1006,6 +1013,13 @@ impl LawContext<'_> {
             ));
             return;
         };
+        check_law_settings_effective_at(
+            &env,
+            interface.name.as_str(),
+            &law.settings,
+            artifact,
+            out,
+        );
         let check = PredicateCheck {
             env: &env,
             artifact,
@@ -1101,10 +1115,20 @@ impl LawContext<'_> {
         inherited: bool,
         out: &mut Vec<Diagnostic>,
     ) {
-        let bound_env = self
-            .env
-            .and_then(|env| env.clone().bind_self(&subject.name).ok());
+        let bound_env = self.env.and_then(|env| {
+            env.clone()
+                .bind_self(&subject.name)
+                .and_then(|env| bind_law_settings_env(env, &law.settings))
+                .ok()
+        });
         if let Some(env) = &bound_env {
+            check_law_settings_effective_at(
+                env,
+                subject.name.as_str(),
+                &law.settings,
+                artifact,
+                out,
+            );
             let check = PredicateCheck {
                 env,
                 artifact,

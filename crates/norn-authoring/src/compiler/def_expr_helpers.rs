@@ -363,10 +363,16 @@ impl DefinitionCompiler<'_> {
                 input,
             ));
         }
-        if fn_node.parameters().len() != 1 {
+        let param_count = fn_node.parameters().len();
+        let max_params = if self_schema.settings.is_some() { 2 } else { 1 };
+        if param_count == 0 || param_count > max_params {
             return Err(CompileError::new(
                 "NORN-FLOW-UNSUPPORTED-SYNTAX",
-                "a law predicate takes one parameter, the subject",
+                if self_schema.settings.is_some() {
+                    "a setting-bound law predicate takes (self) or (self, settings)"
+                } else {
+                    "a law predicate takes one parameter, the subject"
+                },
                 fn_node,
             ));
         }
@@ -403,6 +409,15 @@ impl DefinitionCompiler<'_> {
                 schema: self_schema.schema.clone(),
             },
         );
+        if let Some(settings) = &self_schema.settings {
+            scope.insert(
+                "settings".to_owned(),
+                Binding::Zen {
+                    zen: "settings".to_owned(),
+                    schema: ValueSchema::object(settings.clone()),
+                },
+            );
+        }
         let value = parsed_temporal(row.value.clone(), &self_schema.temporal)
             .map_err(|err| CompileError::new(err.code, err.message, src_node))?;
         let inferred = type_of(&value, &scope)
@@ -493,6 +508,7 @@ impl DefinitionCompiler<'_> {
         Ok(SubjectSchema {
             schema: ValueSchema::object(ObjectSchema::record(properties, &[])),
             temporal,
+            settings: None,
         })
     }
 

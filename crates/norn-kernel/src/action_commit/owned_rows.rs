@@ -1699,7 +1699,7 @@ where
             writes: &writes,
             links: &link_writes,
             effects: &prepared.effects,
-            quantity: quantity.as_ref().map(|(request, _)| request),
+            quantity: quantity.as_ref().map(|(request, _, _)| request),
         },
         capture,
     )?;

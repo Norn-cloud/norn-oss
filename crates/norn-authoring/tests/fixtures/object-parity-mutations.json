@@ -1,0 +1,15 @@
+[
+  [".additive()", ".additive().semiAdditive()"],
+  [".optional()", ".optional().optional()"],
+  [".marked(A)", ".marked(Norn.marking('demo.a'))"],
+  [".default(0)", ".default(0.123)"],
+  [".ratio(\"balance\", \"balance\")", ".ratio(\"absent\", \"balance\")"],
+  [".default(0)", ".default(0).default(1)"],
+  [".marked(A)", ".marked('demo.a')"],
+  ["Money.marked(B).additive()", "({ additive: () => Money }).additive()"],
+  ["currency: Norn.string()", "currency: Norn.integer()"],
+  ["[\"id\"]", "['absent']"],
+  ["id: Norn.string(), currency", "id: Norn.integer(), currency"],
+  ["laws: { named: Named.laws.named }", "laws: {}"],
+  ["[Org, Item]", "[Item, Item.actions.approve]"]
+]

@@ -6,7 +6,7 @@ use norn_ir::{
     ArtifactEnvelope, ArtifactKind, InterfaceDef, LawIR, ObjectTypeDef, PropertyTypeDef,
 };
 use norn_projections::sqlite_ddl::SqliteDdlInput;
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::IntoDeserializer};
 
 use super::BindingIndexSpec;
 use crate::error::CellError;
@@ -71,6 +71,36 @@ pub(super) fn canonical_law_artifacts(
     Ok(laws)
 }
 
+pub(super) fn canonical_setting_artifacts(
+    artifacts: &[ArtifactEnvelope],
+) -> Result<Vec<ArtifactEnvelope>, CellError> {
+    let mut settings: Vec<_> = artifacts
+        .iter()
+        .filter(|a| a.kind() == ArtifactKind::Setting)
+        .cloned()
+        .collect();
+    settings.sort_by(|a, b| {
+        a.artifact_id
+            .cmp(&b.artifact_id)
+            .then_with(|| a.version.cmp(&b.version))
+    });
+    for artifact in &settings {
+        let _: norn_ir::SettingRoot =
+            norn_ir::SettingRoot::deserialize(artifact.payload.to_json_value().into_deserializer())
+                .map_err(|error: serde::de::value::Error| {
+                    CellError::DefinitionReceiptInvalid(error.to_string())
+                })?;
+    }
+    if settings.windows(2).any(
+        |pair| matches!(pair, [a, b] if a.artifact_id == b.artifact_id && a.version == b.version),
+    ) {
+        return Err(CellError::DefinitionReceiptInvalid(
+            "duplicate setting artifact".to_owned(),
+        ));
+    }
+    Ok(settings)
+}
+
 /// Hash object/property definitions and invariant-bearing interfaces, including
 /// semantics absent from projected DDL.
 #[derive(Serialize)]
@@ -89,6 +119,8 @@ pub(super) struct ReplayDefinitions<'a> {
     pub(super) binding_indexes: Vec<BindingIndexSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) law_artifacts: Vec<ArtifactEnvelope>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) setting_artifacts: Vec<ArtifactEnvelope>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) path_equations:
         BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::entity::PathEquation>>,
@@ -109,6 +141,7 @@ impl super::Model {
             &self.inner.interfaces,
             &self.inner.binding_indexes,
             artifacts,
+            artifacts,
             &retained_path_equations(artifacts)?,
         )
     }
@@ -117,6 +150,12 @@ impl super::Model {
     #[must_use]
     pub fn law_artifacts(&self) -> &[ArtifactEnvelope] {
         &self.inner.law_artifacts
+    }
+
+    /// Exact retained setting envelopes, available to effective-dated law evaluation.
+    #[must_use]
+    pub fn setting_artifacts(&self) -> &[ArtifactEnvelope] {
+        &self.inner.setting_artifacts
     }
 
     /// Retained PATH-EQ-1 declarations, by declaring object type.
@@ -141,6 +180,12 @@ impl super::Model {
         if self.law_artifacts() != expected {
             return Err(CellError::DefinitionReceiptInvalid(
                 "retained governing laws differ from the installed artifact set".to_owned(),
+            ));
+        }
+        let expected_settings = canonical_setting_artifacts(&artifacts)?;
+        if self.setting_artifacts() != expected_settings {
+            return Err(CellError::DefinitionReceiptInvalid(
+                "retained setting artifacts differ from the installed artifact set".to_owned(),
             ));
         }
         Ok(())

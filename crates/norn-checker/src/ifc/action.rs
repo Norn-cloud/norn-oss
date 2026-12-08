@@ -369,5 +369,5 @@ fn guards_classified_creation(
             && action
                 .quantity_effect
                 .as_ref()
-                .is_none_or(|effect| effect.balance_versions_field != id_field))
+                .is_none_or(|effect| effect.balance_versions_field.as_deref() != Some(id_field)))
 }

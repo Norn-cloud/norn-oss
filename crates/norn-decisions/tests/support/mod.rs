@@ -2,7 +2,6 @@
     dead_code,
     reason = "each integration-test crate uses a subset of the helpers"
 )]
-
 //! Shared helpers for the `norn-decisions` integration tests.
 
 use std::collections::BTreeMap;
@@ -24,21 +23,14 @@ pub(crate) fn read_json(path: &Path) -> Json {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// A fixture value as an exact Norn value. Fixture numbers are short decimals,
-/// which `serde_json`'s shortest round-trip text reproduces exactly.
 pub(crate) fn value(json: &Json) -> Value {
     match json {
         Json::Null => Value::Null,
         Json::Bool(flag) => Value::Bool(*flag),
-        Json::Number(number) => Value::Number(number.to_string().parse::<Number>().unwrap()),
-        Json::String(text) => Value::String(text.clone()),
-        Json::Array(items) => Value::Array(items.iter().map(value).collect()),
-        Json::Object(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(key, item)| (key.clone(), value(item)))
-                .collect(),
-        ),
+        Json::Number(n) => Value::Number(n.to_string().parse::<Number>().unwrap()),
+        Json::String(s) => Value::String(s.clone()),
+        Json::Array(xs) => Value::Array(xs.iter().map(value).collect()),
+        Json::Object(es) => Value::Object(es.iter().map(|(k, v)| (k.clone(), value(v))).collect()),
     }
 }
 
@@ -46,20 +38,18 @@ pub(crate) fn num(text: &str) -> Value {
     Value::Number(text.parse::<Number>().unwrap())
 }
 
-/// A rule payload, inline or `{"ruleFile": <repo-relative envelope>}`.
 pub(crate) fn rule(json: &Json) -> RuleRoot {
-    let payload = if let Some(file) = json.get("ruleFile").and_then(Json::as_str) {
-        read_json(&repo_root().join(file))["payload"].clone()
-    } else {
-        json.clone()
-    };
+    let payload = json.get("ruleFile").and_then(Json::as_str).map_or_else(
+        || json.clone(),
+        |f| read_json(&repo_root().join(f))["payload"].clone(),
+    );
     serde_json::from_value(payload).unwrap()
 }
 
 pub(crate) fn binding() -> DecisionBinding {
     DecisionBinding {
-        profile_id: "norn-zen/7".to_owned(),
-        environment_hash: "sha256:test".to_owned(),
+        profile_id: "norn-zen/7".into(),
+        environment_hash: "sha256:test".into(),
     }
 }
 
@@ -72,11 +62,7 @@ pub(crate) fn admit_fixture(fixture: &Json) -> Result<AdmittedDecision, Admissio
     let subs: BTreeMap<String, RuleRoot> = fixture
         .get("subDecisions")
         .and_then(Json::as_object)
-        .map_or_default(|subs| {
-            subs.iter()
-                .map(|(key, sub)| (key.clone(), rule(sub)))
-                .collect()
-        });
+        .map_or_default(|subs| subs.iter().map(|(k, s)| (k.clone(), rule(s))).collect());
     AdmittedDecision::admit(&root, &subs, binding())
 }
 
@@ -86,26 +72,29 @@ pub(crate) fn run(
     event: Value,
     budget: EvaluationBudget,
 ) -> Result<Evaluated, DecisionError> {
-    let slice = decision.validate_slice(slice)?;
-    let event = decision.type_event(event)?;
-    evaluate(decision, &slice, &event, budget)
+    evaluate(
+        decision,
+        &decision.validate_slice(slice)?,
+        &decision.type_event(event)?,
+        budget,
+    )
 }
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "The foreign non-exhaustive enum requires a catch-all; unknown variants retain the existing fallback"
+    reason = "foreign non-exhaustive enum"
 )]
 pub(crate) fn error_kind(error: &DecisionError) -> String {
     match error {
         DecisionError::Strict { site, .. } => format!("strict:{site}"),
-        DecisionError::BudgetExhausted { .. } => "budget_exhausted".to_owned(),
-        DecisionError::OutputSchema { .. } => "output_schema".to_owned(),
-        DecisionError::InputSchema { .. } => "input_schema".to_owned(),
-        DecisionError::InputBinding { .. } => "input_binding".to_owned(),
-        DecisionError::DepthLimitExceeded => "depth_limit".to_owned(),
-        DecisionError::UnexpectedPending => "unexpected_pending".to_owned(),
-        DecisionError::UnsupportedValue { .. } => "unsupported_value".to_owned(),
-        DecisionError::InvalidNumber { .. } => "invalid_number".to_owned(),
+        DecisionError::BudgetExhausted { .. } => "budget_exhausted".into(),
+        DecisionError::OutputSchema { .. } => "output_schema".into(),
+        DecisionError::InputSchema { .. } => "input_schema".into(),
+        DecisionError::InputBinding { .. } => "input_binding".into(),
+        DecisionError::DepthLimitExceeded => "depth_limit".into(),
+        DecisionError::UnexpectedPending => "unexpected_pending".into(),
+        DecisionError::UnsupportedValue { .. } => "unsupported_value".into(),
+        DecisionError::InvalidNumber { .. } => "invalid_number".into(),
         other => format!("engine: {other}"),
     }
 }
@@ -127,34 +116,18 @@ pub(crate) fn admission_kind(error: &AdmissionError) -> &'static str {
     }
 }
 
-/// One member (`facts`, `commands`, `timers`) of an evaluation's canonical
-/// output, as exact Norn values (IR numbers are `f64`s whose shortest text is
-/// the decimal the evaluator emitted).
-/// One member of the output, exactly (through the exact runtime value, never
-/// `serde_json`'s binary numbers).
 pub(crate) fn member(evaluated: &Evaluated, name: &str) -> Vec<Value> {
-    let output = match norn_ir::runtime::encode(&evaluated.output).unwrap() {
-        norn_ir::RuntimeValue::Object(output) => output,
-        other @ (norn_ir::RuntimeValue::Null
-        | norn_ir::RuntimeValue::Bool(_)
-        | norn_ir::RuntimeValue::Number(_)
-        | norn_ir::RuntimeValue::String(_)
-        | norn_ir::RuntimeValue::Array(_)) => {
-            panic!("the output is not a record: {other:?}")
-        }
+    let norn_ir::RuntimeValue::Object(output) =
+        norn_ir::runtime::encode(&evaluated.output).unwrap()
+    else {
+        panic!("output is not a record");
     };
-    match norn_decisions::value_from_runtime(&output[name]).unwrap() {
-        Value::Array(items) => items,
-        other @ (Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Object(_)) => panic!("{name} is not a list: {other:?}"),
-    }
+    let Value::Array(items) = norn_decisions::value_from_runtime(&output[name]).unwrap() else {
+        panic!("{name} is not a list");
+    };
+    items
 }
 
-/// Runs one corpus fixture (shape: see `tests/zen_corpus.rs`), appending
-/// every mismatch to `failures`; returns the number of checks it ran.
 pub(crate) fn check_fixture(path: &Path, failures: &mut Vec<String>) -> usize {
     let name = path.file_name().unwrap().to_string_lossy().into_owned();
     let fixture = read_json(path);
@@ -196,8 +169,8 @@ pub(crate) fn check_fixture(path: &Path, failures: &mut Vec<String>) -> usize {
         ) {
             (Ok(output), Some(expect), None) => {
                 for list in ["facts", "commands", "timers"] {
-                    let expected = value(&expect[list]);
-                    let actual = norn_expr::Value::Array(member(&output, list));
+                    let (expected, actual) =
+                        (value(&expect[list]), Value::Array(member(&output, list)));
                     if actual != expected {
                         failures.push(format!(
                             "{label}: {list} = {actual:?}, expected {expected:?}"
@@ -205,13 +178,12 @@ pub(crate) fn check_fixture(path: &Path, failures: &mut Vec<String>) -> usize {
                     }
                 }
             }
-            (Err(error), None, Some(expected)) => {
-                if error_kind(&error) != expected {
-                    failures.push(format!(
-                        "{label}: failed with {error:?}, expected {expected}"
-                    ));
-                }
+            (Err(error), None, Some(expected)) if error_kind(&error) != expected => {
+                failures.push(format!(
+                    "{label}: failed with {error:?}, expected {expected}"
+                ));
             }
+            (Err(_), None, Some(_)) => {}
             (Ok(output), _, Some(expected)) => {
                 failures.push(format!(
                     "{label}: produced {output:?}, expected error {expected}"
@@ -224,10 +196,8 @@ pub(crate) fn check_fixture(path: &Path, failures: &mut Vec<String>) -> usize {
     cases.len()
 }
 
-/// Compiler-generated `RuleIR`; the authoring tests check source/golden drift.
 pub(crate) fn generated_rules(fixture: &str) -> BTreeMap<String, RuleRoot> {
-    let artifacts = read_json(&repo_root().join(fixture));
-    artifacts
+    read_json(&repo_root().join(fixture))
         .as_array()
         .unwrap()
         .iter()

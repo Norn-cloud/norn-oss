@@ -2,9 +2,9 @@
 use crate::{EnvOptions, Expression, Type, ZenTypeEnv, check::FuelAdmissionError, schema::Schema};
 use norn_ir::{
     JsonValue, RuleRoot,
-    jdm::{JdmExecutionMode, JdmNode},
+    jdm::{JdmDecisionTableContent, JdmExecutionMode, JdmExpressionContent, JdmHitPolicy, JdmNode},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One immutable assignment passed to the existing shared expression VM.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub fn bind_located(
     let output = Schema::parse(&JsonValue::Object(root.output_schema.clone()), "output")
         .map_err(|e| e.reason)?;
     let graph = root.graph.as_ref().ok_or("exact schemas require a graph")?;
-    let (node, id, content) = exact_expression_node(graph)?;
+    let (node, id, content) = exact_graph_node(graph)?;
     let mut records = BTreeMap::new();
     let input_type = input.expression_type("exact.input", &mut records);
     let output_type = output.expression_type("exact.output", &mut records);
@@ -124,6 +124,30 @@ pub fn bind_located(
     };
     crate::check::validate_exact_environment(&env, "exact.")?;
     let outputs = env.record(&output_name).ok_or("missing output record")?;
+    match content {
+        ExactGraphNode::Expression(content) => {
+            bind_expression_node(node, id, content, &env, outputs, tzdb)
+        }
+        ExactGraphNode::DecisionTable(content) => {
+            bind_decision_table_node(id, content, &env, outputs, tzdb)
+        }
+    }
+}
+
+enum ExactGraphNode<'a> {
+    Expression(&'a JdmExpressionContent),
+    DecisionTable(&'a JdmDecisionTableContent),
+}
+
+fn bind_expression_node(
+    node: usize,
+    id: &str,
+    content: &JdmExpressionContent,
+    env: &ZenTypeEnv,
+    outputs: &crate::env::RecordType,
+    tzdb: &crate::temporal::TzdbBundle,
+) -> Result<Vec<BoundAssignment>, BindError> {
+    let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
     let mut result = Vec::new();
     for (assignment, expression) in content.expressions.iter().enumerate() {
         let expected = &outputs
@@ -132,9 +156,8 @@ pub fn bind_located(
             .ok_or("exact assignment must name a declared output field")?
             .ty;
         let compiled = Expression::compile(expression.value.as_str()).map_err(|e| e.to_string())?;
-        let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
         let (checked, fuel) =
-            crate::check::certify_expression_located(&compiled, &env, expected, &limits, tzdb)
+            crate::check::certify_expression_located(&compiled, env, expected, &limits, tzdb)
                 .map_err(|error| {
                     let message = format!(
                         "node {id} assignment {}: {}",
@@ -170,17 +193,116 @@ pub fn bind_located(
     Ok(result)
 }
 
-fn exact_expression_node(
+fn bind_decision_table_node(
+    id: &str,
+    content: &JdmDecisionTableContent,
+    env: &ZenTypeEnv,
+    outputs: &crate::env::RecordType,
+    tzdb: &crate::temporal::TzdbBundle,
+) -> Result<Vec<BoundAssignment>, BindError> {
+    if content
+        .inputs
+        .iter()
+        .any(|input| input.field.as_deref().is_some_and(|f| !f.trim().is_empty()))
+    {
+        return Err("exact decision table input columns must be expression columns".into());
+    }
+    let mut expected_outputs = Vec::with_capacity(content.outputs.len());
+    for output in &content.outputs {
+        let expected = &outputs
+            .fields
+            .get(&output.field)
+            .ok_or("exact table output must name a declared output field")?
+            .ty;
+        expected_outputs.push((output.id.as_str(), expected));
+    }
+    let limits = norn_ir::ResourceLimitProfile::norn_limits_v1();
+    let mut seen_rows = BTreeSet::new();
+    let mut result = Vec::new();
+    for row in &content.rules {
+        let row_id = row.id.trim();
+        if row_id.is_empty() || !seen_rows.insert(row_id) {
+            return Err("exact decision table rows require unique non-empty _id values".into());
+        }
+        for input in &content.inputs {
+            if let Some(cell) = row.cells.get(&input.id) {
+                let source = cell.as_str().trim();
+                if !source.is_empty() {
+                    result.push(certify_table_cell(
+                        id,
+                        row_id,
+                        &input.id,
+                        source,
+                        env,
+                        &Type::Bool,
+                        &limits,
+                        tzdb,
+                    )?);
+                }
+            }
+        }
+        for &(col_id, expected) in &expected_outputs {
+            if let Some(cell) = row.cells.get(col_id) {
+                let source = cell.as_str().trim();
+                if !source.is_empty() {
+                    result.push(certify_table_cell(
+                        id, row_id, col_id, source, env, expected, &limits, tzdb,
+                    )?);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "cell certification binds graph coordinates, environment, and admission limits"
+)]
+fn certify_table_cell(
+    node_id: &str,
+    row_id: &str,
+    col_id: &str,
+    source: &str,
+    env: &ZenTypeEnv,
+    expected: &Type,
+    limits: &norn_ir::ResourceLimitProfile,
+    tzdb: &crate::temporal::TzdbBundle,
+) -> Result<BoundAssignment, BindError> {
+    let compiled = Expression::compile(source).map_err(|e| e.to_string())?;
+    let (checked, fuel) = crate::check::certify_expression_located(
+        &compiled, env, expected, limits, tzdb,
+    )
+    .map_err(|error| BindError {
+        message: format!(
+            "node {node_id} row {row_id} column {col_id}: {}",
+            error.message()
+        ),
+        cost: None,
+    })?;
+    Ok(BoundAssignment {
+        fuel,
+        node: node_id.to_owned(),
+        key: format!("{row_id}:{col_id}"),
+        source: source.to_owned(),
+        runtime_source: checked.runtime_source().to_owned(),
+        notes: checked.notes().to_vec(),
+        exact: checked.uses_exact_arithmetic(),
+    })
+}
+
+fn exact_graph_node(
     graph: &norn_ir::jdm::JdmGraph,
-) -> Result<(usize, &str, &norn_ir::jdm::JdmExpressionContent), BindError> {
+) -> Result<(usize, &str, ExactGraphNode<'_>), BindError> {
     if graph.nodes.len() != 3 || graph.edges.len() != 2 {
         return Err(
-            "exact schema profile requires one expression node between input and output".into(),
+            "exact schema profile requires one expression or decision table node between input and output"
+                .into(),
         );
     }
     let mut entry = None;
     let mut exit = None;
-    let mut assignment = None;
+    let mut target = None;
     for (node_index, node) in graph.nodes.iter().enumerate() {
         match node {
             JdmNode::InputNode { id, .. } => entry = Some(id.as_str()),
@@ -191,7 +313,22 @@ fn exact_expression_node(
                     && !content.pass_through.unwrap_or(false)
                     && !matches!(content.execution_mode, Some(JdmExecutionMode::Loop)) =>
             {
-                assignment = Some((node_index, id.as_str(), content));
+                target = Some((node_index, id.as_str(), ExactGraphNode::Expression(content)));
+            }
+            JdmNode::DecisionTableNode { id, content, .. }
+                if matches!(
+                    content.hit_policy,
+                    JdmHitPolicy::First | JdmHitPolicy::Collect
+                ) && content.input_field.is_none()
+                    && content.output_path.is_none()
+                    && !content.pass_through.unwrap_or(false)
+                    && !matches!(content.execution_mode, Some(JdmExecutionMode::Loop)) =>
+            {
+                target = Some((
+                    node_index,
+                    id.as_str(),
+                    ExactGraphNode::DecisionTable(content),
+                ));
             }
             JdmNode::ExpressionNode { .. }
             | JdmNode::DecisionTableNode { .. }
@@ -203,7 +340,7 @@ fn exact_expression_node(
             }
         }
     }
-    let (node, id, content) = assignment.ok_or("missing exact expression node")?;
+    let (node, id, content) = target.ok_or("missing exact graph node")?;
     let (entry, exit) = (entry.ok_or("missing input")?, exit.ok_or("missing output")?);
     if !graph
         .edges
@@ -214,7 +351,7 @@ fn exact_expression_node(
             .iter()
             .any(|e| e.source_id == id && e.target_id == exit && e.source_handle.is_none())
     {
-        return Err("exact graph edges do not connect input/expression/output".into());
+        return Err("exact graph edges do not connect input/node/output".into());
     }
     Ok((node, id, content))
 }

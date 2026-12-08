@@ -86,6 +86,12 @@ pub static RULES: &[LintRule] = &[
         "manual lifecycle transitions are wired to at least one action or rule",
     ),
     rule(
+        "NORN-GAP-004",
+        gaps::codes::LAW_MAGIC_CONSTANT,
+        LintTier::Two,
+        "laws bind policy thresholds through effective-dated settings rather than numeric literals",
+    ),
+    rule(
         "NORN-MAP-001",
         mapping::codes::UNKNOWN_MAPPING_TARGET,
         LintTier::One,

@@ -17,7 +17,7 @@ use super::flow_syntax::{DecisionHooks, SyntaxCompiler};
 use super::schema::NullableMode;
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
-    pinned_dependencies,
+    pinned_dependencies, push_pin_if_absent,
 };
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 
@@ -140,8 +140,18 @@ impl DefinitionCompiler<'_> {
         let title = self.string(checker, Self::member(&members, "title", call)?)?;
         let version = self.string(checker, Self::member(&members, "version", call)?)?;
         let localized = self.localized(checker, &members)?;
-        let input_schema =
+        let mut input_schema =
             self.read_decision_schema(checker, expansion, &members, call, "input")?;
+        if let Some(slice_node) = members.get("slice")
+            && !input_schema.properties.contains_key("slice")
+        {
+            let slice_schema = self.synthesize_decision_slice(checker, expansion, slice_node)?;
+            input_schema
+                .properties
+                .insert("slice".to_owned(), ValueSchema::object(slice_schema));
+            input_schema.property_order.push("slice".to_owned());
+            input_schema.required.push("slice".to_owned());
+        }
         let output_schema =
             self.read_decision_schema(checker, expansion, &members, call, "output")?;
 
@@ -160,7 +170,7 @@ impl DefinitionCompiler<'_> {
             },
             &mut called_deps,
         )?;
-        let all_deps = self.collect_decision_deps(checker, &members, called_deps)?;
+        let all_deps = self.collect_decision_deps(checker, &members, &artifact_id, called_deps)?;
         let payload = self.build_decision_payload(
             checker,
             expansion,
@@ -202,6 +212,7 @@ impl DefinitionCompiler<'_> {
         &self,
         checker: &mut Checker,
         members: &Members,
+        self_artifact_id: &str,
         called_deps: Vec<DependencyPin>,
     ) -> Result<Vec<DependencyPin>, CompileError> {
         let mut all_deps = Vec::new();
@@ -210,7 +221,10 @@ impl DefinitionCompiler<'_> {
                 all_deps.push(self.decision_dependency(checker, dep)?);
             }
         }
-        all_deps.extend(called_deps);
+        for dep in called_deps {
+            push_pin_if_absent(&mut all_deps, Some(self_artifact_id), dep);
+        }
+        self.append_decision_auto_deps(checker, members, self_artifact_id, &mut all_deps)?;
         Ok(all_deps)
     }
 

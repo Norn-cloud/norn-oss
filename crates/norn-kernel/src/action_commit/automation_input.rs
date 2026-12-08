@@ -277,8 +277,9 @@ fn check_reserved_and_required(
         }
     }
     for link in &action.create_links {
+        let target_field = link.input_field();
         let fields = [
-            Some(link.target_id_field.as_str()),
+            (!target_field.is_empty()).then_some(target_field),
             link.source.as_ref().map(|source| source.id_field.as_str()),
         ];
         for field in fields.into_iter().flatten() {

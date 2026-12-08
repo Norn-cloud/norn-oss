@@ -1550,6 +1550,7 @@ where
             attachments:
                 CommitAttachments {
                     quantity,
+                    quantity_auto_fence,
                     bookkeeping,
                     settling,
                 },
@@ -1717,10 +1718,11 @@ where
             crate::function_receipt::check_consumption(reader, &commit, &batch, receipts)?;
             Ok((seal, versions, mapping_proof))
         };
-        match self.store.commit_guarded_submitted(
+        match self.store.commit_guarded_submitted_with_fence(
             &batch,
             submitted.as_ref(),
             settling.as_ref(),
+            quantity_auto_fence,
             guard,
             &mut |_point| Ok(()),
         ) {
@@ -1752,25 +1754,20 @@ where
         commit: CellCommit<E, C, I>,
         stamp: Option<norn_kernel::CreatorStampProof>,
         proof: Option<&norn_kernel::action_commit::ActionReferenceReads>,
-        quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            norn_kernel::QuantityFenceMode,
+        )>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
         if proof.is_some_and(|p| !p.validates(&commit)) {
             return Err(CommitError::ObservationAuthorization);
         }
-        let mut opts = CommitOptions {
-            proofs: CommitProofs {
-                stamp,
-                ..Default::default()
-            },
-            attachments: CommitAttachments {
-                quantity: quantity.map(|(r, k)| (std::slice::from_ref(r), k)),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        if let Some(p) =
-            proof.filter(|p| p.matches_governing_laws(self.store.model().law_artifacts()))
-        {
+        let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
+        let model = self.store.model();
+        if let Some(p) = proof.filter(|p| {
+            p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts())
+        }) {
             (opts.references, opts.property_reads) = (p.reference_reads(), p.property_reads());
         }
         self.commit_admitted(commit, opts)
@@ -2058,7 +2055,12 @@ where
         proof: norn_kernel::action_commit::ActionReferenceReads,
         quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(commit, None, Some(&proof), quantity)
+        self.commit_action_with_proofs(
+            commit,
+            None,
+            Some(&proof),
+            quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
+        )
     }
 
     fn commit_action_quantity(
@@ -2077,7 +2079,26 @@ where
         references: Option<norn_kernel::action_commit::ActionReferenceReads>,
         quantity: Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)>,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        self.commit_action_with_proofs(commit, Some(proof), references.as_ref(), quantity)
+        self.commit_action_with_proofs(
+            commit,
+            Some(proof),
+            references.as_ref(),
+            quantity.map(|(r, k)| (r, k, norn_kernel::QuantityFenceMode::Explicit)),
+        )
+    }
+
+    fn commit_action_with_quantity_mode(
+        &mut self,
+        commit: CellCommit<E, C, I>,
+        stamp: Option<norn_kernel::CreatorStampProof>,
+        references: Option<norn_kernel::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            norn_kernel::QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<CellError>> {
+        self.commit_action_with_proofs(commit, stamp, references.as_ref(), quantity)
     }
 
     fn commit_owned_rows(
@@ -2088,22 +2109,8 @@ where
         let quantity = proof
             .quantity()
             .map(|(request, key)| (request.clone(), key.to_owned()));
-        self.commit_admitted(
-            commit,
-            CommitOptions {
-                proofs: CommitProofs {
-                    owned_rows: Some(proof),
-                    ..Default::default()
-                },
-                attachments: CommitAttachments {
-                    quantity: quantity
-                        .as_ref()
-                        .map(|(request, key)| (std::slice::from_ref(request), key.as_str())),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
+        let opts = CommitOptions::for_owned_rows(proof, quantity.as_ref());
+        self.commit_admitted(commit, opts)
     }
 
     fn commit_observed(

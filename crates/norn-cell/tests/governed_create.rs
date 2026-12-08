@@ -7,7 +7,7 @@ use norn_kernel::cell_host::JsonObject;
 use norn_kernel::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionDenial, ActionOutcome,
     ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal, CellCommit, CellHost,
-    DecisionTurn, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LinkKey, LogicalTime,
+    DecisionTurn, FactEvent, FactKey, FactMutation, FactVersion, FactWrite, LogicalTime,
     SynchronousRule, TransitionGuard, TypeCatalog, World, commit_action_with_preparation,
     prepare_action_input_for_call, transition_guards,
 };
@@ -101,7 +101,7 @@ impl Definitions {
                 "ledger.TaxCode",
                 code,
                 FactVersion::ABSENT,
-                put(json!({"code": code, "flat_fee": fee})),
+                json!({"code": code, "flat_fee": fee}),
             )
             .unwrap();
         }
@@ -213,24 +213,20 @@ fn call<'a>(action: &'a ActionRoot, actor: &str, input: Value, key: &str) -> Act
     )
 }
 
-fn put(value: Value) -> FactMutation {
-    FactMutation::Put {
-        values: decode(value),
-    }
-}
-
 fn write(
     cell: &mut Cell,
     kind: &str,
     id: &str,
     expected: FactVersion,
-    mutation: FactMutation,
+    value: Value,
 ) -> Result<norn_kernel::CommitReceipt, norn_kernel::CommitError<CellError>> {
     cell.commit(CellCommit {
         writes: vec![FactWrite {
             key: FactKey::new(kind, id),
             expected,
-            mutation,
+            mutation: FactMutation::Put {
+                values: decode(value),
+            },
         }],
         ..CellCommit::empty()
     })
@@ -238,10 +234,6 @@ fn write(
 
 fn values(cell: &Cell, kind: &str, key: &str) -> Value {
     serde_json::to_value(cell.load(&FactKey::new(kind, key)).unwrap().values).unwrap()
-}
-
-fn submit(invoice: &str, tax: &str, amount: i64) -> Value {
-    json!({"invoice_id":invoice,"tax_code":tax,"amount":amount})
 }
 
 fn committed(outcome: Outcome) {
@@ -272,7 +264,12 @@ fn invoice_creation_approval_replay_and_laws() {
     let members = Members(&[SUBMITTER, APPROVER]);
     let create = action("ledger.invoice.submit");
     let approve = action("ledger.invoice.approve");
-    let first = call(&create, SUBMITTER, submit("INV-1", "STD", 100), "create");
+    let first = call(
+        &create,
+        SUBMITTER,
+        json!({"invoice_id":"INV-1","tax_code":"STD","amount":100}),
+        "create",
+    );
     committed(commit(&mut cell, &catalog, &first, &members));
     let invoice = values(&cell, INVOICE, "INV-1");
     let posting = values(&cell, "ledger.Posting", "INV-1");
@@ -301,7 +298,12 @@ fn invoice_creation_approval_replay_and_laws() {
         ("INV-1", "STD", 900, "action.write_mode_failed"),
         ("INV-2", "NEG", 100, "core.laws.violated"),
     ] {
-        let second = call(&create, SUBMITTER, submit(id, tax, amount), id);
+        let second = call(
+            &create,
+            SUBMITTER,
+            json!({"invoice_id":id,"tax_code":tax,"amount":amount}),
+            id,
+        );
         assert_refuse(&mut cell, code, |cell| {
             commit(cell, &catalog, &second, &members)
         });
@@ -330,7 +332,12 @@ fn invoice_creation_approval_replay_and_laws() {
     let routed = fixture
         .catalog(&routed_rules)
         .with_transition_guards(&fixture.guards);
-    let second = call(&create, SUBMITTER, submit("INV-2", "STD", 100), "routed");
+    let second = call(
+        &create,
+        SUBMITTER,
+        json!({"invoice_id":"INV-2","tax_code":"STD","amount":100}),
+        "routed",
+    );
     assert!(
         assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| commit(
             cell, &routed, &second, &members
@@ -392,45 +399,26 @@ fn custodian_authority_is_current_at_commit_and_independent_of_the_requester() {
     assert_eq!(transfer["requested_by"], REQUESTER);
 }
 
-fn receiving(fixture: &Definitions) -> Cell {
+#[test]
+fn secondary_transition_requires_bound_unguarded_policy() {
+    let fixture = Definitions::new();
     let mut cell = fixture.cell();
     write(
         &mut cell,
         RECEIPT,
         "GR-1",
         FactVersion::ABSENT,
-        put(json!({"receipt_id":"GR-1","status":"received"})),
+        json!({"receipt_id":"GR-1","status":"received"}),
     )
     .unwrap();
-    cell
-}
-
-fn raise(action: &ActionRoot) -> ActionCall<'_> {
-    call(
-        action,
+    let rules = [rule(MATCH_RULE, None)];
+    let action = action("ledger.payable.raise");
+    let request = call(
+        &action,
         SUBMITTER,
         json!({"payable_id":"PAY-1","receipt_id":"GR-1","amount":50}),
         "raise",
-    )
-}
-
-fn linked(cell: &Cell) -> bool {
-    cell.load_link(&LinkKey::new(
-        FactKey::new(PAYABLE, "PAY-1"),
-        "receipt",
-        FactKey::new(RECEIPT, "GR-1"),
-    ))
-    .unwrap()
-    .exists()
-}
-
-#[test]
-fn secondary_transition_requires_bound_unguarded_policy() {
-    let fixture = Definitions::new();
-    let mut cell = receiving(&fixture);
-    let rules = [rule(MATCH_RULE, None)];
-    let action = action("ledger.payable.raise");
-    let request = raise(&action);
+    );
     let members = Members(&[SUBMITTER]);
     assert_refuse(&mut cell, "core.txn.unchecked_writer", |cell| {
         commit(cell, &fixture.catalog(&rules), &request, &members)

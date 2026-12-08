@@ -483,7 +483,12 @@ pub fn lower_quantity_action(
     let Some(effect) = &action.quantity_effect else {
         return Err(Failure::Malformed);
     };
-    if effect.ledger_id != ledger_id || !nonempty(&effect.balance_versions_field) {
+    if effect.ledger_id != ledger_id
+        || effect
+            .balance_versions_field
+            .as_deref()
+            .is_some_and(|field| !nonempty(field))
+    {
         return Err(Failure::Malformed);
     }
     validate_pack_unit_precisions(pack)?;

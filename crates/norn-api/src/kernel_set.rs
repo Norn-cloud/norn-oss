@@ -379,6 +379,11 @@ fn kernel_snapshot(
             .filter(|artifact| artifact.kind() == ArtifactKind::Law)
             .cloned()
             .collect(),
+        setting_artifacts: artifacts
+            .iter()
+            .filter(|artifact| artifact.kind() == ArtifactKind::Setting)
+            .cloned()
+            .collect(),
         path_equations,
     })
 }

@@ -1,0 +1,21 @@
+{
+  "deps": [
+    ["shop.Order.entity", "core.units", "entity"],
+    ["shop.order_access.policy", "shop.Order.entity", "entity"],
+    ["shop.order.tag.action", "shop.order_access.policy", "policy"],
+    ["shop.order.tag.action", "shop.Tag.entity", "entity"],
+    ["shop.order.pricing.rule", "shop.Order.entity", "entity"],
+    ["fin.Lot.entity", "core.units", "entity"],
+    ["fin.Lot.entity", "core.Measure.interface", "entity"],
+    ["fin.Lot.rate_under_cap.law", "fin.setting.rate_cap", "setting"]
+  ],
+  "pointers": [
+    ["shop.order.pricing.rule", "/payload/inputSchema/properties/slice/properties/order/properties/amount/nornType/kind", "decimal"],
+    ["shop.order.helper.rule", "/payload/inputSchema/properties/order/properties/amount/nornType/scale", 2],
+    ["shop.order.helper.rule", "/payload/inputSchema/properties/bundle/properties/tag/properties/label/type", "string"],
+    ["shop.order.tag.action", "/payload/createLinks/0/targetIdsField", "tag_ids"],
+    ["fin.Lot.rate_under_cap.law", "/payload/settings/0/alias", "cap"],
+    ["fin.Lot.rate_under_cap.law", "/payload/settings/0/settingKey", "fin.rate_cap"],
+    ["fin.Lot.rate_under_cap.law", "/payload/settings/0/effectiveAt/property", "effective_date"]
+  ]
+}

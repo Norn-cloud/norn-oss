@@ -1,0 +1,7 @@
+{
+  "code": "ontology.lint.law_magic_constant",
+  "message": "law {lawId} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting",
+  "severity": "warning",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -4577,6 +4577,14 @@
       "no_fix": null
     },
     {
+      "code": "ontology.lint.law_magic_constant",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "law {lawId} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting",
+      "fix": "Declare a governed Norn.setting for the numeric threshold and bind it in the law's settings map so policy changes are effective-dated without rewriting the law.",
+      "no_fix": null
+    },
+    {
       "code": "ontology.lint.mega_object",
       "tier": "T3",
       "severity": "warning",

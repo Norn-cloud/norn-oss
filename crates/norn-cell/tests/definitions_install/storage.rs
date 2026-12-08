@@ -252,37 +252,9 @@ fn added_identity_index_uses_a_rowid_bounded_query_without_sorting_before_limit(
         "bounded identity query sorted before its limit: {plan:?}"
     );
 }
-const RESERVED_PROPERTY_IDS: [&str; 11] = [
-    "rowid",
-    "oid",
-    "_rowid_",
-    "_world",
-    "_id",
-    "_type",
-    "_version",
-    "_scope",
-    "_overflow",
-    "_source",
-    "_target",
-];
-
-/// Every SQLite keyword (<https://sqlite.org/lang_keywords.html>), lowercased
-/// to fit the property id grammar.
-const SQLITE_KEYWORDS: &str = "
-abort action add after all alter always analyze and as asc attach autoincrement
-before begin between by cascade case cast check collate column commit conflict
-constraint create cross current current_date current_time current_timestamp database
-default deferrable deferred delete desc detach distinct do drop each else end escape
-except exclude exclusive exists explain fail filter first following for foreign from
-full generated glob group groups having if ignore immediate in index indexed
-initially inner insert instead intersect into is isnull join key last left like limit
-match materialized natural no not nothing notnull null nulls of offset on or order
-others outer over partition plan pragma preceding primary query raise range recursive
-references regexp reindex release rename replace restrict returning right rollback
-row rows savepoint select set table temp temporary then ties to transaction trigger
-unbounded union unique update using vacuum values view virtual when where window with
-without
-";
+const RESERVED_PROPERTY_IDS: &str =
+    "rowid oid _rowid_ _world _id _type _version _scope _overflow _source _target";
+const SQLITE_KEYWORDS: &str = include_str!("../fixtures/sqlite-keywords.txt");
 
 fn reserved_value(id: &str, generation: u32) -> Value {
     Value::String(format!("{id}-{generation}"))
@@ -386,82 +358,6 @@ fn mixed_or_incomplete_property_column_layouts_are_refused_and_left_untouched() 
             .expect("reads meta");
         assert_eq!(marker.len(), 0, "{case}: the layout marker is not written");
     }
-}
-
-struct ProvisionFault {
-    inner: NativeEngine,
-    step: std::rc::Rc<std::cell::Cell<usize>>,
-    fail: usize,
-    crash: bool,
-}
-
-impl ProvisionFault {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the crash probe deliberately exits without running transaction destructors"
-    )]
-    fn boundary(&self) -> Result<(), CellError> {
-        let step = self.step.get().saturating_add(1);
-        self.step.set(step);
-        if step == self.fail {
-            if self.crash {
-                std::process::exit(73);
-            }
-            return Err(CellError::Engine("provision fault".to_owned()));
-        }
-        Ok(())
-    }
-}
-
-impl SqlEngine for ProvisionFault {
-    delegate_sql_engine!(inner => read_isolation, definition_writes);
-
-    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(), CellError> {
-        self.inner.execute(sql, params)?;
-        self.boundary()
-    }
-    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, CellError> {
-        let rows = self.inner.query(sql, params)?;
-        self.boundary()?;
-        Ok(rows)
-    }
-    fn execute_batch(&self, sql: &str) -> Result<(), CellError> {
-        self.inner.execute_batch(sql)?;
-        self.boundary()
-    }
-    fn transaction<T, X: From<CellError>>(&self, f: impl FnOnce() -> Result<T, X>) -> Result<T, X> {
-        let value = self.inner.transaction(|| {
-            let value = f()?;
-            self.boundary()?;
-            Ok::<T, X>(value)
-        })?;
-        self.boundary()?;
-        Ok(value)
-    }
-}
-
-fn provision_input() -> InstalledDefinitionInput {
-    static INPUT: OnceLock<InstalledDefinitionInput> = OnceLock::new();
-    INPUT
-        .get_or_init(|| InstalledDefinitionInput {
-            canonical_set: model_set(&model(false), &json!({})),
-            registry: Vec::new(),
-            receipt_sha256: "synthetic".to_owned(),
-            admission_receipt: None,
-            readmission: None,
-            diff: json!({}),
-            installed_at: 1,
-            layout: Some(
-                String::from_utf8(
-                    norn_ir::runtime::encode(&norn_ir::LayoutSidecar::default())
-                        .expect("layout")
-                        .canonical_json()
-                        .expect("canonical layout"),
-                )
-                .expect("UTF-8 layout"),
-            ),
-        })
-        .clone()
 }
 
 #[test]
@@ -643,12 +539,12 @@ fn first_overflow_migration_counts_empty_objects_toward_the_byte_limit() {
 fn sqlite_keywords_and_system_names_round_trip_through_columns_and_indexes() {
     let keywords = SQLITE_KEYWORDS.split_whitespace().collect::<Vec<_>>();
     assert_eq!(keywords.len(), 147);
+    let reserved: Vec<_> = RESERVED_PROPERTY_IDS.split_whitespace().collect();
     let keyword_cases = keywords
         .chunks(50)
         .map(|ids| (ids, [ids[0], ids[1]], ids[2]));
     for (ids, key, sort) in
-        std::iter::once((RESERVED_PROPERTY_IDS.as_slice(), ["rowid", "_id"], "oid"))
-            .chain(keyword_cases)
+        std::iter::once((reserved.as_slice(), ["rowid", "_id"], "oid")).chain(keyword_cases)
     {
         let properties: Vec<_> = ids
             .iter()

@@ -855,6 +855,40 @@ impl ZenTypeEnv {
         Ok(self)
     }
 
+    /// Binds `variable` to a closed record named `record_name` with `fields`.
+    ///
+    /// # Errors
+    ///
+    /// [`EnvError::Unresolved`] if a field type names an unknown record;
+    /// [`EnvError::AlreadyBound`] if `variable` is already bound.
+    pub fn bind_record_operand(
+        mut self,
+        variable: &str,
+        record_name: &str,
+        fields: BTreeMap<String, Type>,
+    ) -> Result<Self, EnvError> {
+        for (field, ty) in &fields {
+            let mut names = Vec::new();
+            ty.records(&mut names);
+            if let Some(name) = names.into_iter().find(|n| !self.0.records.contains_key(n)) {
+                return Err(EnvError::Unresolved {
+                    site: format!("{variable}.{field}"),
+                    name,
+                });
+            }
+        }
+        if self.0.variables.contains_key(variable) {
+            return Err(EnvError::AlreadyBound {
+                variable: variable.to_owned(),
+            });
+        }
+        self.0
+            .records
+            .insert(record_name.to_owned(), builtin_record(fields));
+        self.bind(variable, Type::Record(record_name.to_owned()))?;
+        Ok(self)
+    }
+
     fn bind(&mut self, variable: &str, ty: Type) -> Result<(), EnvError> {
         if self.0.variables.contains_key(variable) {
             return Err(EnvError::AlreadyBound {

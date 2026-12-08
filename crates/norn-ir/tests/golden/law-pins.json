@@ -11,6 +11,8 @@
   "fixtures/demo/explorer/three-systems.definitions.json#/41/payload": "sha256:6411cda959ac4fb05c1e95494508beb4a7a2a749cc5518396a04fd2db6410430",
   "fixtures/demo/explorer/three-systems.definitions.json#/55/payload": "sha256:18f52fd6fea89c188a2295a098a01b66e949a90c77ec002447a857351651eada",
   "fixtures/demo/explorer/three-systems.definitions.json#/8/payload": "sha256:fefca1228a1e1ae52c651ca67a66d57b5842df9ec7ed07942b309a1f5a2e457c",
+  "fixtures/ir/lint/NORN-GAP-004/negative.json#/artifacts/2/payload": "sha256:1a28a661f7fbab544b5979104c3656cf161237054dca64b6c1035f214fa7b5ec",
+  "fixtures/ir/lint/NORN-GAP-004/positive.json#/artifacts/1/payload": "sha256:da78d68294e69be2f637a3dd94635914273862eb2f56f02d753195c77301f299",
   "fixtures/law-ir/laws.json#/0/payload": "sha256:ec0f0f9e83ada9a0795c1ce9ecc147d61bedf1a94bec60d01dca734e29f5bf9c",
   "fixtures/law-ir/laws.json#/1/payload": "sha256:999f2d575fa1857f5d87dd24f20a1eabf77b0f5de8cc0ac185b6a2ea2f400ead",
   "fixtures/law-ir/laws.json#/2/payload": "sha256:0dd50e216754cc7281cd20e1b42878f78ed1f169569daf7f0bf91f54f93cd840",

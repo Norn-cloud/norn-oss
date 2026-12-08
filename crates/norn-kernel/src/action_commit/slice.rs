@@ -98,7 +98,12 @@ pub(super) fn reference_read_proof<E, C, I>(
         effective_input,
         &predicate_members,
     )?;
-    let laws_digest = ActionReferenceReads::governing_laws_digest(catalog.law_artifacts.iter())?;
+    let laws_digest = ActionReferenceReads::governing_laws_digest(
+        catalog
+            .law_artifacts
+            .iter()
+            .chain(catalog.setting_artifacts.iter()),
+    )?;
     Some(ActionReferenceReads {
         reads: commit.reads.clone(),
         references,

@@ -361,7 +361,8 @@ impl DefinitionCompiler<'_> {
                 "postingIdField",
                 "parameters",
             ];
-            let m = self.closed_record(checker, *options, keys, keys)?;
+            let required = &["ledgerId", "postingIdField", "parameters"];
+            let m = self.closed_record(checker, *options, keys, required)?;
             let mut parameters = self.quantity_parameters(
                 checker,
                 expansion,
@@ -373,22 +374,33 @@ impl DefinitionCompiler<'_> {
                 payload,
                 node,
             )?;
-            return Ok(serde_json::json!({
-                "ledgerId": self.string(checker, Self::member(&m, "ledgerId", node)?)?,
-                "balanceVersionsField": self.string(checker, Self::member(&m, "balanceVersionsField", node)?)?,
-                "operation": {
+            let mut out = Map::new();
+            out.insert(
+                "ledgerId".to_owned(),
+                Value::String(self.string(checker, Self::member(&m, "ledgerId", node)?)?),
+            );
+            if let Some(bvf) = m.get("balanceVersionsField") {
+                out.insert(
+                    "balanceVersionsField".to_owned(),
+                    Value::String(self.string(checker, bvf)?),
+                );
+            }
+            out.insert(
+                "operation".to_owned(),
+                serde_json::json!({
                     "kind": "post",
                     "postingIdField": self.string(checker, Self::member(&m, "postingIdField", node)?)?,
                     "templateId": self.string(checker, *template)?,
                     "parameters": parameters,
-                }
-            }));
+                }),
+            );
+            return Ok(Value::Object(out));
         }
         let m = self.closed_record(
             checker,
             input,
             &["ledgerId", "balanceVersionsField", "operation"],
-            &["ledgerId", "balanceVersionsField", "operation"],
+            &["ledgerId", "operation"],
         )?;
         let op_node = Self::member(&m, "operation", input)?;
         let op = self.record(checker, op_node)?;
@@ -411,10 +423,12 @@ impl DefinitionCompiler<'_> {
             "ledgerId".to_owned(),
             Value::String(self.string(checker, Self::member(&m, "ledgerId", input)?)?),
         );
-        out.insert(
-            "balanceVersionsField".to_owned(),
-            Value::String(self.string(checker, Self::member(&m, "balanceVersionsField", input)?)?),
-        );
+        if let Some(bvf) = m.get("balanceVersionsField") {
+            out.insert(
+                "balanceVersionsField".to_owned(),
+                Value::String(self.string(checker, bvf)?),
+            );
+        }
         out.insert("operation".to_owned(), operation);
         Ok(Value::Object(out))
     }

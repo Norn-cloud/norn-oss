@@ -34,8 +34,9 @@ pub(super) fn upsert_stored_input(
     let mut values = input.clone();
     if let Some(definition) = catalog.effective_type(object_type) {
         for binding in &action.create_links {
-            if definition.property(&binding.target_id_field).is_none() {
-                values.remove(&binding.target_id_field);
+            let field = binding.input_field();
+            if !field.is_empty() && definition.property(field).is_none() {
+                values.remove(field);
             }
         }
         if action.synchronous_rule.is_some() {
@@ -358,8 +359,10 @@ where
 
     let mut business_input =
         upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
-    if let Some(quantity) = &action.quantity_effect {
-        business_input.remove(&quantity.balance_versions_field);
+    if let Some(quantity) = &action.quantity_effect
+        && let Some(field) = &quantity.balance_versions_field
+    {
+        business_input.remove(field);
     }
     let stamp = if matches!(write_mode, UpsertWriteMode::CreateOnly) && !state.exists() {
         creator_stamp(catalog, call, &target, &business_input)

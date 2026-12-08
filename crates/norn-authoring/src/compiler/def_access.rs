@@ -10,7 +10,10 @@ use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
 use super::def_helpers::{ACTIONS, DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
-use super::types::{CompileError, EnvelopeMeta, EnvelopeOptions, build_envelope_checked};
+use super::types::{
+    CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
+    pinned_dependencies, push_pin_if_absent,
+};
 use super::value_schema::ExpansionBudget;
 
 const SELF_SCOPE_ATTRS: &[&str] = &[
@@ -86,8 +89,28 @@ impl DefinitionCompiler<'_> {
         let scoped_roles_node = members.get("scopedRoles");
         let scoped_roles = self.read_scoped_roles(checker, scoped_roles_node)?;
         let mut used_scoped_roles: HashSet<String> = HashSet::new();
+        let artifact_id = format!("{id}.policy");
+        let mut policy_deps: Vec<DependencyPin> = Vec::new();
+        if let Some(owner_name) = owner {
+            push_pin_if_absent(
+                &mut policy_deps,
+                Some(&artifact_id),
+                DependencyPin {
+                    artifact_id: format!("{owner_name}.entity"),
+                    version: version.clone(),
+                    kind: Some("entity".to_owned()),
+                },
+            );
+        }
         let mut rules_json = Vec::new();
         for r in self.list(checker, Self::member(members, "rules", call)?)? {
+            if owner.is_none()
+                && let Ok(rm) = self.record(checker, r)
+                && let Some(rt) = rm.get("resourceType")
+                && let Some(pin) = self.try_type_pin(checker, rt, OBJECT_TYPES)
+            {
+                push_pin_if_absent(&mut policy_deps, Some(&artifact_id), pin);
+            }
             rules_json.push(self.compile_access_rule(
                 checker,
                 expansion,
@@ -127,11 +150,11 @@ impl DefinitionCompiler<'_> {
         let artifact = build_envelope_checked(
             EnvelopeMeta {
                 kind: "policy".to_owned(),
-                artifact_id: format!("{id}.policy"),
+                artifact_id,
                 namespace,
                 name: title,
                 version,
-                dependencies: Vec::new(),
+                dependencies: pinned_dependencies(&policy_deps, "entity"),
             },
             Value::Object(payload),
             options,

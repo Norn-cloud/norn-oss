@@ -33,6 +33,8 @@ pub mod codes {
     pub const MISSING_UPPER_LIFECYCLE: &str = "ontology.lint.missing_upper_lifecycle";
     /// A declared manual lifecycle transition is never fired by any candidate action or rule.
     pub const UNWIRED_LIFECYCLE_TRANSITION: &str = "ontology.lint.unwired_lifecycle_transition";
+    /// A law without `settings` embeds a non-trivial numeric literal outside `{0, 1, -1, 100}`.
+    pub const LAW_MAGIC_CONSTANT: &str = "ontology.lint.law_magic_constant";
 }
 
 /// Run every modeling-gap rule over `set`.
@@ -48,6 +50,7 @@ pub(super) fn lint_gaps(set: &LintSet<'_>) -> Vec<Diagnostic> {
         check_missing_upper_lifecycle(set, owned, &mut out);
     }
     check_unwired_lifecycle_transitions(set, &mut out);
+    check_law_magic_constants(set, &mut out);
     out
 }
 
@@ -350,4 +353,140 @@ fn check_unwired_lifecycle_transitions(set: &LintSet<'_>, out: &mut Vec<Diagnost
             }
         }
     }
+}
+
+fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
+    for artifact in set.candidates {
+        if !matches!(artifact.payload, ArtifactPayload::Law(_)) {
+            continue;
+        }
+        let Ok(law) = artifact.payload.to_json_value().decode::<norn_ir::LawIR>() else {
+            continue;
+        };
+        if !law.settings.is_empty() {
+            continue;
+        }
+        let mut expressions: Vec<(String, &str)> = Vec::new();
+        if let Some(cond) = &law.condition {
+            expressions.push(("/payload/condition".to_owned(), cond.as_str()));
+        }
+        if let norn_ir::LawResponse::Predicate { expression } = &law.response {
+            expressions.push((
+                "/payload/response/expression".to_owned(),
+                expression.as_str(),
+            ));
+        }
+        for (index, exc) in law.exceptions.iter().enumerate() {
+            expressions.push((
+                format!("/payload/exceptions/{index}/condition"),
+                exc.condition.as_str(),
+            ));
+        }
+        for (pointer, expr) in expressions {
+            for literal in extract_magic_numeric_literals(expr) {
+                out.push(finding(
+                    codes::LAW_MAGIC_CONSTANT,
+                    format!(
+                        "law {:?} embeds numeric literal {literal} without binding effective-dated settings; bind policy thresholds via Norn.setting",
+                        law.id,
+                    ),
+                    &artifact.artifact_id,
+                    Some(pointer.clone()),
+                ));
+            }
+        }
+    }
+}
+
+fn extract_magic_numeric_literals(expr: &str) -> Vec<String> {
+    let bytes = expr.as_bytes();
+    let mut index = 0_usize;
+    let mut out = Vec::new();
+    let mut prev_non_ws: Option<u8> = None;
+    while index < bytes.len() {
+        let Some(&b) = bytes.get(index) else {
+            break;
+        };
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            index = index.saturating_add(1);
+            while let Some(&c) = bytes.get(index) {
+                index = index.saturating_add(1);
+                if c == b'\\' {
+                    index = index.saturating_add(1);
+                } else if c == quote {
+                    break;
+                }
+            }
+            prev_non_ws = Some(quote);
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            index = index.saturating_add(1);
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            while bytes
+                .get(index)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                index = index.saturating_add(1);
+            }
+            prev_non_ws = Some(b'a');
+            continue;
+        }
+        let unary_minus = b == b'-'
+            && bytes
+                .get(index.saturating_add(1))
+                .is_some_and(u8::is_ascii_digit)
+            && !matches!(prev_non_ws, Some(b'a' | b'0' | b')' | b']' | b'\'' | b'"'));
+        if b.is_ascii_digit() || unary_minus {
+            let start = index;
+            if unary_minus {
+                index = index.saturating_add(1);
+            }
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index = index.saturating_add(1);
+            }
+            if bytes.get(index) == Some(&b'.')
+                && bytes
+                    .get(index.saturating_add(1))
+                    .is_some_and(u8::is_ascii_digit)
+            {
+                index = index.saturating_add(1);
+                while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                    index = index.saturating_add(1);
+                }
+            }
+            if let Some(raw) = expr.get(start..index)
+                && !is_trivial_numeric_literal(raw)
+            {
+                out.push(raw.to_owned());
+            }
+            prev_non_ws = Some(b'0');
+            continue;
+        }
+        prev_non_ws = Some(b);
+        index = index.saturating_add(1);
+    }
+    out
+}
+
+fn is_trivial_numeric_literal(raw: &str) -> bool {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (body, ""),
+    };
+    if frac_part.bytes().any(|b| b != b'0') {
+        return false;
+    }
+    let trimmed = int_part.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return true;
+    }
+    matches!((neg, trimmed), (_, "1") | (false, "100"))
 }

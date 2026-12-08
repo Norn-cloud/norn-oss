@@ -12,7 +12,7 @@ use tsrs_core::P;
 use super::canonical::is_snake_ident;
 use super::def_helpers::{
     ANY_TYPE, DefinitionCompiler, DefinitionSource, INTERFACE, LabelTarget, LoweredDef, Members,
-    OBJECT_TYPES, SubjectSchema,
+    OBJECT_TYPES, SETTING, SubjectSchema,
 };
 use super::def_literals::{build_label_entries, build_labels_artifact};
 use super::def_norms::ExceptionTreeSpec;
@@ -28,6 +28,7 @@ struct LawV2Subject {
     version: String,
     self_schema: SubjectSchema,
     deps: Vec<Value>,
+    settings: Vec<Value>,
 }
 
 impl DefinitionCompiler<'_> {
@@ -140,6 +141,7 @@ impl DefinitionCompiler<'_> {
             &[
                 "on",
                 "inverses",
+                "settings",
                 "when",
                 "must",
                 "never",
@@ -176,7 +178,7 @@ impl DefinitionCompiler<'_> {
         (name, source_path): (&str, &str),
         spec: &Members,
     ) -> Result<LoweredDef, CompileError> {
-        let subj = self.resolve_law_v2_subject(checker, expansion, spec, call)?;
+        let subj = self.resolve_law_v2_subject(checker, expansion, spec, call, options)?;
         let law_id = match spec.get("id") {
             Some(i) => self.string(checker, i)?,
             None => format!("{}.{name}", subj.subject),
@@ -246,6 +248,7 @@ impl DefinitionCompiler<'_> {
             response_self = SubjectSchema {
                 schema: narrow_subject_schema(&expr, &subj.self_schema.schema),
                 temporal: subj.self_schema.temporal.clone(),
+                settings: subj.self_schema.settings.clone(),
             };
         }
         let exceptions = match spec.get("unless") {
@@ -293,6 +296,7 @@ impl DefinitionCompiler<'_> {
         expansion: &mut ExpansionBudget,
         spec: &Members,
         spec_arg: P<Node>,
+        options: &EnvelopeOptions,
     ) -> Result<LawV2Subject, CompileError> {
         let on = Self::member(spec, "on", spec_arg)?;
         let (subject_call, subject_members) = self.referenced(
@@ -361,6 +365,16 @@ impl DefinitionCompiler<'_> {
                 &mut deps,
             )?;
         }
+        let (settings_json, settings_schema) = match spec.get("settings") {
+            Some(settings_node) => self.compile_law_settings(
+                checker,
+                settings_node,
+                &self_base.temporal,
+                options,
+                &mut deps,
+            )?,
+            None => (Vec::new(), None),
+        };
         Ok(LawV2Subject {
             subject,
             owner,
@@ -368,9 +382,214 @@ impl DefinitionCompiler<'_> {
             self_schema: SubjectSchema {
                 schema: ValueSchema::object(ObjectSchema::record(self_props, &[])),
                 temporal: self_base.temporal,
+                settings: settings_schema,
             },
             deps,
+            settings: settings_json,
         })
+    }
+
+    fn compile_law_settings(
+        &self,
+        checker: &mut Checker,
+        settings_node: P<Node>,
+        temporal: &BTreeMap<String, TemporalKind>,
+        options: &EnvelopeOptions,
+        deps: &mut Vec<Value>,
+    ) -> Result<(Vec<Value>, Option<ObjectSchema>), CompileError> {
+        let mut bindings = Vec::new();
+        let mut fields = Vec::new();
+        let mut seen_deps: HashSet<String> = deps
+            .iter()
+            .filter_map(|d| {
+                d.get("artifactId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        for (alias, entry_node) in self.record(checker, settings_node)?.iter() {
+            if !is_snake_ident(alias) {
+                return Err(CompileError::new(
+                    "NORN-FLOW-LITERAL",
+                    format!("law setting alias {alias:?} must be snake_case"),
+                    entry_node,
+                ));
+            }
+            let entry = self.closed_record(
+                checker,
+                entry_node,
+                &["setting", "valueType", "effectiveAt", "precedence"],
+                &["setting", "effectiveAt"],
+            )?;
+            let setting_node = Self::member(&entry, "setting", entry_node)?;
+            let deref_setting = self.deref(checker, setting_node)?;
+            let (setting_key, inferred_vt) = if is_string_literal_like(deref_setting) {
+                (deref_setting.text().to_owned(), None)
+            } else {
+                let (s_call, s_members) = self.referenced(
+                    checker,
+                    setting_node,
+                    &[SETTING],
+                    "a Norn.setting definition (or settingKey string)",
+                )?;
+                let aid = self.string(checker, Self::member(&s_members, "id", s_call)?)?;
+                let ver = self.string(checker, Self::member(&s_members, "version", s_call)?)?;
+                let key = self.string(checker, Self::member(&s_members, "settingKey", s_call)?)?;
+                let vt = self.string(checker, Self::member(&s_members, "valueType", s_call)?)?;
+                if seen_deps.insert(aid.clone()) {
+                    let mut dep = Map::new();
+                    dep.insert("artifactId".to_owned(), Value::String(aid));
+                    dep.insert("kind".to_owned(), Value::String("setting".to_owned()));
+                    dep.insert("version".to_owned(), Value::String(ver));
+                    dep.insert("required".to_owned(), Value::Bool(true));
+                    deps.push(Value::Object(dep));
+                }
+                (key, Some(vt))
+            };
+            let value_type = match (entry.get("valueType"), inferred_vt) {
+                (Some(vt_node), Some(inferred)) => {
+                    let explicit = self.string(checker, vt_node)?;
+                    if explicit != inferred {
+                        return Err(CompileError::new(
+                            "NORN-FLOW-LITERAL",
+                            format!(
+                                "law setting {alias:?} valueType {explicit:?} disagrees with referenced setting valueType {inferred:?}"
+                            ),
+                            vt_node,
+                        ));
+                    }
+                    explicit
+                }
+                (Some(vt_node), None) => self.string(checker, vt_node)?,
+                (None, Some(inferred)) => inferred,
+                (None, None) => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!(
+                            "law setting {alias:?} using a string settingKey requires an explicit valueType"
+                        ),
+                        entry_node,
+                    ));
+                }
+            };
+            let field_schema = match value_type.as_str() {
+                "number" => ValueSchema::number(),
+                "text" => ValueSchema::text(),
+                "boolean" => ValueSchema::boolean(),
+                "json" => ValueSchema::json_value(),
+                _ => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "law setting valueType must be \"text\", \"number\", \"boolean\", or \"json\"",
+                        entry_node,
+                    ));
+                }
+            };
+            let eff_node = Self::member(&entry, "effectiveAt", entry_node)?;
+            let (eff_prop, eff_name_node) = self.read_bare_property_read(
+                checker,
+                eff_node,
+                "settings.<alias>.effectiveAt is a bare read of a date or timestamp property (self => self.effective_date)",
+            )?;
+            if !matches!(
+                temporal.get(&eff_prop),
+                Some(TemporalKind::Date | TemporalKind::Timestamp)
+            ) {
+                return Err(CompileError::new(
+                    "NORN-FLOW-SLICE",
+                    format!(
+                        "settings.{alias}.effectiveAt reads {eff_prop}, which is not a date or timestamp property of the subject"
+                    ),
+                    eff_name_node,
+                ));
+            }
+            let precedence = if let Some(prec_node) = entry.get("precedence") {
+                let mut out = Vec::new();
+                for scope_node in self.list(checker, prec_node)? {
+                    let sm = self.closed_record(
+                        checker,
+                        scope_node,
+                        &[
+                            "orgId",
+                            "tenantId",
+                            "workspaceId",
+                            "environmentId",
+                            "businessUnitId",
+                        ],
+                        &[],
+                    )?;
+                    let mut so = Map::new();
+                    for (k, v) in sm.iter() {
+                        so.insert(k.to_owned(), Value::String(self.string(checker, v)?));
+                    }
+                    out.push(Value::Object(so));
+                }
+                if out.is_empty() {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        "law setting precedence must be non-empty",
+                        prec_node,
+                    ));
+                }
+                out
+            } else {
+                let mut so = Map::new();
+                for key in [
+                    "orgId",
+                    "tenantId",
+                    "workspaceId",
+                    "environmentId",
+                    "businessUnitId",
+                ] {
+                    if let Some(val) = options.scope.get(key) {
+                        so.insert(key.to_owned(), Value::String(val.clone()));
+                    }
+                }
+                vec![Value::Object(so)]
+            };
+            let mut eff_obj = Map::new();
+            eff_obj.insert("kind".to_owned(), Value::String("property".to_owned()));
+            eff_obj.insert("property".to_owned(), Value::String(eff_prop));
+            let mut b = Map::new();
+            b.insert("alias".to_owned(), Value::String(alias.to_owned()));
+            b.insert("settingKey".to_owned(), Value::String(setting_key));
+            b.insert("valueType".to_owned(), Value::String(value_type));
+            b.insert("effectiveAt".to_owned(), Value::Object(eff_obj));
+            b.insert("precedence".to_owned(), Value::Array(precedence));
+            bindings.push(Value::Object(b));
+            fields.push((alias.to_owned(), field_schema));
+        }
+        let schema = (!fields.is_empty()).then(|| ObjectSchema::record_ordered(fields, &[]));
+        Ok((bindings, schema))
+    }
+
+    fn read_bare_property_read(
+        &self,
+        checker: &mut Checker,
+        node: P<Node>,
+        message: &str,
+    ) -> Result<(String, P<Node>), CompileError> {
+        let fn_node = self.deref(checker, node)?;
+        if fn_node.kind() != Kind::ArrowFunction {
+            return Err(CompileError::new("NORN-FLOW-EXPRESSION", message, node));
+        }
+        let valid_read = if let (Some(p), Some(b)) =
+            (fn_node.parameters().first().copied(), fn_node.body())
+            && p.as_parameter_declaration().name().kind() == Kind::Identifier
+            && b.kind() == Kind::PropertyAccessExpression
+        {
+            let pa = b.as_property_access_expression();
+            if pa.expression().kind() == Kind::Identifier
+                && pa.expression().text() == p.as_parameter_declaration().name().text()
+            {
+                Some((pa.name().text().to_owned(), pa.name()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        valid_read.ok_or_else(|| CompileError::new("NORN-FLOW-EXPRESSION", message, node))
     }
 
     fn collect_law_inverses(
@@ -746,6 +965,9 @@ fn build_law_v2_payload(subj: &LawV2Subject, f: LawV2Fields<'_>) -> Value {
     law_ir.insert("response".to_owned(), Value::Object(resp_obj));
     if !f.exceptions.is_empty() {
         law_ir.insert("exceptions".to_owned(), Value::Array(f.exceptions));
+    }
+    if !subj.settings.is_empty() {
+        law_ir.insert("settings".to_owned(), Value::Array(subj.settings.clone()));
     }
     Value::Object(law_ir)
 }

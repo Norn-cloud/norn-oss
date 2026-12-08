@@ -1,0 +1,95 @@
+{
+  "artifacts": [
+    {
+      "irVersion": "0.1",
+      "artifactId": "hr.Shift.entity",
+      "kind": "entity",
+      "namespace": "hr",
+      "name": "Shift",
+      "version": "0.1.0",
+      "lifecycle": "draft",
+      "scope": {
+        "orgId": "org_demo",
+        "environmentId": "dev"
+      },
+      "dependencies": [],
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint",
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z"
+      },
+      "payload": {
+        "entityVersion": "2.0",
+        "objectType": {
+          "name": "hr.Shift",
+          "properties": [
+            {
+              "id": "id",
+              "type": { "kind": "text" }
+            },
+            {
+              "id": "hours",
+              "type": { "kind": "integer" }
+            },
+            {
+              "id": "work_date",
+              "type": { "kind": "date" }
+            }
+          ],
+          "identity": [
+            { "name": "primary", "properties": ["id"] }
+          ]
+        }
+      }
+    },
+    {
+      "irVersion": "0.1",
+      "artifactId": "hr.Shift.max_hours.law",
+      "kind": "law",
+      "namespace": "hr",
+      "name": "Max shift hours",
+      "version": "0.1.0",
+      "lifecycle": "draft",
+      "scope": {
+        "orgId": "org_demo",
+        "environmentId": "dev"
+      },
+      "dependencies": [
+        {
+          "artifactId": "hr.Shift.entity",
+          "kind": "entity",
+          "version": "0.1.0",
+          "required": true
+        }
+      ],
+      "provenance": {
+        "source": "authoring_sdk",
+        "sourcePath": "fixtures/ir/lint",
+        "actorId": "user_fixture",
+        "createdAt": "2026-10-01T00:00:00Z"
+      },
+      "payload": {
+        "lawVersion": "0.1",
+        "id": "hr.Shift.max_hours",
+        "owner": "hr",
+        "severity": "error",
+        "rationale": "Shifts must not exceed maximum daily hours.",
+        "provenance": {
+          "source": "authoring_sdk",
+          "sourcePath": "fixtures/ir/lint"
+        },
+        "scope": {
+          "root": { "kind": "entity", "id": "hr.Shift" },
+          "objectTypes": ["hr.Shift"]
+        },
+        "subject": "hr.Shift",
+        "modality": { "kind": "always" },
+        "response": {
+          "kind": "predicate",
+          "expression": "self.hours <= 12"
+        }
+      }
+    }
+  ]
+}

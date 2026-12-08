@@ -4,8 +4,8 @@ use tsrs_ast::{Kind, Node};
 use tsrs_checker::Checker;
 use tsrs_core::P;
 
-use super::def_actions::ActionParts;
-use super::def_fields::field_error;
+use super::def_actions::{ActionEffectBundle, ActionParts};
+use super::def_fields::{apply_measure_action_input, field_error};
 use super::def_helpers::{DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
 use super::schema::{ProjectedProperty, SchemaProjection};
 use super::types::{CompileError, EnvelopeOptions};
@@ -126,6 +126,11 @@ impl DefinitionCompiler<'_> {
                 }
             })?;
         let transition = mode == "fire_transition";
+        let measure = if transition {
+            None
+        } else {
+            self.object_measure(checker, expansion, &object)?
+        };
         let mut input = if members.has("input") {
             self.read_action_schema(checker, expansion, &members, node, "input", true)?
         } else if transition || (props.is_empty() && object.has("extends")) {
@@ -134,6 +139,10 @@ impl DefinitionCompiler<'_> {
             let names = props.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
             select_fields(&props, &names, node, true)?
         };
+        let active_measure = measure.filter(|m| input.properties.contains_key(&m.field_name));
+        if let Some(m) = &active_measure {
+            apply_measure_action_input(m, &mut input, !members.has("input"));
+        }
         if !input.required.contains(&key) {
             return Err(field_error(
                 "action input must require the object ID field",
@@ -146,8 +155,31 @@ impl DefinitionCompiler<'_> {
             key_schema
         };
         self.apply_action_input_ui(checker, &members, &mut input)?;
+        let access = if members.has("access") {
+            None
+        } else if let Some(sec) = object.get("security") {
+            let spec = self.record(checker, sec)?;
+            let policy = self.owned_id(checker, &spec, &object_name, "access", sec)?;
+            Some(json!({"artifactId":format!("{policy}.policy"),"version":version}))
+        } else {
+            None
+        };
+        let access_for_deps = match members.get("access") {
+            Some(acc) => Some(self.compile_access_ref(checker, acc)?),
+            None => access.clone(),
+        };
+        let mut extra_deps = Vec::new();
+        let self_artifact_id = format!("{id}.action");
+        self.append_action_auto_deps(
+            checker,
+            &members,
+            &self_artifact_id,
+            Some((&object_name, &version)),
+            access_for_deps.as_ref(),
+            &mut extra_deps,
+        )?;
         let (env_deps, sync_rule) =
-            self.collect_action_deps_and_sync_rule(checker, &members, Vec::new())?;
+            self.collect_action_deps_and_sync_rule(checker, &members, extra_deps)?;
         let effect = if transition {
             let lifecycle = self.string(checker, Self::member(&members, "lifecycle", node)?)?;
             let movement = self.string(checker, Self::member(&members, "transition", node)?)?;
@@ -164,15 +196,6 @@ impl DefinitionCompiler<'_> {
         } else {
             json!({"kind":"upsert_input_object","objectKind":object_name,"objectIdField":key,"entityArtifactId":format!("{object_name}.entity"),"entityArtifactVersion":version,"writeMode":{"kind":mode}})
         };
-        let access = if members.has("access") {
-            None
-        } else if let Some(sec) = object.get("security") {
-            let spec = self.record(checker, sec)?;
-            let policy = self.owned_id(checker, &spec, &object_name, "access", sec)?;
-            Some(json!({"artifactId":format!("{policy}.policy"),"version":version}))
-        } else {
-            None
-        };
         self.finish_action(
             checker,
             expansion,
@@ -185,7 +208,10 @@ impl DefinitionCompiler<'_> {
                 version,
                 input_schema: input,
                 output_schema: output,
-                effect_json: Some(effect),
+                effect: ActionEffectBundle {
+                    json: Some(effect),
+                    measure: active_measure,
+                },
                 owned_child_deps: Vec::new(),
                 env_deps,
                 sync_rule,

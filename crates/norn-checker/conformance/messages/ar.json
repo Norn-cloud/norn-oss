@@ -2281,6 +2281,10 @@
       "message": "مصدر أداة {$source} هذه ينقصه {$members}",
       "review": "needs_review"
     },
+    "ontology.lint.law_magic_constant": {
+      "message": "القانون {$lawId} يضمّن الثابت الرقمي {$literal} دون ربط إعدادات مؤرخة؛ اربط حدود السياسة عبر Norn.setting",
+      "review": "needs_review"
+    },
     "ontology.lint.mega_object": {
       "message": "نوع الكائن {$name} يعلن {$count} خصائص وروابط، أكثر من {$max}؛ قسّمه إلى المفاهيم التي يجمعها",
       "review": "needs_review"

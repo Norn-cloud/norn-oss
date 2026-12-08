@@ -27,6 +27,7 @@
 //! | `NORN-GAP-001` | `ontology.lint.unattached_state_enum` | warning | [`gaps`] |
 //! | `NORN-GAP-002` | `ontology.lint.missing_upper_lifecycle` | warning | [`gaps`] |
 //! | `NORN-GAP-003` | `ontology.lint.unwired_lifecycle_transition` | warning | [`gaps`] |
+//! | `NORN-GAP-004` | `ontology.lint.law_magic_constant` | warning | [`gaps`] |
 //!
 //! Each module documents its rule's exact, deterministic test. The smells
 //! (tier 2) take [`LintThresholds`], whose [`Default`] is the documented

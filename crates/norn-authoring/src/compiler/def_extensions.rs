@@ -466,6 +466,7 @@ impl DefinitionCompiler<'_> {
         Ok(SubjectSchema {
             schema: ValueSchema::object(ObjectSchema::record(properties, &[])),
             temporal,
+            settings: None,
         })
     }
 

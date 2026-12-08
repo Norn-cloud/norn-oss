@@ -2288,6 +2288,10 @@
     "fix": "Populate the missing provenance fields on the artifact so its origin and lineage are complete."
   },
   {
+    "code": "ontology.lint.law_magic_constant",
+    "fix": "Declare a governed Norn.setting for the numeric threshold and bind it in the law's settings map so policy changes are effective-dated without rewriting the law."
+  },
+  {
     "code": "ontology.lint.mega_object",
     "fix": "Split the object type into smaller, cohesive business concepts linked together so each type stays within the member count threshold."
   },

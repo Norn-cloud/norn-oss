@@ -422,6 +422,10 @@ impl<'a> SyntaxCompiler<'a> {
             let param_sym = self.symbol(checker, param.as_parameter_declaration().name())?;
             env.insert(param_sym, Expr::input("input", Vec::new()));
         }
+        if let Some(&second) = fn_node.parameters().get(1) {
+            let second_sym = self.symbol(checker, second.as_parameter_declaration().name())?;
+            env.insert(second_sym, Expr::input("settings", Vec::new()));
+        }
         let Some(body) = fn_node.body() else {
             return Err(CompileError::new(
                 "NORN-FLOW-RESULT",

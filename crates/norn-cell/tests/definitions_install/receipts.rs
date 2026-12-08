@@ -51,51 +51,50 @@ fn readmission_is_atomic_preserves_the_definition_set_and_ledgers_receipt_eviden
         definition admission receipt refused: readmission must preserve the active definition set and model and name its prior and current checker profiles");
 
     let upgraded = store
-        .install_definitions(original, input, Some(first.version), "org_demo/dev")
+        .install_definitions(original, input, Some(first.version), SCOPE)
         .expect("readmission commits");
     assert_eq!(
         upgraded.version,
-        first.version.checked_add(1).expect("next version")
-    );
-    assert_eq!(upgraded.canonical_set, first.canonical_set);
-    assert_eq!(upgraded.registry, first.registry);
-    assert_eq!(upgraded.model_hash, first.model_hash);
-    assert_eq!(upgraded.ddl_hash, first.ddl_hash);
-    assert_eq!(
-        upgraded.admission_receipt.as_deref(),
-        Some(new_receipt.as_str())
+        first.version.checked_add(1).expect("next")
     );
     assert_eq!(
-        store
-            .read()
-            .installed_definitions(Some(first.version))
-            .expect("prior version remains")
-            .expect("prior definition set")
-            .admission_receipt
-            .as_deref(),
+        (
+            &upgraded.canonical_set,
+            &upgraded.registry,
+            &upgraded.model_hash,
+            &upgraded.ddl_hash,
+            upgraded.admission_receipt.as_deref(),
+        ),
+        (
+            &first.canonical_set,
+            &first.registry,
+            &first.model_hash,
+            &first.ddl_hash,
+            Some(new_receipt.as_str()),
+        )
+    );
+    let prior = store
+        .read()
+        .installed_definitions(Some(first.version))
+        .expect("prior")
+        .expect("prior set");
+    assert_eq!(
+        prior.admission_receipt.as_deref(),
         Some(old_receipt.as_str())
     );
     let events = store.read().ledger(0).expect("ledger events");
     let event = events.last().expect("readmission event");
-    assert_eq!(
-        event.event.get("type").and_then(Value::as_str),
-        Some("definitions.readmitted")
-    );
-    assert_eq!(
-        event
-            .event
-            .get("previousReceiptSha256")
-            .and_then(Value::as_str),
-        Some(old_hash.as_str())
-    );
-    assert_eq!(
-        event.event.get("receiptSha256").and_then(Value::as_str),
-        Some(new_hash.as_str())
-    );
+    for (field, want) in [
+        ("type", "definitions.readmitted"),
+        ("previousReceiptSha256", old_hash.as_str()),
+        ("receiptSha256", new_hash.as_str()),
+    ] {
+        assert_eq!(event.event.get(field).and_then(Value::as_str), Some(want));
+    }
     let journal = store
         .export_record(upgraded.commit_seq)
-        .expect("readmission journal")
-        .expect("readmission export record");
+        .expect("journal")
+        .expect("record");
     let install = journal.definition_install.expect("typed readmission");
     assert_eq!(install.readmission, Some(readmission));
     assert_eq!(install.installed, upgraded);
@@ -154,19 +153,13 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
     install_quantity_retry_definition(&mut cell, candidate.clone(), 3, 'b', 1);
     cell.advance_to(LogicalTime::from_millis(4));
     let before = cell.store().read().dump().expect("dump");
+    let qref = std::slice::from_ref(&quantity);
     assert_eq!(
-        cell.commit_with_partition_postings(
-            commit.clone(),
-            std::slice::from_ref(&quantity),
-            "first"
-        )
-        .expect("old input replays before defaults"),
+        cell.commit_with_partition_postings(commit.clone(), qref, "first")
+            .expect("old input replays before defaults"),
         first
     );
-    assert_eq!(
-        before,
-        cell.store().read().dump().expect("retry has no mutation")
-    );
+    assert_eq!(before, cell.store().read().dump().expect("no mutation"));
     for changed_version in [false, true] {
         let mut changed = commit.clone();
         let write = &mut changed.writes[0];
@@ -176,35 +169,29 @@ async fn quantity_retry_binds_first_definition_and_submitted_values_before_new_d
             values.insert("tag".into(), Value::from("later-default"));
         }
         assert!(matches!(
-            cell.commit_with_partition_postings(changed, std::slice::from_ref(&quantity), "first"),
+            cell.commit_with_partition_postings(changed, qref, "first"),
             Err(norn_kernel::CommitError::Host(
                 CellError::IdempotencyConflict(_)
             ))
         ));
     }
-    assert_eq!(
-        pinned,
-        cell.store()
-            .read()
-            .receipt_by_idempotency_key("main", "first")
-            .expect("receipt")
-            .expect("first receipt preserved")
-    );
     let (_directory, mut restored) = restore_quantity_cell(cell.store(), candidate).await;
     assert_eq!(
         restored
-            .commit_with_partition_postings(commit, std::slice::from_ref(&quantity), "first")
+            .commit_with_partition_postings(commit, qref, "first")
             .expect("restored retry"),
         first
     );
-    assert_eq!(
-        restored
-            .store()
-            .read()
-            .receipt_by_idempotency_key("main", "first")
-            .expect("receipt"),
-        Some(pinned),
-    );
+    for selected in [&cell, &restored] {
+        assert_eq!(
+            selected
+                .store()
+                .read()
+                .receipt_by_idempotency_key("main", "first")
+                .expect("receipt"),
+            Some(pinned.clone()),
+        );
+    }
 }
 
 type RetryCell = norn_cell::SqliteCell<String, String, String>;

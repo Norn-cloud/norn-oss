@@ -541,7 +541,7 @@ impl SliceDeclaration {
     }
 }
 
-fn parameter_scopes<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn parameter_scopes<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> Result<Vec<crate::ScopeRef>, D::Error> {
     let scopes = Vec::<BTreeMap<String, JsonValue>>::deserialize(decoder)?;
@@ -559,7 +559,7 @@ fn parameter_scopes<'de, D: serde::Deserializer<'de>>(
         .map_err(serde::de::Error::custom)
 }
 
-fn parameter_scopes_wire<S: serde::Serializer>(
+pub(crate) fn parameter_scopes_wire<S: serde::Serializer>(
     scopes: &[crate::ScopeRef],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -570,7 +570,9 @@ fn parameter_scopes_wire<S: serde::Serializer>(
         .serialize(serializer)
 }
 
-fn parameter_scopes_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(crate) fn parameter_scopes_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
     let mut scope = crate::ScopeRef::json_schema(generator);
     scope.insert("additionalProperties".into(), false.into());
     schemars::json_schema!({"type":"array", "items":scope})

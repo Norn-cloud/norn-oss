@@ -64,6 +64,7 @@ pub type JsonObject = norn_ir::RuntimeObject;
 /// One exact runtime value ([`norn_ir::RuntimeValue`]).
 pub type JsonValue = norn_ir::RuntimeValue;
 
+pub use crate::cell_host_proofs::{OwnedRowsCommitProof, QuantityFenceMode};
 use crate::constitution::{CommitAttribution, present_non_null as present};
 use crate::effect::{CommandId, Effect, Generation, Timer, TimerId};
 use crate::observations::LogicalTime;
@@ -72,78 +73,6 @@ pub use crate::predicate_read::{
     PredicateReadMember,
 };
 use crate::snapshot_observe::{ObservationAuthorization, ObservationEvent};
-
-/// One-use in-process authority for the kernel's atomic owned-row commit.
-///
-/// The proof has no wire representation and no public constructor. It is
-/// created only after the kernel has prepared and authorized the complete
-/// parent/child mutation, then consumed by the host admission check.
-pub struct OwnedRowsCommitProof {
-    quantity: Option<(norn_ir::quantity_ledger::QuantityRequest, String)>,
-    max_events: u32,
-    consumes: Option<Consumed>,
-    reads: Vec<FactExpectation>,
-    writes: Vec<FactWrite>,
-    links: Vec<LinkWrite>,
-    link_reads: Vec<LinkReadExpectation>,
-    predicate_reads: Vec<PredicateReadExpectation>,
-}
-
-impl OwnedRowsCommitProof {
-    pub(crate) fn new<E, C, T>(
-        commit: &CellCommit<E, C, T>,
-        max_events: u32,
-        quantity: Option<(norn_ir::quantity_ledger::QuantityRequest, String)>,
-    ) -> Self {
-        Self {
-            quantity,
-            max_events,
-            consumes: commit.consumes.clone(),
-            reads: commit.reads.clone(),
-            writes: commit.writes.clone(),
-            links: commit.links.clone(),
-            link_reads: commit.link_reads.clone(),
-            predicate_reads: commit.predicate_reads.clone(),
-        }
-    }
-
-    /// Kernel-prepared quantity intent and action identity, if this transaction
-    /// has one. Hosts must commit it atomically with the owned-row writes.
-    #[must_use]
-    pub fn quantity(&self) -> Option<(&norn_ir::quantity_ledger::QuantityRequest, &str)> {
-        self.quantity
-            .as_ref()
-            .map(|(request, key)| (request, key.as_str()))
-    }
-
-    pub(crate) const fn max_events(&self) -> u32 {
-        self.max_events
-    }
-
-    pub(crate) const fn consumes(&self) -> Option<&Consumed> {
-        self.consumes.as_ref()
-    }
-
-    pub(crate) fn reads(&self) -> &[FactExpectation] {
-        &self.reads
-    }
-
-    pub(crate) fn writes(&self) -> &[FactWrite] {
-        &self.writes
-    }
-
-    pub(crate) fn links(&self) -> &[LinkWrite] {
-        &self.links
-    }
-
-    pub(crate) fn link_reads(&self) -> &[LinkReadExpectation] {
-        &self.link_reads
-    }
-
-    pub(crate) fn predicate_reads(&self) -> &[PredicateReadExpectation] {
-        &self.predicate_reads
-    }
-}
 
 /// Identity of one ontology object in a cell: its type and identity key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1214,6 +1143,42 @@ pub trait CellHost {
                 self.commit_action_quantity(commit, std::slice::from_ref(request), key)
             }
             None => self.commit(commit),
+        }
+    }
+
+    /// Commit an action with optional creator stamp, reference proof, and
+    /// quantity fence resolution mode. The default implementation forwards
+    /// explicit fences to the existing methods and refuses auto-resolution.
+    ///
+    /// # Errors
+    /// A commit refusal; nothing was applied.
+    fn commit_action_with_quantity_mode(
+        &mut self,
+        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        stamp: Option<crate::CreatorStampProof>,
+        references: Option<crate::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        if matches!(quantity, Some((_, _, QuantityFenceMode::AutoResolve))) {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        let q = quantity.map(|(request, key, _)| (request, key));
+        if let Some(proof) = stamp {
+            self.commit_stamped(commit, proof, references, q)
+        } else if let Some((request, key)) = q {
+            if let Some(proof) = references {
+                self.commit_action_references(commit, proof, Some((request, key)))
+            } else {
+                self.commit_action_quantity(commit, std::slice::from_ref(request), key)
+            }
+        } else if let Some(proof) = references {
+            self.commit_action_references(commit, proof, None)
+        } else {
+            self.commit(commit)
         }
     }
 

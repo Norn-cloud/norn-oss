@@ -756,7 +756,11 @@
           "$ref": "#/$defs/ActionLinkSource"
         },
         "targetIdField": {
-          "description": "Required input field naming a captured or proposed target.",
+          "description": "Required input field naming a single captured or proposed target.\nMutually exclusive with [`Self::target_ids_field`].",
+          "type": "string"
+        },
+        "targetIdsField": {
+          "description": "Optional string-array input field naming multiple targets for a `to: \"many\"` link.\nMutually exclusive with [`Self::target_id_field`].",
           "type": "string"
         },
         "targetType": {
@@ -767,8 +771,7 @@
       "additionalProperties": false,
       "required": [
         "link",
-        "targetType",
-        "targetIdField"
+        "targetType"
       ]
     },
     "ActionEffectProgram": {
@@ -1129,7 +1132,7 @@
       "type": "object",
       "properties": {
         "balanceVersionsField": {
-          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.",
+          "description": "Input field carrying the complete v2 balance-version read set. This\ntransport field is excluded from an upsert's business property writes.\nWhen omitted, the host resolves current balance versions inside its\nsingle-writer commit transaction.",
           "type": "string"
         },
         "ledgerId": {
@@ -1144,7 +1147,6 @@
       "additionalProperties": false,
       "required": [
         "ledgerId",
-        "balanceVersionsField",
         "operation"
       ]
     },
@@ -6675,6 +6677,30 @@
         "entries"
       ]
     },
+    "LawEffectiveAt": {
+      "description": "How a governing law selects the effective instant for a bound `Norn.setting`.",
+      "oneOf": [
+        {
+          "description": "Read a required stored `Date` or `Timestamp` property from `self`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "property"
+            },
+            "property": {
+              "description": "Property name on `self`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "property"
+          ]
+        }
+      ]
+    },
     "LawException": {
       "description": "One declared exception. When its condition holds and no exception that\noverrides it applies, the node it overrides does not apply. It has no other\nconsequence: lifting is its only effect.",
       "type": "object",
@@ -6859,6 +6885,13 @@
         "scope": {
           "description": "Applicability, independent of the artifact's authorization scope.",
           "$ref": "#/$defs/LawScope"
+        },
+        "settings": {
+          "description": "Optional effective-dated `Norn.setting` bindings exposed as `settings.<alias>`.\nOmitted when empty so laws without settings keep their canonical bytes.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LawSettingBinding"
+          }
         },
         "severity": {
           "description": "Reporting severity, independent of proof status.",
@@ -7170,6 +7203,76 @@
       "required": [
         "root",
         "objectTypes"
+      ]
+    },
+    "LawSettingBinding": {
+      "description": "One effective-dated `Norn.setting` binding exposed as `settings.<alias>`\ninside a governing law's predicates and exceptions.",
+      "type": "object",
+      "properties": {
+        "alias": {
+          "description": "Local identifier bound under `settings.<alias>`.",
+          "type": "string"
+        },
+        "effectiveAt": {
+          "description": "Effective instant selector on the governed subject.",
+          "$ref": "#/$defs/LawEffectiveAt"
+        },
+        "precedence": {
+          "description": "Explicit scope precedence order (highest precedence first).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "businessUnitId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "environmentId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "orgId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tenantId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "workspaceId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "settingKey": {
+          "description": "Stable setting key resolved via effective-dated parameter resolution.",
+          "type": "string"
+        },
+        "valueType": {
+          "description": "Expected typed value kind of the resolved setting.",
+          "$ref": "#/$defs/SettingValueType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "alias",
+        "settingKey",
+        "valueType",
+        "effectiveAt",
+        "precedence"
       ]
     },
     "LawSeverity": {

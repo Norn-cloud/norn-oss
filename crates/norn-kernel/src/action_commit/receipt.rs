@@ -343,7 +343,19 @@ impl ActionReferenceReads {
     /// the host enforces inside its commit transaction.
     #[must_use]
     pub fn matches_governing_laws(&self, laws: &[norn_ir::ArtifactEnvelope]) -> bool {
-        Self::governing_laws_digest(laws).is_some_and(|digest| digest == self.laws_digest)
+        self.matches_governing_laws_and_settings(laws, &[])
+    }
+
+    /// Whether the kernel built this proof against the exact governing-law and
+    /// retained-setting set the host enforces inside its commit transaction.
+    #[must_use]
+    pub fn matches_governing_laws_and_settings(
+        &self,
+        laws: &[norn_ir::ArtifactEnvelope],
+        settings: &[norn_ir::ArtifactEnvelope],
+    ) -> bool {
+        Self::governing_laws_digest(laws.iter().chain(settings.iter()))
+            .is_some_and(|digest| digest == self.laws_digest)
     }
 
     /// Bind the one-use proof to the kernel-prepared transaction.

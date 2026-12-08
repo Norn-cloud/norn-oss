@@ -6,52 +6,56 @@ use norn_authoring::{
 };
 use tsrs_vfs::FS;
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn assert_invalid_path<T: std::fmt::Debug>(res: &Result<T, AuthoringError>) {
+    assert!(
+        matches!(res, Err(AuthoringError::InvalidPath { .. })),
+        "{res:?}"
+    );
+}
+
 #[test]
 fn bounded_vfs_enforces_quotas_fail_closed() -> Result<(), AuthoringError> {
-    let limits = VfsLimits {
+    let mut vfs = BoundedVfs::new(VfsLimits {
         max_files: 2,
         max_total_bytes: 32,
         max_file_bytes: 20,
         ..VfsLimits::default()
-    };
-    let mut vfs = BoundedVfs::new(limits);
+    });
     assert!(vfs.file_exists(INTRINSICS_VIRTUAL_PATH));
     vfs.add_file("/a.ts", "export const a = 1")?;
     assert!(!vfs.quota_breached());
-
-    let err = vfs.add_file("/b.ts", "export const too_long_for_single_file = 12345");
-    assert!(matches!(err, Err(AuthoringError::VfsQuotaExceeded(_))));
-    assert!(vfs.quota_breached());
-
-    assert!(!vfs.file_exists("/a.ts"));
-    assert!(vfs.read_file("/a.ts").is_none());
-    let second = vfs.add_file("/c.ts", "1");
-    assert!(matches!(second, Err(AuthoringError::VfsQuotaExceeded(_))));
-
-    let mut clean_vfs = BoundedVfs::default();
-    let traversal = clean_vfs.add_file("/a/../escape.ts", "export const x = 1");
-    assert!(matches!(traversal, Err(AuthoringError::InvalidPath { .. })));
+    assert!(matches!(
+        vfs.add_file("/b.ts", "export const too_long_for_single_file = 12345"),
+        Err(AuthoringError::VfsQuotaExceeded(_))
+    ));
+    assert!(vfs.quota_breached() && !vfs.file_exists("/a.ts") && vfs.read_file("/a.ts").is_none());
+    assert!(matches!(
+        vfs.add_file("/c.ts", "1"),
+        Err(AuthoringError::VfsQuotaExceeded(_))
+    ));
+    assert_invalid_path(&BoundedVfs::default().add_file("/a/../escape.ts", "export const x = 1"));
     Ok(())
 }
 
 #[test]
-fn lookalike_node_modules_effect_does_not_receive_profile_id()
--> Result<(), Box<dyn std::error::Error>> {
+fn lookalike_node_modules_effect_does_not_receive_profile_id() -> TestResult {
     let profile = Profile::load()?;
     let mut vfs = BoundedVfs::default();
     let dts = "export declare function gen(): void\n";
     vfs.add_file("/app/node_modules/effect/Effect.d.ts", dts)?;
     vfs.add_pinned_file("/__norn_pinned__/effect/dist/Effect.d.ts", dts)?;
-    let source = "import { gen as fakeGen } from \"./node_modules/effect/Effect\"\nimport { gen as realGen } from \"../__norn_pinned__/effect/dist/Effect\"\nexport const spoofed = fakeGen\nexport const pinned = realGen\n";
-    let file = vfs.add_file("/app/lookalike.ts", source)?;
+    let src = "import { gen as fakeGen } from \"./node_modules/effect/Effect\"\nimport { gen as realGen } from \"../__norn_pinned__/effect/dist/Effect\"\nexport const spoofed = fakeGen\nexport const pinned = realGen\n";
+    let file = vfs.add_file("/app/lookalike.ts", src)?;
     let program = AuthoringProgram::new(vfs, &[file.as_str()], profile)?
         .with_effect_dist_prefix("/__norn_pinned__/effect/dist/");
-    let identities: std::collections::BTreeMap<_, _> = program
+    let ids: std::collections::BTreeMap<_, _> = program
         .resolve_initializer_identities(&file)?
         .into_iter()
         .collect();
-    assert!(identities["spoofed"].is_none());
-    let pinned = identities["pinned"].as_ref().ok_or("pinned")?;
+    assert!(ids["spoofed"].is_none());
+    let pinned = ids["pinned"].as_ref().ok_or("pinned")?;
     assert_eq!(pinned.id, "effect/Effect#gen");
     assert_eq!(
         pinned.declaring_file,
@@ -61,23 +65,19 @@ fn lookalike_node_modules_effect_does_not_receive_profile_id()
 }
 
 #[test]
-fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
--> Result<(), Box<dyn std::error::Error>> {
+fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix() -> TestResult {
     let profile = Profile::load()?;
     let mut vfs = BoundedVfs::default();
-
-    let reserved_effect_dts = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
+    let reserved = format!("{PINNED_EFFECT_VIRTUAL_ROOT}/dist/Effect.d.ts");
     for path in [
-        reserved_effect_dts.as_str(),
+        reserved.as_str(),
         "/@norn/authoring/extra.d.ts",
         "/@norn/traits/extra.d.ts",
         "/@norn/units/extra.d.ts",
     ] {
-        let result = vfs.add_file(path, "export declare const fake: number");
-        assert!(matches!(result, Err(AuthoringError::InvalidPath { .. })));
+        assert_invalid_path(&vfs.add_file(path, "export declare const fake: number"));
         assert!(!vfs.file_exists(path));
     }
-
     vfs.add_file(
         "/app/node_modules/effect/package.json",
         "{\"name\":\"effect\",\"exports\":{\"./Effect\":{\"types\":\"./dist/Effect.d.ts\"}}}\n",
@@ -95,24 +95,16 @@ fn caller_cannot_spoof_reserved_pinned_namespaces_or_effect_prefix()
     let resolved = program.resolve_initializer_identities(entry.as_str())?;
     let spoofed = resolved
         .iter()
-        .find(|(name, _)| name == "spoofed")
-        .ok_or("spoofed initializer present")?;
-    assert!(
-        spoofed.1.is_none(),
-        "caller-supplied file under custom effect_dist_prefix must never receive a profile ID: {:?}",
-        spoofed.1
-    );
-
-    let checker = ProfileChecker::new(profile);
-    let reports = checker.check_program(&program, &[entry.as_str()])?;
-    let report = reports.first().ok_or("expected one FileReport")?;
+        .find(|(n, _)| n == "spoofed")
+        .ok_or("spoofed")?;
+    assert!(spoofed.1.is_none(), "{:?}", spoofed.1);
+    let reports = ProfileChecker::new(profile).check_program(&program, &[entry.as_str()])?;
+    let report = reports.first().ok_or("FileReport")?;
     assert!(
         report
             .diagnostics
             .iter()
-            .any(|diag| diag.code == "NORN-FLOW-MODULE"),
-        "caller-spoofed effect package must fail pinned module admission: {:?}",
-        report.diagnostics
+            .any(|d| d.code == "NORN-FLOW-MODULE")
     );
     Ok(())
 }
@@ -185,25 +177,18 @@ fn pinned_mount_ignores_internal_symlinks() -> Result<(), Box<dyn std::error::Er
 }
 
 #[test]
-fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
--> Result<(), Box<dyn std::error::Error>> {
+fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots() -> TestResult {
     let pkg_dir = fresh_dir("overlap")?;
     package(&pkg_dir, "demo", "1.0.0")?;
     let mut vfs = BoundedVfs::default();
-
     for forbidden in [
         PINNED_EFFECT_VIRTUAL_ROOT,
         "/node_modules/effect/sub",
         "/node_modules",
     ] {
-        let res = vfs.mount_pinned_package_dir(forbidden, &pkg_dir);
-        assert!(
-            matches!(res, Err(AuthoringError::InvalidPath { .. })),
-            "expected InvalidPath for mount_pinned_package_dir({forbidden:?}), got {res:?}"
-        );
+        assert_invalid_path(&vfs.mount_pinned_package_dir(forbidden, &pkg_dir));
     }
-
-    for forbidden_file in [
+    for forbidden in [
         PINNED_EFFECT_VIRTUAL_ROOT,
         "/node_modules/effect/dist/Effect.d.ts",
         "/node_modules",
@@ -211,27 +196,18 @@ fn generic_mount_and_pinned_file_reject_reserved_and_overlapping_roots()
         "/@norn/authoring/extra.d.ts",
         "/@norn",
     ] {
-        let res = vfs.add_pinned_file(forbidden_file, "export declare function gen(): void\n");
-        assert!(
-            matches!(res, Err(AuthoringError::InvalidPath { .. })),
-            "expected InvalidPath for add_pinned_file({forbidden_file:?}), got {res:?}"
+        assert_invalid_path(
+            &vfs.add_pinned_file(forbidden, "export declare function gen(): void\n"),
         );
     }
-
     vfs.add_file("/caller_dir/a.ts", "export const x = 1;\n")?;
-    assert!(matches!(
-        vfs.add_pinned_file("/caller_dir", "export {};\n"),
-        Err(AuthoringError::InvalidPath { .. })
-    ));
+    assert_invalid_path(&vfs.add_pinned_file("/caller_dir", "export {};\n"));
     for (first, overlap) in [
         ("/__norn_pinned__/a", "/__norn_pinned__/a/b"),
         ("/__norn_pinned__/c/d", "/__norn_pinned__/c"),
     ] {
         vfs.mount_pinned_package_dir(first, &pkg_dir)?;
-        assert!(matches!(
-            vfs.mount_pinned_package_dir(overlap, &pkg_dir),
-            Err(AuthoringError::InvalidPath { .. })
-        ));
+        assert_invalid_path(&vfs.mount_pinned_package_dir(overlap, &pkg_dir));
     }
     std::fs::remove_dir_all(&pkg_dir)?;
     Ok(())

@@ -671,7 +671,15 @@ pub struct ActionQuantityEffect {
     pub ledger_id: String,
     /// Input field carrying the complete v2 balance-version read set. This
     /// transport field is excluded from an upsert's business property writes.
-    pub balance_versions_field: String,
+    /// When omitted, the host resolves current balance versions inside its
+    /// single-writer commit transaction.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::members::present_non_null"
+    )]
+    #[schemars(with = "String")]
+    pub balance_versions_field: Option<String>,
     /// The admitted operation; configuration, opening posts and partial
     /// resolution are intentionally outside the ordinary action vocabulary.
     pub operation: ActionQuantityOperation,
@@ -741,8 +749,31 @@ pub struct ActionCreateLink {
     pub link: String,
     /// Fixed concrete target type.
     pub target_type: String,
-    /// Required input field naming a captured or proposed target.
+    /// Required input field naming a single captured or proposed target.
+    /// Mutually exclusive with [`Self::target_ids_field`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target_id_field: String,
+    /// Optional string-array input field naming multiple targets for a `to: "many"` link.
+    /// Mutually exclusive with [`Self::target_id_field`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::members::present_non_null"
+    )]
+    #[schemars(with = "String")]
+    pub target_ids_field: Option<String>,
+}
+
+impl ActionCreateLink {
+    /// Returns the declared input field carrying target id(s), whether singular
+    /// (`targetIdField`) or plural (`targetIdsField`).
+    #[must_use]
+    pub fn input_field(&self) -> &str {
+        self.target_ids_field
+            .as_deref()
+            .filter(|_| self.target_id_field.is_empty())
+            .unwrap_or(&self.target_id_field)
+    }
 }
 
 /// A declared input-key source for a link within one action proposal.

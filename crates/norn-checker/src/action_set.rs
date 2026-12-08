@@ -2719,17 +2719,18 @@ fn quantity_effect_findings(
         .input_schema
         .get("properties")
         .and_then(JsonValue::as_object);
-    if !input_schema_field_required(&root.input_schema, &effect.balance_versions_field)
-        || props
-            .and_then(|p| p.get(&effect.balance_versions_field))
-            .and_then(JsonValue::as_object)
-            .and_then(|v| v.get("type"))
-            .and_then(JsonValue::as_string)
-            != Some("array")
-        || root
-            .derive
-            .iter()
-            .any(|d| d.field == effect.balance_versions_field)
+    if let Some(balance_versions_field) = effect.balance_versions_field.as_deref()
+        && (!input_schema_field_required(&root.input_schema, balance_versions_field)
+            || props
+                .and_then(|p| p.get(balance_versions_field))
+                .and_then(JsonValue::as_object)
+                .and_then(|v| v.get("type"))
+                .and_then(JsonValue::as_string)
+                != Some("array")
+            || root
+                .derive
+                .iter()
+                .any(|d| d.field == balance_versions_field))
     {
         errors.push("balanceVersionsField must name a required caller-supplied array".to_owned());
     }
@@ -2768,7 +2769,7 @@ fn quantity_effect_findings(
         }
     }
     for field in strings {
-        if field == effect.balance_versions_field
+        if effect.balance_versions_field.as_deref() == Some(field)
             || !input_schema_field_is_string(&root.input_schema, field)
             || (!input_schema_field_required(&root.input_schema, field)
                 && !root
@@ -2783,14 +2784,16 @@ fn quantity_effect_findings(
     }
     if let Some(program) = &root.effect_program {
         let target = program.target();
-        if target.object_id_field == effect.balance_versions_field {
+        if let Some(balance_versions_field) = effect.balance_versions_field.as_deref()
+            && target.object_id_field == balance_versions_field
+        {
             errors.push("quantity fences cannot replace the business object key".to_owned());
         }
         if let Some(effective) = model.effective_object_type_named(target.object_kind)
-            && (effective
-                .properties
-                .iter()
-                .any(|p| p.id.as_str() == effect.balance_versions_field)
+            && (effect
+                .balance_versions_field
+                .as_deref()
+                .is_some_and(|field| effective.properties.iter().any(|p| p.id.as_str() == field))
                 || effective.keys.iter().any(|k| k.naming_series.is_some()))
         {
             errors.push("quantity fence transport cannot be a business property or accompany a generated key".to_owned());

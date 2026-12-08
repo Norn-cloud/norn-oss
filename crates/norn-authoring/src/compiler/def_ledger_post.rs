@@ -138,7 +138,7 @@ fn is_decimal_binding(
 /// Emits the canonical integer text, or the empty string that the posting
 /// boundary refuses when fractional digits exceed the scale. Format the
 /// digits as text to preserve the ledger's wider i128 range.
-fn decimal_to_unscaled(field: &str, scale: usize) -> String {
+pub(super) fn decimal_to_unscaled(field: &str, scale: usize) -> String {
     let amount = format!("input[{}]", Value::String(field.to_owned()));
     let decimal = format!("string(trunc({amount}, 28))");
     if scale == 0 {
