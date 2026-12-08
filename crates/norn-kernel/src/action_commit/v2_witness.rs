@@ -6,7 +6,7 @@
 //! against that snapshot and no other. Fields are private: only this module
 //! mints witnesses. Every witness is a zero-sized type.
 //!
-//! Inert for v1: no v1 commit path calls this module.
+//! `v2_commit` is the one implementation; no v1 commit path calls this module.
 
 use std::marker::PhantomData;
 
@@ -43,7 +43,7 @@ pub fn with_snapshot<R>(body: impl for<'id> FnOnce(Snap<'id>) -> R) -> R {
     body(Snap(PhantomData))
 }
 
-mod sealed {
+pub(super) mod sealed {
     pub trait Sealed {}
 }
 
@@ -60,8 +60,12 @@ pub trait CommitChecks<'id>: sealed::Sealed {
     fn authorize(&mut self, replay: ReplayChecked<'id>) -> Result<(), Self::Refusal>;
     /// Clear every write and implicit read against its label.
     fn clear_ifc(&mut self, authz: AuthzProof<'id>) -> Result<(), Self::Refusal>;
-    /// Verify the claim delta.
-    fn verify_claims(&mut self, ifc: IfcCleared<'id>) -> Result<(), Self::Refusal>;
+    /// Verify the claim delta, holding the replay witness it requires.
+    fn verify_claims(
+        &mut self,
+        replay: ReplayChecked<'id>,
+        ifc: IfcCleared<'id>,
+    ) -> Result<(), Self::Refusal>;
     /// Check every read version.
     fn check_versions(&mut self, claims: ClaimsVerified<'id>) -> Result<(), Self::Refusal>;
 }
@@ -78,7 +82,7 @@ where
     checks.replay(snap)?;
     checks.authorize(ReplayChecked(PhantomData))?;
     checks.clear_ifc(AuthzProof(PhantomData))?;
-    checks.verify_claims(IfcCleared(PhantomData))?;
+    checks.verify_claims(ReplayChecked(PhantomData), IfcCleared(PhantomData))?;
     checks.check_versions(ClaimsVerified(PhantomData))?;
     Ok(VersionsChecked(PhantomData))
 }

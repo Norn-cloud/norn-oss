@@ -168,6 +168,7 @@ where
             to: String::new(),
             trace: call.trace.clone(),
             principal_inputs: None,
+            claim_binding: super::types::ClaimBinding::Unclaimed,
         };
         check_action_record_size::<H::Error>(call.action, &record, limits)?;
         let values = upsert_stored_input(catalog, call.action, object_type, &generated_input);

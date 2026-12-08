@@ -28,9 +28,9 @@ enum Node {
         column: usize,
         branches: Vec<(AtomSet, u32)>,
     },
-    /// `collect`: every listed arm's patterns hold, in arm order; a guarded
-    /// one is selected only when its guard holds.
-    Collect(Vec<ArmId>),
+    /// `collect`: every listed arm's patterns hold, in arm order; an arm
+    /// flagged guarded is selected only when its guard holds.
+    Collect(Vec<(ArmId, bool)>),
 }
 
 /// One step of evaluating a compiled match.
@@ -49,7 +49,6 @@ pub enum EvalStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledMatch {
     collect: bool,
-    guarded: BTreeSet<ArmId>,
     doms: Vec<Dom>,
     nodes: Vec<Node>,
     root: u32,
@@ -182,7 +181,13 @@ impl Builder<'_> {
         }
         match open {
             Some(column) => self.split(&live, context, column),
-            None => self.intern(Node::Collect(live.into_iter().map(arm_id).collect())),
+            None => {
+                let arms = live.into_iter().map(|at| {
+                    let guarded = matrix.guarded.get(at).copied().unwrap_or(false);
+                    (arm_id(at), guarded)
+                });
+                self.intern(Node::Collect(arms.collect()))
+            }
         }
     }
 
@@ -270,13 +275,6 @@ pub fn compile_match(table: &MatchTable, max_nodes: usize) -> Result<CompiledMat
     };
     let rows: Vec<usize> = (0..matrix.rows.len()).collect();
     let full = matrix.full();
-    let guarded = matrix
-        .guarded
-        .iter()
-        .enumerate()
-        .filter(|(_, guarded)| **guarded)
-        .map(|(at, _)| arm_id(at))
-        .collect();
     let root = builder.build(&rows, &full)?;
     let nodes = builder.nodes;
     let mut seen = BTreeSet::new();
@@ -291,7 +289,6 @@ pub fn compile_match(table: &MatchTable, max_nodes: usize) -> Result<CompiledMat
     }
     Ok(CompiledMatch {
         collect,
-        guarded,
         doms: matrix.doms,
         nodes,
         root,
@@ -477,8 +474,8 @@ pub fn eval_match_all(
             Some(Node::Collect(arms)) => {
                 return Ok(arms
                     .iter()
-                    .copied()
-                    .filter(|arm| !compiled.guarded.contains(arm) || guard(*arm))
+                    .filter(|(arm, guarded)| !*guarded || guard(*arm))
+                    .map(|(arm, _)| *arm)
                     .collect());
             }
             Some(Node::Test { column, branches }) => {

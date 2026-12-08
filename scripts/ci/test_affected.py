@@ -286,7 +286,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["core"]["needs"], ["plan"])
         self.assertEqual(test["needs"], ["plan"])
         self.assertEqual(self.jobs["cache"]["needs"], ["core", "test"])
-        self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test"])
+        self.assertEqual(self.jobs["ci"]["needs"], ["plan", "core", "test", "verus"])
         self.assertIn("needs.plan.result == 'success'", test["if"])
         self.assertIn("needs.plan.outputs.groups != '[]'", test["if"])
         self.assertNotIn("always()", test["if"])
@@ -369,7 +369,7 @@ class WorkflowTests(unittest.TestCase):
                 result = subprocess.run(
                     ["/bin/bash", "-c", step["run"]],
                     env={"EVENT": event, "DRAFT": "false", "PLAN": plan, "CORE": core,
-                         "TEST_GROUPS": groups, "TEST": "skipped"},
+                         "TEST_GROUPS": groups, "TEST": "skipped", "VERUS": "success"},
                     capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(result.returncode, expected, result.stdout)

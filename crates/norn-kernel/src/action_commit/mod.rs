@@ -50,6 +50,7 @@ pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
 pub mod v2_claims;
+pub mod v2_commit;
 pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
@@ -84,8 +85,8 @@ pub use types::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,
     ActionDenial, ActionDerivedValue, ActionInputPreparation, ActionOutcome, ActionParameterPin,
     ActionPreconditionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-    ActionReferenceReads, ActionRefusal, NamingSeriesInspectionRequest, OWNED_ROWS_TYPE,
-    owned_rows_manifest_key,
+    ActionReferenceReads, ActionRefusal, ClaimBinding, NamingSeriesInspectionRequest,
+    OWNED_ROWS_TYPE, owned_rows_manifest_key,
 };
 
 use input::{build_action_commands, check_action_record_size};

@@ -11,6 +11,7 @@ use norn_ir::TraceContext;
 
 use super::types::{
     ActionArtifactAttribution, ActionCallAttribution, ActionCallRecord, ActionParameterPin,
+    ClaimBinding,
 };
 
 fn optional_string(values: &JsonObject, name: &str) -> Result<Option<String>, ()> {
@@ -123,6 +124,9 @@ impl ActionCallRecord {
         if let Some(principal) = &self.principal_inputs {
             values.insert("principalInputs".to_owned(), principal.to_runtime_value());
         }
+        if let Some(digest) = self.claim_binding.digest() {
+            values.insert("claimDeltaDigest".to_owned(), string(&digest.0));
+        }
         values
     }
 
@@ -208,6 +212,16 @@ impl ActionCallRecord {
             None | Some(JsonValue::Null) => None,
             Some(value) => Some(norn_ir::runtime::decode(value).ok()?),
         };
+        let claim_binding = match optional_string(values, "claimDeltaDigest").ok()? {
+            None => ClaimBinding::Unclaimed,
+            Some(digest) => {
+                let digest = norn_ir::function::Digest(digest);
+                if !digest.is_well_formed() {
+                    return None;
+                }
+                ClaimBinding::Delta(digest)
+            }
+        };
         Some(Self {
             action_id: required_string(values, "actionId")?,
             attribution: ActionCallAttribution {
@@ -229,6 +243,7 @@ impl ActionCallRecord {
             row_operations,
             trace,
             principal_inputs,
+            claim_binding,
         })
     }
 }
@@ -264,6 +279,9 @@ impl Serialize for ActionCallRecord {
             field_count = field_count.saturating_add(1);
         }
         if self.principal_inputs.is_some() {
+            field_count = field_count.saturating_add(1);
+        }
+        if self.claim_binding.digest().is_some() {
             field_count = field_count.saturating_add(1);
         }
 
@@ -307,6 +325,9 @@ impl Serialize for ActionCallRecord {
         if let Some(principal_inputs) = &self.principal_inputs {
             state.serialize_field("principalInputs", principal_inputs)?;
         }
+        if let Some(digest) = self.claim_binding.digest() {
+            state.serialize_field("claimDeltaDigest", digest)?;
+        }
         state.end()
     }
 }
@@ -333,6 +354,7 @@ enum RecordField {
     RowOperations,
     Trace,
     PrincipalInputs,
+    ClaimDeltaDigest,
 }
 
 const RECORD_FIELDS: &[&str] = &[
@@ -355,6 +377,7 @@ const RECORD_FIELDS: &[&str] = &[
     "rowOperations",
     "trace",
     "principalInputs",
+    "claimDeltaDigest",
 ];
 
 fn set_once<T, E: de::Error>(slot: &mut Option<T>, value: T, name: &'static str) -> Result<(), E> {
@@ -404,6 +427,7 @@ impl<'de> Visitor<'de> for RecordVisitor {
         let (mut actor, mut turn, mut transition, mut from, mut to) =
             (None, None, None, None, None);
         let (mut row_operations, mut trace, mut principal_inputs) = (None, None, None);
+        let mut claim_delta_digest = None;
 
         while let Some(key) = map.next_key::<RecordField>()? {
             match key {
@@ -456,6 +480,13 @@ impl<'de> Visitor<'de> for RecordVisitor {
                 RecordField::PrincipalInputs => {
                     set_once(&mut principal_inputs, map.next_value()?, "principalInputs")?;
                 }
+                RecordField::ClaimDeltaDigest => {
+                    set_once(
+                        &mut claim_delta_digest,
+                        map.next_value()?,
+                        "claimDeltaDigest",
+                    )?;
+                }
             }
         }
 
@@ -482,6 +513,9 @@ impl<'de> Visitor<'de> for RecordVisitor {
             row_operations: row_operations.unwrap_or_default(),
             trace: trace.flatten(),
             principal_inputs: principal_inputs.flatten(),
+            claim_binding: claim_delta_digest
+                .flatten()
+                .map_or(ClaimBinding::Unclaimed, ClaimBinding::Delta),
         })
     }
 }
