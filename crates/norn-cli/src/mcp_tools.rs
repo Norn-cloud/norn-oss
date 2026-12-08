@@ -224,8 +224,8 @@ pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
             ),
             param(
                 "base",
-                ParamKind::Text,
-                "Optional retained base artifact array JSON file.",
+                ParamKind::TextList,
+                "Optional retained base artifact array JSON files or foundation alias.",
             ),
         ],
         required: &["definitions"],
