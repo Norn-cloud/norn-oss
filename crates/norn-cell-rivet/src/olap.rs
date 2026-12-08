@@ -3,7 +3,7 @@
 //! When `NORN_OLAP_URL` is set, calls are forwarded to the external `norn-olapd`
 //! sidecar over HTTP with per-call Ed25519 credentials. When `NORN_OLAP_URL` is
 //! unset and the `datafusion` feature is enabled, calls run in-process on a
-//! shared, bounded [`norn_cell::analytics::datafusion::Engine`] offloaded onto
+//! shared, bounded [`norn_olap_datafusion::datafusion::Engine`] offloaded onto
 //! blocking worker threads so heavy analytical scans stay isolated from OLTP
 //! commit latency.
 
@@ -161,11 +161,11 @@ mod embedded {
 
     use anyhow::{Context as _, Result, anyhow};
     use norn_api::analytics_routes::EngineCall;
-    use norn_cell::analytics::datafusion::{Cancellation, Engine, Settings};
     use norn_cell::analytics::{
         EngineOutcome, EngineRefusal, FrontierRequest, SyncRequest, TenantId,
     };
     use norn_cell_do::olap::dispatch::{Reply, Transfers, dispatch};
+    use norn_olap_datafusion::datafusion::{Cancellation, Engine, Settings};
     use sha2::{Digest as _, Sha256};
     use tokio::io::AsyncReadExt as _;
     use tokio::sync::Semaphore;
@@ -606,7 +606,7 @@ pub use embedded::{EmbeddedOlap, shared};
 mod tests {
     use norn_api::analytics_routes::EngineCall;
     use norn_cell::analytics::TenantId;
-    use norn_cell::analytics::datafusion::Settings;
+    use norn_olap_datafusion::datafusion::Settings;
 
     use super::{EmbeddedOlap, EngineAnswer, execute};
     use crate::config::HostConfig;

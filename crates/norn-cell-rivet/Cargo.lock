@@ -3449,6 +3449,7 @@ dependencies = [
  "norn-checker",
  "norn-ir",
  "norn-kernel",
+ "norn-olap-datafusion",
  "norn-ui-checker",
  "schemars 1.2.3",
  "serde",
@@ -3495,8 +3496,6 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "ct-merkle",
- "datafusion",
- "futures",
  "hmac 0.13.0",
  "js-sys",
  "norn-builtins",
@@ -3504,14 +3503,11 @@ dependencies = [
  "norn-ir",
  "norn-kernel",
  "norn-projections",
- "parquet",
- "redb",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.20",
  "tracing",
- "unicode-normalization",
  "wasm-bindgen",
 ]
 
@@ -3558,6 +3554,7 @@ dependencies = [
  "norn-api",
  "norn-cell",
  "norn-cell-do",
+ "norn-olap-datafusion",
  "reqwest",
  "rivet-envoy-protocol",
  "rivetkit",
@@ -3639,6 +3636,25 @@ dependencies = [
  "norn-ir",
  "serde",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "norn-olap-datafusion"
+version = "0.1.0"
+dependencies = [
+ "datafusion",
+ "futures",
+ "norn-cell",
+ "norn-checker",
+ "norn-ir",
+ "parquet",
+ "redb",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

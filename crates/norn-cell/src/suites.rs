@@ -25,9 +25,6 @@ mod analytics_backend;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "../tests/analytics_engine.rs"]
 mod analytics_engine;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-#[path = "../tests/analytics_engine_datafusion.rs"]
-mod analytics_engine_datafusion;
 #[path = "../tests/answer_documents.rs"]
 mod answer_documents;
 #[path = "../tests/cell_identity.rs"]
@@ -41,9 +38,6 @@ mod definitions_install;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 #[path = "../tests/duckdb_transform.rs"]
 mod duckdb_transform;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-#[path = "../tests/duckdb_transform_datafusion.rs"]
-mod duckdb_transform_datafusion;
 #[path = "../tests/engine_upgrade.rs"]
 mod engine_upgrade;
 #[path = "../tests/exact_values.rs"]

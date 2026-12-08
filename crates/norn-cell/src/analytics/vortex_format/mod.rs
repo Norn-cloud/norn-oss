@@ -3,14 +3,11 @@
 //!
 //! Container framing and metadata types are target-independent (including
 //! `wasm32-unknown-unknown`). `DataFusion` `TableProvider` integration lives in
-//! the `table` module under `feature = "datafusion"` on non-WASM targets.
+//! the `norn-olap-datafusion` crate.
 
 mod bitpack;
-mod codec;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-mod range_scan;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-pub mod table;
+#[doc(hidden)]
+pub mod codec;
 
 use std::fmt;
 
@@ -18,12 +15,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{TableSchema, dataset_cache_id, hex_digest};
-
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-pub use table::{
-    VortexDatasetTable, VortexWriteSummary, batches_from_table_rows, read_vortex_batches,
-    register_vortex_dataset, table_schema_to_arrow, write_vortex_batches,
-};
 
 /// Leading and trailing 4-byte Vortex file magic (`VTXF`).
 pub const VORTEX_MAGIC: [u8; 4] = *b"VTXF";
@@ -340,7 +331,8 @@ pub fn parse_vortex_footer(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
     parse_footer_json(bytes.get(footer_start..trailer_start).unwrap_or_default())
 }
 
-fn check_header(header: &[u8]) -> Result<(), VortexError> {
+#[doc(hidden)]
+pub fn check_header(header: &[u8]) -> Result<(), VortexError> {
     if header.get(0..4) != Some(VORTEX_MAGIC.as_slice()) {
         return Err(VortexError::InvalidMagic(
             "leading magic bytes are not VTXF".to_owned(),
@@ -357,7 +349,8 @@ fn check_header(header: &[u8]) -> Result<(), VortexError> {
     Ok(())
 }
 
-fn footer_len(trailer: &[u8]) -> Result<usize, VortexError> {
+#[doc(hidden)]
+pub fn footer_len(trailer: &[u8]) -> Result<usize, VortexError> {
     if trailer.get(4..) != Some(VORTEX_MAGIC.as_slice()) {
         return Err(VortexError::InvalidMagic(
             "trailing magic bytes are not VTXF".to_owned(),
@@ -377,7 +370,8 @@ fn footer_len(trailer: &[u8]) -> Result<usize, VortexError> {
     Ok(footer_len)
 }
 
-fn parse_footer_json(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
+#[doc(hidden)]
+pub fn parse_footer_json(bytes: &[u8]) -> Result<VortexFooter, VortexError> {
     let footer: VortexFooter = serde_json::from_slice(bytes)
         .map_err(|err| VortexError::CorruptContainer(format!("invalid footer JSON: {err}")))?;
     if footer.format_version != VORTEX_FORMAT_VERSION {
@@ -439,14 +433,17 @@ pub fn encode_vortex_container(
     Ok((out, sha256, footer))
 }
 
-fn header() -> Vec<u8> {
+#[doc(hidden)]
+#[must_use]
+pub fn header() -> Vec<u8> {
     let mut out = Vec::from(VORTEX_MAGIC);
     out.extend_from_slice(&VORTEX_FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&0_u16.to_le_bytes());
     out
 }
 
-fn encode_footer(footer: &VortexFooter) -> Result<Vec<u8>, VortexError> {
+#[doc(hidden)]
+pub fn encode_footer(footer: &VortexFooter) -> Result<Vec<u8>, VortexError> {
     let mut footer_bytes = norn_ir::canonical::canonical_json_of(footer)
         .map_err(|err| VortexError::CorruptContainer(format!("footer encode error: {err}")))?;
     if footer_bytes.len() > MAX_VORTEX_FOOTER_BYTES {
@@ -461,7 +458,8 @@ fn encode_footer(footer: &VortexFooter) -> Result<Vec<u8>, VortexError> {
     Ok(footer_bytes)
 }
 
-fn encode_segment(
+#[doc(hidden)]
+pub fn encode_segment(
     fields: &[VortexFieldMeta],
     segment: &[VortexColumnData],
     base_offset: u64,

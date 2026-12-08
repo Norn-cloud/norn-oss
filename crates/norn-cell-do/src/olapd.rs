@@ -303,8 +303,8 @@ fn open_engine(
         AnalyticalEngineId::DuckDb => Err(std::io::Error::other("this build has no DuckDB engine")),
         #[cfg(feature = "datafusion")]
         AnalyticalEngineId::DataFusion => {
-            Ok(Arc::new(norn_cell::analytics::datafusion::Engine::new(
-                norn_cell::analytics::datafusion::Settings {
+            Ok(Arc::new(norn_olap_datafusion::datafusion::Engine::new(
+                norn_olap_datafusion::datafusion::Settings {
                     root: settings.root,
                     memory_limit: settings.memory_limit,
                     threads: settings.threads,

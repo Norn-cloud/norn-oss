@@ -19,7 +19,7 @@ required-features = ["upload-worker"]
 [features]
 default = []
 native = ["norn-cell/native"]
-datafusion = ["norn-cell/datafusion"]
+datafusion = ["dep:norn-olap-datafusion"]
 upload-worker = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:axum", "dep:calamine", "dep:parquet", "dep:tempfile", "dep:tokio", "dep:tokio-stream", "dep:ureq"]
 # Trusted local-fixture intake and review assertions for `norn test` only.
 scenario-harness = ["native", "dep:tempfile"]
@@ -39,6 +39,7 @@ jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 jwt-compact = { version = "0.8.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.1", features = ["derive"] }
 norn-cell = { path = "../norn-cell", default-features = false }
+norn-olap-datafusion = { path = "../norn-olap-datafusion", default-features = false, features = ["kv-catalog"], optional = true }
 norn-checker = { path = "../norn-checker" }
 norn-ui-checker = { path = "../norn-ui-checker" }
 norn-kernel = { path = "../norn-kernel" }
