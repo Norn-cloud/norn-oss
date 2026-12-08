@@ -884,6 +884,24 @@
     "layout.validation.orphaned_entry": {
       "message": "layout {$kind} id {$id} has no matching semantic entry and was pruned"
     },
+    "lcwa.connector.missing_envelope": {
+      "message": "connector {$connector} covers {$objectType} as {$mode} without a scoped completeness envelope"
+    },
+    "lcwa.connector.zero_max_lag": {
+      "message": "connector {$connector} declares a completeness envelope for {$objectType} with maxLagMs 0"
+    },
+    "lcwa.declaration.duplicate_closure": {
+      "message": "closure for {$subject} is declared more than once"
+    },
+    "lcwa.law.unhandled_unknown": {
+      "message": "write law {$law} folds the open slice {$slice} without an onUnknown policy"
+    },
+    "lcwa.query.known_only_scope": {
+      "message": "question {$question} answers over the observed rows of {$slice} only"
+    },
+    "lcwa.query.silent_cwa_over_open": {
+      "message": "question {$question} folds the open slice {$slice} as if it were complete"
+    },
     "ledger.account.duplicate": {
       "message": "duplicate account id `{$accountId}`"
     },

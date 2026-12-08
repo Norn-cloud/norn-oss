@@ -1,0 +1,7 @@
+{
+  "code": "lcwa.connector.zero_max_lag",
+  "message": "connector {connector} declares a completeness envelope for {objectType} with maxLagMs 0",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}
