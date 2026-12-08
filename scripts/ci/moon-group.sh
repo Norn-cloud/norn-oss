@@ -42,7 +42,7 @@ fi
 if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/null 2>&1; then
   if ((mbx_has_remote)); then
     export MBX_REMOTE_URL="s3://${NORN_MBX_BUCKET}/mbx-oss"
-    export MBX_REMOTE_NAMESPACE="norn-oss"
+    export MBX_REMOTE_NAMESPACE="norn-oss-${group}"
     export MBX_REMOTE_MODE="${NORN_MBX_MODE:-read-only}"
     export MBX_REMOTE_S3_ENDPOINT="${NORN_MBX_ENDPOINT}"
     export MBX_REMOTE_S3_REGION="auto"
@@ -52,10 +52,13 @@ if { ((mbx_has_remote)) || [[ -d $mbx_cache_dir ]]; } && command -v mbx > /dev/n
   export MBX_TARGET_VIEWS="false"
   unset CARGO_INCREMENTAL
   export MBX_GC_MIN_FREE_SIZE="4GiB"
-  # Prefetch can spend up to half of the session download budget set by this cap;
-  # 24GiB gives a 12GiB prefetch budget covering native + wasm32 artifacts while
-  # MBX_GC_MIN_FREE_SIZE keeps 4GiB free on the runner disk.
-  export MBX_GC_MAX_SIZE="24GiB"
+  # Scope cache size per task group so each runner only prefetches artifacts
+  # for its own targets instead of pulling the full workspace (~12GiB).
+  case "$group" in
+    native-1) export MBX_GC_MAX_SIZE="12GiB" ;;
+    checks) export MBX_GC_MAX_SIZE="16GiB" ;;
+    *) export MBX_GC_MAX_SIZE="20GiB" ;;
+  esac
   export MBX_DISPLAY="plain"
   export MBX_SUMMARY="short"
   # mbx treats `-C linker-features=-lld` as an unmodeled codegen flag and

@@ -81,7 +81,8 @@ tasks:
       - "/scripts/ci/affected.py"
       - "$NORN_CI_CRATES"
     deps:
-      - "scripts:fixtures"
+      - "~:refresh"
+      - "scripts:interop-fixtures"
     outputs:
       - "target/nextest/ci-rest-1/junit.xml"
   tests-2:

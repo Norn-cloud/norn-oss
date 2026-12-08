@@ -17,7 +17,7 @@ run_authoring_tests() (
   tests=(test/*.test.ts)
   (( ${#tests[@]} )) || { echo "no authoring tests discovered" >&2; exit 1; }
   # Start the longer files early so workers take the next file as they finish.
-  workers=$(bun -e 'console.log(Math.min(8, require("node:os").availableParallelism()))')
+  workers=$(bun -e 'console.log(Math.min(16, require("node:os").availableParallelism()))')
   printf '%s\n' '{"version":1,"files":{"test/dev-loop.test.ts":90000,"test/fmt.test.ts":60000}}' \
     > "$upstream/authoring-timings.json"
   bun test --parallel="$workers" --timings="$upstream/authoring-timings.json" --timeout 60000 \

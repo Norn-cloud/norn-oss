@@ -351,6 +351,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(native_1["deps"], ["rust:tests-1", "~:runnable-status"])
         self.assertFalse(native_1["options"]["runDepsInParallel"])
         self.assertEqual(rust_tasks["tests-1"]["command"], "bash scripts/ci/rust-nextest.sh shard-1")
+        self.assertEqual(rust_tasks["tests-1"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
         report = scripts_tasks["runnable-status"]["command"].split()[-1]
         self.assertEqual(rust_tasks["tests-1"]["outputs"], [report])
 

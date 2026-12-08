@@ -205,17 +205,10 @@ fn malformed_profiles_and_absent_generated_goals_refuse() {
 
 fn mapping_pool() -> Vec<Value> {
     let mut pool = pool();
-    let root = std::env::var_os("NORN_UPSTREAM_FIXTURE_DIR").expect("NORN_UPSTREAM_FIXTURE_DIR is unset: this test reads inputs generated outside the tree (checksum-pinned third-party schemas and the compiled core artifacts). Run it through `bash scripts/ci/core.sh test` (its prepare step generates them and sets the variable), or generate them as scripts/ci/core.sh prepare_inputs does and set NORN_UPSTREAM_FIXTURE_DIR to that directory");
-    let core: Vec<Value> = serde_json::from_slice(
-        &std::fs::read(std::path::Path::new(&root).join("core-artifacts.json"))
-            .expect("typed compiler output"),
-    )
-    .expect("artifacts");
-    let mut source = core
-        .iter()
-        .find(|a| a["artifactId"] == "toy.contacts.source")
-        .expect("generated schema")
-        .clone();
+    let mut source: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/ir/synthetic-contact.source_schema.json"
+    ))
+    .expect("checked-in source schema");
     source["artifactId"] = json!("toy.schema");
     source["payload"]["fields"][0]["name"] = json!("id");
     let typed: norn_ir::ArtifactEnvelope =
@@ -223,35 +216,41 @@ fn mapping_pool() -> Vec<Value> {
     let digest = norn_checker::ArtifactRef::of(&typed)
         .expect("actual source digest")
         .sha256;
-    for mut artifact in core
-        .into_iter()
-        .filter(|a| a["artifactId"] != "toy.contacts.source")
-    {
-        if artifact["artifactId"] == "toy.Row.entity" {
-            artifact["payload"]["objectType"]["implements"] =
-                serde_json::to_value(vec![norn_ir::InterfaceName("toy.Identified".into())])
-                    .expect("Rust-authored implementation");
-            artifact["dependencies"] = serde_json::to_value(vec![norn_ir::ArtifactDependency {
-                artifact_id: "toy.Identified.interface".into(),
-                kind: norn_ir::ArtifactKind::Entity,
-                version: Some("1.0.0".into()),
-                required: true,
-            }])
-            .expect("exact interface dependency");
+    let id_prop = json!({ "id": "id", "type": { "kind": "text" } });
+    let scope = json!({ "orgId": "org_demo", "environmentId": "dev" });
+    let prov = json!({ "source": "authoring_sdk", "sourcePath": "tools/norn-ts/fixtures/core/mapping.source.ts" });
+    let identified = json!({
+        "irVersion": "0.1", "artifactId": "toy.Identified.interface", "kind": "entity",
+        "namespace": "toy", "name": "Identified", "version": "1.0.0", "lifecycle": "draft",
+        "scope": scope, "dependencies": [], "provenance": prov,
+        "payload": { "entityVersion": "2.0", "interfaceType": { "name": "toy.Identified", "properties": [id_prop] } }
+    });
+    let row = json!({
+        "irVersion": "0.1", "artifactId": "toy.Row.entity", "kind": "entity",
+        "namespace": "toy", "name": "Row", "version": "1.0.0", "lifecycle": "draft",
+        "scope": scope, "provenance": prov,
+        "dependencies": [{ "artifactId": "toy.Identified.interface", "kind": "entity", "version": "1.0.0", "required": true }],
+        "payload": {
+            "entityVersion": "2.0",
+            "objectType": {
+                "name": "toy.Row", "properties": [id_prop], "implements": ["toy.Identified"],
+                "identity": [{ "name": "primary", "properties": ["id"] }]
+            }
         }
-        if artifact["artifactId"] == "toy.rows" {
-            artifact["payload"]["source"]["sha256"] = json!(digest);
-            artifact["payload"]["maps"][0]["properties"] =
-                serde_json::to_value(vec![norn_ir::mapping::PropertyMap {
-                    property: norn_ir::PropertyId("id".into()),
-                    value: norn_ir::ZenExpression("input.id".into()),
-                    nested: None,
-                }])
-                .expect("Rust-authored property map");
-        }
-        pool.push(artifact);
-    }
-    pool.push(source);
+    });
+    let mut mapping: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/ir/synthetic-rows.mapping.json"
+    ))
+    .expect("checked-in mapping");
+    mapping["payload"]["source"]["sha256"] = json!(digest);
+    mapping["payload"]["maps"][0]["properties"] =
+        serde_json::to_value(vec![norn_ir::mapping::PropertyMap {
+            property: norn_ir::PropertyId("id".into()),
+            value: norn_ir::ZenExpression("input.id".into()),
+            nested: None,
+        }])
+        .expect("Rust-authored property map");
+    pool.extend([identified, row, mapping, source]);
     pool
 }
 
