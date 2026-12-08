@@ -693,11 +693,16 @@ mod tests {
         for row in fx["cases"].as_array().expect("cases") {
             let contracts: Vec<ActionContractV2> = from_value(row["contracts"].clone()).expect("c");
             let want: Vec<String> = from_value(row["want"].clone()).expect("w");
+            let case_actions: Vec<ActionRoot> = actions
+                .iter()
+                .filter(|a| contracts.iter().any(|c| c.action_id == a.action_id))
+                .cloned()
+                .collect();
             let input = ClaimContracts {
                 index: &index,
                 scope: &scope,
                 contracts: &contracts,
-                actions: &actions,
+                actions: &case_actions,
                 access: &access,
             };
             let got: BTreeSet<&str> = check_claim_contracts(&input)

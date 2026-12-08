@@ -11,8 +11,7 @@ use norn_core::{
 use norn_ir::LinkId;
 use norn_ir::Rounding;
 use norn_ir::v2::core::{
-    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadPath, ReadSource, TrapKind,
-    UnOp,
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, ReadSource, TrapKind, UnOp,
 };
 use norn_ir::v2::idx::{Idx, IdxVec, ParamId, TableId};
 use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable, Pat};
