@@ -130,7 +130,7 @@ pub(crate) fn infer(
     let mut deps = Deps {
         program,
         trapping,
-        deps: BTreeMap::new(),
+        by_value: BTreeMap::new(),
     };
     let (output, _) = deps.block(&program.body);
     Footprints {
@@ -142,12 +142,12 @@ pub(crate) fn infer(
 struct Deps<'p> {
     program: &'p CoreProgram,
     trapping: &'p BTreeSet<ValueId>,
-    deps: BTreeMap<ValueId, Footprint>,
+    by_value: BTreeMap<ValueId, Footprint>,
 }
 
 impl Deps<'_> {
     fn get(&self, id: ValueId) -> Footprint {
-        self.deps.get(&id).cloned().unwrap_or_default()
+        self.by_value.get(&id).cloned().unwrap_or_default()
     }
 
     fn all(&self, ids: &[ValueId]) -> Footprint {
@@ -167,10 +167,12 @@ impl Deps<'_> {
                 traps = opt_union(traps, Some(footprint.clone()));
             }
             traps = opt_union(traps, nested_traps);
-            self.deps.insert(binding.id, footprint);
+            self.by_value.insert(binding.id, footprint);
         }
         let result = self.get(block.result);
-        let output = traps.as_ref().map_or(result.clone(), |t| union(&result, t));
+        let output = traps
+            .as_ref()
+            .map_or_else(|| result.clone(), |t| union(&result, t));
         (output, traps)
     }
 
@@ -243,8 +245,8 @@ impl Deps<'_> {
                 let mut state = union(&items, &self.get(*init));
                 let mut traps: Option<Footprint> = None;
                 loop {
-                    self.deps.insert(*acc, state.clone());
-                    self.deps.insert(*elem, items.clone());
+                    self.by_value.insert(*acc, state.clone());
+                    self.by_value.insert(*elem, items.clone());
                     let (step_fp, step_traps) = self.block(step);
                     let next_traps =
                         opt_union(traps.clone(), step_traps.map(|fp| union(&state, &fp)));

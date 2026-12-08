@@ -161,7 +161,7 @@ fn aggregate_edges_bounds_visibility_and_concurrency_table() {
     }
     let exact = action(false, 10, &["aggregates.total == 35.25"]);
     for (date, stale) in [("2026-11-20", true), ("2026-12-20", false)] {
-        let mut h = HookCell::on_commit_once(entries(), |c| {
+        let mut h = HookCell::on_commit_once(entries(), move |c| {
             put(
                 c,
                 "E9",

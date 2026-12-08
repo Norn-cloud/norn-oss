@@ -682,8 +682,11 @@ mod tests {
         }
         let index = ConsumptionIndex::from_artifacts(&envs);
         let scope = ScopeRef {
-            org_id: "o".into(),
-            environment_id: "dev".into(),
+            org_id: Some("o".into()),
+            tenant_id: None,
+            workspace_id: None,
+            environment_id: Some("dev".into()),
+            business_unit_id: None,
         };
         let access: Vec<AccessIr> = from_value(fx["access"].clone()).expect("acc");
         let actions: Vec<ActionRoot> = from_value(fx["actions"].clone()).expect("act");
