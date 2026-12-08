@@ -41,7 +41,6 @@ pub(super) fn text_batch(values: &[String]) -> RecordBatch {
 }
 
 /// NB1: skewed row group loads in page-sized batches.
-#[test]
 fn a_skewed_row_group_loads_in_batches_its_pages_allow() {
     let (_dir, engine) = engine("32MB");
     let mut values: Vec<String> = (0..4_000_u32).map(|i| format!("t{i:08}")).collect();
@@ -63,7 +62,6 @@ fn a_skewed_row_group_loads_in_batches_its_pages_allow() {
 }
 
 /// NB1: huge dictionary page refuses before decoding.
-#[test]
 fn a_huge_dictionary_page_refuses_before_it_decodes() {
     let (_dir, engine) = engine("32MB");
     let values: Vec<String> = (0..4_u8)
@@ -147,7 +145,6 @@ fn the_field_bound_is_the_same_for_csv_and_parquet() {
 }
 
 /// NB6: a typed row without `:row` refuses the trusted pass.
-#[test]
 fn a_typed_row_without_its_number_refuses_the_trusted_pass() {
     let dir = tempfile::tempdir().expect("dir");
     let rows = array_ref(UInt64Array::from(vec![Some(1), None]));
@@ -208,7 +205,6 @@ fn held(row: u64, bytes: usize) -> HeldRow {
 }
 
 /// NB3: held slices and flush cap stay within batch bound.
-#[test]
 fn held_rows_and_chunks_stay_within_the_batch_bound() {
     let rows = [held(1, 40), held(2, 40), held(3, 40), held(4, 99)];
     assert_eq!(
@@ -227,7 +223,6 @@ fn held_rows_and_chunks_stay_within_the_batch_bound() {
 }
 
 /// NB3: chunks flush before passing the flush bound.
-#[test]
 fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
     let (_dir, engine) = engine("32MB");
     let mut csv = b"text\n".to_vec();
@@ -255,4 +250,17 @@ fn a_chunk_is_handed_on_before_it_passes_its_flush_bound() {
         64,
         "every row is handed on"
     );
+}
+
+#[test]
+fn datafusion_bounds_cases() {
+    for case in [
+        a_skewed_row_group_loads_in_batches_its_pages_allow as fn(),
+        a_huge_dictionary_page_refuses_before_it_decodes as fn(),
+        a_typed_row_without_its_number_refuses_the_trusted_pass as fn(),
+        held_rows_and_chunks_stay_within_the_batch_bound as fn(),
+        a_chunk_is_handed_on_before_it_passes_its_flush_bound as fn(),
+    ] {
+        case();
+    }
 }

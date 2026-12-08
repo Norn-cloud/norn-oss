@@ -297,16 +297,21 @@ mod tests {
 
     #[test]
     fn floats_print_as_duckdb_prints_them() {
-        assert_eq!(float_text(0.1_f32), "0.1");
-        assert_eq!(float_text(0.1_f64), "0.1");
-        assert_eq!(float_text(1e-5_f64), "1e-05");
-        assert_eq!(float_text(1e16_f64), "1e+16");
-        assert_eq!(float_text(1e15_f64), "1000000000000000.0");
-        assert_eq!(float_text(0.0_f64), "0.0");
-        assert_eq!(float_text(-0.0_f64), "-0.0");
-        assert_eq!(float_text(f64::NAN), "nan");
-        assert_eq!(float_text(f64::INFINITY), "inf");
-        assert_eq!(float_text(f64::NEG_INFINITY), "-inf");
-        assert_eq!(float_text(1.5e-7_f32), "1.5e-07");
+        for (value, expected) in [
+            (0.1_f64, "0.1"),
+            (1e-5_f64, "1e-05"),
+            (1e16_f64, "1e+16"),
+            (1e15_f64, "1000000000000000.0"),
+            (0.0_f64, "0.0"),
+            (-0.0_f64, "-0.0"),
+            (f64::NAN, "nan"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(float_text(value), expected);
+        }
+        for (value, expected) in [(0.1_f32, "0.1"), (1.5e-7_f32, "1.5e-07")] {
+            assert_eq!(float_text(value), expected);
+        }
     }
 }

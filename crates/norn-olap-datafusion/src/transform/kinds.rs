@@ -280,13 +280,17 @@ mod tests {
 
     #[test]
     fn a_value_is_scaled_exactly_or_not_at_all() {
-        assert_eq!(scaled("12.5", 2), Some(1250));
-        assert_eq!(scaled("-0.05", 2), Some(-5));
-        assert_eq!(scaled("7", 0), Some(7));
-        assert_eq!(scaled("1.005", 2), None, "a digit would be lost");
-        assert_eq!(scaled("1e5", 2), None);
-        assert_eq!(scaled("", 0), None);
-        assert_eq!(scaled(".5", 1), None);
+        for (text, scale, expected) in [
+            ("12.5", 2, Some(1250)),
+            ("-0.05", 2, Some(-5)),
+            ("7", 0, Some(7)),
+            ("1.005", 2, None),
+            ("1e5", 2, None),
+            ("", 0, None),
+            (".5", 1, None),
+        ] {
+            assert_eq!(scaled(text, scale), expected, "{text}@{scale}");
+        }
         assert!(scaled(&"9".repeat(38), 0).is_some());
         assert_eq!(scaled(&"9".repeat(39), 0), None);
         assert_eq!(scaled(&"9".repeat(21), 18), None, "39 digits at scale 18");

@@ -244,7 +244,6 @@ mod tests {
         out
     }
 
-    #[test]
     fn records_split_as_duckdb_splits_them() {
         let got = records(b"\xEF\xBB\xBFa,b\r\n\r\ngo\"ld,\"x,\"\"y\"\"\nz\"\n\n\"\",\n");
         let text = |row: &[Vec<u8>]| -> Vec<String> {
@@ -267,7 +266,6 @@ mod tests {
         );
     }
 
-    #[test]
     fn a_line_without_an_end_refuses_at_its_bound_without_reading_past_it() {
         let read = Rc::new(AtomicU64::new(0));
         let endless = Counting {
@@ -283,7 +281,6 @@ mod tests {
         assert!(read.load(Ordering::SeqCst) <= (1 << 20) + 8192);
     }
 
-    #[test]
     fn a_line_of_commas_refuses_at_its_field_bound() {
         let read = Rc::new(AtomicU64::new(0));
         let commas = Counting {
@@ -299,7 +296,6 @@ mod tests {
         assert!(read.load(Ordering::SeqCst) <= 4096 + 8192);
     }
 
-    #[test]
     fn an_open_quote_over_many_lines_is_linear_and_bounded() {
         let mut text = vec![b'"'];
         text.extend(std::iter::repeat_n(b'\n', 200_000));
@@ -325,5 +321,17 @@ mod tests {
             .map(|_| ())
             .expect_err("past the deadline");
         assert_eq!(refused.code, super::EXHAUSTED);
+    }
+
+    #[test]
+    fn csv_splitting_and_bounds_cases() {
+        for case in [
+            records_split_as_duckdb_splits_them as fn(),
+            a_line_without_an_end_refuses_at_its_bound_without_reading_past_it as fn(),
+            a_line_of_commas_refuses_at_its_field_bound as fn(),
+            an_open_quote_over_many_lines_is_linear_and_bounded as fn(),
+        ] {
+            case();
+        }
     }
 }

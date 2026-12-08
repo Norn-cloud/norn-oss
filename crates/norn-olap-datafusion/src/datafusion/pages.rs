@@ -412,7 +412,6 @@ mod tests {
 
     /// A run pays for every page its rows can touch, and for its column's
     /// dictionary and a view per value.
-    #[test]
     fn a_run_pays_for_every_page_it_touches() {
         let tiny_and_giant = [(10, 100), (1, 5_000), (10, 100)];
         assert_eq!(widest_window(&tiny_and_giant, 21), 5_200);
@@ -427,7 +426,6 @@ mod tests {
 
     /// A v1 data page header (Thrift compact) is read for its sizes and rows,
     /// with statistics and other fields skipped.
-    #[test]
     fn a_page_header_is_read_for_its_sizes_and_rows() {
         let bytes: Vec<u8> = vec![
             0x15, 0x00, 0x15, 0xd8, 0x04, 0x15, 0xac, 0x02, 0x2c, 0x15, 0x0e, 0x15, 0x00, 0x3c,
@@ -469,5 +467,15 @@ mod tests {
             left: u64::try_from(huge_map.len()).unwrap_or(0),
         };
         assert!(bounded.page_header().is_err());
+    }
+
+    #[test]
+    fn page_header_and_accounting_cases() {
+        for case in [
+            a_run_pays_for_every_page_it_touches as fn(),
+            a_page_header_is_read_for_its_sizes_and_rows as fn(),
+        ] {
+            case();
+        }
     }
 }

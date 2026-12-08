@@ -113,7 +113,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn valid_left_join_and_lag_window_produces_honest_receipt() {
         let sql = "SELECT f.week, a.actual_low_minor - LAG(a.actual_low_minor) OVER (ORDER BY f.week) AS wow_delta FROM forecast f LEFT JOIN actuals a ON f.week = a.week ORDER BY f.week";
         let receipt = compose_views(
@@ -134,7 +133,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn refuses_snapshot_skew_unit_mismatch_non_additive_sum_fan_out_and_ddl() {
         let skew = compose_views(
             &[forecast_view(42), actuals_view(43)],
@@ -210,5 +208,15 @@ mod tests {
             ddl.err().map(|e| e.code),
             Some(COMPOSE_SQL_NOT_READ_ONLY.to_owned())
         );
+    }
+
+    #[test]
+    fn compose_contract_cases() {
+        for case in [
+            valid_left_join_and_lag_window_produces_honest_receipt as fn(),
+            refuses_snapshot_skew_unit_mismatch_non_additive_sum_fan_out_and_ddl as fn(),
+        ] {
+            case();
+        }
     }
 }

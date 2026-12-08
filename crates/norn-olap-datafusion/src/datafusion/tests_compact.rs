@@ -100,7 +100,6 @@ fn history(engine: &Engine, count: u64) -> Vec<PathBuf> {
 }
 
 /// Streaming merge matches whole-history resolution within its memory bound.
-#[test]
 fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
     let (dir, engine) = engine("64MB");
     let table = table();
@@ -131,7 +130,6 @@ fn a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound() {
 
 /// An identity whose history alone passes the merge's bound refuses the
 /// merge; a segment out of identity order refuses it too.
-#[test]
 fn a_merge_past_its_bound_or_out_of_order_refuses() {
     let (dir, engine) = engine("64MB");
     let table = table();
@@ -218,7 +216,6 @@ fn objects(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Every sync compacts under a small memory limit and removes replaced segments.
-#[test]
 fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
     let (dir, engine) = engine("4MB");
     engine.frontier(&frontier("m")).expect("frontier");
@@ -246,7 +243,6 @@ fn compaction_keeps_up_under_a_memory_limit_below_the_history() {
 }
 
 /// Refused sync installs nothing; reset sweeps unnamed objects and keeps named ones.
-#[test]
 fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
     let (dir, engine) = engine("64MB");
     engine.frontier(&frontier("m1")).expect("frontier");
@@ -279,4 +275,16 @@ fn a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none() {
         .sync(&batch(0, 1, 5, 16, "m2"))
         .expect("a fresh sync");
     assert!(objects(dir.path()).len() == 2 && kept.exists());
+}
+
+#[test]
+fn datafusion_compact_cases() {
+    for case in [
+        a_streaming_merge_resolves_as_the_whole_history_does_within_its_bound as fn(),
+        a_merge_past_its_bound_or_out_of_order_refuses as fn(),
+        compaction_keeps_up_under_a_memory_limit_below_the_history as fn(),
+        a_reset_sweeps_unnamed_objects_and_a_refused_sync_leaves_none as fn(),
+    ] {
+        case();
+    }
 }

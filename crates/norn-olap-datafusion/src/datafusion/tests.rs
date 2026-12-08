@@ -59,7 +59,6 @@ fn staging_is_empty(dir: &std::path::Path) -> bool {
     std::fs::read_dir(staging).map_or(true, |mut entries| entries.next().is_none())
 }
 
-#[test]
 fn a_cell_past_its_bound_refuses_and_leaves_nothing_staged() {
     let (dir, engine) = engine("8MB");
     let mut csv = b"text\n".to_vec();
@@ -73,7 +72,6 @@ fn a_cell_past_its_bound_refuses_and_leaves_nothing_staged() {
     assert!(staging_is_empty(dir.path()));
 }
 
-#[test]
 fn a_footer_past_its_bound_refuses_before_it_is_parsed() {
     let (_dir, engine) = engine("8MB");
     let mut file = b"PAR1".to_vec();
@@ -107,7 +105,6 @@ fn held_landing(
     })
 }
 
-#[test]
 fn landings_are_bounded_and_idle_ones_expire_with_their_files() {
     let (dir, mut engine) = engine("64MB");
     for landing in 0..16 {
@@ -147,7 +144,6 @@ fn a_keyless_instant_satisfies_no_filter_negated_or_not() {
 /// dictionary-encoded string column is read as views of its dictionary: an
 /// undeclared 32 MiB column and a 32 KiB value repeated 1,024 times load
 /// under a 16 MiB chunk bound.
-#[test]
 fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
     use std::sync::Arc;
 
@@ -179,7 +175,6 @@ fn a_parquet_source_decodes_only_declared_columns_as_dictionary_views() {
 }
 
 /// R3 (B2, B3): wide plain-encoded Parquet rows load in small batches.
-#[test]
 fn wide_parquet_rows_load_in_batches_their_size_allows() {
     use super::tests_bounds::{parquet, text_batch};
     let (_dir, engine) = engine("64MB");
@@ -195,7 +190,6 @@ fn wide_parquet_rows_load_in_batches_their_size_allows() {
 }
 
 /// R3 (N5): held parts merge in key order with ties preserved.
-#[test]
 fn held_parts_merge_in_key_order_with_ties() {
     use super::columnar::{self, Sink};
     use super::files::{Caps, Meter};
@@ -247,4 +241,18 @@ fn held_parts_merge_in_key_order_with_ties() {
     let mut sorted = keys.clone();
     sorted.sort();
     assert_eq!((keys.len(), keys), (6, sorted));
+}
+
+#[test]
+fn datafusion_core_cases() {
+    for case in [
+        a_cell_past_its_bound_refuses_and_leaves_nothing_staged as fn(),
+        a_footer_past_its_bound_refuses_before_it_is_parsed as fn(),
+        landings_are_bounded_and_idle_ones_expire_with_their_files as fn(),
+        a_parquet_source_decodes_only_declared_columns_as_dictionary_views as fn(),
+        wide_parquet_rows_load_in_batches_their_size_allows as fn(),
+        held_parts_merge_in_key_order_with_ties as fn(),
+    ] {
+        case();
+    }
 }
