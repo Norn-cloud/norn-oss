@@ -7,6 +7,10 @@
       "types": "./profile/norn-authoring.d.ts",
       "default": "./src/index.ts"
     },
+    "./v2": {
+      "types": "./src/v2/index.ts",
+      "default": "./src/v2/index.ts"
+    },
     "./tsconfig.authoring.json": "./tsconfig.authoring.json",
     "./schema/norn-project.schema.json": "./schema/norn-project.schema.json"
   },

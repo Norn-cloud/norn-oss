@@ -60,6 +60,7 @@ mod schema;
 mod schema_entity;
 mod schema_project;
 pub(crate) mod types;
+pub mod v2;
 pub(crate) mod value_schema;
 mod value_schema_ops;
 pub(crate) mod value_types;

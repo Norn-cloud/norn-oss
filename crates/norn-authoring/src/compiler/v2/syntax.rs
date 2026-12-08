@@ -1,0 +1,490 @@
+//! The v2 module scope: SDK import bindings, top-level `const` initializers,
+//! closed-record readers and exact literal readers shared by every v2 pass.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::DecimalLiteral;
+use norn_ir::v2::proof::SourceSpan;
+use tsrs_ast::{Kind, Node, SourceFile};
+use tsrs_core::P;
+
+use super::SDK_MODULE;
+use crate::compiler::def_helpers::DefinitionCompiler;
+use crate::compiler::types::{
+    CompileError, is_string_literal_like, relative_virtual_path, source_location_of,
+};
+
+const MAX_CONST_HOPS: usize = 64;
+const MAX_EXACT_INTEGER: i64 = 9_007_199_254_740_991;
+const ZEN_RESERVED: [&str; 8] = ["and", "or", "not", "true", "false", "null", "in", "slice"];
+
+/// The SDK export a builder call goes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Namespace {
+    Norn,
+    Type,
+    Expr,
+}
+
+/// A top-level definition builder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Builder {
+    Rule,
+    Law,
+    Affine,
+}
+
+/// The members of one closed object literal, in source order.
+pub(super) struct Record {
+    node: P<Node>,
+    members: Vec<(&'static str, P<Node>)>,
+}
+
+impl Record {
+    pub(super) fn get(&self, key: &str) -> Option<P<Node>> {
+        self.members
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| *value)
+    }
+
+    pub(super) fn require(&self, key: &str) -> Result<P<Node>, CompileError> {
+        self.get(key).ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("missing member {key}"),
+                self.node,
+            )
+        })
+    }
+}
+
+/// One object-literal member: its name, its value node, and the property node.
+pub(super) type Entry = (&'static str, P<Node>, P<Node>);
+
+/// Bindings visible to every v2 pass of one module.
+pub(super) struct Scope {
+    file: String,
+    tool_root: String,
+    norn: Option<&'static str>,
+    ty: Option<&'static str>,
+    ex: Option<&'static str>,
+    consts: BTreeMap<&'static str, P<Node>>,
+}
+
+impl Scope {
+    pub(super) fn new(source: P<SourceFile>, tool_root: &str) -> Result<Self, CompileError> {
+        let mut scope = Self {
+            file: relative_virtual_path(tool_root, source.file_name()),
+            tool_root: tool_root.to_owned(),
+            norn: None,
+            ty: None,
+            ex: None,
+            consts: BTreeMap::new(),
+        };
+        for &stmt in source.as_node().statements() {
+            if stmt.kind() == Kind::ImportDeclaration {
+                scope.import(stmt)?;
+            } else if stmt.kind() == Kind::VariableStatement {
+                let list = stmt.as_variable_statement().declaration_list;
+                for &decl in list.as_variable_declaration_list().declarations.nodes() {
+                    let declaration = decl.as_variable_declaration();
+                    if let Some(init) = declaration.initializer()
+                        && declaration.name().kind() == Kind::Identifier
+                    {
+                        scope.consts.insert(declaration.name().text(), init);
+                    }
+                }
+            }
+        }
+        if scope.norn.is_none() {
+            return Err(CompileError::new(
+                "NORN-V2-IMPORT",
+                format!("a v2 authoring module imports {{ Norn }} from \"{SDK_MODULE}\""),
+                source.as_node(),
+            ));
+        }
+        Ok(scope)
+    }
+
+    fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
+        let decl = stmt.as_import_declaration();
+        let specifier = decl.module_specifier;
+        if specifier.text() != SDK_MODULE {
+            return Err(CompileError::new(
+                "NORN-V2-IMPORT",
+                format!("v2 authoring modules import only from \"{SDK_MODULE}\""),
+                specifier,
+            ));
+        }
+        let named = decl
+            .import_clause
+            .filter(|clause| clause.as_import_clause().name().is_none())
+            .and_then(|clause| clause.as_import_clause().named_bindings())
+            .filter(|bindings| bindings.kind() == Kind::NamedImports);
+        let Some(named) = named else {
+            return Err(CompileError::new(
+                "NORN-V2-IMPORT",
+                "import the SDK by name: import { Norn, T, E } from \"@norn/authoring/v2\"",
+                stmt,
+            ));
+        };
+        for &spec in named.as_named_imports().elements.nodes() {
+            let specifier = spec.as_import_specifier();
+            if specifier.is_type_only() {
+                continue;
+            }
+            let local = specifier.name().text();
+            let imported = specifier.property_name().map_or(local, |name| name.text());
+            match imported {
+                "Norn" => self.norn = Some(local),
+                "T" => self.ty = Some(local),
+                "E" => self.ex = Some(local),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn unwrap(node: P<Node>) -> P<Node> {
+        DefinitionCompiler::unwrap(node)
+    }
+
+    /// Follows top-level `const` bindings to the expression they name.
+    pub(super) fn deref(&self, input: P<Node>) -> P<Node> {
+        let mut node = Self::unwrap(input);
+        for _ in 0..MAX_CONST_HOPS {
+            if node.kind() != Kind::Identifier {
+                return node;
+            }
+            let Some(&init) = self.consts.get(node.text()) else {
+                return node;
+            };
+            node = Self::unwrap(init);
+        }
+        node
+    }
+
+    /// The SDK namespace, member name and call node of a builder call.
+    pub(super) fn builder_call(
+        &self,
+        input: P<Node>,
+    ) -> Option<(Namespace, &'static str, P<Node>)> {
+        let call = self.deref(input);
+        if call.kind() != Kind::CallExpression {
+            return None;
+        }
+        let callee = call.as_call_expression().expression();
+        if callee.kind() != Kind::PropertyAccessExpression {
+            return None;
+        }
+        let access = callee.as_property_access_expression();
+        let receiver = access.expression();
+        if receiver.kind() != Kind::Identifier {
+            return None;
+        }
+        let name = Some(receiver.text());
+        let namespace = if name == self.norn {
+            Namespace::Norn
+        } else if name == self.ty {
+            Namespace::Type
+        } else if name == self.ex {
+            Namespace::Expr
+        } else {
+            return None;
+        };
+        Some((namespace, access.name().text(), call))
+    }
+
+    pub(super) fn definition_builder(&self, call: P<Node>) -> Option<Builder> {
+        let (namespace, name, _) = self.builder_call(call)?;
+        if namespace != Namespace::Norn {
+            return None;
+        }
+        match name {
+            "rule" => Some(Builder::Rule),
+            "law" => Some(Builder::Law),
+            "affine" => Some(Builder::Affine),
+            _ => None,
+        }
+    }
+
+    pub(super) fn origin_key(&self, binding: &str, member: &str) -> String {
+        if member.is_empty() {
+            format!("{}#{binding}", self.file)
+        } else {
+            format!("{}#{binding}.{member}", self.file)
+        }
+    }
+
+    pub(super) fn span(&self, node: P<Node>) -> SourceSpan {
+        let at = source_location_of(node, &self.tool_root);
+        SourceSpan {
+            file: at.file,
+            line: at.line,
+            column: at.column.unwrap_or(1),
+        }
+    }
+
+    /// Every plain `name: value` member of an object literal.
+    pub(super) fn entries(&self, input: P<Node>) -> Result<Vec<Entry>, CompileError> {
+        let object = self.deref(input);
+        if object.kind() != Kind::ObjectLiteralExpression {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected an object literal",
+                object,
+            ));
+        }
+        let mut out: Vec<Entry> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for &prop in object.as_object_literal_expression().properties.nodes() {
+            let (name, value) = plain_member(prop)?;
+            if !seen.insert(name) {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    format!("duplicate member {name}"),
+                    prop,
+                ));
+            }
+            out.push((name, value, prop));
+        }
+        Ok(out)
+    }
+
+    /// A closed object literal: unknown members and missing required members are refused.
+    pub(super) fn record(
+        &self,
+        input: P<Node>,
+        allowed: &[&str],
+        required: &[&str],
+    ) -> Result<Record, CompileError> {
+        let node = self.deref(input);
+        let entries = self.entries(node)?;
+        if let Some((name, _, prop)) = entries.iter().find(|(name, _, _)| !allowed.contains(name)) {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!(
+                    "unknown member {name}; expected one of {}",
+                    allowed.join(", ")
+                ),
+                *prop,
+            ));
+        }
+        let members = entries
+            .into_iter()
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        let record = Record { node, members };
+        for key in required {
+            record.require(key)?;
+        }
+        Ok(record)
+    }
+
+    pub(super) fn list(&self, input: P<Node>) -> Result<Vec<P<Node>>, CompileError> {
+        let array = self.deref(input);
+        if array.kind() != Kind::ArrayLiteralExpression {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected an array literal",
+                array,
+            ));
+        }
+        let mut out = Vec::new();
+        for &element in array.as_array_literal_expression().elements.nodes() {
+            if element.kind() == Kind::SpreadElement || element.kind() == Kind::OmittedExpression {
+                return Err(CompileError::new(
+                    "NORN-V2-LITERAL",
+                    "array elements must be listed explicitly",
+                    element,
+                ));
+            }
+            out.push(element);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn string(&self, input: P<Node>) -> Result<&'static str, CompileError> {
+        let node = self.deref(input);
+        if is_string_literal_like(node) {
+            return Ok(node.text());
+        }
+        Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "expected a string literal",
+            node,
+        ))
+    }
+
+    pub(super) fn boolean(&self, input: P<Node>) -> Result<bool, CompileError> {
+        let node = self.deref(input);
+        if node.kind() == Kind::TrueKeyword {
+            Ok(true)
+        } else if node.kind() == Kind::FalseKeyword {
+            Ok(false)
+        } else {
+            Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected true or false",
+                node,
+            ))
+        }
+    }
+
+    /// An integer literal JavaScript represents exactly.
+    pub(super) fn integer(&self, input: P<Node>) -> Result<i64, CompileError> {
+        let node = self.deref(input);
+        let Some((negative, text)) = Self::numeric(node) else {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                "expected an integer literal",
+                node,
+            ));
+        };
+        if !is_plain_integer(text) {
+            return Err(CompileError::new(
+                "NORN-V2-NUMERIC",
+                format!("{text} is not an exact integer literal"),
+                node,
+            ));
+        }
+        let Some(value) = text
+            .parse::<i64>()
+            .ok()
+            .filter(|value| *value <= MAX_EXACT_INTEGER)
+        else {
+            return Err(CompileError::new(
+                "NORN-V2-NUMERIC",
+                format!("{text} is beyond the integers JavaScript represents exactly"),
+                node,
+            ));
+        };
+        Ok(if negative {
+            value.saturating_neg()
+        } else {
+            value
+        })
+    }
+
+    pub(super) fn unsigned<T: TryFrom<i64>>(&self, input: P<Node>) -> Result<T, CompileError> {
+        let value = self.integer(input)?;
+        T::try_from(value).ok().ok_or_else(|| {
+            CompileError::new(
+                "NORN-V2-NUMERIC",
+                format!("{value} is out of range here"),
+                self.deref(input),
+            )
+        })
+    }
+
+    /// An exact decimal string; a numeric literal is refused as a binary float.
+    pub(super) fn decimal(&self, input: P<Node>) -> Result<DecimalLiteral, CompileError> {
+        let node = self.deref(input);
+        if let Some((negative, text)) = Self::numeric(node) {
+            let sign = if negative { "-" } else { "" };
+            return Err(CompileError::new(
+                "NORN-V2-NUMERIC",
+                format!(
+                    "{sign}{text} is an imprecise binary float; write the exact decimal string \"{sign}{text}\""
+                ),
+                node,
+            ));
+        }
+        let text = self.string(node)?;
+        if !is_decimal_literal(text) {
+            return Err(CompileError::new(
+                "NORN-V2-NUMERIC",
+                format!("{text:?} is not an exact decimal string"),
+                node,
+            ));
+        }
+        Ok(DecimalLiteral(text.to_owned()))
+    }
+
+    /// The sign and digits of a (possibly negated) numeric literal.
+    pub(super) fn numeric(node: P<Node>) -> Option<(bool, &'static str)> {
+        if node.kind() == Kind::NumericLiteral {
+            return Some((false, node.text()));
+        }
+        if node.kind() == Kind::PrefixUnaryExpression {
+            let prefix = node.as_prefix_unary_expression();
+            let operand = Self::unwrap(prefix.operand);
+            if prefix.operator == Kind::MinusToken && operand.kind() == Kind::NumericLiteral {
+                return Some((true, operand.text()));
+            }
+        }
+        None
+    }
+}
+
+fn plain_member(prop: P<Node>) -> Result<(&'static str, P<Node>), CompileError> {
+    if prop.kind() == Kind::PropertyAssignment {
+        let assignment = prop.as_property_assignment();
+        let name = assignment.name();
+        if name.kind() == Kind::Identifier || name.kind() == Kind::StringLiteral {
+            return Ok((name.text(), assignment.initializer()));
+        }
+    } else if prop.kind() == Kind::ShorthandPropertyAssignment {
+        let name = prop.as_shorthand_property_assignment().name();
+        return Ok((name.text(), name));
+    }
+    Err(CompileError::new(
+        "NORN-V2-LITERAL",
+        "expected plain name: value members",
+        prop,
+    ))
+}
+
+fn is_plain_integer(text: &str) -> bool {
+    text == "0"
+        || (text.starts_with(|c: char| c.is_ascii_digit() && c != '0')
+            && text.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub(super) fn is_decimal_literal(text: &str) -> bool {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = match unsigned.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (unsigned, None),
+    };
+    is_plain_integer(whole)
+        && fraction
+            .is_none_or(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Fraction digits of an exact decimal string.
+pub(super) fn decimal_scale(text: &str) -> usize {
+    text.split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// `^[a-z][a-z0-9_]*$`.
+pub(super) fn is_member_id(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Dot-separated member ids, at least `min_segments` of them.
+pub(super) fn is_dotted_id(text: &str, min_segments: usize) -> bool {
+    text.split('.').count() >= min_segments && text.split('.').all(is_member_id)
+}
+
+/// `namespace.Type`: lower-case dotted segments, then one `PascalCase` name.
+pub(super) fn is_object_type_name(text: &str) -> bool {
+    let Some((namespace, name)) = text.rsplit_once('.') else {
+        return false;
+    };
+    is_dotted_id(namespace, 1)
+        && name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// A ZEN identifier that is not a keyword or the reserved `slice` root.
+pub(super) fn is_zen_identifier(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !ZEN_RESERVED.contains(&text)
+}
