@@ -4,7 +4,7 @@ use crate::functions::{
 use crate::lexer::{Bracket, ComparisonOperator, Identifier, LogicalOperator, Operator, TokenKind};
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::constants::{Associativity, BINARY_OPERATORS, UNARY_OPERATORS};
-use crate::parser::parser::{Parser, ParserContext};
+use crate::parser::parser::{Parser, ParserContext, MAX_PARSE_DEPTH};
 use crate::parser::unary::UnaryNodeBehaviour::CompareWithReference;
 use crate::parser::{NodeMetadata, ParserResult};
 
@@ -20,6 +20,7 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
         ParserResult {
             root,
             is_complete: self.is_done(),
+            depth_exceeded: self.is_depth_exceeded(),
             metadata: self.node_metadata.clone().map(|t| t.into_inner()),
         }
     }
@@ -27,7 +28,12 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
     fn root_expression(&self) -> &'arena Node<'arena> {
         let mut left_node = self.expression_pair();
 
-        while !self.is_done() {
+        let mut chain: u32 = 0;
+        while !self.is_done() && !self.is_depth_exceeded() {
+            chain = chain.saturating_add(1);
+            if chain > MAX_PARSE_DEPTH {
+                return self.depth_exceeded_node();
+            }
             let Some(current_token) = self.current() else {
                 break;
             };
@@ -143,13 +149,17 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
 
     #[cfg_attr(not(target_family = "wasm"), recursive::recursive)]
     fn binary_expression_at(&self, precedence: u8, ctx: ParserContext) -> &'arena Node<'arena> {
+        let Some(_guard) = self.enter_parse_depth() else {
+            return self.depth_exceeded_node();
+        };
         let mut node_left = self.unary_expression();
         let Some(mut token) = self.current() else {
             return node_left;
         };
 
+        let mut chain: u32 = 0;
         while let TokenKind::Operator(operator) = &token.kind {
-            if self.is_done() {
+            if self.is_done() || self.is_depth_exceeded() {
                 break;
             }
 
@@ -170,6 +180,11 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
 
             if op.precedence < precedence {
                 break;
+            }
+
+            chain = chain.saturating_add(1);
+            if self.parse_depth().saturating_add(chain) > MAX_PARSE_DEPTH {
+                return self.depth_exceeded_node();
             }
 
             self.next();
@@ -209,6 +224,9 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
     }
 
     fn unary_expression(&self) -> &'arena Node<'arena> {
+        if self.is_depth_exceeded() {
+            return self.depth_exceeded_node();
+        }
         let Some(token) = self.current() else {
             return self.literal(&|c| self.binary_expression(0, c));
         };

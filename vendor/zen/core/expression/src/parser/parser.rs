@@ -36,6 +36,18 @@ macro_rules! afmt {
     }}
 }
 
+pub(crate) const MAX_PARSE_DEPTH: u32 = 128;
+
+pub(crate) struct ParseDepthGuard<'a> {
+    depth: &'a Cell<u32>,
+}
+
+impl Drop for ParseDepthGuard<'_> {
+    fn drop(&mut self) {
+        self.depth.set(self.depth.get().saturating_sub(1));
+    }
+}
+
 #[derive(Debug)]
 pub struct BaseParser;
 
@@ -46,6 +58,8 @@ pub struct Parser<'arena, 'token_ref, Flavor> {
     pub(crate) bump: &'arena Bump,
     position: Cell<usize>,
     depth: Cell<u8>,
+    parse_depth: Cell<u32>,
+    depth_exceeded: Cell<bool>,
     marker_flavor: PhantomData<Flavor>,
     has_range_operator: bool,
     /// Results of top-level (precedence 0) expression parses, keyed by
@@ -71,6 +85,8 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, BaseParser> {
             bump,
             current: Cell::new(current),
             depth: Cell::new(0),
+            parse_depth: Cell::new(0),
+            depth_exceeded: Cell::new(false),
             position: Cell::new(0),
             has_range_operator,
             parsed_expressions: RefCell::default(),
@@ -85,6 +101,8 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, BaseParser> {
             bump: self.bump,
             current: self.current,
             depth: self.depth,
+            parse_depth: self.parse_depth,
+            depth_exceeded: self.depth_exceeded,
             position: self.position,
             has_range_operator: self.has_range_operator,
             parsed_expressions: self.parsed_expressions,
@@ -99,6 +117,8 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, BaseParser> {
             bump: self.bump,
             current: self.current,
             depth: self.depth,
+            parse_depth: self.parse_depth,
+            depth_exceeded: self.depth_exceeded,
             position: self.position,
             has_range_operator: self.has_range_operator,
             parsed_expressions: self.parsed_expressions,
@@ -165,6 +185,37 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
         self.depth.get()
     }
 
+    pub(crate) fn parse_depth(&self) -> u32 {
+        self.parse_depth.get()
+    }
+
+    pub(crate) fn is_depth_exceeded(&self) -> bool {
+        self.depth_exceeded.get()
+    }
+
+    pub(crate) fn enter_parse_depth(&self) -> Option<ParseDepthGuard<'_>> {
+        if self.depth_exceeded.get() {
+            return None;
+        }
+        let next = self.parse_depth.get().saturating_add(1);
+        if next > MAX_PARSE_DEPTH {
+            self.depth_exceeded.set(true);
+            return None;
+        }
+        self.parse_depth.set(next);
+        Some(ParseDepthGuard {
+            depth: &self.parse_depth,
+        })
+    }
+
+    pub(crate) fn depth_exceeded_node(&self) -> &'arena Node<'arena> {
+        self.depth_exceeded.set(true);
+        let pos = self.token_start();
+        self.error(AstNodeError::DepthExceeded {
+            span: (pos, pos.saturating_add(1)),
+        })
+    }
+
     /// Parses a top-level expression once per `(token position, closure
     /// depth, context)` and replays the recorded node and end position on a
     /// repeated request (C11).
@@ -183,6 +234,9 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
         closure: bool,
         parse: impl FnOnce() -> &'arena Node<'arena>,
     ) -> &'arena Node<'arena> {
+        if self.is_depth_exceeded() {
+            return self.depth_exceeded_node();
+        }
         let key = (self.position(), self.depth(), closure);
         let recorded = self.parsed_expressions.borrow().get(&key).copied();
         if let Some((node, end)) = recorded {
@@ -191,9 +245,11 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
         }
 
         let node = parse();
-        self.parsed_expressions
-            .borrow_mut()
-            .insert(key, (node, self.position()));
+        if !self.is_depth_exceeded() {
+            self.parsed_expressions
+                .borrow_mut()
+                .insert(key, (node, self.position()));
+        }
         node
     }
 
@@ -405,7 +461,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
                         expected: afmt!(self, "Valid TemplateString token"),
                         received: afmt!(self, "{}", current_token.kind),
                         span: current_token.span,
-                    })
+                    });
                 }
             }
 
@@ -657,11 +713,21 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
     where
         F: Fn(ParserContext) -> &'arena Node<'arena>,
     {
+        if self.is_depth_exceeded() {
+            return (self.depth_exceeded_node(), PostfixCombination::Mixed);
+        }
         let Some(postfix_token) = self.current() else {
             return (node, PostfixCombination::Mixed);
         };
 
         let postfix_kind = PostfixKind::from(postfix_token);
+        if matches!(postfix_kind, PostfixKind::Other) {
+            return (node, PostfixCombination::Inherit);
+        }
+
+        let Some(_guard) = self.enter_parse_depth() else {
+            return (self.depth_exceeded_node(), PostfixCombination::Mixed);
+        };
 
         let (processed_token, processed_combination) = match postfix_kind {
             PostfixKind::Other => return (node, PostfixCombination::Inherit),
@@ -886,6 +952,9 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
 
         self.next();
         let left = expression_parser(ParserContext::Global);
+        if self.is_depth_exceeded() {
+            return Some(self.depth_exceeded_node());
+        }
         if left.has_error() {
             self.set_position(initial_position);
             return None;
@@ -897,6 +966,9 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
         };
 
         let right = expression_parser(ParserContext::Global);
+        if self.is_depth_exceeded() {
+            return Some(self.depth_exceeded_node());
+        }
         if right.has_error() {
             self.set_position(initial_position);
             return None;
@@ -1107,7 +1179,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
                     return self.error(AstNodeError::Custom {
                         message: afmt!(self, "Invalid object syntax"),
                         span: current_token.span,
-                    })
+                    });
                 }
             }
         }
@@ -1184,7 +1256,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
                     return self.error(AstNodeError::Custom {
                         message: afmt!(self, "Operator is not supported as object key"),
                         span: key_token.span,
-                    })
+                    });
                 }
             },
             TokenKind::QuotationMark(qm) => match qm {
@@ -1197,7 +1269,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
                             "TemplateString expression not supported as object key"
                         ),
                         span: key_token.span,
-                    })
+                    });
                 }
             },
             TokenKind::TemplateString(_) => {
@@ -1207,13 +1279,13 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
                         "TemplateString expression not supported as object key"
                     ),
                     span: key_token.span,
-                })
+                });
             }
             TokenKind::Operator(_) => {
                 return self.error(AstNodeError::Custom {
                     message: afmt!(self, "Operator is not supported as object key"),
                     span: key_token.span,
-                })
+                });
             }
         };
 

@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 
 use norn_checker::entity_instance::InstanceError;
-use norn_ir::{ActionRoot, FactChange, ObjectTypeName, ResourceLimitProfile, UpsertWriteMode};
+use norn_ir::{
+    ActionQuantityOperation, ActionRoot, FactChange, ObjectTypeName, ResourceLimitProfile,
+    UpsertWriteMode,
+};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject, JsonValue};
 use crate::creator_stamp::CreatorStamp;
@@ -32,11 +35,52 @@ pub(super) fn upsert_stored_input(
     input: &JsonObject,
 ) -> JsonObject {
     let mut values = input.clone();
+    if let Some(effect) = &action.quantity_effect
+        && let Some(field) = effect.balance_versions_field.as_deref()
+    {
+        values.remove(field);
+    }
     if let Some(definition) = catalog.effective_type(object_type) {
         for binding in &action.create_links {
             let field = binding.input_field();
             if !field.is_empty() && definition.property(field).is_none() {
                 values.remove(field);
+            }
+        }
+        if let Some(effect) = &action.quantity_effect {
+            let mut strip_transport = |field: &str| {
+                if !field.is_empty() && definition.property(field).is_none() {
+                    values.remove(field);
+                }
+            };
+            match &effect.operation {
+                ActionQuantityOperation::Post {
+                    posting_id_field,
+                    parameters,
+                    ..
+                } => {
+                    strip_transport(posting_id_field);
+                    for param in parameters.values() {
+                        strip_transport(&param.field);
+                    }
+                }
+                ActionQuantityOperation::Reserve {
+                    reservation_id_field,
+                    parameters,
+                    ..
+                } => {
+                    strip_transport(reservation_id_field);
+                    for param in parameters.values() {
+                        strip_transport(&param.field);
+                    }
+                }
+                ActionQuantityOperation::PostReservation {
+                    reservation_id_field,
+                    posting_id_field,
+                } => {
+                    strip_transport(reservation_id_field);
+                    strip_transport(posting_id_field);
+                }
             }
         }
         if action.synchronous_rule.is_some() {
@@ -312,15 +356,8 @@ where
             UpsertWriteMode::CreateOnly | UpsertWriteMode::Upsert
         )
     {
-        let mut proposed_values =
+        let proposed_values =
             upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
-        if let Some(field) = action
-            .quantity_effect
-            .as_ref()
-            .and_then(|quantity| quantity.balance_versions_field.as_deref())
-        {
-            proposed_values.remove(field);
-        }
         authorizer
             .authorize(&crate::ActionAuthzRequest {
                 action,
@@ -361,13 +398,8 @@ where
         .clone_from(&preparation.precondition_outcomes);
     record.parameter_pins.clone_from(&slice.parameter_pins);
 
-    let mut business_input =
+    let business_input =
         upsert_stored_input(catalog, action, &object_type, &preparation.effective_input);
-    if let Some(quantity) = &action.quantity_effect
-        && let Some(field) = &quantity.balance_versions_field
-    {
-        business_input.remove(field);
-    }
     let stamp = if matches!(write_mode, UpsertWriteMode::CreateOnly) && !state.exists() {
         creator_stamp(catalog, call, &target, &business_input)
     } else {
@@ -378,7 +410,7 @@ where
             vec![FactChange::Create {
                 object_type: object_type.clone(),
                 key: object_id,
-                values: business_input.clone(),
+                values: business_input,
             }]
         }
         UpsertWriteMode::UpdateOnly if !state.exists() => {

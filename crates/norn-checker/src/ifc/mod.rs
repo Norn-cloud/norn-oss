@@ -52,10 +52,10 @@ impl ClearanceIndex {
                     .access_policies
                     .insert(artifact.artifact_id.clone(), access);
             }
-        }
-        if let Ok(rules) = norn_ir::access::extract_reveal_rules(&effective) {
-            for (_, rule) in rules {
-                index.record_reveal_rule(&rule);
+            if let Ok(rules) = norn_ir::access::decode_policy_reveal_rules(artifact) {
+                for rule in rules {
+                    index.record_reveal_rule(&rule);
+                }
             }
         }
         index

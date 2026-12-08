@@ -10,12 +10,13 @@ export const Agreement = Norn.type({
   title: "Agreement",
   version: "0.1.0",
   description: "Mutual arrangement between parties establishing terms and obligations (FIBO FND Agreements).",
+  dependencies: [{ artifactId: "std.value_types.entity", version: "0.2.0", kind: "entity" }],
   properties: Schema.Struct({
     id: Schema.String,
     title: Schema.String,
     status: AgreementStatus,
-    effective_from: Schema.String,
-    effective_to: Schema.NullOr(Schema.String),
+    effective_from: Norn.ref("iso8601.date"),
+    effective_to: Schema.NullOr(Norn.ref("iso8601.date")),
   }),
   identity: [{ name: "primary", properties: ["id"] }],
 })

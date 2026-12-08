@@ -105,11 +105,13 @@ struct LinkQuery {
 /// requirements recorded on it.
 type RowWithSources = (ObjectRecord, Vec<norn_cell::flow_run::RunQuestionSource>);
 
-/// One link candidate with its source and target rows, when they exist.
+/// One link candidate with its source and target rows, when they exist, and
+/// any persisted per-link classification markings.
 type Candidate = (
     LinkEdgeRecord,
     Option<RowWithSources>,
     Option<RowWithSources>,
+    BTreeSet<String>,
 );
 
 /// One link's identity: declaring type, link id, source, target type, target.
@@ -369,6 +371,7 @@ struct LinkScan<'q> {
     query: &'q LinkQuery,
     resume: Option<&'q str>,
     start: Option<(u64, Option<(u64, u64)>)>,
+    catalog: crate::privacy::MarkingCatalog,
     collections: BTreeMap<String, bool>,
     listed: Vec<LinkEdgeRecord>,
     /// The visible links per group, on a first page only; `complete` stays
@@ -386,13 +389,31 @@ fn visible_batch<E: SqlEngine>(
     scan: &mut LinkScan<'_>,
     batch: Vec<Candidate>,
 ) -> Result<Vec<(LinkEdgeRecord, NornLinkDirection)>, Refusal> {
+    let has_markings = crate::privacy::declares(&scan.catalog);
     let mut seen = Vec::new();
-    for (edge, source, target) in batch {
+    for (edge, source, target, markings) in batch {
         let (Some(source), Some(target)) = (source, target) else {
             continue;
         };
+        if !markings.iter().all(|marking| host.reveals(actor, marking)) {
+            continue;
+        }
         if endpoint_listed(host, access, actor, &source, &mut scan.collections)
             && endpoint_listed(host, access, actor, &target, &mut scan.collections)
+            && (!has_markings
+                || (crate::privacy::cell_disclosure::queried_row_disclosed(
+                    host,
+                    actor,
+                    Some(&scan.catalog),
+                    true,
+                    (&source.0.object_type, &source.0.id),
+                )? && crate::privacy::cell_disclosure::queried_row_disclosed(
+                    host,
+                    actor,
+                    Some(&scan.catalog),
+                    true,
+                    (&target.0.object_type, &target.0.id),
+                )?))
         {
             let readable = [&source, &target].map(|(row, sources)| {
                 permitted(host, access, actor, row, Values)
@@ -493,7 +514,16 @@ fn scan_links<E: SqlEngine>(
                     .map_err(Refusal::host)?;
                 let target = read_row_with_sources(reader, &edge.target_type, &edge.target)
                     .map_err(Refusal::host)?;
-                batch.push((item.clone(), source, target));
+                let markings = reader
+                    .link_markings(
+                        MAIN_WORLD,
+                        &edge.source_type,
+                        &edge.link,
+                        &edge.source,
+                        &edge.target,
+                    )
+                    .map_err(Refusal::host)?;
+                batch.push((item.clone(), source, target, markings));
             }
             Ok((page.next_after, batch))
         })?;
@@ -574,15 +604,17 @@ pub fn get_object_links<E: SqlEngine>(
                 .ok_or_else(object_query::cursor_invalid)
         })
         .transpose()?;
+    let mut start = None;
+    let catalog = requested_row(host, access, &actor, (object_type, id), &mut start)?;
     let mut scan = LinkScan {
         query: &query,
         resume: cursor.as_ref().map(|cursor| cursor.e.as_str()),
-        start: None,
+        start,
+        catalog,
         collections: BTreeMap::new(),
         listed: Vec::new(),
         counts: cursor.is_none().then(|| (BTreeMap::new(), true)),
     };
-    requested_row(host, access, &actor, (object_type, id), &mut scan.start)?;
     if let Some(cursor) = &cursor
         && (cursor.c, cursor.r) != scan.start.unwrap_or_default()
     {
@@ -637,16 +669,25 @@ fn requested_row<E: SqlEngine>(
     actor: &str,
     (object_type, id): (&str, &str),
     start: &mut Option<(u64, Option<(u64, u64)>)>,
-) -> Result<(), Refusal> {
-    let (row, sources) = locked(host, access, start, |reader| {
+) -> Result<crate::privacy::MarkingCatalog, Refusal> {
+    let (catalog, row_opt) = locked(host, access, start, |reader| {
         if !reader.model().has_type(object_type) {
             return Err(not_found());
         }
-        read_row_with_sources(reader, object_type, id).map_err(Refusal::host)
-    })?
-    .ok_or_else(not_found)?;
+        let catalog = host.marking_catalog(reader)?;
+        let row = read_row_with_sources(reader, object_type, id).map_err(Refusal::host)?;
+        Ok((catalog, row))
+    })?;
+    let (row, sources) = row_opt.ok_or_else(not_found)?;
     if !permitted(host, access, actor, &row, Population)
         || !question_sources_permitted(host, access, actor, &sources, Population)
+        || !crate::privacy::cell_disclosure::queried_row_disclosed(
+            host,
+            actor,
+            Some(&catalog),
+            crate::privacy::declares(&catalog),
+            (&row.object_type, &row.id),
+        )?
     {
         return Err(not_found());
     }
@@ -660,7 +701,7 @@ fn requested_row<E: SqlEngine>(
     {
         return Err(not_found());
     }
-    Ok(())
+    Ok(catalog)
 }
 
 /// HOST-READ-4: where an object's current version came from.

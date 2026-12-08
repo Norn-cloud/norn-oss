@@ -14,7 +14,8 @@ use crate::limits::SliceMeter;
 
 use super::host_failure;
 use super::reference_proof::{
-    SliceReadMode, action_alias_reads, build_reference_property_reads, prepare_slice_plan,
+    SliceReadMode, action_alias_reads, build_reference_property_reads,
+    cleared_link_markings_for_commit, prepare_slice_plan,
 };
 use super::types::{
     ActionAuthorizer, ActionCall, ActionParameterPin, ActionReadAuthzRequest,
@@ -64,40 +65,57 @@ fn reference_action(
     existing_target || !aliases.is_empty()
 }
 
-pub(super) fn reference_read_proof<E, C, I>(
+pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
+    host: &H,
     catalog: &TypeCatalog<'_>,
-    action: &ActionRoot,
+    call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
     commit: &CellCommit<E, C, I>,
-    target: &FactKey,
-    effective_input: &JsonObject,
+    (target, effective_input): (&FactKey, &JsonObject),
+    reference_only: bool,
 ) -> Option<ActionReferenceReads> {
-    if !reference_action(catalog, action, authorizer, target)
-        || commit.consumes.is_some()
-        || commit.writes.iter().any(|write| {
+    if commit.consumes.is_some() {
+        return None;
+    }
+    let cleared_link_markings = cleared_link_markings_for_commit(
+        host,
+        catalog,
+        call.action,
+        &call.actor,
+        authorizer,
+        commit,
+    );
+    let splits = if reference_only
+        && reference_action(catalog, call.action, authorizer, target)
+        && !commit.writes.iter().any(|write| {
             write.expected.0 != 0
                 && write.key != *target
                 && write.key.object_type.as_str()
                     != crate::naming_series::NAMING_SERIES_COUNTER_TYPE
-        })
-    {
-        return None;
-    }
-    let model = crate::CommitModel::new(catalog);
-    let predicate_members: BTreeSet<FactKey> = commit
-        .predicate_reads
-        .iter()
-        .flat_map(|read| &read.members)
-        .map(|member| model.canonical(&member.key))
-        .collect();
-    let (references, property_reads) = build_reference_property_reads(
-        catalog,
-        action,
-        commit,
-        target,
-        effective_input,
-        &predicate_members,
-    )?;
+        }) {
+        let model = crate::CommitModel::new(catalog);
+        let predicate_members: BTreeSet<FactKey> = commit
+            .predicate_reads
+            .iter()
+            .flat_map(|read| &read.members)
+            .map(|member| model.canonical(&member.key))
+            .collect();
+        build_reference_property_reads(
+            catalog,
+            call.action,
+            commit,
+            target,
+            effective_input,
+            &predicate_members,
+        )
+    } else {
+        None
+    };
+    let (references, property_reads) = match splits {
+        Some(splits) => splits,
+        None if !cleared_link_markings.is_empty() => (Vec::new(), Vec::new()),
+        None => return None,
+    };
     let laws_digest = ActionReferenceReads::governing_laws_digest(
         catalog
             .law_artifacts
@@ -115,6 +133,7 @@ pub(super) fn reference_read_proof<E, C, I>(
         event_count: commit.events.len(),
         effect_count: commit.effects.len(),
         laws_digest,
+        cleared_link_markings,
     })
 }
 
@@ -395,6 +414,20 @@ fn load_action_slice_parameter<H: CellHost + ?Sized>(
     Ok(())
 }
 
+fn link_markings_admitted<H: CellHost + ?Sized>(
+    host: &H,
+    authorizer: &dyn ActionAuthorizer,
+    actor: &str,
+    key: &crate::cell_host::LinkKey,
+) -> Result<bool, ActionRefusal<H::Error>> {
+    let Some(link_marks) = host.link_markings(key).map_err(host_failure)? else {
+        return Ok(true);
+    };
+    Ok(link_marks
+        .iter()
+        .all(|marking_id| authorizer.reveals_marking(actor, marking_id)))
+}
+
 fn load_action_slice_links<H: CellHost + ?Sized>(
     context: &ActionSliceContext<'_, '_, '_, H>,
     state: &mut ActionSliceState,
@@ -447,6 +480,9 @@ fn load_action_slice_links<H: CellHost + ?Sized>(
     let mut items = Vec::with_capacity(targets.len());
     let mut item_keys = Vec::with_capacity(targets.len());
     for target in &targets {
+        if !link_markings_admitted(host, authorizer, &call.actor, &target.key)? {
+            return Err(ActionRefusal::TargetNotFound);
+        }
         if !catalog
             .lineage(&target.key.target.object_type)
             .contains(&entry.object_type)

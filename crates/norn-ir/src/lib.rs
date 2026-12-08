@@ -460,7 +460,7 @@ impl<'de, E: serde::de::Error> serde::Deserializer<'de> for JsonValueDeserialize
         match self.value {
             JsonValue::Null => visitor.visit_unit(),
             JsonValue::Bool(value) => visitor.visit_bool(value),
-            JsonValue::Number(value) => visitor.visit_f64(value),
+            JsonValue::Number(value) => crate::members::visit_json_number(value, visitor),
             JsonValue::String(value) => visitor.visit_string(value),
             JsonValue::Array(values) => {
                 let mut access = serde::de::value::SeqDeserializer::new(values.into_iter());

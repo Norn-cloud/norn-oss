@@ -1,5 +1,7 @@
 //! Grouped per-commit admission options passed into `SqliteCell::commit_admitted`.
 
+use std::collections::BTreeSet;
+
 use norn_kernel::{FactKey, ObservationAuthorization, OwnedRowsCommitProof};
 
 /// Provenance and authorization proofs attached to an admitted commit.
@@ -27,6 +29,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) derived: &'a [(FactKey, Vec<String>)],
     pub(crate) references: &'a [norn_kernel::FactExpectation],
     pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
+    pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
     pub(crate) mapped: &'a [crate::mapping_bundle::MappingBundle],
     pub(crate) mode: crate::function_receipt::ReceiptCommitMode,
     pub(crate) source_fence: crate::source_cursor::SourceReportFence<'a>,
@@ -83,6 +86,22 @@ impl<'a> CommitOptions<'a> {
                 ..Default::default()
             },
             ..Default::default()
+        }
+    }
+
+    pub(crate) fn apply_reference_proof(
+        &mut self,
+        proof: Option<&'a norn_kernel::action_commit::ActionReferenceReads>,
+        model: &crate::Model,
+    ) {
+        let Some(p) = proof else {
+            return;
+        };
+        if p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts()) {
+            (self.references, self.property_reads) = (p.reference_reads(), p.property_reads());
+        }
+        if !p.cleared_link_markings().is_empty() {
+            self.cleared_link_markings = Some(p.cleared_link_markings());
         }
     }
 

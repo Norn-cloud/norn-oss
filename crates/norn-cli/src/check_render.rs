@@ -173,6 +173,11 @@ fn collect_findings(report: &Value) -> Vec<Finding> {
             );
         }
     }
+    findings.extend(
+        diagnostic_items(report.pointer("/ontologyLint/findings"))
+            .iter()
+            .map(|item| finding(item, top_file)),
+    );
     findings
 }
 
@@ -272,6 +277,7 @@ fn witness_summary(witness: &Value) -> String {
 /// One-line summaries of the additive analyses attached to an admitted report.
 struct Summaries {
     admission: AdmissionSummaries,
+    lint: LintSummaries,
     review: ReviewSummaries,
 }
 
@@ -284,6 +290,10 @@ struct ReviewSummaries {
 struct AdmissionSummaries {
     obligations: Option<Value>,
     anchoring: Option<Value>,
+}
+
+struct LintSummaries {
+    ontology_lint: Option<Value>,
     structural_duplicates: Option<Value>,
 }
 
@@ -293,6 +303,9 @@ impl Summaries {
             admission: AdmissionSummaries {
                 obligations: report.get("obligations").map(obligations_summary),
                 anchoring: report.get("anchoring").map(anchoring_summary),
+            },
+            lint: LintSummaries {
+                ontology_lint: report.get("ontologyLint").map(ontology_lint_summary),
                 structural_duplicates: report
                     .get("structural")
                     .and_then(structural_duplicates_summary),
@@ -300,10 +313,44 @@ impl Summaries {
             review: ReviewSummaries {
                 red_team: report.get("redTeam").map(red_team_summary),
                 law_honesty: law_honesty.map(law_honesty_summary),
-                grades: grades.map(crate::check_grades::summary),
+                grades: grades.map(grades_summary_with_z3),
             },
         }
     }
+}
+
+fn grades_summary_with_z3(sidecar: &Value) -> Value {
+    let mut summary = crate::check_grades::summary(sidecar);
+    if let Some(map) = summary.as_object_mut() {
+        if let Some(z3_available) = sidecar.get("z3Available") {
+            map.insert("z3Available".to_owned(), z3_available.clone());
+        }
+        if let Some(z3_note) = sidecar.get("z3Note") {
+            map.insert("z3Note".to_owned(), z3_note.clone());
+        }
+    }
+    summary
+}
+
+fn ontology_lint_summary(value: &Value) -> Value {
+    unavailable(value).unwrap_or_else(|| {
+        let items = diagnostic_items(value.get("findings"));
+        let total = value
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| u64::try_from(items.len()).unwrap_or(u64::MAX));
+        let mut by_code: BTreeMap<&str, usize> = BTreeMap::new();
+        for item in items {
+            if let Some(code) = item.get("code").and_then(Value::as_str) {
+                let slot = by_code.entry(code).or_default();
+                *slot = slot.saturating_add(1);
+            }
+        }
+        json!({
+            "total": total,
+            "byCode": by_code,
+        })
+    })
 }
 
 fn unavailable(value: &Value) -> Option<Value> {
@@ -461,10 +508,12 @@ fn compact(report: &Value, admitted: bool, findings: &[Finding], summaries: &Sum
     if let (Some(map), Some(anchoring)) = (out.as_object_mut(), &summaries.admission.anchoring) {
         map.insert("anchoringSummary".to_owned(), anchoring.clone());
     }
-    if let (Some(map), Some(structural)) = (
-        out.as_object_mut(),
-        &summaries.admission.structural_duplicates,
-    ) {
+    if let (Some(map), Some(ontology_lint)) = (out.as_object_mut(), &summaries.lint.ontology_lint) {
+        map.insert("ontologyLintSummary".to_owned(), ontology_lint.clone());
+    }
+    if let (Some(map), Some(structural)) =
+        (out.as_object_mut(), &summaries.lint.structural_duplicates)
+    {
         map.insert("structuralDuplicatesSummary".to_owned(), structural.clone());
     }
     out
@@ -529,6 +578,50 @@ fn unavailable_line(label: &str, summary: &Value) -> Option<String> {
     })
 }
 
+fn count_summary_line(
+    label: &str,
+    summary: &Value,
+    one: &str,
+    many: &str,
+    map_key: &str,
+) -> String {
+    unavailable_line(label, summary).unwrap_or_else(|| {
+        let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
+        format!(
+            "{label}: {}{}",
+            plural(usize::try_from(total).unwrap_or(usize::MAX), one, many),
+            counts_line(summary.get(map_key))
+        )
+    })
+}
+
+fn structural_duplicates_line(summary: &Value) -> String {
+    unavailable_line("structuralDuplicates", summary).unwrap_or_else(|| {
+        let total = summary.get("unwaived").and_then(Value::as_u64).unwrap_or(0);
+        let pairs: Vec<&str> = summary
+            .get("pairs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let detail = if pairs.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", pairs.join(", "))
+        };
+        format!(
+            "structuralDuplicates: {}{}{detail}",
+            plural(
+                usize::try_from(total).unwrap_or(usize::MAX),
+                "unwaived non-trivial duplicate",
+                "unwaived non-trivial duplicates"
+            ),
+            counts_line(summary.get("byKind"))
+        )
+    })
+}
+
 fn summary_lines(summaries: &Summaries) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(summary) = &summaries.admission.obligations {
@@ -554,60 +647,34 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
         }));
     }
     if let Some(summary) = &summaries.review.red_team {
-        lines.push(unavailable_line("redTeam", summary).unwrap_or_else(|| {
-            let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
-            format!(
-                "redTeam: {}{}",
-                plural(
-                    usize::try_from(total).unwrap_or(usize::MAX),
-                    "advisory finding",
-                    "advisory findings"
-                ),
-                counts_line(summary.get("byCategory"))
-            )
-        }));
+        lines.push(count_summary_line(
+            "redTeam",
+            summary,
+            "advisory finding",
+            "advisory findings",
+            "byCategory",
+        ));
     }
     if let Some(summary) = &summaries.admission.anchoring {
-        lines.push(unavailable_line("anchoring", summary).unwrap_or_else(|| {
-            let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
-            format!(
-                "anchoring: {}{}",
-                plural(
-                    usize::try_from(total).unwrap_or(usize::MAX),
-                    "finding",
-                    "findings"
-                ),
-                counts_line(summary.get("byCode"))
-            )
-        }));
+        lines.push(count_summary_line(
+            "anchoring",
+            summary,
+            "finding",
+            "findings",
+            "byCode",
+        ));
     }
-    if let Some(summary) = &summaries.admission.structural_duplicates {
-        lines.push(
-            unavailable_line("structuralDuplicates", summary).unwrap_or_else(|| {
-                let total = summary.get("unwaived").and_then(Value::as_u64).unwrap_or(0);
-                let pairs: Vec<&str> = summary
-                    .get("pairs")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                let detail = if pairs.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", pairs.join(", "))
-                };
-                format!(
-                    "structuralDuplicates: {}{}{detail}",
-                    plural(
-                        usize::try_from(total).unwrap_or(usize::MAX),
-                        "unwaived non-trivial duplicate",
-                        "unwaived non-trivial duplicates"
-                    ),
-                    counts_line(summary.get("byKind"))
-                )
-            }),
-        );
+    if let Some(summary) = &summaries.lint.ontology_lint {
+        lines.push(count_summary_line(
+            "ontologyLint",
+            summary,
+            "finding",
+            "findings",
+            "byCode",
+        ));
+    }
+    if let Some(summary) = &summaries.lint.structural_duplicates {
+        lines.push(structural_duplicates_line(summary));
     }
     if let Some(summary) = &summaries.review.law_honesty {
         let total = summary.get("total").and_then(Value::as_u64).unwrap_or(0);
@@ -623,7 +690,14 @@ fn summary_lines(summaries: &Summaries) -> Vec<String> {
         });
     }
     if let Some(summary) = &summaries.review.grades {
-        lines.push(crate::check_grades::summary_line(summary));
+        let mut line = crate::check_grades::summary_line(summary);
+        if summary.get("z3Available").and_then(Value::as_bool) == Some(false)
+            && let Some(note) = summary.get("z3Note").and_then(Value::as_str)
+        {
+            line.push_str("\n  note: ");
+            line.push_str(note);
+        }
+        lines.push(line);
     }
     lines
 }
@@ -652,6 +726,7 @@ fn text(report: &Value, admitted: bool, findings: &[Finding], summaries: &Summar
     lines.join("\n")
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
 mod tests {
     use super::CheckFormat;
@@ -660,50 +735,25 @@ mod tests {
     const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn admitted_report() -> Value {
-        json!({
-            "format": "norn-checker-abi/check@1",
-            "admitted": true,
-            "diagnostics": {"format": "norn-checker/diagnostics@1", "diagnostics": []},
-            "receipt": {"artifactSet": {"artifacts": [
-                {"artifactId": "a", "sha256": DIGEST},
-                {"artifactId": "b", "sha256": DIGEST}
-            ]}},
-            "receiptSha256": DIGEST,
-            "obligations": {"status": "generated_unproved", "totalGoals": 3,
-                "byKind": {"mapping_totality": 1, "writer_preservation": 2}, "goals": [{"id": "g"}], "truncated": false},
-            "redTeam": {"scopeConfinement": [{"ruleId": "r"}], "unconstrainedWrites": []},
-        })
+        json!({"format":"norn-checker-abi/check@1","admitted":true,"diagnostics":{"format":"norn-checker/diagnostics@1","diagnostics":[]},"receipt":{"artifactSet":{"artifacts":[{"artifactId":"a","sha256":DIGEST},{"artifactId":"b","sha256":DIGEST}]}},"receiptSha256":DIGEST,"obligations":{"status":"generated_unproved","totalGoals":3,"byKind":{"mapping_totality":1,"writer_preservation":2},"goals":[{"id":"g"}],"truncated":false},"redTeam":{"scopeConfinement":[{"ruleId":"r"}],"unconstrainedWrites":[]}})
     }
 
     #[test]
     fn a_refusing_grades_sidecar_refuses_and_lists_its_finding() {
-        let raw = admitted_report().to_string();
-        let sidecar = json!({
-            "grades": [{"grade": "unknown", "artifactId": "core.A.law", "member": "core.a"}],
-            "findings": [{
-                "code": "core.laws.model_disagreement",
-                "severity": "error",
-                "artifactId": "core.A.law",
-                "member": "core.a",
-                "message": "law core.a of core.A.law: the protected rule is refused",
-                "witness": [{"input": {"amount": "0.00"}, "evaluator": "exact"}],
-            }],
-            "refused": true,
-            "sha256": DIGEST,
-        });
-        let text = super::render_with(&raw, CheckFormat::Text, None, Some(&sidecar));
-        assert!(text.starts_with("REFUSED: "), "{text}");
-        assert!(
-            text.contains("error core.laws.model_disagreement at core.A.law: "),
-            "{text}"
-        );
-        assert!(
-            text.contains("grades: 1 rule (unknown 1); sidecar 0123456789ab; refused"),
-            "{text}"
-        );
-        let compact = super::render_with(&raw, CheckFormat::Compact, None, Some(&sidecar));
-        let compact: Value = serde_json::from_str(&compact).unwrap_or_default();
-        assert_eq!(compact["admitted"], json!(false));
-        assert_eq!(compact["gradesSummary"]["byGrade"]["unknown"], json!(1));
+        let mut report = admitted_report();
+        report["ontologyLint"] = json!({"format":"norn-checker/ontology-lint@1","count":1,"findings":[{"code":"ontology.lint.law_magic_constant","severity":"warning","artifactId":"acme.rate.law","span":{"pointer":"/payload/response/expression"},"message":"law embeds numeric literal 42"}]});
+        let raw = report.to_string();
+        let sidecar = json!({"grades":[{"grade":"unknown","artifactId":"core.A.law","member":"core.a"}],"findings":[{"code":"core.laws.model_disagreement","severity":"error","artifactId":"core.A.law","member":"core.a","message":"law core.a of core.A.law: the protected rule is refused","witness":[{"input":{"amount":"0.00"},"evaluator":"exact"}]}],"refused":true,"sha256":DIGEST,"z3Available":false,"z3Note":"z3 not found on PATH"});
+        for (format, needles) in [
+            (CheckFormat::Text, &["REFUSED: ","error core.laws.model_disagreement at core.A.law: ","warning ontology.lint.law_magic_constant at acme.rate.law /payload/response/expression:","ontologyLint: 1 finding (ontology.lint.law_magic_constant 1)","grades: 1 rule (unknown 1); sidecar 0123456789ab; refused","note: z3 not found on PATH"][..]),
+            (CheckFormat::Compact, &["\"admitted\":false","\"ontology.lint.law_magic_constant\"","\"ontologyLintSummary\"","\"z3Available\":false"][..]),
+        ] {
+            let out = super::render_with(&raw, format, None, Some(&sidecar));
+            for needle in needles { assert!(out.contains(needle), "missing {needle} in {out}"); }
+            if format == CheckFormat::Compact {
+                let parsed: Value = serde_json::from_str(&out).unwrap_or_default();
+                assert_eq!(parsed["gradesSummary"]["byGrade"]["unknown"], json!(1));
+            }
+        }
     }
 }

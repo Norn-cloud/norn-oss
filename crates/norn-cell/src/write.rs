@@ -214,7 +214,8 @@ pub(crate) struct Writer<'a, E: SqlEngine> {
     /// The effective-values catalog, built once per commit: its effective
     /// model is derived on first use, so a catalog per write re-derived it.
     catalog: std::cell::OnceCell<TypeCatalog<'a>>,
-    link_read_markings: BTreeSet<String>,
+    pub(crate) link_read_markings: BTreeSet<String>,
+    pub(crate) link_context: crate::link_lineage::WriterLinkContext<'a>,
     /// Legacy export-record replay compatibility flags (pre-v11 outbox / pre-v13 disputes).
     replay_compat: replay_compat::ReplayCompat,
     pub(crate) mapping_plans:
@@ -238,6 +239,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             pending_snapshot_digests: BTreeMap::new(),
             catalog: std::cell::OnceCell::new(),
             link_read_markings: BTreeSet::new(),
+            link_context: crate::link_lineage::WriterLinkContext::default(),
             replay_compat: replay_compat::ReplayCompat::default(),
             mapping_plans: None,
         }
@@ -290,6 +292,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.world,
             &self.batch.marking_predicate_reads,
         )?);
+        inherited.extend(self.link_context.extra_read_markings.iter().cloned());
         let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
         let destination_markings = self.value_lineage_markings()?;
         self.link_read_markings.clone_from(&occurrence_inherited);
@@ -2933,6 +2936,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             crate::link_guard::check_link_read_markings(
                 &self.batch.links,
                 &self.link_read_markings,
+                self.link_context.cleared_markings,
             )?;
         }
         let mut linked = Vec::with_capacity(self.batch.links.len());
@@ -3061,13 +3065,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     to_i64(version, "link version")?
                 ],
             )?;
-            crate::link_guard::record_link_creation(
-                self.conn,
-                self.world,
+            crate::link_lineage::record_link_metadata(
+                self,
                 &table_name,
-                source,
-                target,
+                (source, target),
                 creation,
+                (values.is_some(), replaces_same_edge),
             )?;
             linked.push(LinkedRow {
                 object_type: object_type.clone(),

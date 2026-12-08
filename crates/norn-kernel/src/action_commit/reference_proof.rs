@@ -255,31 +255,174 @@ pub(super) fn action_slice_property_reads<'a>(
     Some(alias_properties)
 }
 
-/// Stored target operands that determine mutation admission for an existing
-/// `Upsert`, `UpdateOnly`, or `FireTransition` target. External dependencies
-/// and computed values fail closed to whole-record lineage for the target.
-pub(super) fn target_read_properties(
-    catalog: &TypeCatalog<'_>,
+fn collect_quantity_effect_properties(
     action: &ActionRoot,
-    target: &FactKey,
-    by_key: &BTreeMap<FactKey, Option<BTreeSet<String>>>,
-) -> Option<Vec<String>> {
-    if action.quantity_effect.is_some()
-        || !catalog
-            .ancestry(&target.object_type)
-            .iter()
-            .all(|ty| ty.accounting_leg.is_none())
+    effective: &norn_checker::entity_instance::EffectiveObjectType,
+    properties: &mut BTreeSet<String>,
+) {
+    let Some(effect) = &action.quantity_effect else {
+        return;
+    };
+    let mut record = |field: &str| {
+        if effective.property(field).is_some() {
+            properties.insert(field.to_owned());
+        }
+    };
+    if let Some(field) = effect.balance_versions_field.as_deref() {
+        record(field);
+    }
+    match &effect.operation {
+        norn_ir::ActionQuantityOperation::Reserve {
+            reservation_id_field,
+            parameters,
+            ..
+        } => {
+            record(reservation_id_field);
+            for param in parameters.values() {
+                record(&param.field);
+            }
+        }
+        norn_ir::ActionQuantityOperation::Post {
+            posting_id_field,
+            parameters,
+            ..
+        } => {
+            record(posting_id_field);
+            for param in parameters.values() {
+                record(&param.field);
+            }
+        }
+        norn_ir::ActionQuantityOperation::PostReservation {
+            reservation_id_field,
+            posting_id_field,
+        } => {
+            record(reservation_id_field);
+            record(posting_id_field);
+        }
+    }
+}
+
+fn collect_expression_target_properties(
+    expression: &str,
+    effective: &norn_checker::entity_instance::EffectiveObjectType,
+    created_link_ids: &BTreeSet<&str>,
+    allow_created_links: bool,
+    expr_props: &mut BTreeSet<String>,
+    touches_created_link: &mut bool,
+) -> Option<()> {
+    if norn_expr::expression_reads(expression, "self")
+        .ok()?
+        .whole_root
     {
         return None;
     }
-    let effective = catalog.effective_type(&target.object_type)?;
-    let model = crate::CommitModel::new(catalog);
-    let canonical = model.canonical(target);
-    let mut properties = match by_key.get(&canonical) {
-        Some(Some(props)) => props.clone(),
-        Some(None) => return None,
-        None => BTreeSet::new(),
+    let is_created_link = |link: &str| created_link_ids.contains(link);
+    for path in norn_expr::expression_read_paths(expression, "self").ok()? {
+        if let [property] = path.as_slice() {
+            effective.property(property)?;
+            expr_props.insert(property.clone());
+        } else if let [link, _] = path.as_slice()
+            && allow_created_links
+            && is_created_link(link.as_str())
+        {
+            *touches_created_link = true;
+        } else {
+            return None;
+        }
+    }
+    Some(())
+}
+
+enum TargetModification<'a> {
+    All,
+    Transition(BTreeSet<&'a str>),
+}
+
+fn collect_target_law_properties(
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    target: &FactKey,
+    effective: &norn_checker::entity_instance::EffectiveObjectType,
+    modification: &TargetModification<'_>,
+    properties: &mut BTreeSet<String>,
+) -> Option<()> {
+    let created_link_ids: BTreeSet<&str> = action
+        .create_links
+        .iter()
+        .filter(|binding| binding.source.is_none())
+        .map(|binding| binding.link.as_str())
+        .collect();
+    let mut record_if_relevant = |expr_props: BTreeSet<String>, touches_created_link: bool| {
+        let relevant = match modification {
+            TargetModification::All => true,
+            TargetModification::Transition(modified) => {
+                touches_created_link
+                    || expr_props
+                        .iter()
+                        .any(|prop| modified.contains(prop.as_str()))
+            }
+        };
+        if relevant {
+            properties.extend(expr_props);
+        }
     };
+    for invariant in catalog.invariants(&target.object_type).ok()? {
+        let mut expr_props = BTreeSet::new();
+        let mut touches_created_link = false;
+        collect_expression_target_properties(
+            invariant.invariant.expression.as_str(),
+            effective,
+            &created_link_ids,
+            false,
+            &mut expr_props,
+            &mut touches_created_link,
+        )?;
+        record_if_relevant(expr_props, touches_created_link);
+    }
+    for artifact in catalog.governing_laws(&target.object_type).ok()? {
+        let law = crate::governing_laws::decode(catalog, artifact).ok()?;
+        if !matches!(
+            law.response,
+            norn_ir::verification::LawResponse::Predicate { .. }
+                | norn_ir::verification::LawResponse::Invariant { .. }
+        ) {
+            return None;
+        }
+        let link_reads =
+            crate::governing_laws::law_link_reads(catalog, &target.object_type, law).ok()?;
+        if !link_reads.iter().all(|read| {
+            matches!(
+                read,
+                crate::governing_laws::LinkRead::Forward(id)
+                    if created_link_ids.contains(id.as_str())
+            )
+        }) {
+            return None;
+        }
+        let mut expr_props = BTreeSet::new();
+        let mut touches_created_link = !link_reads.is_empty();
+        for expression in crate::governing_laws::law_expressions(law) {
+            collect_expression_target_properties(
+                expression,
+                effective,
+                &created_link_ids,
+                !link_reads.is_empty(),
+                &mut expr_props,
+                &mut touches_created_link,
+            )?;
+        }
+        record_if_relevant(expr_props, touches_created_link);
+    }
+    Some(())
+}
+
+fn collect_effect_target_properties<'a>(
+    catalog: &TypeCatalog<'_>,
+    action: &'a ActionRoot,
+    target: &FactKey,
+    effective: &norn_checker::entity_instance::EffectiveObjectType,
+    properties: &mut BTreeSet<String>,
+) -> Option<TargetModification<'a>> {
     match action.effect_program.as_ref()? {
         norn_ir::ActionEffectProgram::UpsertInputObject {
             write_mode: norn_ir::UpsertWriteMode::Upsert | norn_ir::UpsertWriteMode::UpdateOnly,
@@ -288,13 +431,20 @@ pub(super) fn target_read_properties(
             for (property_id, _) in catalog.lifecycles(&target.object_type) {
                 properties.insert(property_id.as_str().to_owned());
             }
+            Some(TargetModification::All)
         }
         norn_ir::ActionEffectProgram::FireTransition {
             lifecycle,
             transition,
+            set_fields,
             accept_receipt: None,
             ..
         } => {
+            let mut modified = BTreeSet::new();
+            modified.insert(lifecycle.as_str());
+            for field in set_fields.keys() {
+                modified.insert(field.as_str());
+            }
             properties.insert(lifecycle.as_str().to_owned());
             for prop in &action.independent_of {
                 properties.insert(prop.as_str().to_owned());
@@ -320,6 +470,7 @@ pub(super) fn target_read_properties(
                     properties.insert(property.clone());
                 }
             }
+            Some(TargetModification::Transition(modified))
         }
         norn_ir::ActionEffectProgram::UpsertInputObject {
             write_mode:
@@ -330,8 +481,37 @@ pub(super) fn target_read_properties(
             accept_receipt: Some(_),
             ..
         }
-        | norn_ir::ActionEffectProgram::MutateParentWithRows { .. } => return None,
+        | norn_ir::ActionEffectProgram::MutateParentWithRows { .. } => None,
     }
+}
+
+/// Stored target operands that determine mutation admission for an existing
+/// `Upsert`, `UpdateOnly`, or `FireTransition` target. External dependencies
+/// and computed values fail closed to whole-record lineage for the target.
+pub(super) fn target_read_properties(
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    target: &FactKey,
+    by_key: &BTreeMap<FactKey, Option<BTreeSet<String>>>,
+) -> Option<Vec<String>> {
+    if !catalog
+        .ancestry(&target.object_type)
+        .iter()
+        .all(|ty| ty.accounting_leg.is_none())
+    {
+        return None;
+    }
+    let effective = catalog.effective_type(&target.object_type)?;
+    let model = crate::CommitModel::new(catalog);
+    let canonical = model.canonical(target);
+    let mut properties = match by_key.get(&canonical) {
+        Some(Some(props)) => props.clone(),
+        Some(None) => return None,
+        None => BTreeSet::new(),
+    };
+    collect_quantity_effect_properties(action, effective, &mut properties);
+    let modification =
+        collect_effect_target_properties(catalog, action, target, effective, &mut properties)?;
     let index = crate::governing_laws::shared_link_law_index(catalog).ok()?;
     if index
         .forward
@@ -348,60 +528,14 @@ pub(super) fn target_read_properties(
     {
         return None;
     }
-    let created_link_ids: BTreeSet<&str> = action
-        .create_links
-        .iter()
-        .filter(|binding| binding.source.is_none())
-        .map(|binding| binding.link.as_str())
-        .collect();
-    let is_created_link = |link: &str| created_link_ids.contains(link);
-    let mut collect = |expression: &str, allow_created_links: bool| {
-        if norn_expr::expression_reads(expression, "self")
-            .ok()?
-            .whole_root
-        {
-            return None;
-        }
-        for path in norn_expr::expression_read_paths(expression, "self").ok()? {
-            if let [property] = path.as_slice() {
-                effective.property(property)?;
-                properties.insert(property.clone());
-            } else if let [link, _] = path.as_slice()
-                && allow_created_links
-                && is_created_link(link.as_str())
-            {
-            } else {
-                return None;
-            }
-        }
-        Some(())
-    };
-    for invariant in catalog.invariants(&target.object_type).ok()? {
-        collect(invariant.invariant.expression.as_str(), false)?;
-    }
-    for artifact in catalog.governing_laws(&target.object_type).ok()? {
-        let law = crate::governing_laws::decode(catalog, artifact).ok()?;
-        if !matches!(
-            law.response,
-            norn_ir::verification::LawResponse::Predicate { .. }
-                | norn_ir::verification::LawResponse::Invariant { .. }
-        ) {
-            return None;
-        }
-        let link_reads =
-            crate::governing_laws::law_link_reads(catalog, &target.object_type, law).ok()?;
-        if !link_reads.iter().all(|read| {
-            matches!(
-                read,
-                crate::governing_laws::LinkRead::Forward(id) if is_created_link(id.as_str())
-            )
-        }) {
-            return None;
-        }
-        for expression in crate::governing_laws::law_expressions(law) {
-            collect(expression, !link_reads.is_empty())?;
-        }
-    }
+    collect_target_law_properties(
+        catalog,
+        action,
+        target,
+        effective,
+        &modification,
+        &mut properties,
+    )?;
     for property in &effective.properties {
         if !property.is_computed()
             && matches!(
@@ -415,6 +549,131 @@ pub(super) fn target_read_properties(
         }
     }
     Some(properties.into_iter().collect())
+}
+
+fn collect_type_schema_markings(
+    catalog: &TypeCatalog<'_>,
+    object_type: &ObjectTypeName,
+    markings: &mut BTreeSet<String>,
+) {
+    for ty in catalog.object_type_names() {
+        if !crate::governing_laws::reaches(catalog, &ty, object_type) {
+            continue;
+        }
+        let Some(effective) = catalog.effective_type(&ty) else {
+            continue;
+        };
+        markings.extend(effective.markings.iter().map(|id| id.as_str().to_owned()));
+        for prop in &effective.properties {
+            markings.extend(prop.markings.iter().map(|id| id.as_str().to_owned()));
+        }
+    }
+}
+
+fn created_write_schema_markings<E, C, I>(
+    catalog: &TypeCatalog<'_>,
+    commit: &CellCommit<E, C, I>,
+) -> BTreeSet<String> {
+    let mut markings = BTreeSet::new();
+    for write in &commit.writes {
+        if write.expected.0 != 0 {
+            continue;
+        }
+        let Some(effective) = catalog.effective_type(&write.key.object_type) else {
+            continue;
+        };
+        markings.extend(effective.markings.iter().map(|id| id.as_str().to_owned()));
+        if let crate::cell_host::FactMutation::Put { values } = &write.mutation {
+            for prop in &effective.properties {
+                if values
+                    .get(prop.id.as_str())
+                    .is_some_and(|val| !matches!(val, RuntimeValue::Null))
+                {
+                    markings.extend(prop.markings.iter().map(|id| id.as_str().to_owned()));
+                }
+            }
+        }
+    }
+    markings
+}
+
+/// Collect the known classification markings that the verified caller holds
+/// `norn.reveal` authority for on a governed action creating or modifying
+/// links. On `CreateOnly` actions, only markings already declared on the
+/// created object's schema (or non-null written properties) are eligible, so
+/// unclassified creations under classified predicates still fail closed.
+/// Never clears `norn.unknown-lineage` or actions without an `access` policy.
+pub(super) fn cleared_link_markings_for_commit<H: CellHost + ?Sized, E, C, I>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    action: &ActionRoot,
+    actor: &str,
+    authorizer: &dyn super::types::ActionAuthorizer,
+    commit: &CellCommit<E, C, I>,
+) -> BTreeSet<String> {
+    if commit.links.is_empty() || commit.consumes.is_some() || action.access.is_none() {
+        return BTreeSet::new();
+    }
+    let mut candidates = BTreeSet::new();
+    for read in &commit.reads {
+        collect_type_schema_markings(catalog, &read.key.object_type, &mut candidates);
+        if read.expected.0 != 0
+            && let Ok(Some(marks)) = host.fact_property_markings(&read.key, read.expected, None)
+        {
+            candidates.extend(marks);
+        }
+    }
+    for write in &commit.writes {
+        collect_type_schema_markings(catalog, &write.key.object_type, &mut candidates);
+        if write.expected.0 != 0
+            && let Ok(Some(marks)) = host.fact_property_markings(&write.key, write.expected, None)
+        {
+            candidates.extend(marks);
+        }
+    }
+    for link in &commit.links {
+        for endpoint in [&link.key.source, &link.key.target] {
+            collect_type_schema_markings(catalog, &endpoint.object_type, &mut candidates);
+            if let Ok(Some(bounded)) = host.load_reference(endpoint, 65_536)
+                && bounded.state.version.0 != 0
+                && let Ok(Some(marks)) =
+                    host.fact_property_markings(endpoint, bounded.state.version, Some(&[]))
+            {
+                candidates.extend(marks);
+            }
+        }
+    }
+    for read in &commit.link_reads {
+        for target in &read.targets {
+            if let Ok(Some(marks)) = host.link_markings(&target.key) {
+                candidates.extend(marks);
+            }
+        }
+    }
+    for read in &commit.predicate_reads {
+        collect_type_schema_markings(catalog, &read.predicate.object_type, &mut candidates);
+        for member in &read.members {
+            if member.version.0 != 0
+                && let Ok(Some(marks)) =
+                    host.fact_property_markings(&member.key, member.version, None)
+            {
+                candidates.extend(marks);
+            }
+        }
+    }
+    if matches!(
+        action.effect_program,
+        Some(norn_ir::ActionEffectProgram::UpsertInputObject {
+            write_mode: norn_ir::UpsertWriteMode::CreateOnly,
+            ..
+        })
+    ) {
+        let target_marks = created_write_schema_markings(catalog, commit);
+        candidates.retain(|marking| target_marks.contains(marking));
+    }
+    candidates.remove("norn.unknown-lineage");
+    candidates.retain(|marking| authorizer.reveals_marking(actor, marking));
+    candidates
 }
 
 /// Host read strategy for one action slice fact.

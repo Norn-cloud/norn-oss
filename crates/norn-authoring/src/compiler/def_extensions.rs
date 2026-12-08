@@ -11,6 +11,7 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_object_type_name;
+use super::def_auto_deps::{core_units_pin, projected_uses_ucum};
 use super::def_helpers::{
     DefinitionCompiler, EXTEND_TYPE, LabelTarget, LoweredDef, MemberLabelsData, Members,
     OBJECT_TYPES, SubjectSchema,
@@ -20,7 +21,7 @@ use super::expr::TemporalKind;
 use super::schema::ProjectedProperty;
 use super::types::{
     CompileError, DependencyPin, EnvelopeMeta, EnvelopeOptions, build_envelope_checked,
-    is_string_literal_like, pinned_dependencies,
+    is_string_literal_like, pinned_dependencies, push_pin_if_absent,
 };
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
 use super::value_types::{PropertyType, registry_value_type};
@@ -292,6 +293,9 @@ impl DefinitionCompiler<'_> {
                 p
             })
             .collect();
+        if projected_uses_ucum(&norm_props) {
+            push_pin_if_absent(&mut dependencies, Some(&artifact_id), core_units_pin());
+        }
 
         let mut defaults = self.collect_ext_defaults(checker, &members, &raw_ids, &namespace)?;
         let mut prop_markings =

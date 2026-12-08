@@ -10,7 +10,7 @@
 use zen_expression::functions::{
     FunctionKind, InternalFunction, MAX_TAKE_SCALARS, MAX_TOKEN_BYTES, MAX_TOKEN_COUNT,
 };
-use zen_expression::parser::Node;
+use zen_expression::parser::{Node, ParserError};
 
 use super::{CHECKER_PROFILE, Diagnostic, codes};
 
@@ -47,10 +47,25 @@ impl StructuralLimits {
         max_source_bytes: 16_384,
         max_nodes: 4096,
         max_depth: 128,
-        max_parse_nesting: 512,
+        max_parse_nesting: 4096,
         max_string_literal_bytes: 4096,
         max_literal_items: 1024,
     };
+}
+
+pub(super) fn parse_error(err: &ParserError) -> Diagnostic {
+    match err {
+        ParserError::DepthExceeded => bound(
+            codes::BOUND_DEPTH,
+            (0, 0),
+            "the expression exceeds maximum parse depth",
+        ),
+        ParserError::NodeError(_) | ParserError::Incomplete => Diagnostic {
+            code: codes::SYNTAX,
+            message: "expression does not parse".to_owned(),
+            span: (0, 0),
+        },
+    }
 }
 
 fn bound(code: &'static str, span: (u32, u32), message: &str) -> Diagnostic {

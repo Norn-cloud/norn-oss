@@ -217,3 +217,28 @@ pub enum IrVersion01 {
     #[serde(rename = "0.1")]
     V0_1,
 }
+
+/// Dispatch a [`crate::JsonValue::Number`] to a serde visitor, preserving exact
+/// binary64 integers (`[-2^53, 2^53]`, excluding `-0.0`) as `i64` so typed
+/// integer literals (such as `AccessLiteral::Long`) decode cleanly while
+/// non-integral and large floats retain exact bit-level `f64` dispatch.
+pub(crate) fn visit_json_number<'de, V, E>(value: f64, visitor: V) -> Result<V::Value, E>
+where
+    V: serde::de::Visitor<'de>,
+    E: serde::de::Error,
+{
+    const MAX_EXACT_INT: f64 = 9_007_199_254_740_992.0;
+    if value.is_finite()
+        && value.fract() == 0.0
+        && value.abs() <= MAX_EXACT_INT
+        && (value.is_sign_positive() || value < 0.0)
+    {
+        #[allow(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "value is an exact finite integer in [-2^53, 2^53]"
+        )]
+        return visitor.visit_i64(value as i64);
+    }
+    visitor.visit_f64(value)
+}

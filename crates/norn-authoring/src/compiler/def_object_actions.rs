@@ -5,6 +5,7 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::def_actions::{ActionEffectBundle, ActionParts};
+use super::def_auto_deps::ActionAutoDeps;
 use super::def_fields::{apply_measure_action_input, field_error};
 use super::def_helpers::{ACCESS, DefinitionCompiler, LoweredDef, Members, OBJECT_TYPES};
 use super::schema::{ProjectedProperty, SchemaProjection};
@@ -173,9 +174,13 @@ impl DefinitionCompiler<'_> {
         self.append_action_auto_deps(
             checker,
             &members,
-            &self_artifact_id,
-            Some((&object_name, &version)),
-            access_for_deps.as_ref(),
+            &ActionAutoDeps {
+                self_artifact_id: &self_artifact_id,
+                owner_entity: Some((&object_name, &version)),
+                access_value: access_for_deps.as_ref(),
+                input_schema: &input,
+                output_schema: &output,
+            },
             &mut extra_deps,
         )?;
         let (env_deps, sync_rule) =

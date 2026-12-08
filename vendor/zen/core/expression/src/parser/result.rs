@@ -10,6 +10,7 @@ use std::collections::HashMap;
 pub struct ParserResult<'a> {
     pub root: &'a Node<'a>,
     pub is_complete: bool,
+    pub depth_exceeded: bool,
     pub metadata: Option<HashMap<usize, NodeMetadata, BuildNoHashHasher<usize>>>,
 }
 
@@ -20,6 +21,10 @@ pub struct NodeMetadata {
 
 impl<'a> ParserResult<'a> {
     pub fn error(&self) -> Result<(), ParserError> {
+        if self.depth_exceeded {
+            return Err(ParserError::DepthExceeded);
+        }
+
         if !self.is_complete {
             return Err(ParserError::Incomplete);
         }

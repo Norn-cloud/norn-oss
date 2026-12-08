@@ -104,6 +104,7 @@ describe("compute-units and analytics packs", () => {
       { artifactId: "compute.Agent.entity", kind: "entity", required: true, version: "0.1.0" },
       { artifactId: "compute.TokenPool.entity", kind: "entity", required: true, version: "0.1.0" },
       { artifactId: "compute.UsageEvent.entity", kind: "entity", required: true, version: "0.1.0" },
+      { artifactId: "core.units", kind: "entity", required: true, version: "1.0.0" },
     ])
     expect(priceAction.payload.derive).toEqual([
       { field: "billed_amount", expression: "input.rate_per_token * input.token_quantity", inputRequired: false },

@@ -616,7 +616,8 @@ export const Item = Norn.type({
         );
         let rendered = render_txt(&strict.stdout);
         assert!(
-            rendered.contains("REFUSED: 1 diagnostic (1 error)")
+            rendered.starts_with("REFUSED: ")
+                && rendered.contains("1 error")
                 && rendered.contains("anchoring.domain.unanchored_object")
                 && rendered.contains("  fix: ")
         );

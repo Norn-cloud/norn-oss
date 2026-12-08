@@ -171,5 +171,71 @@
         }
       }
     }
+  },
+  "derivedPostAction": {
+    "actionId": "w3.order.create_and_post",
+    "title": "Create Order and Post Derived",
+    "scopeRequired": ["orgId", "environmentId"],
+    "idempotent": true,
+    "ledgered": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "tagged"] },
+        "effective_date": { "type": "string" },
+        "rate": { "type": "number", "nornType": { "kind": "decimal", "scale": 2 } },
+        "posting_id": { "type": "string" },
+        "$nornLedgerAmount0": { "type": "string" }
+      },
+      "required": ["id", "status", "effective_date", "rate", "posting_id"],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": { "id": { "type": "string" } },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "derive": [
+      {
+        "field": "$nornLedgerAmount0",
+        "expression": "string(trunc(input[\"rate\"]))",
+        "inputRequired": false
+      }
+    ],
+    "effectProgram": {
+      "kind": "upsert_input_object",
+      "objectKind": "w3.Order",
+      "objectIdField": "id",
+      "entityArtifactId": "w3.Order.entity",
+      "entityArtifactVersion": "1.0.0",
+      "writeMode": { "kind": "create_only" }
+    },
+    "quantityEffect": {
+      "ledgerId": "stock",
+      "operation": {
+        "kind": "post",
+        "postingIdField": "posting_id",
+        "templateId": "ship",
+        "parameters": {
+          "q": { "field": "$nornLedgerAmount0", "scale": 0 }
+        }
+      }
+    }
+  },
+  "bvSchema": {
+    "type": "array",
+    "items": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string" },
+        "unit": { "type": "string" },
+        "layer": { "type": "string" },
+        "version": { "type": "integer" }
+      },
+      "required": ["account", "unit", "layer", "version"],
+      "additionalProperties": false
+    }
   }
 }

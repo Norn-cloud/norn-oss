@@ -14,10 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::business_pack::QuantityLedgerRoot;
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, LawIR, LawModality,
-    PropertyTypeName, UpsertWriteMode,
+    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, EntityRoot, LawIR,
+    LawModality, PropertyTypeName, UpsertWriteMode,
 };
 
+use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::grades::{Evidence, Grade};
 use crate::law_honesty::LawProofStatus;
 use crate::law_support::classify_law_support;
@@ -310,6 +311,63 @@ fn is_refuted(refuted: &BTreeSet<(String, String)>, artifact_id: &str, law_id: &
         || refuted.contains(&(artifact_id.to_owned(), String::new()))
 }
 
+fn is_immutable_entity(
+    pool: &[ArtifactEnvelope],
+    catalog: &EffectiveCatalog,
+    subject: &str,
+) -> bool {
+    let mut lineage: BTreeSet<&str> = BTreeSet::from([subject]);
+    if let Some(Ok(object)) = catalog.object_type_named(subject) {
+        for ancestor in &object.lineage {
+            lineage.insert(ancestor.as_str());
+        }
+    }
+    pool.iter().any(|artifact| {
+        artifact.kind() == ArtifactKind::Entity
+            && matches!(
+                decode_v2(artifact),
+                Decoded::Root(root)
+                    if matches!(&*root, EntityRoot::V2(v2) if v2.object_type.immutable && lineage.contains(v2.object_type.name.as_str()))
+            )
+    })
+}
+
+fn all_reads_immutable_after_create(
+    catalog: &EffectiveCatalog,
+    subject: &str,
+    reads: &BTreeSet<String>,
+) -> bool {
+    !reads.is_empty()
+        && catalog
+            .object_type_named(subject)
+            .and_then(Result::ok)
+            .is_some_and(|object| {
+                reads.iter().all(|field| {
+                    object
+                        .property(field)
+                        .is_some_and(crate::EffectiveProperty::immutable_after_create)
+                })
+            })
+}
+
+fn closed_action_written_fields(action: &ActionRoot) -> Option<BTreeSet<&str>> {
+    if action.synchronous_rule.is_some() {
+        return None;
+    }
+    if !matches!(
+        action.input_schema.get("additionalProperties"),
+        Some(norn_ir::JsonValue::Bool(false))
+    ) {
+        return None;
+    }
+    let properties = action.input_schema.get("properties")?.as_object()?;
+    let mut fields: BTreeSet<&str> = properties.keys().map(String::as_str).collect();
+    for derivation in &action.derive {
+        fields.insert(derivation.field.as_str());
+    }
+    Some(fields)
+}
+
 fn action_touches_law_reads(
     action: &ActionRoot,
     subject: &str,
@@ -328,10 +386,15 @@ fn action_touches_law_reads(
             if object_kind != subject {
                 return false;
             }
-            if matches!(write_mode, UpsertWriteMode::CreateOnly) {
+            if matches!(write_mode, UpsertWriteMode::CreateOnly) || immutable_reads {
                 return false;
             }
-            !immutable_reads
+            if matches!(write_mode, UpsertWriteMode::UpdateOnly)
+                && let Some(written) = closed_action_written_fields(action)
+            {
+                return reads.iter().any(|field| written.contains(field.as_str()));
+            }
+            true
         }
         ActionEffectProgram::FireTransition {
             object_kind,
@@ -368,16 +431,8 @@ fn subject_writers_for_law(
     let mut writers = BTreeSet::new();
     let mut has_open_writer = false;
 
-    let immutable_reads = catalog
-        .object_type_named(subject)
-        .and_then(Result::ok)
-        .is_some_and(|object| {
-            reads.iter().all(|field| {
-                object
-                    .property(field)
-                    .is_some_and(crate::EffectiveProperty::immutable_after_create)
-            })
-        });
+    let immutable_reads = is_immutable_entity(pool, catalog, subject)
+        || all_reads_immutable_after_create(catalog, subject, reads);
 
     if let Some(Ok(object)) = catalog.object_type_named(subject) {
         for lifecycle in &object.lifecycles {
@@ -455,17 +510,8 @@ fn discharge_frame_proofs(
         let all_frame = preservation_goals.iter().all(|goal| {
             goal.get("assessment").and_then(serde_json::Value::as_str) == Some("transition_frame")
         });
-        let immutable_subject = catalog
-            .object_type_named(&law.subject)
-            .and_then(Result::ok)
-            .is_some_and(|object| {
-                !reads.is_empty()
-                    && reads.iter().all(|field| {
-                        object
-                            .property(field)
-                            .is_some_and(crate::EffectiveProperty::immutable_after_create)
-                    })
-            });
+        let immutable_subject = is_immutable_entity(pool, catalog, &law.subject)
+            || all_reads_immutable_after_create(catalog, &law.subject, &reads);
         if all_frame && (!preservation_goals.is_empty() || immutable_subject) {
             let count_bytes = u64::try_from(preservation_goals.len())
                 .unwrap_or(u64::MAX)

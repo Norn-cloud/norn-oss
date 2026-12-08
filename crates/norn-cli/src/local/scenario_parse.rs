@@ -494,24 +494,10 @@ fn parse_seed_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Strin
             return Err(format!("{ctx}: `seed` requires `id` or `values`"));
         }
     }
-    let mut links = Vec::new();
-    if let Some(raw_links) = obj.get("links") {
-        let items = raw_links
-            .as_array()
-            .ok_or_else(|| format!("{ctx}: `links` must be an array"))?;
-        for (idx, item) in items.iter().enumerate() {
-            let link_ctx = format!("{ctx}.links[{idx}]");
-            let map = item
-                .as_object()
-                .ok_or_else(|| format!("{link_ctx}: link entry must be an object"))?;
-            reject_unknown_keys(map, &["link", "targetType", "targetId"], &link_ctx)?;
-            links.push(SeedLink {
-                link: req_string(map, "link", &link_ctx)?,
-                target_type: req_string(map, "targetType", &link_ctx)?,
-                target_id: req_string(map, "targetId", &link_ctx)?,
-            });
-        }
-    }
+    let links = match obj.get("links") {
+        Some(raw_links) => parse_seed_links(raw_links, ctx)?,
+        None => Vec::new(),
+    };
     let expect_keys = [
         "ok",
         "refusalCode",
@@ -533,6 +519,66 @@ fn parse_seed_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, Strin
         scope: parse_step_scope(obj, ctx)?,
         expect: parse_expect(obj, &expect_keys, ctx)?,
     })))
+}
+
+fn parse_seed_links(raw_links: &RuntimeValue, ctx: &str) -> Result<Vec<SeedLink>, String> {
+    match raw_links {
+        RuntimeValue::Array(items) => {
+            let mut links = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let link_ctx = format!("{ctx}.links[{idx}]");
+                let map = item
+                    .as_object()
+                    .ok_or_else(|| format!("{link_ctx}: link entry must be an object"))?;
+                reject_unknown_keys(map, &["link", "targetType", "targetId"], &link_ctx)?;
+                links.push(SeedLink {
+                    link: req_string(map, "link", &link_ctx)?,
+                    target_type: opt_string(map, "targetType", &link_ctx)?,
+                    target_id: req_string(map, "targetId", &link_ctx)?,
+                });
+            }
+            Ok(links)
+        }
+        RuntimeValue::Object(map) => {
+            let mut links = Vec::new();
+            for (link_name, val) in map {
+                match val {
+                    RuntimeValue::String(target_id) => links.push(SeedLink {
+                        link: link_name.clone(),
+                        target_type: None,
+                        target_id: target_id.clone(),
+                    }),
+                    RuntimeValue::Array(items) => {
+                        for (idx, item) in items.iter().enumerate() {
+                            let target_id = item.as_str().ok_or_else(|| {
+                                format!(
+                                    "{ctx}.links.{link_name}[{idx}]: target id must be a string"
+                                )
+                            })?;
+                            links.push(SeedLink {
+                                link: link_name.clone(),
+                                target_type: None,
+                                target_id: target_id.to_owned(),
+                            });
+                        }
+                    }
+                    RuntimeValue::Null
+                    | RuntimeValue::Bool(_)
+                    | RuntimeValue::Number(_)
+                    | RuntimeValue::Object(_) => {
+                        return Err(format!(
+                            "{ctx}.links.{link_name}: link target must be a string or array of strings"
+                        ));
+                    }
+                }
+            }
+            Ok(links)
+        }
+        RuntimeValue::Null
+        | RuntimeValue::Bool(_)
+        | RuntimeValue::Number(_)
+        | RuntimeValue::String(_) => Err(format!("{ctx}: `links` must be an array or object map")),
+    }
 }
 
 fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {

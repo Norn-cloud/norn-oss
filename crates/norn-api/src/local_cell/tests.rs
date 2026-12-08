@@ -36,18 +36,15 @@ fn demo_scope() -> CellScope {
         environment_id: "dev".into(),
     }
 }
-
 fn demo_scope_map() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("orgId".into(), "org_demo".into()),
         ("environmentId".into(), "dev".into()),
     ])
 }
-
 fn raw_artifact(value: &serde_json::Value) -> Result<Box<RawValue>, Box<dyn Error>> {
     Ok(RawValue::from_string(value.to_string())?)
 }
-
 fn demo_artifact(
     id: &str,
     kind: &str,
@@ -56,7 +53,6 @@ fn demo_artifact(
 ) -> serde_json::Value {
     json!({"artifactId":id,"kind":kind,"name":name,"payload":payload,"namespace":"demo","dependencies":[],"irVersion":"0.1","lifecycle":"draft","version":"0.1.0","scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk","sourcePath":"demo.ts"}})
 }
-
 fn sample_entity_json() -> serde_json::Value {
     demo_artifact(
         "demo.Item.entity",
@@ -65,7 +61,6 @@ fn sample_entity_json() -> serde_json::Value {
         &json!({"entityVersion":"2.0","objectType":{"name":"demo.Item","identity":[{"name":"primary","properties":["item_id"]}],"properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"tier","type":{"kind":"text"}},{"id":"priority","type":{"kind":"integer"}}]}}),
     )
 }
-
 fn sample_action_json(access_artifact_id: Option<&str>) -> serde_json::Value {
     let mut payload = json!({"actionId":"demo.item.upsert","title":"Upsert item","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"effectProgram":{"entityArtifactId":"demo.Item.entity","entityArtifactVersion":"0.1.0","kind":"upsert_input_object","objectIdField":"item_id","objectKind":"demo.Item"},"inputSchema":{"additionalProperties":false,"type":"object","properties":{"item_id":{"type":"string"},"tier":{"type":"string"},"priority":{"type":"integer"}},"required":["item_id","tier","priority"]},"outputSchema":{"additionalProperties":false,"type":"object","properties":{"item_id":{"type":"string"}},"required":["item_id"]},"writes":[{"change":"created","entityKind":"demo.Item"},{"change":"modified","entityKind":"demo.Item"}]});
     if let Some(id) = access_artifact_id {
@@ -73,111 +68,93 @@ fn sample_action_json(access_artifact_id: Option<&str>) -> serde_json::Value {
     }
     demo_artifact("demo.item.upsert.action", "action", "Upsert item", &payload)
 }
-
 fn policy_artifact_json(policy: &AccessIr) -> Result<serde_json::Value, Box<dyn Error>> {
+    let v = serde_json::to_value(PolicyRoot::Access(policy.clone()))?;
     Ok(demo_artifact(
         "demo.item.access.policy",
         "policy",
         "Item access",
-        &serde_json::to_value(PolicyRoot::Access(policy.clone()))?,
+        &v,
     ))
 }
-
 fn build_policy_from_rule(
     rule: AccessRule,
 ) -> Result<(LocalPolicy, norn_ir::ActionRoot), Box<dyn Error>> {
-    let action_val = sample_action_json(Some("demo.item.access.policy"));
-    let policy_val = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
-    let canonical = serde_json::to_string(&json!([sample_entity_json(), action_val, policy_val]))?;
-    let snapshot =
-        PolicySnapshot::from_canonical_set(&canonical).map_err(|err| refusal_err(&err))?;
-    Ok((
-        LocalPolicy {
-            scope: demo_scope(),
-            policies: Arc::new(RwLock::new(Arc::new(snapshot))),
-        },
-        serde_json::from_value(action_val["payload"].clone())?,
-    ))
+    let act = sample_action_json(Some("demo.item.access.policy"));
+    let pol = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
+    let canon = serde_json::to_string(&json!([sample_entity_json(), act, pol]))?;
+    let snap = PolicySnapshot::from_canonical_set(&canon).map_err(|e| refusal_err(&e))?;
+    let lp = LocalPolicy {
+        scope: demo_scope(),
+        policies: Arc::new(RwLock::new(Arc::new(snap))),
+    };
+    Ok((lp, serde_json::from_value(act["payload"].clone())?))
 }
-
 fn base_rule(all_of: Vec<AccessCondition>) -> AccessRule {
+    let dims = vec![ScopeDimension::Org, ScopeDimension::Environment];
     AccessRule {
         rule_id: "r1".into(),
         actions: vec!["demo.item.upsert".into()],
         resource_type: ObjectTypeName("demo.Item".into()),
-        scope: AccessScope {
-            dimensions: vec![ScopeDimension::Org, ScopeDimension::Environment],
-        },
+        scope: AccessScope { dimensions: dims },
         all_of,
     }
 }
 
 #[test]
 fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("shared.sqlite");
-    let initial_app = [
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("shared.sqlite");
+    let app = [
         raw_artifact(&sample_entity_json())?,
         raw_artifact(&sample_action_json(None))?,
     ];
+    let rerr = |e: Refusal| refusal_err(&e);
     let open = |packs: &LocalCellPacks<'_>| {
-        LocalCell::open_file(&path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, packs)
-            .map_err(|error| refusal_err(&error))
+        LocalCell::open_file(&path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, packs).map_err(rerr)
     };
     let first = open(&LocalCellPacks {
         base_artifacts: &[],
-        app_artifacts: &initial_app,
+        app_artifacts: &app,
     })?;
     let second = open(&LocalCellPacks::default())?;
-    let member = LocalActor::new("member", vec!["member".to_owned()]);
-    let admin = LocalActor::new("admin", vec!["admin".to_owned()]);
+    let member = LocalActor::new("member", vec!["member".into()]);
+    let admin = LocalActor::new("admin", vec!["admin".into()]);
     let invoke = |actor: &LocalActor, action: &str, key: &str| {
-        second.call_action(
-            &action_query(None),
-            Some(actor),
-            action,
-            &json!({
-                "input": {"item_id": key, "tier": "gold", "priority": 5}, "idempotencyKey": key
-            })
-            .to_string(),
-        )
+        let body = json!({"input":{"item_id":key,"tier":"gold","priority":5},"idempotencyKey":key})
+            .to_string();
+        second.call_action(&action_query(None), Some(actor), action, &body)
     };
-    let original = "demo.item.upsert";
-    let replacement = "demo.item.replace";
-    invoke(&member, original, "before").map_err(|error| refusal_err(&error))?;
+    let (orig, repl) = ("demo.item.upsert", "demo.item.replace");
+    invoke(&member, orig, "before").map_err(rerr)?;
     let mut action = sample_action_json(Some("demo.item.access.policy"));
-    *action.pointer_mut("/payload/actionId").ok_or("action id")? = json!(replacement);
+    *action.pointer_mut("/payload/actionId").ok_or("action id")? = json!(repl);
     let mut rule = base_rule(vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["admin".to_owned()],
+        any_of: vec!["admin".into()],
     })]);
-    rule.actions = vec![replacement.to_owned()];
+    rule.actions = vec![repl.into()];
     let policy = policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![rule]))?;
-    let expected = first
+    let ver = first
         .active_definitions_version()
-        .map_err(|error| refusal_err(&error))?
+        .map_err(rerr)?
         .ok_or("version")?;
-    let body = json!({"artifacts": [action, policy], "expectedVersion": expected}).to_string();
+    let body = json!({"artifacts": [action, policy], "expectedVersion": ver}).to_string();
     super::AFTER_ACTION_AUTHORITY.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |_| {
-            let applied =
+            let res =
                 first.apply_definitions(&scope_query(), Some(&LocalActor::owner("owner")), &body);
-            assert!(
-                applied.is_ok(),
-                "{:?}",
-                applied.err().map(|error| refusal_err(&error))
-            );
+            assert!(res.is_ok(), "{:?}", res.err().map(rerr));
         }));
     });
-    let stale = invoke(&member, original, "raced")
+    let stale = invoke(&member, orig, "raced")
         .err()
         .ok_or("stale call committed")?;
     assert_eq!(stale.code, "defs.stale", "{}", refusal_err(&stale));
-    let denied = invoke(&member, replacement, "after")
+    let denied = invoke(&member, repl, "after")
         .err()
         .ok_or("revoked member committed")?;
     assert_eq!(denied.code, "authz.denied", "{}", refusal_err(&denied));
-    let answer = invoke(&admin, replacement, "after").map_err(|error| refusal_err(&error))?;
-    let ActionAnswer::Receipt(receipt) = answer else {
+    let ActionAnswer::Receipt(receipt) = invoke(&admin, repl, "after").map_err(rerr)? else {
         return Err("an ungated call commits".into());
     };
     assert_eq!(receipt.outcome, ActionCallOutcome::Committed);
@@ -187,24 +164,16 @@ fn independently_open_handles_refresh_newly_governed_action() -> TestResult {
 #[test]
 fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing() -> TestResult {
     let mut reserved = sample_entity_json();
-    reserved["artifactId"] = json!("core.spoof.entity");
-    reserved["namespace"] = json!("core");
-    reserved["scope"] = json!({});
-    reserved["lifecycle"] = json!("active");
+    (reserved["artifactId"], reserved["namespace"]) = (json!("core.spoof.entity"), json!("core"));
+    (reserved["scope"], reserved["lifecycle"]) = (json!({}), json!("active"));
     reserved["payload"]["objectType"]["name"] = json!("core.Spoof");
-    let raw_reserved = raw_artifact(&reserved)?;
-
-    let duplicates = [raw_reserved.clone(), raw_reserved];
-    for packs in [
-        LocalCellPacks {
-            base_artifacts: &duplicates,
-            app_artifacts: &[],
-        },
-        LocalCellPacks {
-            base_artifacts: &[],
-            app_artifacts: &duplicates[..1],
-        },
-    ] {
+    let raw = raw_artifact(&reserved)?;
+    let dups = [raw.clone(), raw];
+    for (base_artifacts, app_artifacts) in [(&dups[..], &[][..]), (&[][..], &dups[..1])] {
+        let packs = LocalCellPacks {
+            base_artifacts,
+            app_artifacts,
+        };
         assert!(LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).is_err());
     }
     Ok(())
@@ -212,48 +181,51 @@ fn local_cell_rejects_duplicate_base_ids_and_app_reserved_spoofing() -> TestResu
 
 #[test]
 fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() -> TestResult {
-    let docs = role_read_documents("store_manager")?;
-    let docs = serde_json::to_string(&docs)?
+    let docs = serde_json::to_string(&role_read_documents("store_manager")?)?
         .replace("demo.Item", "hr.CashTillShift")
         .replace("priority", "expected");
-    let cell = open_cell(&serde_json::from_str::<Vec<_>>(&docs)?)?;
-    let scope = scope_query();
-    let query = action_query(None);
-    let member = LocalActor::new("cashier", vec!["member".to_owned(), "cashier".to_owned()]);
-    let body = json!({"input": {"item_id": "synthetic-till", "tier": "gold", "expected": 12345}, "idempotencyKey": "synthetic-till"}).to_string();
-    cell.call_action(&query, Some(&member), "demo.item.upsert", &body)
-        .map_err(|err| refusal_err(&err))?;
-    let manager = LocalActor::new("manager", vec!["store_manager".to_owned()]);
-    let point = |scope: &ScopeQuery, actor: &LocalActor| {
-        cell.get_object(scope, Some(actor), "hr.CashTillShift", "synthetic-till")
+    let (cell, scope) = (
+        open_cell(&serde_json::from_str::<Vec<_>>(&docs)?)?,
+        scope_query(),
+    );
+    let rerr = |e: Refusal| refusal_err(&e);
+    let member = LocalActor::new("cashier", vec!["member".into(), "cashier".into()]);
+    let body = json!({"input":{"item_id":"synthetic-till","tier":"gold","expected":12345},"idempotencyKey":"synthetic-till"}).to_string();
+    cell.call_action(
+        &action_query(None),
+        Some(&member),
+        "demo.item.upsert",
+        &body,
+    )
+    .map_err(rerr)?;
+    let mgr = LocalActor::new("manager", vec!["store_manager".into()]);
+    let point = |s: &ScopeQuery, a: &LocalActor| {
+        cell.get_object(s, Some(a), "hr.CashTillShift", "synthetic-till")
     };
-    let list = |actor: &LocalActor| {
+    let list = |a: &LocalActor| {
         cell.query_objects(
             &scope,
-            Some(actor),
+            Some(a),
             "hr.CashTillShift",
             &crate::object_query::ObjectQueryParams::default(),
         )
     };
-    let object = point(&scope, &manager).map_err(|e| refusal_err(&e))?;
-    let page = list(&manager).map_err(|e| refusal_err(&e))?;
-    assert!(serde_json::to_string(&object)?.contains("expected"));
-    assert!(serde_json::to_string(&page)?.contains("expected"));
+    assert!(serde_json::to_string(&point(&scope, &mgr).map_err(rerr)?)?.contains("expected"));
+    assert!(serde_json::to_string(&list(&mgr).map_err(rerr)?)?.contains("expected"));
     for role in ["viewer", "member", "cashier", "admin", "owner"] {
-        let actor = LocalActor::new("cashier", vec![role.to_owned()]);
+        let actor = LocalActor::new("cashier", vec![role.into()]);
         for refusal in [point(&scope, &actor).err(), list(&actor).err()] {
-            let refusal = refusal.ok_or("declared read policy must refuse")?;
-            let payload = refusal_err(&refusal);
+            let payload = refusal_err(&refusal.ok_or("declared read policy must refuse")?);
             for private in ["expected", "12345", "gold", "synthetic-till"] {
                 assert!(!payload.contains(private));
             }
         }
     }
-    let other_scope = ScopeQuery {
-        org_id: Some("other".to_owned()),
+    let other = ScopeQuery {
+        org_id: Some("other".into()),
         environment_id: scope.environment_id,
     };
-    assert!(point(&other_scope, &manager).is_err());
+    assert!(point(&other, &mgr).is_err());
     Ok(())
 }
 
@@ -401,38 +373,43 @@ fn advance_to_floor(
 
 #[test]
 fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("shared.sqlite");
-    let initial = role_read_documents("member")?
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("shared.sqlite");
+    let init = role_read_documents("member")?
         .iter()
         .map(raw_artifact)
         .collect::<Result<Vec<_>, _>>()?;
-    let first = open_scoped_file(&path, &initial)?;
-    let second = open_scoped_file(&path, &[])?;
-    let (scope, query) = (scope_query(), action_query(None));
+    let (first, second) = (
+        open_scoped_file(&path, &init)?,
+        open_scoped_file(&path, &[])?,
+    );
+    let (scope, query, rerr) = (scope_query(), action_query(None), |e: Refusal| {
+        refusal_err(&e)
+    });
     let member = LocalActor::new("m", vec!["member".into()]);
     let manager = LocalActor::new("manager", vec!["manager".into()]);
-    let upsert = json!({"input":{"item_id":"shared", "tier":"gold", "priority":5}, "idempotencyKey":"shared"}).to_string();
+    let upsert =
+        r#"{"input":{"item_id":"shared","tier":"gold","priority":5},"idempotencyKey":"shared"}"#;
     first
-        .call_action(&query, Some(&member), "demo.item.upsert", &upsert)
-        .map_err(|e| refusal_err(&e))?;
+        .call_action(&query, Some(&member), "demo.item.upsert", upsert)
+        .map_err(rerr)?;
     assert!(
         second
             .get_object(&scope, Some(&member), "demo.Item", "shared")
             .is_ok()
     );
+    let q = crate::object_query::ObjectQueryParams::default();
     for (role, denied, allowed) in [
         ("manager", &member, &manager),
         ("member", &manager, &member),
     ] {
-        let expected = first
+        let ver = first
             .active_definitions_version()
-            .map_err(|e| refusal_err(&e))?
+            .map_err(rerr)?
             .ok_or("version")?;
         let body =
-            json!({"artifacts":role_read_documents(role)?,"expectedVersion":expected}).to_string();
-        install_under_fenced_commit(&first, &second, &body, expected)?;
-        let q = crate::object_query::ObjectQueryParams::default();
+            json!({"artifacts":role_read_documents(role)?,"expectedVersion":ver}).to_string();
+        install_under_fenced_commit(&first, &second, &body, ver)?;
         assert!(
             second
                 .get_object(&scope, Some(denied), "demo.Item", "shared")
@@ -445,7 +422,7 @@ fn independently_open_handles_refresh_revoked_and_new_read_grants() -> TestResul
         );
         second
             .get_object(&scope, Some(allowed), "demo.Item", "shared")
-            .map_err(|e| refusal_err(&e))?;
+            .map_err(rerr)?;
     }
     Ok(())
 }
@@ -460,24 +437,24 @@ fn read_requests<'a>(
     norn_kernel::ActionReadAuthzRequest<'a>,
     norn_kernel::ActionReadTypeAuthzRequest<'a>,
 ) {
-    (
-        norn_kernel::ActionReadAuthzRequest {
-            action,
-            scope,
-            actor: "u",
-            input,
-            declared_type: &target.object_type,
-            target,
-            target_values,
-        },
-        norn_kernel::ActionReadTypeAuthzRequest {
-            action,
-            scope,
-            actor: "u",
-            input,
-            object_type: &target.object_type,
-        },
-    )
+    let dt = &target.object_type;
+    let r = norn_kernel::ActionReadAuthzRequest {
+        action,
+        scope,
+        actor: "u",
+        input,
+        declared_type: dt,
+        target,
+        target_values,
+    };
+    let c = norn_kernel::ActionReadTypeAuthzRequest {
+        action,
+        scope,
+        actor: "u",
+        input,
+        object_type: dt,
+    };
+    (r, c)
 }
 
 #[test]
@@ -487,38 +464,38 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
             any_of: vec![r.into()],
         })]
     };
-    let actor = |roles: &[&str]| LocalActor::new("u", roles.iter().map(|&r| r.into()).collect());
+    let actor = |rs: &[&str]| LocalActor::new("u", rs.iter().map(|&r| r.into()).collect());
     let (policy, mut action) = build_policy_from_rule(base_rule(role("editor")))?;
     action.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
-    let (scope, input, target) = (
+    let (sc, inp, tgt) = (
         demo_scope_map(),
         RuntimeObject::new(),
         FactKey::new("demo.Item", "private"),
     );
-    let (read, col) = read_requests(&action, &scope, &input, &target, None);
+    let (read, col) = read_requests(&action, &sc, &inp, &tgt, None);
     let ds = demo_scope();
     let req = AccessRequest {
         scope: &ds,
         actor: Some("u"),
         operation: Operation::CallAction(action.action_id.clone()),
     };
-    let mut slice_rule = base_rule(role("payroll_runner"));
-    slice_rule.actions = vec!["norn.read.slice".into()];
-    let (sp, mut sa) = build_policy_from_rule(slice_rule)?;
+    let mut s_rule = base_rule(role("payroll_runner"));
+    s_rule.actions = vec!["norn.read.slice".into()];
+    let (sp, mut sa) = build_policy_from_rule(s_rule)?;
     sa.slice_read_policy = norn_ir::SliceReadPolicy::ExplicitGrant;
     let sr = norn_kernel::ActionReadAuthzRequest {
         action: &sa,
-        target_values: Some(&input),
+        target_values: Some(&inp),
         ..read
     };
-    let sc = norn_kernel::ActionReadTypeAuthzRequest { action: &sa, ..col };
+    let sc_req = norn_kernel::ActionReadTypeAuthzRequest { action: &sa, ..col };
     let cap = crate::authz::ReadCapability::Values;
     let da = super::policy::build_read_access(&ds, "u", cap, "demo.Item", None);
     let dr = crate::authz::ReadRequest {
         capability: cap,
         access: &da,
     };
-    for (p, r, c, roles, expect_call, expect_slice, expect_direct) in [
+    for (p, r, c, rs, call_ok, sl_ok, dir_ok) in [
         (
             &policy,
             &read,
@@ -537,18 +514,26 @@ fn action_permission_alone_does_not_grant_slice_or_aggregate_reads() -> TestResu
             true,
             None,
         ),
-        (&sp, &sr, &sc, &["payroll_runner"], None, true, Some(false)),
-        (&sp, &sr, &sc, &["member"], None, false, Some(false)),
+        (
+            &sp,
+            &sr,
+            &sc_req,
+            &["payroll_runner"],
+            None,
+            true,
+            Some(false),
+        ),
+        (&sp, &sr, &sc_req, &["member"], None, false, Some(false)),
     ] {
-        with_actor(Some(&actor(roles)), || {
-            if let Some(ok) = expect_call {
+        with_actor(Some(&actor(rs)), || {
+            if let Some(ok) = call_ok {
                 assert_eq!(p.authorize(&req).is_ok(), ok);
             }
             assert_eq!(
                 (p.action_read(r).is_ok(), p.action_read_type(c).is_ok()),
-                (expect_slice, expect_slice)
+                (sl_ok, sl_ok)
             );
-            if let Some(ok) = expect_direct {
+            if let Some(ok) = dir_ok {
                 assert_eq!(p.read(&dr).is_ok(), ok);
             }
         });
@@ -597,65 +582,53 @@ fn read_rule(rule_id: &str, roles: &[&str], resource: Option<(&str, AccessLitera
 
 fn scope_query() -> ScopeQuery {
     ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
+        org_id: Some("org_demo".into()),
+        environment_id: Some("dev".into()),
     }
 }
-
 fn action_query(version: Option<u64>) -> ActionQuery {
     ActionQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
+        org_id: Some("org_demo".into()),
+        environment_id: Some("dev".into()),
         version,
     }
 }
-
 /// `demo.Item` with a boolean `flag`, and its upsert action taking `flag`.
 fn flagged_item_documents() -> Result<(serde_json::Value, serde_json::Value), Box<dyn Error>> {
-    let mut entity = sample_entity_json();
-    entity["payload"]["objectType"]["properties"]
+    let (mut entity, mut upsert) = (sample_entity_json(), sample_action_json(None));
+    let ps = entity["payload"]["objectType"]["properties"]
         .as_array_mut()
-        .ok_or("properties")?
-        .push(json!({"id":"flag", "type":{"kind":"boolean"}}));
-    let mut upsert = sample_action_json(None);
+        .ok_or("props")?;
+    ps.push(json!({"id":"flag","type":{"kind":"boolean"}}));
     upsert["payload"]["inputSchema"]["properties"]["flag"] = json!({"type":"boolean"});
-    upsert["payload"]["inputSchema"]["required"]
+    let req = upsert["payload"]["inputSchema"]["required"]
         .as_array_mut()
-        .ok_or("required")?
-        .push(json!("flag"));
+        .ok_or("req")?;
+    req.push(json!("flag"));
     Ok((entity, upsert))
 }
-
 fn open_scoped_file(
     path: &std::path::Path,
     app: &[Box<RawValue>],
 ) -> Result<LocalCell, Box<dyn Error>> {
-    LocalCell::open_file(
-        path,
-        demo_scope(),
-        DEFAULT_LOCAL_CLOCK_MS,
-        &LocalCellPacks {
-            base_artifacts: &[],
-            app_artifacts: app,
-        },
-    )
-    .map_err(|error| refusal_err(&error).into())
+    let packs = LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: app,
+    };
+    LocalCell::open_file(path, demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs)
+        .map_err(|e| refusal_err(&e).into())
 }
-
 fn open_cell(documents: &[serde_json::Value]) -> Result<LocalCell, Box<dyn Error>> {
-    let artifacts = documents
+    let arts = documents
         .iter()
         .map(raw_artifact)
         .collect::<Result<Vec<_>, _>>()?;
-    LocalCell::open_in_memory(
-        demo_scope(),
-        DEFAULT_LOCAL_CLOCK_MS,
-        &LocalCellPacks {
-            base_artifacts: &[],
-            app_artifacts: &artifacts,
-        },
-    )
-    .map_err(|error| refusal_err(&error).into())
+    let packs = LocalCellPacks {
+        base_artifacts: &[],
+        app_artifacts: &arts,
+    };
+    LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs)
+        .map_err(|e| refusal_err(&e).into())
 }
 
 fn lineage_documents(case: &str, explicit: bool) -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
@@ -761,33 +734,30 @@ fn local_action_link_and_patch_lineage() -> TestResult {
             .map(raw_artifact)
             .collect::<Result<Vec<_>, _>>()?;
         let cell = open_scoped_file(&path, &docs)?;
-        let actor = LocalActor::new("reader", vec!["member".into()]);
-        let invoke = |action: &str, input| {
+        let (actor, rerr) = (
+            LocalActor::new("reader", vec!["member".into()]),
+            |e: Refusal| refusal_err(&e),
+        );
+        let invoke = |act: &str, inp| {
+            let body = json!({"input":inp,"idempotencyKey":act}).to_string();
             cell.call_action(
                 &action_query(None),
                 Some(&actor),
-                &format!("demo.{action}"),
-                &json!({"input":input,"idempotencyKey":action}).to_string(),
+                &format!("demo.{act}"),
+                &body,
             )
         };
         invoke(
             "seed",
             json!({"item_id":"person","active":true,"email":email}),
         )
-        .map_err(|e| refusal_err(&e))?;
+        .map_err(rerr)?;
         if case == "missing" {
-            NativeEngine::open(&path, norn_cell::StoreOptions::default())?.execute(
-                "DELETE FROM _norn_marking_snapshot WHERE id = 'person' AND is_current = 0",
-                &[],
-            )?;
+            let sql = "DELETE FROM _norn_marking_snapshot WHERE id = 'person' AND is_current = 0";
+            NativeEngine::open(&path, norn_cell::StoreOptions::default())?.execute(sql, &[])?;
         }
         let image = || -> Result<_, Box<dyn Error>> {
-            Ok(cell
-                .host
-                .cell()
-                .map_err(|e| refusal_err(&e))?
-                .store()
-                .image()?)
+            Ok(cell.host.cell().map_err(rerr)?.store().image()?)
         };
         let before = image()?;
         let link = || {
@@ -797,39 +767,33 @@ fn local_action_link_and_patch_lineage() -> TestResult {
             )
         };
         if !case.starts_with("public") {
-            let refusal = link().err().ok_or("classified link was accepted")?;
+            let r = link().err().ok_or("classified link was accepted")?;
             assert_eq!(
-                (refusal.status, refusal.code.as_str()),
+                (r.status, r.code.as_str()),
                 (422, "commit.classified_link_mutation"),
                 "{case}: {}",
-                refusal_err(&refusal)
+                refusal_err(&r)
             );
             assert_eq!(image()?, before, "{case}");
             continue;
         }
         let update = || invoke("patch", json!({"item_id":"person","active":false}));
         let mut receipts = Vec::new();
-        for (result, outcome) in [
+        for (res, outcome) in [
             (link(), ActionCallOutcome::Committed),
             (update(), ActionCallOutcome::Committed),
             (link(), ActionCallOutcome::Replayed),
             (update(), ActionCallOutcome::Replayed),
         ] {
-            let ActionAnswer::Receipt(receipt) = result.map_err(|e| refusal_err(&e))? else {
+            let ActionAnswer::Receipt(rc) = res.map_err(rerr)? else {
                 return Err("missing receipt".into());
             };
-            assert_eq!(receipt.outcome, outcome);
-            assert_eq!(receipt.receipt.receipt_hash.len(), 64);
-            receipts.push((
-                receipt.outcome,
-                receipt.object_id,
-                receipt.version,
-                receipt.receipt.commit_seq,
-            ));
+            assert_eq!((rc.outcome, rc.receipt.receipt_hash.len()), (outcome, 64));
+            receipts.push((rc.outcome, rc.object_id, rc.version, rc.receipt.commit_seq));
         }
         let view = cell
             .get_object(&scope_query(), Some(&actor), "demo.Item", "person")
-            .map_err(|e| refusal_err(&e))?;
+            .map_err(rerr)?;
         verify_restored_patch(&cell, dir.path(), email)?;
         public.push((serde_json::to_value(view)?, receipts));
     }
@@ -837,35 +801,28 @@ fn local_action_link_and_patch_lineage() -> TestResult {
     Ok(())
 }
 
-fn verify_restored_patch(cell: &LocalCell, directory: &std::path::Path, email: &str) -> TestResult {
+fn verify_restored_patch(cell: &LocalCell, dir: &std::path::Path, email: &str) -> TestResult {
     let held = cell.host.cell().map_err(|e| refusal_err(&e))?;
-    let restored_path = directory.join("restored.db");
-    norn_cell::CellStore::restore_proven_prefix_sync(
-        &directory.join("cell.db"),
-        &restored_path,
-        &directory.join("journal"),
-        None,
-        norn_cell::StoreOptions::default(),
-    )?;
-    let restored = norn_cell::CellStore::open(
-        &restored_path,
-        held.store().model().clone(),
-        norn_cell::StoreOptions::default(),
-    )?;
-    let reader = restored.read();
-    let marks = reader
+    let (dst, opts) = (dir.join("restored.db"), norn_cell::StoreOptions::default());
+    let (src, jrnl) = (dir.join("cell.db"), dir.join("journal"));
+    norn_cell::CellStore::restore_proven_prefix_sync(&src, &dst, &jrnl, None, opts)?;
+    let restored = norn_cell::CellStore::open(&dst, held.store().model().clone(), opts)?;
+    let rd = restored.read();
+    let marks = rd
         .effective_markings("main", "demo.Item", "person", Some(2))?
-        .ok_or("missing snapshot")?;
+        .ok_or("snap")?;
     assert_eq!(marks.get("active").map(Vec::len), Some(0));
     assert_eq!(marks.get("email"), Some(&vec!["pii.contact".to_owned()]));
-    let person = reader
-        .object("main", "demo.Item", "person")?
-        .ok_or("person")?;
-    let expected_email = RuntimeValue::String(email.to_owned());
-    let inactive = RuntimeValue::Bool(false);
-    assert_eq!(person.values.get("email"), Some(&expected_email));
-    assert_eq!(person.values.get("active"), Some(&inactive));
-    let links = reader.links("main", "demo.Item", "parent", "child")?;
+    let person = rd.object("main", "demo.Item", "person")?.ok_or("person")?;
+    assert_eq!(
+        person.values.get("email"),
+        Some(&RuntimeValue::String(email.to_owned()))
+    );
+    assert_eq!(
+        person.values.get("active"),
+        Some(&RuntimeValue::Bool(false))
+    );
+    let links = rd.links("main", "demo.Item", "parent", "child")?;
     assert_eq!(links.len(), 1);
     assert!(links.first().is_some_and(|link| link.target == "person"));
     Ok(())
@@ -878,21 +835,17 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
         "demo.SpecialItem.entity",
         "entity",
         "SpecialItem",
-        &json!({
-            "entityVersion":"2.0", "objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}
-        }),
+        &json!({"entityVersion":"2.0","objectType":{"name":"demo.SpecialItem","extends":"demo.Item","properties":[]}}),
     );
     special["dependencies"] = json!([{"artifactId":"demo.Item.entity","kind":"entity","version":"0.1.0","required":true}]);
-    let mut special_upsert = upsert.clone();
-    special_upsert["artifactId"] = json!("demo.special.upsert.action");
-    special_upsert["payload"]["actionId"] = json!("demo.special.upsert");
-    special_upsert["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
-    special_upsert["payload"]["effectProgram"]["entityArtifactId"] =
-        json!("demo.SpecialItem.entity");
-    special_upsert["payload"]["writes"] = json!([
-        { "change": "created", "entityKind": "demo.SpecialItem" },
-        { "change": "modified", "entityKind": "demo.SpecialItem" }
-    ]);
+    let mut sp_up = upsert.clone();
+    (sp_up["artifactId"], sp_up["payload"]["actionId"]) = (
+        json!("demo.special.upsert.action"),
+        json!("demo.special.upsert"),
+    );
+    sp_up["payload"]["effectProgram"]["objectKind"] = json!("demo.SpecialItem");
+    sp_up["payload"]["effectProgram"]["entityArtifactId"] = json!("demo.SpecialItem.entity");
+    sp_up["payload"]["writes"] = json!([{"change":"created","entityKind":"demo.SpecialItem"},{"change":"modified","entityKind":"demo.SpecialItem"}]);
     let base = read_rule(
         "visible",
         &["member"],
@@ -902,48 +855,45 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
     child.resource_type = ObjectTypeName("demo.SpecialItem".into());
     let policy =
         policy_artifact_json(&AccessIr::with_rules("demo.item.access", vec![base, child]))?;
-    let docs = [item, special, upsert, special_upsert, policy];
+    let docs = [item, special, upsert, sp_up, policy];
     let artifacts: Vec<_> = docs
         .iter()
         .cloned()
         .map(serde_json::from_value)
         .collect::<Result<_, _>>()?;
-    let warnings = norn_checker::check_entity_artifacts(
-        &artifacts,
-        &norn_checker::EntityArtifactSetContext {
-            registry: &BTreeSet::new(),
-            base: &[],
-            tenant: None,
-        },
+    let ctx = norn_checker::EntityArtifactSetContext {
+        registry: &BTreeSet::new(),
+        base: &[],
+        tenant: None,
+    };
+    assert!(
+        norn_checker::check_entity_artifacts(&artifacts, &ctx)
+            .iter()
+            .any(|d| {
+                d.code.as_str() == "artifact_set.access.subtype_read_intersection"
+                    && d.severity == norn_ir::DiagnosticSeverity::Warning
+                    && d.message.contains("demo.Item (reviewer)")
+            })
     );
-    assert!(warnings.iter().any(|d| d.code.as_str()
-        == "artifact_set.access.subtype_read_intersection"
-        && d.severity == norn_ir::DiagnosticSeverity::Warning
-        && d.message.contains("demo.Item (reviewer)")));
-    let cell = open_cell(&docs)?;
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
+    let (cell, member, scope) = (
+        open_cell(&docs)?,
+        LocalActor::new("m", vec!["member".into()]),
+        scope_query(),
+    );
     for (action, id, flag, tier) in [
         ("demo.special.upsert", "hidden", false, "subtype-secret"),
         ("demo.special.upsert", "shown", true, "subtype-visible"),
         ("demo.item.upsert", "base-hidden", false, "base-secret"),
     ] {
-        cell.call_action(
-            &action_query(None),
-            Some(&member),
-            action,
-            &json!({
-                "input":{"item_id":id, "tier":tier, "priority":1, "flag":flag}, "idempotencyKey":id
-            })
-            .to_string(),
-        )
-        .map_err(|error| refusal_err(&error))?;
+        let body = json!({"input":{"item_id":id,"tier":tier,"priority":1,"flag":flag},"idempotencyKey":id}).to_string();
+        cell.call_action(&action_query(None), Some(&member), action, &body)
+            .map_err(|e| refusal_err(&e))?;
     }
-    let scope = scope_query();
     for queried in ["demo.Item", "demo.SpecialItem"] {
         let hidden = cell
             .get_object(&scope, Some(&member), queried, "hidden")
             .err()
-            .ok_or("a subtype row must obey the base type's read policy")?;
+            .ok_or("subtype read policy")?;
         let absent = cell
             .get_object(&scope, Some(&member), queried, "absent")
             .err()
@@ -951,21 +901,17 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
         assert_eq!(
             serde_json::to_string(&hidden)?,
             serde_json::to_string(&absent)?,
-            "{queried}: denial must be indistinguishable from absence"
+            "{queried}"
         );
         let shown = cell
             .get_object(&scope, Some(&member), queried, "shown")
-            .map_err(|error| refusal_err(&error))?;
+            .map_err(|e| refusal_err(&e))?;
         assert!(serde_json::to_string(&shown)?.contains("subtype-visible"));
+        let params = crate::object_query::ObjectQueryParams::default();
         let page = serde_json::to_string(
             &cell
-                .query_objects(
-                    &scope,
-                    Some(&member),
-                    queried,
-                    &crate::object_query::ObjectQueryParams::default(),
-                )
-                .map_err(|error| refusal_err(&error))?,
+                .query_objects(&scope, Some(&member), queried, &params)
+                .map_err(|e| refusal_err(&e))?,
         )?;
         assert!(page.contains("subtype-visible"), "{queried}: {page}");
         for secret in ["subtype-secret", "base-secret"] {
@@ -979,12 +925,10 @@ fn subtype_rows_obey_every_declared_read_policy_in_their_lineage() -> TestResult
 fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResult {
     let (item, upsert) = flagged_item_documents()?;
     let mut count = upsert.clone();
-    count["artifactId"] = json!("demo.item.count.action");
-    count["payload"]["actionId"] = json!("demo.item.count");
+    (count["artifactId"], count["payload"]["actionId"]) =
+        (json!("demo.item.count.action"), json!("demo.item.count"));
     count["payload"]["sliceReadPolicy"] = json!("explicit_grant");
-    count["payload"]["aggregates"] = json!([
-        {"name":"rows", "objectType":"demo.Item", "filter":{"tier":"tier"}, "aggregate":{"kind":"count"}, "maxItems":10}
-    ]);
+    count["payload"]["aggregates"] = json!([{"name":"rows","objectType":"demo.Item","filter":{"tier":"tier"},"aggregate":{"kind":"count"},"maxItems":10}]);
     count["payload"]["preconditions"] = json!(["aggregates.rows == 2"]);
     let policy = policy_artifact_json(&AccessIr::with_rules(
         "demo.item.access",
@@ -997,18 +941,13 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
             read_rule("auditor", &["auditor"], None),
         ],
     ))?;
-    let cell = open_cell(&[item, upsert, count, policy])?;
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
+    let (cell, member) = (
+        open_cell(&[item, upsert, count, policy])?,
+        LocalActor::new("m", vec!["member".into()]),
+    );
     let invoke = |actor: &LocalActor, action: &str, id: &str, tier: &str, flag: bool, key: &str| {
-        cell.call_action(
-            &action_query(None),
-            Some(actor),
-            action,
-            &json!({
-                "input":{"item_id":id, "tier":tier, "priority":1, "flag":flag}, "idempotencyKey":key
-            })
-            .to_string(),
-        )
+        let body = json!({"input":{"item_id":id,"tier":tier,"priority":1,"flag":flag},"idempotencyKey":key}).to_string();
+        cell.call_action(&action_query(None), Some(actor), action, &body)
     };
     let seed = |id, flag, key| {
         invoke(&member, "demo.item.upsert", id, "gold", flag, key).map_err(|e| refusal_err(&e))
@@ -1031,7 +970,7 @@ fn aggregate_outcome_never_depends_on_rows_the_caller_cannot_read() -> TestResul
         documents.push(serde_json::to_string(&refusal)?);
     }
     assert!(documents.windows(2).all(|pair| pair.first() == pair.last()));
-    let auditor = LocalActor::new("a", vec!["member".to_owned(), "auditor".to_owned()]);
+    let auditor = LocalActor::new("a", vec!["member".into(), "auditor".into()]);
     count(&auditor, "gold", "count-full").map_err(|e| refusal_err(&e))?;
     Ok(())
 }
@@ -1049,23 +988,24 @@ fn role_read_documents(role: &str) -> Result<Vec<serde_json::Value>, Box<dyn Err
 
 #[test]
 fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("raced.sqlite");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("raced.sqlite");
     let initial = role_read_documents("member")?
         .iter()
         .map(raw_artifact)
         .collect::<Result<Vec<_>, _>>()?;
-    let first = open_scoped_file(&path, &initial)?;
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
+    let (first, member) = (
+        open_scoped_file(&path, &initial)?,
+        LocalActor::new("m", vec!["member".into()]),
+    );
     let upsert = |key: &str| {
-        json!({"input":{"item_id":key, "tier":"gold", "priority":5}, "idempotencyKey":key})
-            .to_string()
+        json!({"input":{"item_id":key,"tier":"gold","priority":5},"idempotencyKey":key}).to_string()
     };
     for (role, pinned) in [("manager", false), ("member", true)] {
         let racer = open_scoped_file(&path, &[])?;
         let expected = first
             .active_definitions_version()
-            .map_err(|error| refusal_err(&error))?
+            .map_err(|e| refusal_err(&e))?
             .ok_or("version")?;
         let next = expected.saturating_add(1);
         let body = json!({"artifacts": role_read_documents(role)?, "expectedVersion": expected})
@@ -1080,37 +1020,30 @@ fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResu
                 assert!(
                     applied.is_ok(),
                     "racing install: {:?}",
-                    applied.err().map(|error| refusal_err(&error))
+                    applied.err().map(|e| refusal_err(&e))
                 );
                 assert!(raced.refresh_policies().is_ok());
             }));
         });
-        let key = format!("raced-{role}");
+        let (key, aq) = (
+            format!("raced-{role}"),
+            action_query(pinned.then_some(next)),
+        );
         let refusal = first
-            .call_action(
-                &action_query(pinned.then_some(next)),
-                Some(&member),
-                "demo.item.upsert",
-                &upsert(&key),
-            )
+            .call_action(&aq, Some(&member), "demo.item.upsert", &upsert(&key))
             .err()
-            .ok_or("a call authorized under a superseded version must not commit")?;
+            .ok_or("stale")?;
         assert_eq!(refusal.code, "defs.stale", "{}", refusal_err(&refusal));
         assert_eq!(
             first
                 .active_definitions_version()
-                .map_err(|error| refusal_err(&error))?,
+                .map_err(|e| refusal_err(&e))?,
             Some(next)
         );
-        let answer = first
-            .call_action(
-                &action_query(pinned.then_some(next)),
-                Some(&member),
-                "demo.item.upsert",
-                &upsert(&key),
-            )
-            .map_err(|error| refusal_err(&error))?;
-        let ActionAnswer::Receipt(receipt) = answer else {
+        let ActionAnswer::Receipt(receipt) = first
+            .call_action(&aq, Some(&member), "demo.item.upsert", &upsert(&key))
+            .map_err(|e| refusal_err(&e))?
+        else {
             return Err("an ungated call commits".into());
         };
         assert_eq!(receipt.outcome, ActionCallOutcome::Committed);
@@ -1158,37 +1091,28 @@ fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
 #[test]
 fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
     let mut other = sample_action_json(None);
-    other["artifactId"] = json!("demo.item.other.action");
-    other["payload"]["actionId"] = json!("demo.item.other");
+    (other["artifactId"], other["payload"]["actionId"]) =
+        (json!("demo.item.other.action"), json!("demo.item.other"));
     let cell = open_cell(&[sample_entity_json(), sample_action_json(None), other])?;
     seed_approval_gate(&cell, "gate.item.upsert", "demo.item.upsert")?;
-    let member = LocalActor::new("m", vec!["member".to_owned()]);
-    let body = json!({
-        "input":{"item_id":"parked", "tier":"gold", "priority":5}, "idempotencyKey":"parked"
-    })
-    .to_string();
-    let parked = |cell: &LocalCell| -> Result<crate::approvals::PendingAction, Box<dyn Error>> {
-        match cell
-            .call_action(
-                &action_query(None),
-                Some(&member),
-                "demo.item.upsert",
-                &body,
-            )
-            .map_err(|error| refusal_err(&error))?
+    let (member, rerr) = (LocalActor::new("m", vec!["member".into()]), |e: Refusal| {
+        refusal_err(&e)
+    });
+    let body =
+        r#"{"input":{"item_id":"parked","tier":"gold","priority":5},"idempotencyKey":"parked"}"#;
+    let parked = |c: &LocalCell| -> Result<crate::approvals::PendingAction, Box<dyn Error>> {
+        match c
+            .call_action(&action_query(None), Some(&member), "demo.item.upsert", body)
+            .map_err(rerr)?
         {
-            ActionAnswer::Pending(pending) => Ok(pending),
+            ActionAnswer::Pending(p) => Ok(p),
             ActionAnswer::Receipt(_) => Err("a gated call parks".into()),
         }
     };
-    let before = cell
-        .active_definitions_version()
-        .map_err(|error| refusal_err(&error))?;
+    let before = cell.active_definitions_version().map_err(rerr)?;
     let first = parked(&cell)?;
     seed_approval_gate(&cell, "gate.item.other", "demo.item.other")?;
-    let after = cell
-        .active_definitions_version()
-        .map_err(|error| refusal_err(&error))?;
+    let after = cell.active_definitions_version().map_err(rerr)?;
     assert_ne!(
         before, after,
         "the unrelated install must change the version"
@@ -1208,107 +1132,100 @@ fn receipt_set() -> Result<Vec<Box<RawValue>>, Box<dyn Error>> {
 }
 
 struct AllowResults;
-
-impl norn_kernel::result_reconciliation::ResultAuthorizer for AllowResults {
-    fn authorize(
-        &self,
-        _request: &norn_kernel::result_reconciliation::ResultAuthzRequest<'_>,
-    ) -> Result<(), norn_kernel::result_reconciliation::ResultDenial> {
+mod rr {
+    pub(super) use norn_ir::function::{Digest, FunctionInvocation, FunctionReceipt};
+    pub(super) use norn_kernel::result_reconciliation::{
+        DispatchedCommand, InvalidReceipt, ReceiptValidator, ResultAuthorizer, ResultAuthzRequest,
+        ResultDenial,
+    };
+}
+impl rr::ResultAuthorizer for AllowResults {
+    fn authorize(&self, _: &rr::ResultAuthzRequest<'_>) -> Result<(), rr::ResultDenial> {
         Ok(())
     }
 }
-
-impl norn_kernel::result_reconciliation::ReceiptValidator for AllowResults {
+impl rr::ReceiptValidator for AllowResults {
     fn validate(
         &self,
-        _dispatched: &norn_kernel::result_reconciliation::DispatchedCommand,
-        _receipt: &norn_ir::function::FunctionReceipt,
-    ) -> Result<(), norn_kernel::result_reconciliation::InvalidReceipt> {
+        _: &rr::DispatchedCommand,
+        _: &rr::FunctionReceipt,
+    ) -> Result<(), rr::InvalidReceipt> {
         Ok(())
     }
 }
-
-fn dispatched_week(
-    tenant: &str,
-) -> Result<norn_kernel::result_reconciliation::DispatchedCommand, Box<dyn Error>> {
-    let invocation: norn_ir::function::FunctionInvocation = serde_json::from_value(
+fn dispatched_week(tenant: &str) -> Result<rr::DispatchedCommand, Box<dyn Error>> {
+    let inv: rr::FunctionInvocation = serde_json::from_value(
         json!({"tenant":tenant,"world":"main","authority":{"id":"svc.roster-solver","kind":"service"},"commandId":"week-1/solve","run":{"id":"week-1","generation":1},"manifest":RECEIPT_MANIFEST,"inputs":{"week":"week-1"},"blobs":{},"provenanceCommit":1,"dependency":{"facts":[],"predicates":[],"collections":[]},"freshness":"relevant_state","destination":null,"deadlineMillis":u64::MAX,"retry":{"maxAttempts":1,"maxCostUnits":1},"fencing":{"cancellationGeneration":0,"token":"fence-week-1"}}),
     )?;
-    Ok(norn_kernel::result_reconciliation::DispatchedCommand::pin(
-        invocation,
-        norn_ir::function::Digest::from_hex(&"7".repeat(64)),
+    Ok(rr::DispatchedCommand::pin(
+        inv,
+        rr::Digest::from_hex(&"7".repeat(64)),
     )?)
 }
-
-fn receipt_of(
-    d: &norn_kernel::result_reconciliation::DispatchedCommand,
-) -> Result<norn_ir::function::FunctionReceipt, Box<dyn Error>> {
-    let summary = RuntimeObject::from([(
+fn receipt_of(d: &rr::DispatchedCommand) -> Result<rr::FunctionReceipt, Box<dyn Error>> {
+    let sum = RuntimeObject::from([(
         "assignment".into(),
         RuntimeValue::String("S1:worker-a".into()),
     )]);
-    let digest = norn_ir::function::output_manifest_digest(&[], &summary)?;
+    let digest = norn_ir::function::output_manifest_digest(&[], &sum)?;
     Ok(serde_json::from_value(
-        json!({"commandId":d.invocation.command_id,"run":d.invocation.run,"attempt":1,"dispatch":d.dispatch,"manifest":d.invocation.manifest,"executionProfile":d.execution_profile,"inputIdentity":d.input_identity,"dependencyToken":d.dependency_token,"outcome":{"success":{"outputManifest":digest,"outputs":[],"summary":summary}},"provenance":{"executor":"pool.roster","placement":"pool/node-1","runtime":format!("sha256:{}", "5".repeat(64))},"resources":{"cpuMillis":1,"wallMillis":1,"peakMemoryBytes":0,"outputBytes":0,"fuel":null},"cache":{"miss":{}}}),
+        json!({"commandId":d.invocation.command_id,"run":d.invocation.run,"attempt":1,"dispatch":d.dispatch,"manifest":d.invocation.manifest,"executionProfile":d.execution_profile,"inputIdentity":d.input_identity,"dependencyToken":d.dependency_token,"outcome":{"success":{"outputManifest":digest,"outputs":[],"summary":sum}},"provenance":{"executor":"pool.roster","placement":"pool/node-1","runtime":format!("sha256:{}", "5".repeat(64))},"resources":{"cpuMillis":1,"wallMillis":1,"peakMemoryBytes":0,"outputBytes":0,"fuel":null},"cache":{"miss":{}}}),
     )?)
 }
-
 fn install_without_function_commands(path: &std::path::Path, set: &[Box<RawValue>]) -> TestResult {
-    let cell = open_scoped_file(path, &[])?;
+    let (cell, rerr) = (open_scoped_file(path, &[])?, |e: Refusal| refusal_err(&e));
     let active = cell
         .host
         .active_definitions()
-        .map_err(|err| refusal_err(&err))?
+        .map_err(rerr)?
         .ok_or("provisioned")?;
-    let tenant = super::decode_base_artifacts(set).map_err(|err| refusal_err(&err))?;
-    let admitted = crate::kernel_set::admit_over(
-        &active.canonical_set,
-        active.admission_receipt.as_deref(),
-        &tenant,
-    )
-    .map_err(|err| format!("{err:?}"))?;
-    let retained = crate::kernel_set::retained_artifacts(&admitted.canonical_set)?;
-    let projected = crate::kernel_set::kernel_model(&retained).map_err(|err| format!("{err:?}"))?;
-    let legacy = crate::action_admission::prepare_action_model(&projected)
-        .map_err(|err| refusal_err(&err))?;
+    let tenant = super::decode_base_artifacts(set).map_err(rerr)?;
+    let rec = active.admission_receipt.as_deref();
+    let adm = crate::kernel_set::admit_over(&active.canonical_set, rec, &tenant)
+        .map_err(|e| format!("{e:?}"))?;
+    let ret = crate::kernel_set::retained_artifacts(&adm.canonical_set)?;
+    let proj = crate::kernel_set::kernel_model(&ret).map_err(|e| format!("{e:?}"))?;
+    let legacy = crate::action_admission::prepare_action_model(&proj).map_err(rerr)?;
     assert!(!crate::action_admission::Serving::of(&legacy).function_commands);
     let input = norn_cell::InstalledDefinitionInput {
-        canonical_set: admitted.canonical_set,
+        canonical_set: adm.canonical_set,
         registry: Vec::new(),
-        receipt_sha256: admitted.receipt_sha256,
-        admission_receipt: Some(admitted.receipt),
+        receipt_sha256: adm.receipt_sha256,
+        admission_receipt: Some(adm.receipt),
         readmission: None,
         diff: json!({}),
         installed_at: active.installed_at.saturating_add(1),
         layout: None,
     };
-    let _installed = cell
-        .host
-        .cell()
-        .map_err(|err| refusal_err(&err))?
-        .install_definitions(legacy, input, Some(active.version))?;
+    let _inst =
+        cell.host
+            .cell()
+            .map_err(rerr)?
+            .install_definitions(legacy, input, Some(active.version))?;
     Ok(())
 }
 
 #[test]
 fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_receipt()
 -> TestResult {
-    use norn_kernel::CellHost as _;
+    use norn_cell::engine::NativeEngine;
+    use norn_cell::function_receipt::{FUNCTION_COMMAND_TYPE, FUNCTION_PAYLOAD_TYPE};
+    use norn_kernel::result_reconciliation::{CommandState, Completion, ResultChecks};
+    use norn_kernel::{
+        CellCommit, CellHost as _, Command, Effect, FactMutation, FactVersion, FactWrite,
+        IdempotencyKey,
+    };
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("cell.sqlite");
-    let set = receipt_set()?;
+    let (path, set) = (dir.path().join("cell.sqlite"), receipt_set()?);
     install_without_function_commands(&path, &set)?;
-    {
-        let reopened = open_scoped_file(&path, &set)?;
-        assert!(
-            reopened
-                .host
-                .serving()
-                .map_err(|err| refusal_err(&err))?
-                .function_commands
-        );
-    }
-    let engine = norn_cell::engine::NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
+    assert!(
+        open_scoped_file(&path, &set)?
+            .host
+            .serving()
+            .map_err(|e| refusal_err(&e))?
+            .function_commands
+    );
+    let engine = NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
     let active = norn_cell::CellStore::read_active_definitions(&engine)?.ok_or("installed")?;
     let retained = crate::kernel_set::retained_artifacts(&active.canonical_set)?;
     let model = crate::kernel_set::serving_model_installed(&retained, &active.model_hash)?;
@@ -1319,63 +1236,58 @@ fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_
     let RuntimeValue::Object(answer) = norn_ir::runtime::encode(&receipt)? else {
         return Err("a receipt encodes as an object".into());
     };
-    let mut cell = crate::host::ActionCell::<norn_cell::engine::NativeEngine>::new(
-        store,
-        tenant.as_str(),
-        move |_command| answer.clone(),
-    )?;
-    let state = norn_ir::runtime::encode(
-        &norn_kernel::result_reconciliation::CommandState::dispatched(&dispatched),
-    )?;
+    let mut cell =
+        crate::host::ActionCell::<NativeEngine>::new(store, tenant.as_str(), move |_| {
+            answer.clone()
+        })?;
+    let state = norn_ir::runtime::encode(&CommandState::dispatched(&dispatched))?;
     let invocation = norn_ir::runtime::encode(&dispatched.invocation)?;
-    let _enqueued = cell
-        .commit(norn_kernel::CellCommit {
-            writes: vec![norn_kernel::FactWrite {
-                key: FactKey::new(
-                    norn_cell::function_receipt::FUNCTION_COMMAND_TYPE,
-                    dispatched.invocation.command_id.as_str(),
-                ),
-                expected: norn_kernel::FactVersion::ABSENT,
-                mutation: norn_kernel::FactMutation::Put {
-                    values: RuntimeObject::from([("state".to_owned(), state)]),
-                },
-            }],
-            effects: vec![norn_kernel::Effect::Perform(norn_kernel::Command {
-                id: dispatched.command_id(),
-                generation: dispatched.generation(),
-                idempotency_key: norn_kernel::IdempotencyKey("week-1/solve/1".to_owned()),
-                freshness: dispatched.freshness().ok_or("freshness")?,
-                deadline: None,
-                payload: RuntimeObject::from([
-                    (
-                        "type".to_owned(),
-                        RuntimeValue::String(
-                            norn_cell::function_receipt::FUNCTION_PAYLOAD_TYPE.to_owned(),
-                        ),
-                    ),
-                    ("invocation".to_owned(), invocation),
-                ]),
-            })],
-            ..norn_kernel::CellCommit::empty()
+    let write = FactWrite {
+        key: FactKey::new(
+            FUNCTION_COMMAND_TYPE,
+            dispatched.invocation.command_id.as_str(),
+        ),
+        expected: FactVersion::ABSENT,
+        mutation: FactMutation::Put {
+            values: RuntimeObject::from([("state".into(), state)]),
+        },
+    };
+    let cmd = Command {
+        id: dispatched.command_id(),
+        generation: dispatched.generation(),
+        idempotency_key: IdempotencyKey("week-1/solve/1".into()),
+        freshness: dispatched.freshness().ok_or("freshness")?,
+        deadline: None,
+        payload: RuntimeObject::from([
+            (
+                "type".into(),
+                RuntimeValue::String(FUNCTION_PAYLOAD_TYPE.into()),
+            ),
+            ("invocation".into(), invocation),
+        ]),
+    };
+    let _enq = cell
+        .commit(CellCommit {
+            writes: vec![write],
+            effects: vec![Effect::Perform(cmd)],
+            ..CellCommit::empty()
         })
-        .map_err(|err| err.to_string())?;
+        .map_err(|e| e.to_string())?;
     assert!(cell.perform()?.is_some());
     let command = dispatched.command_id();
+    let comp = Completion {
+        receipt: &receipt,
+        command: &command,
+        generation: dispatched.generation(),
+        authenticated_executor: Some("pool.roster"),
+    };
+    let checks = ResultChecks {
+        authorizer: &AllowResults,
+        validator: &AllowResults,
+    };
     let digest = cell
-        .retain_function_receipt(
-            &dispatched,
-            &norn_kernel::result_reconciliation::Completion {
-                receipt: &receipt,
-                command: &command,
-                generation: dispatched.generation(),
-                authenticated_executor: Some("pool.roster"),
-            },
-            &norn_kernel::result_reconciliation::ResultChecks {
-                authorizer: &AllowResults,
-                validator: &AllowResults,
-            },
-        )
-        .map_err(|err| err.to_string())?;
+        .retain_function_receipt(&dispatched, &comp, &checks)
+        .map_err(|e| e.to_string())?;
     assert_eq!(digest, receipt.content_digest()?);
     Ok(())
 }
@@ -1462,23 +1374,25 @@ fn served_hashes(artifacts: &Result<Vec<norn_ir::ArtifactEnvelope>, String>) -> 
 
 #[test]
 fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestResult {
+    use crate::{action_admission as aa, kernel_set as ks};
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let golden_path = manifest.join("tests/serving_model_hashes.json");
     let rows = golden_rows(&manifest.join("../.."));
     let current: serde_json::Map<String, serde_json::Value> = rows
         .iter()
-        .map(|(name, artifacts)| (name.clone(), served_hashes(artifacts)))
+        .map(|(name, arts)| (name.clone(), served_hashes(arts)))
         .collect();
     if std::env::var("NORN_BLESS").as_deref() == Ok("1") {
-        let mut text = serde_json::to_string_pretty(&current)?;
-        text.push('\n');
-        std::fs::write(&golden_path, text)?;
+        std::fs::write(
+            &golden_path,
+            format!("{}\n", serde_json::to_string_pretty(&current)?),
+        )?;
         return Ok(());
     }
     let golden: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&std::fs::read_to_string(&golden_path)?)?;
     let mut receipt_rows = Vec::new();
-    let changed_inputs = [
+    let changed = [
         "registry/core/artifacts",
         "registry/packs/agreements/artifacts",
         "registry/packs/goals/artifacts",
@@ -1489,20 +1403,14 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
     ];
     for (name, artifacts) in &rows {
         let now = current.get(name).ok_or("current row")?;
-        if changed_inputs.contains(&name.as_str()) {
-            let artifacts = artifacts.as_ref().map_err(String::clone)?;
-            assert!(!crate::action_admission::accepts_function_receipts(
-                artifacts
-            ));
-            match crate::kernel_set::kernel_model(artifacts) {
+        if changed.contains(&name.as_str()) {
+            let arts = artifacts.as_ref().map_err(String::clone)?;
+            assert!(!aa::accepts_function_receipts(arts));
+            match ks::kernel_model(arts) {
                 Ok(kernel) => {
-                    let actions = crate::action_admission::prepare_action_model(&kernel)
-                        .map_err(|error| error.message)?;
-                    assert_eq!(
-                        *now,
-                        json!({ "model": actions.model_hash(), "ddl": actions.ddl_hash() }),
-                        "{name} must serve the action-only model"
-                    );
+                    let act = aa::prepare_action_model(&kernel).map_err(|e| e.message)?;
+                    let exp = json!({ "model": act.model_hash(), "ddl": act.ddl_hash() });
+                    assert_eq!(*now, exp, "{name} must serve the action-only model");
                 }
                 Err(_) => assert!(now.get("error").is_some(), "{name} must refuse"),
             }
@@ -1514,94 +1422,90 @@ fn only_sets_that_accept_function_receipts_change_their_served_model() -> TestRe
         let recorded = then.get("model").and_then(serde_json::Value::as_str);
         let accepts = artifacts
             .as_ref()
-            .is_ok_and(|set| crate::action_admission::accepts_function_receipts(set));
-        let has_mapping = artifacts.as_ref().is_ok_and(|set| {
-            set.iter()
-                .any(|env| env.kind() == norn_ir::ArtifactKind::Mapping)
-        });
-        let (Some(recorded), true, Ok(artifacts)) = (recorded, accepts || has_mapping, artifacts)
-        else {
+            .is_ok_and(|s| aa::accepts_function_receipts(s));
+        let has_map = artifacts
+            .as_ref()
+            .is_ok_and(|s| s.iter().any(|e| e.kind() == norn_ir::ArtifactKind::Mapping));
+        let (Some(rec), true, Ok(arts)) = (recorded, accepts || has_map, artifacts) else {
             assert_eq!(now, then, "{name} changed its served model");
             continue;
         };
-        let served = crate::kernel_set::serving_model(artifacts)?;
-        let serving = crate::action_admission::Serving::of(&served);
+        let served = ks::serving_model(arts)?;
+        let serving = aa::Serving::of(&served);
         if accepts {
             receipt_rows.push(name.as_str());
             assert!(serving.function_commands, "{name}");
         }
-        assert!(
-            !has_mapping || serving.serves_observed_tombstone(),
-            "{name}"
-        );
-        assert_ne!(served.model_hash(), recorded, "{name}");
-        let reopened = crate::kernel_set::serving_model_installed(artifacts, recorded)?;
-        assert_eq!(
-            json!({ "model": reopened.model_hash(), "ddl": reopened.ddl_hash() }),
-            *then,
-            "{name} must reopen under its recorded model"
-        );
+        assert!(!has_map || serving.serves_observed_tombstone(), "{name}");
+        assert_ne!(served.model_hash(), rec, "{name}");
+        let re = ks::serving_model_installed(arts, rec)?;
+        let exp = json!({ "model": re.model_hash(), "ddl": re.ddl_hash() });
+        assert_eq!(exp, *then, "{name} must reopen under its recorded model");
     }
-    assert!(
-        receipt_rows.contains(&"crates/norn-api/tests/function_receipt_set.json"),
-        "{receipt_rows:?}"
-    );
+    let exp = "crates/norn-api/tests/function_receipt_set.json";
+    assert!(receipt_rows.contains(&exp), "{receipt_rows:?}");
     assert!(golden.keys().all(|name| current.contains_key(name)));
     Ok(())
 }
 
 #[test]
 fn policy_enforces_resource_type_and_scope_dimensions_fail_closed() -> TestResult {
-    let actor = LocalActor::new("u1", vec!["editor".to_owned()]);
+    let actor = LocalActor::new("u1", vec!["editor".into()]);
     let role_only = vec![AccessCondition::Role(RoleCondition {
-        any_of: vec!["editor".to_owned()],
+        any_of: vec!["editor".into()],
     })];
     let scope = demo_scope_map();
     let mut spoofed = scope.clone();
-    spoofed.insert("tenantId".to_owned(), "t-spoofed".to_owned());
+    spoofed.insert("tenantId".into(), "t-spoofed".into());
     let mut wrong_type = base_rule(role_only.clone());
-    wrong_type.resource_type = ObjectTypeName("demo.Other".to_owned());
+    wrong_type.resource_type = ObjectTypeName("demo.Other".into());
     let mut tenant = base_rule(role_only);
     tenant.scope.dimensions.push(ScopeDimension::Tenant);
-    let (empty, target) = (RuntimeObject::new(), FactKey::new("demo.Item", "i-1"));
-    for (rule, pre_storage, scopes) in [
+    let (empty, tgt, cs) = (
+        RuntimeObject::new(),
+        FactKey::new("demo.Item", "i-1"),
+        demo_scope(),
+    );
+    for (rule, pre, scopes) in [
         (wrong_type, false, &[&scope][..]),
         (tenant, true, &[&scope, &spoofed]),
     ] {
         let (policy, action) = build_policy_from_rule(rule)?;
-        let cell_scope = demo_scope();
         with_actor(Some(&actor), || {
-            if pre_storage {
-                let op = Operation::CallAction("demo.item.upsert".to_owned());
-                let req = AccessRequest {
-                    scope: &cell_scope,
-                    actor: Some("u1"),
-                    operation: op,
-                };
-                assert!(policy.authorize(&req).is_err());
+            if pre {
+                let op = Operation::CallAction("demo.item.upsert".into());
+                assert!(
+                    policy
+                        .authorize(&AccessRequest {
+                            scope: &cs,
+                            actor: Some("u1"),
+                            operation: op
+                        })
+                        .is_err()
+                );
             }
             for s in scopes {
-                let req = ActionAuthzRequest {
+                let r = ActionAuthzRequest {
                     action: &action,
                     scope: s,
                     actor: "u1",
                     input: &empty,
-                    target: &target,
+                    target: &tgt,
                     target_values: None,
                 };
                 assert!(matches!(
-                    policy.action(&req),
+                    policy.action(&r),
                     Err(ActionDenial::Forbidden { .. })
                 ));
             }
         });
     }
-    for dimension in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
+    for dim in ["tenantId", "workspaceId", "businessUnitId", "unknown"] {
         let mut extra = scope.clone();
-        extra.insert(dimension.to_owned(), "foreign".to_owned());
-        assert!(super::access_eval::kernel_scope_matches_cell(&demo_scope(), &extra).is_err());
+        extra.insert(dim.into(), "foreign".into());
+        assert!(super::access_eval::kernel_scope_matches_cell(&cs, &extra).is_err());
     }
-    assert!(super::access_eval::kernel_scope_matches_cell(&demo_scope(), &scope).is_ok());
+    assert!(super::access_eval::kernel_scope_matches_cell(&cs, &scope).is_ok());
     Ok(())
 }
 
@@ -1680,6 +1584,105 @@ fn wave2_hub_ifc_precondition_clearance_and_action_governed_slices() -> TestResu
                 "{label}"
             );
         }
+    }
+    Ok(())
+}
+
+const REVEAL_LINK_EXTRA: &str = r#"[
+{"irVersion":"0.1","artifactId":"demo.attach_cleared.action","kind":"action","namespace":"demo","name":"Attach","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"demo.Item.entity","version":"0.1.0","kind":"entity","required":true},{"artifactId":"demo.item.access.policy","version":"0.1.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"demo.attach_cleared","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"demo.item.access.policy","version":"0.1.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"},"parent_id":{"type":"string"}},"required":["item_id","parent_id"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"}},"required":["item_id"]},"writes":[{"entityKind":"demo.Item","change":"modified"}],"slice":[{"name":"parent","objectType":"demo.Item","key":{"property":{"from":"input","property":"parent_id"}}}],"preconditions":["slice.parent.email != null"],"createLinks":[{"link":"parent","targetType":"demo.Item","targetIdField":"parent_id"}],"effectProgram":{"kind":"fire_transition","lifecycle":"status","transition":"attach","objectIdField":"item_id","objectKind":"demo.Item","entityArtifactId":"demo.Item.entity","entityArtifactVersion":"0.1.0","setFields":{"parent_id":"parent_id"}},"idempotent":true,"ledgered":true}},
+{"irVersion":"0.1","artifactId":"demo.item.access.policy","kind":"policy","namespace":"demo","name":"Access","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"demo.item.access","rules":[{"ruleId":"read_all","actions":["norn.read"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"call_attach","actions":["demo.attach_cleared"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}}]},{"ruleId":"reveal_contact","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.contact"]}}]}]}},
+{"irVersion":"0.1","artifactId":"demo.int.policy","kind":"policy","namespace":"demo","name":"IntPolicy","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"demo.int.policy","rules":[{"ruleId":"score_gate","actions":["demo.seed"],"resourceType":"demo.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["member"]}},{"resource":{"name":"score","op":"ge","value":0}}]}]}}
+]"#;
+
+#[test]
+fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() -> TestResult {
+    use crate::object_links::{ObjectLinkParams, get_object_links};
+    let mut docs = lineage_documents("public", false)?;
+    docs.pop();
+    if let Some(ent) = docs.first_mut() {
+        let props = ent
+            .pointer_mut("/payload/objectType/properties")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("props")?;
+        props.push(json!({"id":"score","type":{"kind":"integer"},"constraints":{"nullable":true}}));
+        props.push(json!({"id":"status","default":"open","type":{"kind":"enum","values":[{"value":"open"},{"value":"linked"}]}}));
+        ent["payload"]["objectType"]["lifecycles"] = json!([{"property":"status","initial":["open"],"terminal":["linked"],"transitions":[{"id":"attach","from":["open"],"to":"linked"}],"endings":[{"state":"linked","outcome":"completed"}]}]);
+    }
+    docs.extend(serde_json::from_str::<Vec<serde_json::Value>>(
+        REVEAL_LINK_EXTRA,
+    )?);
+    let (cell, sq, aq, rerr) = (
+        open_cell(&docs)?,
+        scope_query(),
+        action_query(None),
+        |e: Refusal| refusal_err(&e),
+    );
+    let cleared = LocalActor::new("lead", vec!["cleared".into(), "member".into()]);
+    let uncleared = LocalActor::new("staff", vec!["member".into()]);
+    for (id, em) in [
+        ("parent", "secret@example.test"),
+        ("child", "c@example.test"),
+    ] {
+        let b = json!({"input":{"item_id":id,"active":true,"email":em},"idempotencyKey":format!("seed-{id}")}).to_string();
+        cell.call_action(&aq, Some(&cleared), "demo.seed", &b)
+            .map_err(rerr)?;
+    }
+    let att = r#"{"input":{"item_id":"child","parent_id":"parent"},"idempotencyKey":"attach-1"}"#;
+    cell.call_action(&aq, Some(&cleared), "demo.attach_cleared", att)
+        .map_err(rerr)?;
+    let held = cell.host.cell().map_err(rerr)?;
+    let lm = held
+        .store()
+        .read()
+        .link_markings("main", "demo.Item", "parent", "child", "parent")?;
+    drop(held);
+    assert_eq!(lm, BTreeSet::from(["pii.contact".to_owned()]));
+    for (lbl, act, rev, links) in [
+        ("cleared", &cleared, true, 1_usize),
+        ("uncleared", &uncleared, false, 0),
+    ] {
+        let obj = cell
+            .get_object(&sq, Some(act), "demo.Item", "parent")
+            .map_err(rerr)?;
+        let raw = serde_json::to_value(obj)?;
+        let got = (
+            raw.pointer("/values/email"),
+            raw.pointer("/masked/email/revealable"),
+        );
+        assert_eq!(got, (Some(&json!("•••")), Some(&json!(rev))), "{lbl}");
+        let req = crate::privacy::NornRevealRequest {
+            property: "email".into(),
+            purpose: Some("audit".into()),
+            idempotency_key: format!("rev-{lbl}"),
+        };
+        let res = cell.reveal_object_property(&sq, Some(act), "demo.Item", "parent", &req);
+        if rev {
+            let out = res.map_err(rerr)?;
+            assert_eq!(out.value, RuntimeValue::from("secret@example.test"));
+            assert_eq!(out.receipt.markings, vec!["pii.contact".to_owned()]);
+        } else {
+            assert_eq!(res.err().ok_or("denied")?.status, 403, "{lbl}");
+        }
+        let (version, snap) = cell.prepare_read().map_err(rerr)?;
+        let acc = super::policy::LocalObjectAccess {
+            snapshot: Arc::clone(&snap),
+            host: &cell.host,
+            version,
+        };
+        let lp = ObjectLinkParams::default();
+        let page = super::policy::with_authority(Some(act), &cell.policies, &snap, || {
+            get_object_links(
+                &cell.host,
+                &sq,
+                Some(&act.user_id),
+                "demo.Item",
+                "child",
+                &lp,
+                &acc,
+            )
+        })
+        .map_err(rerr)?;
+        assert_eq!(page.items.len(), links, "{lbl}");
     }
     Ok(())
 }

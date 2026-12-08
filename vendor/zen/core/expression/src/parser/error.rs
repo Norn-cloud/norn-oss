@@ -7,4 +7,7 @@ pub enum ParserError {
 
     #[error("Incomplete parser output")]
     Incomplete,
+
+    #[error("Maximum parse depth exceeded")]
+    DepthExceeded,
 }

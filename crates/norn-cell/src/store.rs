@@ -100,46 +100,7 @@ fn source_field_markings(
     Ok(markings)
 }
 
-fn preflight_mask_policy_changes(previous: Option<&str>, candidate: &str) -> Result<(), CellError> {
-    let Some(previous) = previous else {
-        return Ok(());
-    };
-    let previous_artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_str(previous).map_err(CellError::Json)?;
-    let candidate_artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_str(candidate).map_err(CellError::Json)?;
-    let old = norn_checker::marking_catalog_from_artifacts(&previous_artifacts);
-    let new = norn_checker::marking_catalog_from_artifacts(&candidate_artifacts);
-    let mut reveal_indexes: Option<(RevealRuleIndex, RevealRuleIndex)> = None;
-    for (id, marking) in old {
-        let weakens = new
-            .get(&id)
-            .is_none_or(|candidate| marking.mask.weakened_by(&candidate.mask));
-        if weakens {
-            return Err(CellError::DefinitionMigrationRefused(format!(
-                "install removes or weakens mask policy for `{}`; declassify the exact fact versions instead",
-                id.as_str()
-            )));
-        }
-        if reveal_indexes.is_none() {
-            reveal_indexes = Some((
-                RevealRuleIndex::from_artifacts(&previous_artifacts)?,
-                RevealRuleIndex::from_artifacts(&candidate_artifacts)?,
-            ));
-        }
-        if let Some((before, after)) = &reveal_indexes
-            && let Some(rule) = after.first_widened(before, id.as_str())
-        {
-            return Err(CellError::DefinitionMigrationRefused(format!(
-                "install widens who may reveal `{}` (rule {rule}); reveal grants on a declared marking are never widened in place",
-                id.as_str()
-            )));
-        }
-    }
-    Ok(())
-}
-
-use crate::reveal_policy::RevealRuleIndex;
+use crate::reveal_policy::preflight_mask_policy_changes;
 
 fn preflight_source_marking_changes<E: SqlEngine>(
     engine: &E,
@@ -1867,6 +1828,7 @@ enum CommitOrigin<'a> {
     Host {
         settlement: Option<&'a ParkedSettlement>,
         auto_fence: bool,
+        link_context: crate::link_lineage::HostLinkContext<'a>,
     },
     Current,
     Provisioning(&'a str, &'a ProvisionIdentity<'a>),
@@ -2689,15 +2651,28 @@ impl<E: SqlEngine> CellStore<E> {
         >,
         probe: &mut dyn FnMut(CommitPoint) -> Result<(), CellError>,
     ) -> Result<(T, CommitOutcome), GuardedError<X>> {
-        self.commit_guarded_submitted_with_fence(batch, submitted, settlement, false, guard, probe)
+        self.commit_guarded_submitted_with_fence(
+            batch,
+            submitted,
+            settlement,
+            false,
+            crate::link_lineage::HostLinkContext::default(),
+            guard,
+            probe,
+        )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal commit seam mirrors commit_guarded_submitted with fence and link context"
+    )]
     pub(crate) fn commit_guarded_submitted_with_fence<T: Default, X>(
         &mut self,
         batch: &CommitBatch,
         submitted: Option<&Value>,
         settlement: Option<&ParkedSettlement>,
         auto_fence: bool,
+        link_context: crate::link_lineage::HostLinkContext<'_>,
         guard: impl FnOnce(
             &StoreReader<'_, E>,
         ) -> Result<
@@ -2716,6 +2691,7 @@ impl<E: SqlEngine> CellStore<E> {
         let origin = CommitOrigin::Host {
             settlement,
             auto_fence,
+            link_context,
         };
         self.commit_guarded_inner(batch, None, submitted, origin, guard, probe)
     }
@@ -3252,6 +3228,18 @@ impl<E: SqlEngine> CellStore<E> {
                 let _pinned = crate::mapping_bundle::PinnedPlans::open(&self.mapping_plans);
                 guard(&reader).map_err(GuardedError::Guard)?
             };
+            let traversed_link_markings = match origin {
+                CommitOrigin::Host { link_context, .. } => {
+                    crate::link_lineage::traversed_link_markings(
+                        &reader,
+                        effective_batch.world.as_str(),
+                        link_context.link_reads,
+                    )?
+                }
+                CommitOrigin::Current
+                | CommitOrigin::Provisioning(..)
+                | CommitOrigin::Retained(_) => BTreeSet::new(),
+            };
             let legacy_dispute_resolution = matches!(origin, CommitOrigin::Retained(r) if r.storage_version.unwrap_or(1) < crate::link_claim_frontier::FRONTIER_STORAGE_VERSION);
             let consumed_input = export_journal::consumed_input_for_commit(&reader, effective_batch, legacy_dispute_resolution)?;
             let commit_seq = reader.next_commit_seq()?;
@@ -3272,6 +3260,15 @@ impl<E: SqlEngine> CellStore<E> {
                 .with_legacy_outbox(legacy_outbox)
                 .with_legacy_dispute_resolution(legacy_dispute_resolution);
             writer.mapping_plans = Some(&self.mapping_plans);
+            writer.link_context = crate::link_lineage::WriterLinkContext {
+                cleared_markings: match origin {
+                    CommitOrigin::Host { link_context, .. } => link_context.cleared_markings,
+                    CommitOrigin::Current
+                    | CommitOrigin::Provisioning(..)
+                    | CommitOrigin::Retained(_) => None,
+                },
+                extra_read_markings: traversed_link_markings,
+            };
 
             let install_record = if let (Some(install), Some(mut record)) =
                 (installation.as_ref(), install_record)

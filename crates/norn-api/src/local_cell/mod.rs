@@ -634,6 +634,38 @@ impl LocalCell {
         })
     }
 
+    /// Reveal one marked property of a visible object (`POST /v1/objects/{type}/{id}/reveal`).
+    ///
+    /// # Errors
+    /// Scope, authorization, invalid-request, not-found, conflict, or host refusal.
+    pub fn reveal_object_property(
+        &self,
+        scope: &ScopeQuery,
+        actor: Option<&LocalActor>,
+        object_type: &str,
+        id: &str,
+        request: &crate::privacy::NornRevealRequest,
+    ) -> Result<crate::privacy::NornRevealed, Refusal> {
+        self.admit_read(scope, actor)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        with_authority(actor, &self.policies, &snapshot, || {
+            crate::privacy::reveal(
+                &self.host,
+                scope,
+                actor_id,
+                (object_type, id),
+                request,
+                &LocalObjectAccess {
+                    snapshot: Arc::clone(&snapshot),
+                    host: &self.host,
+                    version,
+                },
+            )
+        })
+    }
+
     fn admit_read(&self, scope: &ScopeQuery, actor: Option<&LocalActor>) -> Result<(), Refusal> {
         if actor.is_none_or(|caller| !caller.is_valid()) {
             #[cfg(feature = "scenario-harness")]

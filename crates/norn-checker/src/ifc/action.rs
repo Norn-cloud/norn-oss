@@ -317,7 +317,7 @@ impl ActionAnalysis<'_> {
             self.public_sink(pointer, "Outbound action command");
         }
         if self.action.quantity_effect.is_some() {
-            self.public_sink("/payload/quantityEffect".into(), "Quantity effect");
+            self.local_pc_sink("/payload/quantityEffect".into(), "Quantity effect");
         }
         if self.action.synchronous_rule.is_some() {
             self.public_sink(
@@ -334,8 +334,14 @@ impl ActionAnalysis<'_> {
                 })
             )
         {
-            self.public_sink("/payload/createLinks".into(), "Link mutation");
+            self.local_pc_sink("/payload/createLinks".into(), "Link mutation");
         }
+    }
+
+    fn local_pc_sink(&mut self, pointer: String, description: &'static str) {
+        self.flow.local_pc_edge(PC, &pointer);
+        self.flow
+            .sink(pointer, ClassificationLabel::default(), description);
     }
 
     fn public_sink(&mut self, pointer: String, description: &'static str) {

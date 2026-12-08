@@ -170,7 +170,13 @@ impl DefinitionCompiler<'_> {
             },
             &mut called_deps,
         )?;
-        let all_deps = self.collect_decision_deps(checker, &members, &artifact_id, called_deps)?;
+        let all_deps = self.collect_decision_deps(
+            checker,
+            &members,
+            &artifact_id,
+            (&input_schema, &output_schema),
+            called_deps,
+        )?;
         let payload = self.build_decision_payload(
             checker,
             expansion,
@@ -213,6 +219,7 @@ impl DefinitionCompiler<'_> {
         checker: &mut Checker,
         members: &Members,
         self_artifact_id: &str,
+        schemas: (&ObjectSchema, &ObjectSchema),
         called_deps: Vec<DependencyPin>,
     ) -> Result<Vec<DependencyPin>, CompileError> {
         let mut all_deps = Vec::new();
@@ -224,7 +231,7 @@ impl DefinitionCompiler<'_> {
         for dep in called_deps {
             push_pin_if_absent(&mut all_deps, Some(self_artifact_id), dep);
         }
-        self.append_decision_auto_deps(checker, members, self_artifact_id, &mut all_deps)?;
+        self.append_decision_auto_deps(checker, members, self_artifact_id, schemas, &mut all_deps)?;
         Ok(all_deps)
     }
 

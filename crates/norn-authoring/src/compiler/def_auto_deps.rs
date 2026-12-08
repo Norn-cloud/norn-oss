@@ -17,32 +17,73 @@ use super::def_helpers::{
 use super::schema::{NullableMode, ProjectedProperty};
 use super::types::{CompileError, DependencyPin, is_string_literal_like, push_pin_if_absent};
 use super::value_schema::{ExpansionBudget, ObjectSchema, ValueSchema};
-use super::value_types::PropertyType;
+use super::value_types::{DecimalType, PropertyType};
 
 const CORE_UNITS_ARTIFACT_ID: &str = "core.units";
 const CORE_UNITS_VERSION: &str = "1.0.0";
+
+/// Context needed to infer acyclic auto-dependencies for an action artifact.
+pub(crate) struct ActionAutoDeps<'a> {
+    pub(crate) self_artifact_id: &'a str,
+    pub(crate) owner_entity: Option<(&'a str, &'a str)>,
+    pub(crate) access_value: Option<&'a Value>,
+    pub(crate) input_schema: &'a ObjectSchema,
+    pub(crate) output_schema: &'a ObjectSchema,
+}
+
+fn decimal_uses_ucum(dec: &DecimalType) -> bool {
+    dec.denomination
+        .unit
+        .as_ref()
+        .is_some_and(|u| u.system == "ucum")
+        || dec
+            .denomination
+            .per_unit
+            .as_ref()
+            .is_some_and(|u| u.system == "ucum")
+}
 
 /// Returns `true` when any projected property uses a UCUM `unit` or `perUnit`.
 #[must_use]
 pub(crate) fn projected_uses_ucum(projected: &[ProjectedProperty]) -> bool {
     projected.iter().any(|prop| {
         if let PropertyType::Decimal(dec) = &prop.projection.prop_type {
-            dec.denomination
-                .unit
-                .as_ref()
-                .is_some_and(|u| u.system == "ucum")
-                || dec
-                    .denomination
-                    .per_unit
-                    .as_ref()
-                    .is_some_and(|u| u.system == "ucum")
+            decimal_uses_ucum(dec)
         } else {
             false
         }
     })
 }
 
-fn core_units_pin() -> DependencyPin {
+/// Returns `true` when `schema` or any nested member uses a UCUM `unit` or `perUnit`.
+#[must_use]
+pub(crate) fn value_schema_uses_ucum(schema: &ValueSchema) -> bool {
+    match schema {
+        ValueSchema::Number {
+            norn_type: Some(dec),
+            ..
+        } => decimal_uses_ucum(dec),
+        ValueSchema::Nullable(inner) => value_schema_uses_ucum(inner),
+        ValueSchema::Array { items, .. } => value_schema_uses_ucum(items),
+        ValueSchema::Object(obj) => object_schema_uses_ucum(obj),
+        ValueSchema::String { .. }
+        | ValueSchema::Integer { .. }
+        | ValueSchema::Number {
+            norn_type: None, ..
+        }
+        | ValueSchema::Boolean { .. }
+        | ValueSchema::Null { .. }
+        | ValueSchema::JsonValue { .. } => false,
+    }
+}
+
+/// Returns `true` when any property of `schema` uses a UCUM `unit` or `perUnit`.
+#[must_use]
+pub(crate) fn object_schema_uses_ucum(schema: &ObjectSchema) -> bool {
+    schema.properties.values().any(value_schema_uses_ucum)
+}
+
+pub(crate) fn core_units_pin() -> DependencyPin {
     DependencyPin {
         artifact_id: CORE_UNITS_ARTIFACT_ID.to_owned(),
         version: CORE_UNITS_VERSION.to_owned(),
@@ -214,12 +255,13 @@ impl DefinitionCompiler<'_> {
         Ok(())
     }
 
-    /// Appends auto-inferred pins from `triggers[].type` and `slice[].type` for a decision.
+    /// Appends auto-inferred pins from `triggers[].type`, `slice[].type`, and UCUM schemas for a decision.
     pub(crate) fn append_decision_auto_deps(
         &self,
         checker: &mut Checker,
         members: &Members,
         self_artifact_id: &str,
+        schemas: (&ObjectSchema, &ObjectSchema),
         deps: &mut Vec<DependencyPin>,
     ) -> Result<(), CompileError> {
         if let Some(trig_node) = members.get("triggers") {
@@ -232,21 +274,24 @@ impl DefinitionCompiler<'_> {
                 }
             }
         }
-        self.append_slice_auto_deps(checker, members, self_artifact_id, deps)
+        self.append_slice_auto_deps(checker, members, self_artifact_id, deps)?;
+        if object_schema_uses_ucum(schemas.0) || object_schema_uses_ucum(schemas.1) {
+            push_pin_if_absent(deps, Some(self_artifact_id), core_units_pin());
+        }
+        Ok(())
     }
 
     /// Appends auto-inferred pins for an action (`slice`, `writes`, `effect`,
-    /// `createLinks`, `compensation`, `access`).
+    /// `createLinks`, `compensation`, `access`, UCUM schemas).
     pub(crate) fn append_action_auto_deps(
         &self,
         checker: &mut Checker,
         members: &Members,
-        self_artifact_id: &str,
-        owner_entity: Option<(&str, &str)>,
-        access_value: Option<&Value>,
+        ctx: &ActionAutoDeps<'_>,
         deps: &mut Vec<DependencyPin>,
     ) -> Result<(), CompileError> {
-        if let Some((owner_name, owner_version)) = owner_entity {
+        let self_artifact_id = ctx.self_artifact_id;
+        if let Some((owner_name, owner_version)) = ctx.owner_entity {
             push_pin_if_absent(
                 deps,
                 Some(self_artifact_id),
@@ -298,7 +343,7 @@ impl DefinitionCompiler<'_> {
         {
             push_pin_if_absent(deps, Some(self_artifact_id), pin);
         }
-        if let Some(acc) = access_value
+        if let Some(acc) = ctx.access_value
             && let (Some(aid), Some(ver)) = (
                 acc.get("artifactId").and_then(Value::as_str),
                 acc.get("version").and_then(Value::as_str),
@@ -313,6 +358,9 @@ impl DefinitionCompiler<'_> {
                     kind: Some("policy".to_owned()),
                 },
             );
+        }
+        if object_schema_uses_ucum(ctx.input_schema) || object_schema_uses_ucum(ctx.output_schema) {
+            push_pin_if_absent(deps, Some(self_artifact_id), core_units_pin());
         }
         Ok(())
     }

@@ -3,18 +3,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_datalog::graph::Budget;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, DiagnosticSeverity, EntityRoot, PropertyTypeName,
     ResourceLimitProfile,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::{EntityArtifactSetContext, TenantLayer, check_artifact_set_with_receipt};
 
 use super::{
-    ApprovedContract, Challenge, ChallengeError, DefinitionSource, RetainedLayer, RetainedLayers,
-    exact_artifact_digest, induction, preflight_goal_bytes, translation,
+    ApprovedContract, Challenge, ChallengeError, DefinitionSource, GENERATOR_PROFILE,
+    RetainedLayer, RetainedLayers, admit_with_authority, exact_artifact_digest, finish_challenge,
+    induction, preflight_goal_bytes, translation,
 };
 
 /// Maximum goal budget for read-only law-scoped explanations.
@@ -302,6 +304,140 @@ pub fn build_challenge_for_context(
         }
         Err(error) => Err(error),
     }
+}
+
+fn admit_summary_context(
+    source: &DefinitionSource,
+    registry: &BTreeSet<PropertyTypeName>,
+    tenant: Option<TenantLayer<'_>>,
+) -> Result<(String, Option<String>, BTreeSet<PropertyTypeName>), ChallengeError> {
+    let context = EntityArtifactSetContext {
+        registry,
+        base: &source.base,
+        tenant,
+    };
+    match admit_with_authority(source, &context, None) {
+        Ok(receipt) => Ok((receipt, None, registry.clone())),
+        Err(ChallengeError::MultiLayerBaseRequiresRetainedInput) => {
+            let retained = verify_stratified_base(&source.base, registry)?;
+            let retained_ctx = EntityArtifactSetContext {
+                registry: retained.registry(),
+                base: &source.base,
+                tenant,
+            };
+            let receipt = admit_with_authority(source, &retained_ctx, Some(&retained))?;
+            Ok((
+                receipt,
+                Some(retained.exact_digest().to_owned()),
+                retained.registry().clone(),
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reconstruct a read-only candidate-scoped obligation [`Challenge`] for
+/// `source`, emitting goals only for candidate laws (with subject-relevant
+/// writers rather than the full base Cartesian product) and candidate entity
+/// lifecycles.
+///
+/// # Errors
+/// Returns [`ChallengeError`] if admission, stratification, closure, or goal
+/// budgets fail.
+pub fn build_summary_challenge_for_context(
+    source: &DefinitionSource,
+    registry: &BTreeSet<PropertyTypeName>,
+    tenant: Option<TenantLayer<'_>>,
+    semantics: &Value,
+    assumptions: &Value,
+    assurance: &Value,
+) -> Result<Challenge, ChallengeError> {
+    let (receipt, retained_digest, effective_registry) =
+        admit_summary_context(source, registry, tenant)?;
+    let candidate_laws: BTreeMap<String, String> = source
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Law)
+        .map(|law| exact_artifact_digest(law).map(|digest| (law.artifact_id.clone(), digest)))
+        .collect::<Result<_, _>>()?;
+    let candidate_types = candidate_object_types(&source.artifacts);
+    let pool: Vec<_> = source
+        .base
+        .iter()
+        .chain(&source.artifacts)
+        .cloned()
+        .collect();
+    let closure = source
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.kind() == ArtifactKind::Law)
+        .map(|law| {
+            crate::verification::conservative_closure(
+                law,
+                &pool,
+                &effective_registry,
+                Budget {
+                    max_nodes: 16_384,
+                    max_edges: 131_072,
+                    max_steps: 1_048_576,
+                },
+            )
+            .map_err(|_error| ChallengeError::Closure)
+        })
+        .transpose()?;
+    let writers = closure.as_ref().map_or_default(|c| c.writers.clone());
+    let boundaries = closure
+        .as_ref()
+        .map_or_default(|c| c.open_boundaries.clone());
+    let induction = induction::build_summary(
+        &pool,
+        &candidate_laws,
+        &writers,
+        &boundaries,
+        &effective_registry,
+        &candidate_types,
+    )?;
+    let body = json!({
+        "generator": GENERATOR_PROFILE,
+        "admissionReceipt": receipt,
+        "retainedLayers": retained_digest,
+        "exactSourceDigest": source.exact_digest(),
+        "closure": closure.as_ref().map(|c| &c.content_digests),
+        "writers": writers.iter().map(crate::verification::LawWriter::to_json).collect::<Vec<_>>(),
+        "openBoundaries": boundaries,
+        "semantics": semantics,
+        "assumptions": assumptions,
+        "assurance": assurance,
+        "inductionRules": induction::rules(),
+        "lawStatements": induction.laws,
+        "writerStatements": induction.writers,
+        "obligations": induction.goals,
+    });
+    finish_challenge(body, writers)
+}
+
+fn candidate_object_types(artifacts: &[ArtifactEnvelope]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for artifact in artifacts {
+        if artifact.kind() != ArtifactKind::Entity {
+            continue;
+        }
+        if let Decoded::Root(root) = decode_v2(artifact) {
+            match *root {
+                EntityRoot::V2(v2) => {
+                    names.insert(v2.object_type.name.as_str().to_owned());
+                }
+                EntityRoot::V2Extension(ext) => {
+                    names.insert(ext.object_type_extension.target.as_str().to_owned());
+                }
+                EntityRoot::V2Interface(_)
+                | EntityRoot::V2PropertyTypes(_)
+                | EntityRoot::V2Markings(_)
+                | EntityRoot::V1(_) => {}
+            }
+        }
+    }
+    names
 }
 
 /// Reconstruct and lower the admitted translation [`translation::Batch`] for

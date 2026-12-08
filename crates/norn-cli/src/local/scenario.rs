@@ -35,7 +35,7 @@ use super::scenario_assert::{
 };
 use super::scenario_parse::{load_scenario, parse_scenario};
 use super::scenario_schema::scenario_json_schema;
-use super::{BootFailure, boot_local_cell_with_seeds};
+use super::{BootFailure, boot_local_cell_with_seeds, collect_referenced_questions};
 
 /// Scenario input identity for diagnostics and cached outcomes.
 #[derive(Debug)]
@@ -549,14 +549,15 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
 
 fn run_scenario(scenario: &Scenario) -> Result<ScenarioOutcome, String> {
     let seed_targets = seed::collect_seed_targets(&scenario.steps);
+    let referenced_questions = collect_referenced_questions(&scenario.steps);
     let cell = boot_local_cell_with_seeds(
-        &scenario.org,
-        &scenario.env,
+        (&scenario.org, &scenario.env),
         scenario.clock_ms,
         &scenario.base_packs,
         scenario.pack.as_ref(),
         scenario.boundary_root.as_deref(),
         &seed_targets,
+        &referenced_questions,
     );
     run_started_scenario(scenario, cell)
 }

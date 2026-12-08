@@ -21,6 +21,7 @@ pub(crate) mod suggest;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -70,22 +71,100 @@ pub(crate) fn boot_local_cell(
     open_local_cell(org, env, clock_ms, db_path, &packs)
 }
 
+/// Collect question ids referenced by top-level or forked `question` steps.
+fn collect_referenced_questions(steps: &[scenario::ScenarioStep]) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let record = |question: &norn_ir::RuntimeValue, out: &mut BTreeSet<String>| {
+        if let Some(id) = question.as_str() {
+            out.insert(id.to_owned());
+        } else if let Some(obj) = question.as_object()
+            && let Some(id) = obj
+                .get("name")
+                .or_else(|| obj.get("id"))
+                .and_then(norn_ir::RuntimeValue::as_str)
+        {
+            out.insert(id.to_owned());
+        }
+    };
+    for step in steps {
+        match step {
+            scenario::ScenarioStep::Question(step) => record(&step.question, &mut ids),
+            scenario::ScenarioStep::Fork { steps: nested, .. } => {
+                for fork_step in nested {
+                    if let scenario::ForkStep::Question(step) = fork_step {
+                        record(&step.question, &mut ids);
+                    }
+                }
+            }
+            scenario::ScenarioStep::AdvanceClock { .. }
+            | scenario::ScenarioStep::Defs(_)
+            | scenario::ScenarioStep::Plan(_)
+            | scenario::ScenarioStep::Apply(_)
+            | scenario::ScenarioStep::Action(_)
+            | scenario::ScenarioStep::Seed(_)
+            | scenario::ScenarioStep::GetObject(_)
+            | scenario::ScenarioStep::ListObjects(_)
+            | scenario::ScenarioStep::RetainFunctionReceipt(_)
+            | scenario::ScenarioStep::Upload(_)
+            | scenario::ScenarioStep::Observation { .. }
+            | scenario::ScenarioStep::AssertQuarantine(_)
+            | scenario::ScenarioStep::AssertInvariant { .. } => {}
+        }
+    }
+    ids
+}
+
+fn has_question_id(set: &BTreeSet<String>, id: &str) -> bool {
+    set.contains(id)
+}
+
+fn scenario_questions_to_install<'a>(
+    loaded: &'a LoadedPacks,
+    referenced_questions: &BTreeSet<String>,
+) -> Vec<&'a norn_authoring::RetainedDefinitionDoc> {
+    let mut seen: BTreeSet<&str> = loaded.questions.iter().map(|q| q.id.as_str()).collect();
+    let mut out: Vec<&norn_authoring::RetainedDefinitionDoc> = loaded.questions.iter().collect();
+    for question in &loaded.standalone_questions {
+        if has_question_id(referenced_questions, &question.id) && seen.insert(question.id.as_str())
+        {
+            out.push(question);
+        }
+    }
+    out
+}
+
 /// Boot an isolated in-memory [`ScenarioCell`] with synthesized governed seed
 /// actions for any declarative `seed` scenario steps.
-pub(super) fn boot_local_cell_with_seeds(
-    org: &str,
-    env: &str,
+fn boot_local_cell_with_seeds(
+    scope: (&str, &str),
     clock_ms: Option<u64>,
     base_paths: &[PathBuf],
     app_pack: Option<&PackInput>,
     boundary_root: Option<&Path>,
     seed_targets: &[scenario::seed::SeedTargetKey],
+    referenced_questions: &BTreeSet<String>,
 ) -> Result<ScenarioCell, BootFailure> {
+    let (org, env) = scope;
     let loaded = load_boot_packs(org, env, base_paths, app_pack, boundary_root)?;
     let _stage = crate::cache::stage("scenario_setup");
     let start_ms = scenario_start_ms(clock_ms);
-    let snapshot = scenario_snapshot(org, env, start_ms, &loaded, seed_targets);
-    open_scenario_cell(org, env, start_ms, &loaded, seed_targets, snapshot.as_ref())
+    let snapshot = scenario_snapshot(
+        org,
+        env,
+        start_ms,
+        &loaded,
+        seed_targets,
+        referenced_questions,
+    );
+    open_scenario_cell(
+        org,
+        env,
+        start_ms,
+        &loaded,
+        seed_targets,
+        referenced_questions,
+        snapshot.as_ref(),
+    )
 }
 
 fn scenario_start_ms(clock_ms: Option<u64>) -> u64 {
@@ -98,6 +177,7 @@ fn scenario_snapshot(
     start_ms: u64,
     loaded: &LoadedPacks,
     seed_targets: &[scenario::seed::SeedTargetKey],
+    referenced_questions: &BTreeSet<String>,
 ) -> Option<crate::cache::SnapshotEntry> {
     use crate::cache::{self, SnapshotEntry, sha256_hex};
 
@@ -114,9 +194,8 @@ fn scenario_snapshot(
         .iter()
         .map(|raw| sha256_hex(raw.get().as_bytes()))
         .collect();
-    let question_hashes: Vec<_> = loaded
-        .questions
-        .iter()
+    let question_hashes: Vec<_> = scenario_questions_to_install(loaded, referenced_questions)
+        .into_iter()
         .map(|question| {
             (
                 question.id.as_str(),
@@ -151,6 +230,7 @@ fn open_scenario_cell(
     start_ms: u64,
     loaded: &LoadedPacks,
     seed_targets: &[scenario::seed::SeedTargetKey],
+    referenced_questions: &BTreeSet<String>,
     snapshot: Option<&crate::cache::SnapshotEntry>,
 ) -> Result<ScenarioCell, BootFailure> {
     let scope = local_scope(org, env);
@@ -188,7 +268,7 @@ fn open_scenario_cell(
     };
     let cell = ScenarioCell::open_in_memory(scope, start_ms, &packs)
         .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
-    for question in &loaded.questions {
+    for question in scenario_questions_to_install(loaded, referenced_questions) {
         cell.install_question(&question.id, &question.payload.to_string())
             .map_err(|refusal| BootFailure::Refused(format_refusal(&refusal)))?;
     }

@@ -23,6 +23,20 @@ impl proof::Solver for Z3AgreementSolver {
     }
 }
 
+const Z3_UNAVAILABLE_NOTE: &str = "z3 not found on PATH; ran Ring-0 pure-Rust proof discharge only";
+
+fn attach_z3_status(grades: &mut Option<Value>, available: bool) {
+    if let Some(Value::Object(map)) = grades {
+        map.insert("z3Available".to_owned(), Value::Bool(available));
+        if !available {
+            map.insert(
+                "z3Note".to_owned(),
+                Value::String(Z3_UNAVAILABLE_NOTE.to_owned()),
+            );
+        }
+    }
+}
+
 /// Load the `GRADE-1` sidecar and `LAW-HONESTY-1` entries for a `norn check`
 /// report, applying full context (`base`, `registry`, `tenant`), Ring-0 proof
 /// discharge, and optional external Z3 `--prove` upgrades.
@@ -32,9 +46,13 @@ pub(crate) fn load_grades_and_honesty(
     report_json: &str,
     prove: bool,
 ) -> (Option<Value>, Option<Vec<LawHonestyEntry>>) {
-    if !prove || !crate::verify::z3_available() {
-        let grades =
+    let has_z3 = prove && crate::verify::z3_available();
+    if !has_z3 {
+        let mut grades =
             crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
+        if prove {
+            attach_z3_status(&mut grades, false);
+        }
         let honesty = crate::explain_support::load_candidate_law_honesty_with_context(
             artifacts_json,
             context_json,
@@ -42,8 +60,9 @@ pub(crate) fn load_grades_and_honesty(
         return (grades, honesty);
     }
 
-    if let Some(pair) = load_with_z3(artifacts_json, context_json, report_json) {
-        return pair;
+    if let Some((mut grades, honesty)) = load_with_z3(artifacts_json, context_json, report_json) {
+        attach_z3_status(&mut grades, true);
+        return (grades, honesty);
     }
     let grades = crate::check_grades::load_with_context(artifacts_json, context_json, report_json);
     let honesty = crate::explain_support::load_candidate_law_honesty_with_context(

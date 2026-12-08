@@ -33,7 +33,7 @@ pub mod codes {
     pub const MISSING_UPPER_LIFECYCLE: &str = "ontology.lint.missing_upper_lifecycle";
     /// A declared manual lifecycle transition is never fired by any candidate action or rule.
     pub const UNWIRED_LIFECYCLE_TRANSITION: &str = "ontology.lint.unwired_lifecycle_transition";
-    /// A law without `settings` embeds a non-trivial numeric literal outside `{0, 1, -1, 100}`.
+    /// A law embeds a non-trivial numeric literal outside `{0, 1, -1, 100}`.
     pub const LAW_MAGIC_CONSTANT: &str = "ontology.lint.law_magic_constant";
 }
 
@@ -363,9 +363,6 @@ fn check_law_magic_constants(set: &LintSet<'_>, out: &mut Vec<Diagnostic>) {
         let Ok(law) = artifact.payload.to_json_value().decode::<norn_ir::LawIR>() else {
             continue;
         };
-        if !law.settings.is_empty() {
-            continue;
-        }
         let mut expressions: Vec<(String, &str)> = Vec::new();
         if let Some(cond) = &law.condition {
             expressions.push(("/payload/condition".to_owned(), cond.as_str()));

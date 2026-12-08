@@ -1059,6 +1059,17 @@ pub trait CellHost {
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         Ok(None)
     }
+    /// Classification markings persisted on the live link `key`. Returns
+    /// `Ok(None)` when the host does not track per-link markings.
+    ///
+    /// # Errors
+    /// A host storage error.
+    fn link_markings(
+        &self,
+        _key: &LinkKey,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+        Ok(None)
+    }
     /// **commit**: atomically consume the delivery, apply writes and links,
     /// append events, and enqueue effects after [`check_commit`] admits it.
     ///

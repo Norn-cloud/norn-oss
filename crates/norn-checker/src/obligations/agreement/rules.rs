@@ -298,9 +298,58 @@ impl Pool<'_> {
                 protection: RuleProtection::from_protected(self.protection.member(self.artifact)),
                 enforcement: RuleEnforcement::Enforced,
                 expressions: preconditions,
-                fields: Ok(BTreeMap::new()),
+                fields: Ok(input_schema_fields(payload.get("inputSchema"))),
             });
         }
+    }
+}
+
+fn input_schema_fields(schema: Option<&Value>) -> BTreeMap<String, Field> {
+    let Some(schema_obj) = schema.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let Some(properties) = schema_obj.get("properties").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let required: Option<BTreeSet<&str>> = schema_obj
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect());
+    let mut out = BTreeMap::new();
+    for (name, prop) in properties {
+        if let Some(req) = &required
+            && req.get(name.as_str()).is_none()
+        {
+            continue;
+        }
+        if let Some(field) = schema_property_field(prop) {
+            out.insert(name.clone(), field);
+        }
+    }
+    out
+}
+
+fn schema_property_field(prop: &Value) -> Option<Field> {
+    let obj = prop.as_object()?;
+    let ty = obj.get("type").and_then(Value::as_str)?;
+    if let Some(norn_type) = obj.get("nornType").and_then(Value::as_object) {
+        let kind = norn_type.get("kind").and_then(Value::as_str)?;
+        return match kind {
+            "decimal" => {
+                let scale = norn_type
+                    .get("scale")
+                    .and_then(Value::as_u64)
+                    .and_then(|s| u32::try_from(s).ok())?;
+                Some(Field::decimal(scale))
+            }
+            "integer" => Some(Field::integer()),
+            _ => None,
+        };
+    }
+    match ty {
+        "integer" => Some(Field::integer()),
+        "number" => Some(Field::decimal(0)),
+        _ => None,
     }
 }
 

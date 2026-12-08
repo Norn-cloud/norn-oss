@@ -287,9 +287,6 @@ pub(super) fn dispatch_http_request(
         return route_action(cell, req, action_seg);
     }
     if let Some(obj_rest) = req.path.strip_prefix("/v1/objects/") {
-        if req.method != "GET" {
-            return method_not_allowed("GET");
-        }
         return route_objects(cell, req, obj_rest);
     }
     synthetic_refusal(
@@ -310,6 +307,7 @@ fn dev_routes_catalog(org: &str, env: &str) -> Value {
         { "method": "GET", "path": format!("/v1/definitions?orgId={org}&environmentId={env}"), "description": "Read active definitions (alias: /v1/defs)" },
         { "method": "GET", "path": format!("/v1/objects/{{type}}?orgId={org}&environmentId={env}"), "description": "Query objects of a type" },
         { "method": "GET", "path": format!("/v1/objects/{{type}}/{{id}}?orgId={org}&environmentId={env}"), "description": "Fetch one object by id" },
+        { "method": "POST", "path": format!("/v1/objects/{{type}}/{{id}}/reveal?orgId={org}&environmentId={env}"), "description": "Reveal one marked property with an audited ledger receipt" },
         { "method": "POST", "path": format!("/v1/actions/{{actionId}}:call?orgId={org}&environmentId={env}"), "description": "Invoke a governed action" },
         { "method": "POST", "path": format!("{PLAN_PATH}?orgId={org}&environmentId={env}"), "description": "Plan a definitions update" },
         { "method": "POST", "path": format!("{APPLY_PATH}?orgId={org}&environmentId={env}"), "description": "Apply a definitions update" },
@@ -537,14 +535,17 @@ fn route_action(cell: &LocalCell, req: &HttpRequest, raw_segment: &str) -> HttpR
 }
 
 fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpResponse {
-    let (scope, query_map) = match extract_scope_and_query(cell, req) {
-        Ok(pair) => pair,
-        Err(err_response) => return err_response,
-    };
-    let actor = extract_actor(&req.headers);
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [raw_type] if !raw_type.is_empty() => {
+            if req.method != "GET" {
+                return method_not_allowed("GET");
+            }
+            let (scope, query_map) = match extract_scope_and_query(cell, req) {
+                Ok(pair) => pair,
+                Err(err_response) => return err_response,
+            };
+            let actor = extract_actor(&req.headers);
             let object_type = match percent_decode_path(raw_type) {
                 Ok(ty) => ty,
                 Err(err) => {
@@ -569,6 +570,14 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
             }
         }
         [raw_type, raw_id] if !raw_type.is_empty() && !raw_id.is_empty() => {
+            if req.method != "GET" {
+                return method_not_allowed("GET");
+            }
+            let (scope, _query_map) = match extract_scope_and_query(cell, req) {
+                Ok(pair) => pair,
+                Err(err_response) => return err_response,
+            };
+            let actor = extract_actor(&req.headers);
             let (object_type, id) =
                 match (percent_decode_path(raw_type), percent_decode_path(raw_id)) {
                     (Ok(ty), Ok(id)) => (ty, id),
@@ -587,13 +596,56 @@ fn route_objects(cell: &LocalCell, req: &HttpRequest, rest: &str) -> HttpRespons
                 }
             }
         }
+        [raw_type, raw_id, "reveal"] if !raw_type.is_empty() && !raw_id.is_empty() => {
+            route_object_reveal(cell, req, raw_type, raw_id)
+        }
         _ => synthetic_refusal(
             404,
             "route.not_found",
             "visibility",
             "unknown object route",
-            "expected /v1/objects/{type} or /v1/objects/{type}/{id}",
+            "expected /v1/objects/{type}, /v1/objects/{type}/{id}, or /v1/objects/{type}/{id}/reveal",
         ),
+    }
+}
+
+fn route_object_reveal(
+    cell: &LocalCell,
+    req: &HttpRequest,
+    raw_type: &str,
+    raw_id: &str,
+) -> HttpResponse {
+    if req.method != "POST" {
+        return method_not_allowed("POST");
+    }
+    let (scope, _query_map) = match extract_scope_and_query(cell, req) {
+        Ok(pair) => pair,
+        Err(err_response) => return err_response,
+    };
+    let actor = extract_actor(&req.headers);
+    let (object_type, id) = match (percent_decode_path(raw_type), percent_decode_path(raw_id)) {
+        (Ok(ty), Ok(id)) => (ty, id),
+        (Err(err), _) | (_, Err(err)) => {
+            return bad_request_with_hint(
+                "request.invalid",
+                &err,
+                "Percent-encode special characters in /v1/objects/{type}/{id}/reveal.",
+            );
+        }
+    };
+    let request: norn_api::privacy::NornRevealRequest = match serde_json::from_str(&req.body) {
+        Ok(request) => request,
+        Err(err) => {
+            return bad_request_with_hint(
+                "request.invalid",
+                &format!("the request body is not a reveal: {err}"),
+                "Send JSON body {\"property\":\"...\",\"idempotencyKey\":\"...\",\"purpose\":\"...\"}.",
+            );
+        }
+    };
+    match cell.reveal_object_property(&scope, actor.as_ref(), &object_type, &id, &request) {
+        Ok(revealed) => encoded_json_response(200, serde_json::to_string(&revealed)),
+        Err(refusal) => attach_bad_request_hint(refusal_response(&refusal), &scope_hint(cell)),
     }
 }
 

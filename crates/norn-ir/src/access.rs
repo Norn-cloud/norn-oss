@@ -48,15 +48,10 @@ pub fn decode_policy_reveal_rules(
     let crate::ArtifactPayload::Policy(policy) = &artifact.payload else {
         return Ok(Vec::new());
     };
-    let root = PolicyRoot::deserialize(
-        serde::de::IntoDeserializer::<serde::de::value::Error>::into_deserializer(
-            policy.to_json_value(),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
-    let PolicyRoot::Access(access) = root else {
+    if policy.access_version.is_absent() {
         return Ok(Vec::new());
-    };
+    }
+    let access: AccessIr = policy.to_json_value().decode()?;
     Ok(access
         .rules
         .into_iter()
@@ -76,15 +71,21 @@ pub fn decode_policy_reveal_rules(
 /// `artifact_id`. Each returned rule has `actions` narrowed to
 /// `[REVEAL_ACTION]`.
 ///
+/// Non-`AccessIR` policy forms are skipped cleanly so they never abort
+/// extraction of `norn.reveal` rules from other policies.
+///
 /// # Errors
-/// Returns `(artifact_id, error)` for the first `Policy` artifact whose
-/// payload fails to decode into [`PolicyRoot`].
+/// Returns `(artifact_id, error)` for the first `AccessIR` `Policy` artifact
+/// whose payload fails to decode into [`AccessIr`].
 pub fn extract_reveal_rules(
     artifacts: &[crate::ArtifactEnvelope],
 ) -> Result<Vec<(&str, AccessRule)>, (&str, String)> {
     let mut rules = Vec::new();
     for artifact in artifacts {
-        if artifact.kind() != crate::ArtifactKind::Policy {
+        let crate::ArtifactPayload::Policy(policy) = &artifact.payload else {
+            continue;
+        };
+        if policy.access_version.is_absent() {
             continue;
         }
         let policy_rules = decode_policy_reveal_rules(artifact)

@@ -10,6 +10,7 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::canonical::is_dotted_lower_id;
+use super::def_auto_deps::ActionAutoDeps;
 use super::def_fields::{MeasureSpec, append_measure_derives};
 use super::def_helpers::{DefinitionCompiler, LabelTarget, LoweredDef, Members, OBJECT_TYPES};
 use super::def_literals::{build_label_entries, build_labels_artifact};
@@ -140,9 +141,13 @@ impl DefinitionCompiler<'_> {
         self.append_action_auto_deps(
             checker,
             &members,
-            &self_artifact_id,
-            None,
-            access_for_deps.as_ref(),
+            &ActionAutoDeps {
+                self_artifact_id: &self_artifact_id,
+                owner_entity: None,
+                access_value: access_for_deps.as_ref(),
+                input_schema: &input_schema,
+                output_schema: &output_schema,
+            },
             &mut extra_deps,
         )?;
         let (env_deps, sync_rule) =

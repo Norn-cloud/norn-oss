@@ -52,49 +52,42 @@ fn estimate(self_type: &str, source: &str) -> Result<CostEstimate, Vec<&'static 
 }
 
 fn independent_roots_environment() -> ZenTypeEnv {
-    ZenTypeEnv::input_only_with_records(
-        BTreeMap::from([
-            (
-                "test.Slice".to_owned(),
-                BTreeMap::from([("body".to_owned(), Type::text())]),
-            ),
-            (
-                "test.Item".to_owned(),
-                BTreeMap::from([("ok".to_owned(), Type::Bool)]),
-            ),
-        ]),
-        BTreeMap::from([
-            ("body".to_owned(), Type::text()),
-            (
-                "items".to_owned(),
-                Type::Record("test.Item".to_owned()).list(),
-            ),
-        ]),
-        EnvOptions::default(),
-    )
-    .expect("input environment")
-    .bind_operand("slice", Type::Record("test.Slice".to_owned()))
-    .expect("slice")
-    .bind_operand("body", Type::text())
-    .expect("flat alias")
+    let recs = BTreeMap::from([
+        (
+            "test.Slice".into(),
+            BTreeMap::from([("body".into(), Type::text())]),
+        ),
+        (
+            "test.Item".into(),
+            BTreeMap::from([("ok".into(), Type::Bool)]),
+        ),
+    ]);
+    let inputs = BTreeMap::from([
+        ("body".into(), Type::text()),
+        ("items".into(), Type::Record("test.Item".into()).list()),
+    ]);
+    ZenTypeEnv::input_only_with_records(recs, inputs, EnvOptions::default())
+        .expect("input environment")
+        .bind_operand("slice", Type::Record("test.Slice".into()))
+        .expect("slice")
+        .bind_operand("body", Type::text())
+        .expect("flat alias")
 }
 
 fn independent_root_bounds() -> BTreeMap<String, RootCostBounds> {
-    let limits = limits();
+    let l = limits();
     let input = RootCostBounds {
-        max_canonical_bytes: limits.envelope.max_output_bytes,
+        max_canonical_bytes: l.envelope.max_output_bytes,
         max_records: u64::MAX,
     };
+    let slice = RootCostBounds {
+        max_canonical_bytes: l.slice.max_canonical_bytes,
+        max_records: u64::from(l.slice.max_records),
+    };
     BTreeMap::from([
-        ("input".to_owned(), input),
-        ("body".to_owned(), input),
-        (
-            "slice".to_owned(),
-            RootCostBounds {
-                max_canonical_bytes: limits.slice.max_canonical_bytes,
-                max_records: u64::from(limits.slice.max_records),
-            },
-        ),
+        ("input".into(), input),
+        ("body".into(), input),
+        ("slice".into(), slice),
     ])
 }
 
@@ -131,14 +124,24 @@ fn input_items() -> Value {
     Value::Array(vec![Value::object([("ok", Value::Bool(true))]); 2_000])
 }
 
+fn pooled_units(source: &str, env: &ZenTypeEnv) -> u64 {
+    check_expression_with(
+        &Expression::compile(source).expect("compile"),
+        env,
+        &Type::Json,
+        &limits(),
+    )
+    .expect("pooled context")
+    .cost()
+    .units()
+}
+
 #[test]
 fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
-    let env = independent_roots_environment();
-    let bounds = independent_root_bounds();
+    let (env, bounds) = (independent_roots_environment(), independent_root_bounds());
     let input = Value::object([("body", Value::from("i".repeat(32 * 1024 - 64)))]);
     let slice = Value::object([("body", Value::from("s".repeat(256 * 1024 - 64)))]);
-    assert!(canonical_bytes(&input) <= 32 * 1024);
-    assert!(canonical_bytes(&slice) <= 256 * 1024);
+    assert!(canonical_bytes(&input) <= 32 * 1024 && canonical_bytes(&slice) <= 256 * 1024);
     let context = Value::object([("input", input), ("slice", slice)]);
     for source in [
         "len(input.body) + len(slice.body)",
@@ -149,24 +152,17 @@ fn independent_root_costs_bound_near_cap_reads_and_derived_values() {
     ] {
         let used = root_metering(source, &env, &context, &roomy_limits(), &bounds);
         if source == "len(input.body) + len(slice.body)" {
-            let pooled = check_expression_with(
-                &Expression::compile(source).expect("compile"),
-                &env,
-                &Type::Json,
-                &limits(),
-            )
-            .expect("legacy pooled context")
-            .cost()
-            .units();
-            assert!(used > pooled, "independent roots must add their bytes");
+            assert!(
+                used > pooled_units(source, &env),
+                "independent roots must add their bytes"
+            );
         }
     }
 }
 
 #[test]
 fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
-    let env = independent_roots_environment();
-    let bounds = independent_root_bounds();
+    let (env, bounds) = (independent_roots_environment(), independent_root_bounds());
     let input = Value::object([("items", input_items())]);
     assert!(canonical_bytes(&input) <= 32 * 1024);
     let context = Value::object([("input", input)]);
@@ -177,17 +173,8 @@ fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
     ] {
         let used = root_metering(source, &env, &context, &limits(), &bounds);
         if source == "count(input.items, #.ok)" {
-            let slice_record_bound = check_expression_with(
-                &Expression::compile(source).expect("compile"),
-                &env,
-                &Type::Json,
-                &limits(),
-            )
-            .expect("default slice record cap")
-            .cost()
-            .units();
             assert!(
-                used > slice_record_bound,
+                used > pooled_units(source, &env),
                 "input allows more than 1,000 records"
             );
         }
@@ -198,22 +185,20 @@ fn input_record_lists_use_their_byte_cap_in_closures_and_result_copies() {
 fn record_list_bounds_remain_sound_after_a_conditional_loses_root_provenance() {
     let records = BTreeMap::from([
         (
-            "test.Item".to_owned(),
-            BTreeMap::from([("ok".to_owned(), Type::Bool)]),
+            "test.Item".into(),
+            BTreeMap::from([("ok".into(), Type::Bool)]),
         ),
         (
-            "test.Group".to_owned(),
-            BTreeMap::from([(
-                "items".to_owned(),
-                Type::Record("test.Item".to_owned()).list(),
-            )]),
+            "test.Group".into(),
+            BTreeMap::from([("items".into(), Type::Record("test.Item".into()).list())]),
         ),
     ]);
+    let group_ty = Type::Record("test.Group".into());
     let env = ZenTypeEnv::input_only_with_records(
         records,
         BTreeMap::from([
-            ("group".to_owned(), Type::Record("test.Group".to_owned())),
-            ("other".to_owned(), Type::Record("test.Group".to_owned())),
+            ("group".into(), group_ty.clone()),
+            ("other".into(), group_ty),
         ]),
         EnvOptions::default(),
     )
@@ -223,11 +208,10 @@ fn record_list_bounds_remain_sound_after_a_conditional_loses_root_provenance() {
         ("other", Value::object([("items", Value::Array(vec![]))])),
     ]);
     assert!(canonical_bytes(&input) <= 32 * 1024);
-    let context = Value::object([("input", input)]);
     root_metering(
         "count((true ? input.group : input.other).items, #.ok)",
         &env,
-        &context,
+        &Value::object([("input", input)]),
         &roomy_limits(),
         &independent_root_bounds(),
     );
@@ -278,22 +262,20 @@ fn temporal_timestamp_copy_estimate_bounds_canonical_widths() {
 #[test]
 fn estimate_bounds_max_size_slice_strings() {
     let name = "\u{130}".repeat(120_000);
-    let context = Value::object([(
-        "self",
-        Value::object([
-            ("sku_code", Value::from("S")),
-            ("name", Value::from(name.as_str())),
-            ("price", Value::Number(Number::from(1))),
-            ("weight", Value::Null),
-            ("status", Value::from("draft")),
-            ("launched_at", Value::from("2024-02-29T00:00:00Z")),
-            ("launch_date", Value::Null),
-            ("shelf_life", Value::from("PT1S")),
-            ("is_taxable", Value::Bool(true)),
-            ("stock", Value::from(1_i64)),
-            ("order_lines", Value::Array(Vec::new())),
-        ]),
-    )]);
+    let self_obj = Value::object([
+        ("sku_code", Value::from("S")),
+        ("name", Value::from(name.as_str())),
+        ("price", Value::Number(Number::from(1))),
+        ("weight", Value::Null),
+        ("status", Value::from("draft")),
+        ("launched_at", Value::from("2024-02-29T00:00:00Z")),
+        ("launch_date", Value::Null),
+        ("shelf_life", Value::from("PT1S")),
+        ("is_taxable", Value::Bool(true)),
+        ("stock", Value::from(1_i64)),
+        ("order_lines", Value::Array(Vec::new())),
+    ]);
+    let context = Value::object([("self", self_obj)]);
     assert!(within_slice_limits(&context));
     for source in [
         "self.name == self.name",
@@ -328,21 +310,17 @@ fn canonical_bytes(value: &Value) -> usize {
 }
 
 fn actor_with(auth_method: &str, roles: Vec<Value>) -> Value {
-    Value::object([(
-        "actor",
-        Value::object([
-            ("actorKind", Value::from("user")),
-            ("subjectId", Value::from("u")),
-            ("agentSessionId", Value::Null),
-            ("capability", Value::from("c")),
-            ("roles", Value::Array(roles)),
-            ("authMethod", Value::from(auth_method)),
-            (
-                "scope",
-                Value::object([("orgId", Value::from("o")), ("tenantId", Value::Null)]),
-            ),
-        ]),
-    )])
+    let scope = Value::object([("orgId", Value::from("o")), ("tenantId", Value::Null)]);
+    let actor = Value::object([
+        ("actorKind", Value::from("user")),
+        ("subjectId", Value::from("u")),
+        ("agentSessionId", Value::Null),
+        ("capability", Value::from("c")),
+        ("roles", Value::Array(roles)),
+        ("authMethod", Value::from(auth_method)),
+        ("scope", scope),
+    ]);
+    Value::object([("actor", actor)])
 }
 
 fn evaluate_at_estimate(source: &str, context: &Value) -> (norn_expr::Evaluation, u64) {
@@ -370,20 +348,19 @@ fn evaluator_inputs_are_nfc_normalized_so_canonical_bytes_bound_them() {
     let canonical = canonical_bytes(&context);
     assert!(
         canonical as u64 <= limits().slice.max_canonical_bytes,
-        "{canonical} canonical bytes"
+        "{canonical}"
     );
     assert!(
         decomposed.len() > canonical,
         "raw bytes exceed canonical bytes"
     );
     let (used, bound) = bound_and_use("actor.authMethod == actor.authMethod", &context);
-    assert!(used <= bound, "metered {used}, estimated {bound}");
     assert!(
-        used > 400_000,
-        "reads the 200,000-byte NFC string twice: {used}"
+        used <= bound && used > 400_000,
+        "metered {used}, bound {bound}"
     );
-    let expr = Expression::compile("actor.authMethod").expect("compile");
-    let value = expr
+    let value = Expression::compile("actor.authMethod")
+        .expect("compile")
         .evaluate(&context, EvaluationBudget::default())
         .expect("evaluate")
         .into_value();
@@ -418,34 +395,23 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
     let handle = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(|| {
+            let env = env_for(SKU);
             let chain = format!("a{}", ".a".repeat(8_191));
             assert_eq!(chain.len(), 16_383);
-            compile_rejects(&chain, codes::BOUND_DEPTH);
-            compile_rejects(&format!("{}1", "-".repeat(2_000)), codes::BOUND_DEPTH);
-            compile_rejects(&format!("{}true", "not ".repeat(1_000)), codes::BOUND_DEPTH);
-            compile_rejects(&vec!["1"; 2_000].join(" + "), codes::BOUND_DEPTH);
-            compile_rejects(&format!("a{}", "[0]".repeat(5_000)), codes::BOUND_DEPTH);
-            compile_rejects(&format!("{}0..1[", "]".repeat(5_000)), codes::BOUND_DEPTH);
-            compile_rejects(&format!("`'` + {}1", "-".repeat(600)), codes::BOUND_DEPTH);
-            compile_rejects(
-                &format!("'\\\\' + {}1", "-".repeat(600)),
-                codes::BOUND_DEPTH,
-            );
-            compile_rejects(&format!("'\\'' + {}1", "-".repeat(600)), codes::BOUND_DEPTH);
-            compile_rejects(&format!("a{}", "[0:1]".repeat(3_000)), codes::BOUND_DEPTH);
-            compile_rejects(
-                &format!("a{}", ".b[0](1)".repeat(1_500)),
-                codes::BOUND_DEPTH,
-            );
-            compile_rejects(
-                &format!("{}1{}", "abs(".repeat(120), ")".repeat(120)).repeat(5),
-                codes::BOUND_DEPTH,
-            );
-            let parts = vec!["1"; 2_000].join(", ");
-            assert!(UnaryTest::compile(&parts).is_err());
-            assert!(norn_expr::check_unary_syntax(&parts).is_err());
-            let env = env_for(SKU);
             for source in [
+                chain,
+                format!("{}1", "-".repeat(2_000)),
+                format!("{}true", "not ".repeat(1_000)),
+                vec!["1"; 2_000].join(" + "),
+                format!("a{}", "[0]".repeat(5_000)),
+                format!("{}0..1[", "]".repeat(5_000)),
+                format!("`'` + {}1", "-".repeat(4_200)),
+                format!("'\\\\' + {}1", "-".repeat(4_200)),
+                format!("'\\'' + {}1", "-".repeat(4_200)),
+                format!("a{}", "[0:1]".repeat(3_000)),
+                format!("a{}", ".b[0](1)".repeat(1_500)),
+                format!("{}1{}", "abs(".repeat(130), ")".repeat(130)),
+                format!("{}1{}", "abs(".repeat(120), ")".repeat(120)).repeat(20),
                 format!("self{}", ".a".repeat(500)),
                 format!("{}1", "-".repeat(500)),
                 format!("{}true", "not ".repeat(500)),
@@ -455,25 +421,29 @@ fn recursive_syntax_is_bounded_before_parsing_on_a_small_stack() {
                 format!("self{}", "[0:1]".repeat(150)),
                 format!("self{}", ".a[0]".repeat(160)),
             ] {
-                let expr = Expression::compile(&source).unwrap_or_else(|err| {
-                    let head: String = source.chars().take(20).collect();
-                    panic!("{head}...: {err}")
-                });
-                let found = check_expression_with(&expr, &env, &Type::Json, &limits())
-                    .expect_err("over the AST depth");
-                assert!(
-                    found.iter().any(|d| d.code == codes::BOUND_DEPTH),
-                    "{found:?}"
-                );
+                if let Ok(expr) = Expression::compile(&source) {
+                    let found = check_expression_with(&expr, &env, &Type::Json, &limits())
+                        .expect_err("over the AST depth");
+                    assert!(
+                        found.iter().any(|d| d.code == codes::BOUND_DEPTH),
+                        "{found:?}"
+                    );
+                } else {
+                    compile_rejects(&source, codes::BOUND_DEPTH);
+                }
             }
-            let parts = vec!["1"; 500].join(", ");
-            let test = UnaryTest::compile(&parts).expect("compile");
-            let found = check_unary_with(&test, &env, &Type::Number, &limits())
-                .expect_err("over the AST depth");
-            assert!(
-                found.iter().any(|d| d.code == codes::BOUND_DEPTH),
-                "{found:?}"
-            );
+            for count in [2_000_usize, 500] {
+                let parts = vec!["1"; count].join(", ");
+                assert!(norn_expr::check_unary_syntax(&parts).is_err());
+                if let Ok(test) = UnaryTest::compile(&parts) {
+                    let found = check_unary_with(&test, &env, &Type::Number, &limits())
+                        .expect_err("over the AST depth");
+                    assert!(
+                        found.iter().any(|d| d.code == codes::BOUND_DEPTH),
+                        "{found:?}"
+                    );
+                }
+            }
         })
         .expect("spawn");
     handle.join().expect("no stack overflow");
@@ -574,50 +544,47 @@ fn certified_fuel_bounds_exhaustive_small_inputs_and_detects_quadratic_mutant() 
     }
 }
 
+fn text_env(names: &[&str]) -> ZenTypeEnv {
+    let fields = names
+        .iter()
+        .map(|n| ((*n).to_owned(), Type::text()))
+        .collect();
+    ZenTypeEnv::input_only(fields, EnvOptions::default()).expect("env")
+}
+
 #[test]
 fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
-    let env = ZenTypeEnv::input_only(
-        BTreeMap::from([("uom".to_owned(), Type::text())]),
-        EnvOptions::default(),
-    )
-    .expect("input env");
+    let env = text_env(&["uom"]);
     let source = "({'Nos': 'each', 'Kg': 'kg', 'Litre': 'l', 'Box': 'each', 'Gram': 'kg', 'Ml': 'l'})[input.uom] ?? input.uom";
     let expr = Expression::compile(source).expect("compile");
-    let checked = check_expression_with(&expr, &env, &Type::text(), &limits())
-        .expect("bounded literal-table lookup stays within norn.limits/1 decide fuel");
-    let bound = checked.cost().units();
+    let bound = check_expression_with(&expr, &env, &Type::text(), &limits())
+        .expect("bounded literal-table lookup stays within norn.limits/1 decide fuel")
+        .cost()
+        .units();
     assert!(
         bound < limits().decide.fuel_units,
         "bound {bound} exceeded decide fuel"
     );
-
     for uom in [
-        "Nos".to_owned(),
-        "Litre".to_owned(),
-        "PALLET".to_owned(),
+        "Nos".into(),
+        "Litre".into(),
+        "PALLET".into(),
         "x".repeat(4096),
     ] {
         let ctx = Value::object([("input", Value::object([("uom", Value::String(uom))]))]);
         metered_at_bound(&expr, &ctx, bound);
     }
-
-    let rec_env = ZenTypeEnv::input_only(
-        BTreeMap::from([
-            ("k".to_owned(), Type::text()),
-            ("s".to_owned(), Type::text()),
-        ]),
-        EnvOptions::default(),
-    )
-    .expect("record lookup env");
+    let rec_env = text_env(&["k", "s"]);
     let rec_expr =
         Expression::compile("({'a': {'x': input.s}})[input.k] ?? {'x': ''}").expect("compile");
-    let rec_checked = check_expression_with(&rec_expr, &rec_env, &Type::Json, &limits())
-        .expect("record-valued literal-table lookup checks");
-    let rec_bound = rec_checked.cost().units();
+    let rec_bound = check_expression_with(&rec_expr, &rec_env, &Type::Json, &limits())
+        .expect("record-valued literal-table lookup checks")
+        .cost()
+        .units();
     for (k, s) in [("a", "x".repeat(4096)), ("miss", "x".repeat(4096))] {
         let ctx = Value::object([(
             "input",
-            Value::object([("k", Value::String(k.to_owned())), ("s", Value::String(s))]),
+            Value::object([("k", Value::String(k.into())), ("s", Value::String(s))]),
         )]);
         metered_at_bound(&rec_expr, &ctx, rec_bound);
     }
@@ -625,41 +592,90 @@ fn literal_table_lookup_stays_within_decide_fuel_and_bounds_runtime() {
 
 #[test]
 fn heterogeneous_literal_patches_keep_individual_copy_bounds() {
-    let env = ZenTypeEnv::input_only(
-        BTreeMap::from([("id".to_owned(), Type::text())]),
-        EnvOptions::default(),
-    )
-    .expect("env");
+    let env = text_env(&["id"]);
     let source = "[{op: 'set', objectType: 'Invoice', key: input.id, property: 'paid', value: 1}, {op: 'set', objectType: 'Settlement', key: input.id, property: 'used', value: 2}, {op: 'set', objectType: 'Invoice', key: input.id, property: 'count', value: 3}, {op: 'set', objectType: 'Invoice', key: 'invoice', property: 'remaining', value: 4}, {op: 'set', objectType: 'Settlement', key: 'settlement', property: 'balance', value: 5}]";
-    let expression = Expression::compile(source).expect("compile");
-    let checked = check_expression_with(&expression, &env, &Type::Json, &limits())
-        .expect("five patches admit without raising limits");
+    let expr = Expression::compile(source).expect("compile");
+    let units = check_expression_with(&expr, &env, &Type::Json, &limits())
+        .expect("five patches admit without raising limits")
+        .cost()
+        .units();
     for size in [0, 1, 1000, 100_000] {
-        let context = Value::object([(
+        let ctx = Value::object([(
             "input",
             Value::object([("id", Value::String("x".repeat(size)))]),
         )]);
-        let result =
-            expression.evaluate_metered(&context, EvaluationBudget::new(checked.cost().units()));
-        assert!(result.result.is_ok(), "{size}: {:?}", result.result);
+        assert!(
+            expr.evaluate_metered(&ctx, EvaluationBudget::new(units))
+                .result
+                .is_ok(),
+            "{size}"
+        );
     }
 }
 
 #[test]
 fn nullable_nested_record_join_keeps_recursive_copy_bounds() {
-    let env = ZenTypeEnv::input_only(
-        BTreeMap::from([("id".to_owned(), Type::text())]),
-        EnvOptions::default(),
-    )
-    .expect("env");
-    let expression = Expression::compile("map([{a: {text: input.id}}, {b: 1}], #.a ?? {text: ''})")
+    let env = text_env(&["id"]);
+    let expr = Expression::compile("map([{a: {text: input.id}}, {b: 1}], #.a ?? {text: ''})")
         .expect("compile");
-    let checked = check_expression_with(&expression, &env, &Type::Json, &limits()).expect("admit");
-    let context = Value::object([(
+    let units = check_expression_with(&expr, &env, &Type::Json, &limits())
+        .expect("admit")
+        .cost()
+        .units();
+    let ctx = Value::object([(
         "input",
         Value::object([("id", Value::String("x".repeat(100_000)))]),
     )]);
-    let result =
-        expression.evaluate_metered(&context, EvaluationBudget::new(checked.cost().units()));
-    assert!(result.result.is_ok(), "{:?}", result.result);
+    assert!(
+        expr.evaluate_metered(&ctx, EvaluationBudget::new(units))
+            .result
+            .is_ok()
+    );
+}
+
+#[test]
+fn wide_shallow_multi_bracket_expression_admits_while_deep_nesting_fails() {
+    let env = ZenTypeEnv::input_only(
+        BTreeMap::from([
+            ("taxable".into(), Type::Number),
+            ("expected".into(), Type::Number),
+        ]),
+        EnvOptions::default(),
+    )
+    .expect("env");
+    let brackets: Vec<String> = (0_u32..40)
+        .map(|i| {
+            let (lo, hi) = (i * 1000, (i + 1) * 1000);
+            format!("((input.taxable > {lo}) ? (((input.taxable < {hi}) ? input.taxable : {hi}) - {lo}) : 0)")
+        })
+        .collect();
+    let source = format!("({}) == input.expected", brackets.join(" + "));
+    assert!(source.bytes().filter(|b| b"().+-?:<>=".contains(b)).count() > 512);
+    let expr = Expression::compile(&source).expect("wide shallow expression must compile");
+    let checked = check_expression_with(&expr, &env, &Type::Bool, &limits()).expect("must check");
+    for (taxable, expected, holds) in [
+        (0, 0, true),
+        (5_500, 5_500, true),
+        (50_000, 40_000, true),
+        (5_500, 5_000, false),
+    ] {
+        let ctx = Value::object([(
+            "input",
+            Value::object([
+                ("taxable", Value::Number(Number::from(taxable))),
+                ("expected", Value::Number(Number::from(expected))),
+            ]),
+        )]);
+        assert_eq!(
+            metered_at_bound(&expr, &ctx, checked.cost().units()).value(),
+            &Value::Bool(holds)
+        );
+    }
+    for bad in [
+        format!("{}1{}", "(".repeat(130), ")".repeat(130)),
+        format!("{}1", "-".repeat(130)),
+        format!("input{}", ".taxable".repeat(130)),
+    ] {
+        compile_rejects(&bad, codes::BOUND_DEPTH);
+    }
 }

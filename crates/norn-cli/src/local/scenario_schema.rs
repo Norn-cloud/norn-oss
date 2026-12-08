@@ -298,18 +298,31 @@ fn seed_step_schema() -> Value {
             (
                 "links",
                 json!({
-                    "type": "array",
-                    "description": "Optional typed links created atomically with the seeded object.",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["link", "targetType", "targetId"],
-                        "properties": {
-                            "link": { "type": "string" },
-                            "targetType": { "type": "string" },
-                            "targetId": { "type": "string" }
+                    "description": "Optional typed links created atomically with the seeded object (array of link objects or shorthand { linkName: targetId | [targetId, ...] } map).",
+                    "oneOf": [
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["link", "targetId"],
+                                "properties": {
+                                    "link": { "type": "string" },
+                                    "targetType": { "type": "string" },
+                                    "targetId": { "type": "string" }
+                                }
+                            }
+                        },
+                        {
+                            "type": "object",
+                            "additionalProperties": {
+                                "oneOf": [
+                                    { "type": "string" },
+                                    { "type": "array", "items": { "type": "string" } }
+                                ]
+                            }
                         }
-                    }
+                    ]
                 }),
             ),
             (

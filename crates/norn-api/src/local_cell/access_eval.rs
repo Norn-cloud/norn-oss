@@ -221,8 +221,7 @@ impl PolicySnapshot {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
             }
-            let decoded = serde_json::to_value(artifact.payload.to_json_value())
-                .and_then(serde_json::from_value::<PolicyRoot>);
+            let decoded = artifact.payload.to_json_value().decode::<PolicyRoot>();
             if let Ok(PolicyRoot::Access(access)) = decoded {
                 let mut rules =
                     norn_kernel::authz::expand_generic_access_rules(&access, &projection)
@@ -278,10 +277,11 @@ impl PolicySnapshot {
                 (kind.clone(), roles)
             })
             .collect();
-        let reveal_rules = norn_ir::access::extract_reveal_rules(artifacts).map_or_else(
-            |_| Vec::new(),
-            |rules| rules.into_iter().map(|(_, rule)| rule).collect(),
-        );
+        let reveal_rules = artifacts
+            .iter()
+            .filter_map(|artifact| norn_ir::access::decode_policy_reveal_rules(artifact).ok())
+            .flatten()
+            .collect();
         let safe_types =
             super::reference_eval::row_independent_types(&ancestry, &reads, &slice_reads);
         let reference_actions =

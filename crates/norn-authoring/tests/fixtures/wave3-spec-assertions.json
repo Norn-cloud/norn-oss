@@ -5,8 +5,11 @@
     ["shop.order.tag.action", "shop.order_access.policy", "policy"],
     ["shop.order.tag.action", "shop.Tag.entity", "entity"],
     ["shop.order.pricing.rule", "shop.Order.entity", "entity"],
+    ["shop.order.pricing.rule", "core.units", "entity"],
+    ["shop.order.helper.rule", "core.units", "entity"],
     ["fin.Lot.entity", "core.units", "entity"],
     ["fin.Lot.entity", "core.Measure.interface", "entity"],
+    ["fin.lot.receive.action", "core.units", "entity"],
     ["fin.Lot.rate_under_cap.law", "fin.setting.rate_cap", "setting"]
   ],
   "pointers": [

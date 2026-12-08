@@ -90,6 +90,8 @@ pub(crate) const VERSIONS: &str = "_norn_version";
 pub(crate) const LINK_VERSIONS: &str = "_norn_link_version";
 /// Recorded live-link creation evidence.
 pub(crate) const LINK_CREATION: &str = "_norn_link_creation";
+/// Sparse per-link classification markings for live classified links.
+pub(crate) const LINK_MARKINGS: &str = "_norn_link_markings";
 /// Meta table.
 pub(crate) const META: &str = "_norn_meta";
 /// Retained admitted definition versions.
@@ -874,6 +876,14 @@ pub const SYSTEM_DDL: &[&str] = &[
   "target" TEXT NOT NULL,
   "created_commit" INTEGER,
   "creation_version" INTEGER,
+  PRIMARY KEY ("world", "link_table", "source", "target")
+)"#,
+    r#"CREATE TABLE IF NOT EXISTS "_norn_link_markings" (
+  "world" TEXT NOT NULL,
+  "link_table" TEXT NOT NULL,
+  "source" TEXT NOT NULL,
+  "target" TEXT NOT NULL,
+  "markings" TEXT NOT NULL,
   PRIMARY KEY ("world", "link_table", "source", "target")
 )"#,
     r#"CREATE TABLE IF NOT EXISTS "_norn_definition_version" (

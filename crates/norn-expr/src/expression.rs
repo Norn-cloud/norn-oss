@@ -900,6 +900,15 @@ fn map_isolate_error(err: IsolateError) -> ExprError {
         IsolateError::VMError { source } => ExprError::Evaluation {
             message: source.to_string(),
         },
+        IsolateError::ParserError {
+            source: zen_expression::parser::ParserError::DepthExceeded,
+        } => ExprError::Compile {
+            message: format!(
+                "{}: expression exceeds maximum parse depth ({})",
+                crate::check::codes::BOUND_DEPTH,
+                crate::check::CHECKER_PROFILE
+            ),
+        },
         IsolateError::LexerError { .. }
         | IsolateError::ParserError { .. }
         | IsolateError::CompilerError { .. } => ExprError::Compile {
