@@ -66,8 +66,8 @@ impl ClearanceIndex {
         let mut marking_clauses: Vec<BTreeSet<String>> = Vec::new();
         for condition in &rule.all_of {
             match condition {
-                AccessCondition::Role(role) => {
-                    role_clauses.push(role.any_of.iter().cloned().collect());
+                AccessCondition::Role(role_cond) => {
+                    role_clauses.push(role_cond.any_of.iter().cloned().collect());
                 }
                 AccessCondition::Marking(marking) => {
                     marking_clauses.push(

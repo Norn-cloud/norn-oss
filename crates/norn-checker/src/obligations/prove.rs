@@ -541,6 +541,15 @@ fn discharge_lifecycle_proofs(
         }
     }
 
+    record_lifecycle_guard_evidence(artifacts, &proved_by_type, disagreed, report);
+}
+
+fn record_lifecycle_guard_evidence(
+    artifacts: &[ArtifactEnvelope],
+    proved_by_type: &BTreeMap<&str, &super::lifecycle::derived::LifecycleCheck>,
+    disagreed: &BTreeSet<(String, String)>,
+    report: &mut ProofReport,
+) {
     for artifact in artifacts {
         if artifact.kind() != ArtifactKind::Entity {
             continue;
