@@ -25,10 +25,13 @@ use crate::ci::cache::{ModNode, Summaries, extract_mod_tree};
 use cargo_metadata::Metadata;
 
 use crate::loc_cap::normalize;
-use crate::{BaselineError, CRATES, Ring, ScanError, Violation, crate_rule, violation};
+use crate::{
+    BaselineError, Ring, ScanError, Violation, crate_rule, crate_table_scan_error, loaded_crates,
+    violation,
+};
 
 /// The five core Ring-0 crates explicitly pinned by (all must remain
-/// classified as [`Ring::Zero`] in [`CRATES`]).
+/// classified as [`Ring::Zero`] by their `boundary.toml`).
 pub const RING0_CORE_CRATES: &[&str] = &[
     "norn-canonical",
     "norn-ir",
@@ -189,6 +192,9 @@ fn is_ring0(name: &str) -> bool {
 ///   UI framework crates.
 #[must_use]
 pub fn check_ring0_dependencies(metadata: &Metadata) -> Vec<Violation> {
+    if let Err(err) = loaded_crates() {
+        return vec![violation("crate-table", err.clone())];
+    }
     let mut out = Vec::new();
     let workspace_pkgs = metadata.workspace_packages();
     let member_names: BTreeSet<&str> = workspace_pkgs.iter().map(|pkg| pkg.name.as_str()).collect();
@@ -197,7 +203,7 @@ pub fn check_ring0_dependencies(metadata: &Metadata) -> Vec<Violation> {
         if !is_ring0(core) {
             out.push(violation(
                 "ring0-core-misclassified",
-                format!("core crate `{core}` must be classified as Ring::Zero in CRATES"),
+                format!("core crate `{core}` must be Ring::Zero in its boundary.toml"),
             ));
         }
         if !member_names.contains(core) {
@@ -441,6 +447,9 @@ pub(crate) fn cached_ui_modules(
     root: &Path,
     summaries: &Summaries,
 ) -> Result<BTreeSet<String>, ScanError> {
+    if let Err(err) = loaded_crates() {
+        return Err(crate_table_scan_error(root, err));
+    }
     let mut found = BTreeSet::new();
     for (path, summary) in summaries {
         let mut parts = path.iter();
@@ -477,12 +486,15 @@ pub(crate) fn cached_ui_modules(
 /// Returns [`ScanError`] if a Ring-0 source directory cannot be walked or a
 /// source file cannot be read or parsed.
 pub fn ring0_ui_modules(workspace_root: &Path) -> Result<BTreeSet<String>, ScanError> {
+    let rules = loaded_crates()
+        .as_deref()
+        .map_err(|err| crate_table_scan_error(workspace_root, err))?;
     let mut found = BTreeSet::new();
-    for rule in CRATES {
+    for rule in rules {
         if rule.ring != Ring::Zero {
             continue;
         }
-        let src_dir = workspace_root.join("crates").join(rule.name).join("src");
+        let src_dir = workspace_root.join("crates").join(&rule.name).join("src");
         if !src_dir.is_dir() {
             continue;
         }
@@ -500,7 +512,7 @@ pub fn ring0_ui_modules(workspace_root: &Path) -> Result<BTreeSet<String>, ScanE
             record_ui_modules(
                 workspace_root,
                 rel,
-                rule.name,
+                &rule.name,
                 || {
                     let source = std::fs::read_to_string(path)
                         .map_err(|err| ScanError::Io(path.to_path_buf(), err))?;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{DependencyKind, Metadata};
 use serde_json::{Value, json};
 
-use crate::{CRATES, GUARD_CRATE, PinError, Ring, Violation, ZenPin, crate_rule, violation};
+use crate::{GUARD_CRATE, PinError, Ring, Violation, ZenPin, crate_rule, loaded_crates, violation};
 
 pub(crate) fn is_git_object_id(id: &str) -> bool {
     id.len() == 40
@@ -152,8 +152,9 @@ pub(crate) fn wasm_targets(root: &Path) -> Findings {
         .and_then(|task| task.get("script"))
         .and_then(crate::ci::yaml::Value::as_str)
         .ok_or("missing wasm:target shell script")?;
+    let rules = loaded_crates().as_deref().map_err(Clone::clone)?;
     let mut out = Vec::new();
-    for rule in CRATES.iter().filter(|rule| rule.ring == Ring::Zero) {
+    for rule in rules.iter().filter(|rule| rule.ring == Ring::Zero) {
         let checked = script.lines().any(|line| {
             let words = line.split_whitespace();
             line.starts_with("cargo check --locked ")
@@ -306,6 +307,7 @@ pub(crate) fn zen_provenance(
             format!("{path}: {section}.{field} must match {expected}"),
         );
     }
+    let _ = loaded_crates().as_deref().map_err(Clone::clone)?;
     for name in pin.crates.keys() {
         finding(
             &mut out,
@@ -438,39 +440,12 @@ pub(crate) fn ring0_io(metadata: &Metadata) -> Findings {
     Ok(out)
 }
 
-pub(crate) fn machine_boundaries(root: &Path, selected: impl Fn(&Path) -> bool) -> Findings {
-    let mut out = Vec::new();
-    for rule in CRATES.iter().filter(|rule| rule.ring != Ring::Vendored) {
-        let path = Path::new("crates").join(rule.name).join("boundary.toml");
-        if !selected(&path) {
-            continue;
-        }
-        let doc = manifest(&root.join(&path))?;
-        for (field, expected) in [
-            ("name", toml::Value::from(rule.name)),
-            ("ring", toml::Value::from(format!("{:?}", rule.ring))),
-            (
-                "allowed_norn",
-                toml::Value::from(rule.allowed_norn.to_vec()),
-            ),
-            (
-                "dev_only_norn",
-                toml::Value::from(rule.dev_only_norn.to_vec()),
-            ),
-            ("third_party", toml::Value::from(rule.third_party.to_vec())),
-        ] {
-            finding(
-                &mut out,
-                doc.get(field) == Some(&expected),
-                "machine-boundaries",
-                format!(
-                    "{}: {field} must match the dependency policy ({expected})",
-                    path.display()
-                ),
-            );
-        }
-    }
-    Ok(out)
+pub(crate) fn machine_boundaries(root: &Path) -> Vec<Violation> {
+    crate::crate_table(root)
+        .err()
+        .map(|err| violation("machine-boundaries", err))
+        .into_iter()
+        .collect()
 }
 
 pub(crate) fn check_member_layout(
@@ -478,6 +453,9 @@ pub(crate) fn check_member_layout(
     members: &Members,
     selected: impl Fn(&Path) -> bool,
 ) -> Vec<Violation> {
+    if let Err(err) = loaded_crates() {
+        return vec![violation("crate-table", err.clone())];
+    }
     let mut dirs = BTreeMap::new();
     let vendor_root = ZenPin::checked_in().map(|pin| workspace_root.join(pin.vendor_path));
     for (name, dir) in members {

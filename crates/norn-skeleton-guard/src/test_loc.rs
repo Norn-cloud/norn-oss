@@ -141,6 +141,9 @@ pub(crate) fn count_rust_test_loc(
     workspace_root: &Path,
     files: &[ScannedFile],
 ) -> Result<TestLoc, ScanError> {
+    if let Err(err) = crate::loaded_crates() {
+        return Err(crate::crate_table_scan_error(workspace_root, err));
+    }
     let mut by_dir: BTreeMap<String, usize> = BTreeMap::new();
     let mut support_dirs: BTreeMap<String, bool> = BTreeMap::new();
     let mut keys: BTreeMap<String, String> = BTreeMap::new();

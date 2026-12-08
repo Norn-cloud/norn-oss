@@ -513,11 +513,10 @@ impl Workspace<'_> {
         guard: &Path,
         inputs: &Inputs<'_>,
         metadata: Option<&Metadata>,
-        selected: &dyn Fn(&Path) -> bool,
     ) -> Result<Vec<Violation>, String> {
         match id {
             Guard::WorkspacePolicy => policy::guard_workspace(guard, inputs.members, metadata),
-            Guard::MachineBoundaries => policy::machine_boundaries(self.root, selected),
+            Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
             Guard::DatalogLaws => crate::datalog_laws::check(self.root),
             _ => Ok(Vec::new()),
         }
@@ -582,7 +581,7 @@ impl Workspace<'_> {
                     policy::ci_profile(root, &guard)?
                 }
                 Guard::WorkspacePolicy | Guard::MachineBoundaries | Guard::DatalogLaws => {
-                    self.check_layout_guard(spec.id, &guard, inputs, metadata, &selected)?
+                    self.check_layout_guard(spec.id, &guard, inputs, metadata)?
                 }
                 Guard::ActorLinkReadBoundary
                 | Guard::NoPreconditionErrorCoercion
