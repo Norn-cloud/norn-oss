@@ -223,7 +223,7 @@ fn mapping_pool() -> Vec<Value> {
         "irVersion": "0.1", "artifactId": "toy.Identified.interface", "kind": "entity",
         "namespace": "toy", "name": "Identified", "version": "1.0.0", "lifecycle": "draft",
         "scope": scope, "dependencies": [], "provenance": prov,
-        "payload": { "entityVersion": "2.0", "interfaceType": { "name": "toy.Identified", "properties": [id_prop] } }
+        "payload": { "entityVersion": "2.0", "interface": { "name": "toy.Identified", "properties": [id_prop] } }
     });
     let row = json!({
         "irVersion": "0.1", "artifactId": "toy.Row.entity", "kind": "entity",
