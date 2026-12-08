@@ -23,8 +23,11 @@ fn catalog_path(root: &Path, tenant: &TenantId) -> std::path::PathBuf {
 }
 
 #[allow(clippy::expect_used, reason = "test support")]
-fn open(root: &Path, tenant: &TenantId) -> Database {
-    Database::open(catalog_path(root, tenant)).expect("the tenant's catalog")
+fn open(root: &Path, tenant: &TenantId) -> (tempfile::NamedTempFile, Database) {
+    let copy = tempfile::NamedTempFile::new().expect("temp catalog copy");
+    std::fs::copy(catalog_path(root, tenant), copy.path()).expect("copy catalog");
+    let db = Database::open(copy.path()).expect("the tenant's catalog");
+    (copy, db)
 }
 
 #[allow(clippy::expect_used, reason = "test support")]
@@ -41,7 +44,7 @@ fn rows_of(path: &str) -> u64 {
 /// the segments the catalog publishes.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn mirror_rows(root: &Path, tenant: &TenantId, table: &str) -> u64 {
-    let db = open(root, tenant);
+    let (_guard, db) = open(root, tenant);
     let tx = db.begin_read().expect("read tx");
     let segs = tx.open_table(SEGMENTS).expect("segments");
     let mut total = 0_u64;
@@ -65,7 +68,7 @@ pub(crate) fn refuse_meta_key(root: &Path, tenant: &TenantId, key: &str) {
 /// One catalog record.
 #[allow(dead_code, clippy::expect_used, reason = "a hook only some suites use")]
 pub(crate) fn meta(root: &Path, tenant: &TenantId, key: &str) -> Option<String> {
-    let db = open(root, tenant);
+    let (_guard, db) = open(root, tenant);
     let tx = db.begin_read().expect("read tx");
     let table = tx.open_table(META).expect("meta");
     table.get(key).expect("meta").map(|v| v.value().to_owned())
@@ -92,7 +95,7 @@ pub(crate) fn lineage_keys(root: &Path, tenant: &TenantId) -> Vec<String> {
     if !catalog_path(root, tenant).exists() {
         return Vec::new();
     }
-    let db = open(root, tenant);
+    let (_guard, db) = open(root, tenant);
     let tx = db.begin_read().expect("read tx");
     let table = tx.open_table(META).expect("meta");
     let mut keys = Vec::new();
@@ -110,7 +113,9 @@ pub(crate) fn lineage_keys(root: &Path, tenant: &TenantId) -> Vec<String> {
 /// The segments the catalog publishes for the mirror table `table`.
 #[allow(dead_code, reason = "a hook only some suites use")]
 pub(crate) fn mirror_segments(root: &Path, tenant: &TenantId, table: &str) -> Option<u64> {
-    let db = Database::open(catalog_path(root, tenant)).ok()?;
+    let copy = tempfile::NamedTempFile::new().ok()?;
+    std::fs::copy(catalog_path(root, tenant), copy.path()).ok()?;
+    let db = Database::open(copy.path()).ok()?;
     let tx = db.begin_read().ok()?;
     let segs = tx.open_table(SEGMENTS).ok()?;
     let mut count = 0_u64;
