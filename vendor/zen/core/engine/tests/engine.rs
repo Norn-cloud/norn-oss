@@ -2,9 +2,9 @@ use crate::support::{create_test_loader, load_test_data};
 use serde_json::json;
 use std::sync::Arc;
 use tokio::runtime::Builder;
+use zen_engine::Variable;
 use zen_engine::loader::MemoryLoader;
 use zen_engine::model::GraphContent;
-use zen_engine::Variable;
 use zen_engine::{DecisionEngine, EvaluationOptions};
 
 mod support;
@@ -42,9 +42,10 @@ fn engine_get_decision() {
     let rt = Builder::new_current_thread().build().unwrap();
     let engine = DecisionEngine::default().with_loader(Arc::new(create_test_loader()));
 
-    assert!(rt
-        .block_on(engine.get_decision("table.json"))
-        .is_ok_and(|inner| inner.is_ok()));
+    assert!(
+        rt.block_on(engine.get_decision("table.json"))
+            .is_ok_and(|inner| inner.is_ok())
+    );
     assert!(rt.block_on(engine.get_decision("any.json")).is_err());
 }
 

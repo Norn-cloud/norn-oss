@@ -335,20 +335,11 @@ fn validate_stored_patch<X>(
     Ok(())
 }
 
-fn row_expression_context<X>(
-    input: &JsonObject,
-    proposed: &JsonObject,
-) -> Result<ExprValue, ActionRefusal<X>> {
-    let input = expr_value(&JsonValue::Object(input.clone())).map_err(|reason| {
-        ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
-            reason: format!("row action input could not be evaluated: {reason}"),
-        })
-    })?;
-    let proposed = expr_value(&JsonValue::Object(proposed.clone())).map_err(|reason| {
-        ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
-            reason: format!("proposed row could not be evaluated: {reason}"),
-        })
-    })?;
+fn row_expression_context(input: &JsonObject, proposed: &JsonObject) -> Result<ExprValue, String> {
+    let input = expr_value(&JsonValue::Object(input.clone()))
+        .map_err(|reason| format!("row action input could not be evaluated: {reason}"))?;
+    let proposed = expr_value(&JsonValue::Object(proposed.clone()))
+        .map_err(|reason| format!("proposed row could not be evaluated: {reason}"))?;
     Ok(ExprValue::object([("input", input), ("self", proposed)]))
 }
 
@@ -388,7 +379,8 @@ fn derive_row_values<X>(
         norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
             .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
     for (property, expression) in &config.derive {
-        let context = row_expression_context::<X>(input, &proposed)?;
+        let context = row_expression_context(input, &proposed)
+            .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
         let invalid = |reason| {
             ActionRefusal::Decision(DecisionRefusal::InvalidOutput {
                 reason: format!(
@@ -429,21 +421,40 @@ fn check_row_preconditions<X>(
     proposed: &JsonObject,
     remaining_fuel: &mut TurnFuel,
 ) -> Result<(), ActionRefusal<X>> {
-    let context = row_expression_context::<X>(input, proposed)?;
+    if config.preconditions.is_empty() {
+        return Ok(());
+    }
+    let first_precondition = || {
+        config
+            .preconditions
+            .first()
+            .map_or_else(String::new, |expression| expression.as_str().to_owned())
+    };
+    let context = row_expression_context(input, proposed).map_err(|reason| {
+        ActionRefusal::PreconditionEvaluationError {
+            precondition: first_precondition(),
+            reason,
+        }
+    })?;
     let base_env = catalog
         .base_expression_environment()
         .and_then(|env| {
             env.bind_self_to_stored_fields(child_type, &BTreeSet::new())
                 .map_err(|e| e.to_string())
         })
-        .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
-    let env =
-        norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
-            .map_err(|reason| ActionRefusal::Decision(DecisionRefusal::InvalidOutput { reason }))?;
+        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
+            precondition: first_precondition(),
+            reason,
+        })?;
+    let env = norn_expr::schema::action_environment(action, Some(&base_env), action.derive.len())
+        .map_err(|reason| ActionRefusal::PreconditionEvaluationError {
+        precondition: first_precondition(),
+        reason,
+    })?;
     for (index, precondition) in config.preconditions.iter().enumerate() {
-        let invalid = |reason| ActionRefusal::PreconditionFailed {
+        let eval_error = |reason| ActionRefusal::PreconditionEvaluationError {
             precondition: precondition.as_str().to_owned(),
-            reason: Some(reason),
+            reason,
         };
         let evaluated = evaluate_row_expression(
             precondition.as_str(),
@@ -451,7 +462,7 @@ fn check_row_preconditions<X>(
             remaining_fuel,
             &env,
             &norn_expr::Type::Bool,
-            invalid,
+            eval_error,
         )?;
         super::trace::observe_row_precondition(catalog, index, &evaluated);
         match evaluated {
@@ -467,7 +478,7 @@ fn check_row_preconditions<X>(
             | ExprValue::String(_)
             | ExprValue::Array(_)
             | ExprValue::Object(_) => {
-                return Err(invalid(
+                return Err(eval_error(
                     "the expression did not evaluate to a boolean".to_owned(),
                 ));
             }
@@ -485,8 +496,18 @@ fn evaluate_row_expression<X>(
     invalid: impl Fn(String) -> ActionRefusal<X>,
 ) -> Result<ExprValue, ActionRefusal<X>> {
     let expression = Expression::compile(source).map_err(|error| invalid(error.to_string()))?;
-    let attempt = remaining_fuel
-        .spend(|budget| expression.evaluate_admitted_metered(context, budget, env, expected));
+    let limits = ResourceLimitProfile::norn_limits_v1();
+    let root_bounds = norn_expr::owned_row_expression_root_bounds(env, &limits);
+    let attempt = remaining_fuel.spend(|budget| {
+        expression.evaluate_admitted_metered_with_bounds(
+            context,
+            budget,
+            env,
+            expected,
+            &limits,
+            &root_bounds,
+        )
+    });
     let evaluated = attempt.result.map_err(|error| {
         if matches!(error, norn_expr::ExprError::BudgetExhausted { .. }) {
             ActionRefusal::ExpressionBudgetExceeded {

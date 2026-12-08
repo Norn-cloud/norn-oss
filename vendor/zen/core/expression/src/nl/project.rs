@@ -298,11 +298,11 @@ impl<'a> Projector<'a> {
                 let arg_expected =
                     Self::method_expects_date_arg(&sym).then_some(VariableType::Date);
                 self.push(NlTokenKind::Method { sym }, (this_end, span.1));
-                if let [only] = arguments {
-                    if Self::is_simple_arg(only) {
-                        self.project(only, arg_expected);
-                        return;
-                    }
+                if let [only] = arguments
+                    && Self::is_simple_arg(only)
+                {
+                    self.project(only, arg_expected);
+                    return;
                 }
                 self.group_args_expected(arguments, this_end, span.1, arg_expected);
             }
@@ -402,11 +402,11 @@ impl<'a> Projector<'a> {
                     (span.0, span.0),
                 );
             }
-            if let [only] = arguments {
-                if suppressed || Self::is_simple_arg(only) {
-                    self.project(only, None);
-                    return;
-                }
+            if let [only] = arguments
+                && (suppressed || Self::is_simple_arg(only))
+            {
+                self.project(only, None);
+                return;
             }
             self.group_args(arguments, span.0, span.1);
             return;

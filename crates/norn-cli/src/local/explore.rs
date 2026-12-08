@@ -189,6 +189,7 @@ impl ExploreRunner for Runner {
             | ScenarioStep::Seed(_)
             | ScenarioStep::AdvanceClock { .. }
             | ScenarioStep::GetObject(_)
+            | ScenarioStep::Reveal(_)
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::Fork { .. }
             | ScenarioStep::Question(_)
@@ -315,6 +316,7 @@ fn run_step(
         }
         ScenarioStep::Fork { .. }
         | ScenarioStep::Seed(_)
+        | ScenarioStep::Reveal(_)
         | ScenarioStep::Question(_)
         | ScenarioStep::Defs(_)
         | ScenarioStep::RetainFunctionReceipt(_)

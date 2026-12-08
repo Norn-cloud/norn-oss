@@ -13,12 +13,8 @@ pub use linear_solver::LinearSolver;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::business_pack::QuantityLedgerRoot;
-use norn_ir::{
-    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, EntityRoot, LawIR,
-    LawModality, PropertyTypeName, UpsertWriteMode,
-};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind, LawIR, LawModality, PropertyTypeName};
 
-use crate::entity_artifacts::{Decoded, decode_v2};
 use crate::grades::{Evidence, Grade};
 use crate::law_honesty::LawProofStatus;
 use crate::law_support::classify_law_support;
@@ -311,162 +307,6 @@ fn is_refuted(refuted: &BTreeSet<(String, String)>, artifact_id: &str, law_id: &
         || refuted.contains(&(artifact_id.to_owned(), String::new()))
 }
 
-fn is_immutable_entity(
-    pool: &[ArtifactEnvelope],
-    catalog: &EffectiveCatalog,
-    subject: &str,
-) -> bool {
-    let mut lineage: BTreeSet<&str> = BTreeSet::from([subject]);
-    if let Some(Ok(object)) = catalog.object_type_named(subject) {
-        for ancestor in &object.lineage {
-            lineage.insert(ancestor.as_str());
-        }
-    }
-    pool.iter().any(|artifact| {
-        artifact.kind() == ArtifactKind::Entity
-            && matches!(
-                decode_v2(artifact),
-                Decoded::Root(root)
-                    if matches!(&*root, EntityRoot::V2(v2) if v2.object_type.immutable && lineage.contains(v2.object_type.name.as_str()))
-            )
-    })
-}
-
-fn all_reads_immutable_after_create(
-    catalog: &EffectiveCatalog,
-    subject: &str,
-    reads: &BTreeSet<String>,
-) -> bool {
-    !reads.is_empty()
-        && catalog
-            .object_type_named(subject)
-            .and_then(Result::ok)
-            .is_some_and(|object| {
-                reads.iter().all(|field| {
-                    object
-                        .property(field)
-                        .is_some_and(crate::EffectiveProperty::immutable_after_create)
-                })
-            })
-}
-
-fn closed_action_written_fields(action: &ActionRoot) -> Option<BTreeSet<&str>> {
-    if action.synchronous_rule.is_some() {
-        return None;
-    }
-    if !matches!(
-        action.input_schema.get("additionalProperties"),
-        Some(norn_ir::JsonValue::Bool(false))
-    ) {
-        return None;
-    }
-    let properties = action.input_schema.get("properties")?.as_object()?;
-    let mut fields: BTreeSet<&str> = properties.keys().map(String::as_str).collect();
-    for derivation in &action.derive {
-        fields.insert(derivation.field.as_str());
-    }
-    Some(fields)
-}
-
-fn action_touches_law_reads(
-    action: &ActionRoot,
-    subject: &str,
-    reads: &BTreeSet<String>,
-    immutable_reads: bool,
-) -> bool {
-    let Some(program) = &action.effect_program else {
-        return false;
-    };
-    match program {
-        ActionEffectProgram::UpsertInputObject {
-            object_kind,
-            write_mode,
-            ..
-        } => {
-            if object_kind != subject {
-                return false;
-            }
-            if matches!(write_mode, UpsertWriteMode::CreateOnly) || immutable_reads {
-                return false;
-            }
-            if matches!(write_mode, UpsertWriteMode::UpdateOnly)
-                && let Some(written) = closed_action_written_fields(action)
-            {
-                return reads.iter().any(|field| written.contains(field.as_str()));
-            }
-            true
-        }
-        ActionEffectProgram::FireTransition {
-            object_kind,
-            lifecycle,
-            accept_receipt,
-            set_fields,
-            ..
-        } => {
-            if object_kind != subject {
-                return false;
-            }
-            let writes_set_field = set_fields.keys().any(|prop| reads.contains(prop.as_str()));
-            let writes_receipt = accept_receipt.as_ref().is_some_and(|receipt| {
-                reads.contains(receipt.digest_property.as_str())
-                    || receipt
-                        .result_bindings
-                        .keys()
-                        .any(|prop| reads.contains(prop.as_str()))
-            });
-            reads.contains(lifecycle.as_str()) || writes_set_field || writes_receipt
-        }
-        ActionEffectProgram::MutateParentWithRows { object_kind, .. } => {
-            object_kind == subject && !immutable_reads
-        }
-    }
-}
-
-fn subject_writers_for_law(
-    pool: &[ArtifactEnvelope],
-    catalog: &EffectiveCatalog,
-    subject: &str,
-    reads: &BTreeSet<String>,
-) -> (BTreeSet<LawWriter>, bool) {
-    let mut writers = BTreeSet::new();
-    let mut has_open_writer = false;
-
-    let immutable_reads = is_immutable_entity(pool, catalog, subject)
-        || all_reads_immutable_after_create(catalog, subject, reads);
-
-    if let Some(Ok(object)) = catalog.object_type_named(subject) {
-        for lifecycle in &object.lifecycles {
-            for transition in &lifecycle.lifecycle.transitions {
-                writers.insert(LawWriter::Transition {
-                    object_type: subject.to_owned(),
-                    property: lifecycle.lifecycle.property.as_str().to_owned(),
-                    transition: transition.id.as_str().to_owned(),
-                });
-            }
-        }
-    }
-
-    for artifact in pool {
-        if artifact.kind() == ArtifactKind::Action {
-            if let Some(action) = decode_action(artifact) {
-                if action_touches_law_reads(&action, subject, reads, immutable_reads) {
-                    has_open_writer = true;
-                    writers.insert(LawWriter::Artifact {
-                        artifact_id: artifact.artifact_id.clone(),
-                    });
-                }
-            } else {
-                has_open_writer = true;
-                writers.insert(LawWriter::Artifact {
-                    artifact_id: artifact.artifact_id.clone(),
-                });
-            }
-        }
-    }
-
-    (writers, has_open_writer)
-}
-
 fn discharge_frame_proofs(
     pool: &[ArtifactEnvelope],
     catalog: &EffectiveCatalog,
@@ -477,6 +317,7 @@ fn discharge_frame_proofs(
     report: &mut ProofReport,
 ) {
     let no_boundaries = BTreeSet::new();
+    let inventory = super::writers::WriterInventory::build(pool, catalog);
     for (artifact, law, digest) in decoded_laws {
         if is_disagreed(disagreed, &artifact.artifact_id, &law.id)
             || is_refuted(refuted, &artifact.artifact_id, &law.id)
@@ -486,14 +327,31 @@ fn discharge_frame_proofs(
         let Some(reads) = induction::frame_reads(law, catalog) else {
             continue;
         };
-        let (writers, has_open_writer) =
-            subject_writers_for_law(pool, catalog, &law.subject, &reads);
-        if has_open_writer {
-            continue;
-        }
+        let summary = inventory.law_preservation_summary(&law.subject, &reads);
+        let immutable_reads = match summary.outcome {
+            super::writers::PreservationOutcome::Blocked => continue,
+            super::writers::PreservationOutcome::DisjointMutable => false,
+            super::writers::PreservationOutcome::DisjointImmutable => true,
+        };
+        let exact_transitions: BTreeSet<LawWriter> = summary
+            .matching_transitions
+            .iter()
+            .filter(|writer| {
+                matches!(
+                    writer,
+                    LawWriter::Transition { object_type, .. } if object_type == &law.subject
+                )
+            })
+            .cloned()
+            .collect();
         let single_law = BTreeMap::from([(artifact.artifact_id.clone(), digest.clone())]);
-        let Ok(built) = induction::build(pool, &single_law, &writers, &no_boundaries, registry)
-        else {
+        let Ok(built) = induction::build(
+            pool,
+            &single_law,
+            &exact_transitions,
+            &no_boundaries,
+            registry,
+        ) else {
             continue;
         };
         let preservation_goals: Vec<&serde_json::Value> = built
@@ -510,15 +368,25 @@ fn discharge_frame_proofs(
         let all_frame = preservation_goals.iter().all(|goal| {
             goal.get("assessment").and_then(serde_json::Value::as_str) == Some("transition_frame")
         });
-        let immutable_subject = is_immutable_entity(pool, catalog, &law.subject)
-            || all_reads_immutable_after_create(catalog, &law.subject, &reads);
-        if all_frame && (!preservation_goals.is_empty() || immutable_subject) {
-            let count_bytes = u64::try_from(preservation_goals.len())
-                .unwrap_or(u64::MAX)
-                .to_be_bytes();
+        if all_frame && (!summary.matching_transitions.is_empty() || immutable_reads) {
+            let sorted_writers = serde_json::Value::Array(
+                summary
+                    .matching_writers
+                    .iter()
+                    .map(LawWriter::to_json)
+                    .collect(),
+            );
+            let Ok(writer_bytes) = norn_canonical::canonical_json_exact_of(&sorted_writers) else {
+                continue;
+            };
             if let Ok(ev_digest) = exact_commitment(
-                b"frame-proved/1",
-                &[digest.as_bytes(), law.subject.as_bytes(), &count_bytes],
+                b"frame-proved/2",
+                &[
+                    digest.as_bytes(),
+                    law.subject.as_bytes(),
+                    &writer_bytes,
+                    b"preservation",
+                ],
             ) {
                 report.record_law_proof(
                     &artifact.artifact_id,
@@ -736,5 +604,56 @@ fn discharge_conservation_proofs(
                 });
             }
         }
+    }
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "compact prover soundness tests")]
+mod tests {
+    use super::*;
+    use crate::grades::grade_rules_with_solver;
+    use crate::law_honesty::{LawEnforcementStatus, classify_law_honesty_with_evidence};
+    use serde_json::json;
+
+    fn env(v: serde_json::Value) -> ArtifactEnvelope { serde_json::from_value(v).expect("env") }
+    fn ent(id: &str, name: &str, obj: &serde_json::Value, deps: &serde_json::Value) -> ArtifactEnvelope {
+        env(json!({"irVersion":"0.1","artifactId":id,"kind":"entity","namespace":"test","name":name,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":deps,"provenance":{"source":"authoring_sdk","sourcePath":"t.star"},"payload":{"entityVersion":"2.0","objectType":obj}}))
+    }
+    fn law(id: &str, lid: &str, subj: &str, expr: &str, dep: &str) -> ArtifactEnvelope {
+        env(json!({"irVersion":"0.1","artifactId":id,"kind":"law","namespace":"test","name":lid,"version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":dep,"kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"t.star"},"payload":{"lawVersion":"0.1","id":lid,"owner":"test","severity":"error","rationale":"pos","provenance":{"source":"authoring_sdk","sourcePath":"t.star"},"scope":{"root":{"kind":"entity","id":subj},"objectTypes":[subj]},"subject":subj,"modality":{"kind":"always"},"response":{"kind":"predicate","expression":expr}}}))
+    }
+    fn status_of(r: &ProofReport, aid: &str, lid: &str) -> Option<LawProofStatus> {
+        r.laws.get(&(aid.into(), lid.into())).map(|(s, _)| *s)
+    }
+
+    #[test]
+    fn frame_soundness_blocks_subtype_and_child_row_writers_and_open_init_grade() {
+        let lc = |tid: &str| json!([{"property":"status","initial":["open"],"terminal":["closed"],"transitions":[{"id":tid,"from":["open"],"to":"closed"}]}]);
+        let st_prop = json!({"id":"status","type":{"kind":"enum","values":[{"value":"open"},{"value":"closed"}]}});
+        let no_deps = json!([]);
+        let base = ent("test.Base.entity", "Base", &json!({"name":"test.Base","properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},st_prop],"lifecycles":lc("close")}), &no_deps);
+        let sub = ent("test.Sub.entity", "Sub", &json!({"name":"test.Sub","extends":"test.Base","properties":[]}), &json!([{"artifactId":"test.Base.entity","kind":"entity","required":true,"version":"1.0.0"}]));
+        let blaw = law("test.Base.pos.law", "test.base_pos", "test.Base", "self.amount > 0", "test.Base.entity");
+        let clean = prove_admitted_artifact_set(&[base.clone(), sub.clone(), blaw.clone()], &[], &BTreeSet::new(), None);
+        assert_eq!(status_of(&clean, "test.Base.pos.law", "test.base_pos"), Some(LawProofStatus::FrameProved));
+        let base_alt = ent("test.Base.entity", "Base", &json!({"name":"test.Base","properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}},st_prop],"lifecycles":lc("archive")}), &no_deps);
+        let alt = prove_admitted_artifact_set(&[base_alt, sub.clone(), blaw.clone()], &[], &BTreeSet::new(), None);
+        assert_ne!(clean.laws[&("test.Base.pos.law".into(), "test.base_pos".into())].1, alt.laws[&("test.Base.pos.law".into(), "test.base_pos".into())].1);
+
+        let sub_act = env(json!({"irVersion":"0.1","artifactId":"test.Sub.upsert.action","kind":"action","namespace":"test","name":"Up","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Sub.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"t.star"},"payload":{"actionId":"test.sub.upsert","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"amount":{"type":"integer"}},"required":["id","amount"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":"test.Sub","change":"created"},{"entityKind":"test.Sub","change":"modified"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"test.Sub","entityArtifactId":"test.Sub.entity","entityArtifactVersion":"1.0.0"}}}));
+        let child = ent("test.Line.entity", "Line", &json!({"name":"test.Line","properties":[{"id":"row_id","type":{"kind":"text"}},{"id":"idx","type":{"kind":"integer"}},{"id":"qty","type":{"kind":"integer"}},st_prop],"lifecycles":lc("close")}), &no_deps);
+        let parent = ent("test.Order.entity", "Order", &json!({"name":"test.Order","properties":[{"id":"title","type":{"kind":"text"}}],"links":[{"id":"lines","target":"test.Line","cardinality":{"to":"many","from":"one"}}],"ownedCollections":[{"id":"lines","childType":"test.Line","rowIdProperty":"row_id","orderingKey":"idx","cascadeOnParentDelete":true,"maxRows":20}]}), &json!([{"artifactId":"test.Line.entity","kind":"entity","required":true,"version":"1.0.0"}]));
+        let rlaw = law("test.Line.pos.law", "test.line_pos", "test.Line", "self.qty > 0", "test.Line.entity");
+        let ract = env(json!({"irVersion":"0.1","artifactId":"test.Order.edit.action","kind":"action","namespace":"test","name":"Ed","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"test.Order.entity","kind":"entity","required":true,"version":"1.0.0"}],"provenance":{"source":"authoring_sdk","sourcePath":"t.star"},"payload":{"actionId":"test.order.edit","idempotent":true,"ledgered":true,"scopeRequired":["orgId","environmentId"],"inputSchema":{"type":"object","additionalProperties":false,"properties":{"parentId":{"type":"string"},"parentValues":{"type":"object"},"parentVersion":{"type":"string"},"rowOps":{"type":"array"}},"required":["parentId","parentValues","parentVersion","rowOps"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":"test.Order","change":"modified"}],"effectProgram":{"kind":"mutate_parent_with_rows","objectIdField":"parentId","objectKind":"test.Order","entityArtifactId":"test.Order.entity","entityArtifactVersion":"1.0.0","parentValuesField":"parentValues","rowOpsField":"rowOps","parentVersionField":"parentVersion","collections":[]}}}));
+        let cases: [(&[ArtifactEnvelope], &str, &str, LawProofStatus); 2] = [(&[base, sub, blaw, sub_act], "test.Base.pos.law", "test.base_pos", LawProofStatus::Structural), (&[child, parent, rlaw, ract], "test.Line.pos.law", "test.line_pos", LawProofStatus::Structural)];
+        for (arts, aid, lid, expected) in cases { assert_eq!(status_of(&prove_admitted_artifact_set(arts, &[], &BTreeSet::new(), None), aid, lid), Some(expected)); }
+
+        let imm = [ent("test.Entry.entity", "Entry", &json!({"name":"test.Entry","immutable":true,"properties":[{"id":"id","type":{"kind":"text"}},{"id":"amount","type":{"kind":"integer"}}]}), &no_deps), law("test.Entry.pos.law", "test.entry_pos", "test.Entry", "self.amount > 0", "test.Entry.entity")];
+        let rep = prove_artifact_set(&imm, &[], &BTreeSet::new(), None);
+        assert_eq!(status_of(&rep, "test.Entry.pos.law", "test.entry_pos"), Some(LawProofStatus::FrameProved));
+        assert_eq!(classify_law_honesty_with_evidence(&imm, &rep.laws)[0].enforcement, LawEnforcementStatus::Enforced);
+        let mut solver = LinearSolver;
+        assert_eq!(grade_rules_with_solver(&imm, &[], &BTreeSet::new(), &rep.evidence, true, Some(&mut solver)).grades[0].grade, Grade::Checked);
     }
 }

@@ -10,7 +10,7 @@ use crate::lexer::{Lexer, LexerError};
 use crate::parser::{Parser, ParserError};
 use crate::scope::Scope;
 use crate::variable::Variable;
-use crate::vm::{VMError, VM};
+use crate::vm::{VM, VMError};
 use crate::{Expression, ExpressionKind};
 use bumpalo::Bump;
 use zen_types::symbol::Symbol;

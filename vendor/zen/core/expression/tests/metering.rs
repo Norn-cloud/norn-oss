@@ -6,7 +6,7 @@
 use serde_json::json;
 use zen_expression::meter::{BudgetExhausted, Meter};
 use zen_expression::vm::VMError;
-use zen_expression::{evaluate_expression, Isolate, IsolateError};
+use zen_expression::{Isolate, IsolateError, evaluate_expression};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen_test::wasm_bindgen_test as test;

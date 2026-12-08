@@ -96,38 +96,37 @@ fn interface_env(interfaces: &[InterfaceDef], self_interface: &str) -> TestResul
 }
 
 fn test_interfaces() -> TestResult<[InterfaceDef; 5]> {
-    Ok([
-        interface_def(
-            "core.Conversion",
-            &[],
-            &[
-                ("input", "conversion"),
-                ("output", "conversion"),
-                ("loss", "conversion"),
-            ],
-            true,
-            &[
-                ("other", "core.Conversion", true),
-                ("others", "core.Conversion", false),
-            ],
-        )?,
-        interface_def(
-            "toy.ChildConversion",
-            &["core.Conversion"],
-            &[("child_qty", "conversion")],
-            false,
-            &[],
-        )?,
-        interface_def(
-            "toy.I1",
-            &[],
-            &[("a", "g")],
-            true,
-            &[("peer", "toy.I2", true)],
-        )?,
-        interface_def("toy.I2", &[], &[("b", "g")], false, &[])?,
-        interface_def("toy.I3", &["toy.I1", "toy.I2"], &[], false, &[])?,
-    ])
+    let i0 = interface_def(
+        "core.Conversion",
+        &[],
+        &[
+            ("input", "conversion"),
+            ("output", "conversion"),
+            ("loss", "conversion"),
+        ],
+        true,
+        &[
+            ("other", "core.Conversion", true),
+            ("others", "core.Conversion", false),
+        ],
+    )?;
+    let i1 = interface_def(
+        "toy.ChildConversion",
+        &["core.Conversion"],
+        &[("child_qty", "conversion")],
+        false,
+        &[],
+    )?;
+    let i2 = interface_def(
+        "toy.I1",
+        &[],
+        &[("a", "g")],
+        true,
+        &[("peer", "toy.I2", true)],
+    )?;
+    let i3 = interface_def("toy.I2", &[], &[("b", "g")], false, &[])?;
+    let i4 = interface_def("toy.I3", &["toy.I1", "toy.I2"], &[], false, &[])?;
+    Ok([i0, i1, i2, i3, i4])
 }
 
 #[test]
@@ -135,7 +134,7 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
 -> TestResult {
     let all = test_interfaces()?;
     let conv_env = interface_env(&all, "core.Conversion")?;
-    for source in [
+    for src in [
         "self.input == self.output + self.loss",
         "self.input - self.output == self.loss",
         "self.input - self.output >= 0",
@@ -145,21 +144,22 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
         "self.input > 0",
         "-self.input < 0",
     ] {
-        let checked = compile(source)?.check_typed(&conv_env, &Type::Bool);
-        assert!(checked.is_ok(), "{source} should be admitted: {checked:?}");
+        assert!(
+            compile(src)?.check_typed(&conv_env, &Type::Bool).is_ok(),
+            "{src}"
+        );
     }
-
     let child_env = interface_env(&all, "toy.ChildConversion")?;
     assert!(
         compile("self.input == self.output + self.loss")?
             .check_typed(&child_env, &Type::Bool)
-            .is_ok(),
-        "inherited same-declaring-interface fields on same instance must be admitted"
+            .is_ok()
     );
-
-    let i1_env = interface_env(&all, "toy.I1")?;
-    let i3_env = interface_env(&all, "toy.I3")?;
-    for (env, source) in [
+    let (i1_env, i3_env) = (
+        interface_env(&all, "toy.I1")?,
+        interface_env(&all, "toy.I3")?,
+    );
+    for (env, src) in [
         (&child_env, "self.input == self.child_qty"),
         (&child_env, "self.input + self.child_qty > 0"),
         (&child_env, "self.input - self.child_qty == 0"),
@@ -171,7 +171,7 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
         (&i3_env, "self.a - self.b == 0"),
         (&i3_env, "self.a > self.b"),
     ] {
-        assert_refused(env, source, &Type::Bool, "core.values.unit_mismatch")?;
+        assert_refused(env, src, &Type::Bool, "core.values.unit_mismatch")?;
     }
     assert_refused(
         &i3_env,
@@ -183,18 +183,19 @@ fn interface_decimal_binding_admits_same_owner_same_instance_and_refuses_owner_m
 
 #[test]
 fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
-    let mut interfaces = test_interfaces()?.to_vec();
-    interfaces.push(interface_def(
+    let mut ifaces = test_interfaces()?.to_vec();
+    ifaces.push(interface_def(
         "toy.OuterConversion",
         &["core.Conversion"],
         &[("outer_only", "outer"), ("outer_peer", "outer")],
         false,
         &[("outer_items", "toy.OuterConversion", false)],
     )?);
-    let conv_env = interface_env(&interfaces, "core.Conversion")?;
-    let outer_env = interface_env(&interfaces, "toy.OuterConversion")?;
-
-    for (env, source) in [
+    let (conv_env, outer_env) = (
+        interface_env(&ifaces, "core.Conversion")?,
+        interface_env(&ifaces, "toy.OuterConversion")?,
+    );
+    for (env, src) in [
         (
             &conv_env,
             "all(self.others as x, all(self.others as x, x.input == x.output + x.loss))",
@@ -208,50 +209,43 @@ fn nested_alias_shadowing_isolates_and_restores_bound_scopes() -> TestResult {
             "all(self.outer_items as x, (x.outer_only == x.outer_peer) and all(self.others as x, x.input == #.output) and (x.outer_only == #.outer_peer))",
         ),
     ] {
-        let Err(err) = compile(source)?.check_typed(env, &Type::Bool) else {
-            return Err(format!("{source} is outside exact scaled VM function set").into());
+        let Err(err) = compile(src)?.check_typed(env, &Type::Bool) else {
+            return Err(format!("{src} outside exact VM").into());
         };
         assert!(
-            !err.iter().any(|d| d.code == "core.values.unit_mismatch"),
-            "{source} must not fail unit algebra, got {err:?}"
-        );
-        assert!(
-            err.iter().all(|d| d.code == "core.values.inexact"),
-            "{source} expected only exact-function gate core.values.inexact, got {err:?}"
+            !err.iter().any(|d| d.code == "core.values.unit_mismatch")
+                && err.iter().all(|d| d.code == "core.values.inexact"),
+            "{src}: {err:?}"
         );
     }
-
-    for source in [
+    for src in [
         "all(self.others as x, all(self.others as x, x.input == self.input))",
         "all(self.others as x, all(self.others as y, x.input == #.output))",
         "all(self.others as x, all(self.others as y, all(self.others as x, x.input == y.input)))",
     ] {
-        assert_refused(&conv_env, source, &Type::Bool, "core.values.unit_mismatch")?;
+        assert_refused(&conv_env, src, &Type::Bool, "core.values.unit_mismatch")?;
     }
     Ok(())
 }
 
 #[test]
 fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResult {
-    let binding = Type::DecimalBinding {
+    let b = Type::DecimalBinding {
         group: "mass".into(),
     };
     for ty in [
-        binding.clone(),
-        binding.clone().optional(),
-        binding.clone().list(),
-        binding.clone().list().optional(),
-        binding.optional().list(),
+        b.clone(),
+        b.clone().optional(),
+        b.clone().list(),
+        b.clone().list().optional(),
+        b.optional().list(),
     ] {
         let env = ZenTypeEnv::input_only(
             BTreeMap::from([("qty".to_owned(), ty)]),
             EnvOptions::default(),
         )
-        .map_err(|err| format!("input_only env: {err:?}"))?;
-        assert!(
-            env.reference_at_version(TypeEnvVersion::V1).is_err(),
-            "DecimalBinding (including list/optional wrappers) must refuse norn.expr.env/1"
-        );
+        .map_err(|e| format!("env: {e:?}"))?;
+        assert!(env.reference_at_version(TypeEnvVersion::V1).is_err());
         assert_eq!(env.reference_at_version(TypeEnvVersion::V2)?.version, 2);
         assert_eq!(env.reference_at_version(TypeEnvVersion::V3)?.version, 3);
     }
@@ -261,20 +255,12 @@ fn list_and_optional_decimal_binding_refuse_v1_even_without_owners() -> TestResu
 #[test]
 fn child_redeclaring_inherited_decimal_binding_refuses_and_changes_env_hash() -> TestResult {
     let parent = interface_def("toy.Parent", &[], &[("x", "g"), ("y", "g")], false, &[])?;
-    let inh = interface_env(
-        &[
-            parent.clone(),
-            interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?,
-        ],
-        "toy.Child",
-    )?;
-    let red = interface_env(
-        &[
-            parent,
-            interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?,
-        ],
-        "toy.Child",
-    )?;
+    let c0 = interface_def("toy.Child", &["toy.Parent"], &[], false, &[])?;
+    let c1 = interface_def("toy.Child", &["toy.Parent"], &[("x", "g")], false, &[])?;
+    let (inh, red) = (
+        interface_env(&[parent.clone(), c0], "toy.Child")?,
+        interface_env(&[parent, c1], "toy.Child")?,
+    );
     assert!(
         compile("self.x == self.y")?
             .check_typed(&inh, &Type::Bool)
@@ -317,9 +303,9 @@ fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_
     };
     let env =
         ZenTypeEnv::from_artifact_set_for_checking(&defs, &BTreeSet::new(), EnvOptions::default())
-            .map_err(|err| format!("concrete env: {err:?}"))?
+            .map_err(|e| format!("env: {e:?}"))?
             .bind_self(&ObjectTypeName("toy.DualUnit".into()))
-            .map_err(|err| format!("bind self: {err:?}"))?;
+            .map_err(|e| format!("self: {e:?}"))?;
     for src in ["self.a > 0", "self.b > 0", "self.a + self.a > 0"] {
         assert!(
             compile(src)?.check_typed(&env, &Type::Bool).is_ok(),
@@ -327,13 +313,13 @@ fn concrete_type_implementing_two_interfaces_with_different_units_refuses_cross_
         );
     }
     let i3 = interface_env(&all, "toy.I3")?;
-    for (target_env, src) in [
+    for (target, src) in [
         (&env, "self.a == self.b"),
         (&env, "self.a + self.b > 0"),
         (&env, "self.a - self.b == 0"),
         (&i3, "self.a == self.b"),
     ] {
-        assert_refused(target_env, src, &Type::Bool, "core.values.unit_mismatch")?;
+        assert_refused(target, src, &Type::Bool, "core.values.unit_mismatch")?;
     }
     Ok(())
 }

@@ -497,6 +497,7 @@ pub fn retained_artifacts(canonical_set: &str) -> Result<Vec<ArtifactEnvelope>, 
 /// The native CLI uses the same admitted declarations as the verification engines.
 #[cfg(feature = "native")]
 pub mod proof {
+    pub use norn_checker::TenantLayer;
     pub use norn_checker::grades::{
         Evidence, Finding, Graded, Grading, grade_rules_with_solver, sidecar,
     };
@@ -505,10 +506,10 @@ pub mod proof {
     };
     pub use norn_checker::obligations::agreement::Solver;
     pub use norn_checker::obligations::evidence::EvidenceIdentity;
-    use norn_checker::obligations::layers::translation_for_context;
+    pub use norn_checker::obligations::layers::translation_for_context;
     pub use norn_checker::obligations::prove::{
         LinearSolver, ProofReport, bounded_evidence, prove_admitted_artifact_set,
-        prove_artifact_set,
+        prove_artifact_set, prove_artifact_set_with_tenant,
     };
     pub use norn_checker::obligations::quint::{Batch as QuintBatch, Bounds};
     pub use norn_checker::obligations::translation::{Answer, Batch, classify};
@@ -548,23 +549,39 @@ pub mod proof {
         base: &str,
         registry: &BTreeSet<PropertyTypeName>,
     ) -> Result<Batch, String> {
-        let source = DefinitionSource::parse(definitions, base)
-            .map_err(|error| format_admission_diagnostics(definitions, base, registry, &error))?;
+        translation_with_tenant_diagnostics(definitions, base, registry, None)
+    }
+
+    /// Tenant-aware variant of [`translation_with_diagnostics`].
+    ///
+    /// # Errors
+    /// Returns a formatted diagnostic error string when parsing, admission, or
+    /// translation lowering fails.
+    pub fn translation_with_tenant_diagnostics(
+        definitions: &str,
+        base: &str,
+        registry: &BTreeSet<PropertyTypeName>,
+        tenant: Option<TenantLayer<'_>>,
+    ) -> Result<Batch, String> {
+        let source = DefinitionSource::parse(definitions, base).map_err(|error| {
+            format_admission_diagnostics(definitions, base, registry, tenant, &error)
+        })?;
         translation_for_context(
             &source,
             registry,
-            None,
+            tenant,
             json!({"expr":"norn-zen/6"}),
             json!({"store":"empty"}),
             json!({"level":"smt"}),
         )
-        .map_err(|error| format_admission_diagnostics(definitions, base, registry, &error))
+        .map_err(|error| format_admission_diagnostics(definitions, base, registry, tenant, &error))
     }
 
     fn format_admission_diagnostics(
         definitions: &str,
         base: &str,
         registry: &BTreeSet<PropertyTypeName>,
+        tenant: Option<TenantLayer<'_>>,
         error: &ChallengeError,
     ) -> String {
         if *error != ChallengeError::NotAdmitted {
@@ -584,7 +601,7 @@ pub mod proof {
             &EntityArtifactSetContext {
                 registry,
                 base: &base_envelopes,
-                tenant: None,
+                tenant,
             },
         )
         .into_iter()

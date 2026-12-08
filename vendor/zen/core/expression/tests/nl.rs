@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use zen_expression::intellisense::IntelliSense;
 use zen_expression::nl::{
-    encode_string, EditHint, EnumOption, NlRequest, NlResult, NlTokenKind, OpChoice, OpSym,
-    TypeTag, WordSym,
+    EditHint, EnumOption, NlRequest, NlResult, NlTokenKind, OpChoice, OpSym, TypeTag, WordSym,
+    encode_string,
 };
 use zen_expression::variable::VariableType;
 
@@ -553,9 +553,10 @@ fn nested_closures_shadow_alias() {
         })
         .collect();
     assert_eq!(elements, vec![Some("m".into()), Some("m".into())]);
-    assert!(!k
-        .iter()
-        .any(|t| matches!(t, NlTokenKind::Field { path, .. } if path == &vec![Box::from("m")])));
+    assert!(
+        !k.iter()
+            .any(|t| matches!(t, NlTokenKind::Field { path, .. } if path == &vec![Box::from("m")]))
+    );
 }
 
 #[test]
@@ -947,9 +948,10 @@ fn date_constructor_string_elides_func_and_hints_picker() {
 
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let k = kinds(&result);
-    assert!(!k
-        .iter()
-        .any(|t| matches!(t, NlTokenKind::Func { .. } | NlTokenKind::GroupOpen)));
+    assert!(
+        !k.iter()
+            .any(|t| matches!(t, NlTokenKind::Func { .. } | NlTokenKind::GroupOpen))
+    );
     let date = result
         .tokens
         .iter()
@@ -976,9 +978,10 @@ fn date_constructor_with_timezone_keeps_func_and_hints_first_arg() {
     );
 
     let k = kinds(&result);
-    assert!(k
-        .iter()
-        .any(|t| matches!(t, NlTokenKind::Func { sym, closure: false } if sym.as_ref() == "d")));
+    assert!(
+        k.iter()
+            .any(|t| matches!(t, NlTokenKind::Func { sym, closure: false } if sym.as_ref() == "d"))
+    );
     let strs: Vec<_> = result
         .tokens
         .iter()

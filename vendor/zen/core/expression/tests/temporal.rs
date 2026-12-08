@@ -7,7 +7,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use zen_expression::temporal::{LocalWallTime, ResolvedLocalOffset, TzdbLookup};
-use zen_expression::{compile_expression, Isolate, Variable};
+use zen_expression::{Isolate, Variable, compile_expression};
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -600,9 +600,9 @@ mod metering {
     use super::*;
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     use wasm_bindgen_test::wasm_bindgen_test as test;
+    use zen_expression::IsolateError;
     use zen_expression::meter::{BudgetExhausted, Meter};
     use zen_expression::vm::VMError;
-    use zen_expression::IsolateError;
 
     fn exhausted(error: IsolateError) -> BudgetExhausted {
         match error {
@@ -855,8 +855,8 @@ fn zen7_resolve_local_timestamp_handles_dst_and_refuses_invalid_inputs() {
 }
 
 #[test]
-fn resolve_local_timestamp_uses_explicit_isolate_tzdb_and_fails_closed_when_absent(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn resolve_local_timestamp_uses_explicit_isolate_tzdb_and_fails_closed_when_absent()
+-> Result<(), Box<dyn std::error::Error>> {
     let expr =
         "string(resolve_local_timestamp('2026-12-31T23:30:00', 'America/Edmonton', 'reject'))";
     // Without an injected tzdb, resolution fails closed.

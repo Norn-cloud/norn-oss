@@ -1,6 +1,6 @@
+use crate::EvaluationError;
 use crate::decision_graph::graph::{DecisionGraph, DecisionGraphConfig};
 use crate::nodes::{NodeContext, NodeContextExt, NodeError, NodeHandler, NodeResult};
-use crate::EvaluationError;
 use std::cell::RefCell;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -42,17 +42,17 @@ impl NodeHandler for DecisionNodeHandler {
         reason = "each sub-decision node owns its handler and the graph future is driven to completion without re-entering it"
     )]
     async fn handle(&self, ctx: NodeContext<Self::NodeData, Self::TraceData>) -> NodeResult {
-        if let Some(contracts) = &ctx.extensions.contracts {
-            if let Some(result) = contracts.derive_with_tzdb(
+        if let Some(contracts) = &ctx.extensions.contracts
+            && let Some(result) = contracts.derive_with_tzdb(
                 &ctx.node.key,
                 &ctx.input,
                 ctx.extensions.meter.as_ref(),
                 ctx.extensions.tzdb.as_ref(),
-            ) {
-                return result
-                    .node_context(&ctx)
-                    .and_then(|value| ctx.success(value));
-            }
+            )
+        {
+            return result
+                .node_context(&ctx)
+                .and_then(|value| ctx.success(value));
         }
         let shaped = cross(&ctx, &ctx.input, true)?;
         let shaped_input = shaped.is_some();

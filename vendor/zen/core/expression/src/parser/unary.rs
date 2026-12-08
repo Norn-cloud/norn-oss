@@ -4,7 +4,7 @@ use crate::functions::{
 use crate::lexer::{Bracket, ComparisonOperator, Identifier, LogicalOperator, Operator, TokenKind};
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::constants::{Associativity, BINARY_OPERATORS, UNARY_OPERATORS};
-use crate::parser::parser::{Parser, ParserContext, MAX_PARSE_DEPTH};
+use crate::parser::parser::{MAX_PARSE_DEPTH, Parser, ParserContext};
 use crate::parser::unary::UnaryNodeBehaviour::CompareWithReference;
 use crate::parser::{NodeMetadata, ParserResult};
 
@@ -212,12 +212,11 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Unary> {
             token = t;
         }
 
-        if precedence == 0 {
-            if let Some(conditional_node) =
+        if precedence == 0
+            && let Some(conditional_node) =
                 self.conditional(node_left, &|c| self.binary_expression(0, c))
-            {
-                node_left = conditional_node;
-            }
+        {
+            node_left = conditional_node;
         }
 
         node_left

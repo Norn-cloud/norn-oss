@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod reveal;
 pub(super) mod seed;
 mod upload;
 use clap::Args;
@@ -17,6 +18,8 @@ use norn_api::routes::DefinitionsQuery;
 use norn_api::scope::ScopeQuery;
 use norn_api::uploads::PinnedIngestRequest;
 use norn_ir::RuntimeValue;
+use reveal::run_reveal_step;
+pub(super) use reveal::{RevealExpect, RevealStep};
 use seed::run_seed_step;
 pub(super) use seed::{SeedLink, SeedStep};
 use serde_json::Value;
@@ -206,6 +209,7 @@ pub(super) enum ScenarioStep {
     Action(Box<ActionStep>),
     Seed(Box<SeedStep>),
     GetObject(Box<GetObjectStep>),
+    Reveal(Box<RevealStep>),
     ListObjects(Box<ListObjectsStep>),
     RetainFunctionReceipt(Box<RetainReceiptStep>),
     Upload(Box<UploadStep>),
@@ -536,6 +540,7 @@ fn confine_scenario_paths(scenario: &mut Scenario, workspace_root: &Path) -> Res
             | ScenarioStep::Action(_)
             | ScenarioStep::Seed(_)
             | ScenarioStep::GetObject(_)
+            | ScenarioStep::Reveal(_)
             | ScenarioStep::ListObjects(_)
             | ScenarioStep::RetainFunctionReceipt(_)
             | ScenarioStep::Upload(_)
@@ -618,6 +623,7 @@ const fn step_op_name(step: &ScenarioStep) -> &'static str {
         ScenarioStep::Action(_) => "action",
         ScenarioStep::Seed(_) => "seed",
         ScenarioStep::GetObject(_) => "get_object",
+        ScenarioStep::Reveal(_) => "reveal",
         ScenarioStep::ListObjects(_) => "list_objects",
         ScenarioStep::RetainFunctionReceipt(_) => "retain_function_receipt",
         ScenarioStep::Upload(_) => "upload",
@@ -705,6 +711,7 @@ fn execute_step(
         ScenarioStep::Action(s) => run_action_step(cell, scenario, s, bindings),
         ScenarioStep::Seed(s) => run_seed_step(cell, scenario, s, step_idx),
         ScenarioStep::GetObject(s) => Ok(run_get_object_step(cell, scenario, s)),
+        ScenarioStep::Reveal(s) => Ok(run_reveal_step(cell, scenario, s, step_idx)),
         ScenarioStep::ListObjects(s) => Ok(run_list_objects_step(cell, scenario, s)),
         ScenarioStep::RetainFunctionReceipt(s) => Ok(run_retain_step(cell, s, bindings)),
         ScenarioStep::Upload(s) => Ok(run_upload_step(cell, scenario, s, bindings)),

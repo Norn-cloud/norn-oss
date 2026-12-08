@@ -741,6 +741,7 @@ impl<X> ActionRefusal<X> {
             | Self::UncheckedWriter { .. }
             | Self::InvalidInput { .. }
             | Self::DerivationFailed { .. }
+            | Self::PreconditionEvaluationError { .. }
             | Self::SliceUnavailable { .. }
             | Self::AggregateUnavailable { .. }
             | Self::KindMismatch { .. } => RefusalCategory::Invalid,

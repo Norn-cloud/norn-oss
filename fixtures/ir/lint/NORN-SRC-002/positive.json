@@ -14,8 +14,7 @@
       },
       "dependencies": [],
       "provenance": {
-        "source": "authoring_sdk",
-        "sourcePath": "crm/customer.star"
+        "source": "authoring_sdk"
       },
       "payload": {
         "entityVersion": "2.0",

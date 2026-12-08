@@ -7,16 +7,16 @@ use petgraph::prelude::{EdgeIndex, NodeIndex, StableDiGraph};
 use petgraph::visit::{EdgeRef, IntoNodeIdentifiers, VisitMap, Visitable};
 use petgraph::{Incoming, Outgoing};
 use std::ops::Deref;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::config::ZEN_CONFIG;
 use crate::model::{
     DecisionEdge, DecisionNode, DecisionNodeKind, SwitchStatement, SwitchStatementHitPolicy,
 };
 use crate::{DecisionGraphTrace, StrictErrorSite, StrictEvaluationError};
-use zen_expression::variable::{ToVariable, Variable};
 use zen_expression::Isolate;
+use zen_expression::variable::{ToVariable, Variable};
 
 pub(crate) type StableDiDecisionGraph = StableDiGraph<Arc<DecisionNode>, Arc<DecisionEdge>>;
 
@@ -183,75 +183,75 @@ impl GraphWalker {
             self.ordered.visit(nid);
 
             let decision_node = g.node_weight(nid)?.clone();
-            if let DecisionNodeKind::SwitchNode { content } = &decision_node.kind {
-                if !self.visited_switch_nodes.contains(&nid) {
-                    let (input, input_trace) = self.incoming_node_data(g, nid);
-                    let mut isolate = Isolate::with_environment(input);
-                    isolate.set_meter(self.meter.clone());
-                    isolate.set_tzdb(self.tzdb.clone());
-                    if let Some(nodes) = self.nodes_context() {
-                        isolate.set_local(Variable::nodes_key(), nodes);
-                    }
+            if let DecisionNodeKind::SwitchNode { content } = &decision_node.kind
+                && !self.visited_switch_nodes.contains(&nid)
+            {
+                let (input, input_trace) = self.incoming_node_data(g, nid);
+                let mut isolate = Isolate::with_environment(input);
+                isolate.set_meter(self.meter.clone());
+                isolate.set_tzdb(self.tzdb.clone());
+                if let Some(nodes) = self.nodes_context() {
+                    isolate.set_local(Variable::nodes_key(), nodes);
+                }
 
-                    let mut valid_statements: Vec<SwitchStatementTraceRow> = Vec::new();
-                    for statement in content.statements.iter() {
-                        match switch_statement_evaluate(&mut isolate, statement) {
-                            Ok(false) => continue,
-                            Ok(true) => {
-                                valid_statements.push(statement.clone().into());
-                                if content.hit_policy == SwitchStatementHitPolicy::First {
-                                    break;
-                                }
-                            }
-                            Err(err) => {
-                                self.error = Some((nid, err));
-                                return None;
+                let mut valid_statements: Vec<SwitchStatementTraceRow> = Vec::new();
+                for statement in content.statements.iter() {
+                    match switch_statement_evaluate(&mut isolate, statement) {
+                        Ok(false) => continue,
+                        Ok(true) => {
+                            valid_statements.push(statement.clone().into());
+                            if content.hit_policy == SwitchStatementHitPolicy::First {
+                                break;
                             }
                         }
+                        Err(err) => {
+                            self.error = Some((nid, err));
+                            return None;
+                        }
                     }
+                }
 
-                    if let Some(on_trace) = &mut on_trace {
-                        let output = input_trace.depth_clone(1);
+                if let Some(on_trace) = &mut on_trace {
+                    let output = input_trace.depth_clone(1);
 
-                        on_trace(DecisionGraphTrace {
-                            id: decision_node.id.clone(),
-                            name: decision_node.name.clone(),
-                            input: input_trace,
-                            output,
-                            order: 0,
-                            performance: Some(Arc::from(format!("{:.1?}", start.elapsed()))),
-                            trace_data: Some(
-                                SwitchStatementTrace {
-                                    statements: valid_statements.clone(),
-                                }
-                                .to_variable(),
-                            ),
-                        });
-                    }
+                    on_trace(DecisionGraphTrace {
+                        id: decision_node.id.clone(),
+                        name: decision_node.name.clone(),
+                        input: input_trace,
+                        output,
+                        order: 0,
+                        performance: Some(Arc::from(format!("{:.1?}", start.elapsed()))),
+                        trace_data: Some(
+                            SwitchStatementTrace {
+                                statements: valid_statements.clone(),
+                            }
+                            .to_variable(),
+                        ),
+                    });
+                }
 
-                    // Remove all non-valid edges
-                    let edges_to_remove: Vec<EdgeIndex> = g
-                        .edges_directed(nid, Outgoing)
-                        .filter(|edge| {
-                            edge.weight().source_handle.as_ref().is_none_or(|handle| {
-                                !valid_statements
-                                    .iter()
-                                    .any(|s| s.id.deref() == handle.deref())
-                            })
+                // Remove all non-valid edges
+                let edges_to_remove: Vec<EdgeIndex> = g
+                    .edges_directed(nid, Outgoing)
+                    .filter(|edge| {
+                        edge.weight().source_handle.as_ref().is_none_or(|handle| {
+                            !valid_statements
+                                .iter()
+                                .any(|s| s.id.deref() == handle.deref())
                         })
-                        .map(|edge| edge.id())
-                        .collect();
-                    let edges_remove_count = edges_to_remove.len();
-                    for edge in edges_to_remove {
-                        remove_edge_recursive(g, edge);
-                    }
+                    })
+                    .map(|edge| edge.id())
+                    .collect();
+                let edges_remove_count = edges_to_remove.len();
+                for edge in edges_to_remove {
+                    remove_edge_recursive(g, edge);
+                }
 
-                    self.visited_switch_nodes.push(nid);
-                    // Reset the graph if whole branch has been removed
-                    if edges_remove_count > 0 {
-                        self.reset(g);
-                        continue;
-                    }
+                self.visited_switch_nodes.push(nid);
+                // Reset the graph if whole branch has been removed
+                if edges_remove_count > 0 {
+                    self.reset(g);
+                    continue;
                 }
             }
 
@@ -299,14 +299,13 @@ fn switch_statement_evaluate(
             message,
         )
     };
-    let result = isolate
+    isolate
         .run_standard(condition)
         .map_err(|err| error(err.to_string()))
         .and_then(|v| {
             v.as_bool()
                 .ok_or_else(|| error(format!("expected a boolean, got {}", v.type_name())))
-        });
-    result
+        })
 }
 
 fn remove_edge_recursive(g: &mut StableDiDecisionGraph, edge_id: EdgeIndex) {

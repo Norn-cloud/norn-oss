@@ -892,6 +892,15 @@ pub enum SerializationLane {
     },
 }
 
+/// Result of querying persisted per-link classification markings from a [`CellHost`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkMarkingsLookup {
+    /// The host tracks per-link classification markings and returned the exact set for this link.
+    Known(std::collections::BTreeSet<String>),
+    /// The host does not track per-link classification markings; governed callers fail closed when markings apply.
+    Unavailable,
+}
+
 /// The impure perimeter of one tenant cell: four verbs plus the ordering and
 /// publish hooks (see the module docs).
 ///
@@ -1060,15 +1069,13 @@ pub trait CellHost {
         Ok(None)
     }
     /// Classification markings persisted on the live link `key`. Returns
-    /// `Ok(None)` when the host does not track per-link markings.
+    /// `Ok(LinkMarkingsLookup::Unavailable)` when the host does not track
+    /// per-link markings; governed callers fail closed when markings apply.
     ///
     /// # Errors
     /// A host storage error.
-    fn link_markings(
-        &self,
-        _key: &LinkKey,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
-        Ok(None)
+    fn link_markings(&self, _key: &LinkKey) -> Result<LinkMarkingsLookup, Self::Error> {
+        Ok(LinkMarkingsLookup::Unavailable)
     }
     /// **commit**: atomically consume the delivery, apply writes and links,
     /// append events, and enqueue effects after [`check_commit`] admits it.

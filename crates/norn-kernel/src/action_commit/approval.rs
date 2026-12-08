@@ -322,7 +322,7 @@ where
     fn link_markings(
         &self,
         key: &crate::LinkKey,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+    ) -> Result<crate::cell_host::LinkMarkingsLookup, Self::Error> {
         self.0.link_markings(key)
     }
     fn commit(

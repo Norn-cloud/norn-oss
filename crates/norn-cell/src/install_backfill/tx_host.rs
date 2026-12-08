@@ -692,7 +692,7 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
     fn link_markings(
         &self,
         key: &LinkKey,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+    ) -> Result<norn_kernel::cell_host::LinkMarkingsLookup, CellError> {
         self.reader()
             .link_markings(
                 MAIN_WORLD,
@@ -701,7 +701,7 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
                 &key.source.key,
                 &key.target.key,
             )
-            .map(Some)
+            .map(norn_kernel::cell_host::LinkMarkingsLookup::Known)
     }
 
     fn commit(

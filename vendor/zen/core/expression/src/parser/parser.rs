@@ -7,13 +7,13 @@ use crate::lexer::{
     Bracket, ComparisonOperator, Identifier, Operator, QuotationMark, TemplateString, Token,
     TokenKind,
 };
+use crate::parser::NodeMetadata;
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::error::ParserError;
 use crate::parser::standard::Standard;
 use crate::parser::unary::Unary;
-use crate::parser::NodeMetadata;
-use bumpalo::collections::Vec as BumpVec;
 use bumpalo::Bump;
+use bumpalo::collections::Vec as BumpVec;
 use nohash_hasher::BuildNoHashHasher;
 use rust_decimal::Decimal;
 use std::cell::{Cell, RefCell};
@@ -1211,7 +1211,7 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
             });
         };
 
-        let key = match key_token.kind {
+        match key_token.kind {
             TokenKind::Identifier(identifier) => {
                 self.next();
                 self.node(Node::String(identifier.into()), |_| NodeMetadata {
@@ -1252,44 +1252,34 @@ impl<'arena, 'token_ref, Flavor> Parser<'arena, 'token_ref, Flavor> {
 
                     token
                 }
-                _ => {
-                    return self.error(AstNodeError::Custom {
-                        message: afmt!(self, "Operator is not supported as object key"),
-                        span: key_token.span,
-                    });
-                }
+                _ => self.error(AstNodeError::Custom {
+                    message: afmt!(self, "Operator is not supported as object key"),
+                    span: key_token.span,
+                }),
             },
             TokenKind::QuotationMark(qm) => match qm {
                 QuotationMark::SingleQuote => self.simple_string(&QuotationMark::SingleQuote),
                 QuotationMark::DoubleQuote => self.simple_string(&QuotationMark::DoubleQuote),
-                QuotationMark::Backtick => {
-                    return self.error(AstNodeError::Custom {
-                        message: afmt!(
-                            self,
-                            "TemplateString expression not supported as object key"
-                        ),
-                        span: key_token.span,
-                    });
-                }
-            },
-            TokenKind::TemplateString(_) => {
-                return self.error(AstNodeError::Custom {
+                QuotationMark::Backtick => self.error(AstNodeError::Custom {
                     message: afmt!(
                         self,
                         "TemplateString expression not supported as object key"
                     ),
                     span: key_token.span,
-                });
-            }
-            TokenKind::Operator(_) => {
-                return self.error(AstNodeError::Custom {
-                    message: afmt!(self, "Operator is not supported as object key"),
-                    span: key_token.span,
-                });
-            }
-        };
-
-        key
+                }),
+            },
+            TokenKind::TemplateString(_) => self.error(AstNodeError::Custom {
+                message: afmt!(
+                    self,
+                    "TemplateString expression not supported as object key"
+                ),
+                span: key_token.span,
+            }),
+            TokenKind::Operator(_) => self.error(AstNodeError::Custom {
+                message: afmt!(self, "Operator is not supported as object key"),
+                span: key_token.span,
+            }),
+        }
     }
 
     /// Conditional

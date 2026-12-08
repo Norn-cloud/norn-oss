@@ -1,0 +1,415 @@
+//! Fast static architectural guards enforcing soundness boundaries across
+//! actor link reads, kernel precondition error handling, subtype-aware
+//! obligation writer matching, and the 1-to-1 Verus proof manifest.
+
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use proc_macro2::Span;
+use serde::Deserialize;
+use syn::visit::{self, Visit};
+use syn::{BinOp, Expr, ExprBinary, ExprMethodCall, ExprPath, ExprStruct};
+
+use crate::production_ast::{production, production_members, production_node};
+use crate::workspace_files::Entry;
+use crate::workspace_policy::read;
+use crate::{Violation, violation};
+
+/// Forbids raw `StoreReader` link reads in actor-facing `norn-api` modules outside
+/// `object_links.rs` and `privacy/`.
+pub(crate) const ACTOR_LINK_READ_GUARD: &str = "actor-link-read-boundary";
+
+/// Forbids coercing evaluation/environment errors into `ActionRefusal::PreconditionFailed`
+/// inside `.map_err(...)` in kernel action precondition modules.
+pub(crate) const NO_PRECONDITION_COERCION_GUARD: &str = "no-precondition-error-coercion";
+
+/// Forbids raw `object_kind == subject` / `object_kind != subject` equality in
+/// `norn-checker` obligations writer filters.
+pub(crate) const OBLIGATIONS_SUBTYPE_GUARD: &str = "obligations-subtype-writer-match";
+
+/// Enforces 1-to-1 sync between `verus-manifest.json` and all `verus!` modules under `crates/`.
+pub(crate) const VERUS_MANIFEST_GUARD: &str = "verus-manifest";
+
+/// Checked-in named manifest of all inline Verus proof modules.
+pub(crate) const VERUS_MANIFEST_PATH: &str = "crates/norn-skeleton-guard/verus-manifest.json";
+
+const RAW_LINK_METHODS: [&str; 4] = [
+    "links",
+    "links_touching",
+    "links_touching_page",
+    "links_touching_page_with_budget",
+];
+
+const PRECONDITION_FILES: [&str; 2] = [
+    "crates/norn-kernel/src/action_commit/preconditions.rs",
+    "crates/norn-kernel/src/action_commit/owned_rows.rs",
+];
+
+fn read_if_file(root: &Path, rel: &str) -> Result<Option<String>, String> {
+    let abs = root.join(rel);
+    match abs.symlink_metadata() {
+        Ok(meta) if meta.is_file() => read(&abs).map(Some),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{rel}: {err}")),
+    }
+}
+
+fn is_test_source_path(path: &str) -> bool {
+    path.ends_with("/tests.rs") || path.ends_with("_tests.rs") || path.contains("/tests/")
+}
+
+fn loc(span: Span) -> (usize, usize) {
+    let start = span.start();
+    (start.line, start.column.saturating_add(1))
+}
+
+struct LinkReadScan<'a> {
+    path: &'a str,
+    findings: &'a mut Vec<Violation>,
+}
+
+impl<'ast> Visit<'ast> for LinkReadScan<'_> {
+    production_node!(visit_item, Item);
+    production_node!(visit_expr, Expr);
+    production_members!();
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if let Some(method) = RAW_LINK_METHODS
+            .iter()
+            .copied()
+            .find(|name| call.method == name)
+        {
+            let (line, col) = loc(call.method.span());
+            self.findings.push(violation(
+                ACTOR_LINK_READ_GUARD,
+                format!(
+                    "{}:{line}:{col}: raw store link read `.{method}()` outside `object_links.rs`/`privacy/`; route through `object_links` actor-visible boundary",
+                    self.path
+                ),
+            ));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
+fn scan_actor_link_reads(path: &str, text: &str, findings: &mut Vec<Violation>) {
+    if !text.contains(".links") {
+        return;
+    }
+    let Ok(syntax) = syn::parse_file(text) else {
+        return;
+    };
+    if !production(&syntax.attrs) {
+        return;
+    }
+    LinkReadScan { path, findings }.visit_file(&syntax);
+}
+
+fn is_rust_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+
+/// Forbid actor-facing modules in `crates/norn-api/src/` (outside `object_links.rs` and
+/// `privacy/`) from calling raw `reader.links*(` methods directly.
+pub(crate) fn check_actor_link_read_boundary(
+    root: &Path,
+    files: &[Entry],
+) -> Result<Vec<Violation>, String> {
+    let mut findings = Vec::new();
+    for entry in files {
+        let path = entry.path.as_str();
+        if !path.starts_with("crates/norn-api/src/")
+            || !is_rust_path(path)
+            || is_test_source_path(path)
+            || path == "crates/norn-api/src/object_links.rs"
+            || path == "crates/norn-api/src/privacy.rs"
+            || path.starts_with("crates/norn-api/src/privacy/")
+        {
+            continue;
+        }
+        if let Some(text) = read_if_file(root, path)? {
+            scan_actor_link_reads(path, &text, &mut findings);
+        }
+    }
+    Ok(findings)
+}
+
+struct PreconditionFailedFinder<'a> {
+    path: &'a str,
+    findings: &'a mut Vec<Violation>,
+}
+
+impl PreconditionFailedFinder<'_> {
+    fn check_path(&mut self, path: &syn::Path) {
+        if let Some(last) = path.segments.last()
+            && last.ident == "PreconditionFailed"
+        {
+            let (line, col) = loc(last.ident.span());
+            self.findings.push(violation(
+                NO_PRECONDITION_COERCION_GUARD,
+                format!(
+                    "{}:{line}:{col}: `ActionRefusal::PreconditionFailed` constructed inside `.map_err(...)`; preserve expression/environment errors instead of coercing to precondition failure",
+                    self.path
+                ),
+            ));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for PreconditionFailedFinder<'_> {
+    fn visit_expr_struct(&mut self, node: &'ast ExprStruct) {
+        self.check_path(&node.path);
+        visit::visit_expr_struct(self, node);
+    }
+
+    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
+        self.check_path(&node.path);
+        visit::visit_expr_path(self, node);
+    }
+}
+
+struct PreconditionCoercionScan<'a> {
+    path: &'a str,
+    findings: &'a mut Vec<Violation>,
+}
+
+impl<'ast> Visit<'ast> for PreconditionCoercionScan<'_> {
+    production_node!(visit_item, Item);
+    production_node!(visit_expr, Expr);
+    production_members!();
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if call.method == "map_err" {
+            let mut finder = PreconditionFailedFinder {
+                path: self.path,
+                findings: self.findings,
+            };
+            for arg in &call.args {
+                finder.visit_expr(arg);
+            }
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
+fn scan_precondition_coercion(path: &str, text: &str, findings: &mut Vec<Violation>) {
+    if !text.contains("PreconditionFailed") || !text.contains("map_err") {
+        return;
+    }
+    let Ok(syntax) = syn::parse_file(text) else {
+        return;
+    };
+    if !production(&syntax.attrs) {
+        return;
+    }
+    PreconditionCoercionScan { path, findings }.visit_file(&syntax);
+}
+
+/// Forbid constructing `ActionRefusal::PreconditionFailed` inside `.map_err(...)` in
+/// `crates/norn-kernel/src/action_commit/{preconditions,owned_rows}.rs`.
+pub(crate) fn check_no_precondition_error_coercion(root: &Path) -> Result<Vec<Violation>, String> {
+    let mut findings = Vec::new();
+    for path in PRECONDITION_FILES {
+        if let Some(text) = read_if_file(root, path)? {
+            scan_precondition_coercion(path, &text, &mut findings);
+        }
+    }
+    Ok(findings)
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only path, field, reference, paren, group, and as_str wrappers resolve to an identifier"
+)]
+fn unwrapped_ident(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Reference(node) => unwrapped_ident(&node.expr),
+        Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => unwrapped_ident(&node.expr),
+        Expr::Paren(node) => unwrapped_ident(&node.expr),
+        Expr::Group(node) => unwrapped_ident(&node.expr),
+        Expr::MethodCall(call) if call.method == "as_str" && call.args.is_empty() => {
+            unwrapped_ident(&call.receiver)
+        }
+        Expr::Path(node) if node.qself.is_none() => node.path.get_ident().map(ToString::to_string),
+        Expr::Field(node) => match &node.member {
+            syn::Member::Named(ident) => Some(ident.to_string()),
+            syn::Member::Unnamed(_) => None,
+        },
+        _ => None,
+    }
+}
+
+struct SubtypeWriterMatchScan<'a> {
+    path: &'a str,
+    findings: &'a mut Vec<Violation>,
+}
+
+impl<'ast> Visit<'ast> for SubtypeWriterMatchScan<'_> {
+    production_node!(visit_item, Item);
+    production_node!(visit_expr, Expr);
+    production_members!();
+
+    fn visit_expr_binary(&mut self, expr: &'ast ExprBinary) {
+        let op_span = if let BinOp::Eq(tok) = &expr.op {
+            tok.spans.first().copied()
+        } else if let BinOp::Ne(tok) = &expr.op {
+            tok.spans.first().copied()
+        } else {
+            None
+        };
+        if let Some(span) = op_span
+            && let (Some(lhs), Some(rhs)) =
+                (unwrapped_ident(&expr.left), unwrapped_ident(&expr.right))
+            && matches!(
+                (lhs.as_str(), rhs.as_str()),
+                ("object_kind", "subject") | ("subject", "object_kind")
+            )
+        {
+            let (line, col) = loc(span);
+            self.findings.push(violation(
+                OBLIGATIONS_SUBTYPE_GUARD,
+                format!(
+                    "{}:{line}:{col}: raw `{lhs}` vs `{rhs}` string equality in obligations; use subtype-aware `is_a` / `writers` matching",
+                    self.path
+                ),
+            ));
+        }
+        visit::visit_expr_binary(self, expr);
+    }
+}
+
+fn scan_obligations_subtype_match(path: &str, text: &str, findings: &mut Vec<Violation>) {
+    if !text.contains("object_kind") || !text.contains("subject") {
+        return;
+    }
+    let Ok(syntax) = syn::parse_file(text) else {
+        return;
+    };
+    if !production(&syntax.attrs) {
+        return;
+    }
+    SubtypeWriterMatchScan { path, findings }.visit_file(&syntax);
+}
+
+/// Forbid raw `object_kind == subject` / `object_kind != subject` comparisons in
+/// `crates/norn-checker/src/obligations/`.
+pub(crate) fn check_obligations_subtype_writer_match(
+    root: &Path,
+    files: &[Entry],
+) -> Result<Vec<Violation>, String> {
+    let mut findings = Vec::new();
+    for entry in files {
+        let path = entry.path.as_str();
+        if !path.starts_with("crates/norn-checker/src/obligations/")
+            || !is_rust_path(path)
+            || is_test_source_path(path)
+        {
+            continue;
+        }
+        if let Some(text) = read_if_file(root, path)? {
+            scan_obligations_subtype_match(path, &text, &mut findings);
+        }
+    }
+    Ok(findings)
+}
+
+#[derive(Deserialize)]
+struct VerusManifestDoc {
+    modules: Vec<String>,
+}
+
+/// Verify that `crates/norn-skeleton-guard/verus-manifest.json` matches every
+/// `verus!` file under `crates/` (excluding `crates/norn-skeleton-guard/`) 1-to-1.
+pub(crate) fn check_verus_manifest(root: &Path, files: &[Entry]) -> Result<Vec<Violation>, String> {
+    let raw = read(&root.join(VERUS_MANIFEST_PATH))?;
+    let doc: VerusManifestDoc =
+        serde_json::from_str(&raw).map_err(|err| format!("{VERUS_MANIFEST_PATH}: {err}"))?;
+    let mut findings = Vec::new();
+    if doc.modules.is_empty() {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{VERUS_MANIFEST_PATH}: `modules` must not be empty"),
+        ));
+    }
+    let mut manifest_set = BTreeSet::new();
+    let mut prev: Option<&str> = None;
+    for entry in &doc.modules {
+        if let Some(last) = prev
+            && entry.as_str() <= last
+        {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!(
+                    "{VERUS_MANIFEST_PATH}: `modules` must be strictly sorted and unique (`{entry}` after `{last}`)"
+                ),
+            ));
+        }
+        prev = Some(entry.as_str());
+        if !entry.starts_with("crates/")
+            || !is_rust_path(entry)
+            || entry.contains("..")
+            || entry.starts_with("crates/norn-skeleton-guard/")
+        {
+            findings.push(violation(
+                VERUS_MANIFEST_GUARD,
+                format!("{VERUS_MANIFEST_PATH}: invalid Verus module path `{entry}`"),
+            ));
+        }
+        manifest_set.insert(entry.clone());
+    }
+    let mut discovered = BTreeSet::new();
+    for entry in files {
+        let path = entry.path.as_str();
+        if !path.starts_with("crates/")
+            || path.starts_with("crates/norn-skeleton-guard/")
+            || !is_rust_path(path)
+        {
+            continue;
+        }
+        if let Some(text) = read_if_file(root, path)?
+            && text.contains("verus!")
+        {
+            discovered.insert(path.to_owned());
+        }
+    }
+    for missing in manifest_set.difference(&discovered) {
+        let detail = if root.join(missing).is_file() {
+            format!("{missing}: listed in {VERUS_MANIFEST_PATH} but contains no `verus!` block")
+        } else {
+            format!("{missing}: listed in {VERUS_MANIFEST_PATH} but file does not exist")
+        };
+        findings.push(violation(VERUS_MANIFEST_GUARD, detail));
+    }
+    for extra in discovered.difference(&manifest_set) {
+        findings.push(violation(
+            VERUS_MANIFEST_GUARD,
+            format!("{extra}: contains `verus!` but is not listed in {VERUS_MANIFEST_PATH}"),
+        ));
+    }
+    Ok(findings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[rustfmt::skip]
+    #[test]
+    fn guards_detect_violations_without_false_positives() {
+        type Scanner = fn(&str, &str, &mut Vec<Violation>);
+        let cases: [(Scanner, &str, &str, usize); 3] = [
+            (scan_actor_link_reads, "crates/norn-api/src/inbox.rs", "fn f() { let _ = reader.links_touching_page(a); let _ = reader.links(a); let _ = path.links.is_empty(); }", 2),
+            (scan_precondition_coercion, "crates/norn-kernel/src/action_commit/preconditions.rs", "fn f() -> Result<(), E> { x.map_err(|r| ActionRefusal::PreconditionFailed { precondition: String::new(), reason: Some(r) })?; if !b { return Err(ActionRefusal::PreconditionFailed { precondition: String::new(), reason: None }); } Ok(()) }", 1),
+            (scan_obligations_subtype_match, "crates/norn-checker/src/obligations/prove.rs", "fn f() -> bool { (object_kind != subject) && (object_kind == subject) && (law.subject == subject) }", 2),
+        ];
+        for (scan, path, src, expected) in cases {
+            let mut findings = Vec::new();
+            scan(path, src, &mut findings);
+            assert_eq!(findings.len(), expected);
+        }
+    }
+}

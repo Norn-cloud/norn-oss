@@ -1,0 +1,20 @@
+{
+  "_comment": "Authoritative 1-to-1 manifest of all inline Verus proof modules verified by nightly (verus-proofs) and enforced by norn-skeleton-guard (verus-manifest).",
+  "modules": [
+    "crates/norn-authz/src/scope_core.rs",
+    "crates/norn-cell/src/history_selection.rs",
+    "crates/norn-checker/src/obligations/frame_core.rs",
+    "crates/norn-checker/src/obligations/translation_text_core.rs",
+    "crates/norn-expr/src/fuel_core.rs",
+    "crates/norn-expr/src/temporal/allen_core.rs",
+    "crates/norn-ir/src/artifact_governance.rs",
+    "crates/norn-ir/src/exact_sum.rs",
+    "crates/norn-kernel/src/action_commit/ifc_core.rs",
+    "crates/norn-kernel/src/commit/overlay_core.rs",
+    "crates/norn-kernel/src/limits_core.rs",
+    "crates/norn-kernel/src/read_token_check.rs",
+    "crates/norn-kernel/src/replay_decision.rs",
+    "crates/norn-kernel/src/timer_schedule.rs",
+    "crates/norn-kernel/src/version_check.rs"
+  ]
+}

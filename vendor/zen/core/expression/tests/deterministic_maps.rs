@@ -4,10 +4,10 @@
 //! `values` on equivalent inputs return different orders. With the feature, order is
 //! insertion order at every size.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
-use zen_expression::variable::Variable;
 use zen_expression::Isolate;
+use zen_expression::variable::Variable;
 use zen_types::symbol::Symbol;
 use zen_types::variable::VariableMap;
 

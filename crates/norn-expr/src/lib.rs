@@ -80,6 +80,7 @@ mod fuel;
 mod fuel_core;
 pub mod graph;
 mod literals;
+mod prepared;
 mod reads;
 mod row_tree;
 /// Exact validation of the admitted closed JSON schema dialect.
@@ -119,11 +120,14 @@ pub use env::{
 };
 pub use error::ExprError;
 pub use expression::{
-    Evaluation, EvaluationAttempt, EvaluationBudget, Expression, PreparedAdmission, UnaryTest,
-    check_unary_syntax,
+    Evaluation, EvaluationAttempt, EvaluationBudget, Expression, UnaryTest, check_unary_syntax,
 };
 pub use fuel::{TurnFuel, sort_cost};
 pub use literals::{FieldValue, ObjectKeyShape, ObjectLiteral, command_records, object_literals};
+pub use prepared::{
+    PreparedAdmission, action_expression_root_bounds, action_input_expression_limits,
+    owned_row_expression_root_bounds,
+};
 pub use reads::{
     ExpressionReads, expression_element_paths, expression_read_paths,
     expression_read_paths_with_closures, expression_reads, unary_test_reads,

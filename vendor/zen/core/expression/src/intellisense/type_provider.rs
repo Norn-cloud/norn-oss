@@ -878,15 +878,16 @@ impl TypesProvider {
             return TypeInfo::from(VariableType::Any);
         };
 
-        if self.strict && matches!(arg, VariableType::Nullable(_)) {
-            if let Some(node) = arg_nodes.first() {
-                self.set_error(
-                    node,
-                    format!(
-                        "Argument of type `{arg}` may be `null`; use `?? []` to provide a fallback."
-                    ),
-                );
-            }
+        if self.strict
+            && matches!(arg, VariableType::Nullable(_))
+            && let Some(node) = arg_nodes.first()
+        {
+            self.set_error(
+                node,
+                format!(
+                    "Argument of type `{arg}` may be `null`; use `?? []` to provide a fallback."
+                ),
+            );
         }
 
         let element = Self::flatten_contribution_for(&outer_element);
@@ -908,10 +909,10 @@ impl TypesProvider {
         let arg = &arg_types[0];
         let (inner_ty, _) = arg.unwrap_nullable();
         let VariableType::Object(obj) = inner_ty else {
-            if !matches!(inner_ty, VariableType::Any) {
-                if let Some(node) = arg_nodes.first() {
-                    self.set_error(node, format!("`values` expects an object, got `{arg}`"));
-                }
+            if !matches!(inner_ty, VariableType::Any)
+                && let Some(node) = arg_nodes.first()
+            {
+                self.set_error(node, format!("`values` expects an object, got `{arg}`"));
             }
             return TypeInfo::from(VariableType::Array(Rc::new(VariableType::Any)));
         };
