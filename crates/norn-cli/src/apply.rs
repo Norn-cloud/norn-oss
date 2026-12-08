@@ -366,16 +366,16 @@ fn admit(
         });
     }
     let declared = ResourceTier::from(resource.tier);
-    let classified = classifier(&resource.object_type);
-    if classified == ResourceTier::Transactional {
+    let tier = classifier(&resource.object_type);
+    if tier == ResourceTier::Transactional {
         return Err(ApplyError::TransactionalForbidden { object_type, key });
     }
-    if classified != declared {
+    if tier != declared {
         return Err(ApplyError::TierMismatch {
             object_type,
             key,
             declared,
-            classified,
+            classified: tier,
         });
     }
     Ok(())
@@ -578,6 +578,7 @@ mod tests {
 
     const STORE: &str = "ops.Store";
     type Live<'a> = Vec<(&'a str, &'a str, Value)>;
+    type Case<'a> = (&'a str, Vec<Value>, Live<'a>, &'a [(&'a str, ResourceTier)], bool, Result<Vec<&'a str>, &'a str>);
 
     fn res(object_type: &str, key: &str, tier: &str, fields: &Value) -> Value {
         json!({"objectType": object_type, "key": key, "tier": tier, "action": format!("{object_type}.upsert"), "fields": fields})
@@ -613,7 +614,7 @@ mod tests {
         let (role, sales) = (res("ops.Role", "x", "config", &json!({})), res("sales.Order", "o", "config", &json!({})));
         let customer = res("crm.Customer", "c", "master", &json!({}));
         let drifted: Live<'_> = vec![(STORE, "z", json!({})), ("crm.Customer", "q", json!({}))];
-        let cases: Vec<(&str, Vec<Value>, Live<'_>, &[(&str, ResourceTier)], bool, Result<Vec<&str>, &str>)> = vec![
+        let cases: Vec<Case<'_>> = vec![
             ("create", vec![store("a", &a)], vec![], &[], false, Ok(vec!["+ops.Store/a"])),
             ("noop ignores key order and undeclared fields", vec![store("a", &a)], vec![(STORE, "a", json!({"geo": {"lng": 2, "lat": 1}, "name": "A", "x": 1}))], &[], false, Ok(vec!["=ops.Store/a"])),
             ("update lists changed and missing fields", vec![store("a", &json!({"name": "B", "city": "Giza", "geo": a["geo"]}))], vec![(STORE, "a", a.clone())], &[], false, Ok(vec!["~ops.Store/a:city,name"])),

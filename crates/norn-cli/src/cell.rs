@@ -953,7 +953,7 @@ mod tests {
     #[test]
     fn a_fifo_artifact_is_refused_without_blocking() -> TestResult {
         let pack = scratch("fifo")?;
-        rustix::fs::mkfifoat(rustix::fs::CWD, &pack.join("a.json"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+        rustix::fs::mkfifoat(rustix::fs::CWD, pack.join("a.json"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
         let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
         assert!(refused.contains("not a regular file"), "{refused}");
         std::fs::remove_dir_all(&pack)?;
