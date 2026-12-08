@@ -1,5 +1,6 @@
 //! Native entrypoint for the same checker ABI used by typed TypeScript authoring.
 use std::io::{BufRead as _, Read as _, Write as _};
+mod apply;
 mod authoring;
 mod cache;
 mod cell;
@@ -161,6 +162,8 @@ pub(crate) enum Command {
     Remote(remote::RemoteArgs),
     /// Plan and apply a pack on a running hosted cell (HOST-INSTALL-1).
     Cell(cell::CellArgs),
+    /// Plan a declarative config-as-code manifest against a live snapshot as governed action calls.
+    Apply(apply::ApplyArgs),
     /// Read a configured source and print sealed raw observations.
     Source(source::SourceArgs),
     /// Compile typed `TypeScript` (`.ts`, `.tsx`) authoring sources to canonical JSON IR.
@@ -441,6 +444,7 @@ fn command_wants_json(command: &Command) -> bool {
     match command {
         Command::Check(args) => args.output_format() != check_render::CheckFormat::Text,
         Command::Cell(args) => args.wants_json(),
+        Command::Apply(args) => args.json,
         Command::Optimize(args) => args.json,
         Command::Analyze(args) => args.json,
         Command::Science(args) => args.json,
@@ -478,6 +482,7 @@ pub(crate) fn run(command: Command) -> authoring::CommandOutput {
         Command::Capabilities { cursor } => legacy_to_output(mcp::capabilities(cursor.as_deref())),
         Command::Remote(args) => legacy_to_output(remote::execute(&args)),
         Command::Cell(args) => legacy_to_output(cell::execute(&args)),
+        Command::Apply(args) => apply::execute(&args),
         Command::Source(args) => legacy_to_output(source::execute(&args)),
         Command::Compile(args) => authoring::execute_compile(&args),
         Command::Fmt(args) => authoring::execute_fmt(&args),
@@ -795,121 +800,65 @@ fn main() -> ExitCode {
     ExitCode::from(output.exit_code)
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "HOST-TREE-EXCLUDE fixture assertions"
-)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "HOST-TREE-EXCLUDE fixture assertions")]
 mod tests {
     //! HOST-TREE-EXCLUDE: the walk's exclusion order (Core 07, HOST-TREE-1).
     use super::test_support::TempWorkspace;
-    use std::path::Path;
 
-    struct Tree(TempWorkspace);
-
-    impl Tree {
-        fn new(name: &str) -> Self {
-            let workspace = TempWorkspace::new(name).unwrap();
-            workspace.write("src/lib.rs", "//! crate\n").unwrap();
-            Self(workspace)
-        }
-
-        fn digest(&self) -> Result<String, String> {
-            super::source_digest(self.path())
-        }
-
-        fn path(&self) -> &Path {
-            self.0.path()
-        }
+    fn tree(name: &str) -> TempWorkspace {
+        let workspace = TempWorkspace::new(name).unwrap();
+        workspace.write("src/lib.rs", "//! crate\n").unwrap();
+        workspace
     }
 
+    fn digest(workspace: &TempWorkspace) -> Result<String, String> { super::source_digest(workspace.path()) }
+
     #[test]
-    fn hidden_entries_and_target_directories_are_skipped_at_any_depth() {
-        let base = Tree::new("base").digest().unwrap();
-        let tree = Tree::new("skipped");
-        for file in [
-            ".hidden",
-            ".git/config",
-            "src/.cache/blob",
-            "target/debug/out",
-            "src/target/nested",
+    fn hidden_entries_and_target_directories_are_skipped_but_a_file_named_target_counts() {
+        let base = digest(&tree("base")).unwrap();
+        for (files, skipped) in [
+            (&[".hidden", ".git/config", "src/.cache/blob", "target/debug/out", "src/target/nested"][..], true),
+            (&["src/target"][..], false),
         ] {
-            tree.0.write(file, "x").unwrap();
+            let workspace = tree("files");
+            for file in files { workspace.write(file, "x").unwrap(); }
+            assert_eq!(digest(&workspace).unwrap() == base, skipped, "{files:?}");
         }
-        assert_eq!(tree.digest().unwrap(), base);
-    }
-
-    #[test]
-    fn a_file_named_target_counts() {
-        let base = Tree::new("file-base").digest().unwrap();
-        let tree = Tree::new("file");
-        tree.0.write("src/target", "x").unwrap();
-        assert_ne!(tree.digest().unwrap(), base);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_hidden_symlink_is_skipped_and_any_other_symlink_refuses() {
-        use std::os::unix::fs::symlink;
-        let base = Tree::new("link-base").digest().unwrap();
-        let hidden = Tree::new("hidden-link");
-        symlink(
-            hidden.path().join("src/lib.rs"),
-            hidden.path().join(".link"),
-        )
-        .unwrap();
+    fn hidden_links_are_skipped_and_visible_links_specials_and_non_utf8_names_refuse() {
+        use std::ffi::OsStr;
+        use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
+        let base = digest(&tree("link-base")).unwrap();
+        let hidden = tree("hidden-link");
+        symlink(hidden.path().join("src/lib.rs"), hidden.path().join(".link")).unwrap();
         symlink(hidden.path().join("src"), hidden.path().join("src/.dir")).unwrap();
-        assert_eq!(hidden.digest().unwrap(), base);
-        let unvisited = Tree::new("hidden-dir");
+        assert_eq!(digest(&hidden).unwrap(), base);
+        let unvisited = tree("hidden-dir");
         std::fs::create_dir_all(unvisited.path().join(".git")).unwrap();
-        symlink(
-            unvisited.path().join("src"),
-            unvisited.path().join(".git/link"),
-        )
-        .unwrap();
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let name = std::ffi::OsStr::from_bytes(b"\xff");
-            let _optional = std::fs::write(unvisited.path().join(".git").join(name), b"x");
-        }
-        assert_eq!(unvisited.digest().unwrap(), base);
+        symlink(unvisited.path().join("src"), unvisited.path().join(".git/link")).unwrap();
+        let _optional = std::fs::write(unvisited.path().join(".git").join(OsStr::from_bytes(b"\xff")), b"x");
+        assert_eq!(digest(&unvisited).unwrap(), base);
         for name in ["link", "target"] {
-            let tree = Tree::new(&format!("visible-{name}"));
-            symlink(tree.path().join("src"), tree.path().join(name)).unwrap();
-            assert!(tree.digest().unwrap_err().contains("symlinks are refused"));
+            let visible = tree(&format!("visible-{name}"));
+            symlink(visible.path().join("src"), visible.path().join(name)).unwrap();
+            assert!(digest(&visible).unwrap_err().contains("symlinks are refused"));
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_entry_that_is_neither_a_directory_nor_a_file_refuses() {
-        let tree = Tree::new("socket");
-        let _socket = std::os::unix::net::UnixListener::bind(tree.path().join("src/sock")).unwrap();
-        let refused = tree.digest().unwrap_err();
+        let socket = tree("socket");
+        let _listener = std::os::unix::net::UnixListener::bind(socket.path().join("src/sock")).unwrap();
+        let refused = digest(&socket).unwrap_err();
         assert!(refused.contains("not a regular file"), "{refused}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_non_utf8_name_refuses_even_when_hidden() {
-        use std::os::unix::ffi::OsStrExt;
-        let tree = Tree::new("non-utf8");
-        let name = std::ffi::OsStr::from_bytes(b".\xff");
-        if std::fs::write(tree.path().join(name), b"x").is_err() {
-            return;
+        let non_utf8 = tree("non-utf8");
+        if std::fs::write(non_utf8.path().join(OsStr::from_bytes(b".\xff")), b"x").is_ok() {
+            assert!(digest(&non_utf8).unwrap_err().contains("non-UTF-8"));
         }
-        assert!(tree.digest().unwrap_err().contains("non-UTF-8"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_root_is_refused_not_followed() {
-        use std::os::unix::fs::symlink;
-        let tree = Tree::new("symlink-root-target");
-        let links = TempWorkspace::new("root-link").unwrap();
+        let (target, links) = (tree("symlink-root-target"), TempWorkspace::new("root-link").unwrap());
         let link = links.path().join("link");
-        symlink(tree.path(), &link).unwrap();
+        symlink(target.path(), &link).unwrap();
         let refused = super::source_digest(&link).unwrap_err();
         assert!(refused.contains("symlinks are refused"), "{refused}");
     }

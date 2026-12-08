@@ -857,6 +857,7 @@ pub(super) fn execute(args: &CellArgs) -> Result<(String, bool), String> {
     }
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "fixture assertions")]
 mod tests {
@@ -864,82 +865,31 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    /// A fresh directory under the system temp dir, unique to this test.
     #[cfg(unix)]
     fn scratch(name: &str) -> Result<PathBuf, std::io::Error> {
         let dir = std::env::temp_dir().join(format!("norn-cli-cell-{}-{name}", std::process::id()));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
-        }
+        if dir.exists() { std::fs::remove_dir_all(&dir)?; }
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
 
-    fn admits(url: &str) -> bool {
-        Endpoint::parse(url).is_ok_and(|endpoint| endpoint.carries_credentials())
-    }
-
-    /// Hosts that spoof loopback through userinfo, or are remote over HTTP.
-    const REFUSED: [&str; 4] = [
-        "http://127.0.0.1@evil.example",
-        "http://localhost@evil.example",
-        "http://user:pass@127.0.0.1:8787",
-        "http://example.com",
-    ];
-
     #[test]
     fn credentials_go_only_over_https_or_loopback() {
-        for url in [
-            "http://127.0.0.1:8787",
-            "http://[::1]:8787",
-            "http://localhost:8787",
-            "https://cells.example.com",
-            "https://studio.example/api/host",
-            "http://localhost/api/host",
+        for (urls, admitted) in [
+            (&["http://127.0.0.1:8787", "http://[::1]:8787", "http://localhost:8787", "https://cells.example.com", "https://studio.example/api/host", "http://localhost/api/host"][..], true),
+            (&["http://127.0.0.1@evil.example", "http://localhost@evil.example", "http://user:pass@127.0.0.1:8787", "http://example.com", "http://studio.example/api/host", "http://localhost.example", "http://127.0.0.1.example", "ftp://127.0.0.1"][..], false),
         ] {
-            assert!(admits(url), "{url} should carry credentials");
+            for url in urls {
+                assert_eq!(Endpoint::parse(url).is_ok_and(|endpoint| endpoint.carries_credentials()), admitted, "{url}");
+            }
         }
-        for url in REFUSED.into_iter().chain([
-            "http://studio.example/api/host",
-            "http://localhost.example",
-            "http://127.0.0.1.example",
-            "ftp://127.0.0.1",
-        ]) {
-            assert!(!admits(url), "{url} must not carry credentials");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_artifact_is_refused_not_followed() -> TestResult {
-        let root = scratch("link")?;
-        let pack = root.join("pack");
-        std::fs::create_dir(&pack)?;
-        let outside = root.join("outside.json");
-        std::fs::write(&outside, r#"{"secret":true}"#)?;
-        std::fs::write(pack.join("a.json"), "{}")?;
-        std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
-        let Err(refused) = artifacts(std::slice::from_ref(&pack)) else {
-            return Err("a linked artifact was read".into());
-        };
-        assert!(refused.contains("b.json"), "{refused}");
-        assert!(artifacts(&[pack.join("b.json")]).is_err());
-        std::fs::remove_dir_all(&root)?;
-        Ok(())
     }
 
     #[test]
     fn loopback_http_is_never_proxied() -> TestResult {
         let proxy = ureq::Proxy::new("http://proxy.example:3128")?;
-        for (url, direct) in [
-            ("http://127.0.0.1:8787", true),
-            ("http://[::1]:8787", true),
-            ("http://localhost:8787", true),
-            ("https://cells.example.com", false),
-        ] {
-            let config = Endpoint::parse(url)?
-                .configure(ureq::Agent::config_builder().proxy(Some(proxy.clone())))
-                .build();
+        for (url, direct) in [("http://127.0.0.1:8787", true), ("http://[::1]:8787", true), ("http://localhost:8787", true), ("https://cells.example.com", false)] {
+            let config = Endpoint::parse(url)?.configure(ureq::Agent::config_builder().proxy(Some(proxy.clone()))).build();
             assert_eq!(config.proxy().is_none(), direct, "{url}");
         }
         Ok(())
@@ -947,27 +897,39 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn linked_or_oversized_packs_are_refused_not_followed() -> TestResult {
+        let root = scratch("refused")?;
+        let (pack, budget, outside) = (root.join("pack"), root.join("budget"), root.join("outside.json"));
+        std::fs::create_dir(&pack)?;
+        std::fs::create_dir(&budget)?;
+        std::fs::write(&outside, r#"{"secret":true}"#)?;
+        std::fs::write(pack.join("a.json"), "{}")?;
+        std::os::unix::fs::symlink(&outside, pack.join("b.json"))?;
+        for name in ["a.json", "b.json"] { std::fs::write(budget.join(name), format!("{}{{}}", " ".repeat(600_000)))?; }
+        for (path, needles) in [(&pack, &["b.json"][..]), (&budget, &["b.json", "exceeds"][..])] {
+            let refused = artifacts(std::slice::from_ref(path)).err().ok_or("a linked or oversized pack was read")?;
+            assert!(needles.iter().all(|needle| refused.contains(needle)), "{refused}");
+        }
+        assert!(artifacts(&[pack.join("b.json")]).is_err());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_linked_pack_directory_is_refused_not_followed() -> TestResult {
         let root = scratch("linked-dir")?;
-        let outside = root.join("outside");
+        let (outside, pack) = (root.join("outside"), root.join("pack"));
         std::fs::create_dir(&outside)?;
         std::fs::write(outside.join("a.json"), r#"{"secret":true}"#)?;
-        let pack = root.join("pack");
         std::os::unix::fs::symlink(&outside, &pack)?;
-        let slash = PathBuf::from(format!("{}/", pack.display()));
-        for candidate in [pack.clone(), slash, pack.join(".")] {
-            let Err(refused) = artifacts(std::slice::from_ref(&candidate)) else {
-                return Err(format!("linked pack read: {}", candidate.display()).into());
-            };
-            assert!(refused.contains("links are refused"), "{refused}");
-        }
         let file = outside.join("a.json");
-        let file_slash = PathBuf::from(format!("{}/", file.display()));
-        for candidate in [file_slash, file.join(".")] {
-            let Err(refused) = artifacts(std::slice::from_ref(&candidate)) else {
-                return Err(format!("file read as dir: {}", candidate.display()).into());
-            };
-            assert!(refused.contains("not a directory"), "{refused}");
+        for (candidate, needle) in [
+            (pack.clone(), "links are refused"), (PathBuf::from(format!("{}/", pack.display())), "links are refused"), (pack.join("."), "links are refused"),
+            (PathBuf::from(format!("{}/", file.display())), "not a directory"), (file.join("."), "not a directory"),
+        ] {
+            let refused = artifacts(std::slice::from_ref(&candidate)).err().ok_or_else(|| format!("read {}", candidate.display()))?;
+            assert!(refused.contains(needle), "{refused}");
         }
         std::fs::remove_dir_all(&root)?;
         Ok(())
@@ -979,13 +941,9 @@ mod tests {
         let pack = scratch("dir-names")?;
         let one = "alpha.json".len() + std::mem::size_of::<std::ffi::CString>();
         std::fs::write(pack.join("alpha.json"), "{}")?;
-        let dir = open_no_follow(rustix::fs::CWD, &pack)?;
-        assert_eq!(collect_json_names(&dir, &pack, one)?.len(), 1);
+        assert_eq!(collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one)?.len(), 1);
         std::fs::write(pack.join("bravo.json"), "{}")?;
-        let dir = open_no_follow(rustix::fs::CWD, &pack)?;
-        let Err(refused) = collect_json_names(&dir, &pack, one) else {
-            return Err("oversized directory listing was retained".into());
-        };
+        let refused = collect_json_names(&open_no_follow(rustix::fs::CWD, &pack)?, &pack, one).err().ok_or("oversized directory listing was retained")?;
         assert!(refused.contains("directory listing exceeds"), "{refused}");
         std::fs::remove_dir_all(&pack)?;
         Ok(())
@@ -995,12 +953,8 @@ mod tests {
     #[test]
     fn a_fifo_artifact_is_refused_without_blocking() -> TestResult {
         let pack = scratch("fifo")?;
-        let fifo = pack.join("a.json");
-        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
-        rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, mode)?;
-        let Err(refused) = artifacts(std::slice::from_ref(&pack)) else {
-            return Err("a FIFO artifact was read".into());
-        };
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pack.join("a.json"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)?;
+        let refused = artifacts(std::slice::from_ref(&pack)).err().ok_or("a FIFO artifact was read")?;
         assert!(refused.contains("not a regular file"), "{refused}");
         std::fs::remove_dir_all(&pack)?;
         Ok(())
@@ -1008,45 +962,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_byte_budget_spans_the_whole_pack() -> TestResult {
-        let pack = scratch("budget")?;
-        for name in ["a.json", "b.json"] {
-            std::fs::write(pack.join(name), format!("{}{{}}", " ".repeat(600_000)))?;
-        }
-        let Err(refused) = artifacts(std::slice::from_ref(&pack)) else {
-            return Err("a pack over the bound was read".into());
-        };
-        assert!(refused.contains("b.json"), "{refused}");
-        assert!(refused.contains("exceeds"), "{refused}");
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn plan_and_apply_send_exact_numbers() -> TestResult {
-        let pack = scratch("exact")?;
-        std::fs::write(
-            pack.join("a.json"),
-            r#"{"artifactId":"a","amount":1000.00000000000001}"#,
-        )?;
-        let snapshot = artifacts(std::slice::from_ref(&pack))?;
-        for sent in [body(&snapshot, None)?, body(&snapshot, Some(3))?] {
-            assert!(sent.contains(r#""amount":1000.00000000000001"#), "{sent}");
-        }
-        std::fs::remove_dir_all(&pack)?;
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn plan_and_apply_send_one_snapshot() -> TestResult {
+    fn plan_and_apply_send_one_snapshot_with_exact_numbers() -> TestResult {
         let pack = scratch("snapshot")?;
-        std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":1}"#)?;
+        std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":1,"amount":1000.00000000000001}"#)?;
         let snapshot = artifacts(std::slice::from_ref(&pack))?;
         std::fs::write(pack.join("a.json"), r#"{"artifactId":"a","v":2}"#)?;
-        let plan: Value = serde_json::from_str(&body(&snapshot, None)?)?;
-        let apply: Value = serde_json::from_str(&body(&snapshot, Some(7))?)?;
+        let (plan, apply) = (body(&snapshot, None)?, body(&snapshot, Some(7))?);
+        for sent in [&plan, &apply] { assert!(sent.contains(r#""amount":1000.00000000000001"#), "{sent}"); }
+        let (plan, apply): (Value, Value) = (serde_json::from_str(&plan)?, serde_json::from_str(&apply)?);
         assert_eq!(plan.get("artifacts"), apply.get("artifacts"));
         assert_eq!(apply.pointer("/artifacts/0/v"), Some(&json!(1)));
         assert_eq!(apply.get("expectedVersion"), Some(&json!(7)));
