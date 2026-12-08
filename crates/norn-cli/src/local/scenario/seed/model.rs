@@ -208,7 +208,7 @@ impl EntityIndex {
                 {
                     let entry = index
                         .transition_independent_of
-                        .entry((object_kind.0, lifecycle.0, transition.0))
+                        .entry((object_kind, lifecycle.0, transition.0))
                         .or_default();
                     for prop in action.independent_of {
                         entry.insert(prop.0);
