@@ -23,10 +23,11 @@
 //! 5. **Linear discharge (`consumption.claim.linear_*`)**: every lifecycle of a
 //!    bound `linear` type must have terminal states and, from every reachable
 //!    non-terminal state, a path to a terminal state
-//!    ([`DischargeProofKind::StructuralReachability`]), a triggered or
+//!    ([`DischargeProofKind::StructuralReachability`]), an event-triggered or
 //!    policy-permitted path (joining `action.access` and `generic_rules`, excluding
-//!    unsatisfiable empty role clauses), and an acyclic timer-only path to a
-//!    terminal state ([`DischargeProofKind::BoundedLiveness`]).
+//!    unsatisfiable empty role clauses; a timer transition never counts here), and
+//!    an acyclic timer-only path to a terminal state
+//!    ([`DischargeProofKind::BoundedLiveness`]).
 //!
 //! Every finding carries a [`DiagnosticWitness::ClaimViolation`].
 
@@ -66,7 +67,8 @@ pub mod codes {
     pub const COMPENSATION_NOT_APPEND_ONLY: &str = "consumption.claim.compensation_not_append_only";
     /// A reachable non-terminal state (or terminal-less linear type) has no path to a terminal state.
     pub const LINEAR_UNDISCHARGEABLE: &str = "consumption.claim.linear_undischargeable";
-    /// A reachable non-terminal state of a `linear` type has no triggered or role-invocable path to a terminal state.
+    /// A reachable non-terminal state of a `linear` type has no event-triggered or role-invocable
+    /// path to a terminal state; timer escalation never counts as discharge by a role.
     pub const LINEAR_NO_ROLE_DISCHARGE: &str = "consumption.claim.linear_no_role_discharge";
     /// A reachable non-terminal state of a `linear` type has no timer-only path to a terminal state.
     pub const LINEAR_NO_ESCALATION: &str = "consumption.claim.linear_no_escalation";
@@ -424,7 +426,7 @@ impl<'a> Checks<'a> {
             let terminals: BTreeSet<&str> = lc.terminal.iter().map(String::as_str).collect();
             let any = reverse_reachable(lc, &terminals, |_| true);
             let invocable = reverse_reachable(lc, &terminals, |transition| {
-                transition.trigger.is_some()
+                event_triggered(transition)
                     || self.role_invocable(&lineage, property.as_str(), transition)
             });
             let timed = reverse_reachable(lc, &terminals, |transition| {
@@ -463,7 +465,7 @@ impl<'a> Checks<'a> {
                 (
                     codes::LINEAR_NO_ROLE_DISCHARGE,
                     DischargeProofKind::StructuralReachability,
-                    "has no timer, event or role-invocable path to a terminal state",
+                    "has no event or role-invocable path to a terminal state",
                     discharged.difference(&invocable).copied().collect(),
                 ),
                 (
@@ -611,6 +613,14 @@ fn alias(first: BindingMode, second: BindingMode, claim: ClaimRef) -> Option<Cla
     }
 }
 
+/// Whether a declared lifecycle event, not the cell clock, fires `transition`.
+fn event_triggered(transition: &Transition) -> bool {
+    match &transition.trigger {
+        Some(TransitionTrigger::Event { .. }) => true,
+        Some(TransitionTrigger::Timer { .. }) | None => false,
+    }
+}
+
 fn reverse_reachable<'l>(
     lc: &'l Lifecycle,
     terminals: &BTreeSet<&'l str>,
@@ -674,7 +684,8 @@ mod tests {
             ("acme.Coupon", "affine", None, base),
             ("acme.VipCoupon", "affine", Some("acme.Coupon"), base),
             ("acme.Refund", "affine", None, base),
-            ("acme.LinOk", "linear", None, base),
+            ("acme.LinOk", "linear", None, &fx["ok_lc"]),
+            ("acme.LinTimer", "linear", None, base),
             ("acme.LinLoop", "linear", None, lp),
             ("acme.LinNoTerm", "linear", None, nt),
         ] {

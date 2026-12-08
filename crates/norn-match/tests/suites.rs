@@ -26,7 +26,7 @@ mod cases {
     use norn_match::decimal::{format_units, to_units_exact};
     use norn_match::{
         DEFAULT_BUDGET, DEFAULT_MAX_NODES, EvalStep, MatchCursor, MatchError, Value, analyze_match,
-        compile_match, eval_match, step_match,
+        compile_match, eval_match, eval_match_all, step_match,
     };
     use norn_testkit::proptest::prelude::*;
 
@@ -285,22 +285,20 @@ mod cases {
             }
         }
         assert_eq!(report.overlaps, overlaps);
-        if policy == HitPolicyV3::Collect {
-            assert_eq!(
-                compile_match(&table, DEFAULT_MAX_NODES),
-                Err(MatchError::CollectPolicy)
-            );
-            return;
-        }
         let compiled = compile_match(&table, DEFAULT_MAX_NODES).unwrap();
+        let collect = policy == HitPolicyV3::Collect;
         let mut outcomes = Vec::with_capacity(values.len());
         for (case, value) in values.iter().enumerate() {
             let oracle = |arm: usize| !(arm + case).is_multiple_of(3);
-            let dag = eval_match(&compiled, value, |arm| {
+            let dag = eval_match_all(&compiled, value, |arm| {
                 oracle(usize::try_from(arm.raw()).unwrap())
             });
-            assert_eq!(dag.unwrap(), first_match(&table, value, oracle));
-            outcomes.push(first_match(&table, value, |arm| arm % 2 == 0));
+            let hits = (0..count).filter(|at| matched[case][*at] && (!guarded[*at] || oracle(*at)));
+            let linear: Vec<ArmId> = hits.take(if collect { count } else { 1 }).map(id).collect();
+            assert_eq!(dag.unwrap(), linear);
+            if !collect {
+                outcomes.push(first_match(&table, value, |arm| arm % 2 == 0));
+            }
         }
         for (point, outcome) in points.iter().zip(&outcomes) {
             let inspected = compiled.inspected_columns(*outcome);
@@ -699,14 +697,11 @@ mod cases {
             .map(|arm| arm.pats.clone())
             .collect();
         assert_eq!(pats, [vec![Pat::None], vec![some]]);
-        let refused = [
-            (JdmHitPolicy::Collect, "\"gold\"", LowerError::CollectPolicy),
-            (
-                JdmHitPolicy::First,
-                "gold",
-                cell_error("gold", CellReason::NotLiteral),
-            ),
-        ];
+        let refused = [(
+            JdmHitPolicy::First,
+            "gold",
+            cell_error("gold", CellReason::NotLiteral),
+        )];
         for (policy, cell, error) in refused {
             let rows: [&[&str]; 1] = [&["", cell]];
             let content = jdm_table(policy, &["amount", "tier"], &rows);

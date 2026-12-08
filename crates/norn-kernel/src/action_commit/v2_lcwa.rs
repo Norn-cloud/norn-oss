@@ -6,38 +6,9 @@
 //! `false` or `0`. Every truth and gate decision is made by the verified
 //! `v2_lcwa_core`; this module only carries reasons and values.
 
+pub use norn_ir::v2::closure::{KleeneVal, QueryClosurePolicy, UnknownPolicy, UnknownReason};
+
 use super::v2_lcwa_core::{self as lcwa, ClosureState, LawGate, TriVal, UnknownGate};
-
-/// Why a slice cannot decide absence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnknownReason {
-    /// The rows lie outside the source's declared complete scope.
-    IncompleteScope,
-    /// The source's completeness watermark is older than its allowed lag.
-    StaleWatermark,
-    /// The property or link is declared open: absence means unobserved.
-    OpenProperty,
-    /// Part of the slice is redacted from the evaluator.
-    RedactedSlice,
-}
-
-/// A three-valued Kleene outcome carrying why it is unknown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TriOutcome {
-    KnownTrue,
-    KnownFalse,
-    Unknown(UnknownReason),
-}
-
-/// How a question treats an open slice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum QueryClosure {
-    /// An open slice makes negations, universals and aggregates `Unknown`.
-    #[default]
-    Strict,
-    /// An open slice answers over the observed rows, stamped with its reason.
-    KnownOnly,
-}
 
 /// An aggregate (`COUNT`, `SUM`) over a slice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +16,6 @@ pub enum AggregateResult {
     Exact(i128),
     KnownOnly { value: i128, reason: UnknownReason },
     Unknown(UnknownReason),
-}
-
-/// What a write law does with an `Unknown` verdict.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OnUnknown {
-    #[default]
-    Refuse,
-    RequireApproval,
 }
 
 /// A write law's fail-closed admission.
@@ -110,54 +73,63 @@ impl SliceClosure {
     }
 }
 
-impl TriOutcome {
-    const fn value(self) -> TriVal {
-        match self {
-            Self::KnownTrue => TriVal::True,
-            Self::KnownFalse => TriVal::False,
-            Self::Unknown(_) => TriVal::Unknown,
-        }
+const fn tri(value: KleeneVal) -> TriVal {
+    match value {
+        KleeneVal::KnownTrue => TriVal::True,
+        KleeneVal::KnownFalse => TriVal::False,
+        KleeneVal::Unknown(_) => TriVal::Unknown,
     }
+}
 
-    const fn first_reason(self, other: Self) -> UnknownReason {
-        match (self, other) {
-            (Self::Unknown(reason), _)
-            | (Self::KnownTrue | Self::KnownFalse, Self::Unknown(reason)) => reason,
-            (Self::KnownTrue | Self::KnownFalse, Self::KnownTrue | Self::KnownFalse) => {
-                UnknownReason::IncompleteScope
-            }
-        }
+const fn first_reason(first: KleeneVal, second: KleeneVal) -> UnknownReason {
+    match (first, second) {
+        (KleeneVal::Unknown(reason), _)
+        | (KleeneVal::KnownTrue | KleeneVal::KnownFalse, KleeneVal::Unknown(reason)) => reason,
+        (
+            KleeneVal::KnownTrue | KleeneVal::KnownFalse,
+            KleeneVal::KnownTrue | KleeneVal::KnownFalse,
+        ) => UnknownReason::IncompleteScope,
     }
+}
 
-    const fn lift(value: TriVal, reason: UnknownReason) -> Self {
-        match value {
-            TriVal::True => Self::KnownTrue,
-            TriVal::False => Self::KnownFalse,
-            TriVal::Unknown => Self::Unknown(reason),
-        }
+const fn lift(value: TriVal, reason: UnknownReason) -> KleeneVal {
+    match value {
+        TriVal::True => KleeneVal::KnownTrue,
+        TriVal::False => KleeneVal::KnownFalse,
+        TriVal::Unknown => KleeneVal::Unknown(reason),
     }
+}
 
+/// Strong Kleene connectives over [`KleeneVal`], decided by the verified
+/// core; an unknown result keeps the first operand's reason.
+pub trait Kleene: Sized {
     /// Strong Kleene negation.
     #[must_use]
-    pub const fn kleene_not(self) -> Self {
-        Self::lift(lcwa::kleene_not(self.value()), self.first_reason(self))
+    fn kleene_not(self) -> Self;
+    /// Strong Kleene conjunction.
+    #[must_use]
+    fn kleene_and(self, other: Self) -> Self;
+    /// Strong Kleene disjunction.
+    #[must_use]
+    fn kleene_or(self, other: Self) -> Self;
+}
+
+impl Kleene for KleeneVal {
+    fn kleene_not(self) -> Self {
+        lift(lcwa::kleene_not(tri(self)), first_reason(self, self))
     }
 
-    /// Strong Kleene conjunction; an unknown result keeps the first reason.
-    #[must_use]
-    pub const fn kleene_and(self, other: Self) -> Self {
-        Self::lift(
-            lcwa::kleene_and(self.value(), other.value()),
-            self.first_reason(other),
+    fn kleene_and(self, other: Self) -> Self {
+        lift(
+            lcwa::kleene_and(tri(self), tri(other)),
+            first_reason(self, other),
         )
     }
 
-    /// Strong Kleene disjunction; an unknown result keeps the first reason.
-    #[must_use]
-    pub const fn kleene_or(self, other: Self) -> Self {
-        Self::lift(
-            lcwa::kleene_or(self.value(), other.value()),
-            self.first_reason(other),
+    fn kleene_or(self, other: Self) -> Self {
+        lift(
+            lcwa::kleene_or(tri(self), tri(other)),
+            first_reason(self, other),
         )
     }
 }
@@ -185,8 +157,8 @@ pub const fn evaluate_slice_closure(coverage: SliceCoverage, now_ms: u64) -> Sli
 
 /// `exists x: P(x)` over a slice in which a witness was or was not observed.
 #[must_use]
-pub const fn eval_exists_slice(has_witness: bool, closure: SliceClosure) -> TriOutcome {
-    TriOutcome::lift(
+pub const fn eval_exists_slice(has_witness: bool, closure: SliceClosure) -> KleeneVal {
+    lift(
         lcwa::eval_exists(has_witness, closure.state()),
         closure.reason(),
     )
@@ -194,8 +166,8 @@ pub const fn eval_exists_slice(has_witness: bool, closure: SliceClosure) -> TriO
 
 /// `forall x: P(x)` over a slice in which a counterexample was or was not observed.
 #[must_use]
-pub const fn eval_forall_slice(has_counterexample: bool, closure: SliceClosure) -> TriOutcome {
-    TriOutcome::lift(
+pub const fn eval_forall_slice(has_counterexample: bool, closure: SliceClosure) -> KleeneVal {
+    lift(
         lcwa::eval_forall(has_counterexample, closure.state()),
         closure.reason(),
     )
@@ -206,14 +178,14 @@ pub const fn eval_forall_slice(has_counterexample: bool, closure: SliceClosure) 
 pub const fn eval_aggregate_slice(
     observed: i128,
     closure: SliceClosure,
-    mode: QueryClosure,
+    mode: QueryClosurePolicy,
 ) -> AggregateResult {
     if lcwa::slice_complete(closure.state()) {
         return AggregateResult::Exact(observed);
     }
     match mode {
-        QueryClosure::Strict => AggregateResult::Unknown(closure.reason()),
-        QueryClosure::KnownOnly => AggregateResult::KnownOnly {
+        QueryClosurePolicy::Strict => AggregateResult::Unknown(closure.reason()),
+        QueryClosurePolicy::KnownOnly => AggregateResult::KnownOnly {
             value: observed,
             reason: closure.reason(),
         },
@@ -222,13 +194,13 @@ pub const fn eval_aggregate_slice(
 
 /// Admit a write law's `verdict`: only `KnownTrue` admits.
 #[must_use]
-pub const fn admit_write_law(verdict: TriOutcome, policy: OnUnknown) -> LawAdmission {
+pub const fn admit_write_law(verdict: KleeneVal, policy: UnknownPolicy) -> LawAdmission {
     let gate = match policy {
-        OnUnknown::Refuse => UnknownGate::Refuse,
-        OnUnknown::RequireApproval => UnknownGate::RequireApproval,
+        UnknownPolicy::Refuse => UnknownGate::Refuse,
+        UnknownPolicy::RequireApproval => UnknownGate::RequireApproval,
     };
-    let reason = verdict.first_reason(verdict);
-    match lcwa::gate_write_law(verdict.value(), gate) {
+    let reason = first_reason(verdict, verdict);
+    match lcwa::gate_write_law(tri(verdict), gate) {
         LawGate::Admit => LawAdmission::Admit,
         LawGate::Violated => LawAdmission::Violated,
         LawGate::EvidenceMissing => LawAdmission::EvidenceMissing(reason),
@@ -241,7 +213,7 @@ pub const fn admit_write_law(verdict: TriOutcome, policy: OnUnknown) -> LawAdmis
 mod tests {
     use norn_testkit::proptest::prelude::{any, prop_assert_eq, proptest};
     use super::UnknownReason::{IncompleteScope as I, OpenProperty, RedactedSlice as R};
-    use super::{AggregateResult as Agg, LawAdmission as Law, OnUnknown, QueryClosure, SliceClosure::Open, SliceCoverage as Cov, TriOutcome, UnknownReason, admit_write_law as admit, eval_aggregate_slice as aggregate, eval_exists_slice as exists, eval_forall_slice as forall};
+    use super::{AggregateResult as Agg, Kleene, KleeneVal as TriOutcome, LawAdmission as Law, QueryClosurePolicy as QueryClosure, SliceClosure::Open, SliceCoverage as Cov, UnknownPolicy as OnUnknown, UnknownReason, admit_write_law as admit, eval_aggregate_slice as aggregate, eval_exists_slice as exists, eval_forall_slice as forall};
 
     const S: UnknownReason = UnknownReason::StaleWatermark;
     const T: TriOutcome = TriOutcome::KnownTrue;
