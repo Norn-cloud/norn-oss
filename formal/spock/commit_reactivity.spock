@@ -1,0 +1,139 @@
+const MAX_COMMITS: Int;
+const COALESCE_INTO_INFLIGHT: Bool;
+
+type Key = 0..2;
+type Outcome = | Ready | Committed | Subscribed | Unsubscribed | Began | Sent | Dropped | Disconnected
+
+struct Push { epoch: Int, through: Int }
+
+struct Sub {
+    epoch: Int,
+    active: Bool,
+    footprint: Set<Key>,
+    since: Int,
+    seen: Int,
+    dirty: Int,
+    inflight: Option<Push>,
+    frame: Option<Push>,
+}
+
+struct State { journal: Seq<Key>, subs: Seq<Sub>, outcome: Outcome }
+
+fn touch(s: Sub, k: Key, position: Int) -> Sub {
+    let busy = COALESCE_INTO_INFLIGHT && s.inflight != None;
+    if s.active && k in s.footprint && !busy { Sub { ..s, dirty: position } } else { s }
+}
+
+fn last_touch(journal: Seq<Key>, fp: Set<Key>, from: Int, n: Int) -> Int {
+    if n <= from { from } else if journal[n - 1] in fp { n } else { last_touch(journal, fp, from, n - 1) }
+}
+
+impl State {
+    action init() -> State {
+        let none: Option<Push> = None;
+        let fp: Set<Key> = {};
+        let s = Sub { epoch: 0, active: false, footprint: fp, since: 0, seen: 0, dirty: 0, inflight: none, frame: none };
+        State { journal: [], subs: [s, s], outcome: Ready }
+    }
+
+    action commit(self, k: Key) -> State {
+        require self.journal.len() < MAX_COMMITS;
+        let n = self.journal.len() + 1;
+        Self {
+            journal: self.journal.push(k),
+            subs: [touch(self.subs[0], k, n), touch(self.subs[1], k, n)],
+            outcome: Committed,
+        }
+    }
+
+    action subscribe(self, i: 0..2, footprint: Set<Key>) -> State {
+        let old = self.subs[i];
+        let n = self.journal.len();
+        let none: Option<Push> = None;
+        Self {
+            ..self,
+            subs: self.subs.update(i, Sub {
+                epoch: old.epoch + 1, active: true, footprint, since: n,
+                seen: 0 - 1, dirty: n, inflight: old.inflight, frame: none,
+            }),
+            outcome: Subscribed,
+        }
+    }
+
+    action unsubscribe(self, i: 0..2) -> State {
+        let old = self.subs[i];
+        require old.active;
+        Self { ..self, subs: self.subs.update(i, Sub { ..old, active: false, frame: None }), outcome: Unsubscribed }
+    }
+
+    action begin(self, i: 0..2) -> State {
+        let old = self.subs[i];
+        require old.active && old.dirty > old.seen && old.inflight == None;
+        let p = Push { epoch: old.epoch, through: old.dirty };
+        Self { ..self, subs: self.subs.update(i, Sub { ..old, inflight: Some(p) }), outcome: Began }
+    }
+
+    action send(self, i: 0..2) -> State {
+        let old = self.subs[i];
+        require let Some(p) = old.inflight;
+        if old.active && p.epoch == old.epoch && p.through >= old.seen {
+            Self {
+                ..self,
+                subs: self.subs.update(i, Sub { ..old, frame: Some(p), seen: p.through, inflight: None }),
+                outcome: Sent,
+            }
+        } else {
+            Self { ..self, subs: self.subs.update(i, Sub { ..old, inflight: None }), outcome: Dropped }
+        }
+    }
+
+    action disconnect(self, i: 0..2) -> State {
+        let old = self.subs[i];
+        require old.inflight != None;
+        Self { ..self, subs: self.subs.update(i, Sub { ..old, inflight: None }), outcome: Disconnected }
+    }
+
+    action next(self) -> State {
+        any {
+            any k: Key { self.commit(k) },
+            any i: 0..2 { any fp in {{0}, {1}, {0, 1}} { self.subscribe(i, fp) } },
+            any i: 0..2 { any { self.unsubscribe(i), self.begin(i), self.send(i), self.disconnect(i) } },
+        }
+    }
+
+    fn small(self) -> Bool { self.journal.len() <= 2 && self.subs[0].epoch <= 2 && self.subs[1].epoch <= 2 }
+
+    fn no_lost_invalidations(self) -> Bool {
+        all i in {0, 1} {
+            let s = self.subs[i];
+            s.active ==> (
+                s.dirty == last_touch(self.journal, s.footprint, s.since, self.journal.len())
+                && s.seen <= s.dirty
+                && (s.seen >= 0 ==> s.frame == Some(Push { epoch: s.epoch, through: s.seen }))
+            )
+        }
+    }
+
+    fn monotonic_commit_seq(self, next: State) -> Bool {
+        all i in {0, 1} {
+            next.subs[i].epoch == self.subs[i].epoch ==> next.subs[i].seen >= self.subs[i].seen
+        }
+    }
+}
+
+model live {
+    const COALESCE_INTO_INFLIGHT = false;
+    const MAX_COMMITS = 64;
+    init = State::init;
+    next = State::next;
+    constraints = [State::small];
+    invariants = [State::no_lost_invalidations];
+    step_properties = [State::monotonic_commit_seq];
+    deadlock = false;
+}
+
+model lost_invalidation {
+    ..live;
+    const COALESCE_INTO_INFLIGHT = true;
+    expect = invariant(State::no_lost_invalidations);
+}

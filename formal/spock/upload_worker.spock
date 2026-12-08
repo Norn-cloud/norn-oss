@@ -1,0 +1,198 @@
+const MAX_GEN: Int;
+const LEASE_TTL: Int;
+const ACCEPT_STALE: Bool;
+
+type Slot = 0..2;
+type Payload = 1..=2;
+type Lease = | Free | Held(Int) | Orphaned(Int)
+type Outcome = | Ready | Launched | Accepted | StaleRejected | Duplicate | Restarted | Ticked | Expired
+
+struct Job {
+    generation: Int,
+    lease: Lease,
+    receipt: Option<Payload>,
+    applied: Int,
+}
+
+struct Receipt { slot: Slot, generation: Int, payload: Payload }
+
+struct State {
+    jobs: Seq<Job>,
+    network: Set<Receipt>,
+    restarts: Int,
+    delivered: Option<Receipt>,
+    outcome: Outcome,
+}
+
+fn orphan_age_ok(l: Lease) -> Bool {
+    match l {
+        Orphaned(age) => age <= LEASE_TTL,
+        Free => true,
+        Held(_) => true,
+    }
+}
+
+impl State {
+    action init() -> State {
+        let job = Job { generation: 0, lease: Free, receipt: None, applied: 0 };
+        State { jobs: [job, job], network: {}, restarts: 0, delivered: None, outcome: Ready }
+    }
+
+    action launch(self, slot: Slot, payload: Payload) -> State {
+        let j = self.jobs[slot];
+        require j.receipt == None && j.lease == Free && j.generation < MAX_GEN;
+        let g = j.generation + 1;
+        Self {
+            ..self,
+            jobs: self.jobs.update(slot, Job { ..j, generation: g, lease: Held(0) }),
+            network: self.network | {Receipt { slot, generation: g, payload }},
+            delivered: None,
+            outcome: Launched,
+        }
+    }
+
+    action deliver(self, slot: Slot, generation: Int, payload: Payload) -> State {
+        let m = Receipt { slot, generation, payload };
+        require m in self.network;
+        let j = self.jobs[slot];
+        let current = ACCEPT_STALE || generation == j.generation;
+        if j.receipt == None && current {
+            Self {
+                ..self,
+                jobs: self.jobs.update(slot, Job {
+                    ..j, lease: Free, receipt: Some(payload), applied: j.applied + 1,
+                }),
+                delivered: Some(m),
+                outcome: Accepted,
+            }
+        } else {
+            let outcome = if j.receipt != None { Duplicate } else { StaleRejected };
+            Self { ..self, delivered: Some(m), outcome }
+        }
+    }
+
+    fn orphan(l: Lease) -> Lease {
+        match l { Held(_) => Orphaned(0), Orphaned(a) => Orphaned(a), Free => Free }
+    }
+
+    action restart(self) -> State {
+        let a = self.jobs[0];
+        let b = self.jobs[1];
+        Self {
+            ..self,
+            jobs: [Job { ..a, lease: State::orphan(a.lease) }, Job { ..b, lease: State::orphan(b.lease) }],
+            restarts: self.restarts + 1,
+            delivered: None,
+            outcome: Restarted,
+        }
+    }
+
+    fn age(l: Lease) -> Lease {
+        match l { Orphaned(a) => Orphaned(a + 1), Held(a) => Held(a), Free => Free }
+    }
+
+    action tick(self) -> State {
+        require all i in {0, 1} { match self.jobs[i].lease {
+            Orphaned(a) => a < LEASE_TTL, Held(_) => true, Free => true,
+        } };
+        require any i in {0, 1} { match self.jobs[i].lease {
+            Orphaned(_) => true, Held(_) => false, Free => false,
+        } };
+        let a = self.jobs[0];
+        let b = self.jobs[1];
+        Self {
+            ..self,
+            jobs: [Job { ..a, lease: State::age(a.lease) }, Job { ..b, lease: State::age(b.lease) }],
+            delivered: None,
+            outcome: Ticked,
+        }
+    }
+
+    action expire(self, slot: Slot) -> State {
+        let j = self.jobs[slot];
+        require match j.lease { Orphaned(_) => true, Held(_) => false, Free => false };
+        Self {
+            ..self,
+            jobs: self.jobs.update(slot, Job { ..j, lease: Free }),
+            delivered: None,
+            outcome: Expired,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any s: Slot { any p: Payload { self.launch(s, p) } },
+            any m in self.network { self.deliver(m.slot, m.generation, m.payload) },
+            self.restart(),
+            self.tick(),
+            any s: Slot { self.expire(s) },
+        }
+    }
+
+    fn small(self) -> Bool { self.restarts <= 2 }
+
+    fn single_effect(self) -> Bool {
+        all i in {0, 1} {
+            self.jobs[i].applied == (if self.jobs[i].receipt == None { 0 } else { 1 })
+        }
+    }
+
+    fn no_orphaned_lock(self) -> Bool {
+        all i in {0, 1} { orphan_age_ok(self.jobs[i].lease) }
+    }
+
+    fn stale_receipt_rejected(self, next: State) -> Bool {
+        all i in {0, 1} {
+            (self.jobs[i].receipt != None ==> next.jobs[i] == self.jobs[i])
+            && (next.jobs[i].applied > self.jobs[i].applied ==> (
+                next.outcome == Accepted
+                && next.delivered == Some(Receipt {
+                    slot: i, generation: self.jobs[i].generation,
+                    payload: match next.jobs[i].receipt { Some(p) => p, None => 1 },
+                })
+            ))
+        }
+    }
+
+    fn orphaned(self, i: Slot) -> Bool {
+        match self.jobs[i].lease { Orphaned(_) => true, Held(_) => false, Free => false }
+    }
+
+    fn orphan_released() -> Temporal {
+        all i: Slot { leads_to(|s: State| s.orphaned(i), |s: State| !s.orphaned(i)) }
+    }
+
+    fn generation_monotonic(self, next: State) -> Bool {
+        all i in {0, 1} { next.jobs[i].generation >= self.jobs[i].generation }
+    }
+}
+
+model worker {
+    const ACCEPT_STALE = false;
+    const MAX_GEN = 3;
+    const LEASE_TTL = 2;
+    init = State::init;
+    next = State::next;
+    constraints = [State::small];
+    invariants = [State::single_effect, State::no_orphaned_lock];
+    step_properties = [State::stale_receipt_rejected, State::generation_monotonic];
+    deadlock = false;
+}
+
+model stale_receipt_accepted {
+    ..worker;
+    const ACCEPT_STALE = true;
+    expect = step_property(State::stale_receipt_rejected);
+}
+
+model orphan_release {
+    ..worker;
+    properties = [State::orphan_released];
+    fairness = [all i: Slot { weakly_fair(|s: State| s.expire(i)) }];
+}
+
+model orphan_unfair {
+    ..orphan_release;
+    fairness = [];
+    expect = property(State::orphan_released);
+}

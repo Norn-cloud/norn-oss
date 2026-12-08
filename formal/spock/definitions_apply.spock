@@ -1,0 +1,150 @@
+const MAX_VERSION: Int;
+const TORN_APPLY: Bool;
+const RECOMPUTE_REPLAY: Bool;
+
+type Slot = 0..2;
+type Payload = 1..=2;
+type Outcome = | Ready | Began | Installed | StaleApply | Committed | Replayed | KeyConflict | StaleAction
+
+struct Call { version: Int, payload: Payload }
+struct Receipt { version: Int, payload: Payload, result: Int }
+
+struct State {
+    version: Int,
+    catalog: Int,
+    schema: Int,
+    calls: Seq<Option<Call>>,
+    receipts: Seq<Option<Receipt>>,
+    effects: Int,
+    slot: Slot,
+    expected: Int,
+    result: Int,
+    outcome: Outcome,
+}
+
+fn result_of(version: Int, payload: Payload) -> Int { version * 10 + payload }
+
+fn present(r: Option<Receipt>) -> Int {
+    match r { Some(_) => 1, None => 0 }
+}
+
+impl State {
+    action init() -> State {
+        let none_call: Option<Call> = None;
+        let none_receipt: Option<Receipt> = None;
+        State {
+            version: 1, catalog: 1, schema: 1,
+            calls: [none_call, none_call], receipts: [none_receipt, none_receipt],
+            effects: 0, slot: 0, expected: 0, result: 0, outcome: Ready,
+        }
+    }
+
+    action begin(self, slot: Slot, payload: Payload) -> State {
+        Self {
+            ..self,
+            calls: self.calls.update(slot, Some(Call { version: self.version, payload })),
+            slot, expected: 0, result: 0, outcome: Began,
+        }
+    }
+
+    action apply(self, expected: Int) -> State {
+        require self.version < MAX_VERSION;
+        if expected != self.version {
+            Self { ..self, expected, result: 0, outcome: StaleApply }
+        } else {
+            let v = self.version + 1;
+            let schema = if TORN_APPLY { self.schema } else { v };
+            Self { ..self, version: v, catalog: v, schema, expected, result: 0, outcome: Installed }
+        }
+    }
+
+    action finish(self, slot: Slot) -> State {
+        require let Some(call) = self.calls[slot];
+        let base = Self { ..self, slot, expected: 0, result: 0 };
+        match self.receipts[slot] {
+            Some(r) => if r.payload == call.payload {
+                let result = if RECOMPUTE_REPLAY { result_of(self.version, call.payload) } else { r.result };
+                Self { ..base, result, outcome: Replayed }
+            } else {
+                Self { ..base, outcome: KeyConflict }
+            },
+            None => if call.version != self.version {
+                Self { ..base, outcome: StaleAction }
+            } else {
+                let result = result_of(call.version, call.payload);
+                Self {
+                    ..base,
+                    receipts: self.receipts.update(slot, Some(Receipt {
+                        version: call.version, payload: call.payload, result,
+                    })),
+                    effects: self.effects + 1,
+                    result,
+                    outcome: Committed,
+                }
+            },
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any s: Slot { any p: Payload { self.begin(s, p) } },
+            any e in {self.version - 1, self.version} { self.apply(e) },
+            any s: Slot { self.finish(s) },
+        }
+    }
+
+    fn small(self) -> Bool { self.version <= 3 }
+
+    fn no_torn_reads(self) -> Bool {
+        self.catalog == self.version && self.schema == self.version
+    }
+
+    fn one_effect_per_key(self) -> Bool {
+        self.effects == present(self.receipts[0]) + present(self.receipts[1])
+    }
+
+    fn cas_monotonic(self, next: State) -> Bool {
+        next.version == self.version + (if next.outcome == Installed { 1 } else { 0 })
+            && (next.outcome == Installed ==> next.expected == self.version)
+    }
+
+    fn commit_under_begun_version(self, next: State) -> Bool {
+        next.outcome == Committed ==> (match self.calls[next.slot] {
+            Some(c) => c.version == self.version,
+            None => false,
+        })
+    }
+
+    fn no_cross_version_replay(self, next: State) -> Bool {
+        (all i in {0, 1} { self.receipts[i] != None ==> next.receipts[i] == self.receipts[i] })
+            && (next.outcome == Replayed ==> (match self.receipts[next.slot] {
+                Some(r) => next.result == r.result
+                    && next.result == result_of(r.version, r.payload),
+                None => false,
+            }))
+    }
+}
+
+model apply {
+    const TORN_APPLY = false;
+    const RECOMPUTE_REPLAY = false;
+    const MAX_VERSION = 64;
+    init = State::init;
+    next = State::next;
+    constraints = [State::small];
+    invariants = [State::no_torn_reads, State::one_effect_per_key];
+    step_properties = [State::cas_monotonic, State::commit_under_begun_version, State::no_cross_version_replay];
+    deadlock = false;
+}
+
+model torn_cutover {
+    ..apply;
+    const TORN_APPLY = true;
+    expect = invariant(State::no_torn_reads);
+}
+
+model replay_recomputed {
+    ..apply;
+    const RECOMPUTE_REPLAY = true;
+    expect = step_property(State::no_cross_version_replay);
+}
