@@ -6,10 +6,10 @@ use crate::compiler::Compiler;
 use crate::intellisense::completion::Completions;
 use crate::intellisense::dependency::DependencyResolutionWalker;
 use crate::intellisense::diagnostic::{
-    collect_parser_diagnostics, collect_type_diagnostics, compiler_error_to_diagnostic,
-    lexer_error_to_diagnostic, Diagnostic, DiagnosticSource, Severity,
+    Diagnostic, DiagnosticSource, Severity, collect_parser_diagnostics, collect_type_diagnostics,
+    compiler_error_to_diagnostic, lexer_error_to_diagnostic,
 };
-use crate::intellisense::inspection::{inspect_at, InspectionResult};
+use crate::intellisense::inspection::{InspectionResult, inspect_at};
 use crate::intellisense::scope::IntelliSenseScope;
 use crate::intellisense::type_provider::TypesProvider;
 use crate::lexer::Lexer;
@@ -334,27 +334,36 @@ impl IntelliSense {
         object
     }
 
+    pub fn try_with_ast<T>(
+        &mut self,
+        source: &str,
+        unary: bool,
+        f: impl for<'arena> FnOnce(&'arena Node<'arena>, &AstMetadata) -> T,
+    ) -> Result<T, crate::parser::ParserError> {
+        self.arena.reset();
+        let arena = &self.arena;
+        let tokens = self
+            .lexer
+            .tokenize(arena, source)
+            .map_err(|err| crate::parser::ParserError::NodeError(err.to_string()))?;
+        let parser = Parser::try_new(&tokens, arena)?;
+        let parser_result = if unary {
+            parser.unary().with_metadata().parse()
+        } else {
+            parser.standard().with_metadata().parse()
+        };
+        parser_result.error()?;
+        let metadata = parser_result.metadata.unwrap_or_default();
+        Ok(f(parser_result.root, &metadata))
+    }
+
     pub fn with_ast<T>(
         &mut self,
         source: &str,
         unary: bool,
         f: impl for<'arena> FnOnce(&'arena Node<'arena>, &AstMetadata) -> T,
     ) -> Option<T> {
-        self.arena.reset();
-        let arena = &self.arena;
-        let tokens = self.lexer.tokenize(arena, source).ok()?;
-        let parser = Parser::try_new(&tokens, arena).ok()?;
-        let parser_result = if unary {
-            parser.unary().with_metadata().parse()
-        } else {
-            parser.standard().with_metadata().parse()
-        };
-        let ast = parser_result.root;
-        if !parser_result.is_complete || ast.has_error() {
-            return None;
-        }
-        let metadata = parser_result.metadata.unwrap_or_default();
-        Some(f(ast, &metadata))
+        self.try_with_ast(source, unary, f).ok()
     }
 
     pub fn field_reads(

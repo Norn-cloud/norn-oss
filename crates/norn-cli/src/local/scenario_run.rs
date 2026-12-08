@@ -1,6 +1,6 @@
 //! Invocation-local boot inputs and ordered execution for the unconfined CLI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -13,8 +13,8 @@ use super::scenario::{
     Scenario, ScenarioOutcome, ScenarioStep, UploadFixture, run_started_scenario,
 };
 use super::{
-    BootFailure, format_refusal, load_boot_app_layer, load_boot_base_layers, open_scenario_cell,
-    scenario_snapshot, scenario_start_ms,
+    BootFailure, collect_referenced_questions, format_refusal, load_boot_app_layer,
+    load_boot_base_layers, open_scenario_cell, scenario_snapshot, scenario_start_ms,
 };
 use crate::cache::{self, Entry, SnapshotEntry};
 
@@ -35,15 +35,19 @@ struct PackKey<'a> {
     boundary: Option<&'a Path>,
 }
 
+type SnapshotKey = (u64, Vec<SeedTargetKey>, Vec<String>);
+
 struct SharedPacks {
     loaded: Arc<LoadedPacks>,
-    snapshots: BTreeMap<(u64, Vec<SeedTargetKey>), Option<SnapshotEntry>>,
+    snapshots: BTreeMap<SnapshotKey, Option<SnapshotEntry>>,
 }
 
 struct PreparedBoot {
     packs: Arc<LoadedPacks>,
     start_ms: u64,
     seed_targets: Vec<SeedTargetKey>,
+    referenced_questions: BTreeSet<String>,
+    standalone_key: Vec<String>,
     snapshot: Option<SnapshotEntry>,
     warmed: Option<Result<ScenarioCell, BootFailure>>,
 }
@@ -57,6 +61,7 @@ impl PreparedBoot {
             self.start_ms,
             &self.packs,
             &self.seed_targets,
+            &self.referenced_questions,
             self.snapshot.as_ref(),
         )
     }
@@ -129,9 +134,17 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
                 .map_err(|failure| failure.clone())?;
             let start_ms = scenario_start_ms(scenario.clock_ms);
             let seed_targets = collect_seed_targets(&scenario.steps);
+            let referenced_questions = collect_referenced_questions(&scenario.steps);
+            let standalone_key: Vec<String> = shared
+                .loaded
+                .standalone_questions
+                .iter()
+                .filter(|q| super::has_question_id(&referenced_questions, &q.id))
+                .map(|q| q.id.clone())
+                .collect();
             let snapshot = shared
                 .snapshots
-                .entry((start_ms, seed_targets.clone()))
+                .entry((start_ms, seed_targets.clone(), standalone_key.clone()))
                 .or_insert_with(|| {
                     let _stage = cache::stage("scenario_setup");
                     scenario_snapshot(
@@ -140,12 +153,15 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
                         start_ms,
                         &shared.loaded,
                         &seed_targets,
+                        &referenced_questions,
                     )
                 });
             Ok(PreparedBoot {
                 packs: Arc::clone(&shared.loaded),
                 start_ms,
                 seed_targets,
+                referenced_questions,
+                standalone_key,
                 snapshot: snapshot.clone(),
                 warmed: None,
             })
@@ -154,7 +170,7 @@ fn prepare(scenarios: &[Scenario]) -> Vec<BootPlan> {
 }
 
 fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
-    let mut groups: BTreeMap<(PackKey<'_>, u64, Vec<SeedTargetKey>), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(PackKey<'_>, SnapshotKey), Vec<usize>> = BTreeMap::new();
     for (idx, (scenario, plan)) in scenarios.iter().zip(plans.iter()).enumerate() {
         let Ok(prepared) = plan else { continue };
         let key = PackKey {
@@ -165,11 +181,18 @@ fn warm_shared_snapshots(scenarios: &[Scenario], plans: &mut [BootPlan]) {
             boundary: scenario.boundary_root.as_deref(),
         };
         groups
-            .entry((key, prepared.start_ms, prepared.seed_targets.clone()))
+            .entry((
+                key,
+                (
+                    prepared.start_ms,
+                    prepared.seed_targets.clone(),
+                    prepared.standalone_key.clone(),
+                ),
+            ))
             .or_default()
             .push(idx);
     }
-    for ((_, start_ms, _), indices) in groups {
+    for ((_, (start_ms, _, _)), indices) in groups {
         let Some((&first, rest)) = indices.split_first() else {
             continue;
         };

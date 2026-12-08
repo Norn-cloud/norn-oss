@@ -161,6 +161,71 @@ pub(super) fn smt_number(value: &Affine) -> String {
     format!("(+ {} 0 {})", smt_integer(value.constant), terms.join(" "))
 }
 
+fn strip_outer_parens(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else {
+            return text;
+        };
+        let mut depth = 0_usize;
+        let mut balanced = true;
+        for byte in inner.bytes() {
+            if byte == b'(' {
+                depth = depth.saturating_add(1);
+            } else if byte == b')' {
+                if depth == 0 {
+                    balanced = false;
+                    break;
+                }
+                depth = depth.saturating_sub(1);
+            }
+        }
+        if balanced && depth == 0 {
+            text = inner;
+        } else {
+            return text;
+        }
+    }
+}
+
+fn split_conjuncts<'a>(text: &'a str, out: &mut Vec<&'a str>) {
+    let trimmed = strip_outer_parens(text);
+    let bytes = trimmed.as_bytes();
+    let needle = b" and ";
+    let mut depth = 0_usize;
+    let mut start = 0_usize;
+    let mut split = false;
+    let mut idx = 0_usize;
+    while idx < bytes.len() {
+        match bytes.get(idx).copied() {
+            Some(b'(') => depth = depth.saturating_add(1),
+            Some(b')') => depth = depth.saturating_sub(1),
+            _ if depth == 0
+                && bytes
+                    .get(idx..idx.saturating_add(needle.len()))
+                    .is_some_and(|slice| slice == needle) =>
+            {
+                if let Some(piece) = trimmed.get(start..idx) {
+                    split_conjuncts(piece, out);
+                }
+                split = true;
+                idx = idx.saturating_add(needle.len());
+                start = idx;
+                continue;
+            }
+            _ => {}
+        }
+        idx = idx.saturating_add(1);
+    }
+    if split {
+        if let Some(tail) = trimmed.get(start..) {
+            split_conjuncts(tail, out);
+        }
+    } else {
+        out.push(trimmed);
+    }
+}
+
 /// Reads normalized scaled text as a conjunction of comparisons.
 /// # Errors
 /// Any other Boolean shape, or arithmetic outside the affine fragment.
@@ -168,13 +233,16 @@ pub(super) fn comparisons(
     scaled: &str,
     symbols: &BTreeSet<String>,
 ) -> Result<Vec<Comparison>, String> {
-    scaled
-        .split(" and ")
+    let mut parts = Vec::new();
+    split_conjuncts(scaled, &mut parts);
+    parts
+        .into_iter()
         .map(|part| {
+            let clean = strip_outer_parens(part);
             let (operator, left, right) = Operator::ALL
                 .into_iter()
                 .find_map(|operator| {
-                    let (left, right) = part.split_once(&format!(" {} ", operator.token()))?;
+                    let (left, right) = clean.split_once(&format!(" {} ", operator.token()))?;
                     Some((operator, left, right))
                 })
                 .ok_or("predicate is not a conjunction of comparisons")?;

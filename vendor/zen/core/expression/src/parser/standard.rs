@@ -1,9 +1,9 @@
 use crate::lexer::{Bracket, Identifier, TokenKind};
+use crate::parser::NodeMetadata;
 use crate::parser::ast::{AstNodeError, Node};
 use crate::parser::constants::{Associativity, BINARY_OPERATORS, UNARY_OPERATORS};
-use crate::parser::parser::Parser;
+use crate::parser::parser::{MAX_PARSE_DEPTH, Parser};
 use crate::parser::result::ParserResult;
-use crate::parser::NodeMetadata;
 
 #[derive(Debug)]
 pub struct Standard;
@@ -15,6 +15,7 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Standard> {
         ParserResult {
             root,
             is_complete: self.is_done(),
+            depth_exceeded: self.is_depth_exceeded(),
             metadata: self.node_metadata.clone().map(|t| t.into_inner()),
         }
     }
@@ -29,13 +30,17 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Standard> {
 
     #[cfg_attr(not(target_family = "wasm"), recursive::recursive)]
     fn binary_expression_at(&self, precedence: u8) -> &'arena Node<'arena> {
+        let Some(_guard) = self.enter_parse_depth() else {
+            return self.depth_exceeded_node();
+        };
         let mut node_left = self.unary_expression();
         let Some(mut token) = self.current() else {
             return node_left;
         };
 
+        let mut chain: u32 = 0;
         while let TokenKind::Operator(operator) = &token.kind {
-            if self.is_done() {
+            if self.is_done() || self.is_depth_exceeded() {
                 break;
             }
 
@@ -45,6 +50,11 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Standard> {
 
             if op.precedence < precedence {
                 break;
+            }
+
+            chain = chain.saturating_add(1);
+            if self.parse_depth().saturating_add(chain) > MAX_PARSE_DEPTH {
+                return self.depth_exceeded_node();
             }
 
             self.next();
@@ -82,6 +92,9 @@ impl<'arena, 'token_ref> Parser<'arena, 'token_ref, Standard> {
     }
 
     fn unary_expression(&self) -> &'arena Node<'arena> {
+        if self.is_depth_exceeded() {
+            return self.depth_exceeded_node();
+        }
         let Some(token) = self.current() else {
             return self.error(AstNodeError::Custom {
                 message: self.bump.alloc_str("Unexpected end of unary expression"),

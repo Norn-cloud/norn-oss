@@ -17,9 +17,9 @@ use crate::decision_commit::{DecisionTurn, TypeCatalog};
 use crate::observations::{LogicalTime, World};
 
 use super::approval::{PreparedCommit, bind_approved_intent};
-use super::{ACTION_CALL_TYPE, ActionCall, ActionParameterPin, ActionReferenceReads, ActionRefusal};
-
-
+use super::{
+    ACTION_CALL_TYPE, ActionCall, ActionParameterPin, ActionReferenceReads, ActionRefusal,
+};
 
 norn_testkit::proptest::proptest! {
     #![proptest_config(norn_testkit::proptest::test_runner::Config::with_cases(64))]
@@ -62,6 +62,7 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
         event_count: 0,
         effect_count: 0,
         laws_digest: ActionReferenceReads::governing_laws_digest(&[]).expect("digest"),
+        cleared_link_markings: BTreeSet::new(),
     };
     let mut changed = commit.clone();
     changed.writes[0].mutation = FactMutation::Put {
@@ -92,10 +93,6 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
     );
 }
 
-
-
-
-
 #[test]
 fn receipt_pins_merge_with_writes_by_canonical_identity() -> Result<(), serde_json::Error> {
     let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
@@ -105,19 +102,35 @@ fn receipt_pins_merge_with_writes_by_canonical_identity() -> Result<(), serde_js
     let writes = [FactWrite {
         key: FactKey::new("receipt.Child", "k"),
         expected: FactVersion(3),
-        mutation: FactMutation::Put { values: JsonObject::new() },
+        mutation: FactMutation::Put {
+            values: JsonObject::new(),
+        },
     }];
-    for (id, version, result) in [("k",3,Some(false)),("k",2,None),("other",1,Some(true))] {
-        let pin = FactExpectation { key:FactKey::new("receipt.Base",id),expected:FactVersion(version) };
+    for (id, version, result) in [
+        ("k", 3, Some(false)),
+        ("k", 2, None),
+        ("other", 1, Some(true)),
+    ] {
+        let pin = FactExpectation {
+            key: FactKey::new("receipt.Base", id),
+            expected: FactVersion(version),
+        };
         let mut reads = Vec::new();
-        let merged = super::receipt::merge_receipt_pins::<()>(&catalog,std::slice::from_ref(&pin),&writes,&mut reads);
+        let merged = super::receipt::merge_receipt_pins::<()>(
+            &catalog,
+            std::slice::from_ref(&pin),
+            &writes,
+            &mut reads,
+        );
         match result {
             Some(added) => {
                 assert!(merged.is_ok());
                 assert_eq!(reads, if added { vec![pin] } else { Vec::new() });
             }
             None => {
-                assert!(matches!(merged,Err(ActionRefusal::StalePreconditionRead { key,link:None }) if key == pin.key));
+                assert!(
+                    matches!(merged,Err(ActionRefusal::StalePreconditionRead { key,link:None }) if key == pin.key)
+                );
                 assert_eq!(reads, []);
             }
         }
@@ -125,6 +138,7 @@ fn receipt_pins_merge_with_writes_by_canonical_identity() -> Result<(), serde_js
     Ok(())
 }
 
+#[rustfmt::skip]
 #[test]
 fn approved_intent_binds_each_piece_of_decision_evidence() {
     let action: ActionRoot = serde_json::from_str(
@@ -134,121 +148,80 @@ fn approved_intent_binds_each_piece_of_decision_evidence() {
     )
     .expect("action");
     let call = ActionCall {
-        action:&action, action_artifact_id:"test.bind.action",action_version:"1.0.0",
-        scope:BTreeMap::new(),actor:"operator".into(),approved_intent:None,input:JsonObject::new(),
-        idempotency_key:"bind-1".into(),object_type:None,
-        turn:DecisionTurn { id:"turn-bind".into(),now:LogicalTime::from_millis(1000),world:World::Main,consumes:None },
-        trace:None,
+        action: &action,
+        action_artifact_id: "test.bind.action",
+        action_version: "1.0.0",
+        scope: BTreeMap::new(),
+        actor: "operator".into(),
+        approved_intent: None,
+        input: JsonObject::new(),
+        idempotency_key: "bind-1".into(),
+        object_type: None,
+        turn: DecisionTurn {
+            id: "turn-bind".into(),
+            now: LogicalTime::from_millis(1000),
+            world: World::Main,
+            consumes: None,
+        },
+        trace: None,
     };
-    let setting = FactKey::new("test.Setting","S-1");
-    let target = FactKey::new("test.Order","O-1");
-    let record = FactKey::new(ACTION_CALL_TYPE,"test.bind/bind-1");
-    let base = PreparedCommit {
-        target:&target,effective_input:&call.input,record:&record,consumes:None,
-        parameter_pins:&[],reads:&[],link_reads:&[],predicate_reads:&[],writes:&[],links:&[],effects:&[],quantity:None,
-    };
-    let fixtures = [None,Some(0),Some(1),Some(2),Some(3)].map(|changed| {
-        let version = |index| 1 + u64::from(changed == Some(index));
-        let parameter = [ActionParameterPin {
-            entry:"rate".into(),setting_key:"test.rate".into(),effective_at:"2026-06-30T00:00:00Z".into(),
-            setting:setting.clone(),version:version(0),digest:format!("sha256:{}","0".repeat(64)),
-        }];
-        let fact = [FactExpectation { key:setting.clone(),expected:FactVersion(version(1)) }];
-        let link = [LinkReadExpectation {
-            source:setting.clone(),link:"owner".into(),targets:vec![LinkReadTarget {
-                key:LinkKey::new(setting.clone(),"owner",FactKey::new("test.Owner","W-1")),version:FactVersion(version(2)),
-            }],
-        }];
-        let predicate = [PredicateReadExpectation {
-            predicate:PredicateQuery { object_type:setting.object_type.clone(),filter:BTreeMap::new(),window:None },
-            members:vec![PredicateReadMember { key:setting.clone(),version:FactVersion(version(3)) }],
-        }];
-        (parameter,fact,link,predicate)
+    let setting = FactKey::new("test.Setting", "S-1");
+    let target = FactKey::new("test.Order", "O-1");
+    let record = FactKey::new(ACTION_CALL_TYPE, "test.bind/bind-1");
+    let base = PreparedCommit { target: &target, effective_input: &call.input, record: &record, consumes: None, parameter_pins: &[], reads: &[], link_reads: &[], predicate_reads: &[], writes: &[], links: &[], effects: &[], quantity: None };
+    let fixtures = [None, Some(0), Some(1), Some(2), Some(3)].map(|changed| {
+        let v = |i| 1 + u64::from(changed == Some(i));
+        let parameter = [ActionParameterPin { entry: "rate".into(), setting_key: "test.rate".into(), effective_at: "2026-06-30T00:00:00Z".into(), setting: setting.clone(), version: v(0), digest: format!("sha256:{}", "0".repeat(64)) }];
+        let fact = [FactExpectation { key: setting.clone(), expected: FactVersion(v(1)) }];
+        let link = [LinkReadExpectation { source: setting.clone(), link: "owner".into(), targets: vec![LinkReadTarget { key: LinkKey::new(setting.clone(), "owner", FactKey::new("test.Owner", "W-1")), version: FactVersion(v(2)) }] }];
+        let predicate = [PredicateReadExpectation { predicate: PredicateQuery { object_type: setting.object_type.clone(), filter: BTreeMap::new(), window: None }, members: vec![PredicateReadMember { key: setting.clone(), version: FactVersion(v(3)) }] }];
+        (parameter, fact, link, predicate)
     });
-    let preparations = fixtures.each_ref().map(|(pins,reads,links,predicates)| PreparedCommit {
-        parameter_pins:pins,reads,link_reads:links,predicate_reads:predicates,..base
-    });
-    let digests: Vec<String> = preparations
-        .iter()
-        .map(|decided| {
-            let mut slot = None;
-            let captured = bind_approved_intent::<()>(
-                &call,
-                decided,
-                Some(&mut slot),
-            );
-            assert!(matches!(captured, Err(ActionRefusal::TargetNotFound)));
-            slot.map(|intent| intent.digest).expect("captured")
-        })
-        .collect();
-    assert_eq!(
-        digests.iter().collect::<BTreeSet<_>>().len(),
-        preparations.len()
-    );
-    let approved = ActionCall {
-        approved_intent: digests.first().cloned(),
-        ..call.clone()
-    };
+    let preparations = fixtures.each_ref().map(|(pins, reads, links, predicates)| PreparedCommit { parameter_pins: pins, reads, link_reads: links, predicate_reads: predicates, ..base });
+    let digests: Vec<String> = preparations.iter().map(|decided| {
+        let mut slot = None;
+        assert!(matches!(bind_approved_intent::<()>(&call, decided, Some(&mut slot)), Err(ActionRefusal::TargetNotFound)));
+        slot.map(|intent| intent.digest).expect("captured")
+    }).collect();
+    assert_eq!(digests.iter().collect::<BTreeSet<_>>().len(), preparations.len());
+    let approved = ActionCall { approved_intent: digests.first().cloned(), ..call.clone() };
     for (index, decided) in preparations.iter().enumerate() {
-        let bound =
-            bind_approved_intent::<()>(&approved, decided, None);
-        if index == 0 {
-            assert!(bound.is_ok(), "{bound:?}");
-        } else {
-            assert!(
-                matches!(bound, Err(ActionRefusal::ApprovedIntentChanged)),
-                "{index}: {bound:?}"
-            );
-        }
+        let bound = bind_approved_intent::<()>(&approved, decided, None);
+        if index == 0 { assert!(bound.is_ok(), "{bound:?}"); } else { assert!(matches!(bound, Err(ActionRefusal::ApprovedIntentChanged)), "{index}: {bound:?}"); }
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn create_slice_property_reads_fail_closed_for_opaque_dependencies() {
     let types: Vec<norn_ir::ObjectTypeDef> = serde_json::from_value(json!([
-        {"name":"hr.Person","identity":[{"name":"primary","properties":["id"]}],"properties":[
-            {"id":"id","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"}}
-        ]},
-        {"name":"hr.Employee","extends":"hr.Person","properties":[
-            {"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}
-        ]},
-        {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[
-            {"id":"id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}}
-        ],"links":[{"id":"employee","target":"hr.Person","inverse":"leave_requests",
-            "cardinality":{"to":"one","from":"many"}}]}
+        {"name":"hr.Person","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"national_id","type":{"kind":"text"}}]},
+        {"name":"hr.Employee","extends":"hr.Person","properties":[{"id":"summary","type":{"kind":"text"},"computed":"self.national_id"}]},
+        {"name":"hr.LeaveRequest","identity":[{"name":"primary","properties":["id"]}],"properties":[{"id":"id","type":{"kind":"text"}},{"id":"days","type":{"kind":"integer"}}],"links":[{"id":"employee","target":"hr.Person","inverse":"leave_requests","cardinality":{"to":"one","from":"many"}}]}
     ])).expect("types");
     let provenance = json!({"source":"system","sourcePath":"test"});
     let law = serde_json::from_value(json!({
-        "artifactId":"hr.person_leave_cap.law","version":"1.0.0","kind":"law","name":"cap",
-        "namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],
-        "scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":provenance,
-        "payload":{"id":"person_leave_cap","lawVersion":"0.1","modality":{"kind":"always"},
-            "owner":"hr","provenance":provenance,"rationale":"cap","response":{
-                "kind":"predicate","expression":"sum(map(self.leave_requests, #.days)) <= 30"},
-            "scope":{"objectTypes":["hr.Person"],"root":{"kind":"entity","id":"hr.Person"}},
-            "severity":"error","subject":"hr.Person"}
+        "artifactId":"hr.person_leave_cap.law","version":"1.0.0","kind":"law","name":"cap","namespace":"hr","irVersion":"0.1","lifecycle":"draft","dependencies":[],"scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":provenance,
+        "payload":{"id":"person_leave_cap","lawVersion":"0.1","modality":{"kind":"always"},"owner":"hr","provenance":provenance,"rationale":"cap","response":{"kind":"predicate","expression":"sum(map(self.leave_requests, #.days)) <= 30"},"scope":{"objectTypes":["hr.Person"],"root":{"kind":"entity","id":"hr.Person"}},"severity":"error","subject":"hr.Person"}
     })).expect("law");
     let mut scoped_link = json!({"link":"employee","targetType":"hr.Employee","targetIdField":"employee_id"});
     scoped_link["source"] = json!({"objectType":"hr.LeaveRequest","idField":"id"});
-    let target = FactKey::new("hr.LeaveRequest","L1");
+    let target = FactKey::new("hr.LeaveRequest", "L1");
     for (guard, ty, links, laws) in [
-        (Some("slice.emp != null"),"hr.Employee",json!([]),&[][..]),
-        (Some("slice.emp.summary != ''"),"hr.Employee",json!([]),&[][..]),
-        (None,"hr.Employee",json!([scoped_link]),&[][..]),
-        (None,"hr.Person",json!([{"link":"employee","targetType":"hr.Person","targetIdField":"employee_id"}]),std::slice::from_ref(&law)),
+        (Some("slice.emp != null"), "hr.Employee", json!([]), &[][..]),
+        (Some("slice.emp.summary != ''"), "hr.Employee", json!([]), &[][..]),
+        (None, "hr.Employee", json!([scoped_link]), &[][..]),
+        (None, "hr.Person", json!([{"link":"employee","targetType":"hr.Person","targetIdField":"employee_id"}]), std::slice::from_ref(&law)),
     ] {
         let catalog = TypeCatalog::new(&types).with_governing_laws(laws);
-        let guards:Vec<_> = guard.into_iter().collect();
+        let guards: Vec<_> = guard.into_iter().collect();
         let action = serde_json::from_value(json!({
             "actionId":"hr.submit_leave","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,
-            "inputSchema":{"type":"object","additionalProperties":false,"required":["id","employee_id","days"],
-                "properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"}}},
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["id","employee_id","days"],"properties":{"id":{"type":"string"},"employee_id":{"type":"string"},"days":{"type":"integer"}}},
             "outputSchema":{"type":"object","additionalProperties":false,"properties":{}},
-            "slice":[{"name":"emp","objectType":ty,"key":{"property":{"from":"input","property":"employee_id"}}}],
-            "preconditions":guards,"createLinks":links,
-            "effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest",
-                "entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}
+            "slice":[{"name":"emp","objectType":ty,"key":{"property":{"from":"input","property":"employee_id"}}}],"preconditions":guards,"createLinks":links,
+            "effectProgram":{"kind":"upsert_input_object","objectIdField":"id","objectKind":"hr.LeaveRequest","entityArtifactId":"hr.LeaveRequest.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}}
         })).expect("action");
-        assert!(super::receipt::create_slice_property_reads(&catalog,&action,&target).is_none());
+        assert!(super::receipt::create_slice_property_reads(&catalog, &action, &target).is_none());
     }
 }

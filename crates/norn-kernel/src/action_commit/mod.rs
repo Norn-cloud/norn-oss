@@ -611,18 +611,15 @@ where
         link_reads,
         predicate_reads,
     };
-    let reference_reads = reference_only
-        .then(|| {
-            reference_read_proof(
-                catalog,
-                call.action,
-                authorizer,
-                &commit,
-                &target,
-                &effective_input,
-            )
-        })
-        .flatten();
+    let reference_reads = reference_read_proof(
+        host,
+        catalog,
+        call,
+        authorizer,
+        &commit,
+        (&target, &effective_input),
+        reference_only,
+    );
     let stamp =
         creator_stamp.map(|stamp| crate::CreatorStampProof::new(stamp, &commit, limits.max_events));
     let result = host.commit_action_with_quantity_mode(

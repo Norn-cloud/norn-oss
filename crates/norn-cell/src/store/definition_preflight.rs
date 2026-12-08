@@ -98,7 +98,7 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .as_ref()
         .is_some_and(|(_, equal_mask_checked)| *equal_mask_checked)
     {
-        preflight_mask_policy_changes(prev_set, candidate_set)?;
+        preflight_mask_policy_changes(engine, prev_set, candidate_set)?;
     }
     if known.is_none() {
         preflight_source_marking_changes(engine, prev_set, candidate_set)?;

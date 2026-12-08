@@ -926,15 +926,25 @@ fn collect_candidate_row_markings<E: SqlEngine>(
 }
 
 /// Fail-closed IFC check for live link mutations emitted under classified read
-/// inputs: because edge membership in `object_links` is disclosed to callers
-/// with `Population` access on both endpoints without per-link classification
-/// gating, any live link mutation (`Add` or `Remove`) emitted under non-empty
-/// read classification markings (including `norn.unknown-lineage`) is refused.
+/// inputs: refuses any live link mutation (`Add` or `Remove`) emitted under
+/// non-empty read classification markings UNLESS every marking is known (never
+/// `norn.unknown-lineage`) AND the commit carries a kernel-verified
+/// `cleared_markings` proof covering every marking in `read_markings`.
 pub(crate) fn check_link_read_markings(
     links: &[LinkChange],
     read_markings: &BTreeSet<String>,
+    cleared_markings: Option<&BTreeSet<String>>,
 ) -> Result<(), CellError> {
-    if !links.is_empty() && !read_markings.is_empty() {
+    if links.is_empty() || read_markings.is_empty() {
+        return Ok(());
+    }
+    if read_markings.contains("norn.unknown-lineage")
+        || !cleared_markings.is_some_and(|cleared| {
+            read_markings
+                .iter()
+                .all(|marking| cleared.contains(marking))
+        })
+    {
         return Err(CellError::ClassifiedLinkMutation);
     }
     Ok(())

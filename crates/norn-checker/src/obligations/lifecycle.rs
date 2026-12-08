@@ -7,6 +7,8 @@ pub mod graph;
 /// LIFE-SOUND-4: option to complete and law-blocked exits over the bounded relation.
 pub mod soundness;
 
+use std::collections::BTreeSet;
+
 use super::ChallengeError;
 use crate::{EffectiveCatalog, EffectiveObjectType};
 use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR, LawRoot};
@@ -17,9 +19,23 @@ pub(super) fn append(
     pool: &[ArtifactEnvelope],
     goals: &mut Vec<Value>,
 ) -> Result<(), ChallengeError> {
+    append_filtered(catalog, pool, goals, None)
+}
+
+pub(super) fn append_filtered(
+    catalog: &EffectiveCatalog,
+    pool: &[ArtifactEnvelope],
+    goals: &mut Vec<Value>,
+    only_types: Option<&BTreeSet<String>>,
+) -> Result<(), ChallengeError> {
     let laws = law_bindings(pool)?;
     let mut bytes = 0_usize;
     for name in catalog.object_type_names() {
+        if let Some(allowed) = only_types
+            && allowed.get(name).is_none()
+        {
+            continue;
+        }
         let object = catalog
             .object_type_named(name)
             .and_then(Result::ok)

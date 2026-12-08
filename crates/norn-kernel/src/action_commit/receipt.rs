@@ -307,6 +307,7 @@ pub struct ActionReferenceReads {
     pub(super) event_count: usize,
     pub(super) effect_count: usize,
     pub(super) laws_digest: String,
+    pub(super) cleared_link_markings: BTreeSet<String>,
 }
 
 impl ActionReferenceReads {
@@ -337,6 +338,15 @@ impl ActionReferenceReads {
     #[must_use]
     pub fn property_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.property_reads
+    }
+
+    /// Known classification markings that the verified caller holds
+    /// `norn.reveal` authority for on a non-`CreateOnly` governed action
+    /// mutating links. Empty when the action is `CreateOnly`, lacks `access`,
+    /// or mutates no links.
+    #[must_use]
+    pub fn cleared_link_markings(&self) -> &BTreeSet<String> {
+        &self.cleared_link_markings
     }
 
     /// Whether the kernel built this proof against the exact governing-law set

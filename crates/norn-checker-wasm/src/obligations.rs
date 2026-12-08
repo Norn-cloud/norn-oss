@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::TenantLayer;
-use norn_checker::obligations::layers::build_challenge_for_context;
+use norn_checker::obligations::layers::build_summary_challenge_for_context;
 use norn_checker::obligations::{
     ChallengeError, DefinitionSource, GENERATOR_PROFILE, describe_challenge_limit,
 };
@@ -92,13 +92,13 @@ pub fn analyze_obligations_json(
         tenant_id: &tenant.tenant_id,
         namespace: &tenant.namespace,
     });
-    let challenge = match build_challenge_for_context(
+    let challenge = match build_summary_challenge_for_context(
         &source,
         &context.registry,
         tenant,
-        json!({ "exprProfile": norn_checker::receipt::EXPR_PROFILE }),
-        json!({ "mode": "read_only_summary" }),
-        json!({ "status": "generated_unproved" }),
+        &json!({ "exprProfile": norn_checker::receipt::EXPR_PROFILE }),
+        &json!({ "mode": "read_only_summary" }),
+        &json!({ "status": "generated_unproved" }),
     ) {
         Ok(challenge) => challenge,
         Err(error) => {

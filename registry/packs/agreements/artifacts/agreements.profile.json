@@ -69,7 +69,7 @@
           {
             "artifactId": "agree.Agreement.entity",
             "version": "0.1.0",
-            "digest": "8f214aa31bcaa220b335937d2ed769baf35bcd06030563511913b9c1301a2fbf"
+            "digest": "f23130896c0e22f07d2a38a5e0cab0e8998c8920ad11f64b2f6c69a003b42201"
           },
           {
             "artifactId": "agree.Agreement.valid_term_dates.law",
@@ -105,7 +105,7 @@
         "laws": [
           "agree.Agreement.valid_term_dates"
         ],
-        "digest": "b05b07ec6dc0e175a4e72b6d438296218dc6b4e9d1690d6f637a56c383897f37"
+        "digest": "a8411ef257c93cc20aca143b54fdc595549cb9a6ea6e0aa162307efc323ddebc"
       }
     }
   }

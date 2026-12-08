@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_datalog::graph::Budget;
 use norn_expr::expression_reads;
 use norn_ir::{
-    ArtifactEnvelope, ArtifactKind, LawIR, LawModality, LawResponse, PropertyTypeName, Transition,
+    ActionEffectProgram, ActionRoot, ArtifactEnvelope, ArtifactKind, LawIR, LawModality,
+    LawResponse, PropertyTypeName, Transition, mapping::MappingDocument,
 };
 use serde_json::{Value, json};
 
 use super::ChallengeError;
+use crate::lifecycle_writes::{FactSchema, fact_decisions};
 use crate::{EffectiveCatalog, EffectiveObjectType, verification::LawWriter};
 
 /// The extracted, proved frame decision for preservation goals.
@@ -58,6 +60,19 @@ pub(super) fn rules() -> Value {
     })
 }
 
+#[derive(Clone, Copy)]
+enum WriterScope {
+    All,
+    SubjectRelevant,
+}
+
+#[derive(Clone, Copy)]
+enum LifecycleScope<'a> {
+    None,
+    All,
+    Only(&'a BTreeSet<String>),
+}
+
 pub(super) fn build(
     pool: &[ArtifactEnvelope],
     approved: &BTreeMap<String, String>,
@@ -65,7 +80,15 @@ pub(super) fn build(
     boundaries: &BTreeSet<String>,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Result<Induction, ChallengeError> {
-    build_with_options(pool, approved, writers, boundaries, registry, true)
+    build_with_options(
+        pool,
+        approved,
+        writers,
+        boundaries,
+        registry,
+        WriterScope::All,
+        LifecycleScope::All,
+    )
 }
 
 pub(super) fn build_law_goals_only(
@@ -75,7 +98,34 @@ pub(super) fn build_law_goals_only(
     boundaries: &BTreeSet<String>,
     registry: &BTreeSet<PropertyTypeName>,
 ) -> Result<Induction, ChallengeError> {
-    build_with_options(pool, approved, writers, boundaries, registry, false)
+    build_with_options(
+        pool,
+        approved,
+        writers,
+        boundaries,
+        registry,
+        WriterScope::All,
+        LifecycleScope::None,
+    )
+}
+
+pub(super) fn build_summary(
+    pool: &[ArtifactEnvelope],
+    approved: &BTreeMap<String, String>,
+    writers: &BTreeSet<LawWriter>,
+    boundaries: &BTreeSet<String>,
+    registry: &BTreeSet<PropertyTypeName>,
+    candidate_types: &BTreeSet<String>,
+) -> Result<Induction, ChallengeError> {
+    build_with_options(
+        pool,
+        approved,
+        writers,
+        boundaries,
+        registry,
+        WriterScope::SubjectRelevant,
+        LifecycleScope::Only(candidate_types),
+    )
 }
 
 fn build_with_options(
@@ -84,7 +134,8 @@ fn build_with_options(
     writers: &BTreeSet<LawWriter>,
     boundaries: &BTreeSet<String>,
     registry: &BTreeSet<PropertyTypeName>,
-    include_lifecycles: bool,
+    writer_scope: WriterScope,
+    lifecycle_scope: LifecycleScope<'_>,
 ) -> Result<Induction, ChallengeError> {
     let catalog = EffectiveCatalog::from_artifacts_with_registry(pool, registry);
     let mut result = Induction {
@@ -124,7 +175,16 @@ fn build_with_options(
         }
         let reads: Option<Vec<String>> =
             frame_reads(&law, &catalog).map(|fields| fields.into_iter().collect());
+        let relevant_types = match writer_scope {
+            WriterScope::All => None,
+            WriterScope::SubjectRelevant => Some(relevant_types_for_law(&law, &catalog)),
+        };
         for (writer_index, writer) in writers.iter().enumerate() {
+            if let Some(types) = &relevant_types
+                && !writer_relevant_to_types(writer, types, &by_id, &catalog)
+            {
+                continue;
+            }
             let assessment = if transition_frame(&law, reads.as_deref(), writer) {
                 "transition_frame"
             } else {
@@ -135,16 +195,171 @@ fn build_with_options(
                 "statement":{"rule":"preservation","law":law_index,"writer":writer_index},
                 "assessment":assessment}),
             );
+            if result.goals.len() > 8_192 {
+                return Err(ChallengeError::Limit);
+            }
         }
         for (boundary_index, _) in boundaries.iter().enumerate() {
             result.goals.push(json!({"law":law_index,"goal":{"kind":"open_boundary","boundary":boundary_index},
                 "statement":{"rule":"open_boundary","law":law_index,"boundary":boundary_index},"assessment":"unknown"}));
+            if result.goals.len() > 8_192 {
+                return Err(ChallengeError::Limit);
+            }
         }
     }
-    if include_lifecycles {
-        super::lifecycle::append(&catalog, pool, &mut result.goals)?;
+    match lifecycle_scope {
+        LifecycleScope::None => {}
+        LifecycleScope::All => super::lifecycle::append(&catalog, pool, &mut result.goals)?,
+        LifecycleScope::Only(types) => {
+            super::lifecycle::append_filtered(&catalog, pool, &mut result.goals, Some(types))?;
+        }
     }
     Ok(result)
+}
+
+fn object_matches_seed_types(object: &EffectiveObjectType, seeds: &BTreeSet<String>) -> bool {
+    object
+        .lineage
+        .iter()
+        .any(|ancestor| seeds.contains(ancestor.as_str()))
+        || object
+            .interfaces
+            .iter()
+            .any(|iface| seeds.contains(iface.as_str()))
+}
+
+fn relevant_types_for_law(law: &LawIR, catalog: &EffectiveCatalog) -> BTreeSet<String> {
+    let mut seeds: BTreeSet<String> = law.scope.object_types.iter().cloned().collect();
+    seeds.insert(law.subject.clone());
+    let mut relevant = seeds.clone();
+    for name in catalog.object_type_names() {
+        let Some(Ok(object)) = catalog.object_type_named(name) else {
+            continue;
+        };
+        if object_matches_seed_types(object, &seeds) {
+            relevant.insert(name.to_owned());
+        }
+    }
+    relevant
+}
+
+fn writer_relevant_to_types(
+    writer: &LawWriter,
+    relevant_types: &BTreeSet<String>,
+    by_id: &BTreeMap<&str, &ArtifactEnvelope>,
+    catalog: &EffectiveCatalog,
+) -> bool {
+    match writer {
+        LawWriter::Transition { object_type, .. } => relevant_types.contains(object_type.as_str()),
+        LawWriter::Artifact { artifact_id } => {
+            let Some(artifact) = by_id.get(artifact_id.as_str()).copied() else {
+                return true;
+            };
+            artifact_writer_touches_types(artifact, relevant_types, catalog)
+        }
+    }
+}
+
+fn artifact_writer_touches_types(
+    artifact: &ArtifactEnvelope,
+    relevant_types: &BTreeSet<String>,
+    catalog: &EffectiveCatalog,
+) -> bool {
+    let Ok(payload) = serde_json::to_value(artifact.payload.to_json_value()) else {
+        return true;
+    };
+    match artifact.kind() {
+        ArtifactKind::Action => action_touches_types(&payload, relevant_types),
+        ArtifactKind::Mapping => mapping_touches_types(&payload, relevant_types, catalog),
+        ArtifactKind::Rule => rule_touches_types(artifact, relevant_types),
+        ArtifactKind::Connector
+        | ArtifactKind::Entity
+        | ArtifactKind::Relation
+        | ArtifactKind::Widget
+        | ArtifactKind::Customization
+        | ArtifactKind::Setting
+        | ArtifactKind::BusinessPack
+        | ArtifactKind::Policy
+        | ArtifactKind::Derived
+        | ArtifactKind::SourceSchema
+        | ArtifactKind::Law
+        | ArtifactKind::DefinedConcept
+        | ArtifactKind::Labels
+        | ArtifactKind::Model => true,
+    }
+}
+
+fn action_touches_types(payload: &Value, relevant_types: &BTreeSet<String>) -> bool {
+    let Ok(action) = serde_json::from_value::<ActionRoot>(payload.clone()) else {
+        return true;
+    };
+    let mut written: BTreeSet<&str> = action
+        .writes
+        .iter()
+        .map(|write| write.entity_kind.as_str())
+        .collect();
+    if let Some(program) = &action.effect_program {
+        match program {
+            ActionEffectProgram::UpsertInputObject { object_kind, .. }
+            | ActionEffectProgram::FireTransition { object_kind, .. }
+            | ActionEffectProgram::MutateParentWithRows { object_kind, .. } => {
+                written.insert(object_kind.as_str());
+            }
+        }
+    }
+    if written.is_empty() {
+        return true;
+    }
+    written.iter().any(|ty| relevant_types.contains(*ty))
+}
+
+fn mapping_touches_types(
+    payload: &Value,
+    relevant_types: &BTreeSet<String>,
+    catalog: &EffectiveCatalog,
+) -> bool {
+    let Ok(doc) = serde_json::from_value::<MappingDocument>(payload.clone()) else {
+        return true;
+    };
+    match doc {
+        MappingDocument::LawInterpretation(_) => false,
+        MappingDocument::SourceRecord(ir) => {
+            let mut written: BTreeSet<&str> = BTreeSet::new();
+            for map in &ir.maps {
+                if let Some(Ok(object)) = catalog.object_type(&map.target.entity) {
+                    written.insert(object.name.as_str());
+                } else {
+                    return true;
+                }
+            }
+            if !ir.entitlements.is_empty() {
+                written.insert("core.Entitlement");
+            }
+            written.iter().any(|ty| relevant_types.contains(*ty))
+        }
+    }
+}
+
+fn types_hit_relevant<'a>(
+    types: impl IntoIterator<Item = &'a str>,
+    relevant_types: &BTreeSet<String>,
+) -> bool {
+    types.into_iter().any(|ty| relevant_types.contains(ty))
+}
+
+fn rule_touches_types(artifact: &ArtifactEnvelope, relevant_types: &BTreeSet<String>) -> bool {
+    for (_, output) in fact_decisions(std::iter::once(artifact)) {
+        let Some(schema) = FactSchema::of(&output) else {
+            return true;
+        };
+        let Some(types) = schema.values("objectType") else {
+            return true;
+        };
+        if types_hit_relevant(types, relevant_types) {
+            return true;
+        }
+    }
+    false
 }
 
 fn effective_transition<'a>(

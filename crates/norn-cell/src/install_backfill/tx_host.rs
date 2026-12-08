@@ -689,6 +689,21 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
         crate::link_lineage::fact_property_markings(&self.reader(), key, version, properties)
     }
 
+    fn link_markings(
+        &self,
+        key: &LinkKey,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        self.reader()
+            .link_markings(
+                MAIN_WORLD,
+                key.source.object_type.as_str(),
+                &key.link,
+                &key.source.key,
+                &key.target.key,
+            )
+            .map(Some)
+    }
+
     fn commit(
         &mut self,
         commit: CellCommit<FactEvent, JsonObject, JsonObject>,

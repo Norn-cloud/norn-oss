@@ -97,13 +97,14 @@ const AgreementFields = Schema.Struct({
   facility_id: Schema.NullOr(Schema.String),
   currency: Norn.ref("iso4217.currency_code"),
   committed_amount: Norn.decimal(6),
-  effective_from: Schema.String,
-  effective_to: Schema.NullOr(Schema.String),
+  effective_from: Norn.ref("iso8601.date"),
+  effective_to: Schema.NullOr(Norn.ref("iso8601.date")),
   status: Schema.Literals(agreementStatuses),
 })
 
 export const Agreement = Norn.type({
   name: "directory.Agreement", title: "Business agreement", version, extends: "agree.Agreement",
+  dependencies: [{ artifactId: "std.value_types.entity", version: "0.2.0", kind: "entity" }],
   consumption: "affine",
   properties: AgreementFields,
   defaults: { status: "draft" },

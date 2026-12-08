@@ -29,7 +29,7 @@ use super::{
 /// Reusable `--foundation` CLI flag flattened onto commands that accept `--base`.
 #[derive(Debug, clap::Args, Default)]
 pub(crate) struct FoundationArgs {
-    /// Load all canonical foundation packs (`core`, `rea`, `org`, `place`, `time`, `governance`, `agreements`, `goals`, `data`, `quantity-units`, `canon`, `analytics`, `sources`).
+    /// Load all canonical foundation packs (`core`, `rea`, `org`, `place`, `time`, `governance`, `agreements`, `goals`, `data`, `quantity-units`, `canon`, `analytics`, `sources`) plus canonical `privacy` marking declarations.
     #[arg(long)]
     pub(crate) foundation: bool,
 }
@@ -711,21 +711,21 @@ mod tests {
         scratch.write("vendor/core/core.units.json", &core_units)?;
         scratch.write("base/common.ts", SHARED_TAG_TS)?;
         scratch.write("src/item.ts", APP_ITEM_TS)?;
-        for (manifest, tool_root, exit, err_needle) in [
+        for (manifest, tool_root, exit, needle) in [
             (
-                json!({"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":["vendor/core/core.units.json","base/common.ts"],"scope":{"orgId":"local","environmentId":"dev"}}),
+                r#"{"format":"norn-project/1","name":"base-pack-app","sources":["src"],"basePacks":["vendor/core/core.units.json","base/common.ts"],"scope":{"orgId":"local","environmentId":"dev"}}"#,
                 Some(ts_root.as_path()),
                 0,
                 "",
             ),
             (
-                json!({"format":"norn-project/1","name":"bad-base-pack-app","sources":["src"],"basePacks":["../escape"],"scope":{"orgId":"local","environmentId":"dev"}}),
+                r#"{"format":"norn-project/1","name":"bad-base-pack-app","sources":["src"],"basePacks":["../escape"],"scope":{"orgId":"local","environmentId":"dev"}}"#,
                 None,
                 2,
                 "stay inside",
             ),
         ] {
-            scratch.write("norn.json", &manifest.to_string())?;
+            scratch.write("norn.json", manifest)?;
             let out = execute_check_source(&CheckSourceRequest {
                 source: scratch.path(),
                 context: None,
@@ -740,8 +740,8 @@ mod tests {
                 "stdout={} stderr={}",
                 out.stdout, out.stderr
             );
-            if !err_needle.is_empty() {
-                assert!(out.stderr.contains(err_needle), "{}", out.stderr);
+            if !needle.is_empty() {
+                assert!(out.stderr.contains(needle), "{}", out.stderr);
             }
         }
         Ok(())
@@ -758,25 +758,27 @@ mod tests {
     #[test]
     fn check_artifacts_merges_cli_base_pack_with_context() -> TestResult {
         let scratch = TempWorkspace::new("artifacts-base")?;
-        let crm_ir = tools_norn_ts_root().join("fixtures/definitions/crm.ir.json");
-        let core_units = repo_root().join("registry/core/artifacts/core.units.json");
-        let ctx = scratch.write("context.json", "{}")?;
         let mut args = CheckArgs::default();
-        args.artifact_input.artifacts = Some(crm_ir);
-        args.artifact_input.context = Some(ctx);
-        args.artifact_input.base = vec![core_units];
+        args.artifact_input.artifacts =
+            Some(tools_norn_ts_root().join("fixtures/definitions/crm.ir.json"));
+        args.artifact_input.context = Some(scratch.write("context.json", "{}")?);
+        args.artifact_input.base =
+            vec![repo_root().join("registry/core/artifacts/core.units.json")];
         args.output.format = crate::check_render::CheckFormat::Json;
         assert_check_admitted(&args)
     }
 
     #[test]
     fn foundation_shorthand_and_manifest_flag_load_standard_packs() -> TestResult {
+        assert!(!super::FOUNDATION_ARTIFACTS_JSON.contains("privacy.reveal.policy"));
         let scratch = TempWorkspace::new("foundation-shorthand")?;
         let single = scratch.write("reading.ts", OBS_TS)?;
         let app_dir = scratch.path().join("app");
         std::fs::create_dir_all(app_dir.join("src"))?;
-        let manifest = r#"{"sources":["src"],"foundation":true,"strictAnchoring":true,"scope":{"orgId":"org_demo","environmentId":"dev"}}"#;
-        std::fs::write(app_dir.join("norn.json"), manifest)?;
+        std::fs::write(
+            app_dir.join("norn.json"),
+            r#"{"sources":["src"],"foundation":true,"strictAnchoring":true,"scope":{"orgId":"org_demo","environmentId":"dev"}}"#,
+        )?;
         std::fs::write(app_dir.join("src/reading.ts"), OBS_TS)?;
         for (src, base, found, scoped) in [
             (&single, Some("std"), false, true),
@@ -793,6 +795,22 @@ mod tests {
                 args.scope.env = Some("dev".into());
                 args.strict_anchoring = true;
             }
+            args.output.format = crate::check_render::CheckFormat::Json;
+            assert_check_admitted(&args)?;
+        }
+        let marked_doc = json!([{"irVersion":"0.1","artifactId":"acme.MarkedRecord.entity","kind":"entity","namespace":"acme","name":"MarkedRecord","version":"0.1.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk","sourcePath":"src/marked.ts"},"payload":{"entityVersion":"2.0","objectType":{"name":"acme.MarkedRecord","properties":[{"id":"id","type":{"kind":"text"}},{"id":"c","type":{"kind":"text"},"markings":["pii.contact"]},{"id":"i","type":{"kind":"text"},"markings":["pii.identity"]},{"id":"f","type":{"kind":"text"},"markings":["pii.financial"]},{"id":"cf","type":{"kind":"text"},"markings":["confidential.finance"]},{"id":"h","type":{"kind":"text"},"markings":["pii.health"]}],"identity":[{"name":"primary","properties":["id"]}]}}}]);
+        let marked_file = scratch.write("marked.json", &marked_doc.to_string())?;
+        for use_flag in [true, false] {
+            let mut args = CheckArgs::default();
+            args.artifact_input.artifacts = Some(marked_file.clone());
+            args.artifact_input.foundation = FoundationArgs {
+                foundation: use_flag,
+            };
+            if !use_flag {
+                args.artifact_input.base = vec![PathBuf::from("std")];
+            }
+            args.scope.org = Some("org_demo".into());
+            args.scope.env = Some("dev".into());
             args.output.format = crate::check_render::CheckFormat::Json;
             assert_check_admitted(&args)?;
         }

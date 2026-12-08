@@ -55,7 +55,7 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
         "steps": [
             up(csv, "capture.mapping", json!({"as": "batch"}), json!({"outputContains": {"rows": 2, "landed": 2, "quarantined": 0, "mapping": "capture.mapping", "sha256": sha}})),
             {"op": "get_object", "type": "capture.Row", "id": "valid", "actor": reader, "expect": {"ok": true, "fields": {"id": "valid", "quantity": 7}}},
-            quarantine_step("invalid", Some(&reviewer()), true, 1),
+            quarantine_step("invalid", &reviewer(), true, 1),
             up(csv, "missing.mapping", json!({}), json!({"refusalCode": "upload.mapping_not_admitted"})),
             up(csv, "capture.mapping", json!({"mappingSha256": "0".repeat(64)}), json!({"refusalCode": "upload.mapping_mismatch"})),
             up("id,quantity\ntampered,9\n", "capture.mapping", json!({}), json!({"refusalCode": "upload.changed"})),
@@ -85,34 +85,36 @@ fn confined(root: &Path, scenarios: Vec<PathBuf>) -> crate::authoring::CommandOu
 #[test]
 fn confined_runs_compile_inside_the_workspace_and_refuse_escapes() -> TestResult {
     let parent = TempWorkspace::new("confined")?;
-    let workspace = parent.path().join("ws");
+    let ws = parent.path().join("ws");
     parent.write("ws/src/model.ts", TICKET_TS)?;
     parent.write("outside.ts", TICKET_TS)?;
-    parent.write("ws/scenarios/ok.json", &json!({"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}).to_string())?;
-    let ok = confined(&workspace, vec![PathBuf::from("scenarios")]);
+    parent.write("ws/scenarios/ok.json", r#"{"name":"boots","org":"org_ops","env":"dev","pack":{"source":"../src/model.ts"},"steps":[{"op":"advance_clock","ms":5}]}"#)?;
+    let ok = confined(&ws, vec![PathBuf::from("scenarios")]);
     assert_eq!(ok.exit_code, 0, "{ok:?}");
     let report: Value = serde_json::from_str(&ok.stdout)?;
     assert_eq!(report.get("ok"), Some(&json!(true)), "{report}");
-
-    parent.write("ws/escape.json", &json!({"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}).to_string())?;
-    let escaped = confined(&workspace, vec![PathBuf::from("escape.json")]);
-    assert_eq!(escaped.exit_code, 2, "{escaped:?}");
-    assert!(escaped.stderr.contains("working directory"), "{escaped:?}");
+    parent.write("ws/escape.json", r#"{"name":"escape","org":"org_ops","env":"dev","pack":{"source":"../outside.ts"},"steps":[]}"#)?;
+    let escaped = confined(&ws, vec![PathBuf::from("escape.json")]);
+    assert!(
+        escaped.exit_code == 2 && escaped.stderr.contains("working directory"),
+        "{escaped:?}"
+    );
     assert_eq!(
-        confined(&workspace, vec![PathBuf::from("../outside.ts")]).exit_code,
+        confined(&ws, vec![PathBuf::from("../outside.ts")]).exit_code,
         2
     );
-
     #[cfg(unix)]
     {
-        let outside_scenario = parent.write(
+        let outside = parent.write(
             "outside.json",
-            &json!({"name":"o","org":"o","env":"e","steps":[]}).to_string(),
+            r#"{"name":"o","org":"o","env":"e","steps":[]}"#,
         )?;
-        std::os::unix::fs::symlink(&outside_scenario, workspace.join("link.json"))?;
-        let linked = confined(&workspace, vec![PathBuf::from("link.json")]);
-        assert_eq!(linked.exit_code, 2, "{linked:?}");
-        assert!(linked.stderr.contains("symlink"), "{linked:?}");
+        std::os::unix::fs::symlink(&outside, ws.join("link.json"))?;
+        let linked = confined(&ws, vec![PathBuf::from("link.json")]);
+        assert!(
+            linked.exit_code == 2 && linked.stderr.contains("symlink"),
+            "{linked:?}"
+        );
     }
     Ok(())
 }
@@ -142,13 +144,8 @@ fn reviewer() -> Value {
     json!({"userId":"reviewer", "roles":["admin"]})
 }
 
-fn quarantine_step(id: &str, actor: Option<&Value>, quarantined: bool, findings: u64) -> Value {
-    let mut step = json!({"op":"assert_quarantine", "type":"capture.Row", "id":id,
-        "quarantined":quarantined, "findingCount":findings});
-    if let Some(actor) = actor {
-        step["actor"] = actor.clone();
-    }
-    step
+fn quarantine_step(id: &str, actor: &Value, quarantined: bool, findings: u64) -> Value {
+    json!({"op":"assert_quarantine", "type":"capture.Row", "id":id, "actor":actor, "quarantined":quarantined, "findingCount":findings})
 }
 
 /// `(passed, error)` for every step of the only scenario in a JSON report.
@@ -160,10 +157,10 @@ fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
         .ok_or("report has no steps")?;
     Ok(steps
         .iter()
-        .map(|step| {
+        .map(|s| {
             (
-                step.get("passed") == Some(&json!(true)),
-                step.get("error")
+                s.get("passed") == Some(&json!(true)),
+                s.get("error")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
@@ -176,28 +173,20 @@ fn step_results(stdout: &str) -> Result<Vec<(bool, String)>, Box<dyn Error>> {
 fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> TestResult {
     let scratch = TempWorkspace::new("observation")?;
     scratch.write("capture.ts", OBSERVATION_TS)?;
-    let actor = json!({"userId":"reader", "roles":["member"]});
-    let reviewer = reviewer();
+    let (actor, rev) = (json!({"userId":"reader", "roles":["member"]}), reviewer());
     let scenario = json!({"name":"observation-boundary", "org":"org_demo", "env":"dev",
         "clockMs":1_793_664_000_000_u64, "pack":{"source":"capture.ts"}, "steps":[
-        observation_step("valid", 3, false)?,
-        quarantine_step("valid", Some(&reviewer), false, 0),
-        {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor,
-            "expect":{"ok":true, "fields":{"id":"valid", "quantity":3}}},
-        observation_step("invalid", -1, false)?,
-        quarantine_step("invalid", Some(&reviewer), true, 1),
-        {"op":"get_object", "type":"capture.Row", "id":"invalid", "actor":actor,
-            "expect":{"ok":false, "refusalCode":"object.not_found"}},
+        observation_step("valid", 3, false)?, quarantine_step("valid", &rev, false, 0),
+        {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor, "expect":{"ok":true, "fields":{"id":"valid", "quantity":3}}},
+        observation_step("invalid", -1, false)?, quarantine_step("invalid", &rev, true, 1),
+        {"op":"get_object", "type":"capture.Row", "id":"invalid", "actor":actor, "expect":{"ok":false, "refusalCode":"object.not_found"}},
         {"op":"list_objects", "type":"capture.Row", "actor":actor, "expect":{"ok":true, "count":1}},
-        observation_step("invalid", -1, true)?, observation_step("valid", 3, true)?,
-        quarantine_step("invalid", Some(&reviewer), true, 1),
+        observation_step("invalid", -1, true)?, observation_step("valid", 3, true)?, quarantine_step("invalid", &rev, true, 1),
         {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor, "expect":{"ok":true,"version":1}},
         {"op":"list_objects", "type":"capture.Row", "actor":actor, "expect":{"ok":true, "count":1}},
-        {"op":"action", "actionId":"capture.update", "idempotencyKey":"update-captured", "actor":actor,
-            "input":{"id":"valid", "quantity":4}, "expect":{"ok":true, "assertReceipt":true, "version":2}},
-        {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor,
-            "expect":{"ok":true, "version":2, "fields":{"quantity":4}}},
-        quarantine_step("valid", Some(&reviewer), false, 0),
+        {"op":"action", "actionId":"capture.update", "idempotencyKey":"update-captured", "actor":actor, "input":{"id":"valid", "quantity":4}, "expect":{"ok":true, "assertReceipt":true, "version":2}},
+        {"op":"get_object", "type":"capture.Row", "id":"valid", "actor":actor, "expect":{"ok":true, "version":2, "fields":{"quantity":4}}},
+        quarantine_step("valid", &rev, false, 0),
         {"op":"get_object", "type":"capture.Row", "id":"valid", "expect":{"ok":false}},
         {"op":"list_objects", "type":"capture.Row", "actor":actor, "org":"foreign", "expect":{"ok":false}}
     ]});
@@ -207,7 +196,7 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
     let mut wrong = scenario;
     wrong["steps"] = json!([
         observation_step("invalid", -1, false)?,
-        quarantine_step("invalid", Some(&reviewer), false, 0)
+        quarantine_step("invalid", &rev, false, 0)
     ]);
     scratch.write("scenario.json", &wrong.to_string())?;
     let output = execute_test_confined(&args_for(vec![file]), scratch.path());
@@ -219,11 +208,11 @@ fn observation_capture_quarantine_and_replay_use_the_authoritative_cell() -> Tes
         (true, String::new()),
         "capture must succeed: {output:?}"
     );
-    assert!(!steps[1].0, "{output:?}");
     assert!(
-        steps[1]
-            .1
-            .contains("expected quarantined=false, findings=0; got quarantined=true, findings=1"),
+        !steps[1].0
+            && steps[1].1.contains(
+                "expected quarantined=false, findings=0; got quarantined=true, findings=1"
+            ),
         "{output:?}"
     );
     Ok(())
@@ -236,116 +225,57 @@ export const Submit = Norn.action({ id: "leave.submit", title: "Submit a leave r
 export const LeavePack = Norn.pack({ id: "leave.pack", title: "Leave", version: "1.0.0", artifacts: [Request, Submit] })
 "#;
 
+#[rustfmt::skip]
 fn exploration_result(replies: &[Value], index: usize) -> Result<&Value, Box<dyn Error>> {
     let reply = replies.get(index).ok_or("missing MCP reply")?;
-    assert!(reply.get("error").is_none(), "{reply}");
-    assert_ne!(
-        reply.pointer("/result/isError"),
-        Some(&json!(true)),
-        "{reply}"
-    );
-    reply
-        .pointer("/result/structuredContent")
-        .or_else(|| reply.get("result"))
-        .ok_or_else(|| "missing tool result".into())
+    assert!(reply.get("error").is_none() && reply.pointer("/result/isError") != Some(&json!(true)), "{reply}");
+    reply.pointer("/result/structuredContent").or_else(|| reply.get("result")).ok_or_else(|| "missing tool result".into())
 }
 
+#[rustfmt::skip]
 #[test]
 fn exploration_stdio_branches_and_exports_a_replayable_counterexample() -> TestResult {
     let scratch = TempWorkspace::new("exploration")?;
     scratch.write("leave.ts", LEAVE_PACK_WITHOUT_LAW_TS)?;
     let member = json!({"userId":"employee","roles":["member"]});
-    let action = |days| {
-        json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key",
-        "actor":member,"input":{"id":"r1","days":days}})
-    };
-    let tool = |name: &str, arguments: Value| {
-        (
-            "tools/call",
-            json!({"name":format!("norn.explore_{name}"),"arguments":arguments}),
-        )
-    };
+    let action = |days| json!({"op":"action","actionId":"leave.submit","idempotencyKey":"same-key","actor":member,"input":{"id":"r1","days":days}});
+    let tool = |name: &str, arguments: Value| ("tools/call", json!({"name":format!("norn.explore_{name}"),"arguments":arguments}));
     let requests = [
         ("initialize", json!({"protocolVersion":"2025-11-25"})),
         ("tools/list", json!({})),
-        tool(
-            "open",
-            json!({"source":"leave.ts","org":"org_demo","env":"dev","principals":[member]}),
-        ),
-        tool(
-            "step",
-            json!({"sessionId":1,"step":{"op":"advance_clock","ms":10}}),
-        ),
+        tool("open", json!({"source":"leave.ts","org":"org_demo","env":"dev","principals":[member]})),
+        tool("step", json!({"sessionId":1,"step":{"op":"advance_clock","ms":10}})),
         tool("step", json!({"sessionId":1,"step":action(45)})),
         tool("step", json!({"sessionId":1,"worldId":0,"step":action(5)})),
-        tool(
-            "inspect",
-            json!({"sessionId":1,"worldId":2,"view":"explain_allow"}),
-        ),
+        tool("inspect", json!({"sessionId":1,"worldId":2,"view":"explain_allow"})),
         tool("inspect", json!({"sessionId":1,"view":"frontier"})),
-        tool(
-            "search",
-            json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,
-            "target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}}),
-        ),
-        tool(
-            "search",
-            json!({"sessionId":1,"worldId":2,"mode":"minimize",
-            "preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"}),
-        ),
+        tool("search", json!({"sessionId":1,"worldId":0,"mode":"probe","seed":7,"maxSteps":8,"target":{"kind":"trigger_action","actionId":"leave.submit","role":"member"}})),
+        tool("search", json!({"sessionId":1,"worldId":2,"mode":"minimize","preserve":"invariant_violated","objectType":"leave.Request","expr":"self.days <= 30"})),
     ];
-    let input = requests
-        .into_iter()
-        .enumerate()
-        .map(|(id, (method, params))| {
-            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let input = requests.into_iter().enumerate().map(|(id, (m, p))| json!({"jsonrpc":"2.0","id":id,"method":m,"params":p}).to_string()).collect::<Vec<_>>().join("\n");
     let output = crate::mcp::explore_stream(scratch.path(), input.as_bytes())?;
-    let replies = String::from_utf8(output)?
-        .lines()
-        .skip(1)
-        .map(serde_json::from_str::<Value>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let response = |index| exploration_result(&replies, index);
-    let tools = response(0)?
-        .get("tools")
-        .and_then(Value::as_array)
-        .ok_or("missing tools")?;
-    assert_eq!(tools.len(), 12);
-    for (index, pointer, expected) in [
+    let replies = String::from_utf8(output)?.lines().skip(1).map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>()?;
+    let response = |i| exploration_result(&replies, i);
+    assert_eq!(response(0)?.get("tools").and_then(Value::as_array).ok_or("missing tools")?.len(), 12);
+    for (i, ptr, expected) in [
         (4, "/parentWorldId", json!(0)),
         (3, "/stateDiff/created/0/values/days", json!(45)),
-        (
-            5,
-            "/decision/lawsAbsentForWrittenTypes",
-            json!(["leave.Request"]),
-        ),
+        (5, "/decision/lawsAbsentForWrittenTypes", json!(["leave.Request"])),
         (6, "/writtenTypesWithoutLaws", json!(["leave.Request"])),
+        (8, "/steps/0/op", json!("action")),
+        (8, "/steps/1/op", json!("assert_invariant")),
     ] {
-        assert_eq!(
-            response(index)?.pointer(pointer),
-            Some(&expected),
-            "reply {index}: {pointer}"
-        );
+        assert_eq!(response(i)?.pointer(ptr), Some(&expected), "reply {i}: {ptr}");
     }
     assert!(response(7)?.pointer("/witnesses/0/worldId").is_some());
-    let minimized = response(8)?;
-    assert_eq!(minimized.pointer("/steps/0/op"), Some(&json!("action")));
-    assert_eq!(
-        minimized.pointer("/steps/1/op"),
-        Some(&json!("assert_invariant"))
-    );
-    let scenario = minimized
-        .get("scenario")
-        .ok_or("missing exported scenario")?;
+    let scenario = response(8)?.get("scenario").ok_or("missing exported scenario")?;
     let path = scratch.write("regression.json", &scenario.to_string())?;
     let replayed = execute_test(&args_for(vec![path]));
     assert_eq!(replayed.exit_code, 0, "{replayed:?}");
     Ok(())
 }
 
+#[rustfmt::skip]
 #[test]
 fn pack_json_bundle_questions_and_actor_attributes_work_end_to_end() -> TestResult {
     let scratch = TempWorkspace::new("pack-json-attrs")?;
@@ -364,65 +294,49 @@ fn pack_json_bundle_questions_and_actor_attributes_work_end_to_end() -> TestResu
     );
     scratch.write("src/hr.ts", ts)?;
     let bundle = scratch.path().join("bundle.json");
-    let compile = crate::authoring::execute_compile(&crate::authoring::CompileArgs {
-        path: scratch.path().join("src"),
-        scope: crate::authoring::CompileScope {
-            org: Some("org_demo".into()),
-            env: Some("dev".into()),
-            tool_root: Some(crate::test_support::tools_norn_ts_root()),
-            ..Default::default()
-        },
-        out: Some(bundle.clone()),
-        metadata: crate::authoring::PackMetadataArgs {
-            pack_json: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    let mut compile_args = crate::authoring::CompileArgs { path: scratch.path().join("src"), out: Some(bundle.clone()), ..Default::default() };
+    (compile_args.scope.org, compile_args.scope.env, compile_args.scope.tool_root, compile_args.metadata.pack_json) = (Some("org_demo".into()), Some("dev".into()), Some(crate::test_support::tools_norn_ts_root()), true);
+    let compile = crate::authoring::execute_compile(&compile_args);
     assert_eq!(compile.exit_code, 0, "compile failed: {compile:?}");
-    let checked = crate::run_check_args(&crate::CheckArgs {
-        artifact_input: crate::CheckArtifactArgs {
-            artifacts: Some(bundle.clone()),
-            ..Default::default()
-        },
-        scope: crate::CheckScopeArgs {
-            org: Some("org_demo".into()),
-            env: Some("dev".into()),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    assert_eq!(
-        checked.exit_code, 0,
-        "check --artifacts on pack-json failed: {checked:?}"
-    );
-    let admin = json!({"userId": "u-admin", "roles": ["member", "hr_admin"]});
-    let hr_reader = json!({"userId": "u-hr", "roles": ["hr_admin"]});
-    let guest = json!({"userId": "u-guest", "roles": ["guest"]});
+    let mut check_args = crate::CheckArgs::default();
+    (check_args.artifact_input.artifacts, check_args.scope.org, check_args.scope.env) = (Some(bundle.clone()), Some("org_demo".into()), Some("dev".into()));
+    let checked = crate::run_check_args(&check_args);
+    assert_eq!(checked.exit_code, 0, "check --artifacts on pack-json failed: {checked:?}");
+    let (admin, hr_reader, guest) = (json!({"userId": "u-admin", "roles": ["member", "hr_admin"]}), json!({"userId": "u-hr", "roles": ["hr_admin"]}), json!({"userId": "u-guest", "roles": ["guest"]}));
     let mut steps = vec![
         json!({"op":"action","actionId":"hr.staff.upsert","idempotencyKey":"k1","actor":admin,"input":{"id":"s1","party_id":"p-1","branch_code":"north","hours":"8.00","recorded_at":"2026-06-01T00:00:00Z"},"expect":{"ok":true}}),
         json!({"op":"action","actionId":"hr.staff.upsert","idempotencyKey":"k2","actor":admin,"input":{"id":"s2","party_id":"p-2","branch_code":"south","hours":"4.00","recorded_at":"2026-06-01T00:00:00Z"},"expect":{"ok":true}}),
         json!({"op":"question","question":"hr.total_hours","actor":hr_reader,"expect":{"ok":true}}),
         json!({"op":"question","question":"hr.total_hours","actor":guest,"expect":{"ok":false,"refusalCode":"authz.denied"}}),
     ];
-    let emp = json!({"userId":"e1","roles":["employee"],"attributes":{"party_id":"p-1"}});
-    let mgr =
-        json!({"userId":"m1","roles":["branch_manager"],"attributes":{"branch_code":"north"}});
-    let mgr_none = json!({"userId":"m0","roles":["branch_manager"]});
-    let reg = json!({"userId":"r1","roles":["regional_manager"],"attributes":{"branch_codes":["north","east"]}});
-    for (actor, id, ok) in [
-        (&emp, "s1", true),
-        (&emp, "s2", false),
-        (&mgr, "s1", true),
-        (&mgr, "s2", false),
-        (&mgr_none, "s1", false),
-        (&reg, "s1", true),
-        (&reg, "s2", false),
-    ] {
+    let (emp, mgr, mgr_none, reg) = (json!({"userId":"e1","roles":["employee"],"attributes":{"party_id":"p-1"}}), json!({"userId":"m1","roles":["branch_manager"],"attributes":{"branch_code":"north"}}), json!({"userId":"m0","roles":["branch_manager"]}), json!({"userId":"r1","roles":["regional_manager"],"attributes":{"branch_codes":["north","east"]}}));
+    for (actor, id, ok) in [(&emp, "s1", true), (&emp, "s2", false), (&mgr, "s1", true), (&mgr, "s2", false), (&mgr_none, "s1", false), (&reg, "s1", true), (&reg, "s2", false)] {
         steps.push(json!({"op":"get_object","type":"hr.StaffRecord","id":id,"actor":actor,"expect":{"ok":ok}}));
     }
     let path = scratch.write("scenario.json", &json!({"name":"pack-json-attrs","org":"org_demo","env":"dev","pack":{"artifacts":bundle.to_string_lossy()},"steps":steps}).to_string())?;
     let ran = execute_test(&args_for(vec![path]));
     assert_eq!(ran.exit_code, 0, "scenario failed: {ran:?}");
+    Ok(())
+}
+
+#[rustfmt::skip]
+#[test]
+fn pack_json_manifest_scope_and_lazy_standalone_questions() -> TestResult {
+    let scratch = TempWorkspace::new("pack-json-lazy-q")?;
+    scratch.write("norn.json", r#"{"format":"norn-project/1","name":"demo-app","sources":["src"],"scope":{"orgId":"org_demo","environmentId":"dev"}}"#)?;
+    scratch.write("src/ticket.ts", TICKET_TS)?;
+    let bundle_path = scratch.path().join("bundle.json");
+    let mut args = crate::authoring::CompileArgs { path: scratch.path().to_path_buf(), out: Some(bundle_path.clone()), ..Default::default() };
+    (args.scope.tool_root, args.metadata.pack_json) = (Some(crate::test_support::tools_norn_ts_root()), true);
+    assert_eq!(crate::authoring::execute_compile(&args).exit_code, 0);
+    let mut bundle: Value = serde_json::from_str(&std::fs::read_to_string(&bundle_path)?)?;
+    assert_eq!(bundle.pointer("/artifacts/0/scope/orgId").and_then(Value::as_str), Some("org_demo"));
+    bundle["questions"] = json!([{"file":"src/ticket.ts","payload":{"name":"ops.broken_standalone","objectSet":{"kind":"object_type","objectType":"ops.Ticket"},"aggregate":{"kind":"metric","metric":"ops.nonexistent_metric"},"window":{"basis":"effective","from":"2026-01-01T00:00:00Z","to":"2027-01-01T00:00:00Z","freshness":{"kind":"live","maxAgeMs":86_400_000}}}}]);
+    std::fs::write(&bundle_path, bundle.to_string())?;
+    let reader = json!({"userId": "u1", "roles": ["member"]});
+    for (name, step, exit) in [("unreferenced-standalone", json!({"op": "advance_clock", "ms": 10}), 0), ("referenced-standalone", json!({"op": "question", "question": "ops.broken_standalone", "actor": reader, "expect": {"ok": true}}), 1)] {
+        let p = scratch.write(&format!("{name}.json"), &json!({"name": name, "org": "org_demo", "env": "dev", "pack": {"artifacts": bundle_path.to_string_lossy()}, "steps": [step]}).to_string())?;
+        assert_eq!(execute_test(&args_for(vec![p])).exit_code, exit, "{name}");
+    }
     Ok(())
 }

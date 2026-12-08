@@ -12,7 +12,7 @@ use super::zen_parser::{LiteralContainer, ZenNode, parse_and_check_actor};
 const MAX_SOURCE_BYTES: usize = 16_384;
 const MAX_NODES: usize = 4_096;
 const MAX_DEPTH: usize = 128;
-const MAX_PARSE_NESTING: usize = 512;
+const MAX_PARSE_NESTING: usize = 4_096;
 const MAX_STRING_BYTES: usize = 4_096;
 const MAX_LITERAL_ITEMS: usize = 1_024;
 const MAX_DECIMAL_MANTISSA: u128 = (1_u128 << 96).saturating_sub(1);

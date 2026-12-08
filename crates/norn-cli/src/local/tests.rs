@@ -377,46 +377,53 @@ fn load_packs_preserves_layers_refuses_duplicate_base_and_shares_budget() -> Tes
     Ok(())
 }
 
+#[rustfmt::skip]
 #[test]
 fn local_cell_sqlite_db_persists_state_across_reopen() -> TestResult {
     let scratch = TempWorkspace::new("sqlite-persist")?;
     let db_path = scratch.path().join("cell.sqlite");
-    let pack = PackInput::Source(linked_crm_source(&scratch)?);
-    let member = represented_crm_actor("persist-1");
-    let scope_query = ScopeQuery {
-        org_id: Some("org_demo".to_owned()),
-        environment_id: Some("dev".to_owned()),
-    };
+    let (pack, member) = (PackInput::Source(linked_crm_source(&scratch)?), represented_crm_actor("persist-1"));
+    let sq = ScopeQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()) };
     {
-        let cell = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack))
-            .map_err(boot_err)?;
+        let cell = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
         seed_crm_account(&cell, "persist-1")?;
-        let query = norn_api::actions::ActionQuery {
-            org_id: Some("org_demo".to_owned()),
-            environment_id: Some("dev".to_owned()),
-            version: None,
-        };
-        let body = json!({
-            "input": { "contact_id": "persist-1", "email": "p@example.com" },
-            "idempotencyKey": "persist-k1"
-        })
-        .to_string();
-        let _answer = cell
-            .call_action(&query, Some(&member), "crm.contact.upsert", &body)
-            .map_err(|refusal| format_refusal(&refusal))?;
+        let q = norn_api::actions::ActionQuery { org_id: Some("org_demo".to_owned()), environment_id: Some("dev".to_owned()), version: None };
+        let body = json!({"input":{"contact_id":"persist-1","email":"p@example.com"},"idempotencyKey":"persist-k1"}).to_string();
+        cell.call_action(&q, Some(&member), "crm.contact.upsert", &body).map_err(|r| format_refusal(&r))?;
     }
-    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack))
-        .map_err(boot_err)?;
-    let record = reopened
-        .get_object(&scope_query, Some(&member), "crm.Contact", "persist-1")
-        .map_err(|refusal| format_refusal(&refusal))?;
+    let reopened = boot_local_cell("org_demo", "dev", None, Some(&db_path), &[], Some(&pack)).map_err(boot_err)?;
+    let record = reopened.get_object(&sq, Some(&member), "crm.Contact", "persist-1").map_err(|r| format_refusal(&r))?;
     assert!(!record.withheld);
-    let raw = norn_api::privacy::serialize_disclosed(&record)
-        .map_err(|refusal| format_refusal(&refusal))?;
-    let parsed: Value = serde_json::from_str(&raw)?;
-    assert_eq!(
-        parsed.pointer("/values/email").and_then(Value::as_str),
-        Some("p@example.com")
-    );
+    let parsed: Value = serde_json::from_str(&norn_api::privacy::serialize_disclosed(&record).map_err(|r| format_refusal(&r))?)?;
+    assert_eq!(parsed.pointer("/values/email").and_then(Value::as_str), Some("p@example.com"));
+    Ok(())
+}
+
+const REVEAL_ROUTE_PACK: &str = r#"[
+{"irVersion":"0.1","artifactId":"rev.labels.entity","kind":"entity","namespace":"rev","name":"Labels","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","markings":[{"id":"pii.secret","label":"Secret","category":"pii","severity":"high","mask":{"kind":"redacted"}}]}},
+{"irVersion":"0.1","artifactId":"rev.Item.entity","kind":"entity","namespace":"rev","name":"Item","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"rev.labels.entity","version":"1.0.0","kind":"entity","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"entityVersion":"2.0","objectType":{"name":"rev.Item","identity":[{"name":"primary","properties":["item_id"]}],"properties":[{"id":"item_id","type":{"kind":"text"}},{"id":"secret","type":{"kind":"text"},"markings":["pii.secret"]}]}}},
+{"irVersion":"0.1","artifactId":"rev.access.policy","kind":"policy","namespace":"rev","name":"Access","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[],"provenance":{"source":"authoring_sdk"},"payload":{"accessVersion":"0.1","policyId":"rev.access","rules":[{"ruleId":"read_item","actions":["norn.read"],"resourceType":"rev.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared","member"]}}]},{"ruleId":"seed_item","actions":["rev.seed"],"resourceType":"rev.Item","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}}]},{"ruleId":"reveal_secret","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{"dimensions":["org","environment"]},"allOf":[{"role":{"anyOf":["cleared"]}},{"marking":{"anyOf":["pii.secret"]}}]}]}},
+{"irVersion":"0.1","artifactId":"rev.seed.action","kind":"action","namespace":"rev","name":"Seed","version":"1.0.0","lifecycle":"draft","scope":{"orgId":"org_demo","environmentId":"dev"},"dependencies":[{"artifactId":"rev.Item.entity","version":"1.0.0","kind":"entity","required":true},{"artifactId":"rev.access.policy","version":"1.0.0","kind":"policy","required":true}],"provenance":{"source":"authoring_sdk"},"payload":{"actionId":"rev.seed","scopeRequired":["orgId","environmentId"],"access":{"artifactId":"rev.access.policy","version":"1.0.0"},"inputSchema":{"type":"object","additionalProperties":false,"properties":{"item_id":{"type":"string"},"secret":{"type":"string"}},"required":["item_id","secret"]},"outputSchema":{"type":"object","additionalProperties":false,"properties":{}},"writes":[{"entityKind":"rev.Item","change":"created"}],"effectProgram":{"kind":"upsert_input_object","objectIdField":"item_id","objectKind":"rev.Item","entityArtifactId":"rev.Item.entity","entityArtifactVersion":"1.0.0","writeMode":{"kind":"create_only"}},"idempotent":true,"ledgered":true}}
+]"#;
+
+#[rustfmt::skip]
+#[test]
+fn norn_dev_object_reveal_route_matrix() -> TestResult {
+    let scratch = TempWorkspace::new("dev-reveal-route")?;
+    let pack = PackInput::Artifacts(scratch.write("pack.json", REVEAL_ROUTE_PACK)?);
+    let cell = boot_local_cell("org_demo", "dev", None, None, &[], Some(&pack)).map_err(boot_err)?;
+    let (auth, q) = (test_auth(), "orgId=org_demo&environmentId=dev");
+    let tok = auth.token();
+    let cleared = [("x-norn-dev-token", tok), ("x-norn-actor", "c1"), ("x-norn-roles", "cleared,member")];
+    let staff = [("x-norn-dev-token", tok), ("x-norn-actor", "s1"), ("x-norn-roles", "member")];
+    let call = |m: &str, p: &str, h: &[(&str, &str)], b: &str| dispatch_http_request(&cell, &auth, &make_http_request(m, p, q, h, b));
+    let seed = call("POST", "/v1/actions/rev.seed:call", &cleared, r#"{"input":{"item_id":"i1","secret":"top-val"},"idempotencyKey":"s1"}"#);
+    assert_eq!(seed.status, 200, "{}", seed.body);
+    let rev = r#"{"property":"secret","purpose":"check","idempotencyKey":"rk1"}"#;
+    for (label, m, hdrs, body, status, want) in [("cleared", "POST", &cleared[..], rev, 200_u16, Some("top-val")), ("uncleared", "POST", &staff[..], rev, 403_u16, None), ("wrong-method", "GET", &cleared[..], "", 405_u16, None)] {
+        let resp = call(m, "/v1/objects/rev.Item/i1/reveal", hdrs, body);
+        assert_eq!(resp.status, status, "{label}: {}", resp.body);
+        if let Some(val) = want { assert_eq!(serde_json::from_str::<Value>(&resp.body)?.get("value").and_then(Value::as_str), Some(val), "{label}"); }
+    }
     Ok(())
 }

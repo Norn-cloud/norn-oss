@@ -913,6 +913,12 @@ where
     ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
         self.inner.fact_property_markings(key, version, properties)
     }
+    fn link_markings(
+        &self,
+        key: &LinkKey,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        self.inner.link_markings(key)
+    }
     fn commit(
         &mut self,
         commit: CellCommit<E, C, I>,

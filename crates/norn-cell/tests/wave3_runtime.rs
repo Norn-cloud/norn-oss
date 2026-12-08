@@ -10,6 +10,7 @@ use norn_kernel::{
     FactVersion, FactWrite, LogicalTime, TypeCatalog, commit_action,
 };
 use norn_testkit::pack_mbt::action_call_object_type;
+use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
 
 use super::common::AllowAll;
@@ -17,76 +18,69 @@ use super::governed_create::action_request;
 use super::quantity_support;
 
 type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject>;
+type Commit = CellCommit<FactEvent, RuntimeObject, RuntimeObject>;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const FIXTURE: &str = include_str!("fixtures/wave3-runtime.json");
 
-fn put(
-    ty: &str,
-    id: &str,
-    vals: Json,
-) -> Result<CellCommit<FactEvent, RuntimeObject, RuntimeObject>, serde_json::Error> {
+fn dec<T: DeserializeOwned>(v: &Json) -> Result<T, serde_json::Error> {
+    serde_json::from_value(v.clone())
+}
+
+fn put(ty: &str, id: &str, v: &Json) -> Result<Commit, serde_json::Error> {
     let mut c = CellCommit::empty();
+    let mutation = FactMutation::Put { values: dec(v)? };
+    let key = FactKey::new(ty, id);
     c.writes.push(FactWrite {
-        key: FactKey::new(ty, id),
+        key,
         expected: FactVersion(0),
-        mutation: FactMutation::Put {
-            values: serde_json::from_value(vals)?,
-        },
+        mutation,
     });
     Ok(c)
 }
 
-fn open_mem(model: Model) -> Result<Cell, Box<dyn std::error::Error>> {
-    let store = CellStore::open_in_memory(model)?;
+fn open(m: Model) -> Result<Cell, Box<dyn std::error::Error>> {
+    let store = CellStore::open_in_memory(m)?;
     Ok(Cell::new(store, "org_demo/dev", |_| BTreeMap::new())?)
 }
 
 #[test]
 fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
     let root: Json = serde_json::from_str(FIXTURE)?;
-    let mut defs: Vec<ObjectTypeDef> = serde_json::from_value(root["objectTypes"].clone())?;
-    let sets: Vec<ArtifactEnvelope> = serde_json::from_value(root["settings"].clone())?;
-    let [s2025, s2026, sdup] = sets.as_slice() else {
-        return Err("expected 3 settings".into());
+    let mut defs: Vec<ObjectTypeDef> = dec(&root["objectTypes"])?;
+    let sets: Vec<ArtifactEnvelope> = dec(&root["settings"])?;
+    let [s25, s26, sdup] = sets.as_slice() else {
+        return Err("3 settings".into());
     };
-    let law_raw = root["lawBase"].clone();
-    let law: ArtifactEnvelope = serde_json::from_value(law_raw.clone())?;
-    let entities: Vec<ArtifactEnvelope> = defs
+    let law_raw = &root["lawBase"];
+    let law: ArtifactEnvelope = dec(law_raw)?;
+    let ents: Vec<ArtifactEnvelope> = defs
         .iter()
         .map(|d| {
-            let mut env = law_raw.clone();
-            env["artifactId"] = json!(format!("{}.entity", d.name.as_str()));
-            env["kind"] = json!("entity");
-            env["name"] = json!(d.name.as_str());
-            env["payload"] = json!({"entityVersion": "2.0", "objectType": d});
-            serde_json::from_value(env)
+            let mut e = law_raw.clone();
+            e["artifactId"] = json!(format!("{}.entity", d.name.as_str()));
+            e["kind"] = json!("entity");
+            e["name"] = json!(d.name.as_str());
+            e["payload"] = json!({"entityVersion": "2.0", "objectType": d});
+            dec(&e)
         })
         .collect::<Result<_, _>>()?;
 
-    let all = [
-        entities.clone(),
-        vec![s2025.clone(), s2026.clone(), law.clone()],
-    ]
-    .concat();
+    let all = [ents.clone(), vec![s25.clone(), s26.clone(), law.clone()]].concat();
     let model = Model::from_definitions(&defs, &[])?.with_governing_laws(&all)?;
     assert_eq!(model.setting_artifacts().len(), 2);
-    let mut cell = open_mem(model)?;
-    let law_cases: Vec<(String, String, Json, bool)> =
-        serde_json::from_value(root["lawCases"].clone())?;
-    for (id, date, rate, ok) in law_cases {
-        let row = json!({"id": id, "status": "draft", "effective_date": date, "rate": rate});
-        assert_eq!(cell.commit(put("w3.Order", &id, row)?).is_ok(), ok, "{id}");
+    let mut cell = open(model)?;
+    for (id, d, r, ok) in dec::<Vec<(String, String, Json, bool)>>(&root["lawCases"])? {
+        let row = json!({"id": id, "status": "draft", "effective_date": d, "rate": r});
+        assert_eq!(cell.commit(put("w3.Order", &id, &row)?).is_ok(), ok, "{id}");
     }
-    let ambig = [entities.clone(), vec![s2026.clone(), sdup.clone(), law]].concat();
-    let mut c2 = open_mem(Model::from_definitions(&defs, &[])?.with_governing_laws(&ambig)?)?;
-    let row =
-        json!({"id": "ambig", "status": "draft", "effective_date": "2026-06-15", "rate": 0.10});
+    let ambig = [ents.clone(), vec![s26.clone(), sdup.clone(), law]].concat();
+    let mut c2 = open(Model::from_definitions(&defs, &[])?.with_governing_laws(&ambig)?)?;
+    let r = json!({"id": "ambig", "status": "draft", "effective_date": "2026-06-15", "rate": 0.10});
     assert!(matches!(
-        c2.commit(put("w3.Order", "ambig", row)?),
+        c2.commit(put("w3.Order", "ambig", &r)?),
         Err(CommitError::Law { .. })
     ));
-    let lint_cases: Vec<(bool, String, bool)> = serde_json::from_value(root["lintCases"].clone())?;
-    for (with_s, expr, warn) in lint_cases {
+    for (with_s, expr, warn) in dec::<Vec<(bool, String, bool)>>(&root["lintCases"])? {
         let mut raw = law_raw.clone();
         raw["payload"]["response"]["expression"] = json!(expr);
         if !with_s {
@@ -95,60 +89,55 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
                 .ok_or("obj")?
                 .remove("settings");
         }
-        let mut arts = entities.clone();
-        arts.push(serde_json::from_value(raw)?);
-        let findings = norn_checker::lint::lint_artifact_set(&norn_checker::lint::LintInput {
+        let mut arts = ents.clone();
+        arts.push(dec(&raw)?);
+        let inp = norn_checker::lint::LintInput {
             artifacts: &arts,
             base: &[],
             coverage: &[],
-        });
-        let hit = findings
+        };
+        let hit = norn_checker::lint::lint_artifact_set(&inp)
             .iter()
             .any(|f| f.code.as_str() == "ontology.lint.law_magic_constant");
         assert_eq!(hit, warn, "{expr}");
     }
 
     defs.push(action_call_object_type());
-    let mut cell = open_mem(Model::from_definitions(&defs, &[])?)?;
+    let mut cell = open(Model::from_definitions(&defs, &[])?)?;
     let catalog = TypeCatalog::new(&defs);
-    let seeds: Vec<(String, String, Json)> = serde_json::from_value(root["seeds"].clone())?;
-    for (ty, id, vals) in seeds {
-        cell.commit(put(&ty, &id, vals)?)?;
+    for (ty, id, v) in dec::<Vec<(String, String, Json)>>(&root["seeds"])? {
+        cell.commit(put(&ty, &id, &v)?)?;
     }
-    let tag_act: ActionRoot = serde_json::from_value(root["tagAction"].clone())?;
+    let run = |c: &mut Cell, a: &ActionRoot, aid: &str, k: &str, ms: u64, v: &Json| {
+        let req = action_request(
+            a,
+            (aid, "1.0.0"),
+            ("u1", "org_demo/dev"),
+            k,
+            LogicalTime::from_millis(ms),
+            dec(v).expect("inp"),
+        );
+        commit_action(c, &catalog, &req, &AllowAll).map_err(|err| format!("{err:?}"))
+    };
+    let tag_act: ActionRoot = dec(&root["tagAction"])?;
     let over: Vec<String> = (0..16).map(|i| format!("x{i}")).collect();
-    for (oid, idem, extras, ok, want) in [
-        (
-            "o1",
-            "tag-ok",
-            vec!["t2".into(), "t2".into(), "t3".into()],
-            true,
-            3,
-        ),
+    let t_ok = vec!["t2".into(), "t2".into(), "t3".into()];
+    for (oid, k, ex, ok, n) in [
+        ("o1", "tag-ok", t_ok, true, 3),
         ("o2", "tag-over", over, false, 0),
     ] {
-        let inp: RuntimeObject = serde_json::from_value(
-            json!({"order_id": oid, "primary_tag": "t1", "extra_tags": extras}),
-        )?;
-        let req = action_request(
-            &tag_act,
-            ("w3.order.tag.action", "1.0.0"),
-            ("u1", "org_demo/dev"),
-            idem,
-            LogicalTime::from_millis(1_000),
-            inp,
-        );
+        let inp = json!({"order_id": oid, "primary_tag": "t1", "extra_tags": ex});
         assert_eq!(
-            commit_action(&mut cell, &catalog, &req, &AllowAll).is_ok(),
+            run(&mut cell, &tag_act, "w3.order.tag.action", k, 1_000, &inp).is_ok(),
             ok,
-            "{idem}"
+            "{k}"
         );
         if ok {
-            let links = cell.store().read().links("main", "w3.Order", "tags", oid)?;
-            assert_eq!(links.len(), want);
+            let ls = cell.store().read().links("main", "w3.Order", "tags", oid)?;
+            assert_eq!(ls.len(), n);
         }
     }
-    for (key, mut req) in [
+    for (k, mut req) in [
         ("define", quantity_support::define()),
         ("fund", quantity_support::post(0, "fund", "fund", 100)),
     ] {
@@ -156,29 +145,44 @@ fn wave3_spec_eq_app_runtime_end_to_end() -> TestResult {
             .store()
             .read()
             .quantity_balance_versions("main", &req)?;
-        cell.commit_with_partition_postings(CellCommit::empty(), &[req], key)?;
+        cell.commit_with_partition_postings(CellCommit::empty(), &[req], k)?;
     }
-    let occ: ActionRoot = serde_json::from_value(root["autoOccAction"].clone())?;
-    let steps: Vec<(String, String, String, bool)> =
-        serde_json::from_value(root["occSteps"].clone())?;
-    for (id, idem, qty, replay) in steps {
-        let inp: RuntimeObject = serde_json::from_value(
-            json!({"id": id, "status": "draft", "effective_date": "2026-06-01", "rate": "0.10", "qty": qty}),
-        )?;
-        let req = action_request(
-            &occ,
-            ("w3.order.create_and_post.action", "1.0.0"),
-            ("u1", "org_demo/dev"),
-            &idem,
-            LogicalTime::from_millis(2_000),
-            inp,
-        );
-        let out = commit_action(&mut cell, &catalog, &req, &AllowAll)?;
-        assert_eq!(
-            matches!(out, ActionOutcome::Replayed { .. }),
-            replay,
-            "{idem}"
-        );
+    let occ: ActionRoot = dec(&root["autoOccAction"])?;
+    let pid_act = "w3.order.create_and_post.action";
+    for (id, k, q, rep) in dec::<Vec<(String, String, String, bool)>>(&root["occSteps"])? {
+        let inp = json!({"id": id, "status": "draft", "effective_date": "2026-06-01", "rate": "0.10", "qty": q});
+        let out = run(&mut cell, &occ, pid_act, &k, 2_000, &inp)?;
+        assert_eq!(matches!(out, ActionOutcome::Replayed { .. }), rep, "{k}");
+    }
+    for (id, k, r, exp_bv) in [
+        ("ord-auto-1", "post-auto-1", "10.00", false),
+        ("ord-expl-1", "post-expl-1", "15.00", true),
+    ] {
+        let mut raw = root["derivedPostAction"].clone();
+        let pid = format!("post-{id}");
+        let mut inp = json!({"id": id, "status": "draft", "effective_date": "2026-06-01", "rate": r, "posting_id": pid});
+        if exp_bv {
+            raw["inputSchema"]["properties"]["balanceVersions"] = root["bvSchema"].clone();
+            raw["inputSchema"]["required"]
+                .as_array_mut()
+                .ok_or("req")?
+                .push(json!("balanceVersions"));
+            raw["quantityEffect"]["balanceVersionsField"] = json!("balanceVersions");
+            let qreq = quantity_support::post(0, &pid, "ship", 15);
+            let bv = cell
+                .store()
+                .read()
+                .quantity_balance_versions("main", &qreq)?;
+            inp["balanceVersions"] = serde_json::to_value(bv)?;
+        }
+        let act: ActionRoot = dec(&raw)?;
+        let out = run(&mut cell, &act, pid_act, k, 3_000, &inp)?;
+        assert!(matches!(out, ActionOutcome::Committed { .. }), "{k}");
+        let stored = cell.load(&FactKey::new("w3.Order", id))?;
+        let vals = stored.values.as_ref().ok_or("vals")?;
+        for s in ["$nornLedgerAmount0", "posting_id", "balanceVersions"] {
+            assert!(!vals.contains_key(s), "{k} leaked {s}");
+        }
     }
     Ok(())
 }

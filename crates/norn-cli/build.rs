@@ -20,6 +20,27 @@ const FOUNDATION_PACK_PATHS: &[&str] = &[
     "registry/packs/sources",
 ];
 
+const FOUNDATION_EXTRA_ARTIFACTS: &[&str] =
+    &["registry/privacy/artifacts/privacy.markings.entity.json"];
+
+fn append_artifact_file(file: &Path, bundle: &mut String, count: &mut usize) -> Result<(), String> {
+    println!("cargo:rerun-if-changed={}", file.display());
+    let raw = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return Err(format!(
+            "{}: expected a JSON artifact envelope object",
+            file.display()
+        ));
+    }
+    if *count > 0 {
+        bundle.push(',');
+    }
+    bundle.push_str(trimmed);
+    *count = count.saturating_add(1);
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = PathBuf::from(
@@ -69,22 +90,11 @@ fn main() -> Result<(), String> {
             ));
         }
         for file in entries {
-            println!("cargo:rerun-if-changed={}", file.display());
-            let raw =
-                fs::read_to_string(&file).map_err(|err| format!("{}: {err}", file.display()))?;
-            let trimmed = raw.trim();
-            if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-                return Err(format!(
-                    "{}: expected a JSON artifact envelope object",
-                    file.display()
-                ));
-            }
-            if count > 0 {
-                bundle.push(',');
-            }
-            bundle.push_str(trimmed);
-            count = count.saturating_add(1);
+            append_artifact_file(&file, &mut bundle, &mut count)?;
         }
+    }
+    for artifact_rel in FOUNDATION_EXTRA_ARTIFACTS {
+        append_artifact_file(&repo_root.join(artifact_rel), &mut bundle, &mut count)?;
     }
     bundle.push(']');
 

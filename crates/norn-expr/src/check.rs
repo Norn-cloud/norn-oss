@@ -566,17 +566,13 @@ pub fn validate_profile_constructs(
 ) -> Result<(), Vec<Diagnostic>> {
     with_bounded_ast(source, limits, false, |_| ())?;
     let mut intellisense = IntelliSense::new().with_strict(true);
-    let outcome = intellisense.with_ast(source, false, |ast, metadata| {
+    let outcome = intellisense.try_with_ast(source, false, |ast, metadata| {
         check_profile_constructs(ast, metadata)
     });
     match outcome {
-        Some(diagnostics) if diagnostics.is_empty() => Ok(()),
-        Some(diagnostics) => Err(diagnostics),
-        None => Err(vec![Diagnostic {
-            code: codes::SYNTAX,
-            message: "expression does not parse".to_owned(),
-            span: (0, 0),
-        }]),
+        Ok(diagnostics) if diagnostics.is_empty() => Ok(()),
+        Ok(diagnostics) => Err(diagnostics),
+        Err(err) => Err(vec![bounds::parse_error(&err)]),
     }
 }
 
@@ -818,19 +814,16 @@ pub(crate) fn with_bounded_ast<T>(
         return Err(vec![found]);
     }
     let mut intellisense = IntelliSense::new().with_strict(true);
-    let outcome = intellisense.with_ast(source, unary, |ast, metadata| {
+    let outcome = intellisense.try_with_ast(source, unary, |ast, metadata| {
         let span = |node: &Node<'_>| metadata.get(&address(node)).map_or((0, 0), |m| m.span);
         let depth = limits.slice.max_relation_depth;
         let found = bounds::structure(ast, source, &structural, depth, span);
         found.is_empty().then(|| f(ast)).ok_or(found)
     });
-    outcome.unwrap_or_else(|| {
-        Err(vec![Diagnostic {
-            code: codes::SYNTAX,
-            message: "expression does not parse".to_owned(),
-            span: (0, 0),
-        }])
-    })
+    match outcome {
+        Ok(inner) => inner,
+        Err(err) => Err(vec![bounds::parse_error(&err)]),
+    }
 }
 
 /// Enforced bounds on one independently bounded expression-context root.
@@ -1059,10 +1052,10 @@ pub(super) fn check_guarded(
         assumed_currencies: options.assumed_currencies,
         tzdb: options.tzdb,
     };
-    let outcome = intellisense.with_ast(source, false, |ast, metadata| {
+    let outcome = intellisense.try_with_ast(source, false, |ast, metadata| {
         analyze_expression(ast, metadata, &context)
     });
-    let Some(Analysis {
+    let Analysis {
         inferred,
         mut diagnostics,
         span,
@@ -1072,13 +1065,9 @@ pub(super) fn check_guarded(
         notes,
         runtime_source,
         cross_check_guards,
-    }) = outcome
-    else {
-        return Err(vec![Diagnostic {
-            code: codes::SYNTAX,
-            message: "expression does not parse".to_owned(),
-            span: (0, 0),
-        }]);
+    } = match outcome {
+        Ok(analysis) => analysis,
+        Err(err) => return Err(vec![bounds::parse_error(&err)]),
     };
     if options.mode.is_exact() && !exact {
         return check_guarded(
@@ -1217,7 +1206,7 @@ pub(super) fn check_unary_with_bundle(
         return Err(vec![found]);
     }
     let mut intellisense = IntelliSense::new().with_strict(true);
-    let outcome = intellisense.with_ast(source, true, |ast, metadata| {
+    let outcome = intellisense.try_with_ast(source, true, |ast, metadata| {
         let span = |node: &Node<'_>| metadata.get(&address(node)).map_or((0, 0), |m| m.span);
         let whole = span(ast);
         let found = bounds::structure(
@@ -1242,12 +1231,9 @@ pub(super) fn check_unary_with_bundle(
         });
         (checker.diagnostics, whole, cost)
     });
-    let Some((diagnostics, span, cost)) = outcome else {
-        return Err(vec![Diagnostic {
-            code: codes::SYNTAX,
-            message: "unary test does not parse".to_owned(),
-            span: (0, 0),
-        }]);
+    let (diagnostics, span, cost) = match outcome {
+        Ok(parsed) => parsed,
+        Err(err) => return Err(vec![bounds::parse_error(&err)]),
     };
     if !diagnostics.is_empty() {
         return Err(diagnostics);

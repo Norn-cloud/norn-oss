@@ -186,6 +186,7 @@ impl<'a> Node<'a> {
                     Some((*position as u32, *position as u32))
                 }
                 AstNodeError::Custom { span, .. } => Some(*span),
+                AstNodeError::DepthExceeded { span } => Some(*span),
             },
             _ => None,
         }
@@ -254,4 +255,7 @@ pub enum AstNodeError<'a> {
 
     #[error("{message} at ({}, {})", span.0, span.1)]
     Custom { message: &'a str, span: (u32, u32) },
+
+    #[error("Maximum parse depth exceeded at ({}, {})", span.0, span.1)]
+    DepthExceeded { span: (u32, u32) },
 }

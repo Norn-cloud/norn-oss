@@ -50,6 +50,7 @@ pub(crate) enum PackInput {
 #[derive(Debug, Default)]
 pub(crate) struct LoadedPacks {
     pub(crate) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
+    pub(crate) standalone_questions: Vec<norn_authoring::RetainedDefinitionDoc>,
     pub(crate) base_artifacts: Arc<[Box<RawValue>]>,
     pub(crate) app_artifacts: Vec<Box<RawValue>>,
 }
@@ -59,8 +60,15 @@ pub(crate) struct LoadedPacks {
 #[derive(Debug)]
 pub(super) struct LoadedBaseLayers {
     pub(super) questions: Vec<norn_authoring::RetainedDefinitionDoc>,
+    pub(super) standalone_questions: Vec<norn_authoring::RetainedDefinitionDoc>,
     pub(super) base_artifacts: Arc<[Box<RawValue>]>,
     pub(super) remaining_budget: u64,
+}
+
+#[derive(Debug, Default)]
+struct CollectedQuestions {
+    retained: Vec<norn_authoring::RetainedDefinitionDoc>,
+    standalone: Vec<norn_authoring::RetainedDefinitionDoc>,
 }
 
 fn charge_budget(budget: &mut u64, bytes: usize, origin: &Path) -> Result<(), PackLoadError> {
@@ -76,7 +84,7 @@ fn charge_budget(budget: &mut u64, bytes: usize, origin: &Path) -> Result<(), Pa
 }
 
 fn load_json_artifacts_budgeted(
-    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    questions: &mut CollectedQuestions,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -92,7 +100,7 @@ fn load_json_artifacts_budgeted(
 }
 
 fn load_source_artifacts_budgeted(
-    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    questions: &mut CollectedQuestions,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -109,14 +117,14 @@ fn load_source_artifacts_budgeted(
         let bytes = norn_ir::canonical::canonical_json_of(&doc)
             .map_err(|e| PackLoadError::Io(e.to_string()))?;
         charge_budget(budget, bytes.len(), path)?;
-        push_unique_question(questions, doc);
+        push_retained_question(questions, doc);
     }
     charge_budget(budget, compiled.len(), path)?;
     parse_raw_bundle_and_questions(questions, &compiled, path)
 }
 
 fn load_auto_pack_budgeted(
-    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    questions: &mut CollectedQuestions,
     path: &Path,
     scope: &PackScope<'_>,
     budget: &mut u64,
@@ -218,7 +226,10 @@ pub(super) fn load_app_layer_bounded(
         env,
         boundary_root,
     };
-    let mut questions = base.questions.clone();
+    let mut questions = CollectedQuestions {
+        retained: base.questions.clone(),
+        standalone: base.standalone_questions.clone(),
+    };
     let mut budget = base.remaining_budget;
     let app_artifacts = match app_pack {
         None => Vec::new(),
@@ -230,7 +241,8 @@ pub(super) fn load_app_layer_bounded(
         }
     };
     Ok(LoadedPacks {
-        questions,
+        questions: questions.retained,
+        standalone_questions: questions.standalone,
         base_artifacts: Arc::clone(&base.base_artifacts),
         app_artifacts,
     })
@@ -243,7 +255,7 @@ fn load_base_layers_with_budget(
 ) -> Result<LoadedBaseLayers, PackLoadError> {
     let mut budget = total_budget;
     let mut base_artifacts = Vec::new();
-    let mut questions = Vec::new();
+    let mut questions = CollectedQuestions::default();
     let mut seen_base_ids = BTreeSet::new();
     let mut loaded_foundation = false;
     let _base_stage = crate::cache::stage("base_compile");
@@ -276,7 +288,8 @@ fn load_base_layers_with_budget(
         }
     }
     Ok(LoadedBaseLayers {
-        questions,
+        questions: questions.retained,
+        standalone_questions: questions.standalone,
         base_artifacts: Arc::from(base_artifacts),
         remaining_budget: budget,
     })
@@ -305,12 +318,13 @@ pub(crate) fn load_pack_input(
         env,
         boundary_root,
     };
+    let mut questions = CollectedQuestions::default();
     match input {
         PackInput::Source(path) => {
-            load_source_artifacts_budgeted(&mut Vec::new(), path, &scope, &mut budget)
+            load_source_artifacts_budgeted(&mut questions, path, &scope, &mut budget)
         }
         PackInput::Artifacts(path) => {
-            load_json_artifacts_budgeted(&mut Vec::new(), path, &scope, &mut budget)
+            load_json_artifacts_budgeted(&mut questions, path, &scope, &mut budget)
         }
     }
 }
@@ -470,10 +484,28 @@ fn push_unique_question(
     }
 }
 
+fn push_retained_question(
+    questions: &mut CollectedQuestions,
+    doc: norn_authoring::RetainedDefinitionDoc,
+) {
+    questions.standalone.retain(|q| q.id != doc.id);
+    push_unique_question(&mut questions.retained, doc);
+}
+
+fn push_standalone_question(
+    questions: &mut CollectedQuestions,
+    doc: norn_authoring::RetainedDefinitionDoc,
+) {
+    if questions.retained.iter().any(|q| q.id == doc.id) {
+        return;
+    }
+    push_unique_question(&mut questions.standalone, doc);
+}
+
 fn classify_bundle_item(
     raw: Box<RawValue>,
     artifacts: &mut Vec<Box<RawValue>>,
-    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    questions: &mut CollectedQuestions,
 ) {
     let text = raw.get().trim();
     if !text.starts_with('{') {
@@ -483,7 +515,7 @@ fn classify_bundle_item(
     if let Ok(bundle) = serde_json::from_str::<CompiledPackBundle>(text) {
         for doc in bundle.retained {
             if doc.kind == "question" {
-                push_unique_question(questions, doc);
+                push_retained_question(questions, doc);
             }
         }
         for entry in bundle.questions {
@@ -499,7 +531,7 @@ fn classify_bundle_item(
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
             {
-                push_unique_question(
+                push_standalone_question(
                     questions,
                     norn_authoring::RetainedDefinitionDoc {
                         kind: "question".to_owned(),
@@ -528,7 +560,7 @@ fn classify_bundle_item(
             if let Ok(doc) = serde_json::from_value::<norn_authoring::RetainedDefinitionDoc>(value)
                 && doc.kind == "question"
             {
-                push_unique_question(questions, doc);
+                push_retained_question(questions, doc);
             }
             return;
         }
@@ -544,7 +576,7 @@ fn classify_bundle_item(
                 .map(str::to_owned)
         });
         if let Some(id) = standalone_question_id {
-            push_unique_question(
+            push_standalone_question(
                 questions,
                 norn_authoring::RetainedDefinitionDoc {
                     kind: "question".to_owned(),
@@ -559,7 +591,7 @@ fn classify_bundle_item(
 }
 
 fn parse_raw_bundle_and_questions(
-    questions: &mut Vec<norn_authoring::RetainedDefinitionDoc>,
+    questions: &mut CollectedQuestions,
     raw: &str,
     origin: &Path,
 ) -> Result<Vec<Box<RawValue>>, PackLoadError> {

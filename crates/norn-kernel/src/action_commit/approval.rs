@@ -319,6 +319,12 @@ where
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         self.0.fact_property_markings(key, version, properties)
     }
+    fn link_markings(
+        &self,
+        key: &crate::LinkKey,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
+        self.0.link_markings(key)
+    }
     fn commit(
         &mut self,
         _commit: CellCommit<Self::Event, Self::Command, Self::Input>,

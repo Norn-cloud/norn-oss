@@ -178,6 +178,73 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
     assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
 }
 
+enum ClearedSinkVariant {
+    UpsertOnly,
+    DeriveLeak,
+    Command,
+    UpdateLink,
+    QuantityEffect,
+}
+
+fn build_cleared_action(
+    call_policy_id: &str,
+    alpha_expr: &str,
+    with_access: bool,
+    variant: &ClearedSinkVariant,
+) -> Value {
+    let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
+    let payload = action
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .expect("payload");
+    payload.insert(
+        "effectProgram".into(),
+        json!({
+            "kind": "upsert_input_object", "objectIdField": "dispatch_id",
+            "objectKind": "intel.Dispatch", "entityArtifactId": "intel.Dispatch.entity",
+            "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "update_only"}
+        }),
+    );
+    if !matches!(variant, ClearedSinkVariant::UpdateLink) {
+        payload.remove("createLinks");
+    }
+    if with_access {
+        payload.insert(
+            "access".into(),
+            json!({"artifactId": call_policy_id, "version": "1.0.0"}),
+        );
+    }
+    match variant {
+        ClearedSinkVariant::UpsertOnly | ClearedSinkVariant::UpdateLink => {}
+        ClearedSinkVariant::DeriveLeak => {
+            payload.insert(
+                "derive".into(),
+                json!([{"field": "summary", "expression": alpha_expr}]),
+            );
+        }
+        ClearedSinkVariant::Command => {
+            payload.insert(
+                "commands".into(),
+                json!([{"connector": "ex", "operation": "create", "doctype": "Dispatch", "fields": {"name": "'x'"}}]),
+            );
+        }
+        ClearedSinkVariant::QuantityEffect => {
+            payload.insert(
+                "quantityEffect".into(),
+                json!({
+                    "ledgerId": "intel.ledger",
+                    "operation": {
+                        "kind": "post_reservation",
+                        "reservationIdField": "dispatch_id",
+                        "postingIdField": "summary"
+                    }
+                }),
+            );
+        }
+    }
+    action
+}
+
 #[test]
 fn cleared_caller_precondition_ifc_matrix() {
     let run_with_policies = |raw: Value, policies: &[Value]| -> Vec<String> {
@@ -224,125 +291,65 @@ fn cleared_caller_precondition_ifc_matrix() {
             "allOf": [{"role": {"anyOf": roles}}]
         })
     };
-    for (
-        label,
-        call_roles,
-        reveal_roles,
-        with_access,
-        leak_derive,
-        with_cmd,
-        with_link,
-        expected,
-    ) in [
+    let admin = &["payroll_admin"][..];
+    let mixed = &["payroll_admin", "auditor"][..];
+    let none = &[][..];
+    for (vlabel, variant, refused) in [
         (
-            "cleared-upsert",
-            &["payroll_admin"][..],
-            &["payroll_admin"][..],
-            true,
-            false,
-            false,
-            false,
-            &[][..],
-        ),
-        (
-            "uncleared-role",
-            &["payroll_admin", "auditor"][..],
-            &["payroll_admin"][..],
-            true,
-            false,
-            false,
-            false,
+            "upsert",
+            ClearedSinkVariant::UpsertOnly,
             &["/payload/effectProgram"][..],
         ),
         (
-            "missing-access",
-            &["payroll_admin"][..],
-            &["payroll_admin"][..],
-            false,
-            false,
-            false,
-            false,
-            &["/payload/effectProgram"][..],
+            "link",
+            ClearedSinkVariant::UpdateLink,
+            &["/payload/createLinks", "/payload/effectProgram"][..],
         ),
         (
-            "missing-reveal",
-            &["payroll_admin"][..],
-            &[][..],
-            true,
-            false,
-            false,
-            false,
-            &["/payload/effectProgram"][..],
+            "qty",
+            ClearedSinkVariant::QuantityEffect,
+            &["/payload/effectProgram", "/payload/quantityEffect"][..],
         ),
+    ] {
+        for (clabel, call_roles, reveal_roles, with_access, cleared) in [
+            ("cleared", admin, admin, true, true),
+            ("uncleared", mixed, admin, true, false),
+            ("no-access", admin, admin, false, false),
+            ("no-reveal", admin, none, true, false),
+        ] {
+            let action = build_cleared_action(&call_policy_id, &alpha_expr, with_access, &variant);
+            let mut policies = vec![policy(&call_policy_id, json!([action_rule(call_roles)]))];
+            if !reveal_roles.is_empty() {
+                policies.push(policy(
+                    &reveal_policy_id,
+                    json!([reveal_rule(reveal_roles)]),
+                ));
+            }
+            let expected = if cleared { &[][..] } else { refused };
+            assert_eq!(
+                run_with_policies(action, &policies),
+                expected,
+                "{vlabel}-{clabel}"
+            );
+        }
+    }
+    for (label, variant, expected) in [
         (
             "derive-leak-stays-refused",
-            &["payroll_admin"][..],
-            &["payroll_admin"][..],
-            true,
-            true,
-            false,
-            false,
+            ClearedSinkVariant::DeriveLeak,
             &["/payload/derive/0"][..],
         ),
         (
             "command-stays-refused",
-            &["payroll_admin"][..],
-            &["payroll_admin"][..],
-            true,
-            false,
-            true,
-            false,
+            ClearedSinkVariant::Command,
             &["/payload/commands/0"][..],
         ),
-        (
-            "update-link-stays-refused",
-            &["payroll_admin"][..],
-            &["payroll_admin"][..],
-            true,
-            false,
-            false,
-            true,
-            &["/payload/createLinks"][..],
-        ),
     ] {
-        let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
-        let payload = action
-            .get_mut("payload")
-            .and_then(Value::as_object_mut)
-            .expect("payload");
-        payload.insert(
-            "effectProgram".into(),
-            json!({
-                "kind": "upsert_input_object", "objectIdField": "dispatch_id",
-                "objectKind": "intel.Dispatch", "entityArtifactId": "intel.Dispatch.entity",
-                "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "update_only"}
-            }),
-        );
-        if !with_link {
-            payload.remove("createLinks");
-        }
-        if with_access {
-            payload.insert(
-                "access".into(),
-                json!({"artifactId": &call_policy_id, "version": "1.0.0"}),
-            );
-        }
-        if leak_derive {
-            payload.insert(
-                "derive".into(),
-                json!([{"field": "summary", "expression": &alpha_expr}]),
-            );
-        }
-        if with_cmd {
-            payload.insert("commands".into(), json!([{"connector": "ex", "operation": "create", "doctype": "Dispatch", "fields": {"name": "'x'"}}]));
-        }
-        let mut policies = vec![policy(&call_policy_id, json!([action_rule(call_roles)]))];
-        if !reveal_roles.is_empty() {
-            policies.push(policy(
-                &reveal_policy_id,
-                json!([reveal_rule(reveal_roles)]),
-            ));
-        }
+        let action = build_cleared_action(&call_policy_id, &alpha_expr, true, &variant);
+        let policies = vec![
+            policy(&call_policy_id, json!([action_rule(admin)])),
+            policy(&reveal_policy_id, json!([reveal_rule(admin)])),
+        ];
         assert_eq!(run_with_policies(action, &policies), expected, "{label}");
     }
 }

@@ -24,6 +24,8 @@ pub(crate) enum Backend {
         /// Repeatable base layer (artifact JSON, pack bundle, directory, or `.ts` source).
         #[arg(long)]
         base: Vec<PathBuf>,
+        #[command(flatten)]
+        foundation: crate::authoring::base_packs::FoundationArgs,
         /// Optional organization scope (`scope.orgId`; pair with `--env`).
         #[arg(long, requires = "env")]
         org: Option<String>,
@@ -38,6 +40,8 @@ pub(crate) enum Backend {
         /// Repeatable base layer (artifact JSON, pack bundle, directory, or `.ts` source).
         #[arg(long)]
         base: Vec<PathBuf>,
+        #[command(flatten)]
+        foundation: crate::authoring::base_packs::FoundationArgs,
         /// Optional organization scope (`scope.orgId`; pair with `--env`).
         #[arg(long, requires = "env")]
         org: Option<String>,
@@ -293,33 +297,58 @@ pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
         Backend::Quint {
             definitions,
             base,
+            foundation,
             org,
             env,
             bounds,
             output,
-        } => quint(
-            definitions,
-            base,
-            org.as_deref(),
-            env.as_deref(),
-            bounds,
-            output,
-        ),
+        } => {
+            let expanded =
+                crate::authoring::base_packs::expand_foundation_base(foundation.foundation, base);
+            quint(
+                definitions,
+                &expanded,
+                org.as_deref(),
+                env.as_deref(),
+                bounds,
+                output,
+            )
+        }
         Backend::Smt {
             definitions,
             base,
+            foundation,
             org,
             env,
         } => {
+            let expanded =
+                crate::authoring::base_packs::expand_foundation_base(foundation.foundation, base);
             let defs_json = load_artifacts_array(
                 std::slice::from_ref(definitions),
                 org.as_deref(),
                 env.as_deref(),
             )?;
-            let base_json = load_artifacts_array(base, org.as_deref(), env.as_deref())?;
+            let base_json = load_artifacts_array(&expanded, org.as_deref(), env.as_deref())?;
             let batch =
                 proof::translation_with_diagnostics(&defs_json, &base_json, &BTreeSet::new())?;
-            let mut verified = !batch.goals.is_empty();
+            if batch.goals.is_empty() {
+                let doc = json!({
+                    "backend": "z3",
+                    "challenge": batch.challenge.sha256(),
+                    "verified": false,
+                    "z3Available": z3_available(),
+                    "reason": "no translation_preserves laws found in candidate artifacts; `norn verify smt` checks translation_preserves obligations only — use `norn check --prove` for Ring-0 state, frame, lifecycle, and conservation proofs",
+                    "goals": [],
+                });
+                return Ok((doc.to_string(), false));
+            }
+            if !z3_available() {
+                return Err(
+                    "z3 solver not found on PATH; install `z3` to verify translation_preserves obligations with `norn verify smt`"
+                        .to_owned(),
+                );
+            }
+            let mut verified = true;
             let goals: Vec<_> = batch
                 .goals
                 .into_iter()
@@ -340,54 +369,40 @@ pub(crate) fn execute(args: &VerifyArgs) -> Result<(String, bool), String> {
     }
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
 
     #[derive(Parser)]
-    struct Harness {
-        #[command(flatten)]
-        args: VerifyArgs,
-    }
+    struct Harness { #[command(flatten)] args: VerifyArgs }
 
     #[test]
     fn verify_smt_repeatable_base_diagnostics_and_check_prove_table() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let laws = include_str!("../../../fixtures/law-ir/laws.json");
-        let (bad, b1, b2) = (
-            dir.path().join("bad.json"),
-            dir.path().join("b1.json"),
-            dir.path().join("b2.json"),
-        );
-        std::fs::write(&bad, laws).expect("write");
-        for path in [&b1, &b2] {
-            std::fs::write(path, "[]").expect("write");
-        }
-        let bs = bad.to_str().expect("utf8");
-        let b1s = b1.to_str().expect("utf8");
-        let b2s = b2.to_str().expect("utf8");
+        let (laws, ent) = (include_str!("../../../fixtures/law-ir/laws.json"), include_str!("../../../fixtures/law-ir/entities.json"));
+        let (bad, b1, b2, ent_path) = (dir.path().join("bad.json"), dir.path().join("b1.json"), dir.path().join("b2.json"), dir.path().join("entities.json"));
+        for (p, body) in [(&bad, laws), (&b1, "[]"), (&b2, "[]"), (&ent_path, ent)] { std::fs::write(p, body).expect("write"); }
+        let (bs, b1s, b2s, es) = (bad.to_str().expect("u"), b1.to_str().expect("u"), b2.to_str().expect("u"), ent_path.to_str().expect("u"));
         for argv in [
-            vec![
-                "norn", "smt", bs, "--base", b1s, "--base", b2s, "--org", "acme", "--env", "prod",
-            ],
+            vec!["norn", "smt", bs, "--base", b1s, "--base", b2s, "--org", "acme", "--env", "prod"],
             vec!["norn", "smt", bs, "--base", "std", "--base", b1s],
+            vec!["norn", "smt", bs, "--foundation", "--base", b1s],
         ] {
-            let parsed = Harness::try_parse_from(argv).expect("parse");
-            let err = execute(&parsed.args).expect_err("missing base entities must fail");
+            let err = execute(&Harness::try_parse_from(argv).expect("parse").args).expect_err("missing base");
             assert!(err.contains("erpnext.") && err.contains('['), "{err}");
         }
-        let ent = include_str!("../../../fixtures/law-ir/entities.json");
+        let empty = Harness::try_parse_from(["norn", "smt", bs, "--base", es]).expect("parse");
+        let (smt_out, smt_ok) = execute(&empty.args).expect("empty translation goals");
+        assert!(!smt_ok && smt_out.contains("translation_preserves") && smt_out.contains("norn check --prove"), "{smt_out}");
         let ctx = format!(r#"{{"base":{ent}}}"#);
         let report = norn_checker_wasm::check_artifact_set_json(laws, &ctx).expect("check");
         let before: serde_json::Value = serde_json::from_str(&report).expect("json");
         for prove_flag in [false, true] {
-            let (_, hon) =
-                crate::check_prove::load_grades_and_honesty(laws, &ctx, &report, prove_flag);
-            let entries = hon.expect("honesty");
+            let entries = crate::check_prove::load_grades_and_honesty(laws, &ctx, &report, prove_flag).1.expect("honesty");
             assert!(!entries.is_empty() && entries.iter().all(|e| e.proof != "unknown"));
-            let after: serde_json::Value = serde_json::from_str(&report).expect("json");
-            assert_eq!(before["receipt"], after["receipt"]);
+            assert_eq!(before["receipt"], serde_json::from_str::<serde_json::Value>(&report).expect("json")["receipt"]);
         }
     }
 }

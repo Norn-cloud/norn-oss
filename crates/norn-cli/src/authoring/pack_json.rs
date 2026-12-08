@@ -33,7 +33,10 @@ use super::ts::{
     MountedTsContext, TsClosureInputs, is_ts_support_file, normalize_lexical_relative,
     prepare_single_file_closure, prepare_ts_closure,
 };
-use super::{AuthoringFailure, CommandOutput, CompileArgs};
+use super::{
+    AuthoringFailure, CommandOutput, CompileArgs, find_norn_app_root_from_dir,
+    read_norn_manifest_from_dir, read_norn_scope_from_dir,
+};
 
 #[derive(serde::Serialize)]
 struct ModuleEnvelope {
@@ -123,7 +126,11 @@ fn synthetic_failure(file: &str, code: &str, construct: &str, message: &str) -> 
     })
 }
 
-fn default_scope(args: &CompileArgs) -> Result<BTreeMap<String, String>, AuthoringFailure> {
+fn default_scope(
+    args: &CompileArgs,
+    boundary_root: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<BTreeMap<String, String>, AuthoringFailure> {
     if args.metadata.registry.is_some() {
         if args.scope.org.is_some() || args.scope.env.is_some() {
             return Err(AuthoringFailure::Io(
@@ -137,11 +144,38 @@ fn default_scope(args: &CompileArgs) -> Result<BTreeMap<String, String>, Authori
             ("environmentId".to_owned(), env.clone()),
             ("orgId".to_owned(), org.clone()),
         ])),
-        (None, None) => Ok(BTreeMap::new()),
+        (None, None) => resolve_manifest_scope(&args.path, boundary_root, budget),
         (Some(_), None) | (None, Some(_)) => Err(AuthoringFailure::Io(
             "--org and --env must be supplied together".to_owned(),
         )),
     }
+}
+
+fn resolve_manifest_scope(
+    path: &Path,
+    boundary_root: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<BTreeMap<String, String>, AuthoringFailure> {
+    let target = open_source_target_pinned(path).map_err(AuthoringFailure::Io)?;
+    let start_dir = match &target {
+        PinnedSourceTarget::Directory(dir) => dir,
+        PinnedSourceTarget::File { parent_dir, .. } => parent_dir,
+    };
+    let Some(app_root) =
+        find_norn_app_root_from_dir(start_dir, boundary_root).map_err(AuthoringFailure::Io)?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let root_dir = app_root.as_dir(start_dir);
+    let Some((org, env)) =
+        read_norn_scope_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(BTreeMap::from([
+        ("environmentId".to_owned(), env),
+        ("orgId".to_owned(), org),
+    ]))
 }
 
 fn build_limits(args: &CompileArgs) -> CompilerLimits {
@@ -256,19 +290,16 @@ fn mount_explicit_modules(
     Ok((mounted, envelopes))
 }
 
-fn mount_directory_target(
-    root_dir: &TrustedDir,
-    args: &CompileArgs,
-    base_scope: &BTreeMap<String, String>,
-    boundary_root: Option<&Path>,
+fn collect_dir_files(
+    dir: &TrustedDir,
+    rel_prefix: Option<&Path>,
+    ts_files: &mut Vec<LoadedFile>,
+    json_files: &mut Vec<LoadedFile>,
+    subdir_files: &mut Vec<LoadedFile>,
     budget: &mut InvocationBudget,
-) -> Result<(MountedTsContext, BTreeMap<String, ModuleEnvelope>), AuthoringFailure> {
-    let top_scan = root_dir
-        .scan_top_level(budget)
-        .map_err(AuthoringFailure::Io)?;
-    let mut ts_files = Vec::new();
-    let mut json_files = Vec::new();
-    for loaded in top_scan.files {
+) -> Result<(), AuthoringFailure> {
+    let top_scan = dir.scan_top_level(budget).map_err(AuthoringFailure::Io)?;
+    for mut loaded in top_scan.files {
         let name = loaded
             .rel_path
             .file_name()
@@ -277,11 +308,62 @@ fn mount_directory_target(
         if is_declaration_file(name) {
             continue;
         }
+        if let Some(prefix) = rel_prefix {
+            loaded.rel_path = normalize_lexical_relative(&prefix.join(&loaded.rel_path));
+        }
         if is_json_file(&loaded.display_path) {
             json_files.push(loaded);
         } else if classify_source_file(&loaded.display_path) == Some(SourceLang::TypeScript) {
             ts_files.push(loaded);
         }
+    }
+    let nested = read_files_in_pinned_subdirs(&top_scan.subdirs, is_ts_support_file, budget)
+        .map_err(AuthoringFailure::Io)?;
+    for mut loaded in nested {
+        if let Some(prefix) = rel_prefix {
+            loaded.rel_path = normalize_lexical_relative(&prefix.join(&loaded.rel_path));
+        }
+        subdir_files.push(loaded);
+    }
+    Ok(())
+}
+
+fn mount_directory_target(
+    root_dir: &TrustedDir,
+    args: &CompileArgs,
+    base_scope: &BTreeMap<String, String>,
+    boundary_root: Option<&Path>,
+    budget: &mut InvocationBudget,
+) -> Result<(MountedTsContext, BTreeMap<String, ModuleEnvelope>), AuthoringFailure> {
+    let manifest = read_norn_manifest_from_dir(root_dir, budget).map_err(AuthoringFailure::Io)?;
+    let mut ts_files = Vec::new();
+    let mut json_files = Vec::new();
+    let mut subdir_files = Vec::new();
+    if let Some(app_manifest) = manifest
+        && !app_manifest.sources.is_empty()
+    {
+        for rel_source in &app_manifest.sources {
+            let source_dir = root_dir
+                .open_subdir_rel(rel_source)
+                .map_err(AuthoringFailure::Io)?;
+            collect_dir_files(
+                &source_dir,
+                Some(rel_source.as_path()),
+                &mut ts_files,
+                &mut json_files,
+                &mut subdir_files,
+                budget,
+            )?;
+        }
+    } else {
+        collect_dir_files(
+            root_dir,
+            None,
+            &mut ts_files,
+            &mut json_files,
+            &mut subdir_files,
+            budget,
+        )?;
     }
     let mut envelopes_by_rel = BTreeMap::new();
     for loaded in &ts_files {
@@ -304,8 +386,6 @@ fn mount_directory_target(
             },
         );
     }
-    let subdir_files = read_files_in_pinned_subdirs(&top_scan.subdirs, is_ts_support_file, budget)
-        .map_err(AuthoringFailure::Io)?;
     let inputs = TsClosureInputs {
         root_files: ts_files,
         support_files: &json_files,
@@ -697,7 +777,7 @@ fn compile_pack_json_inner(
     boundary_root: Option<&Path>,
 ) -> Result<(String, bool), AuthoringFailure> {
     let mut budget = InvocationBudget::new();
-    let base_scope = default_scope(args)?;
+    let base_scope = default_scope(args, boundary_root, &mut budget)?;
     let (mut mounted, envelopes) =
         mount_target_context(args, &base_scope, boundary_root, &mut budget)?;
     let _stage = crate::cache::stage("ts_pack_compile");

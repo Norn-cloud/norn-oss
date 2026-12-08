@@ -595,7 +595,7 @@ impl DefinitionCompiler<'_> {
             if !lexical_bounds(&value) {
                 return Err(CompileError::new(
                     "NORN-FLOW-UNBOUNDED",
-                    "exact decision output exceeds norn-expr/4 source bounds (16384 UTF-8 bytes, 128 bracket levels, 512 recursion-opening tokens)",
+                    "exact decision output exceeds norn-expr/4 source bounds (16384 UTF-8 bytes, 128 bracket levels, 4096 recursion-opening tokens)",
                     body,
                 ));
             }

@@ -1557,6 +1557,7 @@ where
             derived,
             references,
             property_reads,
+            cleared_link_markings,
             mapped,
             mode,
             source_fence,
@@ -1723,24 +1724,22 @@ where
             submitted.as_ref(),
             settling.as_ref(),
             quantity_auto_fence,
+            crate::link_lineage::HostLinkContext::new(cleared_link_markings, &commit.link_reads),
             guard,
             &mut |_point| Ok(()),
         ) {
             Ok((CommitVersions { written, linked }, outcome)) => {
                 let replayed = matches!(outcome, crate::store::CommitOutcome::Replayed(_));
                 let body = &outcome.receipt().body;
+                let (written, linked) = if replayed {
+                    (written_versions(body), written_link_versions(body))
+                } else {
+                    (written, linked)
+                };
                 Ok(CommitReceipt {
                     seq: LedgerSeq(body.commit_seq),
-                    written: if replayed {
-                        written_versions(body)
-                    } else {
-                        written
-                    },
-                    linked: if replayed {
-                        written_link_versions(body)
-                    } else {
-                        linked
-                    },
+                    written,
+                    linked,
                     attribution: None,
                 })
             }
@@ -1764,12 +1763,7 @@ where
             return Err(CommitError::ObservationAuthorization);
         }
         let mut opts = CommitOptions::for_action_proofs(stamp, quantity);
-        let model = self.store.model();
-        if let Some(p) = proof.filter(|p| {
-            p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts())
-        }) {
-            (opts.references, opts.property_reads) = (p.reference_reads(), p.property_reads());
-        }
+        opts.apply_reference_proof(proof, self.store.model());
         self.commit_admitted(commit, opts)
     }
 }
@@ -2040,6 +2034,13 @@ where
         properties: Option<&[&str]>,
     ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
         crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
+    }
+
+    fn link_markings(
+        &self,
+        key: &LinkKey,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        crate::link_lineage::link_markings_for_key(&self.store.read(), key)
     }
 
     fn commit(
