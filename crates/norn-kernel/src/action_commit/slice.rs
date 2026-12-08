@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::{
-    ActionEffectProgram, ActionRoot, ObjectTypeName, ResourceLimitProfile, RuntimeValue,
-    SliceDeclaration, SliceKey, UpsertWriteMode,
-};
+use norn_ir::{ObjectTypeName, ResourceLimitProfile, RuntimeValue, SliceDeclaration, SliceKey};
 
 use crate::cell_host::{
     CellCommit, CellHost, FactKey, FactState, JsonObject, LinkReadExpectation, PredicateObject,
@@ -13,57 +10,14 @@ use crate::decision_commit::{FactSlice, TypeCatalog};
 use crate::limits::SliceMeter;
 
 use super::host_failure;
+use super::link_clearance::cleared_link_markings_for_commit;
 use super::reference_proof::{
-    SliceReadMode, action_alias_reads, build_reference_property_reads,
-    cleared_link_markings_for_commit, prepare_slice_plan,
+    SliceReadMode, build_reference_property_reads, prepare_slice_plan, reference_action,
 };
 use super::types::{
     ActionAuthorizer, ActionCall, ActionParameterPin, ActionReadAuthzRequest,
     ActionReadTypeAuthzRequest, ActionReferenceReads, ActionRefusal,
 };
-
-fn reference_action(
-    catalog: &TypeCatalog<'_>,
-    action: &ActionRoot,
-    authorizer: &dyn ActionAuthorizer,
-    _target: &FactKey,
-) -> bool {
-    if !authorizer.supports_action_reference_lineage(action) || action.synchronous_rule.is_some() {
-        return false;
-    }
-    let existing_target = match &action.effect_program {
-        Some(ActionEffectProgram::UpsertInputObject {
-            write_mode: UpsertWriteMode::CreateOnly,
-            ..
-        }) => false,
-        Some(
-            ActionEffectProgram::UpsertInputObject {
-                write_mode: UpsertWriteMode::Upsert | UpsertWriteMode::UpdateOnly,
-                ..
-            }
-            | ActionEffectProgram::FireTransition {
-                accept_receipt: None,
-                ..
-            },
-        ) => true,
-        Some(
-            ActionEffectProgram::UpsertInputObject {
-                write_mode: UpsertWriteMode::DraftOnly { .. },
-                ..
-            }
-            | ActionEffectProgram::FireTransition {
-                accept_receipt: Some(_),
-                ..
-            }
-            | ActionEffectProgram::MutateParentWithRows { .. },
-        )
-        | None => return false,
-    };
-    let Some(aliases) = action_alias_reads(catalog, action) else {
-        return false;
-    };
-    existing_target || !aliases.is_empty()
-}
 
 pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
     host: &H,
@@ -85,14 +39,15 @@ pub(super) fn reference_read_proof<H: CellHost + ?Sized, E, C, I>(
         authorizer,
         commit,
     );
+    let has_secondary_existing_write = commit.writes.iter().any(|write| {
+        write.expected.0 != 0
+            && write.key != *target
+            && write.key.object_type.as_str() != crate::naming_series::NAMING_SERIES_COUNTER_TYPE
+    });
     let splits = if reference_only
         && reference_action(catalog, call.action, authorizer, target)
-        && !commit.writes.iter().any(|write| {
-            write.expected.0 != 0
-                && write.key != *target
-                && write.key.object_type.as_str()
-                    != crate::naming_series::NAMING_SERIES_COUNTER_TYPE
-        }) {
+        && (!has_secondary_existing_write || call.action.synchronous_rule.is_some())
+    {
         let model = crate::CommitModel::new(catalog);
         let predicate_members: BTreeSet<FactKey> = commit
             .predicate_reads
@@ -446,7 +401,7 @@ fn link_markings_admitted<H: CellHost + ?Sized>(
             ))
         }
         crate::cell_host::LinkMarkingsLookup::Unavailable => {
-            if super::reference_proof::catalog_declares_markings(catalog) {
+            if super::link_clearance::catalog_declares_markings(catalog) {
                 Ok(super::ifc_core::link_edge_visible(
                     0_u64,
                     super::ifc_core::EdgeMarkingsMask::Unavailable,

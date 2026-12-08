@@ -108,10 +108,23 @@ impl EffectiveTarget {
         }
         let mentions_other = |lc: &Lifecycle, other: &str| {
             let needle = format!("self.{other}");
+            let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
             lc.transitions.iter().any(|tr| {
-                tr.guards
-                    .iter()
-                    .any(|g| g.as_str().contains(needle.as_str()))
+                tr.guards.iter().any(|g| {
+                    let text = g.as_str();
+                    text.match_indices(needle.as_str()).any(|(start, matched)| {
+                        let before_ok = start == 0
+                            || text
+                                .as_bytes()
+                                .get(start.saturating_sub(1))
+                                .is_none_or(|&b| !is_ident(b) && b != b'.');
+                        let after_ok = text
+                            .as_bytes()
+                            .get(start.saturating_add(matched.len()))
+                            .is_none_or(|&b| !is_ident(b));
+                        before_ok && after_ok
+                    })
+                })
             })
         };
         for _ in 0..props.len() {
@@ -444,6 +457,17 @@ impl EntityIndex {
     }
 
     pub(super) fn property_is_integer(&self, prop: &Property) -> bool {
+        matches!(
+            self.resolve_property_type(prop),
+            PropertyType::Integer { .. }
+        )
+    }
+
+    pub(super) fn property_is_text(&self, prop: &Property) -> bool {
+        matches!(self.resolve_property_type(prop), PropertyType::Text { .. })
+    }
+
+    fn resolve_property_type<'a>(&'a self, prop: &'a Property) -> &'a PropertyType {
         let mut current = &prop.property_type;
         for _ in 0..MAX_REF_DEPTH {
             let PropertyType::Ref { name, .. } = current else {
@@ -455,7 +479,7 @@ impl EntityIndex {
                 break;
             }
         }
-        matches!(current, PropertyType::Integer { .. })
+        current
     }
 
     pub(super) fn property_uses_ucum(&self, prop: &Property) -> bool {

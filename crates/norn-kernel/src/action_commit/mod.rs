@@ -35,6 +35,7 @@ mod automation_input;
 mod ifc_core;
 mod input;
 mod input_schema;
+mod link_clearance;
 mod owned_rows;
 mod parameter;
 mod post_slice;

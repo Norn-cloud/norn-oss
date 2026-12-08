@@ -1566,6 +1566,7 @@ fn reveal_survives_integer_literal_policy_and_cleared_update_link_gates_reads() 
     }
     Ok(())
 }
+#[rustfmt::skip]
 #[test]
 fn access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
     use norn_kernel::authz::{
@@ -1614,61 +1615,17 @@ fn access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
         az::compile_all_projected(&schema, &[ir], &proj)?,
         &[mk_g(home.clone()), mk_g(other.clone())],
     )?;
-    let omap: BTreeMap<String, String> = [("orgId", "org_other"), ("environmentId", "dev")]
-        .map(|(k, v)| (k.into(), v.into()))
-        .into();
-    let req = |pr: &VP, s: &SK, op: &str, attributes, u| {
-        let res = RI {
-            object_type: "demo.Item".into(),
-            id: "i1".into(),
-            scope: home.clone(),
-            attributes,
-        };
-        AR::new(
-            pr,
-            Some(s.clone()),
-            op,
-            op,
-            res,
-            BTreeMap::new(),
-            Bi::Unbound(u),
-        )
-    };
+    let omap: BTreeMap<String, String> = [("orgId", "org_other"), ("environmentId", "dev")].map(|(k, v)| (k.into(), v.into())).into();
+    let req = |pr: &VP, s: &SK, op: &str, attributes, u| AR::new(pr, Some(s.clone()), op, op, RI { object_type: "demo.Item".into(), id: "i1".into(), scope: home.clone(), attributes }, BTreeMap::new(), Bi::Unbound(u));
     let (mut sa, mut sd, mut ra, mut rd) = (false, false, false, false);
-    let rows = [
-        (5_i64, "gold", true),
-        (4, "gold", true),
-        (5, "silver", true),
-        (5, "gold", false),
-        (-1, "ok", false),
-        (-1, "blocked", false),
-    ];
     for role in ["member", "auditor", "viewer", "cleared"] {
-        let (who, pr) = (
-            actor("u1", &[role]),
-            VP::new("u1", AK::User, None, vec![role.into()], BTreeMap::new()),
-        );
+        let (who, pr) = (actor("u1", &[role]), VP::new("u1", AK::User, None, vec![role.into()], BTreeMap::new()));
         for (rsk, rmap) in [(&home, demo_scope_map()), (&other, omap.clone())] {
-            for (p, t, a) in rows {
-                let vals = RuntimeObject::from([
-                    ("item_id".into(), "i1".into()),
-                    ("tier".into(), t.into()),
-                    ("priority".into(), p.into()),
-                    ("active".into(), RuntimeValue::Bool(a)),
-                ]);
-                let st = super::access_eval::EvalStage::Kernel {
-                    cell_scope: &cs,
-                    request_scope: &rmap,
-                    target_type: "demo.Item",
-                    target_values: Some(&vals),
-                };
+            for (p, t, a) in [(5_i64, "gold", true), (4, "gold", true), (5, "silver", true), (5, "gold", false), (-1, "ok", false), (-1, "blocked", false)] {
+                let vals = RuntimeObject::from([("item_id".into(), "i1".into()), ("tier".into(), t.into()), ("priority".into(), p.into()), ("active".into(), RuntimeValue::Bool(a))]);
+                let st = super::access_eval::EvalStage::Kernel { cell_scope: &cs, request_scope: &rmap, target_type: "demo.Item", target_values: Some(&vals) };
                 let loc = snap.authorize_action(&who, up, &st).is_ok();
-                let at = BTreeMap::from([
-                    ("item_id".into(), AV::String("i1".into())),
-                    ("tier".into(), AV::String(t.into())),
-                    ("priority".into(), AV::Long(p)),
-                    ("active".into(), AV::Bool(a)),
-                ]);
+                let at = BTreeMap::from([("item_id".into(), AV::String("i1".into())), ("tier".into(), AV::String(t.into())), ("priority".into(), AV::Long(p)), ("active".into(), AV::Bool(a))]);
                 let ced = pdp.decide(&req(&pr, rsk, up, at, UP::HostedAction)) == PD::Allow;
                 assert_eq!(loc, ced, "role={role} org={} p={p} t={t} a={a}", rsk.org);
                 (sa, sd) = (sa || loc, sd || !loc);
@@ -1676,12 +1633,47 @@ fn access_eval_matches_cedar_pdp_across_rule_matrix() -> TestResult {
         }
         let rq = req(&pr, &home, rev, BTreeMap::new(), UP::MarkingDecision);
         for m in ["pii.contact", "pii.other"] {
-            let loc = snap.authorize_reveal(&who, m, &cs);
-            let ced = pdp.decide_marking(&rq, m, rev) == PD::Allow;
+            let (loc, ced) = (snap.authorize_reveal(&who, m, &cs), pdp.decide_marking(&rq, m, rev) == PD::Allow);
             assert_eq!(loc, ced, "role={role} m={m}");
             (ra, rd) = (ra || loc, rd || !loc);
         }
     }
     assert!(sa && sd && ra && rd);
+    Ok(())
+}
+
+#[rustfmt::skip]
+#[test]
+fn synchronous_rule_narrowed_slice_preserves_unmarked_lineage() -> Result<(), Box<dyn std::error::Error>> {
+    for (include_secret, expect_blind_ok) in [(false, true), (true, false)] {
+        let (insp_props, insp_req) = if include_secret { (r#"{"id":{"type":"string"},"status":{"type":"string"},"secret":{"type":"string"}}"#, r#"["id","status","secret"]"#) } else { (r#"{"id":{"type":"string"},"status":{"type":"string"}}"#, r#"["id","status"]"#) };
+        let sc = r#""scope":{"orgId":"org_demo","environmentId":"dev"},"provenance":{"source":"authoring_sdk"},"irVersion":"0.1","namespace":"demo","version":"0.1.0","lifecycle":"draft""#;
+        let bundle = format!(concat!(
+            r#"[{{"artifactId":"demo.markings","kind":"entity","name":"M",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","markings":[{{"id":"sec","label":"S","severity":"high","category":"confidential","mask":{{"kind":"redacted"}}}}]}}}},"#,
+            r#"{{"artifactId":"demo.Acct.entity","kind":"entity","name":"A",{sc},"dependencies":[],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Acct","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"bal","type":{{"kind":"integer"}}}},{{"id":"shift_status","type":{{"kind":"enum","values":[{{"value":"counted"}},{{"value":"closed"}}]}},"default":"counted"}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"shift_status","initial":["counted"],"terminal":[],"transitions":[{{"id":"close","from":["counted"],"to":"closed"}},{{"id":"reopen","from":["closed"],"to":"counted"}}]}}]}}}}}},"#,
+            r#"{{"artifactId":"demo.Insp.entity","kind":"entity","name":"I",{sc},"dependencies":[{{"artifactId":"demo.markings","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"entityVersion":"2.0","objectType":{{"name":"demo.Insp","properties":[{{"id":"id","type":{{"kind":"text"}}}},{{"id":"status","type":{{"kind":"enum","values":[{{"value":"reconciled"}},{{"value":"closed"}}]}},"default":"reconciled"}},{{"id":"secret","type":{{"kind":"text"}},"markings":["sec"]}}],"identity":[{{"name":"primary","properties":["id"]}}],"lifecycles":[{{"property":"status","initial":["reconciled"],"terminal":["closed"],"transitions":[{{"id":"close","from":["reconciled"],"to":"closed"}}]}}]}}}}}},"#,
+            r#"{{"artifactId":"demo.close.rule","kind":"rule","name":"R",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}}],"payload":{{"ruleVersion":"2.0","ruleId":"demo.close.rule","contract":"decide","scopeRequired":["orgId","environmentId"],"inputSchema":{{"type":"object","additionalProperties":false,"required":["slice","event"],"properties":{{"slice":{{"type":"object","additionalProperties":false,"required":["acct","insp"],"properties":{{"acct":{{"type":"object","additionalProperties":false,"required":["id","shift_status"],"properties":{{"id":{{"type":"string"}},"shift_status":{{"type":"string"}}}}}},"insp":{{"type":"object","additionalProperties":false,"required":{insp_req},"properties":{insp_props}}}}}}},"event":{{"type":"object","additionalProperties":false,"required":["input","actor","operationId"],"properties":{{"actor":{{"type":"string"}},"operationId":{{"type":"string"}},"input":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}}}}}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["facts","commands","timers"],"properties":{{"facts":{{"type":"array","items":{{"type":"object","additionalProperties":false,"required":["op","objectType","key","lifecycle","transition"],"properties":{{"op":{{"type":"string","enum":["transition"]}},"objectType":{{"type":"string","enum":["demo.Acct"]}},"key":{{"type":"string"}},"lifecycle":{{"type":"string","enum":["shift_status"]}},"transition":{{"type":"string","enum":["close"]}}}}}}}},"commands":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}},"timers":{{"type":"array","items":{{"type":"object","additionalProperties":false,"properties":{{}}}}}}}}}},"graph":{{"contentType":"application/vnd.gorules.decision","nodes":[{{"id":"in","name":"in","type":"inputNode"}},{{"id":"d","name":"d","type":"decisionTableNode","content":{{"hitPolicy":"first","inputs":[{{"id":"c","name":"c","type":"expression"}}],"outputs":[{{"id":"f","field":"facts","name":"f"}},{{"id":"cm","field":"commands","name":"cm"}},{{"id":"t","field":"timers","name":"t"}}],"rules":[{{"_id":"r0","c":"","f":"[{{op:'transition',objectType:'demo.Acct',key:slice.acct.id,lifecycle:'shift_status',transition:'close'}}]","cm":"[]","t":"[]"}}]}}}},{{"id":"out","name":"out","type":"outputNode"}}],"edges":[{{"id":"e0","sourceId":"in","targetId":"d"}},{{"id":"e1","sourceId":"d","targetId":"out"}}]}}}}}}]"#
+        ), sc = sc, insp_req = insp_req, insp_props = insp_props);
+        let pd = r#"{"artifactId":"demo.access.policy","version":"0.1.0","kind":"policy","required":true}"#;
+        let access_and_actions = format!(concat!(
+            r#"[{{"artifactId":"demo.access.policy","kind":"policy","name":"P",{sc},"dependencies":[],"payload":{{"accessVersion":"0.1","policyId":"demo.access","rules":[{{"ruleId":"s_acct","actions":["norn.read.slice"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler","cashier"]}}}}]}},{{"ruleId":"r_acct","actions":["norn.read"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"resource":{{"name":"shift_status","op":"eq","value":"closed"}}}}]}},{{"ruleId":"s_insp","actions":["norn.read.slice","norn.read"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"r_rev","actions":["norn.reveal"],"resourceType":"norn.Marking","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}},{{"marking":{{"anyOf":["sec"]}}}}]}},{{"ruleId":"a_sa","actions":["demo.seed_acct"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_si","actions":["demo.seed_insp"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ca","actions":["demo.close"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ci","actions":["demo.close"],"resourceType":"demo.Insp","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["reconciler"]}}}}]}},{{"ruleId":"a_ns","actions":["demo.next_shift"],"resourceType":"demo.Acct","scope":{{"dimensions":["org","environment"]}},"allOf":[{{"role":{{"anyOf":["cashier"]}}}}]}}]}}}},"#,
+            r#"{{"artifactId":"demo.seed_acct.action","kind":"action","name":"SA",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_acct","title":"SA","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","bal"],"properties":{{"id":{{"type":"string"}},"bal":{{"type":"integer"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Acct","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
+            r#"{{"artifactId":"demo.seed_insp.action","kind":"action","name":"SI",{sc},"dependencies":[{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.seed_insp","title":"SI","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","secret"],"properties":{{"id":{{"type":"string"}},"secret":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"writes":[{{"entityKind":"demo.Insp","change":"created"}}],"effectProgram":{{"kind":"upsert_input_object","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","writeMode":{{"kind":"create_only"}}}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
+            r#"{{"artifactId":"demo.close.action","kind":"action","name":"C",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.Insp.entity","version":"0.1.0","kind":"entity","required":true}},{{"artifactId":"demo.close.rule","version":"0.1.0","kind":"rule","required":true}},{pd}],"payload":{{"actionId":"demo.close","title":"C","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id","acct_id"],"properties":{{"id":{{"type":"string"}},"acct_id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"acct_id"}}}}}},{{"name":"insp","objectType":"demo.Insp","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'counted' and slice.insp.status == 'reconciled'"],"writes":[{{"entityKind":"demo.Insp","change":"modified"}},{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Insp","objectIdField":"id","entityArtifactId":"demo.Insp.entity","entityArtifactVersion":"0.1.0","lifecycle":"status","transition":"close"}},"synchronousRule":{{"artifactId":"demo.close.rule","version":"0.1.0"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}},"#,
+            r#"{{"artifactId":"demo.next_shift.action","kind":"action","name":"N",{sc},"dependencies":[{{"artifactId":"demo.Acct.entity","version":"0.1.0","kind":"entity","required":true}},{pd}],"payload":{{"actionId":"demo.next_shift","title":"N","scopeRequired":["orgId","environmentId"],"idempotent":true,"ledgered":true,"inputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"outputSchema":{{"type":"object","additionalProperties":false,"required":["id"],"properties":{{"id":{{"type":"string"}}}}}},"slice":[{{"name":"acct","objectType":"demo.Acct","key":{{"property":{{"from":"input","property":"id"}}}}}}],"preconditions":["slice.acct.shift_status == 'closed'"],"writes":[{{"entityKind":"demo.Acct","change":"modified"}}],"effectProgram":{{"kind":"fire_transition","objectKind":"demo.Acct","objectIdField":"id","entityArtifactId":"demo.Acct.entity","entityArtifactVersion":"0.1.0","lifecycle":"shift_status","transition":"reopen"}},"access":{{"artifactId":"demo.access.policy","version":"0.1.0"}}}}}}]"#
+        ), sc = sc, pd = pd);
+        let mut raw: Vec<Box<RawValue>> = serde_json::from_str(&bundle)?;
+        raw.extend(serde_json::from_str::<Vec<Box<RawValue>>>(&access_and_actions)?);
+        let packs = LocalCellPacks { base_artifacts: &[], app_artifacts: &raw };
+        let cell = LocalCell::open_in_memory(demo_scope(), DEFAULT_LOCAL_CLOCK_MS, &packs).map_err(rerr)?;
+        let (rec, cash, q) = (actor("r1", &["reconciler"]), actor("c1", &["cashier"]), ActionQuery { org_id: Some("org_demo".into()), environment_id: Some("dev".into()), version: None });
+        cell.call_action(&q, Some(&rec), "demo.seed_acct", r#"{"input":{"id":"t1","bal":42},"idempotencyKey":"k1"}"#).map_err(rerr)?;
+        cell.call_action(&q, Some(&rec), "demo.seed_insp", r#"{"input":{"id":"i1","secret":"top"},"idempotencyKey":"k2"}"#).map_err(rerr)?;
+        cell.call_action(&q, Some(&rec), "demo.close", r#"{"input":{"id":"i1","acct_id":"t1"},"idempotencyKey":"k3"}"#).map_err(rerr)?;
+        let acct = cell.get_object(&scope_query(), Some(&rec), "demo.Acct", "t1").map_err(rerr)?;
+        assert!(serde_json::to_string(&acct)?.contains("\"bal\":42"));
+        let blind = cell.call_action(&q, Some(&cash), "demo.next_shift", r#"{"input":{"id":"t1"},"idempotencyKey":"k4"}"#);
+        assert_eq!(blind.is_ok(), expect_blind_ok, "include_secret={include_secret}: {blind:?}");
+    }
     Ok(())
 }
