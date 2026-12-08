@@ -31,7 +31,7 @@ path = "src/bin/norn-cell-rivet.rs"
 norn-api = { path = "../norn-api" }
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-cell-do = { path = "../norn-cell-do", default-features = false }
-norn-olap-datafusion = { path = "../norn-olap-datafusion", default-features = false, features = ["kv-catalog"], optional = true }
+norn-olap-datafusion = { path = "../norn-olap-datafusion", default-features = false, optional = true }
 # RivetKit's Rust SDK with SQLite in this process (one round trip per commit).
 rivetkit = { version = "=3.1.1", default-features = false, features = ["sqlite-local"] }
 rivetkit-core = { version = "=3.1.1", default-features = false }

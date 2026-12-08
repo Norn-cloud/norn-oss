@@ -153,7 +153,7 @@ impl Daemon {
                 .root
                 .join("t")
                 .join(tenant.as_str())
-                .join("catalog.sqlite3"),
+                .join("catalog.redb"),
         }
         .exists()
     }

@@ -1,4 +1,13 @@
 //! Integration test suites for `norn-olap-datafusion`.
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::redundant_clone,
+    clippy::type_complexity,
+    clippy::unwrap_used,
+    reason = "shared integration test suites"
+)]
 
 #[path = "../../norn-cell/tests/builders.rs"]
 #[allow(dead_code, unused_imports, reason = "shared builder helpers")]

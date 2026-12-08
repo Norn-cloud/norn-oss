@@ -132,6 +132,13 @@ pub(in super::super) fn get(tx: &CatalogTx<'_>, key: &str) -> Outcome<Option<Str
 }
 
 pub(in super::super) fn set(tx: &CatalogTx<'_>, key: &str, value: &str) -> Outcome<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        let marker = format!(":test.refuse:{key}");
+        if key != MIGRATED && get(tx, &marker)?.is_some() {
+            return Err(engine_error("refused"));
+        }
+    }
     let mut table = db(tx.writer()?.open_table(META))?;
     let _previous = db(table.insert(key, value))?;
     Ok(())
