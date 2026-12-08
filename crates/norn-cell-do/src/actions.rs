@@ -54,8 +54,19 @@ pub const ACTION_POLICY_ID: &str = "tenant.actions";
 struct CompiledCore {
     /// The tenant's rules, compiled, with no grant; each call adds its caller's.
     base: Pdp,
+    /// Pre-storage action rules with row-dependent `Resource(_)` conditions
+    /// stripped so `ActionGoverned` slice reads can verify execution authority
+    /// before loading slice rows.
+    pre_storage: Pdp,
+    /// Principal attributes required by stripped `Resource(PrincipalAttribute)`
+    /// conditions, keyed by narrowed `AccessRule::rule_id`.
+    pre_storage_principal_attrs: BTreeMap<String, BTreeSet<String>>,
     /// The actions whose `access` ref names a compiled policy.
     callable: BTreeSet<String>,
+    /// Callable actions whose every governing rule checks only roles and scope.
+    role_only_actions: BTreeSet<String>,
+    /// Concrete type -> itself, transitive supertypes, and implemented interfaces.
+    ancestry: BTreeMap<String, BTreeSet<String>>,
     key: ScopeKey,
     /// The projected scalar attributes of each resource type
     /// (ACTION-RESOURCE-1): the target values the PDP sees.
@@ -83,6 +94,8 @@ pub struct ActionPolicy {
     /// The grant is a function of the caller's subject and kind and of this
     /// revision alone; at most [`CALLER_PDPS`] are kept.
     callers: Mutex<BTreeMap<(String, &'static str), Arc<Pdp>>>,
+    /// Per-caller pre-storage PDPs (base pre-storage rules plus call grant).
+    pre_storage_callers: Mutex<BTreeMap<(String, &'static str), Arc<Pdp>>>,
 }
 
 /// What one declared role alone may do with one action
@@ -226,6 +239,8 @@ fn narrowed(
 /// (ACTION-RESOURCE-1).
 struct Compiled {
     base: Pdp,
+    pre_storage: Pdp,
+    pre_storage_principal_attrs: BTreeMap<String, BTreeSet<String>>,
     resource_attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     /// The principal attributes the rules read, as inferred.
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
@@ -314,10 +329,35 @@ fn compiled(
         AuthzSchema::from_projected_cedarschema(&projection.schema)
     }
     .map_err(|error| SeedError(format!("action schema: {error}")))?;
+    let (pre_storage_rules, pre_storage_principal_attrs) =
+        crate::action_lineage::strip_pre_storage_rules(&policy.rules);
+    let pre_storage_policy = AccessIr {
+        rules: pre_storage_rules,
+        ..policy.clone()
+    };
     let compiled = authz::compile_all_projected(&schema, &[policy], &projection)
         .map_err(|error| SeedError(format!("action policy: {error}")))?;
     let base =
         Pdp::new(compiled, &[]).map_err(|error| SeedError(format!("action policy: {error}")))?;
+    let pre_projection = norn_projections::cedar::project_action_policy_schema(
+        types,
+        interfaces,
+        roots,
+        &BTreeMap::new(),
+        &pre_storage_policy.rules,
+    );
+    let pre_schema = if rules_reference_host_schema(&pre_storage_policy.rules) {
+        let host = norn_projections::project_host_access_schema(types);
+        AuthzSchema::from_projected_cedarschema_fragments(&[&pre_projection.schema, &host])
+    } else {
+        AuthzSchema::from_projected_cedarschema(&pre_projection.schema)
+    }
+    .map_err(|error| SeedError(format!("action pre-storage schema: {error}")))?;
+    let compiled_pre =
+        authz::compile_all_projected(&pre_schema, &[pre_storage_policy], &pre_projection)
+            .map_err(|error| SeedError(format!("action pre-storage policy: {error}")))?;
+    let pre_storage = Pdp::new(compiled_pre, &[])
+        .map_err(|error| SeedError(format!("action pre-storage policy: {error}")))?;
     let resource_attributes = projection
         .attributes
         .into_iter()
@@ -336,6 +376,8 @@ fn compiled(
         .collect();
     Ok(Compiled {
         base,
+        pre_storage,
+        pre_storage_principal_attrs,
         resource_attributes,
         principal_attributes: principal,
     })
@@ -484,12 +526,18 @@ impl ActionPolicy {
             .flat_map(|rule| rule.actions.iter().cloned())
             .collect();
         let conditional = conditional_rules(&rules);
+        let role_only_actions: BTreeSet<String> = callable
+            .iter()
+            .filter(|action_id| !conditional.contains_key(*action_id))
+            .cloned()
+            .collect();
         let targets = callable_targets(actions.iter().map(|(_, action)| action), &callable);
         if callable.is_empty() {
             return Ok(None);
         }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
+        let ancestry = crate::action_lineage::type_ancestry(model);
         let roots: Vec<ActionRoot> = actions
             .into_iter()
             .map(|(_, action)| action)
@@ -501,10 +549,13 @@ impl ActionPolicy {
             return Ok(Some(Self {
                 core,
                 callers: Mutex::new(BTreeMap::new()),
+                pre_storage_callers: Mutex::new(BTreeMap::new()),
             }));
         }
         let Compiled {
             base,
+            pre_storage,
+            pre_storage_principal_attrs,
             resource_attributes,
             principal_attributes,
         } = compiled(&types, &interfaces, &roots, rules)?;
@@ -515,7 +566,11 @@ impl ActionPolicy {
         )?;
         let core = Arc::new(CompiledCore {
             base,
+            pre_storage,
+            pre_storage_principal_attrs,
             callable,
+            role_only_actions,
+            ancestry,
             key,
             resource_attributes,
             principal_attributes,
@@ -527,6 +582,7 @@ impl ActionPolicy {
         Ok(Some(Self {
             core,
             callers: Mutex::new(BTreeMap::new()),
+            pre_storage_callers: Mutex::new(BTreeMap::new()),
         }))
     }
 
@@ -648,6 +704,94 @@ impl ActionPolicy {
         self.core.callable.contains(action_id)
     }
 
+    /// Whether every compiled rule governing `action_id` inspects only roles
+    /// and scope (independent of stored row values).
+    #[must_use]
+    pub fn is_role_only(&self, action_id: &str) -> bool {
+        self.core.role_only_actions.contains(action_id)
+    }
+
+    /// Whether `action` declares `declared_type` (or an ancestor/lineage type)
+    /// in its slice, aggregates, effect target, or `createLinks`, and any
+    /// concrete subtype `concrete_type` belongs to that lineage.
+    #[must_use]
+    pub fn action_declares_slice_type(
+        &self,
+        action: &ActionRoot,
+        declared_type: &norn_ir::ObjectTypeName,
+        concrete_type: Option<&norn_ir::ObjectTypeName>,
+    ) -> bool {
+        crate::action_lineage::action_declares_slice_type(
+            &self.core.ancestry,
+            action,
+            declared_type,
+            concrete_type,
+        )
+    }
+
+    /// Pre-storage action authorization for `ActionGoverned` slice reads:
+    /// strips row-dependent `Resource(_)` predicates while preserving `Role`,
+    /// `Scope`, `PrincipalAttribute` presence, `Context`, `Rel`, `Marking`, and
+    /// `Entitlement` checks.
+    #[must_use]
+    pub fn permits_pre_storage(&self, caller: &Caller, action_id: &str, object_kind: &str) -> bool {
+        if !self.callable(action_id) {
+            return false;
+        }
+        let actor_kind = match caller.actor_kind {
+            "user" => ActorKind::User,
+            "service" => ActorKind::Service,
+            _ => return false,
+        };
+        let Ok(pdp) = self.caller_pdp_in(
+            &self.pre_storage_callers,
+            &self.core.pre_storage,
+            &caller.subject_id,
+            caller.actor_kind,
+            actor_kind,
+        ) else {
+            return false;
+        };
+        let principal_attributes = caller.projected_attributes(&self.core.principal_attributes);
+        let principal = VerifiedPrincipal::new(
+            caller.subject_id.clone(),
+            actor_kind,
+            None,
+            caller.roles.clone(),
+            BTreeMap::new(),
+        );
+        let explanation = pdp.explain(&AccessRequest::new(
+            &principal,
+            Some(self.core.key.clone()),
+            action_id,
+            action_id,
+            ResourceInput {
+                object_type: object_kind.to_owned(),
+                id: String::new(),
+                scope: self.core.key.clone(),
+                attributes: BTreeMap::new(),
+            },
+            BTreeMap::new(),
+            Binding::Unbound(UnboundProfile::HostedAction),
+        ));
+        if !matches!(explanation.decision, PdpDecision::Allow) {
+            return false;
+        }
+        explanation.determining_policies.iter().any(|policy| {
+            let Some(rule_id) = policy.rule_id.as_deref() else {
+                return false;
+            };
+            self.core
+                .pre_storage_principal_attrs
+                .get(rule_id)
+                .is_none_or(|required| {
+                    required.iter().all(|attr| {
+                        attr == PRINCIPAL_ID_ATTRIBUTE || principal_attributes.contains_key(attr)
+                    })
+                })
+        })
+    }
+
     /// Core 05 `AUTH-ATTENUATE-1`: verify through this revision's scoped Cedar
     /// PDP that the verified principal `caller` holds an explicit grant to
     /// invoke `action_id` on every concrete type in `matched_types` (the
@@ -726,11 +870,22 @@ impl ActionPolicy {
         kind: &'static str,
         actor_kind: ActorKind,
     ) -> Result<Arc<Pdp>, ActionDenial> {
+        self.caller_pdp_in(&self.callers, &self.core.base, subject, kind, actor_kind)
+    }
+
+    fn caller_pdp_in(
+        &self,
+        cache: &Mutex<BTreeMap<(String, &'static str), Arc<Pdp>>>,
+        base: &Pdp,
+        subject: &str,
+        kind: &'static str,
+        actor_kind: ActorKind,
+    ) -> Result<Arc<Pdp>, ActionDenial> {
         let denied = || ActionDenial::Forbidden {
             reason: norn_api::refusal::codes::AUTHZ_DENIED.into(),
         };
         let key = (subject.to_owned(), kind);
-        let mut callers = self.callers.lock().map_err(|_poisoned| denied())?;
+        let mut callers = cache.lock().map_err(|_poisoned| denied())?;
         if let Some(pdp) = callers.get(&key) {
             return Ok(Arc::clone(pdp));
         }
@@ -743,8 +898,7 @@ impl ActionPolicy {
             binding: None,
         };
         let pdp = Arc::new(
-            Pdp::new(self.core.base.policy_set().clone(), &[grant])
-                .map_err(|_unbuildable| denied())?,
+            Pdp::new(base.policy_set().clone(), &[grant]).map_err(|_unbuildable| denied())?,
         );
         if callers.len() >= CALLER_PDPS {
             callers.clear();

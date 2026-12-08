@@ -218,6 +218,14 @@ fn validate_action_transaction_members(
         artifact_id
     );
     let _ = decode_member!(
+        norn_ir::SliceReadPolicy,
+        payload,
+        "sliceReadPolicy",
+        ACTION_CODE,
+        diagnostics,
+        artifact_id
+    );
+    let _ = decode_member!(
         norn_ir::ActionInterval,
         payload,
         "interval",

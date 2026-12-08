@@ -902,6 +902,14 @@ where
         self.inner
             .read_link_targets(source, link, max_targets, max_key_bytes)
     }
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: norn_kernel::FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        self.inner.fact_property_markings(key, version, properties)
+    }
     fn commit(
         &mut self,
         commit: CellCommit<E, C, I>,

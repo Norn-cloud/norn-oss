@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::access::{
-    AccessCondition, AccessLiteral, AccessRule, PolicyRoot, READ_ACTION, ResourceCompareOp,
-    ResourceOperand, SLICE_READ_ACTION, ScopeDimension,
+    AccessCondition, AccessLiteral, AccessRule, PolicyRoot, ResourceCompareOp, ResourceOperand,
+    ScopeDimension,
 };
 use norn_ir::{ActionRoot, ArtifactKind, RuntimeObject, RuntimeValue};
 
@@ -49,7 +49,7 @@ pub(super) enum EvalStage<'a> {
 }
 
 #[derive(Debug, Clone)]
-struct PolicyRule {
+pub(super) struct PolicyRule {
     #[cfg(feature = "scenario-harness")]
     policy_id: String,
     rule: AccessRule,
@@ -125,6 +125,7 @@ struct PolicyRules {
     governed: BTreeMap<String, Vec<PolicyRule>>,
     reads: BTreeMap<String, Vec<PolicyRule>>,
     slice_reads: BTreeMap<String, Vec<PolicyRule>>,
+    reveal_rules: Vec<AccessRule>,
     reference_actions: BTreeSet<String>,
     relation_roles: BTreeMap<String, BTreeSet<String>>,
     /// Every admitted object type and the names it is (itself, transitive
@@ -214,7 +215,7 @@ impl PolicySnapshot {
             model.property_types(),
             &actions,
         );
-        let ancestry = type_ancestry(model);
+        let ancestry = super::reference_eval::type_ancestry(model);
         let mut policies: BTreeMap<&str, Vec<PolicyRule>> = BTreeMap::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
@@ -240,7 +241,7 @@ impl PolicySnapshot {
                 );
             }
         }
-        let (reads, slice_reads) = index_reads(&policies);
+        let (reads, slice_reads) = super::reference_eval::index_reads(&policies);
         let mut governed = BTreeMap::new();
         for action in &actions {
             let Some(access_ref) = &action.access else {
@@ -277,13 +278,20 @@ impl PolicySnapshot {
                 (kind.clone(), roles)
             })
             .collect();
-        let safe_types = row_independent_types(&ancestry, &reads, &slice_reads);
-        let reference_actions = reference_actions(&actions, &governed, &safe_types);
+        let reveal_rules = norn_ir::access::extract_reveal_rules(artifacts).map_or_else(
+            |_| Vec::new(),
+            |rules| rules.into_iter().map(|(_, rule)| rule).collect(),
+        );
+        let safe_types =
+            super::reference_eval::row_independent_types(&ancestry, &reads, &slice_reads);
+        let reference_actions =
+            super::reference_eval::reference_actions(&actions, &governed, &safe_types);
         Ok(Self {
             rules: std::sync::Arc::new(PolicyRules {
                 governed,
                 reads,
                 slice_reads,
+                reveal_rules,
                 reference_actions,
                 relation_roles,
                 ancestry,
@@ -294,6 +302,32 @@ impl PolicySnapshot {
 
     pub(super) fn supports_reference_lineage(&self, action: &ActionRoot) -> bool {
         self.identity().is_some() && self.rules.reference_actions.contains(&action.action_id)
+    }
+
+    pub(super) fn action_declares_slice_type(
+        &self,
+        action: &ActionRoot,
+        declared_type: &norn_ir::ObjectTypeName,
+        concrete_type: Option<&norn_ir::ObjectTypeName>,
+    ) -> bool {
+        super::reference_eval::action_declares_slice_type(
+            &self.rules.ancestry,
+            action,
+            declared_type,
+            concrete_type,
+        )
+    }
+
+    pub(super) fn authorize_reveal(
+        &self,
+        actor: &LocalActor,
+        marking_id: &str,
+        scope: &CellScope,
+    ) -> bool {
+        if self.fail_closed || !actor.is_valid() {
+            return false;
+        }
+        super::reference_eval::authorize_reveal(&self.rules.reveal_rules, actor, marking_id, scope)
     }
 
     fn has_read_policy(&self, object_type: &str) -> bool {
@@ -560,118 +594,7 @@ impl PolicySnapshot {
     }
 }
 
-type RulesByType = BTreeMap<String, Vec<PolicyRule>>;
-
-fn reference_actions(
-    actions: &[ActionRoot],
-    governed: &RulesByType,
-    safe_types: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let safe_type = |name: &str| safe_types.contains(name);
-    actions
-        .iter()
-        .filter(|action| {
-            let Some(norn_ir::ActionEffectProgram::UpsertInputObject { object_kind, .. }) =
-                &action.effect_program
-            else {
-                return false;
-            };
-            (action.access.is_none()
-                || governed
-                    .get(&action.action_id)
-                    .is_some_and(|rules| !rules.is_empty() && rules.iter().all(role_only)))
-                && safe_type(object_kind)
-                && action
-                    .slice
-                    .iter()
-                    .all(|entry| safe_type(entry.object_type.as_str()))
-                && action
-                    .aggregates
-                    .iter()
-                    .all(|entry| safe_type(entry.object_type.as_str()))
-                && action
-                    .create_links
-                    .iter()
-                    .all(|entry| safe_type(entry.target_type.as_str()))
-        })
-        .map(|action| action.action_id.clone())
-        .collect()
-}
-
-fn role_only(rule: &PolicyRule) -> bool {
-    rule.all_of
-        .iter()
-        .all(|condition| matches!(condition, AccessCondition::Role(_)))
-}
-
-/// A read of any ancestor may return a concrete row governed by every policy
-/// in that row's lineage, including policies declared on implemented interfaces.
-fn row_independent_types(
-    ancestry: &BTreeMap<String, BTreeSet<String>>,
-    reads: &RulesByType,
-    slice_reads: &RulesByType,
-) -> BTreeSet<String> {
-    let conditional: BTreeSet<_> = reads
-        .iter()
-        .chain(slice_reads)
-        .filter(|(_, rules)| !rules.iter().all(role_only))
-        .map(|(ty, _)| ty.clone())
-        .collect();
-    let mut safe: BTreeSet<_> = ancestry.values().flatten().cloned().collect();
-    for lineage in ancestry
-        .values()
-        .filter(|lineage| !lineage.is_disjoint(&conditional))
-    {
-        for ty in lineage {
-            safe.remove(ty);
-        }
-    }
-    safe
-}
-
-fn index_reads(policies: &BTreeMap<&str, Vec<PolicyRule>>) -> (RulesByType, RulesByType) {
-    let mut reads: BTreeMap<String, Vec<PolicyRule>> = BTreeMap::new();
-    let mut slice_reads: BTreeMap<String, Vec<PolicyRule>> = BTreeMap::new();
-    for rules in policies.values() {
-        for rule in rules {
-            if rule.actions.iter().any(|id| id == READ_ACTION) {
-                reads
-                    .entry(rule.resource_type.0.clone())
-                    .or_default()
-                    .push(rule.clone());
-            }
-            if rule.actions.iter().any(|id| id == SLICE_READ_ACTION) {
-                slice_reads
-                    .entry(rule.resource_type.0.clone())
-                    .or_default()
-                    .push(rule.clone());
-            }
-        }
-    }
-    (reads, slice_reads)
-}
-
-/// Every admitted object type and the names it is: itself, its transitive
-/// supertypes and its interfaces.
-fn type_ancestry(model: &norn_cell::Model) -> BTreeMap<String, BTreeSet<String>> {
-    let names: Vec<&str> = model
-        .object_types()
-        .map(|def| def.name.as_str())
-        .chain(model.interfaces().map(|def| def.name.as_str()))
-        .collect();
-    model
-        .object_types()
-        .map(|def| {
-            let concrete = def.name.as_str();
-            let lineage = names
-                .iter()
-                .filter(|name| **name == concrete || model.is_a(concrete, name))
-                .map(|name| (*name).to_owned())
-                .collect();
-            (concrete.to_owned(), lineage)
-        })
-        .collect()
-}
+pub(super) type RulesByType = BTreeMap<String, Vec<PolicyRule>>;
 
 fn require_local_cell_dimensions(dimensions: &[ScopeDimension]) -> Result<(), &'static str> {
     for &dim in dimensions {
@@ -715,7 +638,7 @@ pub(super) fn kernel_scope_matches_cell(
     Ok(())
 }
 
-fn scope_satisfies(
+pub(super) fn scope_satisfies(
     dimensions: &[ScopeDimension],
     stage: &EvalStage<'_>,
 ) -> Result<(), &'static str> {

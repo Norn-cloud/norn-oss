@@ -324,6 +324,9 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.0.action_read_type(request)
     }
+    fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
+        self.0.reveal(actor, marking_id)
+    }
     fn resolve_principal_inputs(
         &self,
         request: &norn_kernel::PrincipalInputsRequest<'_>,

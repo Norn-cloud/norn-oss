@@ -938,6 +938,8 @@ declare module "@norn/authoring" {
       readonly compensation?: ActionDefinition<unknown>
       /** The access policy authorizing calls. Use () => Policy for a forward reference. */
       readonly access?: ActionAccess
+      /** Authorization policy for internal slice and aggregate reads; defaults to `"action_governed"`. */
+      readonly sliceReadPolicy?: "action_governed" | "explicit_grant"
       readonly fromCaller?: ReadonlyArray<keyof I["Type"] & string>
       readonly independentOf?: ReadonlyArray<string>
       /** Auditable waivers declaring why this action is intentionally distinct from another action (`NORN-STRUCTURAL-DUPLICATE`). */

@@ -327,6 +327,7 @@ fn a_call_reads_its_slice_only_with_the_callers_read_grant() {
     recheck["artifactId"] = json!(format!("{RECHECK}.action"));
     let payload = &mut recheck["payload"];
     payload["actionId"] = json!(RECHECK);
+    payload["sliceReadPolicy"] = json!("explicit_grant");
     payload["inputSchema"]["properties"]["of"] = json!({ "type": "string" });
     payload["inputSchema"]["required"]
         .as_array_mut()

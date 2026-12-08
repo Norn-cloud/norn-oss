@@ -41,6 +41,7 @@ mod preconditions;
 mod predicate;
 mod receipt;
 mod record_codec;
+mod reference_proof;
 mod series;
 mod slice;
 pub mod trace;
@@ -610,7 +611,7 @@ where
         link_reads,
         predicate_reads,
     };
-    let reference_reads = (reference_only && !generated_key)
+    let reference_reads = reference_only
         .then(|| {
             reference_read_proof(
                 catalog,

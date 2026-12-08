@@ -61,6 +61,7 @@ pub mod authz;
 mod authz_action;
 pub mod cell_commitment;
 pub mod cell_host;
+mod cell_host_stage;
 mod commit;
 mod commit_check;
 mod commit_order;

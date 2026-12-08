@@ -11,7 +11,9 @@ use crate::replay_decision::Recorded;
 
 use super::input::check_action_record_size;
 use super::input_schema::validate_action_input;
-use super::slice::{ActionSliceContext, check_action_preconditions, load_action_slice};
+use super::slice::{
+    ActionSliceContext, PreconditionContext, check_action_preconditions, load_action_slice,
+};
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionInputPreparation,
     ActionOutcome, ActionRefusal, EnvelopePolicy, Pending,
@@ -132,10 +134,15 @@ where
         )?;
         let mut receipt_evidence_bytes = preparation.receipt_evidence_bytes;
         let precondition_outcomes = check_action_preconditions(
-            catalog,
-            call.action,
-            &generated_input,
-            &slice,
+            &PreconditionContext {
+                host,
+                catalog,
+                action: call.action,
+                actor: &call.actor,
+                authorizer,
+                input: &generated_input,
+                slice: &slice,
+            },
             &mut preparation.remaining_fuel,
             &mut receipt_evidence_bytes,
             usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),
@@ -272,10 +279,15 @@ fn validate_generated_replay_input<H: CellHost + ?Sized>(
         SliceMeter::for_profile(&ResourceLimitProfile::norn_limits_v1()),
     )?;
     check_action_preconditions(
-        catalog,
-        call.action,
-        &input,
-        &slice,
+        &PreconditionContext {
+            host,
+            catalog,
+            action: call.action,
+            actor: &call.actor,
+            authorizer,
+            input: &input,
+            slice: &slice,
+        },
         &mut preparation.remaining_fuel,
         &mut preparation.receipt_evidence_bytes,
         usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),

@@ -501,7 +501,7 @@ fn assert_operand_history(s: &mut CellStore) {
         public-reference: []
         marked-identity: ["pii.contact"]
         marked-type: ["pii.health"]
-        keyless: ["pii.contact"]
+        keyless: []
         missing-reference: ["norn.unknown-lineage"]
         full-reference: ["pii.contact", "pii.health"]"#);
 }

@@ -293,8 +293,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
         let destination_markings = self.value_lineage_markings()?;
         self.link_read_markings.clone_from(&occurrence_inherited);
-        self.link_read_markings
-            .extend(destination_markings.values().flatten().cloned());
+        if !self.batch.links.is_empty() {
+            self.link_read_markings
+                .extend(crate::link_lineage::endpoint_markings(self)?);
+        }
         let mapped = self.mapped_properties();
         self.batch_output_facts = Some(self.emitted_fact_versions()?);
         if let Some(consumption) = &self.batch.consumes {
@@ -321,6 +323,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 .union(&derived)
                 .cloned()
                 .partition(|property| source.is_some() && !derived.contains(property));
+            let created = matches!(write, FactWriteRow::Put { .. })
+                && self
+                    .reader()
+                    .version(self.world, write.target().0, write.target().1)?
+                    == 0;
             let mut row = self.write(write)?;
             Self::record_changed_properties(
                 &mut changed_properties,
@@ -360,6 +367,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &write_inherited,
                 )?;
             }
+            crate::link_lineage::apply_created_occurrence_lineage(
+                self,
+                created,
+                &row,
+                &write_inherited,
+            )?;
             if let Some(labels) = source.filter(|labels| !labels.is_empty()) {
                 for property in &from_source {
                     self.extend_marking_snapshot(
@@ -412,6 +425,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             )?;
             let changed = self.fact_changed_properties(fact)?;
             let concrete_before = self.live(object_type, key)?;
+            let created = matches!(fact, FactChange::Create { .. }) && concrete_before.is_none();
             self.apply_fact(fact)?;
             Self::record_changed_properties(&mut changed_properties, object_type, key, &changed);
             let mut row = self.canonical_written_row(object_type, key, concrete_before)?;
@@ -431,6 +445,12 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &write_inherited,
                 )?;
             }
+            crate::link_lineage::apply_created_occurrence_lineage(
+                self,
+                created,
+                &row,
+                &write_inherited,
+            )?;
             if !changed.is_empty() {
                 self.propagate_computed_markings(&row.object_type, key)?;
                 if let Some(record) = self.reader().object(self.world, &row.object_type, key)? {
@@ -885,7 +905,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     /// The concrete type of live object `key` if it is an `object_type`.
-    fn live(&self, object_type: &str, key: &str) -> Result<Option<String>, CellError> {
+    pub(crate) fn live(&self, object_type: &str, key: &str) -> Result<Option<String>, CellError> {
         Ok(self
             .reader()
             .root_row(self.world, object_type, key)?
@@ -1741,9 +1761,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     }
 
     /// Bind identity, occurrence and the inspected operands to an exact source
-    /// version. A live pin also honors current classifications. Legacy rows
-    /// without a declared identity retain whole-record reference lineage.
-    fn property_lineage_markings(
+    /// version. A live pin also honors current classifications. Unrelated
+    /// non-key classified properties are never flattened into pure references.
+    pub(crate) fn property_lineage_markings(
         &self,
         read: &norn_kernel::FactExpectation,
         properties: &[String],
@@ -1768,9 +1788,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 labels.extend(unknown_lineage());
                 continue;
             };
-            if identity.is_empty() {
-                labels.extend(snapshot.values().flatten().cloned());
-            }
             let operands = properties.iter().filter(|_| !live || version.is_none());
             for property in identity.iter().chain(operands) {
                 match snapshot.get(property) {
@@ -1851,7 +1868,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         Ok(())
     }
 
-    fn apply_occurrence_lineage_to_version(
+    pub(crate) fn apply_occurrence_lineage_to_version(
         &self,
         object_type: &str,
         key: &str,
@@ -1976,7 +1993,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             .collect())
     }
 
-    fn fact_target(fact: &FactChange) -> (&str, &str) {
+    pub(crate) fn fact_target(fact: &FactChange) -> (&str, &str) {
         match fact {
             FactChange::Create {
                 object_type, key, ..

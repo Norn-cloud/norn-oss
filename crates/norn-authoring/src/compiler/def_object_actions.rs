@@ -68,6 +68,7 @@ impl DefinitionCompiler<'_> {
                 "compensation",
                 "dependencies",
                 "access",
+                "sliceReadPolicy",
                 "fromCaller",
                 "independentOf",
                 "distinctFrom",

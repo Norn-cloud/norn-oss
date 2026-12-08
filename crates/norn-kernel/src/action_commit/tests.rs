@@ -60,6 +60,7 @@ fn reference_proof_rejects_changed_outputs_and_keeps_added_guards_full() {
         link_reads: Vec::new(),
         predicate_reads: Vec::new(),
         event_count: 0,
+        effect_count: 0,
         laws_digest: ActionReferenceReads::governing_laws_digest(&[]).expect("digest"),
     };
     let mut changed = commit.clone();

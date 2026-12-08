@@ -675,6 +675,15 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
         Ok(Some(reads))
     }
 
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        crate::link_lineage::fact_property_markings(&self.reader(), key, version, properties)
+    }
+
     fn commit(
         &mut self,
         commit: CellCommit<FactEvent, JsonObject, JsonObject>,

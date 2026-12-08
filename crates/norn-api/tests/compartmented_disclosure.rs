@@ -454,6 +454,9 @@ mod tests {
         fn supports_reference_lineage(&self) -> bool {
             true
         }
+        fn reveals_marking(&self, actor: &str, marking_id: &str) -> bool {
+            Authorizer::reveal(self, actor, marking_id)
+        }
     }
 
     fn open_cell_and_model(fixture: &PackFixture) -> (TempDir, PathBuf, Model) {

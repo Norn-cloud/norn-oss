@@ -2036,6 +2036,15 @@ where
         Ok(Some(reads))
     }
 
+    fn fact_property_markings(
+        &self,
+        key: &FactKey,
+        version: FactVersion,
+        properties: Option<&[&str]>,
+    ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
+        crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
+    }
+
     fn commit(
         &mut self,
         commit: CellCommit<E, C, I>,

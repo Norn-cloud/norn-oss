@@ -177,3 +177,172 @@ fn explicit_declassification_requires_audit_scope_and_never_waives_pc() {
     );
     assert_eq!(run(implicit_pc), ["/payload/commands/0"]);
 }
+
+#[test]
+fn cleared_caller_precondition_ifc_matrix() {
+    let run_with_policies = |raw: Value, policies: &[Value]| -> Vec<String> {
+        let candidate = [serde_json::from_value::<ArtifactEnvelope>(raw).expect("candidate")];
+        let mut base: Vec<ArtifactEnvelope> = [DOSSIER, DISPATCH, MARKINGS]
+            .into_iter()
+            .map(|j| serde_json::from_str(j).expect("fixture"))
+            .collect();
+        base.extend(
+            policies
+                .iter()
+                .cloned()
+                .map(|p| serde_json::from_value(p).expect("policy")),
+        );
+        let views = ScopedViews::new(&candidate, &base, &BTreeSet::new());
+        check(&candidate, &base, &views)
+            .into_iter()
+            .map(|finding| finding.span.expect("location").pointer)
+            .collect()
+    };
+    let policy = |id: &str, rules: Value| {
+        json!({
+            "artifactId": id, "version": "1.0.0", "irVersion": "0.1", "scope": {},
+            "lifecycle": "draft", "kind": "policy", "namespace": "intel", "name": id,
+            "dependencies": [], "provenance": {"source": "system"},
+            "payload": {"accessVersion": "0.1", "policyId": id, "rules": rules}
+        })
+    };
+    let call_policy_id = ["intel", "call", "policy"].join(".");
+    let reveal_policy_id = ["intel", "reveal", "policy"].join(".");
+    let action_id = ["intel", "dispatch", "create_alpha_influenced"].join(".");
+    let alpha_expr = ["slice", "dossier", "alpha_brief"].join(".");
+    let reveal_rule = |roles: &[&str]| {
+        json!({
+            "ruleId": "reveal_alpha", "actions": ["norn.reveal"], "resourceType": "norn.Marking",
+            "scope": {"dimensions": ["org"]},
+            "allOf": [{"role": {"anyOf": roles}}, {"marking": {"anyOf": ["compartment.alpha"]}}]
+        })
+    };
+    let action_rule = |roles: &[&str]| {
+        json!({
+            "ruleId": "call", "actions": [&action_id],
+            "resourceType": "intel.Dispatch", "scope": {"dimensions": ["org"]},
+            "allOf": [{"role": {"anyOf": roles}}]
+        })
+    };
+    for (
+        label,
+        call_roles,
+        reveal_roles,
+        with_access,
+        leak_derive,
+        with_cmd,
+        with_link,
+        expected,
+    ) in [
+        (
+            "cleared-upsert",
+            &["payroll_admin"][..],
+            &["payroll_admin"][..],
+            true,
+            false,
+            false,
+            false,
+            &[][..],
+        ),
+        (
+            "uncleared-role",
+            &["payroll_admin", "auditor"][..],
+            &["payroll_admin"][..],
+            true,
+            false,
+            false,
+            false,
+            &["/payload/effectProgram"][..],
+        ),
+        (
+            "missing-access",
+            &["payroll_admin"][..],
+            &["payroll_admin"][..],
+            false,
+            false,
+            false,
+            false,
+            &["/payload/effectProgram"][..],
+        ),
+        (
+            "missing-reveal",
+            &["payroll_admin"][..],
+            &[][..],
+            true,
+            false,
+            false,
+            false,
+            &["/payload/effectProgram"][..],
+        ),
+        (
+            "derive-leak-stays-refused",
+            &["payroll_admin"][..],
+            &["payroll_admin"][..],
+            true,
+            true,
+            false,
+            false,
+            &["/payload/derive/0"][..],
+        ),
+        (
+            "command-stays-refused",
+            &["payroll_admin"][..],
+            &["payroll_admin"][..],
+            true,
+            false,
+            true,
+            false,
+            &["/payload/commands/0"][..],
+        ),
+        (
+            "update-link-stays-refused",
+            &["payroll_admin"][..],
+            &["payroll_admin"][..],
+            true,
+            false,
+            false,
+            true,
+            &["/payload/createLinks"][..],
+        ),
+    ] {
+        let mut action: Value = serde_json::from_str(ACTION).expect("fixture");
+        let payload = action
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .expect("payload");
+        payload.insert(
+            "effectProgram".into(),
+            json!({
+                "kind": "upsert_input_object", "objectIdField": "dispatch_id",
+                "objectKind": "intel.Dispatch", "entityArtifactId": "intel.Dispatch.entity",
+                "entityArtifactVersion": "1.0.0", "writeMode": {"kind": "update_only"}
+            }),
+        );
+        if !with_link {
+            payload.remove("createLinks");
+        }
+        if with_access {
+            payload.insert(
+                "access".into(),
+                json!({"artifactId": &call_policy_id, "version": "1.0.0"}),
+            );
+        }
+        if leak_derive {
+            payload.insert(
+                "derive".into(),
+                json!([{"field": "summary", "expression": &alpha_expr}]),
+            );
+        }
+        if with_cmd {
+            payload.insert("commands".into(), json!([{"connector": "ex", "operation": "create", "doctype": "Dispatch", "fields": {"name": "'x'"}}]));
+        }
+        let mut policies = vec![policy(&call_policy_id, json!([action_rule(call_roles)]))];
+        if !reveal_roles.is_empty() {
+            policies.push(policy(
+                &reveal_policy_id,
+                json!([reveal_rule(reveal_roles)]),
+            ));
+        }
+        assert_eq!(run_with_policies(action, &policies), expected, "{label}");
+    }
+}

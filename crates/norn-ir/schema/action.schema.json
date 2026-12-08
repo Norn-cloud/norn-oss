@@ -100,6 +100,9 @@
         "$ref": "#/$defs/SliceDeclaration"
       }
     },
+    "sliceReadPolicy": {
+      "$ref": "#/$defs/SliceReadPolicy"
+    },
     "synchronousRule": {
       "$ref": "#/$defs/ActionRuleRef"
     },
@@ -1215,6 +1218,21 @@
           "required": [
             "predicate"
           ]
+        }
+      ]
+    },
+    "SliceReadPolicy": {
+      "description": "Authorization policy for internal slice and aggregate reads declared on an action.",
+      "oneOf": [
+        {
+          "description": "Internal slice/aggregate reads are authorized by the action's own\npre-storage execution authority rather than separate `norn.read` or\n`norn.read.slice` grants.",
+          "type": "string",
+          "const": "action_governed"
+        },
+        {
+          "description": "Internal slice/aggregate reads require explicit `norn.read` or\n`norn.read.slice` grants on the read object type.",
+          "type": "string",
+          "const": "explicit_grant"
         }
       ]
     },

@@ -28,7 +28,7 @@ use super::approval::{PreparedCommit, bind_approved_intent};
 use super::input::{build_action_commands, check_action_record_size, expression_value_to_runtime};
 use super::receipt::{committed_target_version, ensure_target_read};
 use super::slice::{
-    ActionSliceContext, check_action_preconditions, load_action_slice,
+    ActionSliceContext, PreconditionContext, check_action_preconditions, load_action_slice,
     reconcile_action_target_snapshot,
 };
 use super::types::{
@@ -1091,10 +1091,15 @@ where
         slice_meter,
     )?;
     preparation.precondition_outcomes = check_action_preconditions(
-        catalog,
-        call.action,
-        &preparation.effective_input,
-        &action_slice,
+        &PreconditionContext {
+            host,
+            catalog,
+            action: call.action,
+            actor: &call.actor,
+            authorizer,
+            input: &preparation.effective_input,
+            slice: &action_slice,
+        },
         &mut preparation.remaining_fuel,
         &mut preparation.receipt_evidence_bytes,
         usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),

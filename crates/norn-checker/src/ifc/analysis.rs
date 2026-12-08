@@ -16,6 +16,7 @@ pub(super) struct Dependencies {
     seeds: BTreeSet<(String, MarkingId)>,
     edges: BTreeSet<(String, String)>,
     pc_edges: BTreeSet<(String, String)>,
+    local_pc_edges: BTreeSet<(String, String)>,
     sinks: BTreeMap<String, (ClassificationLabel, &'static str)>,
 }
 
@@ -33,6 +34,10 @@ impl Dependencies {
         self.pc_edges.insert((from.to_owned(), to.to_owned()));
     }
 
+    pub(super) fn local_pc_edge(&mut self, from: &str, to: &str) {
+        self.local_pc_edges.insert((from.to_owned(), to.to_owned()));
+    }
+
     pub(super) fn sink(
         &mut self,
         pointer: String,
@@ -47,18 +52,20 @@ impl Dependencies {
         artifact: &ArtifactEnvelope,
         markings: &Markings,
     ) -> Vec<Diagnostic> {
-        self.findings_with_declassifications(
+        self.findings_with_clearance(
             artifact,
             markings,
             ValidatedDeclassifications::default(),
+            &|_| false,
         )
     }
 
-    pub(super) fn findings_with_declassifications(
+    pub(super) fn findings_with_clearance(
         self,
         artifact: &ArtifactEnvelope,
         markings: &Markings,
         declassifications: ValidatedDeclassifications,
+        admitted_local_pc: &dyn Fn(&BTreeSet<String>) -> bool,
     ) -> Vec<Diagnostic> {
         let mut out = declassifications.diagnostics;
         for (sink, release) in &declassifications.by_sink {
@@ -100,6 +107,17 @@ impl Dependencies {
                 {
                     pc_origins.extend(labels.iter().cloned());
                 }
+            }
+            let mut local_pc_origins = BTreeSet::new();
+            for (pc_node, sink) in &self.local_pc_edges {
+                if sink == &pointer
+                    && let Some(labels) = propagated.get(pc_node)
+                {
+                    local_pc_origins.extend(labels.iter().cloned());
+                }
+            }
+            if !local_pc_origins.is_empty() && !admitted_local_pc(&local_pc_origins) {
+                pc_origins.extend(local_pc_origins);
             }
             let explicit_origins = propagated.get(&pointer).cloned().unwrap_or_default();
             if let Some(diagnostic) = evaluate_sink(

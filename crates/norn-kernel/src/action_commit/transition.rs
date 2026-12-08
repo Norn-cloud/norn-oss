@@ -10,7 +10,8 @@ use super::input::check_action_record_size;
 use super::post_slice::apply_post_slice_derivations;
 use super::receipt::resolve_receipt_effect;
 use super::slice::{
-    ActionSliceContext, LoadedActionSlice, check_action_preconditions, load_action_slice,
+    ActionSliceContext, LoadedActionSlice, PreconditionContext, check_action_preconditions,
+    load_action_slice,
 };
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionInputPreparation,
@@ -122,10 +123,15 @@ where
         .derived_values
         .clone_from(&preparation.derived_values);
     preparation.precondition_outcomes = check_action_preconditions(
-        catalog,
-        action,
-        &preparation.effective_input,
-        &slice,
+        &PreconditionContext {
+            host,
+            catalog,
+            action,
+            actor: &call.actor,
+            authorizer,
+            input: &preparation.effective_input,
+            slice: &slice,
+        },
         &mut preparation.remaining_fuel,
         &mut preparation.receipt_evidence_bytes,
         usize::try_from(limits.max_output_bytes).unwrap_or(usize::MAX),

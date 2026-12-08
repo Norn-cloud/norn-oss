@@ -100,6 +100,9 @@ pub struct ActionRoot {
     /// Access definition that authorizes the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<AccessRef>,
+    /// Authorization policy for internal slice and aggregate reads declared on this action.
+    #[serde(default, skip_serializing_if = "SliceReadPolicy::is_default")]
+    pub slice_read_policy: SliceReadPolicy,
     /// ACTOR-INDEPENDENT-1: protected actor properties of the effect target
     /// (for example a server-stamped creator) whose recorded principal must
     /// differ from the verified principal executing this action. The kernel
@@ -131,6 +134,32 @@ pub struct ActionRoot {
     )]
     #[schemars(with = "JsonObject")]
     pub extensions: Option<JsonObject>,
+}
+
+/// Authorization policy for internal slice and aggregate reads declared on an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SliceReadPolicy {
+    /// Internal slice/aggregate reads are authorized by the action's own
+    /// pre-storage execution authority rather than separate `norn.read` or
+    /// `norn.read.slice` grants.
+    #[default]
+    ActionGoverned,
+    /// Internal slice/aggregate reads require explicit `norn.read` or
+    /// `norn.read.slice` grants on the read object type.
+    ExplicitGrant,
+}
+
+impl SliceReadPolicy {
+    /// Whether this policy is the default (`ActionGoverned`).
+    #[must_use]
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde skip_serializing_if passes &T"
+    )]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::ActionGoverned)
+    }
 }
 
 /// Whether an action appends a ledger event.
@@ -231,6 +260,30 @@ pub const CLOCK_NOW_ISO_STAMP: &str = "clock.nowIso";
 pub const CLOCK_NOW_MILLIS_STAMP: &str = "clock.nowMillis";
 
 impl ActionRoot {
+    /// Whether this action's declared slice, aggregates, effect target, or
+    /// `createLinks` reference `object_type`.
+    #[must_use]
+    pub fn declares_slice_type(&self, object_type: &crate::ObjectTypeName) -> bool {
+        self.slice
+            .iter()
+            .any(|entry| entry.object_type == *object_type)
+            || self
+                .aggregates
+                .iter()
+                .any(|aggregate| aggregate.object_type == *object_type)
+            || self
+                .effect_program
+                .as_ref()
+                .is_some_and(|effect| effect.target().object_kind == object_type.as_str())
+            || self.create_links.iter().any(|link| {
+                link.target_type == object_type.as_str()
+                    || link
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.object_type == object_type.as_str())
+            })
+    }
+
     /// ACTOR-STAMP-1: input fields whose only derivation is the server stamp
     /// of the verified principal ([`ACTOR_SUBJECT_STAMP`], never
     /// caller-supplied). These are the only fields a governed create may

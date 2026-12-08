@@ -48,6 +48,7 @@ const ACTION_ALLOWED: &[&str] = &[
     "compensation",
     "dependencies",
     "access",
+    "sliceReadPolicy",
     "fromCaller",
     "independentOf",
     "distinctFrom",
@@ -417,6 +418,24 @@ impl DefinitionCompiler<'_> {
         }
         if let Some(acc) = spec.members.get("access") {
             payload.insert("access".to_owned(), self.compile_access_ref(checker, acc)?);
+        }
+        if let Some(policy_node) = spec.members.get("sliceReadPolicy") {
+            let policy = self.string(checker, policy_node)?;
+            match policy.as_str() {
+                "action_governed" => {}
+                "explicit_grant" => {
+                    payload.insert("sliceReadPolicy".to_owned(), Value::String(policy));
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        "NORN-FLOW-LITERAL",
+                        format!(
+                            "sliceReadPolicy must be \"action_governed\" or \"explicit_grant\", got {policy:?}"
+                        ),
+                        policy_node,
+                    ));
+                }
+            }
         }
         if let Some(ind) = spec.members.get("independentOf") {
             let list = self.strings(checker, ind)?;

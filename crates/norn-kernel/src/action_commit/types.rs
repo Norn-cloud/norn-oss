@@ -234,6 +234,12 @@ pub trait ActionAuthorizer {
         Err(ActionDenial::Invisible)
     }
 
+    /// PRIVACY-2: whether the verified `actor` holds `norn.reveal` authority for
+    /// `marking_id`. Defaults to deny (fail closed).
+    fn reveals_marking(&self, _actor: &str, _marking_id: &str) -> bool {
+        false
+    }
+
     /// Authorizes access to the collection before the kernel loads one of its
     /// objects. The default fails closed.
     ///
