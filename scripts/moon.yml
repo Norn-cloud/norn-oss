@@ -25,10 +25,17 @@ tasks:
     options:
       cache: false
       runFromWorkspaceRoot: true
+  interop-fixtures:
+    command: "bash scripts/ci/fixtures.sh --interop-only"
+    inputs: []
+    options:
+      cache: false
+      runFromWorkspaceRoot: true
   fixtures:
     command: "bash scripts/ci/fixtures.sh"
     inputs: []
     deps:
+      - "~:interop-fixtures"
       - "rust:cli"
       - "authoring:install"
     options:

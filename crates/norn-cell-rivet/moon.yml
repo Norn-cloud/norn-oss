@@ -3,6 +3,7 @@ tasks:
     command: "bash scripts/ci/rivet.sh"
     env:
       CARGO_TARGET_DIR: "target/ci-rivet"
+      CARGO_BUILD_JOBS: "8"
     inputs:
       - "group://wasm-shared"
       - "group://crates-rivet"

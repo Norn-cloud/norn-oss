@@ -269,7 +269,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("native-2", jobs["group"]["strategy"]["matrix"]["task"])
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
         self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
-        self.assertEqual(rust_tasks["tests-2"]["deps"], ["scripts:fixtures"])
+        self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install", "scripts:interop-fixtures"])
+        self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh"])
+        self.assertEqual(rust_tasks["features"]["env"]["CARGO_BUILD_JOBS"], "8")
+        self.assertEqual(rust_tasks["native"]["deps"], ["~:refresh"])
+        self.assertIn("-p norn-cli --bin norn -p norn-cell-do --bin norn-dev-host", rust_tasks["native"]["script"])
+        rivet_tasks = yaml.safe_load((affected.REPO / "crates/norn-cell-rivet/moon.yml").read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual(rivet_tasks["check"]["env"]["CARGO_BUILD_JOBS"], "8")
         scripts_tasks = yaml.safe_load((affected.REPO / "scripts/moon.yml").read_text(encoding="utf-8"))["tasks"]
         native_2 = scripts_tasks["native-2"]
         self.assertEqual(native_2["deps"], ["rust:tests-2", "rivet-rust:check", "rust:features"])
