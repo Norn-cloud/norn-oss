@@ -51,6 +51,7 @@ const CRATE_FILE_GROUPS: &[FileGroupSpec] = &[
         roots: &[
             "norn-canonical",
             "norn-ir",
+            "norn-cert",
             "norn-expr",
             "norn-checker",
             "norn-ui-checker",

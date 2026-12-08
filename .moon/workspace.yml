@@ -18,6 +18,7 @@ projects:
   norn-canonical: "crates/norn-canonical"
   norn-cell: "crates/norn-cell"
   norn-cell-do: "crates/norn-cell-do"
+  norn-cert: "crates/norn-cert"
   norn-checker: "crates/norn-checker"
   norn-cli: "crates/norn-cli"
   norn-datalog: "crates/norn-datalog"
