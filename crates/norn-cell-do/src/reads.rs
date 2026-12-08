@@ -111,7 +111,6 @@ fn is_role_only_rule(rule: &AccessRule) -> bool {
 }
 
 fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&AccessRule]) -> bool {
-    let required_scope: BTreeSet<&str> = rule.scope.dimensions.iter().map(String::as_str).collect();
     rule.all_of.iter().any(|cond| {
         let AccessCondition::Role(role) = cond else {
             return false;
@@ -123,7 +122,7 @@ fn rule_subsumed_by_unconditional_roles(rule: &AccessRule, unconditional: &[&Acc
                         .scope
                         .dimensions
                         .iter()
-                        .all(|dim| required_scope.contains(dim.as_str()))
+                        .all(|dim| rule.scope.dimensions.contains(dim))
                         && grant.all_of.iter().all(|g| match g {
                             AccessCondition::Role(grant_role) => {
                                 grant_role.any_of.iter().any(|r| r == role_name)

@@ -133,25 +133,31 @@ fn collect_create_law_property_reads<'a>(
     Some(())
 }
 
-/// Resolve `action.synchronous_rule` uniquely in `catalog.action_rules`,
-/// returning `Some(None)` when no rule is attached and `None` if missing or
-/// ambiguous.
+pub(super) enum ResolvedSyncRule<'a> {
+    None,
+    Rule(&'a crate::SynchronousRule),
+    Invalid,
+}
+
+/// Resolve `action.synchronous_rule` uniquely in `catalog.action_rules`.
 pub(super) fn resolve_synchronous_rule<'a>(
     catalog: &'a TypeCatalog<'_>,
     action: &ActionRoot,
-) -> Option<Option<&'a crate::SynchronousRule>> {
+) -> ResolvedSyncRule<'a> {
     let Some(pin) = &action.synchronous_rule else {
-        return Some(None);
+        return ResolvedSyncRule::None;
     };
     let mut matching = catalog
         .action_rules
         .iter()
         .filter(|rule| rule.reference() == pin);
-    let rule = matching.next()?;
+    let Some(rule) = matching.next() else {
+        return ResolvedSyncRule::Invalid;
+    };
     if matching.next().is_some() {
-        return None;
+        return ResolvedSyncRule::Invalid;
     }
-    Some(Some(rule))
+    ResolvedSyncRule::Rule(rule)
 }
 
 /// Exact stored operands for each input-keyed point slice. An omitted alias
@@ -259,26 +265,30 @@ pub(super) fn action_alias_reads<'a>(
             }
         }
     }
-    if let Some(rule) = resolve_synchronous_rule(catalog, action)? {
-        let declared = rule.declared_slice_properties()?;
-        for (&alias, entry) in &entries {
-            match declared.get(alias) {
-                Some(Some(props)) => {
-                    if props
-                        .iter()
-                        .all(|prop| non_computed_property(catalog, &entry.object_type, prop))
-                    {
-                        if let Some(target_props) = alias_properties.get_mut(alias) {
-                            target_props.extend(props.iter().cloned());
+    match resolve_synchronous_rule(catalog, action) {
+        ResolvedSyncRule::None => {}
+        ResolvedSyncRule::Invalid => return None,
+        ResolvedSyncRule::Rule(rule) => {
+            let declared = rule.declared_slice_properties()?;
+            for (&alias, entry) in &entries {
+                match declared.get(alias) {
+                    Some(Some(props)) => {
+                        if props
+                            .iter()
+                            .all(|prop| non_computed_property(catalog, &entry.object_type, prop))
+                        {
+                            if let Some(target_props) = alias_properties.get_mut(alias) {
+                                target_props.extend(props.iter().cloned());
+                            }
+                        } else {
+                            alias_properties.remove(alias);
                         }
-                    } else {
+                    }
+                    Some(None) => {
                         alias_properties.remove(alias);
                     }
+                    None => {}
                 }
-                Some(None) => {
-                    alias_properties.remove(alias);
-                }
-                None => {}
             }
         }
     }
@@ -607,9 +617,9 @@ pub(super) fn reference_action(
         return false;
     }
     let has_sync_rule = match resolve_synchronous_rule(catalog, action) {
-        Some(Some(_)) => true,
-        Some(None) => false,
-        None => return false,
+        ResolvedSyncRule::Rule(_) => true,
+        ResolvedSyncRule::None => false,
+        ResolvedSyncRule::Invalid => return false,
     };
     let existing_target = match &action.effect_program {
         Some(norn_ir::ActionEffectProgram::UpsertInputObject {
