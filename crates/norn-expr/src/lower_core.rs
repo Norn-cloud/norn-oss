@@ -253,11 +253,12 @@ impl Lower<'_> {
     }
 
     fn none(&mut self, ty: CoreType) -> Result<Lowered, Unsupported> {
-        let option_ty = match ty {
-            CoreType::Option { .. } => ty,
-            inner => CoreType::Option {
-                inner: Box::new(inner),
-            },
+        let option_ty = if matches!(ty, CoreType::Option { .. }) {
+            ty
+        } else {
+            CoreType::Option {
+                inner: Box::new(ty),
+            }
         };
         self.bind(
             option_ty,
