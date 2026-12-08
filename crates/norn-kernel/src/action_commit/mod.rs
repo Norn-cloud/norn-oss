@@ -51,6 +51,8 @@ pub(crate) mod work;
 pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
+pub mod v2_lcwa;
+mod v2_lcwa_core;
 pub mod v2_witness;
 
 use std::collections::BTreeSet;
