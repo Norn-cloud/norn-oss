@@ -1210,7 +1210,7 @@
           ],
           "values": []
         },
-        "clock-ms": {
+        "clock_ms": {
           "long": "clock-ms",
           "short": null,
           "aliases": [],
