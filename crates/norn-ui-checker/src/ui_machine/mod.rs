@@ -632,35 +632,16 @@ impl<'m> MachineChecker<'m> {
     }
 
     pub(super) fn check_call(&mut self, call: &WidgetMachineCall, pointer: &str) {
-        let known = match call {
-            WidgetMachineCall::Action { binding_id } => self
-                .ux
-                .action_bindings
-                .iter()
-                .any(|binding| &binding.binding_id == binding_id),
-            WidgetMachineCall::Read { binding_id } => {
-                self.ux
-                    .data_bindings
-                    .iter()
-                    .any(|binding| &binding.binding_id == binding_id)
-                    || self
-                        .ux
-                        .context_reads
-                        .iter()
-                        .any(|read| &read.binding_id == binding_id)
-            }
-            WidgetMachineCall::Operation { operation_id } => {
-                !operation_id.is_empty()
-                    && operation_id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-            }
-        };
-        if !known {
+        if let WidgetMachineCall::Operation { operation_id } = call
+            && (operation_id.is_empty()
+                || !operation_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        {
             self.push(
                 UNKNOWN_REFERENCE,
                 pointer.to_owned(),
-                format!("{call:?} names no declared binding or valid operation id"),
+                format!("{call:?} names no valid operation id"),
             );
         }
     }

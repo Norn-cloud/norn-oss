@@ -1,0 +1,7 @@
+{
+  "code": "ui.empty.missing_state",
+  "message": "a data-bound list or detail has no loading, empty or unavailable state in its page machine: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

@@ -509,5 +509,8 @@ proptest::proptest! {
 #[path = "widget_ux/ui_sdk_laws.rs"]
 mod ui_sdk_laws;
 
+#[path = "widget_ux/ui_law_table.rs"]
+mod ui_law_table;
+
 #[path = "widget_ux/verified_receipt.rs"]
 mod verified_receipt;

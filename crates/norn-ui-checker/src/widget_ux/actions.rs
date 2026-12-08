@@ -385,12 +385,6 @@ impl UxChecker<'_, '_, '_, '_> {
                 .action_bindings
                 .get(placement.binding_id.as_str())
                 .copied();
-            if action_binding.is_none() {
-                self.error(
-                    &format!("{path}/bindingId"),
-                    "action placement names an unknown action binding",
-                );
-            }
             if let Some(form_id) = &placement.form_id {
                 self.check_placement_form_opener(placement, form_id, action_binding, &path);
             }
@@ -682,19 +676,11 @@ impl UxChecker<'_, '_, '_, '_> {
                 "confirmation message values must not be blank",
             );
         }
-        let min_strength = match confirmation.severity {
-            WidgetActionSeverity::Safe => 0,
-            WidgetActionSeverity::Confirm | WidgetActionSeverity::Destructive => 1,
-            WidgetActionSeverity::Irreversible => 2,
-        };
-        let strength = match confirmation.strength {
-            norn_ir::WidgetConfirmationStrength::None => 0,
-            norn_ir::WidgetConfirmationStrength::Click => 1,
-            norn_ir::WidgetConfirmationStrength::Typed => 2,
-        };
-        if strength < min_strength {
-            self.error(&format!("{path}/strength"), "confirm and destructive actions need click confirmation; irreversible actions need typed confirmation");
-        }
+        crate::ui_laws::confirmation(
+            &mut self.law_facts.borrow_mut(),
+            &format!("{path}/strength"),
+            confirmation,
+        );
         match (&confirmation.strength, &confirmation.phrase) {
             (norn_ir::WidgetConfirmationStrength::Typed, Some(phrase)) if !phrase.is_blank() => {}
             (norn_ir::WidgetConfirmationStrength::Typed, _) => self.error(

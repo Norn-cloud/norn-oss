@@ -220,10 +220,12 @@ impl UxChecker<'_, '_, '_, '_> {
         nested.composition_stack.insert(identity);
         nested.composition_expansions = self.composition_expansions;
         nested.check();
+        let laws = nested.law_findings();
         self.composition_expansions = nested.composition_expansions;
         self.import_rendered_lists(&nested, page_id, host_page_id, path);
         self.import_composed_semantics(&nested, &selected_ids, host_page_id, path);
         drop(nested);
+        nested_findings.extend(laws);
         if !nested_findings.is_empty() {
             self.error(
                 path,

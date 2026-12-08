@@ -2745,16 +2745,48 @@
       "message": "مجموعة البيانات {$dataset} ليس فيها الحقل {$field}",
       "review": "needs_review"
     },
-    "widget.authority.action_outside_binding": {
-      "message": "صفحة تصل إلى إجراء Norn خارج ربط الإجراء الخاص به: {$detail}",
+    "ui.action.missing_refusal_surface": {
+      "message": "رفض الإجراء يعيد الصفحة إلى السكون دون ما يُظهره للمستخدم: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.action.unwired": {
+      "message": "عقدة إجراء أو موضع إجراء غير موصول بربط إجراء معلن: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.authz.raw_cell_fetch": {
+      "message": "صفحة تصل إلى إجراء Norn أو بيانات الخلية خارج ربط معلن: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.chrome.nested_cards": {
+      "message": "حاوية متداخلة داخل حاوية من نوعها بعد المستوى الواحد المسموح: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.claim.unconfirmed_consume": {
+      "message": "إجراء يستهلك أو لا يمكن التراجع عنه يفتقر إلى التأكيد الذي تتطلبه خطورته: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.copy.no_raw_ids": {
+      "message": "نص موجه للمستخدم هو معرّف خام بدلاً من نص مترجم: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.dup.fact": {
+      "message": "صفحة واحدة تعرض الحقيقة نفسها أكثر من مرة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.empty.missing_state": {
+      "message": "قائمة أو تفاصيل مرتبطة بالبيانات بلا حالة تحميل أو فراغ أو عدم توفر في آلة الصفحة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.ifc.unmasked_secret": {
+      "message": "خاصية موسومة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم المحجوبة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.tier.custom_contract": {
+      "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
       "review": "needs_review"
     },
     "widget.binding.exact_value_unhandled": {
       "message": "خاصية عشرية دقيقة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم الدقيقة: {$detail}",
-      "review": "needs_review"
-    },
-    "widget.binding.marked_value_unhandled": {
-      "message": "خاصية موسومة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم المحجوبة: {$detail}",
       "review": "needs_review"
     },
     "widget.catalog.duplicate_entry": {

@@ -333,6 +333,11 @@ pub enum CounterexampleWitness {
         /// Concise explanation of why this witness refutes preservation.
         detail: String,
     },
+    LawSite {
+        law_id: String,
+        site: String,
+        subject: String,
+    },
 }
 
 /// One step of a [`DiagnosticWitness`].
@@ -410,6 +415,16 @@ impl CounterexampleWitness {
                 "inputAssignment": input_assignment,
                 "trace": trace,
                 "detail": detail,
+            }),
+            Self::LawSite {
+                law_id,
+                site,
+                subject,
+            } => serde_json::json!({
+                "kind": "law_site",
+                "lawId": law_id,
+                "site": site,
+                "subject": subject,
             }),
         }
     }
@@ -493,6 +508,22 @@ impl DiagnosticWitness {
                 input_assignment,
                 trace,
                 detail: detail.into(),
+            })),
+        }
+    }
+
+    #[must_use]
+    pub fn law_site(
+        law_id: impl Into<String>,
+        site: impl Into<String>,
+        subject: impl Into<String>,
+    ) -> Self {
+        Self {
+            steps: Vec::new(),
+            counterexample: Some(Box::new(CounterexampleWitness::LawSite {
+                law_id: law_id.into(),
+                site: site.into(),
+                subject: subject.into(),
             })),
         }
     }

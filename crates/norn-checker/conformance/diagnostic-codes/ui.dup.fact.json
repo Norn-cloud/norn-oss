@@ -1,0 +1,7 @@
+{
+  "code": "ui.dup.fact",
+  "message": "one page presents the same fact more than once: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}
