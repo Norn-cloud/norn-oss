@@ -21,7 +21,7 @@ elif [[ ${NORN_CI_CRATES} != "none" ]]; then
       break
     fi
   done
-  for pkg in norn-cell norn-cell-do; do
+  for pkg in norn-olap-datafusion norn-cell norn-cell-do; do
     if [[ $crates == *" $pkg "* ]]; then
       run_datafusion=true
       break
@@ -53,6 +53,7 @@ if [[ $features_mode != full ]]; then
     base_sha="$(git rev-parse --verify "${NORN_CI_BASE}^{commit}" 2>/dev/null || true)"
     if [[ -n $base_sha ]]; then
       datafusion_diff="$(git diff --name-only --no-renames "$base_sha...HEAD" -- \
+        crates/norn-olap-datafusion/ \
         crates/norn-cell/src/analytics/ crates/norn-cell/Cargo.toml \
         crates/norn-cell-do/src/olap.rs crates/norn-cell-do/src/olap/ \
         crates/norn-cell-do/src/olapd.rs crates/norn-cell-do/src/olapd/ \
@@ -79,6 +80,5 @@ if [[ $run_datafusion == true ]]; then
   # Default pure-Rust OLAP engine (DataFusion) & daemon build check.
   cargo check --locked -p norn-cell-do --features datafusion --bin norn-olapd
   "${nextest[@]}" run --locked --ignore-default-filter --no-fail-fast \
-    -p norn-cell --features datafusion --lib \
-    -E 'test(/^analytics::datafusion::/)'
+    -p norn-olap-datafusion --lib
 fi

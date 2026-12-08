@@ -12,18 +12,18 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::query_support::governed::GovernedCommit as _;
 use super::transform_backend::{ENGINE, evaluate};
 use crate::suites::builders::put_row;
 use norn_cell::compute::Engine;
 use norn_cell::compute::transform::{RowAccess, TransformResult};
-use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CellStore, CommitBatch, FactWriteRow, LinkChange, Model};
 use norn_checker::transform::{TransformPlan, admit};
 use norn_ir::{ArtifactEnvelope, Decimal, ObjectTypeDef, RuntimeValue as V};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const WORLD: &str = "synthetic-k1";
+const WORLD: &str = norn_cell::MAIN_WORLD;
 const SCOPE: &str = "synthetic";
 const ORDER_JSON: &str = r#"{"name":"shop.Order","properties":[{"id":"amount","type":{"kind":"decimal","scale":2,"additivity":{"kind":"additive"}}},{"id":"units","type":{"kind":"integer","additivity":{"kind":"additive"}}},{"id":"placed_at","type":{"kind":"timestamp","timezone":"utc"}},{"id":"note","constraints":{"nullable":true},"type":{"kind":"text"}}],"links":[{"id":"customer","target":"shop.Customer","cardinality":{"to":"one","from":"many"}}]}"#;
 const CUSTOMER_JSON: &str = r#"{"name":"shop.Customer","properties":[{"id":"region","type":{"kind":"text"}},{"id":"vip","type":{"kind":"boolean"}}]}"#;

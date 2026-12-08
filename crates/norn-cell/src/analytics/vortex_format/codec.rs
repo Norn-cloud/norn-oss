@@ -66,7 +66,8 @@ pub(super) fn decode_column_chunk(
     )
 }
 
-pub(super) fn decode_column_chunk_bounded(
+#[doc(hidden)]
+pub fn decode_column_chunk_bounded(
     slice: &[u8],
     column_type: &VortexColumnType,
     encoding: VortexEncoding,

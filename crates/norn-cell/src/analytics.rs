@@ -6,8 +6,6 @@ use transparency_sha2::{Digest as _, Sha256};
 
 mod assemble;
 pub mod backend;
-#[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
-pub mod datafusion;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 pub mod engine;
 pub mod iceberg_federation;
@@ -17,7 +15,7 @@ mod predicate;
 mod rule_check;
 #[cfg(all(feature = "duckdb", feature = "native"))]
 mod settle;
-mod store_body;
+pub mod store_body;
 pub mod vortex_format;
 
 pub use assemble::{Prepared, bucket_value};
@@ -76,7 +74,9 @@ pub fn hex_digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+/// Lowercase hex encoding of `bytes`.
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(
         String::with_capacity(bytes.len().saturating_mul(2)),

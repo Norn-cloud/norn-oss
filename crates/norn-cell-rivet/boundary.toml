@@ -1,5 +1,5 @@
 name = "norn-cell-rivet"
 ring = "One"
-allowed_norn = ["norn-api", "norn-cell", "norn-cell-do"]
+allowed_norn = ["norn-api", "norn-cell", "norn-cell-do", "norn-olap-datafusion"]
 dev_only_norn = []
 third_party = []

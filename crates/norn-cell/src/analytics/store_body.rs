@@ -103,12 +103,19 @@ struct LegacyStore {
     held: StoredObject,
 }
 
-#[cfg(any(all(feature = "duckdb", feature = "native"), feature = "datafusion"))]
-pub(super) fn legacy_land_response(raw: &RawValue) -> serde_json::Result<LandResponse> {
+/// Decode a legacy landing answer payload into a [`LandResponse`].
+///
+/// # Errors
+/// Returns a JSON error if `raw` does not match the legacy landing answer shape.
+pub fn legacy_land_response(raw: &RawValue) -> serde_json::Result<LandResponse> {
     serde_json::from_str::<LegacyLandingAnswer>(raw.get()).map(Into::into)
 }
 
-pub(super) fn legacy_store_request(raw: &RawValue) -> serde_json::Result<StoreRequest> {
+/// Decode a legacy store request payload into a [`StoreRequest`].
+///
+/// # Errors
+/// Returns a JSON error if `raw` does not match the legacy store shape.
+pub fn legacy_store_request(raw: &RawValue) -> serde_json::Result<StoreRequest> {
     let old: LegacyStore = serde_json::from_str(raw.get())?;
     Ok(StoreRequest {
         land: LandRequest {

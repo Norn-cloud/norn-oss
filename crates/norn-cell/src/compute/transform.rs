@@ -128,7 +128,10 @@ pub(super) fn limits() -> ReactiveLimits {
 }
 
 /// The stable refusal of an interpreter failure.
-pub(crate) const fn eval_refusal(error: &EvalError) -> &'static str {
+/// Map a transform evaluation error to its canonical refusal code.
+#[doc(hidden)]
+#[must_use]
+pub const fn eval_refusal(error: &EvalError) -> &'static str {
     match error {
         EvalError::BoundExceeded => "core.compute.bound_exceeded",
         EvalError::Input(_) => "core.compute.stale_input",
@@ -160,7 +163,12 @@ impl<E: SqlEngine> CellStore<E> {
 
     /// One snapshot, one engine, one envelope: every engine evaluates the
     /// same authorized input and returns rows the envelope pins identically.
-    pub(crate) fn evaluate_transform_with(
+    /// Evaluate an admitted transform using a supplied engine evaluator.
+    ///
+    /// # Errors
+    /// Returns a cell error if reading or evaluating the transform fails.
+    #[doc(hidden)]
+    pub fn evaluate_transform_with(
         &self,
         plan: &TransformPlan,
         (world, scope): (&str, &str),
