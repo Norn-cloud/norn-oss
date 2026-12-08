@@ -1,0 +1,280 @@
+//! `Norn.rule`, `Norn.law` and `Norn.affine` lowered to [`RulePayloadV3`] and
+//! [`ActionContractV2`], recording each member's source span out of band.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::claims::{ActionContractV2, ActionVersionV2, BindingMode, ResourceBinding};
+use norn_ir::v2::core::{RulePayloadV3, RuleVersionV3};
+use norn_ir::v2::proof::OriginMap;
+use norn_ir::v2::ty::CoreType;
+use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey, ZenExpression};
+use tsrs_ast::Node;
+use tsrs_core::P;
+
+use super::expr::{self, Env};
+use super::syntax::{
+    Builder, Record, Scope, is_dotted_id, is_member_id, is_object_type_name, is_zen_identifier,
+};
+use super::types::core_type;
+use super::{DefinitionKind, Payload};
+use crate::compiler::types::CompileError;
+
+const RULE_MEMBERS: [&str; 5] = ["id", "params", "output", "slice", "body"];
+const LAW_MEMBERS: [&str; 4] = ["id", "params", "slice", "holds"];
+const SLICE_MEMBERS: [&str; 6] = ["objectType", "key", "from", "property", "link", "optional"];
+const BINDING_MODES: [(&str, BindingMode); 3] = [
+    ("consumes", BindingMode::Consume),
+    ("produces", BindingMode::Produce),
+    ("pins", BindingMode::Pin),
+];
+
+/// Lowers one definition call bound to `binding`.
+pub(super) fn lower(
+    scope: &Scope,
+    builder: Builder,
+    binding: &str,
+    call: P<Node>,
+    origins: &mut OriginMap,
+) -> Result<(DefinitionKind, String, Payload), CompileError> {
+    let [spec] = call.as_call_expression().arguments().nodes() else {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "a v2 definition takes one spec object",
+            call,
+        ));
+    };
+    origins
+        .spans
+        .insert(scope.origin_key(binding, ""), scope.span(call));
+    match builder {
+        Builder::Rule => {
+            let (id, payload) = rule(scope, binding, *spec, false, origins)?;
+            Ok((DefinitionKind::Rule, id, Payload::Rule(payload)))
+        }
+        Builder::Law => {
+            let (id, payload) = rule(scope, binding, *spec, true, origins)?;
+            Ok((DefinitionKind::Law, id, Payload::Rule(payload)))
+        }
+        Builder::Affine => {
+            let (id, payload) = affine(scope, binding, *spec, origins)?;
+            Ok((DefinitionKind::Affine, id, Payload::Action(payload)))
+        }
+    }
+}
+
+fn rule(
+    scope: &Scope,
+    binding: &str,
+    spec: P<Node>,
+    law: bool,
+    origins: &mut OriginMap,
+) -> Result<(String, RulePayloadV3), CompileError> {
+    let record = if law {
+        scope.record(spec, &LAW_MEMBERS, &["id", "params", "holds"])?
+    } else {
+        scope.record(spec, &RULE_MEMBERS, &["id", "params", "output", "body"])?
+    };
+    let rule_id = qualified_id(scope, &record)?;
+    let mut params = BTreeMap::new();
+    for (name, ty, prop) in scope.entries(record.require("params")?)? {
+        if !is_zen_identifier(name) {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!("parameter {name:?} is not an identifier the rule body can name"),
+                prop,
+            ));
+        }
+        params.insert(name.to_owned(), core_type(scope, ty)?);
+        origins.spans.insert(
+            scope.origin_key(binding, &format!("params.{name}")),
+            scope.span(prop),
+        );
+    }
+    let slice = match record.get("slice") {
+        Some(node) => slices(scope, node)?,
+        None => Vec::new(),
+    };
+    let aliases: BTreeSet<String> = slice.iter().map(|entry| entry.name.clone()).collect();
+    let output = if law {
+        CoreType::Bool
+    } else {
+        core_type(scope, record.require("output")?)?
+    };
+    let body_node = record.require(if law { "holds" } else { "body" })?;
+    let env = Env {
+        params: &params,
+        aliases: &aliases,
+    };
+    let body = expr::lower(scope, &env, body_node)?;
+    origins
+        .spans
+        .insert(scope.origin_key(binding, "body"), scope.span(body_node));
+    let payload = RulePayloadV3 {
+        rule_id: rule_id.clone(),
+        rule_version: RuleVersionV3::V3,
+        params,
+        output,
+        slice,
+        body: ZenExpression(body),
+    };
+    Ok((rule_id, payload))
+}
+
+fn qualified_id(scope: &Scope, record: &Record) -> Result<String, CompileError> {
+    let node = record.require("id")?;
+    let id = scope.string(node)?;
+    if is_dotted_id(id, 2) {
+        Ok(id.to_owned())
+    } else {
+        Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("id {id:?} must be dotted snake_case such as \"lending.late_fee\""),
+            node,
+        ))
+    }
+}
+
+fn slices(scope: &Scope, node: P<Node>) -> Result<Vec<SliceDeclaration>, CompileError> {
+    let mut out: Vec<SliceDeclaration> = Vec::new();
+    for (alias, value, prop) in scope.entries(node)? {
+        if !is_member_id(alias) {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!("slice alias {alias:?} must be snake_case"),
+                prop,
+            ));
+        }
+        let entry = scope.record(value, &SLICE_MEMBERS, &["objectType"])?;
+        let object_type = object_type(scope, entry.require("objectType")?)?;
+        let key = slice_key(scope, &entry, &out, value)?;
+        let optional = match entry.get("optional") {
+            Some(flag) => scope.boolean(flag)?,
+            None => false,
+        };
+        out.push(SliceDeclaration {
+            name: alias.to_owned(),
+            object_type,
+            key,
+            optional,
+        });
+    }
+    Ok(out)
+}
+
+fn slice_key(
+    scope: &Scope,
+    entry: &Record,
+    earlier: &[SliceDeclaration],
+    at: P<Node>,
+) -> Result<SliceKey, CompileError> {
+    let member = |node: P<Node>| -> Result<String, CompileError> {
+        let id = scope.string(node)?;
+        if is_member_id(id) {
+            Ok(id.to_owned())
+        } else {
+            Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!("{id:?} is not a property or link id"),
+                node,
+            ))
+        }
+    };
+    let from = |node: P<Node>| -> Result<String, CompileError> {
+        let alias = scope.string(node)?;
+        if earlier.iter().any(|entry| entry.name == alias) {
+            Ok(alias.to_owned())
+        } else {
+            Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!(
+                    "slice entry {alias:?} must be declared before the entry that reads through it"
+                ),
+                node,
+            ))
+        }
+    };
+    match (
+        entry.get("key"),
+        entry.get("from"),
+        entry.get("property"),
+        entry.get("link"),
+    ) {
+        (Some(key), None, None, None) if scope.string(key)? == "trigger" => {
+            Ok(SliceKey::TriggerObject)
+        }
+        (None, Some(source), Some(property), None) => Ok(SliceKey::Property {
+            from: from(source)?,
+            property: PropertyId(member(property)?),
+        }),
+        (None, Some(source), None, Some(link)) => Ok(SliceKey::Link {
+            from: from(source)?,
+            link: member(link)?,
+        }),
+        _ => Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "a slice entry is keyed by exactly one of key: \"trigger\", { from, property } or { from, link }",
+            at,
+        )),
+    }
+}
+
+fn affine(
+    scope: &Scope,
+    binding: &str,
+    spec: P<Node>,
+    origins: &mut OriginMap,
+) -> Result<(String, ActionContractV2), CompileError> {
+    let record = scope.record(spec, &["id", "consumes", "produces", "pins"], &["id"])?;
+    let action_id = qualified_id(scope, &record)?;
+    let mut bindings = Vec::new();
+    let mut names = BTreeSet::new();
+    for (key, mode) in BINDING_MODES {
+        let Some(node) = record.get(key) else {
+            continue;
+        };
+        for (name, value, prop) in scope.entries(node)? {
+            if !is_member_id(name) || !names.insert(name) {
+                return Err(CompileError::new(
+                    "NORN-V2-NAME",
+                    format!("binding {name:?} must be a snake_case name used once"),
+                    prop,
+                ));
+            }
+            bindings.push(ResourceBinding {
+                name: name.to_owned(),
+                object_type: object_type(scope, value)?,
+                mode,
+            });
+            origins.spans.insert(
+                scope.origin_key(binding, &format!("bindings.{name}")),
+                scope.span(prop),
+            );
+        }
+    }
+    if bindings.is_empty() {
+        return Err(CompileError::new(
+            "NORN-V2-LITERAL",
+            "an affine action binds at least one resource through consumes, produces or pins",
+            spec,
+        ));
+    }
+    let payload = ActionContractV2 {
+        action_id: action_id.clone(),
+        action_version: ActionVersionV2::V2,
+        bindings,
+    };
+    Ok((action_id, payload))
+}
+
+fn object_type(scope: &Scope, node: P<Node>) -> Result<ObjectTypeName, CompileError> {
+    let name = scope.string(node)?;
+    if is_object_type_name(name) {
+        Ok(ObjectTypeName(name.to_owned()))
+    } else {
+        Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("{name:?} is not a qualified object type such as \"inventory.Lot\""),
+            node,
+        ))
+    }
+}

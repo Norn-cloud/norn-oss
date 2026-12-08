@@ -1,0 +1,7 @@
+{
+  "code": "consumption.claim.unrestricted_binding",
+  "message": "action {action_id} binds {binding} of unrestricted object type {object_type}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

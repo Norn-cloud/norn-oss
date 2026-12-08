@@ -38,46 +38,45 @@ fn call<'a>(action: &'a ActionRoot, code: &str) -> ActionCall<'a> {
         action_artifact_id: "books.spend.create.action",
         action_version: "0.1.0",
         scope: demo_scope(),
-        actor: "books:clerk".to_owned(),
+        actor: "books:clerk".into(),
         approved_intent: None,
-        input: object(json!({
-            "code": code, "account": "A", "from": "2026-11-01", "to": "2026-11-30"
-        })),
+        input: object(json!({"code":code,"account":"A","from":"2026-11-01","to":"2026-11-30"})),
         idempotency_key: format!("spend-{code}"),
         object_type: None,
         turn: main_turn(format!("spend-{code}-turn"), 1000),
         trace: None,
     }
 }
-struct Authorizer {
-    hidden: Option<&'static str>,
-}
+struct Authorizer(Option<&'static str>);
 impl ActionAuthorizer for Authorizer {
     fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
-    fn authorize_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
-        if self.hidden == Some(request.target.key.as_str()) {
-            return Err(ActionDenial::Invisible);
+    fn authorize_read(&self, r: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        if self.0 == Some(r.target.key.as_str()) {
+            Err(ActionDenial::Invisible)
+        } else {
+            Ok(())
         }
-        Ok(())
     }
     fn authorize_read_type(&self, _: &ActionReadTypeAuthzRequest<'_>) -> Result<(), ActionDenial> {
         Ok(())
     }
 }
-const ALLOW: Authorizer = Authorizer { hidden: None };
+const ALLOW: Authorizer = Authorizer(None);
 fn put(cell: &mut Cell, id: &str, values: Value) {
     let key = FactKey::new("books.Entry", id);
-    let expected = cell.load(&key).expect("current version").version;
     let mut commit = CellCommit::empty();
-    commit.writes.push(put_fact(key, expected, object(values)));
-    cell.commit(commit).expect("seed commit");
+    commit.writes.push(put_fact(
+        key.clone(),
+        cell.load(&key).expect("v").version,
+        object(values),
+    ));
+    cell.commit(commit).expect("seed");
 }
 fn entries() -> Cell {
-    let mut cell =
-        Cell::new(|command: &Command<JsonObject>| command.payload.clone()).with_types(types());
-    for (id, account, on, amount) in [
+    let mut cell = Cell::new(|c: &Command<JsonObject>| c.payload.clone()).with_types(types());
+    for (id, acc, on, amt) in [
         ("E1", "A", "2026-11-01", json!(10.00)),
         ("E2", "A", "2026-11-15", json!(25.25)),
         ("E3", "A", "2026-11-30", json!(99.99)),
@@ -87,125 +86,101 @@ fn entries() -> Cell {
         put(
             &mut cell,
             id,
-            json!({"account": account, "booked_on": on, "amount": amount}),
+            json!({"account":acc,"booked_on":on,"amount":amt}),
         );
     }
     cell
 }
 fn spend_exists(cell: &Cell, code: &str) -> bool {
     cell.load(&FactKey::new("books.Spend", code))
-        .expect("spend")
+        .expect("s")
         .exists()
 }
-/// Acceptance (a), (b), (e): exact sums and counts over the declared edges.
 #[test]
-fn sums_and_counts_match_the_reference_over_declared_edges() {
+fn aggregate_edges_bounds_visibility_and_concurrency_table() {
     let types = types();
     let catalog = TypeCatalog::new(&types);
     let mut cell = entries();
-    let exclusive = action(
-        false,
-        10,
-        &["aggregates.total == 35.25", "aggregates.entries == 2"],
-    );
-    let outcome = commit_action(&mut cell, &catalog, &call(&exclusive, "S1"), &ALLOW)
-        .expect("E1 and E2 fall inside [from, to)");
-    assert!(matches!(outcome, ActionOutcome::Committed { .. }));
-    let inclusive = action(
-        true,
-        10,
-        &["aggregates.total == 135.24", "aggregates.entries == 3"],
-    );
-    commit_action(&mut cell, &catalog, &call(&inclusive, "S2"), &ALLOW)
-        .expect("the inclusive end admits E3");
-    let wrong = action(false, 10, &["aggregates.total == 135.24"]);
-    let refusal = commit_action(&mut cell, &catalog, &call(&wrong, "S3"), &ALLOW)
-        .expect_err("the exclusive end excludes E3");
-    assert_eq!(refusal.code(), "action.precondition_failed");
-    assert!(spend_exists(&cell, "S1") && spend_exists(&cell, "S2"));
-    assert!(!spend_exists(&cell, "S3"));
-}
-/// Acceptance (d): more matches than `maxItems` refuses before any write.
-#[test]
-fn more_matches_than_the_bound_refuse() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
+    for (inc, pre, code, want_err) in [
+        (
+            false,
+            &["aggregates.total == 35.25", "aggregates.entries == 2"][..],
+            "S1",
+            None,
+        ),
+        (
+            true,
+            &["aggregates.total == 135.24", "aggregates.entries == 3"],
+            "S2",
+            None,
+        ),
+        (
+            false,
+            &["aggregates.total == 135.24"],
+            "S3",
+            Some("action.precondition_failed"),
+        ),
+    ] {
+        let act = action(inc, 10, pre);
+        let res = commit_action(&mut cell, &catalog, &call(&act, code), &ALLOW);
+        match want_err {
+            None => assert!(matches!(res.expect(code), ActionOutcome::Committed { .. })),
+            Some(err) => assert_eq!(res.expect_err(code).code(), err),
+        }
+        assert_eq!(spend_exists(&cell, code), want_err.is_none());
+    }
     let bounded = action(false, 1, &["aggregates.entries >= 0"]);
-    let refusal = commit_action(&mut cell, &catalog, &call(&bounded, "S1"), &ALLOW)
-        .expect_err("two matches exceed maxItems 1");
-    assert_eq!(refusal.code(), "action.aggregate_bound_exceeded");
-    assert!(!spend_exists(&cell, "S1"));
-}
-/// Members count against the slice's canonical byte bound, so a few large
-/// records refuse even when they are under `maxItems`.
-#[test]
-fn members_larger_than_the_slice_byte_bound_refuse() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
-    let padding = "x".repeat(100_000);
+    let open = action(false, 10, &["aggregates.entries >= 0"]);
+    let mut big = entries();
+    let pad = "x".repeat(100_000);
     for id in ["E1", "E2", "E3"] {
         put(
-            &mut cell,
+            &mut big,
             id,
-            json!({"account": "A", "booked_on": "2026-11-05", "amount": 1.00, "note": padding}),
+            json!({"account": "A", "booked_on": "2026-11-05", "amount": 1.00, "note": pad}),
         );
     }
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
-    let refusal = commit_action(&mut cell, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect_err("three 100 KB members exceed the 256 KiB slice bound");
-    assert_eq!(refusal.code(), "action.aggregate_bytes_exceeded");
-    assert!(!spend_exists(&cell, "S1"));
-}
-#[test]
-fn an_unreadable_member_refuses_instead_of_shrinking_the_fold() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let mut cell = entries();
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
-    let hidden = Authorizer { hidden: Some("E2") };
-    let refusal = commit_action(&mut cell, &catalog, &call(&action, "S1"), &hidden)
-        .expect_err("a hidden member cannot be folded");
-    assert_eq!(refusal.code(), "action.target_not_found");
-    assert!(!spend_exists(&cell, "S1"));
-}
-/// Acceptance (c): a concurrent write inside the window conflicts; one
-/// outside it does not.
-#[test]
-fn a_concurrent_match_conflicts_and_a_write_outside_the_window_does_not() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action(false, 10, &["aggregates.total == 35.25"]);
-    let mut inside = HookCell::on_commit_once(entries(), |cell| {
-        put(
-            cell,
-            "E9",
-            json!({"account": "A", "booked_on": "2026-11-20", "amount": 1.00}),
+    let hidden = Authorizer(Some("E2"));
+    for (mut c, act, auth, err) in [
+        (
+            entries(),
+            &bounded,
+            &ALLOW,
+            "action.aggregate_bound_exceeded",
+        ),
+        (big, &open, &ALLOW, "action.aggregate_bytes_exceeded"),
+        (entries(), &open, &hidden, "action.target_not_found"),
+    ] {
+        assert_eq!(
+            commit_action(&mut c, &catalog, &call(act, "S1"), auth)
+                .expect_err(err)
+                .code(),
+            err
         );
-    });
-    let refusal = commit_action(&mut inside, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect_err("the fold's members changed before commit");
-    assert_eq!(refusal.code(), "action.aggregate_stale_read");
-    assert!(!spend_exists(&inside.cell(), "S1"));
-    let mut outside = HookCell::on_commit_once(entries(), |cell| {
-        put(
-            cell,
-            "E9",
-            json!({"account": "A", "booked_on": "2026-12-20", "amount": 1.00}),
-        );
-    });
-    commit_action(&mut outside, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect("a write outside the window leaves the fold valid");
-    assert!(spend_exists(&outside.cell(), "S1"));
-}
-#[test]
-fn a_host_that_cannot_enumerate_the_predicate_fails_closed() {
-    let types = types();
-    let catalog = TypeCatalog::new(&types);
-    let action = action(false, 10, &["aggregates.entries >= 0"]);
-    let mut host = HookCell::without_predicates(entries());
-    let refusal = commit_action(&mut host, &catalog, &call(&action, "S1"), &ALLOW)
-        .expect_err("an incomplete enumeration cannot be folded");
-    assert_eq!(refusal.code(), "action.target_not_found");
+        assert!(!spend_exists(&c, "S1"));
+    }
+    let exact = action(false, 10, &["aggregates.total == 35.25"]);
+    for (date, stale) in [("2026-11-20", true), ("2026-12-20", false)] {
+        let mut h = HookCell::on_commit_once(entries(), move |c| {
+            put(
+                c,
+                "E9",
+                json!({"account": "A", "booked_on": date, "amount": 1.00}),
+            );
+        });
+        let res = commit_action(&mut h, &catalog, &call(&exact, "S1"), &ALLOW);
+        if stale {
+            assert_eq!(res.expect_err(date).code(), "action.aggregate_stale_read");
+        } else {
+            res.expect(date);
+        }
+        assert_eq!(spend_exists(&h.cell(), "S1"), !stale);
+    }
+    let mut no_pred = HookCell::without_predicates(entries());
+    assert_eq!(
+        commit_action(&mut no_pred, &catalog, &call(&open, "S1"), &ALLOW)
+            .expect_err("no pred")
+            .code(),
+        "action.target_not_found"
+    );
 }

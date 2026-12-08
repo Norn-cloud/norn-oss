@@ -33,6 +33,7 @@ mod vfs_mount;
 mod workers;
 
 pub use checker::{FileReport, Position, ProfileChecker, ProfileDiagnostic, SymbolUse};
+pub use compiler::v2;
 pub use compiler::{
     CanonicalError, CompiledExample, CompilerLimits, CurrencySource, DashboardsCompileOutcome,
     DecimalDenomination, DecimalType, DefinitionSource, DefinitionsCompileOptions,

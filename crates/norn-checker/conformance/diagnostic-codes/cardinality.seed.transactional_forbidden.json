@@ -1,0 +1,7 @@
+{
+  "code": "cardinality.seed.transactional_forbidden",
+  "message": "seed {source} declares instances of transactional object type {object_type}, which {reason}; create them through {creators}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

@@ -10,11 +10,11 @@ use norn_ir::{
 use norn_projections::{CedarAttribute, CedarLoss, CedarPrincipalAttribute, CedarSchemaProjection};
 use serde_json::json;
 
+use crate::tests::{attrs, grant, request, scope_key};
 use crate::{
-    AccessRequest, ActorKind, AttrValue, AuthzCode, AuthzSchema, CapabilityGrant, Delegation,
-    DenyReason, EntitlementCatalog, EntitlementInput, EntitlementValidationError, Pdp, PdpDecision,
-    PrincipalInput, ResourceInput, ScopeKey, compile_all_projected, infer_principal_attributes,
-    validate_entitlement,
+    AccessRequest, AttrValue, AuthzCode, AuthzSchema, DenyReason, EntitlementCatalog,
+    EntitlementInput, EntitlementValidationError, Pdp, PdpDecision, ScopeKey,
+    compile_all_projected, infer_principal_attributes, validate_entitlement,
 };
 
 const PROJECTED_SCHEMA: &str = "\
@@ -96,61 +96,23 @@ fn schema(projection: &CedarSchemaProjection) -> AuthzSchema {
 }
 
 fn pdp_scope(org: &str) -> ScopeKey {
-    ScopeKey {
-        org: org.to_owned(),
-        tenant: None,
-        workspace: None,
-        environment: None,
-        business_unit: None,
-    }
+    scope_key(org, None, None)
 }
 
-fn pdp_request(
-    principal_attributes: BTreeMap<String, AttrValue>,
-    resource_business_unit: &str,
-    resource_scope: ScopeKey,
-    roles: &[&str],
-) -> AccessRequest {
-    AccessRequest {
-        principal: PrincipalInput {
-            subject_id: "alice".to_owned(),
-            actor_kind: ActorKind::User,
-            agent_session_id: None,
-            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
-            attributes: principal_attributes,
-        },
-        scope: Some(pdp_scope("o1")),
-        capability: "orders.read".to_owned(),
-        action_id: "orders.read".to_owned(),
-        resource: ResourceInput {
-            object_type: "commerce.Order".to_owned(),
-            id: "order-1".to_owned(),
-            scope: resource_scope,
-            attributes: BTreeMap::from([(
-                "business_unit".to_owned(),
-                AttrValue::String(resource_business_unit.to_owned()),
-            )]),
-        },
-        context: BTreeMap::new(),
-        binding: crate::Binding::Unbound(crate::UnboundProfile::HostedRead),
-        delegation: Delegation::Direct,
-    }
+fn pdp_request(principal_attributes: BTreeMap<String, AttrValue>, roles: &[&str]) -> AccessRequest {
+    let (read, order) = ("orders.read", "commerce.Order");
+    let mut req = request(roles, pdp_scope("o1"), read, read, order, "order-1");
+    req.principal.attributes = principal_attributes;
+    req.resource.attributes = attrs([("business_unit", AttrValue::String("finance".to_owned()))]);
+    req
 }
 
-fn pdp_with(policies: crate::ValidatedPolicySet, subject: &str, caps: Vec<String>) -> Pdp {
-    let grant = CapabilityGrant {
-        subject_id: subject.to_owned(),
-        actor_kind: ActorKind::User,
-        agent_session_id: None,
-        scope: Some(pdp_scope("o1")),
-        capabilities: caps,
-        binding: None,
-    };
-    Pdp::new(policies, &[grant]).expect("PDP compiles")
+fn pdp_with(policies: crate::ValidatedPolicySet, caps: &[impl AsRef<str>]) -> Pdp {
+    Pdp::new(policies, &[grant("alice", pdp_scope("o1"), caps)]).expect("PDP compiles")
 }
 
 fn pdp(policies: crate::ValidatedPolicySet) -> Pdp {
-    pdp_with(policies, "alice", vec!["orders.read".to_owned()])
+    pdp_with(policies, &["orders.read"])
 }
 
 fn entitlement_pdp() -> Pdp {
@@ -268,12 +230,7 @@ fn synchronous_writer_policy() -> AccessIr {
 #[test]
 fn entitlement_conditions_never_widen_access() {
     let pdp = entitlement_pdp();
-    let req = pdp_request(
-        str_set("entitlement_roles", "role-7"),
-        "finance",
-        pdp_scope("o1"),
-        &[],
-    );
+    let req = pdp_request(str_set("entitlement_roles", "role-7"), &[]);
     let ok = entitlement_input("enforced", "role-7", "finance");
     assert!(pdp.decide_with_entitlements(&req, &[ok]).is_allow());
     for mask in 1_u8..32 {
@@ -315,12 +272,7 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
     ]));
     let mut role_row = entitlement_input("enforced", "role-7", "finance");
     assert!(validate_entitlement(&role_row).is_ok());
-    let role_req = pdp_request(
-        str_set("entitlement_roles", "role-7"),
-        "finance",
-        pdp_scope("o1"),
-        &[],
-    );
+    let role_req = pdp_request(str_set("entitlement_roles", "role-7"), &[]);
     assert_eq!(
         pdp.decide_with_entitlements(&role_req, std::slice::from_ref(&role_row)),
         PdpDecision::Allow
@@ -330,12 +282,7 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
         object_type: ObjectTypeName("identity.Group".into()),
         key: "group-4".into(),
     };
-    let group_req = pdp_request(
-        str_set("entitlement_groups", "group-4"),
-        "finance",
-        pdp_scope("o1"),
-        &[],
-    );
+    let group_req = pdp_request(str_set("entitlement_groups", "group-4"), &[]);
     assert_eq!(
         pdp.decide_with_entitlements(&group_req, &[group_row]),
         PdpDecision::Allow
@@ -348,7 +295,7 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
         validate_entitlement(&role_row),
         Err(EntitlementValidationError::GranteeTypeInvalid)
     );
-    let role_only = pdp_request(BTreeMap::new(), "finance", pdp_scope("o1"), &["role-7"]);
+    let role_only = pdp_request(BTreeMap::new(), &["role-7"]);
     assert_eq!(
         pdp.decide_with_entitlements(
             &role_only,
@@ -361,12 +308,7 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
         object_type: ObjectTypeName("party.Person".into()),
         key: "alice".into(),
     };
-    let principal_req = pdp_request(
-        BTreeMap::from([("represents".into(), person)]),
-        "finance",
-        pdp_scope("o1"),
-        &[],
-    );
+    let principal_req = pdp_request(BTreeMap::from([("represents".into(), person)]), &[]);
     assert_eq!(
         pdp.decide_with_entitlements(&principal_req, &[principal_row]),
         PdpDecision::Allow
@@ -386,7 +328,7 @@ fn synchronous_writer_schema_conjuncts_and_unbound_refusal() {
         pdp(crate::compile(&schema(&projection), &empty).expect("empty policy compiles"));
     let no_grants = Pdp::new(policies, &[]).expect("empty grants");
     for kind in ["commerce.Order", "commerce.Target", "commerce.TargetChild"] {
-        let mut request = pdp_request(BTreeMap::new(), "unused", pdp_scope("o1"), &["Writer"]);
+        let mut request = pdp_request(BTreeMap::new(), &["Writer"]);
         request.resource.object_type = kind.to_owned();
         request.resource.attributes.clear();
         assert_eq!(authorizer.decide(&request), PdpDecision::Allow, "{kind}");
@@ -461,12 +403,10 @@ fn multi_pack_scale_compiles_fast_and_preserves_decisions() {
     let compiled =
         compile_all_projected(&compiled_schema, std::slice::from_ref(&access), &proj).expect("ok");
     assert_eq!(compiled.len(), 250);
-    let authorizer = pdp_with(compiled, "alice", caps);
+    let authorizer = pdp_with(compiled, caps.as_slice());
     let req = |role: &str, owner: &str| {
         let mut r = pdp_request(
             BTreeMap::from([("id".into(), AttrValue::String("alice".into()))]),
-            "",
-            pdp_scope("o1"),
             &[role],
         );
         (r.capability, r.action_id) = ("p.act_42".into(), "p.act_42".into());

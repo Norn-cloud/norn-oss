@@ -174,6 +174,66 @@ pub fn analyze_anchoring_json(
     serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
 }
 
+#[derive(Default, serde::Deserialize)]
+struct CardinalityContextInput {
+    #[serde(default)]
+    base: Vec<serde_json::Value>,
+    #[serde(default)]
+    seeds: Vec<SeedInput>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeedInput {
+    source: String,
+    pointer: String,
+    object_type: String,
+}
+
+/// Infer the operational tier (`config`, `master` or `transactional`) of every
+/// object type in `artifacts_json` and the optional `base` array in
+/// `context_json`, and check the optional `seeds` declarations there
+/// (`{source, pointer, objectType}`) against those tiers (`cardinality.*`).
+///
+/// # Errors
+///
+/// Invalid JSON, undecodable artifact envelopes, or malformed seed declarations.
+pub fn analyze_cardinality_json(
+    artifacts_json: &str,
+    context_json: &str,
+) -> Result<String, AbiError> {
+    use norn_checker::cardinality::{SeedDeclaration, analyze_cardinality_with_base};
+    let context = serde_json::from_str::<Option<CardinalityContextInput>>(context_json)
+        .map_err(|error| AbiError::InvalidInput {
+            argument: "context",
+            detail: error.to_string(),
+        })?
+        .unwrap_or_default();
+    let artifacts = parse_array("artifacts", artifacts_json)?;
+    let base_envelopes = envelopes_or_invalid("context.base", &context.base)?;
+    let candidate_envelopes = envelopes_or_invalid("artifacts", &artifacts)?;
+    let seeds: Vec<SeedDeclaration> = context
+        .seeds
+        .into_iter()
+        .map(|seed| SeedDeclaration {
+            source: seed.source,
+            pointer: seed.pointer,
+            object_type: seed.object_type,
+        })
+        .collect();
+    let (cardinality, found) =
+        analyze_cardinality_with_base(&candidate_envelopes, &base_envelopes, &seeds);
+    let diagnostics: Vec<serde_json::Value> = found
+        .iter()
+        .map(norn_checker::Diagnostic::to_json)
+        .collect();
+    let report = serde_json::json!({
+        "cardinality": cardinality.to_json_value(),
+        "diagnostics": diagnostics,
+    });
+    serde_json::to_string(&report).map_err(|error| AbiError::Receipt(error.to_string()))
+}
+
 fn parse_context_base(context_json: &str) -> Result<Vec<norn_ir::ArtifactEnvelope>, AbiError> {
     let value: serde_json::Value =
         serde_json::from_str(context_json).map_err(|error| AbiError::InvalidInput {

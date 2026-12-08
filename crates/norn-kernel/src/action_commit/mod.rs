@@ -1,6 +1,5 @@
-//! The action commit path: authorized calls commit through
-//! [`crate::decision_commit`] in one [`CellHost::commit`] (fact writes, ledger
-//! events, and idempotency record).
+//! The action commit path: authorized calls commit through [`crate::decision_commit`]
+//! in one [`CellHost::commit`] (fact writes, ledger events, and idempotency record).
 //!
 //! Checks (each refusing with nothing committed):
 //! 1. **Command & scope** (fail-closed): [`crate::action::check_action_command`] and `scopeRequired`.
@@ -12,11 +11,10 @@
 //! 7. **Idempotency**: exact binding replays; conflicts refuse. Existing targets are authorized
 //!    against current state before replay. An absent upsert replay is checked as an absent
 //!    current target and remains not-found, rather than becoming a fresh create.
-//! 8. **Effect preparation and proposed-state authorization**: a transition
-//!    uses one `transition` fact change; an upsert uses one `create` or the
-//!    input's `set` changes. Both go through [`crate::prepare_decision`]. The
-//!    target's prepared `put` is canonicalized with the shared effective-value
-//!    builder, then authorized as the proposed state.
+//! 8. **Effect preparation and proposed-state authorization**: a transition uses one `transition`
+//!    fact change; an upsert uses one `create` or the input's `set` changes. Both go through
+//!    [`crate::prepare_decision`]. The target's prepared `put` is canonicalized with the shared
+//!    effective-value builder, then authorized as the proposed state.
 //!    **Receipt acceptance** (RECEIPT-EFFECT-1 / RECEIPT-CONSUME-1, Core 07):
 //!    a `fire_transition` declaring `acceptReceipt` resolves its input's
 //!    receipt digest through [`CellHost::resolve_accepted_receipt`], checks the
@@ -51,6 +49,10 @@ pub(crate) mod work;
 pub use trace::commit_action_with_observer;
 mod types;
 mod upsert;
+pub mod v2_claims;
+pub mod v2_labels;
+pub mod v2_lcwa;
+mod v2_lcwa_core;
 pub mod v2_witness;
 
 use std::collections::BTreeSet;

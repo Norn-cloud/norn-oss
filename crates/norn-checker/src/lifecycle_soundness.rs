@@ -842,6 +842,13 @@ mod tests {
             .collect()
     }
 
+    fn machine_codes(lifecycle: &Lifecycle, states: &[&str]) -> Vec<&'static str> {
+        check_machine(&Machine::declared(lifecycle, states.to_vec()))
+            .into_iter()
+            .map(|finding| finding.code)
+            .collect()
+    }
+
     const ORDER: [&str; 5] = ["draft", "confirmed", "shipped", "cancelled", "review"];
 
     fn order(extra: &serde_json::Value) -> serde_json::Value {
@@ -869,14 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_chart_has_no_findings() {
-        assert_eq!(
-            codes_of(&lifecycle(order(&json!({}))), &ORDER),
-            Vec::<&str>::new()
-        );
-    }
-
-    #[test]
     fn a_planted_trap_is_found_though_every_state_has_an_exit() {
         let mut chart = order(&json!({}));
         chart["transitions"] = json!([
@@ -887,16 +886,9 @@ mod tests {
             {"id": "appeal", "from": ["review"], "to": "draft_review"},
             {"id": "reopen", "from": ["draft_review"], "to": "review"}
         ]);
-        let states = [
-            "draft",
-            "confirmed",
-            "shipped",
-            "cancelled",
-            "review",
-            "draft_review",
-        ];
+        let states = [ORDER.as_slice(), ["draft_review"].as_slice()].concat();
         let chart = lifecycle(chart);
-        let machine = Machine::declared(&chart, states.to_vec());
+        let machine = Machine::declared(&chart, states);
         assert_eq!(machine.dead_ends().len(), 0, "the local check passes it");
         let findings = check_machine(&machine);
         let traps: Vec<_> = findings.iter().filter(|f| f.code == codes::TRAP).collect();
@@ -938,8 +930,12 @@ mod tests {
     }
 
     #[test]
-    fn a_guarded_fact_could_be_refused() {
+    fn a_sound_chart_passes_and_a_guarded_fact_could_be_refused() {
         let mut chart = order(&json!({}));
+        assert_eq!(
+            codes_of(&lifecycle(chart.clone()), &ORDER),
+            Vec::<&str>::new()
+        );
         chart["transitions"][2]["guards"] = json!(["self.paid"]);
         assert_eq!(
             codes_of(&lifecycle(chart), &ORDER),
@@ -999,14 +995,7 @@ mod tests {
         transitions.push(json!({"id": "again", "from": ["review_again"], "to": "review", "trigger": {"kind": "timer", "millis": "60000"}}));
         chart["events"][0]["ignoredIn"] =
             json!([{"states": ["draft", "review_again"], "reason": "nothing to approve"}]);
-        let states = [
-            "draft",
-            "confirmed",
-            "shipped",
-            "cancelled",
-            "review",
-            "review_again",
-        ];
+        let states = [ORDER.as_slice(), ["review_again"].as_slice()].concat();
         let found = codes_of(&lifecycle(chart), &states);
         assert!(!found.contains(&codes::WAIT_WITHOUT_DEADLINE), "{found:?}");
         assert!(found.contains(&codes::TIMER_CYCLE), "{found:?}");
@@ -1026,14 +1015,7 @@ mod tests {
             {"id": "poke", "from": ["review"], "to": "cancelled_review"},
             {"id": "unpoke", "from": ["cancelled_review"], "to": "review"}
         ]);
-        let states = [
-            "draft",
-            "confirmed",
-            "shipped",
-            "cancelled",
-            "review",
-            "cancelled_review",
-        ];
+        let states = [ORDER.as_slice(), ["cancelled_review"].as_slice()].concat();
         let found = codes_of(&lifecycle(chart), &states);
         assert!(found.contains(&codes::DEADLINE_WITHOUT_REMEDY), "{found:?}");
         assert!(found.contains(&codes::TRAP), "{found:?}");
@@ -1191,12 +1173,8 @@ mod tests {
                 {"id": "tock", "from": ["b"], "to": "a", "trigger": {"kind": "timer", "millis": "1000"}}
             ]
         }));
-        let found: Vec<_> = check_machine(&Machine::declared(&cycle, states.to_vec()))
-            .into_iter()
-            .map(|finding| finding.code)
-            .collect();
         assert_eq!(
-            found,
+            machine_codes(&cycle, &states),
             vec![codes::NO_ENDING, codes::TIMER_CYCLE, codes::TIMER_CYCLE]
         );
 
@@ -1210,12 +1188,8 @@ mod tests {
                 {"id": "back", "from": ["b"], "to": "a"}
             ]
         }));
-        let found: Vec<_> = check_machine(&Machine::declared(&unhandled, states.to_vec()))
-            .into_iter()
-            .map(|finding| finding.code)
-            .collect();
         assert_eq!(
-            found,
+            machine_codes(&unhandled, &states),
             vec![
                 codes::NO_ENDING,
                 codes::UNHANDLED_EVENT,

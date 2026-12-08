@@ -17,9 +17,11 @@
 //! - [`matching`]: match tables, patterns and coverage reports.
 //! - [`label`]: symbolic information-flow labels and summaries.
 //! - [`claims`]: durable resource claims and the v2 action contract.
+//! - [`closure`]: local closed-world policies and three-valued truth.
 //! - [`proof`]: certificates, outcomes, origins and diagnostic witnesses.
 
 pub mod claims;
+pub mod closure;
 pub mod core;
 pub mod idx;
 pub mod label;

@@ -3,6 +3,7 @@ tags: [rust-crate]
 dependsOn:
   - norn-expr
   - norn-ir
+  - norn-match
 project:
   devDependsOn:
     - norn-testkit

@@ -28,11 +28,13 @@ fn definition_source(declarations: &Value) -> DefinitionSource {
         "../../../../registry/core/artifacts/core.units.json"
     ))
     .expect("units");
+    exact_source(declarations, &[units])
+}
+fn exact_source(artifacts: &Value, base: &[Value]) -> DefinitionSource {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF8");
     DefinitionSource::parse(
-        &String::from_utf8(norn_canonical::canonical_json_exact_of(declarations).expect("source"))
-            .expect("UTF8"),
-        &String::from_utf8(norn_canonical::canonical_json_exact_of(&vec![units]).expect("base"))
-            .expect("UTF8"),
+        &text(norn_canonical::canonical_json_exact_of(artifacts).expect("artifacts")),
+        &text(norn_canonical::canonical_json_exact_of(base).expect("base")),
     )
     .expect("exact source")
 }
@@ -234,9 +236,7 @@ fn lifecycle_inputs_reject_an_empty_enum_at_admission() {
 fn lifecycle_graph_preserves_unknown_reasons_and_refuses_duplicate_rows() {
     let unsupported = source(false);
     assert!(
-        super::lifecycle_tests::authority(&unsupported)
-            .lifecycle_graph(&unsupported, &BTreeSet::new(), &bounds())
-            .expect("fresh source")
+        explore(&unsupported, &bounds())
             .graph
             .expect_err("actual App-root law stays Unknown")
             .contains("UnsupportedUntilB2")
@@ -247,15 +247,18 @@ fn lifecycle_graph_preserves_unknown_reasons_and_refuses_duplicate_rows() {
         .frozen
         .insert("id".into(), vec!["\"synthetic\"".into(); 2]);
     assert_eq!(
-        super::lifecycle_tests::authority(&source)
-            .lifecycle_graph(&source, &BTreeSet::new(), &profile)
-            .expect("source")
+        explore(&source, &profile)
             .graph
             .expect_err("no duplicate node identities"),
         "duplicate finite scalar valuations"
     );
 }
 
+fn explore(source: &DefinitionSource, bounds: &Bounds) -> super::lifecycle::graph::Batch {
+    super::lifecycle_tests::authority(source)
+        .lifecycle_graph(source, &BTreeSet::new(), bounds)
+        .expect("fresh source")
+}
 /// One row per state, so only native budgets, not global work, can refuse these graphs.
 fn single_row_batch(declarations: &Value) -> super::lifecycle::graph::Batch {
     let source = definition_source(declarations);
@@ -266,9 +269,7 @@ fn single_row_batch(declarations: &Value) -> super::lifecycle::graph::Batch {
     profile
         .frozen
         .insert("id".into(), vec![format!("\"{}\"", costly_id())]);
-    super::lifecycle_tests::authority(&source)
-        .lifecycle_graph(&source, &BTreeSet::new(), &profile)
-        .expect("fresh source")
+    explore(&source, &profile)
 }
 /// Closures are Unknown, so cost comes from comparing a near-limit frozen literal.
 fn costly_id() -> String {
@@ -330,11 +331,7 @@ fn a_false_guard_stops_later_guards_like_native() {
 #[test]
 fn a_law_blocked_exit_names_its_smallest_blocking_law_set() {
     let source = source(true);
-    let graph = super::lifecycle_tests::authority(&source)
-        .lifecycle_graph(&source, &BTreeSet::new(), &bounds())
-        .expect("source")
-        .graph
-        .expect("bounded graph");
+    let graph = explore(&source, &bounds()).graph.expect("bounded graph");
     let findings = graph.soundness().expect("rows carry states");
     assert_eq!(findings.len(), 1, "{findings:?}");
     let finding = &findings[0];
@@ -356,11 +353,7 @@ fn a_law_blocked_exit_names_its_smallest_blocking_law_set() {
     profile
         .frozen
         .insert("loss_fine_g".into(), vec!["1".into()]);
-    let sound = super::lifecycle_tests::authority(&source)
-        .lifecycle_graph(&source, &BTreeSet::new(), &profile)
-        .expect("source")
-        .graph
-        .expect("bounded graph");
+    let sound = explore(&source, &profile).graph.expect("bounded graph");
     assert_eq!(sound.soundness().expect("states"), Vec::new());
 }
 
@@ -371,11 +364,7 @@ fn a_law_refusing_a_fact_is_reported() {
     declarations[0]["payload"]["objectType"]["lifecycles"][0]["transitions"][3]["mode"] =
         json!("fact");
     let source = definition_source(&declarations);
-    let graph = super::lifecycle_tests::authority(&source)
-        .lifecycle_graph(&source, &BTreeSet::new(), &bounds())
-        .expect("source")
-        .graph
-        .expect("bounded graph");
+    let graph = explore(&source, &bounds()).graph.expect("bounded graph");
     let codes: Vec<_> = graph
         .soundness()
         .expect("states")
@@ -479,14 +468,7 @@ fn core_commitment_source(base: &[Value], extra_invariants: &Value) -> Definitio
             }
         }
     });
-    let artifacts = json!([party, commitment]);
-    DefinitionSource::parse(
-        &String::from_utf8(norn_canonical::canonical_json_exact_of(&artifacts).expect("artifacts"))
-            .expect("UTF8"),
-        &String::from_utf8(norn_canonical::canonical_json_exact_of(&base).expect("base"))
-            .expect("UTF8"),
-    )
-    .expect("core commitment source")
+    exact_source(&json!([party, commitment]), base)
 }
 
 /// PROOF-LIFECYCLE-2/3 + LIFE-SOUND-4 on a real `core.Commitment` implementer
@@ -510,26 +492,14 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
     };
 
     let sound_source = make_source(&json!([]));
-    let graph = super::lifecycle_tests::authority(&sound_source)
-        .lifecycle_graph(
-            &sound_source,
-            &BTreeSet::new(),
-            &make_bounds("\"each\"", "null", "5"),
-        )
-        .expect("challenge")
+    let graph = explore(&sound_source, &make_bounds("\"each\"", "null", "5"))
         .graph
         .expect("core.Commitment implementer must lower cleanly");
     assert_eq!(graph.inputs.invariants.len(), 2);
     assert_eq!(graph.initial.len(), 1);
     assert_eq!(graph.soundness().expect("states"), Vec::new());
 
-    let bad_measure = super::lifecycle_tests::authority(&sound_source)
-        .lifecycle_graph(
-            &sound_source,
-            &BTreeSet::new(),
-            &make_bounds("null", "null", "5"),
-        )
-        .expect("challenge")
+    let bad_measure = explore(&sound_source, &make_bounds("null", "null", "5"))
         .graph
         .expect("graph builds");
     assert!(
@@ -544,13 +514,7 @@ fn core_commitment_with_invariants_and_nullable_measures_runs_life_sound_4() {
             "message": "small commitments cannot finish"
         }
     ]));
-    let blocked_graph = super::lifecycle_tests::authority(&blocked_source)
-        .lifecycle_graph(
-            &blocked_source,
-            &BTreeSet::new(),
-            &make_bounds("\"each\"", "null", "5"),
-        )
-        .expect("challenge")
+    let blocked_graph = explore(&blocked_source, &make_bounds("\"each\"", "null", "5"))
         .graph
         .expect("blocked graph builds");
     let findings = blocked_graph.soundness().expect("states");

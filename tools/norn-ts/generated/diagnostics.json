@@ -713,6 +713,38 @@
       "no_fix": null
     },
     {
+      "code": "cardinality.config.unanchored_spec",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "seed {source} declares instances of {object_type}, which is config only by default: it declares no cardinality anchor",
+      "fix": "Anchor the seeded object type to a config anchor (such as core.Specification, core.Policy, core.Schedule, core.TaxonomyTerm, location.Site, org.OrgUnit, ui.BrandKit or ui.ScreenSpec) or to a master anchor, so its operational tier is inferred rather than assumed.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.config.untracked_write",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "action {action} changes config object type {object_type} without appending a ledger event",
+      "fix": "Declare ledgered: true on the action so every config change appends an auditable ledger event, or reconcile the config declaratively instead of mutating it through an untracked action.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.master.missing_identity_key",
+      "tier": "T3",
+      "severity": "error",
+      "message": "seed {source} declares instances of master object type {object_type}, which declares no identity key to reconcile them by",
+      "fix": "Declare an identity key on the master object type (or a supertype) so declarative seeding reconciles records idempotently instead of duplicating them.",
+      "no_fix": null
+    },
+    {
+      "code": "cardinality.seed.transactional_forbidden",
+      "tier": "T3",
+      "severity": "error",
+      "message": "seed {source} declares instances of transactional object type {object_type}, which {reason}; create them through {creators}",
+      "fix": "Remove the transactional records from the declarative seed or apply source and create them at runtime through the governing create action, which records each one in the ledger.",
+      "no_fix": null
+    },
+    {
       "code": "cli.compile.source_refused",
       "tier": "T0",
       "severity": "error",
@@ -1070,6 +1102,86 @@
       "severity": "error",
       "message": "object type {object_type} lifecycle {lifecycle} transition {transition} leaves terminal state {state}",
       "fix": "Remove outgoing transitions from terminal states so consumed affine or linear instances cannot be resurrected.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.aliased_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "action {action_id} binds {binding} twice with incompatible claim modes",
+      "fix": "Bind each claim name once per action contract, or use pin for every shared reference.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.compensation_not_append_only",
+      "tier": "T3",
+      "severity": "error",
+      "message": "compensation {comp_id} of {action_id} produces no fresh replacement claim key",
+      "fix": "Make the compensation append-only by producing a fresh claim-bearing replacement key.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.compensation_resurrects",
+      "tier": "T3",
+      "severity": "error",
+      "message": "compensation {comp_id} of {action_id} resurrects or re-spends a consumed claim",
+      "fix": "Do not transition out of a terminal state or mutate, consume, or pin a consumed claim lineage in a compensation.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.linear_no_escalation",
+      "tier": "T3",
+      "severity": "error",
+      "message": "linear object type {object_type} lifecycle {lifecycle} state {state} has no timer path to a terminal state",
+      "fix": "Add an acyclic timer transition path from every reachable non-terminal state of a linear type to a terminal state.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.linear_no_role_discharge",
+      "tier": "T3",
+      "severity": "error",
+      "message": "linear object type {object_type} lifecycle {lifecycle} state {state} has no triggered or role-invocable path to a terminal state",
+      "fix": "Permit a satisfiable AccessIr rule (or timer/event trigger) along a path from every reachable non-terminal state to a terminal state.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.linear_undischargeable",
+      "tier": "T3",
+      "severity": "error",
+      "message": "linear object type {object_type} lifecycle {lifecycle} state {state} has no path to a terminal state",
+      "fix": "Declare at least one terminal state and a directed transition path to it from every reachable state of a linear type.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.non_terminal_consume",
+      "tier": "T3",
+      "severity": "error",
+      "message": "action {action_id} consumes {binding} of {object_type} without firing a terminal transition",
+      "fix": "Back each consume binding with a FireTransition effect entering a terminal state of the bound type.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.pin_ends_claim",
+      "tier": "T3",
+      "severity": "error",
+      "message": "action {action_id} pins {binding} of {object_type} while terminating or deleting that claim",
+      "fix": "Change the binding mode to consume or remove the terminal transition or deletion from the pinning action.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.unknown_type",
+      "tier": "T3",
+      "severity": "error",
+      "message": "action {action_id} binds unknown object type {object_type}",
+      "fix": "Reference a declared object type in the action contract bindings.",
+      "no_fix": null
+    },
+    {
+      "code": "consumption.claim.unrestricted_binding",
+      "tier": "T3",
+      "severity": "error",
+      "message": "action {action_id} binds {binding} of unrestricted object type {object_type}",
+      "fix": "Mark the object type affine or linear, or remove the claim binding.",
       "no_fix": null
     },
     {
@@ -2366,6 +2478,54 @@
       "severity": "warning",
       "message": "layout {kind} id {id} has no matching semantic entry and was pruned",
       "fix": "Remove the orphaned layout entry or restore the matching semantic property, group, or element id it references.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.connector.missing_envelope",
+      "tier": "T3",
+      "severity": "error",
+      "message": "connector {connector} covers {objectType} as {mode} without a scoped completeness envelope",
+      "fix": "Declare an envelope with maxLagMs on a closed federated connector; give a partial connector's envelope a filterExpr, or drop the envelope.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.connector.zero_max_lag",
+      "tier": "T3",
+      "severity": "error",
+      "message": "connector {connector} declares a completeness envelope for {objectType} with maxLagMs 0",
+      "fix": "Set maxLagMs to the largest sync lag the source may have while still counting as complete.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.declaration.duplicate_closure",
+      "tier": "T3",
+      "severity": "error",
+      "message": "closure for {subject} is declared more than once",
+      "fix": "Keep one coverage per connector and object type, and one closure per property.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.law.unhandled_unknown",
+      "tier": "T3",
+      "severity": "error",
+      "message": "write law {law} folds the open slice {slice} without an onUnknown policy",
+      "fix": "Declare onUnknown: refuse or require_approval for the law.",
+      "no_fix": null
+    },
+    {
+      "code": "lcwa.query.known_only_scope",
+      "tier": "T3",
+      "severity": "info",
+      "message": "question {question} answers over the observed rows of {slice} only",
+      "fix": null,
+      "no_fix": "Informational: the answer is stamped with its observed scope and watermark; nothing to fix."
+    },
+    {
+      "code": "lcwa.query.silent_cwa_over_open",
+      "tier": "T3",
+      "severity": "error",
+      "message": "question {question} folds the open slice {slice} as if it were complete",
+      "fix": "Declare the question known_only, or let its answer carry Unknown.",
       "no_fix": null
     },
     {
