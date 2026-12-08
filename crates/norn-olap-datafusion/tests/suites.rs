@@ -1,13 +1,4 @@
 //! Integration test suites for `norn-olap-datafusion`.
-#![allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    clippy::panic,
-    clippy::redundant_clone,
-    clippy::type_complexity,
-    clippy::unwrap_used,
-    reason = "shared integration test suites"
-)]
 
 #[path = "../../norn-cell/tests/builders.rs"]
 #[allow(dead_code, unused_imports, reason = "shared builder helpers")]
@@ -18,7 +9,7 @@ mod suites {
 }
 
 #[path = "../../norn-cell/tests/query_support/mod.rs"]
-#[allow(dead_code, unused_imports, reason = "shared fixture helpers")]
+#[allow(unused_imports, reason = "shared fixture helpers")]
 mod query_support;
 
 #[cfg(all(feature = "native", feature = "duckdb"))]
@@ -27,13 +18,36 @@ mod query_support;
 mod dataset_cell;
 
 #[cfg(feature = "native")]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::redundant_clone,
+    clippy::type_complexity,
+    clippy::unwrap_used,
+    reason = "shared integration test suites"
+)]
 #[path = "analytics_engine_datafusion.rs"]
 mod analytics_engine_datafusion;
 
 #[cfg(all(feature = "native", feature = "duckdb"))]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "shared integration test suites"
+)]
 #[path = "dataset_laws_datafusion.rs"]
 mod dataset_laws_datafusion;
 
 #[cfg(feature = "native")]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "shared integration test suites"
+)]
 #[path = "duckdb_transform_datafusion.rs"]
 mod duckdb_transform_datafusion;
