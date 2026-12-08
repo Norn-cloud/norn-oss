@@ -41,37 +41,43 @@ fn is_boundary_callee(ident: &str) -> bool {
 }
 
 fn stub_arg_label(expr: &Expr) -> Option<(&'static str, Span)> {
-    match expr {
-        Expr::Reference(ExprReference {
-            and_token,
-            expr: inner,
-            ..
-        }) => match inner.as_ref() {
-            Expr::Array(array) if array.elems.is_empty() => Some(("&[]", and_token.span)),
-            Expr::Call(call) => {
-                empty_collection_label(call, true).map(|label| (label, and_token.span))
-            }
-            Expr::Index(index) => match index.expr.as_ref() {
-                Expr::Array(array) if array.elems.is_empty() => Some(("&[][..]", and_token.span)),
-                _ => None,
-            },
-            _ => None,
-        },
-        Expr::Call(call) => {
-            empty_collection_label(call, false).map(|label| (label, call.paren_token.span.open()))
+    if let Expr::Reference(ExprReference {
+        and_token,
+        expr: inner,
+        ..
+    }) = expr
+    {
+        if let Expr::Array(array) = inner.as_ref()
+            && array.elems.is_empty()
+        {
+            return Some(("&[]", and_token.span));
         }
-        Expr::Path(path) if path.qself.is_none() => {
-            let mut segments = path.path.segments.iter();
-            let first = segments.next()?;
-            let last = segments.next_back()?;
-            if last.ident == "Unknown" && first.ident != "Unknown" {
-                Some(("*::Unknown", last.ident.span()))
-            } else {
-                None
-            }
+        if let Expr::Call(call) = inner.as_ref() {
+            return empty_collection_label(call, true).map(|label| (label, and_token.span));
         }
-        _ => None,
+        if let Expr::Index(index) = inner.as_ref()
+            && let Expr::Array(array) = index.expr.as_ref()
+            && array.elems.is_empty()
+        {
+            return Some(("&[][..]", and_token.span));
+        }
+        return None;
     }
+    if let Expr::Call(call) = expr {
+        return empty_collection_label(call, false)
+            .map(|label| (label, call.paren_token.span.open()));
+    }
+    if let Expr::Path(path) = expr
+        && path.qself.is_none()
+    {
+        let mut segments = path.path.segments.iter();
+        let first = segments.next()?;
+        let last = segments.next_back()?;
+        if last.ident == "Unknown" && first.ident != "Unknown" {
+            return Some(("*::Unknown", last.ident.span()));
+        }
+    }
+    None
 }
 
 fn empty_collection_label(call: &ExprCall, borrowed: bool) -> Option<&'static str> {
@@ -155,6 +161,7 @@ mod tests {
     use crate::source_guards::Allowances;
 
     #[test]
+    #[rustfmt::skip]
     fn flags_stub_boundary_args_and_honors_allowance() {
         for (src, expected) in [
             ("fn f() { grade_rules(a, &[], &BTreeSet::new()); }", 2usize),

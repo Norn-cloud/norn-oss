@@ -306,9 +306,7 @@ pub(crate) fn check(
         variants: chosen
             .contains(&dead_enum_variants::GUARD)
             .then(Variants::default),
-        stub_boundary: chosen
-            .contains(&stub_boundary_args::GUARD)
-            .then(Vec::new),
+        stub_boundary: chosen.contains(&stub_boundary_args::GUARD).then(Vec::new),
     };
     if scans.perf.is_none()
         && scans.money.is_none()

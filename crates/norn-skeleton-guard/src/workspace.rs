@@ -483,16 +483,14 @@ impl Workspace<'_> {
             | Guard::Money
             | Guard::DeadVariants
             | Guard::DisclosureBoundary
-            | Guard::NoStubBoundaryArgs => {
-                Ok(source_guards::check(
-                    self.root,
-                    &self.config.production_ast,
-                    &[guard.name],
-                    inputs.graph(),
-                )?
-                .remove(guard.name)
-                .unwrap_or_default())
-            }
+            | Guard::NoStubBoundaryArgs => Ok(source_guards::check(
+                self.root,
+                &self.config.production_ast,
+                &[guard.name],
+                inputs.graph(),
+            )?
+            .remove(guard.name)
+            .unwrap_or_default()),
             _ => Err(format!("{} is outside the cached guard stage", guard.name)),
         }
     }
@@ -563,17 +561,10 @@ impl Workspace<'_> {
                 {
                     crate::tzdb_pin::check_tzdb_bundles(root)
                 }
-                Guard::ZenPin => {
-                    if metadata.is_none() {
-                        skipped = Some("resolved zen dependency");
-                    }
-                    policy::zen_vendor(root, metadata)?
-                }
-                Guard::ZenProvenance => {
-                    if metadata.is_none() {
-                        skipped = Some("resolved zen consumers");
-                    }
-                    policy::zen_provenance(root, inputs.members, metadata)?
+                Guard::ZenPin | Guard::ZenProvenance => {
+                    let (out, skip) = check_zen_guard(spec.id, root, inputs)?;
+                    skipped = skip;
+                    out
                 }
                 Guard::FrozenAllowlists => policy::allowlists(&baseline()?)?,
                 Guard::CiProfile
@@ -619,6 +610,24 @@ impl Workspace<'_> {
         };
         let violations = self.filter(findings);
         Ok(CheckResult::new(spec.name, skipped, started, violations))
+    }
+}
+
+fn check_zen_guard(
+    id: Guard,
+    root: &Path,
+    inputs: &Inputs<'_>,
+) -> Result<(Vec<Violation>, Option<&'static str>), String> {
+    let metadata = inputs.metadata;
+    if id == Guard::ZenPin {
+        let skip = metadata.is_none().then_some("resolved zen dependency");
+        Ok((policy::zen_vendor(root, metadata)?, skip))
+    } else {
+        let skip = metadata.is_none().then_some("resolved zen consumers");
+        Ok((
+            policy::zen_provenance(root, inputs.members, metadata)?,
+            skip,
+        ))
     }
 }
 

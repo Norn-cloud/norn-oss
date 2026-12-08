@@ -188,7 +188,9 @@ impl Scan<'_> {
         let [first, _, ..] = path else { return None };
         match first.as_str() {
             "crate" | "self" | "super" => Some(self.krate),
-            other => crate_from_ident(other).or_else(|| other.starts_with("norn_").then_some(other)),
+            other => {
+                crate_from_ident(other).or_else(|| other.starts_with("norn_").then_some(other))
+            }
         }
     }
 
@@ -268,9 +270,9 @@ impl Scan<'_> {
                         })
                         .is_some()
                         && iter
-                            .next_if(|token| {
-                                matches!(token, TokenTree::Punct(p) if p.as_char() == ':')
-                            })
+                            .next_if(
+                                |token| matches!(token, TokenTree::Punct(p) if p.as_char() == ':'),
+                            )
                             .is_some()
                     {
                         let Some(TokenTree::Ident(next)) =
@@ -379,6 +381,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[rustfmt::skip]
     fn constructed_variants_distinguishes_construction_from_match() {
         for (src, expect_missing) in [
             ("pub enum LawProofStatus { Unknown, Proved } fn f(s: LawProofStatus) -> bool { matches!(s, LawProofStatus::Proved) }", vec!["LawProofStatus::Proved", "LawProofStatus::Unknown"]),
