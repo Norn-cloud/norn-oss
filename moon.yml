@@ -93,6 +93,7 @@ tasks:
       - "$NORN_CI_CRATES"
     deps:
       - "~:refresh"
+      - "authoring:install"
       - "scripts:interop-fixtures"
   doctest:
     script: |

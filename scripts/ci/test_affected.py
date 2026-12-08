@@ -269,7 +269,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("native-2", jobs["group"]["strategy"]["matrix"]["task"])
         rust_tasks = yaml.safe_load((affected.REPO / "moon.yml").read_text(encoding="utf-8"))["tasks"]
         self.assertEqual(rust_tasks["tests-2"]["command"], "bash scripts/ci/rust-nextest.sh shard-2")
-        self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "scripts:interop-fixtures"])
+        self.assertEqual(rust_tasks["tests-2"]["deps"], ["~:refresh", "authoring:install", "scripts:interop-fixtures"])
         self.assertEqual(rust_tasks["features"]["deps"], ["~:refresh"])
         self.assertEqual(rust_tasks["features"]["env"]["CARGO_BUILD_JOBS"], "8")
         self.assertEqual(rust_tasks["native"]["deps"], ["~:refresh"])
