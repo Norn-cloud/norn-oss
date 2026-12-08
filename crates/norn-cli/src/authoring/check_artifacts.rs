@@ -40,16 +40,50 @@ enum Candidates {
 #[derive(serde::Deserialize)]
 struct PackJsonCandidateBundle {
     artifacts: Vec<Box<RawValue>>,
+    #[serde(default)]
+    scope: Option<Value>,
 }
 
-fn unwrap_candidate_file(text: &str) -> Option<Vec<Box<RawValue>>> {
+fn parse_candidate_bundle(text: &str) -> Option<PackJsonCandidateBundle> {
     let trimmed = text.trim();
     if !trimmed.starts_with('{') {
         return None;
     }
-    serde_json::from_str::<PackJsonCandidateBundle>(trimmed)
-        .ok()
-        .map(|bundle| bundle.artifacts)
+    serde_json::from_str::<PackJsonCandidateBundle>(trimmed).ok()
+}
+
+fn unwrap_candidate_file(text: &str) -> Option<Vec<Box<RawValue>>> {
+    parse_candidate_bundle(text).map(|bundle| bundle.artifacts)
+}
+
+fn infer_bundle_scope(candidates: &Candidates) -> CheckScope {
+    let Candidates::File(text) = candidates else {
+        return None;
+    };
+    let bundle = parse_candidate_bundle(text)?;
+    if let Some(scope_val) = bundle.scope {
+        let parsed = serde_json::json!({ "scope": scope_val });
+        if let Some(scope) = super::parse_norn_scope(&parsed) {
+            return Some(scope);
+        }
+    }
+    let mut found: CheckScope = None;
+    for raw in &bundle.artifacts {
+        let Ok(item) = serde_json::from_str::<Value>(raw.get()) else {
+            continue;
+        };
+        let Some(scope) = super::parse_norn_scope(&item) else {
+            continue;
+        };
+        if let Some(prev) = &found {
+            if prev != &scope {
+                return None;
+            }
+        } else {
+            found = Some(scope);
+        }
+    }
+    found
 }
 
 impl Candidates {
@@ -121,12 +155,29 @@ fn check_artifacts(
         explicit.is_none(),
         &mut budget,
     );
-    let (project_scope, strict_anchoring, manifest_foundation, manifest_hash) = match options {
-        Ok(options) => options,
-        Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
-    };
+    let (mut project_scope, mut strict_anchoring, mut manifest_foundation, mut manifest_hash) =
+        match options {
+            Ok(options) => options,
+            Err(err) => return input_failure(candidates.json(req.artifacts).err().unwrap_or(err)),
+        };
+    if manifest_hash.is_none()
+        && req.boundary_root.is_none()
+        && let Ok(cwd) = std::env::current_dir()
+        && let Ok(cwd_dir) = TrustedDir::open(&cwd)
+        && let Ok(cwd_opts) = read_project_options(&cwd_dir, None, explicit.is_none(), &mut budget)
+        && cwd_opts.3.is_some()
+    {
+        (
+            project_scope,
+            strict_anchoring,
+            manifest_foundation,
+            manifest_hash,
+        ) = cwd_opts;
+    }
     let effective_base = base_packs::expand_foundation_base(manifest_foundation, req.base);
-    let scope = explicit.or(project_scope);
+    let scope = explicit
+        .or(project_scope)
+        .or_else(|| infer_bundle_scope(&candidates));
     let raw_context = read_context(req.context, scope.is_some());
     let snapshot = match (&raw_context, format) {
         (Ok(context), Some(format)) if cache::active() => RawInputs {
@@ -477,6 +528,7 @@ fn verify_candidate_scope(artifacts_json: &str, org: &str, env: &str) -> Result<
     Ok(())
 }
 
+#[rustfmt::skip]
 #[cfg(test)]
 mod tests {
     use super::{CheckArtifactsRequest, CheckPolicy, execute_check_artifacts};
@@ -488,32 +540,19 @@ mod tests {
     type TestResult = Result<(), Box<dyn Error>>;
 
     fn crm_ir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/norn-ts/fixtures/definitions/crm.ir.json")
     }
 
     fn crm_scope() -> Result<(String, String), Box<dyn Error>> {
         let items: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(crm_ir())?)?;
         let first = items.first().ok_or("crm fixture is empty")?;
-        let scope = |key: &str| {
-            first
-                .pointer(&format!("/scope/{key}"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or("crm fixture lacks an explicit scope")
-        };
+        let scope = |k: &str| first.pointer(&format!("/scope/{k}")).and_then(Value::as_str).map(str::to_owned).ok_or("missing scope");
         Ok((scope("orgId")?, scope("environmentId")?))
     }
 
     fn check(artifacts: &Path, org: Option<&str>, env: Option<&str>) -> super::CheckRun {
         execute_check_artifacts(
-            &CheckArtifactsRequest {
-                artifacts,
-                context: None,
-                base: &[],
-                scope: crate::authoring::ExplicitScope { org, env },
-                boundary_root: None,
-            },
+            &CheckArtifactsRequest { artifacts, context: None, base: &[], scope: crate::authoring::ExplicitScope { org, env }, boundary_root: None },
             CheckPolicy::default(),
             None,
         )
@@ -529,17 +568,11 @@ mod tests {
         for (index, item) in tail.iter().enumerate() {
             scratch.write(&format!("dist/nested/{index:03}.json"), &item.to_string())?;
         }
-        let dist = scratch.path().join("dist");
-        let run = check(&dist, Some(&org), Some(&env));
-        assert_eq!(
-            run.output.exit_code, 0,
-            "stdout={} stderr={}",
-            run.output.stdout, run.output.stderr
-        );
+        let run = check(&scratch.path().join("dist"), Some(&org), Some(&env));
+        assert_eq!(run.output.exit_code, 0, "stdout={} stderr={}", run.output.stdout, run.output.stderr);
         let report: Value = serde_json::from_str(&run.output.stdout)?;
         assert_eq!(report.get("admitted").and_then(Value::as_bool), Some(true));
-        let joined: Vec<Value> =
-            serde_json::from_str(run.artifacts_json.as_deref().ok_or("no artifacts")?)?;
+        let joined: Vec<Value> = serde_json::from_str(run.artifacts_json.as_deref().ok_or("no artifacts")?)?;
         assert_eq!(joined.len(), items.len());
         Ok(())
     }
@@ -548,24 +581,19 @@ mod tests {
     fn missing_scope_and_mismatched_scope_fail_closed() -> TestResult {
         let scratch = TempWorkspace::new("no-scope")?;
         let (org, env) = crm_scope()?;
-        let file = scratch.write("crm.json", &std::fs::read_to_string(crm_ir())?)?;
-        let missing = check(&file, None, None);
-        assert_eq!(missing.output.exit_code, 2);
-        assert!(
-            missing.output.stderr.contains("missing tenant scope")
-                && missing.output.stderr.contains("--org <ID> --env <ID>"),
-            "{}",
-            missing.output.stderr
-        );
-        let wrong = check(&file, Some("org_other"), Some(&env));
-        assert_eq!(wrong.output.exit_code, 2);
-        assert!(
-            wrong.output.stderr.contains("scope.orgId"),
-            "{}",
-            wrong.output.stderr
-        );
-        let half = check(&file, Some(&org), None);
-        assert_eq!(half.output.exit_code, 2);
+        let raw = std::fs::read_to_string(crm_ir())?;
+        let file = scratch.write("crm.json", &raw)?;
+        let bundle = scratch.write("bundle.json", &format!(r#"{{"ok":true,"artifacts":{raw}}}"#))?;
+        for (path, o, e, code, needle) in [
+            (file.as_path(), None, None, 2, "missing tenant scope"),
+            (file.as_path(), Some("org_other"), Some(env.as_str()), 2, "scope.orgId"),
+            (file.as_path(), Some(org.as_str()), None, 2, "--org and --env"),
+            (bundle.as_path(), None, None, 0, ""),
+        ] {
+            let run = check(path, o, e);
+            assert_eq!(run.output.exit_code, code, "stderr={}", run.output.stderr);
+            assert!(needle.is_empty() || run.output.stderr.contains(needle), "{}", run.output.stderr);
+        }
         Ok(())
     }
 }

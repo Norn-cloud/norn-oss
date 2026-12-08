@@ -1210,6 +1210,17 @@
           ],
           "values": []
         },
+        "clock-ms": {
+          "long": "clock-ms",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "db": {
           "long": "db",
           "short": null,
