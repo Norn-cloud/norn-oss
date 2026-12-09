@@ -245,6 +245,7 @@ export function createNornClient(transport: NornTransport, options: ClientOption
   const check = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => {
     const body = action.encode(call)
     const idempotencyKey = nextTurn()
+    const checked = body.ok ? JSON.stringify(body.value) : null
     const local = body.ok && options.local ? options.local.preflight({ ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body.ok ? body.value : null), idempotencyKey }) : null
     const verdict = !body.ok
       ? { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
@@ -260,7 +261,7 @@ export function createNornClient(transport: NornTransport, options: ClientOption
           submit: async (input) => {
             const encoded = action.encode(input)
             if (!encoded.ok) return { ok: false, refusal: unchecked("norn.input.invalid", `${encoded.pointer} must be ${encoded.expected}`) }
-            const sent = JSON.stringify(encoded.value) === JSON.stringify(body.value) ? idempotencyKey : nextTurn()
+            const sent = JSON.stringify(encoded.value) === checked ? idempotencyKey : nextTurn()
             settle(action.actionId, state, { status: "pending", idempotencyKey: sent })
             const result = mint<SubmitResult<Out>>(await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }))
             settle(
