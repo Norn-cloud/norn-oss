@@ -400,15 +400,15 @@ fn render_action(id: &str, action: &Action, uses: &mut BTreeSet<&'static str>) -
 
 fn local_name(qualified: &str) -> &str {
     qualified
-        .split_once('.')
+        .rsplit_once('.')
         .map_or(qualified, |(_, local)| local)
 }
 
-/// `name` with each leading, `_`- or `.`-led lowercase letter or digit capitalized and its separator dropped.
+/// `name` with each leading, `_`- or `.`-led ASCII alphanumeric capitalized and its separator dropped.
 fn pascal(name: &str) -> String {
     let mut out = String::new();
     let mut chars = name.chars().peekable();
-    let lead = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let lead = |c: char| c.is_ascii_alphanumeric();
     if let Some(&first) = chars.peek()
         && lead(first)
     {
@@ -452,8 +452,8 @@ fn key(name: &str) -> String {
 #[test]
 fn render_client_refuses_unsafe_names_and_renders_an_empty_module() {
     let slot = |body: Value| serde_json::json!({"payload": {"extensions": {"norn.v2/1.0.0": body}}});
-    for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true)] {
-        assert_eq!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], from).is_err(), refused, "{object} {action}");
+    for (object, action, from, refused) in [("a.Item", "a.item.close", "m.ts", false), ("a.b.Item", "a.b.close_item", "m.ts", false), ("a.Item", "b.item", "m.ts", false), ("a.It*/em", "a.close", "m.ts", true), ("a.Item", "a.delete", "m.ts", true), ("a.ItemCall", "b.item", "m.ts", true), ("a.Decimal", "a.close", "m.ts", true), ("a.Item", "a.close", "m\u{2028}.ts", true)] {
+        assert!(render_client(&[slot(serde_json::json!({"object": {"name": object}})), slot(serde_json::json!({"action": {"contract": {"actionId": action}}}))], from).map_or(refused, |m| !refused && !m.contains("export interface b.")), "{object} {action}");
     }
     assert!(render_client(&[], "m.ts").is_ok_and(|module| module.ends_with("\nexport {}\n")));
 }

@@ -114,12 +114,12 @@ const IDENT = /^[A-Za-z_$][\w$]*$/u
 const key = (name: string): string => (IDENT.test(name) ? name : JSON.stringify(name))
 const sorted = <V>(map: Readonly<Record<string, V>>): ReadonlyArray<[string, V]> =>
   Object.entries(map).sort(([lhs], [rhs]) => (lhs < rhs ? -1 : lhs > rhs ? 1 : 0))
-const pascal = (name: string): string => name.replace(/(?:^|[_.])([a-z0-9])/gu, (_, ch: string) => ch.toUpperCase())
+const pascal = (name: string): string => name.replace(/(?:^|[_.])([a-z0-9])/giu, (_, ch: string) => ch.toUpperCase())
 const camel = (name: string): string => {
   const out = pascal(name)
   return out.charAt(0).toLowerCase() + out.slice(1)
 }
-const localName = (qualified: string): string => qualified.slice(qualified.indexOf(".") + 1)
+const localName = (qualified: string): string => qualified.slice(qualified.lastIndexOf(".") + 1)
 
 /** The TypeScript type a decoded field has; records the brand types it needs in `uses`. */
 function typeOf(field: FieldSchema, uses: Set<string>): string {

@@ -60,7 +60,6 @@ where
     );
     let contract = authorizer.v2_contract(call);
     let binding = super::v2_live::claim_binding(contract.as_ref())?;
-    super::v2_live::clear_before_evaluation(&*host, contract.as_ref())?;
     for _attempt in 0..MAX_NAMING_SERIES_RETRIES {
         let recorded = host.load(&record_key).map_err(host_failure)?;
         if let Some(record) = recorded_generated_call(
@@ -85,6 +84,7 @@ where
             )?;
             return Ok(ActionOutcome::Replayed { record });
         }
+        super::v2_live::clear_before_evaluation(&*host, contract.as_ref())?;
 
         let stored_input = upsert_stored_input(
             catalog,

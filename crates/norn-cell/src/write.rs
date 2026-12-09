@@ -340,7 +340,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 write.target().1,
                 &changed,
             );
-            if changed.is_empty() && matches!(write, FactWriteRow::Put { .. }) {
+            let has_split = self.has_split_targets(&split, &row.object_type, &row.key)?;
+            if changed.is_empty() && matches!(write, FactWriteRow::Put { .. }) && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -356,7 +357,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                         &write_inherited,
                     )?;
                 }
-            } else if lineage_properties.is_empty() && !from_source.is_empty() {
+            } else if lineage_properties.is_empty() && !from_source.is_empty() && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,
@@ -433,7 +434,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             self.apply_fact(fact)?;
             Self::record_changed_properties(&mut changed_properties, object_type, key, &changed);
             let mut row = self.canonical_written_row(object_type, key, concrete_before)?;
-            if changed.is_empty() && matches!(fact, FactChange::Set { .. }) {
+            let has_split = self.has_split_targets(&split, &row.object_type, &row.key)?;
+            if changed.is_empty() && matches!(fact, FactChange::Set { .. }) && !has_split {
                 self.apply_occurrence_lineage_to_version(
                     &row.object_type,
                     &row.key,

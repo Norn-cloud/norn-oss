@@ -69,6 +69,16 @@ impl<E: SqlEngine> Writer<'_, E> {
             .collect())
     }
 
+    /// Whether `(object_type, key)` has any split property lineage.
+    pub(super) fn has_split_targets(
+        &self,
+        split: &SplitLineage,
+        object_type: &str,
+        key: &str,
+    ) -> Result<bool, CellError> {
+        Ok(!self.split_targets(split, object_type, key)?.is_empty())
+    }
+
     /// Apply `whole` to `properties` of a snapshot, unless the kernel split
     /// its target's lineage: then each changed property, and each split one
     /// whether or not its value changed, inherits the program counter plus
