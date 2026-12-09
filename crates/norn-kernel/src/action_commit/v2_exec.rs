@@ -32,6 +32,7 @@ use crate::cell_host::{
 use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
+use super::approval::{PreparedCommit, PreparedIntent, bind_approved_intent};
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
     ActionCallRecord, ActionDenial, ActionOutcome, ActionRefusal, ClaimBinding,
@@ -49,12 +50,16 @@ mod bind;
 #[path = "v2_lineage.rs"]
 mod lineage;
 
+#[path = "v2_values.rs"]
+mod values;
+
 use bind::{Gate, bind, claim_key, claims, produced_links, state};
 use rules::{
-    ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, core, decode,
-    evaluate_pure, liveness_path, runtime, summarize,
+    ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, evaluate_pure,
+    liveness_path, summarize,
 };
 pub use rules::{V2Lifecycle, V2Policy, V2Transition};
+use values::{core, decode, runtime};
 
 /// The extension slot a v2 declaration lives in.
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
@@ -84,15 +89,18 @@ struct Bound {
 
 type Refused<X> = ActionRefusal<X>;
 
-/// Commit one v2 action call.
+/// Commit one v2 action call, or, given `capture`, record the commit it
+/// would make there instead of making it.
 ///
 /// # Errors
-/// The first refusal of the pipeline the module documents.
+/// The first refusal of the pipeline the module documents; a captured or
+/// changed approved intent ([`bind_approved_intent`]).
 pub(super) fn commit_v2_action<H>(
     host: &mut H,
     catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
+    capture: Option<&mut Option<PreparedIntent>>,
 ) -> Result<ActionOutcome, Refused<H::Error>>
 where
     H: CellHost + ?Sized,
@@ -113,8 +121,14 @@ where
     let inputs = inputs(decl, &input)?;
     let log = LinkLog::default();
     let gate = Gate::new(call, authorizer, decl);
-    let (bound, contradicted) = bind(&*host, &gate, (decl, &ids), &log)?;
     let labels = LabelCatalog::new(&policy.markings);
+    let clearance = clearance(call, authorizer, &labels, policy)?;
+    let (bound, contradicted) = bind(
+        &*host,
+        &gate,
+        (decl, &ids),
+        (&log, (policy, &labels, &clearance)),
+    )?;
     let aliases = bound
         .iter()
         .filter(|row| row.mode != BindingMode::Produce)
@@ -141,10 +155,9 @@ where
             admit(&guard.rule, &env).map(|rule| (guard.refusal.as_str(), rule, payload))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let trigger = bound
-        .iter()
-        .position(|row| row.mode != BindingMode::Produce)
-        .or_else(|| (!bound.is_empty()).then_some(0))
+    let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
+        .into_iter()
+        .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
     let (delta, claim_reads) = claims(&*host, &bound)?;
     let record = record(call, &bound, trigger, decl, &writes, &inputs, &delta)?;
@@ -236,7 +249,7 @@ where
         &writes,
         &guards,
         (&governing, &snapshot, &delta, &bound),
-    );
+    )?;
     let sinks = decl
         .writes
         .iter()
@@ -246,7 +259,6 @@ where
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
-    let clearance = clearance(call, authorizer, &labels, policy)?;
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw]| -> Result<V2Admitted, Refused<H::Error>> {
         check_v2_commit(&V2CommitPlan {
@@ -360,20 +372,31 @@ where
     commit.writes = fact_writes;
     commit.links = link_writes;
     lineage::fence(&mut commit, &snapshot, &bound, &log);
+    bind_approved_intent::<H::Error>(
+        call,
+        &PreparedCommit {
+            target: &trigger_row.key,
+            effective_input: &call.input,
+            record: &record_key,
+            parameter_pins: &[],
+            consumes: None,
+            reads: &commit.reads,
+            link_reads: &commit.link_reads,
+            predicate_reads: &commit.predicate_reads,
+            writes: &commit.writes,
+            links: &commit.links,
+            effects: &[],
+            quantity: None,
+        },
+        capture,
+    )?;
     let targets: Vec<FactKey> = decl
         .writes
         .iter()
         .filter_map(|write| named.get(write.binding.as_str()))
         .map(|row| row.key.clone())
         .collect();
-    let proof = lineage::proof(
-        &*host,
-        catalog,
-        &commit,
-        &snapshot.0,
-        &summaries.main,
-        &targets,
-    );
+    let proof = lineage::proof(catalog, &commit, &snapshot.0, &summaries.main, &targets);
     let target = trigger_row.key.clone();
     match host.commit_v2(commit, &admitted, None, proof, None) {
         Ok(receipt) => {

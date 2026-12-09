@@ -4,17 +4,18 @@
 //! expectation of the commit's own compare-and-swap, so no read can go stale
 //! between the snapshot and the write. The cleared summary then names, per
 //! written property, the snapshot rows its value reads and the rows every
-//! write inherits through the program counter: the host stamps exactly those
-//! markings, so a declassified write never inherits the secret it lowered.
+//! write inherits through the program counter, governing law reads and claim
+//! liveness included: the host stamps exactly those markings, so a
+//! declassified write never inherits the secret it lowered. Links follow the
+//! program counter alone; the host labels them from it and their endpoints,
+//! and clears none of them on the kernel's word.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelExpr};
 
-use crate::cell_host::{
-    CellCommit, CellHost, FactExpectation, FactKey, FactVersion, LinkReadExpectation,
-};
+use crate::cell_host::{CellCommit, FactExpectation, FactKey, FactVersion, LinkReadExpectation};
 use crate::decision_commit::TypeCatalog;
 
 use super::super::receipt::{ActionReferenceReads, ActionWriteLineage};
@@ -65,6 +66,8 @@ fn paths<'e>(expr: &'e LabelExpr, out: &mut Vec<&'e ReadPath>) {
 }
 
 /// The exact row properties `expr` reads in `rows`, grouped by row version.
+/// An occurrence read names no property: every fenced row's occurrence
+/// markings already label the whole commit.
 fn operands(
     expr: &LabelExpr,
     rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
@@ -72,7 +75,10 @@ fn operands(
     let mut found = Vec::new();
     paths(expr, &mut found);
     let mut by_row: BTreeMap<(FactKey, FactVersion), BTreeSet<String>> = BTreeMap::new();
-    for path in found {
+    for path in found
+        .into_iter()
+        .filter(|path| !path.property.as_str().is_empty())
+    {
         if let Some((key, version)) = rows.get(path) {
             by_row
                 .entry((key.clone(), *version))
@@ -91,46 +97,11 @@ fn operands(
         .collect()
 }
 
-/// The stored markings of `operands`, or `None` when the host cannot name
-/// one of them.
-fn markings<H: CellHost + ?Sized>(
-    host: &H,
-    operands: &[(FactExpectation, Vec<String>)],
-) -> Option<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    for (read, properties) in operands {
-        let properties: Vec<&str> = properties.iter().map(String::as_str).collect();
-        out.extend(
-            host.fact_property_markings(&read.key, read.expected, Some(&properties))
-                .ok()??,
-        );
-    }
-    Some(out)
-}
-
-/// The markings only split write values carry: link mutations follow the
-/// program counter, so the cleared summary proves they never depend on them.
-fn value_only<H: CellHost + ?Sized>(host: &H, lineage: &ActionWriteLineage) -> BTreeSet<String> {
-    let counter = markings(host, &lineage.counter);
-    let mut values = BTreeSet::new();
-    for (_, _, operands) in &lineage.values {
-        match markings(host, operands) {
-            Some(found) => values.extend(found),
-            None => return BTreeSet::new(),
-        }
-    }
-    counter.map_or_else(BTreeSet::new, |counter| {
-        let mut only: BTreeSet<String> = values.difference(&counter).cloned().collect();
-        only.remove("norn.unknown-lineage");
-        only
-    })
-}
-
 /// The lineage proof of `commit`: each `summary` write's own operands at
-/// `targets` (one per write, in order) and the `write_set_pc` operands every
-/// write inherits. `None`, and so whole-commit lineage, when they disagree.
-pub(super) fn proof<H: CellHost + ?Sized, E, C, I>(
-    host: &H,
+/// `targets` (one per write, in order) and the operands every write
+/// inherits: `write_set_pc` and every implicit read. `None`, and so
+/// whole-commit lineage, when they disagree.
+pub(super) fn proof<E, C, I>(
     catalog: &TypeCatalog<'_>,
     commit: &CellCommit<E, C, I>,
     rows: &BTreeMap<ReadPath, (FactKey, FactVersion)>,
@@ -140,7 +111,12 @@ pub(super) fn proof<H: CellHost + ?Sized, E, C, I>(
     if summary.writes.len() != targets.len() {
         return None;
     }
-    let counter = operands(&summary.write_set_pc, rows);
+    let inherited = LabelExpr::Join {
+        parts: std::iter::once(summary.write_set_pc.clone())
+            .chain(summary.implicit_reads.iter().map(|read| read.label.clone()))
+            .collect(),
+    };
+    let counter = operands(&inherited, rows);
     let values = summary
         .writes
         .iter()
@@ -168,11 +144,6 @@ pub(super) fn proof<H: CellHost + ?Sized, E, C, I>(
             .chain(catalog.setting_artifacts.iter()),
     )?;
     let lineage = ActionWriteLineage { counter, values };
-    let cleared_link_markings = if commit.links.is_empty() {
-        BTreeSet::new()
-    } else {
-        value_only(host, &lineage)
-    };
     Some(ActionReferenceReads {
         reads: commit.reads.clone(),
         references: commit.reads.iter().cloned().chain(written).collect(),
@@ -185,6 +156,6 @@ pub(super) fn proof<H: CellHost + ?Sized, E, C, I>(
         event_count: commit.events.len(),
         effect_count: commit.effects.len(),
         laws_digest,
-        cleared_link_markings,
+        cleared_link_markings: BTreeSet::new(),
     })
 }

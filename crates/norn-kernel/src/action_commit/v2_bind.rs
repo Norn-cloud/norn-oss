@@ -1,12 +1,17 @@
 //! Binding a v2 call's declared objects. Each row is authorized for the
 //! caller the moment it is loaded, before its existence, its link targets
-//! or its claim state can shape any answer; a given id a declared link
-//! contradicts is deferred until the caller's labels clear.
+//! or its claim state can shape any answer. A row loaded through a link
+//! first clears the caller for the link's source occurrence and both
+//! endpoint types, so no uncleared caller learns how many targets it has;
+//! a given id a declared link contradicts is deferred until the caller's
+//! labels clear, and one no link backs is never loaded.
 
 use std::collections::BTreeMap;
 
+use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
-use norn_ir::{ActionRoot, RuntimeValue, SliceKey, SliceReadPolicy};
+use norn_ir::v2::label::{LabelExpr, LabelSet};
+use norn_ir::{ActionRoot, ObjectTypeName, RuntimeValue, SliceKey, SliceReadPolicy};
 
 use crate::cell_host::{CellHost, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite};
 
@@ -16,10 +21,15 @@ use super::super::types::{
 };
 use super::super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims};
 use super::super::v2_commit::V2Stop;
-use super::rules::{ActionDecl, LinkLog, V2Policy};
+use super::super::v2_labels::{ClearanceStage, HostSnapshot, LabelRefusal, instantiate};
+use super::rules::{ActionDecl, LinkLog, V2Policy, liveness_path};
 use super::{Bound, Refused, invalid, stopped};
 
 type Bindings<X> = (Vec<Bound>, Option<Refused<X>>);
+
+/// What a link-derived binding clears the caller against: the policy, its
+/// marking catalog and the caller's clearance.
+pub(super) type Clearance<'a> = (&'a V2Policy, &'a LabelCatalog, &'a LabelSet);
 
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
 /// Claim markers share the call-record type under a key no
@@ -111,13 +121,14 @@ impl<'a> Gate<'a> {
 /// refusal a contradicted link id defers.
 ///
 /// # Errors
-/// An undeclared or missing id, an unauthorized or absent row, an ambiguous
-/// link, or a host failure.
+/// An undeclared or missing id, an unauthorized or absent row, a caller
+/// uncleared for a link it loads through, an ambiguous link, or a host
+/// failure.
 pub(super) fn bind<H: CellHost + ?Sized>(
     host: &H,
     gate: &Gate<'_>,
     (decl, ids): (&ActionDecl, &BTreeMap<String, String>),
-    log: &LinkLog,
+    (log, clearance): (&LinkLog, Clearance<'_>),
 ) -> Result<Bindings<H::Error>, Refused<H::Error>> {
     if let Some(extra) = ids
         .keys()
@@ -126,7 +137,7 @@ pub(super) fn bind<H: CellHost + ?Sized>(
         return Err(invalid(&format!("ids.{extra}")));
     }
     let (mut bound, mut deferred) = (Vec::<Bound>::new(), None);
-    let mut keys: BTreeMap<String, FactKey> = BTreeMap::new();
+    let mut by_name = BTreeMap::<&str, usize>::new();
     for binding in &decl.contract.bindings {
         let linked = decl.slice.iter().find_map(|entry| match &entry.key {
             SliceKey::Link { from, link } if entry.name == binding.name => Some((from, link)),
@@ -141,10 +152,13 @@ pub(super) fn bind<H: CellHost + ?Sized>(
         });
         let derived = match linked {
             Some((from, link)) => {
-                let source = keys
+                let source = by_name
                     .get(from.as_str())
+                    .and_then(|&at| bound.get(at))
                     .ok_or_else(|| invalid(&format!("ids.{from}")))?;
-                read_target(host, source, link, log)?.map(|key| key.key)
+                let target = ObjectTypeName(binding.object_type.as_str().to_owned());
+                link_cleared(host, source, &target, clearance)?;
+                read_target(host, &source.key, link, log)?.map(|key| key.key)
             }
             None => None,
         };
@@ -155,14 +169,11 @@ pub(super) fn bind<H: CellHost + ?Sized>(
                 }
                 derived
             }
-            (Some(id), None) => {
-                if linked.is_some() {
-                    deferred.get_or_insert(ActionRefusal::TargetNotFound);
-                }
-                id.clone()
+            (Some(_) | None, None) if linked.is_some() => {
+                return Err(ActionRefusal::TargetNotFound);
             }
+            (Some(id), None) => id.clone(),
             (None, Some(id)) => id,
-            (None, None) if linked.is_some() => return Err(ActionRefusal::TargetNotFound),
             (None, None) => return Err(invalid(&format!("ids.{}", binding.name))),
         };
         let key = FactKey::new(binding.object_type.as_str(), id);
@@ -173,7 +184,7 @@ pub(super) fn bind<H: CellHost + ?Sized>(
         if binding.mode != BindingMode::Produce || state.exists() {
             gate.check(&binding.name, &key, state.values.as_ref())?;
         }
-        keys.insert(binding.name.clone(), key.clone());
+        by_name.insert(binding.name.as_str(), bound.len());
         bound.push(Bound {
             name: binding.name.clone(),
             mode: binding.mode,
@@ -182,6 +193,46 @@ pub(super) fn bind<H: CellHost + ?Sized>(
         });
     }
     Ok((bound, deferred))
+}
+
+/// Refuse a caller uncleared for the occurrence of `source` and the object
+/// markings of its type and of `target`: whether `source` links to zero, one
+/// or several `target` rows is labelled by them.
+///
+/// # Errors
+/// An uncleared caller, unavailable or undeclared lineage, or a host failure.
+fn link_cleared<H: CellHost + ?Sized>(
+    host: &H,
+    source: &Bound,
+    target: &ObjectTypeName,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<(), Refused<H::Error>> {
+    let refused = |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal)));
+    let mut label = labels.join(
+        &policy.object_label(labels, &source.key.object_type),
+        &policy.object_label(labels, target),
+    );
+    if source.state.exists() {
+        let path = liveness_path(&source.name);
+        let rows = BTreeMap::from([(path.clone(), (source.key.clone(), source.state.version))]);
+        let links = BTreeMap::new();
+        let snapshot = HostSnapshot {
+            host,
+            rows: &rows,
+            links: &links,
+        };
+        let occurrence =
+            instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(refused)?;
+        label = labels.join(&label, &occurrence);
+    }
+    if labels.flows_to(&label, clearance) {
+        return Ok(());
+    }
+    Err(refused(LabelRefusal::Uncleared {
+        stage: ClearanceStage::CommitPc,
+        label,
+        bound: clearance.clone(),
+    }))
 }
 
 /// The one target of `source.link`, recording the complete set read so the

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
-use norn_core::{Abs, CoreEnv, Date, Dec, EvalExit, ValidatedInputs, Value, eval};
+use norn_core::{Abs, CoreEnv, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::ActionContractV2;
@@ -22,7 +22,6 @@ use norn_ir::{
     RuntimeValue, SliceDeclaration, SliceKey,
 };
 use serde::Deserialize;
-use serde::de::{DeserializeOwned, IntoDeserializer};
 
 use crate::cell_host::{
     CellHost, FactKey, FactVersion, JsonObject, LinkKey, LinkReadTarget, LinkWrite,
@@ -32,8 +31,10 @@ use crate::refusal::RefusalCategory;
 use super::super::types::ActionCall;
 use super::super::v2_claims::claim_commit_pc;
 use super::super::v2_commit::{LawObservation, WriteLaw};
+use super::super::v2_labels::visited;
 use super::super::v2_lcwa::{SliceCoverage, UnknownPolicy};
 use super::bind::read_target;
+use super::values::{core, decode, present};
 use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, typed, unwired};
 
 /// Every complete link target set the turn read from the host, by source and link.
@@ -231,15 +232,25 @@ impl V2Policy {
         };
         let rules = decode_policy_reveal_rules(artifact)?;
         let granted = self.reveals.entry(id).or_default();
-        for condition in rules.iter().flat_map(|rule| &rule.all_of) {
-            if let AccessCondition::Marking(marking) = condition {
-                granted.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+        for rule in &rules {
+            let (mut named, mut marked) = (false, Vec::new());
+            for condition in &rule.all_of {
+                if let AccessCondition::Role(role) = condition {
+                    named |= !role.any_of.is_empty();
+                }
+                if let AccessCondition::Marking(marking) = condition {
+                    marked.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+                }
+            }
+            if named {
+                granted.extend(marked);
             }
         }
         Ok(())
     }
 
-    /// Whether `access` has a `norn.reveal` rule covering `marking`.
+    /// Whether `access` has a `norn.reveal` rule naming some role that
+    /// covers `marking`.
     fn reveal_granted(&self, access: Option<&str>, marking: &str) -> bool {
         let Some(granted) = access.and_then(|id| self.reveals.get(id)) else {
             return false;
@@ -251,7 +262,12 @@ impl V2Policy {
             .any(|prefix| granted.contains(prefix))
     }
 
-    fn object_label(&self, catalog: &LabelCatalog, object_type: &ObjectTypeName) -> LabelSet {
+    /// The object-level markings of `object_type`.
+    pub(super) fn object_label(
+        &self,
+        catalog: &LabelCatalog,
+        object_type: &ObjectTypeName,
+    ) -> LabelSet {
         self.objects
             .get(object_type)
             .and_then(|ids| catalog.label(ids).ok())
@@ -321,7 +337,9 @@ pub(super) struct RefusalDecl {
     pub(super) category: RefusalCategory,
 }
 
-type Walked = Option<(FactKey, Vec<LinkKey>)>;
+/// The row a path reaches, the stored links it traversed and the row it
+/// stood on before each hop.
+type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
 
@@ -435,13 +453,14 @@ pub(super) type Snapshot = (
 impl<H: CellHost + ?Sized> View<'_, H> {
     fn walk(&self, start: &FactKey, path: &ReadPath) -> Result<Walked, Refused<H::Error>> {
         let mut at = start.clone();
-        let mut walked = Vec::new();
+        let (mut walked, mut visits) = (Vec::new(), Vec::new());
         let pending: BTreeMap<(&FactKey, &String), &FactKey> = self
             .links
             .iter()
             .map(|write| ((&write.key.source, &write.key.link), &write.key.target))
             .collect();
         for hop in &path.hops {
+            visits.push(at.clone());
             let next = match pending.get(&(&at, &hop.0)).map(|&target| target.clone()) {
                 Some(next) => Some((next, false)),
                 None => read_target(self.host, &at, &hop.0, self.log)?.map(|next| (next, true)),
@@ -454,11 +473,12 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             }
             at = next;
         }
-        Ok(Some((at, walked)))
+        Ok(Some((at, walked, visits)))
     }
 
-    /// The stored row and links each of `paths` reaches; a path ending on
-    /// an absent row records only its links.
+    /// The stored row and links each of `paths` reaches, and every stored
+    /// row it passes through under [`visited`]; a path ending on an absent
+    /// row records only the rows before it and its links.
     pub(super) fn snapshot<'r>(
         &self,
         paths: impl Iterator<Item = &'r ReadPath>,
@@ -468,9 +488,15 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(start) = self.aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let Some((key, walked)) = self.walk(start, path)? else {
+            let Some((key, walked, visits)) = self.walk(start, path)? else {
                 continue;
             };
+            for (hop, row) in visits.into_iter().enumerate() {
+                let state = self.host.load(&row).map_err(super::super::host_failure)?;
+                if state.exists() {
+                    rows.insert(visited(path, hop), (row, state.version));
+                }
+            }
             if !walked.is_empty() {
                 links.insert(path.clone(), walked);
             }
@@ -595,7 +621,7 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some(start) = aliases.get(path.alias.as_str()) else {
                 continue;
             };
-            let Some((key, _)) = self.walk(start, path)? else {
+            let Some((key, _, _)) = self.walk(start, path)? else {
                 continue;
             };
             let Some(raw) = self.value(&key, path.property.as_str())? else {
@@ -643,17 +669,20 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let before = row.state.values.clone().unwrap_or_default();
             for (owner, payloads) in &self.policy.laws {
                 for payload in payloads {
-                    let Some(program) = &payload.program else {
-                        continue;
-                    };
+                    let program = payload.program.as_ref().ok_or_else(|| {
+                        unwired(&format!("{} carries no compiled program", payload.rule_id))
+                    })?;
                     let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
                     footprint(&program.body, program, &mut paths, &mut ignored);
-                    let reached = paths.keys().any(|path| {
-                        !path.hops.is_empty()
+                    let mut reached = false;
+                    for path in paths.keys().filter(|path| !path.hops.is_empty()) {
+                        let ty = self.hop_type(owner, path).ok_or_else(|| {
+                            unwired(&format!("law {} reads an undeclared link", payload.rule_id))
+                        })?;
+                        reached |= *ty == row.key.object_type
                             && after.get(path.property.as_str())
-                                != before.get(path.property.as_str())
-                            && self.hop_type(owner, path) == Some(&row.key.object_type)
-                    });
+                                != before.get(path.property.as_str());
+                    }
                     if reached {
                         return Err(unwired(&format!(
                             "law {} reads a changed {} property through a link",
@@ -727,6 +756,10 @@ pub(super) fn liveness_path(binding: &str) -> ReadPath {
     }
 }
 
+/// The summaries `call` is cleared under.
+///
+/// # Errors
+/// A program whose flow the static analysis already refuses.
 pub(super) fn summarize<H: CellHost + ?Sized>(
     call: &ActionCall<'_>,
     decl: &ActionDecl,
@@ -735,7 +768,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
     writes: &[Rule],
     guards: &[Guard<'_>],
     (governing, (rows, links), delta, bound): Facts<'_>,
-) -> Summaries {
+) -> Result<Summaries, Refused<H::Error>> {
     let policy = view.policy;
     let ledger = (call.action.ledgered == ActionLedgerEffect::AppendEvent)
         .then_some(call.action.action_id.as_str());
@@ -764,7 +797,8 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         scope_required: &decl.scope,
         rules: &declassify,
     };
-    let part = |rule: &Rule, targets: &[WriteTarget], precondition: bool| {
+    let mut flagged = None;
+    let mut part = |rule: &Rule, targets: &[WriteTarget], precondition: bool| {
         let schema: BTreeMap<ReadPath, LabelSet> = rule
             .reads
             .keys()
@@ -779,7 +813,11 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             declassify: audit,
             schema: &schema,
         };
-        rule.facts.summarize(catalog, &flows).summary
+        let report = rule.facts.summarize(catalog, &flows);
+        if !report.findings.is_empty() {
+            flagged.get_or_insert_with(|| rule.id.clone());
+        }
+        report.summary
     };
     let mut main = Vec::new();
     for (write, rule) in decl.writes.iter().zip(writes) {
@@ -825,6 +863,12 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 .path_label(catalog, path)
                 .unwrap_or_else(|| every.clone());
             let mut parts = vec![LabelExpr::Static { label: schema }];
+            parts.extend(
+                (0..path.hops.len())
+                    .map(|hop| visited(path, hop))
+                    .filter(|row| rows.contains_key(row))
+                    .map(|path| LabelExpr::RowMarkings { path }),
+            );
             if rows.contains_key(path) {
                 parts.push(LabelExpr::RowMarkings { path: path.clone() });
             }
@@ -852,11 +896,18 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         guard,
         label: liveness,
     });
-    Summaries {
+    if let Some(rule) = flagged {
+        return Err(typed(
+            "ifc.v2.flow",
+            RefusalCategory::Permission,
+            &format!("{rule} lets marked data reach a sink its markings do not allow"),
+        ));
+    }
+    Ok(Summaries {
         main: joined(main, implicit),
         refusals: joined(refusals, Vec::new()),
         refusal_sinks,
-    }
+    })
 }
 
 fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSummary {
@@ -884,113 +935,10 @@ fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSumma
     out
 }
 
-pub(super) fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
-    match (ty, value) {
-        (CoreType::Option { .. }, RuntimeValue::Null) => Some(Value::None),
-        (CoreType::Option { inner }, present) => {
-            core(inner, present).map(|v| Value::Some(Box::new(v)))
-        }
-        (CoreType::Bool, RuntimeValue::Bool(flag)) => Some(Value::Bool(*flag)),
-        (CoreType::Int(_), RuntimeValue::Number(number)) => {
-            number.to_string().parse().ok().map(Value::Int)
-        }
-        (CoreType::Decimal(decimal), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, decimal.scale).map(Value::Dec)
-        }
-        (CoreType::Decimal(decimal), RuntimeValue::String(text)) => {
-            rescale(Dec::parse(text)?, decimal.scale).map(Value::Dec)
-        }
-        (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
-            rescale(Dec::parse(&number.to_string())?, quantity.amount.scale).map(Value::Dec)
-        }
-        (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
-            rescale(Dec::parse(text)?, quantity.amount.scale).map(Value::Dec)
-        }
-        (
-            CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency,
-            RuntimeValue::String(text),
-        ) => Some(Value::Text(text.clone())),
-        (CoreType::Date, RuntimeValue::String(text)) => Date::parse(text).map(Value::Date),
-        (
-            CoreType::Bool
-            | CoreType::Int(_)
-            | CoreType::Decimal(_)
-            | CoreType::Quantity(_)
-            | CoreType::Currency
-            | CoreType::Text { .. }
-            | CoreType::Enum { .. }
-            | CoreType::Instant
-            | CoreType::Date
-            | CoreType::Duration
-            | CoreType::List { .. }
-            | CoreType::Record { .. }
-            | CoreType::JsonExt,
-            _,
-        ) => None,
-    }
-}
-
-pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, Refused<X>> {
-    let fail = || unwired("a v2 value has no stored form");
-    match (value, ty) {
-        (Value::Dec(number), CoreType::Decimal(decimal)) => {
-            let scaled = rescale(*number, decimal.scale).ok_or_else(fail)?;
-            Ok(RuntimeValue::String(scaled.to_string()))
-        }
-        (Value::Dec(number), _) => Ok(RuntimeValue::String(number.to_string())),
-        (Value::Bool(flag), _) => Ok(RuntimeValue::Bool(*flag)),
-        (Value::Int(number), _) => {
-            RuntimeValue::from_json_text(number.to_string()).map_err(|_e| fail())
-        }
-        (Value::Text(text), _) => Ok(RuntimeValue::String(text.clone())),
-        (Value::Date(date), _) => Ok(RuntimeValue::String(date.to_string())),
-        (Value::None, _) => Ok(RuntimeValue::Null),
-        (Value::Some(inner), _) => runtime(inner, present(ty)),
-        (Value::Json(text), _) => RuntimeValue::from_json_text(text).map_err(|_e| fail()),
-        (Value::List(_) | Value::Record(_) | Value::Instant(_) | Value::Duration(_), _) => {
-            Err(fail())
-        }
-    }
-}
-
 pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
     typed(
         code,
         RefusalCategory::Precondition,
         &format!("{} cannot be evaluated", rule.id),
     )
-}
-
-/// `number` at `scale` decimal places, exactly; `None` when it has more.
-fn rescale(number: Dec, scale: u8) -> Option<Dec> {
-    let grow = scale.checked_sub(number.scale())?;
-    let factor = 10_i128.checked_pow(u32::from(grow))?;
-    Dec::new(number.mantissa().checked_mul(factor)?, scale)
-}
-
-fn present(ty: &CoreType) -> &CoreType {
-    match ty {
-        CoreType::Option { inner } => inner,
-        CoreType::Bool
-        | CoreType::Int(_)
-        | CoreType::Decimal(_)
-        | CoreType::Quantity(_)
-        | CoreType::Currency
-        | CoreType::Text { .. }
-        | CoreType::Enum { .. }
-        | CoreType::Instant
-        | CoreType::Date
-        | CoreType::Duration
-        | CoreType::List { .. }
-        | CoreType::Record { .. }
-        | CoreType::JsonExt => ty,
-    }
-}
-
-/// Decode typed data from IR JSON, keeping every exact integer an integer.
-///
-/// # Errors
-/// The value does not have the shape of `T`.
-pub(super) fn decode<T: DeserializeOwned>(value: JsonValue) -> Result<T, String> {
-    T::deserialize(value.into_deserializer()).map_err(|e: serde::de::value::Error| e.to_string())
 }

@@ -1,6 +1,6 @@
 //! `norn.v2/1.0.0` enforcement over `norn compile` envelopes of `fixtures/v2/<case>.ts`. Probe A releases the band undeclassified; Probe B's open
 //! match traps on the marked variance. Treasury edits: a critical marking laundered via `treasury.blind_count/…`, a role-less reveal, a read through a
-//! marked intermediate object (`begin_count` dropped: `counting` unwired, `closed` wired), a division trapping on a marked operand inside a marked write.
+//! marked intermediate object (`begin_count` dropped: `counting` unwired, `closed` wired), a division trapping on a marked operand in a marked write, a law reading a marked band.
 
 #[test]
 #[rustfmt::skip]
@@ -15,7 +15,8 @@ fn v2_programs_admit_laws_read_scoped_and_refuse_undeclassified_flows_and_open_m
         ("treasury", vec![("/6/payload/rules/5/allOf/0/role/anyOf".to_owned(), json!([]))], &[flow], 4),
         ("treasury", vec![(format!("/2/payload/{ext}/object/markings"), json!(["treasury.blind_count"])), ("/5".to_owned(), Value::Null),
             (format!("{act}/preconditions/0/rule/program/body/lets/0/op/path"), json!({ "alias": "count", "hops": ["shift", "drawer"], "property": "currency" }))], &[flow, unwired], 4),
-        ("treasury", vec![(format!("{act}/writes/1/rule/program/body/lets/2/op"), json!({ "kind": "div", "num": 0, "den": 1, "scale": 2, "rounding": "floor" }))], &[flow], 4)] {
+        ("treasury", vec![(format!("{act}/writes/1/rule/program/body/lets/2/op"), json!({ "kind": "div", "num": 0, "den": 1, "scale": 2, "rounding": "floor" }))], &[flow], 4),
+        ("treasury", vec![(format!("/3/payload/{ext}/object/properties/band/markings"), json!(["treasury.blind_count"]))], &[flow], 4)] {
         let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/tests/fixtures/v2/{case}.json", env!("CARGO_MANIFEST_DIR")))?)?;
         let edited = format!("{case} {edits:?}");
         for (pointer, value) in edits {

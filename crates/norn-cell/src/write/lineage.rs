@@ -19,6 +19,13 @@ pub(super) struct SplitLineage {
 }
 
 impl SplitLineage {
+    /// What every write and link of the commit inherits: its reads and
+    /// traversed links, never the value operands only split properties
+    /// carry.
+    pub(super) const fn counter(&self) -> &BTreeSet<String> {
+        &self.counter
+    }
+
     /// What a created row's occurrence inherits: a split row's program
     /// counter, never the value operands only its properties carry.
     pub(super) fn occurrence<'s>(

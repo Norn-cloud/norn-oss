@@ -70,11 +70,11 @@ fn scenario_upload_ingests_verified_csv_through_admitted_mapping() -> TestResult
 }
 
 #[test]
+#[rustfmt::skip]
 fn projection_and_v2_action_scenarios_run_live_through_the_cell() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault"] {
-        let path = dir.join(format!("{scenario}.scenario.json"));
-        let output = execute_test(&args_for(vec![path]));
+    for scenario in ["projection/stock", "v2/stock", "v2/treasury", "v2/vault", "v2/sealed"] {
+        let output = execute_test(&args_for(vec![dir.join(format!("{scenario}.scenario.json"))]));
         assert_eq!(output.exit_code, 0, "{scenario}: {output:?}");
     }
 }

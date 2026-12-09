@@ -275,7 +275,7 @@ where
     }
     check_scope(call)?;
     if v2_exec::declares_v2(call) {
-        return v2_exec::commit_v2_action(host, catalog, call, authorizer);
+        return v2_exec::commit_v2_action(host, catalog, call, authorizer, envelope.capture);
     }
     let prepared_input = match preparation {
         Some(preparation) if preparation.matches_call(call) => preparation,
@@ -1015,4 +1015,24 @@ fn replay_refuses_a_deleted_call_record() -> Result<(), serde_json::Error> {
         matches!(replay::<()>(&deleted, &call, "key"), Err(ActionRefusal::IdempotencyConflict { key }) if key == "key")
     );
     Ok(())
+}
+
+/// A test host holding no rows: `v2` answers whether it commits v2 plans,
+/// and the row keyed `marked` carries `pii.salary`.
+#[cfg(test)]
+#[rustfmt::skip]
+mod stub {
+    use std::{collections::BTreeSet, fmt::Error as E};
+    use crate::cell_host::{CellCommit, CellHost, CommitError, CommitReceipt, DueTimer, FactKey, FactState, FactVersion, LinkKey, LinkState, Observed, Performed};
+    pub(super) struct Stub { pub(super) v2: bool, pub(super) marked: &'static str }
+    pub(super) const NULL: Stub = Stub { v2: false, marked: "" };
+    impl CellHost for Stub {
+        type Event = (); type Command = (); type Input = (); type Error = E;
+        fn load(&self, _: &FactKey) -> Result<FactState, E> { Ok(FactState::default()) } fn supports_v2_commit(&self) -> bool { self.v2 }
+        fn load_link(&self, _: &LinkKey) -> Result<LinkState, E> { Ok(LinkState::default()) } fn publish(&mut self, _: &CommitReceipt) -> Result<(), E> { Ok(()) }
+        fn commit(&mut self, _: CellCommit<(), (), ()>) -> Result<CommitReceipt, CommitError<E>> { Err(CommitError::ObservationAuthorization) }
+        fn perform(&mut self) -> Result<Option<Performed<()>>, E> { Ok(None) } fn observe(&mut self) -> Result<Option<Observed<()>>, E> { Ok(None) }
+        fn clock(&mut self) -> Result<Option<DueTimer<()>>, E> { Ok(None) }
+        fn fact_property_markings(&self, key: &FactKey, _: FactVersion, _: Option<&[&str]>) -> Result<Option<BTreeSet<String>>, E> { Ok(Some((key.key == self.marked).then(|| "pii.salary".to_owned()).into_iter().collect())) }
+    }
 }

@@ -286,16 +286,17 @@ pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
     Ok(findings)
 }
 
-/// The shrink-only `*_waived(..).` facts of a `[[datalog_law]]` program.
+/// The shrink-only clauses of a `[[datalog_law]]` program: every
+/// `*_waived(..)` and `non_runtime_support_crate(..)` fact or rule.
 fn waivers(program: &str) -> BTreeSet<&str> {
     program
         .lines()
         .map(str::trim)
         .filter(|line| {
-            !line.contains(":-")
-                && line
-                    .split_once('(')
-                    .is_some_and(|(head, _)| head.ends_with("_waived"))
+            line.split_once('(').is_some_and(|(head, _)| {
+                let head = head.trim();
+                head.ends_with("_waived") || head == "non_runtime_support_crate"
+            })
         })
         .collect()
 }

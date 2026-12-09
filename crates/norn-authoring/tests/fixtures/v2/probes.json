@@ -31,9 +31,9 @@
       "/definitions/7/kind": "law",
       "/corePrograms/treasury.reconcile_count.write.count.band/tables/0/hitPolicy": "first",
       "/corePrograms/treasury.reconcile_count.write.count.band/tables/0/columns/0/scale": 2,
-      "/corePrograms/treasury.cash_conservation/body/lets/0/op/kind": "read",
-      "/corePrograms/treasury.cash_conservation/body/lets/0/op/path/hops/1": "drawer",
-      "/corePrograms/treasury.cash_conservation/body/lets/0/op/path/property": "expected_balance"
+      "/corePrograms/treasury.no_major_variance/body/lets/0/op/kind": "read",
+      "/corePrograms/treasury.no_major_variance/body/lets/0/op/path/hops": null,
+      "/corePrograms/treasury.no_major_variance/body/lets/0/op/path/property": "band"
     }
   },
   {

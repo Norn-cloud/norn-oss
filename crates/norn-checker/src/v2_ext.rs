@@ -9,7 +9,9 @@
 //! a write flows into its property's declared markings, and a refusal's
 //! condition and payload flow to the caller, so both are public sinks, and so
 //! does whether the action commits: the join of every program's `commit_pc`
-//! must be public. A `Norn.declassify` is approved only for a marking the
+//! must be public. Every law governing a type the action consumes, produces
+//! or writes decides whether it commits, so its reads join that `commit_pc`
+//! and every write. A `Norn.declassify` is approved only for a marking the
 //! action's access policy lets some role reveal, and only on an audited
 //! action (ledgered, bound to that policy, tenant-scoped).
 
@@ -19,7 +21,8 @@ use norn_core::{CoreEnv, ErrorCode};
 use norn_ir::access::{AccessCondition, AccessRule, decode_policy_reveal_rules};
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
-use norn_ir::v2::label::{LabelExpr, LabelSet};
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::matching::{Exhaustiveness, HitPolicyV3};
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::{ArtifactEnvelope, DiagnosticSeverity, MarkingId};
@@ -126,6 +129,8 @@ struct World {
     /// Every declared marking: the fail-closed label of a path no schema resolves.
     every: LabelSet,
     objects: BTreeMap<String, Value>,
+    /// Every v2 invariant, law and ledger law of each object type.
+    governed: BTreeMap<String, Vec<Value>>,
     /// The markings each access policy lets some role reveal, with those roles.
     policies: BTreeMap<String, Grants>,
 }
@@ -158,13 +163,19 @@ impl World {
     fn new(pool: &[&ArtifactEnvelope]) -> Self {
         let markings = crate::markings::marking_catalog(pool.iter().copied());
         let mut objects = BTreeMap::new();
+        let mut governed = BTreeMap::new();
         let mut policies = BTreeMap::new();
         for artifact in pool {
             let payload = payload_json(artifact);
-            if let Some(object) = payload.pointer(EXT).and_then(|ext| ext.get("object"))
+            if let Some(ext) = payload.pointer(EXT)
+                && let Some(object) = ext.get("object")
                 && let Some(name) = at(object, "/name").as_str()
             {
                 objects.insert(name.to_owned(), object.clone());
+                governed.insert(
+                    name.to_owned(),
+                    laws(ext).into_iter().map(|(_, rule)| rule).collect(),
+                );
             }
             if let Some(id) = at(&payload, "/policyId").as_str()
                 && let Ok(rules) = decode_policy_reveal_rules(artifact)
@@ -178,8 +189,45 @@ impl World {
             catalog,
             every,
             objects,
+            governed,
             policies,
         }
+    }
+
+    /// The reads of every law governing a type `action` consumes, produces
+    /// or writes: the commit refuses when one fails, so each bounds the
+    /// commit and every write.
+    fn governing(&self, action: &Value) -> Vec<ImplicitRead> {
+        let bindings = array(at(action, "/contract/bindings"))
+            .iter()
+            .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
+        let written: BTreeSet<&str> = bindings
+            .chain(array(at(action, "/writes")))
+            .filter_map(|entry| at(entry, "/objectType").as_str())
+            .collect();
+        let mut out = Vec::new();
+        for rule in written
+            .into_iter()
+            .filter_map(|object_type| self.governed.get(object_type))
+            .flatten()
+        {
+            let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
+                continue;
+            };
+            let slice = aliases(rule);
+            each_op(&core, &mut |op| {
+                if let Op::Read { path } | Op::Exists { path } = op {
+                    let label = self
+                        .read(&slice, path)
+                        .unwrap_or_else(|| self.every.clone());
+                    out.push(ImplicitRead {
+                        guard: ValueId::from_raw(0),
+                        label: LabelExpr::Static { label },
+                    });
+                }
+            });
+        }
+        out
     }
 
     fn action(&self, site: &mut Site<'_>, payload: &Value, action: &Value) {
@@ -199,6 +247,7 @@ impl World {
                 .collect(),
             budget: BUDGET,
         };
+        let governing = self.governing(action);
         let mut deciders = Vec::new();
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
@@ -246,7 +295,7 @@ impl World {
                 preconditions: &preconditions,
                 identity: &[],
                 writes: std::slice::from_ref(&target),
-                governing: &[],
+                governing: &governing,
                 declassify: guard,
                 schema: &schema,
             };

@@ -104,6 +104,7 @@ fn trivial(expr: &Expr) -> bool {
         Expr::Path(path) => path.path.is_ident("None"),
         Expr::Paren(inner) => trivial(&inner.expr),
         Expr::Macro(mac) => mac.mac.path.is_ident("vec") && mac.mac.tokens.is_empty(),
+        Expr::Tuple(tuple) => tuple.elems.is_empty(),
         Expr::Call(call) => {
             let Expr::Path(func) = call.func.as_ref() else {
                 return false;
@@ -147,7 +148,6 @@ fn trivial(expr: &Expr) -> bool {
         | Expr::Struct(_)
         | Expr::Try(_)
         | Expr::TryBlock(_)
-        | Expr::Tuple(_)
         | Expr::Unary(_)
         | Expr::Unsafe(_)
         | Expr::Verbatim(_)
@@ -182,7 +182,9 @@ impl<'ast> Visit<'ast> for Wiring {
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        if let Some(first) = path.segments.first() {
+        if path.segments.len() >= 2
+            && let Some(first) = path.segments.first()
+        {
             self.crate_ref(&name(&first.ident));
         }
         visit::visit_path(self, path);
@@ -322,8 +324,8 @@ mod tests {
         r#"norn-authoring|const S: &str = "norn.v2/1.0.0";"#,
         r#"norn-checker|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#,
         r#"norn-kernel|const S: &str = "norn.v2/1.0.0";"#,
-        "norn-kernel|pub trait Auth { fn hook(&self) -> Option<u8> { None } }",
-        "norn-kernel|fn r(a: &dyn Auth) { a.hook(); }",
+        "norn-kernel|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }",
+        "norn-kernel|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }",
         "norn-foo|pub fn f() {}",
     ];
     const HOOK: &str = "Auth -> hook";
@@ -331,10 +333,11 @@ mod tests {
     const CHECKER: &str = "norn.v2/1.0.0 -> norn-checker";
     const KERNEL: &str = "norn.v2/1.0.0 -> norn-kernel";
     #[test]
-    fn laws_catch_orphan_slots_dead_hooks_and_test_only_crates()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let grown = LAWS.replace("waived(\"norn-mc", "waived(\"norn-x");
-        assert_eq!(crate::laws::monotonic(LAWS, &grown)?.len(), 1);
+    #[rustfmt::skip]
+    fn laws_catch_orphan_slots_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
+        for (from, to) in [("waived(\"norn-mc", "waived(\"norn-x"), ("waived(\"norn-mc\").", "waived(C) :- c(C)."), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C).")] {
+            assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1);
+        }
         let laws = toml::from_str(LAWS)?;
         let parse = |src: &str| syn::parse_file(src).map(|file| super::summarize(&file));
         let s = |text: &str| Value::string(text);
@@ -363,11 +366,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|v| Some(v.message.split_once("violated by ")?.1.to_owned()))
                 .collect();
-            assert_eq!(
-                got.into_iter().collect::<Vec<_>>(),
-                want,
-                "{drop:?} {extra}"
-            );
+            assert_eq!(got.into_iter().collect::<Vec<_>>(), want, "{drop:?} {extra}");
         }
         Ok(())
     }
