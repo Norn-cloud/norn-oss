@@ -5669,7 +5669,7 @@
       "tier": "T2",
       "severity": "error",
       "message": "an action's refusal returns the page to rest with nothing that shows it: {detail}",
-      "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares, or an outcome surface with failure.",
+      "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares plus `authz.denied` and `scope.denied`, or an outcome surface with failure. A catalog machine needs this on every page that hosts it.",
       "no_fix": null
     },
     {
@@ -5684,8 +5684,8 @@
       "code": "ui.authz.raw_cell_fetch",
       "tier": "T2",
       "severity": "error",
-      "message": "a page reaches a Norn action or cell data outside a declared binding: {detail}",
-      "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call the action, MCP or object routes as a host operation.",
+      "message": "a page commits to the cell or reads cell data outside a declared binding: {detail}",
+      "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call a route the OpenAPI document marks `x-norn-commits`, or an object route, as a host operation.",
       "no_fix": null
     },
     {

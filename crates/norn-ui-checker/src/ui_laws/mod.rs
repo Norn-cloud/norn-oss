@@ -45,17 +45,20 @@ ui.authz.raw_cell_fetch(S, B, 'read') :- call(S, 'read', B), !data_binding(B).
 ui.action.unwired(S, P, 'placement') :- action_node(S, P), !placement(P).
 ui.action.unwired(S, B, 'binding') :- placement_binding(S, P, B), !action_binding(B).
 quiet(G, T) :- state_role(G, T, 'idle'), !held(G, T).
-surfaced(G, B) :- surface_any(G, B).
-surfaced(G, B) :- awaits_command(G, F, B), shell_surface('shell').
-surfaced(H, B) :- hosts(H, G), surface_any(G, B).
-shown(G, B, C) :- surface(G, B, C).
-shown(G, B, C) :- surface_all(G, B), refusal_code(B, C).
-shown(G, B, C) :- awaits_command(G, F, B), shell_code(C).
-shown(H, B, C) :- hosts(H, G), shown(G, B, C).
-unshown(G, B) :- awaits_command(G, F, B), refusal_code(B, C), !shown(G, B, C).
-covered(G, B) :- surfaced(G, B), !unshown(G, B).
+hosted(M) :- hosts(M, P).
+instance(M, P) :- hosts(M, P).
+instance(M, M) :- machine(M), !hosted(M).
+refuses(B, C) :- refusal_code(B, C).
+refuses(B, C) :- awaits_command(M, F, B), standard_refusal(C).
+surfaced(M, P, B) :- instance(M, P), surface_any(P, B).
+surfaced(M, P, B) :- instance(M, P), awaits_command(M, F, B), shell_surface('shell').
+shown(M, P, B, C) :- instance(M, P), surface(P, B, C).
+shown(M, P, B, C) :- instance(M, P), surface_all(P, B), refuses(B, C).
+shown(M, P, B, C) :- instance(M, P), awaits_command(M, F, B), shell_code(C).
+unshown(M, P, B) :- instance(M, P), awaits_command(M, F, B), refuses(B, C), !shown(M, P, B, C).
+covered(M, P, B) :- surfaced(M, P, B), !unshown(M, P, B).
 refused_edge(G, F, T, S) :- edge(G, E, F, T, S), refusal_event(G, E).
-ui.action.missing_refusal_surface(S, T, B) :- refused_edge(G, F, T, S), awaits_command(G, F, B), quiet(G, T), !covered(G, B).
+ui.action.missing_refusal_surface(S, T, B) :- refused_edge(M, F, T, S), awaits_command(M, F, B), quiet(M, T), instance(M, P), !covered(M, P, B).
 ui.claim.unconfirmed_consume(S, V, R) :- confirmation(S, V, R), too_weak(R, V).
 ui.claim.unconfirmed_consume(S, A, E) :- unconfirmed_effect(S, A, E).
 ui.copy.no_raw_ids(S, T, 'identifier') :- identifier_text(S, T).
@@ -202,8 +205,8 @@ fn message(code: &str, subject: &str, detail: &str) -> String {
         (UNMASKED_SECRET, _) => format!(
             "property `{subject}` is marked, so its value may arrive masked or withheld, but its renderer `{detail}` does not declare `handles: [\"masked\"]`"
         ),
-        (RAW_CELL_FETCH, "action-operation") => format!(
-            "operation `{subject}` calls a Norn action outside its action binding: declare an action binding and start `{{\"kind\": \"action\"}}`"
+        (RAW_CELL_FETCH, "commit-operation") => format!(
+            "operation `{subject}` commits to the cell outside a binding: declare an action binding and start `{{\"kind\": \"action\"}}`"
         ),
         (RAW_CELL_FETCH, "read-operation") => format!(
             "operation `{subject}` reads cell objects outside a data binding: declare a data binding and start `{{\"kind\": \"read\"}}`"
@@ -216,7 +219,7 @@ fn message(code: &str, subject: &str, detail: &str) -> String {
         }
         (UNWIRED, _) => format!("action placement names unknown action binding `{subject}`"),
         (MISSING_REFUSAL_SURFACE, _) => format!(
-            "a refusal of `{detail}` returns to idle state `{subject}`, where no surface on this page shows every refusal code it declares"
+            "a refusal of `{detail}` returns to idle state `{subject}`, where no surface on this page shows every refusal code it declares and the standard denials"
         ),
         (UNCONFIRMED_CONSUME, "none" | "click") => format!(
             "a `{subject}` action with `{detail}` confirmation: confirm and destructive actions need click confirmation; irreversible actions need typed confirmation"

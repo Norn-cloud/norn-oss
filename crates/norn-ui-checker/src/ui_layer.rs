@@ -55,13 +55,35 @@ const INVALID_PROP: &str = "widget.catalog.invalid_prop";
 /// Every code these laws can emit.
 pub const CODES: [&str; 2] = [DISMISSAL_REFUSED, NOTIFICATION_INTRUSIVE];
 
-/// Host operations that invoke a Norn action (`POST /v1/actions/{actionId}`, its scenario
-/// twin `POST /v1/scenarios/{scenarioId}/actions/{actionId}`, and `tools/call` over
-/// `POST /v1/mcp`). A page reaches an action only through its binding. This crate's tests
-/// tie the list to the checked-in `OpenAPI` document.
-pub const ACTION_OPERATIONS: [&str; 3] = ["call_action", "post_message", "scenario_action"];
+/// Host operations the `OpenAPI` document marks `x-norn-commits`. A page changes cell state
+/// only through an action binding. This crate's tests tie the list to that annotation.
+pub const COMMIT_OPERATIONS: [&str; 23] = [
+    "abort_definition_stage",
+    "admit_definition_stage",
+    "apply_cell_definitions",
+    "begin_definition_stage",
+    "call_action",
+    "decide",
+    "discard_scenario",
+    "fork_scenario",
+    "guard_prompt",
+    "guard_restore",
+    "import_iceberg",
+    "install_definition",
+    "install_definition_stage",
+    "load_dataset",
+    "post_message",
+    "propose_scenario",
+    "provision_cell",
+    "put_definition_stage_part",
+    "refresh_transform",
+    "retire_definition",
+    "reveal_object_property",
+    "scenario_action",
+    "start_run",
+];
 
-pub const CELL_READ_OPERATIONS: [&str; 13] = [
+pub const CELL_READ_OPERATIONS: [&str; 12] = [
     "export_objects",
     "get_object",
     "get_object_facets",
@@ -72,7 +94,6 @@ pub const CELL_READ_OPERATIONS: [&str; 13] = [
     "get_object_profile",
     "get_quarantined_objects",
     "query_objects",
-    "reveal_object_property",
     "scenario_object",
     "scenario_objects",
 ];
@@ -517,8 +538,8 @@ fn names(operations: &[&str], operation_id: &str) -> bool {
 }
 
 pub(crate) fn host_route(operation_id: &str) -> Option<&'static str> {
-    if names(&ACTION_OPERATIONS, operation_id) {
-        Some("action-operation")
+    if names(&COMMIT_OPERATIONS, operation_id) {
+        Some("commit-operation")
     } else if names(&CELL_READ_OPERATIONS, operation_id) {
         Some("read-operation")
     } else {
@@ -534,17 +555,15 @@ mod tests {
     #[rustfmt::skip]
     fn host_routes_are_every_openapi_commit_and_cell_read_route() {
         let document: Value = serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json")).expect("openapi");
-        let mut found = BTreeSet::new();
+        let (mut commits, mut reads) = (BTreeSet::new(), BTreeSet::new());
         for (path, operations) in document["paths"].as_object().expect("paths") {
             for operation in operations.as_object().expect("operations").values() {
-                let responses = operation["responses"].as_object().into_iter().flatten();
-                let commits = responses.filter(|(status, _)| status.starts_with('2')).map(|(_, body)| body.to_string()).any(|body| ["ActionReceipt", "PendingAction"].iter().any(|name| body.contains(&format!("/schemas/{name}\""))));
-                if commits || path == "/v1/mcp" || path.split('/').any(|segment| segment == "objects") {
-                    found.insert(operation["operationId"].as_str().expect("id").to_owned());
-                }
+                let id = operation["operationId"].as_str().expect("id").to_owned();
+                if operation["x-norn-commits"].as_bool().expect("x-norn-commits") { assert!(commits.insert(id)); }
+                else if path.split('/').any(|segment| segment == "objects") { assert!(reads.insert(id)); }
             }
         }
-        let expected: BTreeSet<String> = ACTION_OPERATIONS.iter().chain(&CELL_READ_OPERATIONS).map(|id| (*id).to_owned()).collect();
-        assert_eq!(found, expected);
+        assert_eq!(commits, COMMIT_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
+        assert_eq!(reads, CELL_READ_OPERATIONS.iter().map(|id| (*id).to_owned()).collect());
     }
 }

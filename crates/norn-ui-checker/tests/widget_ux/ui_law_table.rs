@@ -29,23 +29,24 @@ fn each_ui_law_refuses_its_witness_and_admits_the_clean_page() {
     let entry = r#"/payload/ux/catalog = [{"entryId":"money","label":{"en":"Money"},"trust":"contract_checked","renders":"number"DENSITY}]"#;
     let awaits = |operation: &str| page(&format!(r#"/payload/ux/pages/0/machine/states/1/awaits = {{"kind":"operation","operationId":"{operation}"}}"#));
     let subscribes = |bindings: &[&str]| bindings.iter().fold(String::new(), |edits, binding| edits + &format!(r#" ; /payload/ux/pages/0/machine/events/- = {{"eventId":"live-{binding}","source":{{"kind":"subscription","bindingId":"{binding}"}}}}"#));
-    let elsewhere = |page_index: usize| format!(r#"{REFUSED} ; /payload/ux/actionPlacements/- = {{"placementId":"approve-banner","bindingId":"approve","label":{{"en":"Approve"}},"location":"toolbar","order":2,"selectionInputMapping":{{}},"confirmation":{{"severity":"safe","strength":"none"}},"handlers":[{{"kind":"error_banner","codes":["denied"]}}]}} ; /payload/ux/pages/{page_index}/root/children/- = {{"nodeId":"approve-banner-node","component":{{"kind":"action","placementId":"approve-banner"}},"children":[]}}"#);
+    let placed = |pages: &[usize]| pages.iter().fold(r#"/payload/ux/actionPlacements/- = {"placementId":"approve-banner","bindingId":"approve","label":{"en":"Approve"},"location":"toolbar","order":2,"selectionInputMapping":{},"confirmation":{"severity":"safe","strength":"none"},"handlers":[{"kind":"error_banner","codes":["denied","authz.denied","scope.denied"]}]}"#.to_owned(), |edits, i| edits + &format!(r#" ; /payload/ux/pages/{i}/root/children/- = {{"nodeId":"approve-banner-node","component":{{"kind":"action","placementId":"approve-banner"}},"children":[]}}"#));
+    let elsewhere = |page_index: usize| format!("{REFUSED} ; {}", placed(&[page_index]));
+    let hosted = |banners: &[usize]| format!(r#"/payload/ux/catalog = [{{"entryId":"approver","label":{{"en":"Approver"}},"trust":"native"}}] ; /payload/ux/catalog/0/machine = @machine /payload/ux/pages/0/machine ; /payload/ux/pages/0/machine = - ; /payload/ux/catalog/0/machine/transitions/3/target = "browsing" ; /payload/ux/pages/0/root/children/- = {{"nodeId":"approver-0","component":{{"kind":"catalog","entry":{{"entryId":"approver"}}}},"children":[]}} ; /payload/ux/pages/1/root/children/- = {{"nodeId":"approver-1","component":{{"kind":"catalog","entry":{{"entryId":"approver"}}}},"children":[]}} ; {}"#, placed(banners));
     let banner = |codes: &str| format!(r#"{REFUSED} ; /payload/ux/forms/0/submit/handlers = [{{"kind":"error_banner","codes":{codes}}}]"#);
     for (code, found, refused) in [
         ("ui.ifc.unmasked_secret", ui_sdk_laws::handled(json!(["exact"]), json!([])), true),
         ("ui.ifc.unmasked_secret", ui_sdk_laws::handled(json!(["exact"]), json!(["masked"])), false),
-        ("ui.authz.raw_cell_fetch", awaits("callAction"), true),
-        ("ui.authz.raw_cell_fetch", awaits("scenarioAction"), true),
-        ("ui.authz.raw_cell_fetch", awaits("scenarioObjects"), true),
-        ("ui.authz.raw_cell_fetch", awaits("decideDecision"), false),
+        ("ui.authz.raw_cell_fetch", awaits("callAction"), true), ("ui.authz.raw_cell_fetch", awaits("scenarioAction"), true), ("ui.authz.raw_cell_fetch", awaits("scenarioObjects"), true),
+        ("ui.authz.raw_cell_fetch", awaits("decide"), true), ("ui.authz.raw_cell_fetch", awaits("startRun"), true), ("ui.authz.raw_cell_fetch", awaits("evaluateQuestion"), false),
         ("ui.action.unwired", page(r#"/payload/ux/actionPlacements/0/bindingId = "gone""#), true),
         ("ui.action.unwired", page(""), false),
         ("ui.action.missing_refusal_surface", page(REFUSED), true),
-        ("ui.action.missing_refusal_surface", page(&banner(r#"["denied"]"#)), false),
+        ("ui.action.missing_refusal_surface", page(&banner(r#"["authz.denied","scope.denied"]"#)), false), ("ui.action.missing_refusal_surface", page(&banner(r#"["other"]"#)), true),
+        ("ui.action.missing_refusal_surface", coded(&hosted(&[0]), &["denied"]), true), ("ui.action.missing_refusal_surface", coded(&hosted(&[0, 1]), &["denied"]), false),
         ("ui.action.missing_refusal_surface", coded(&elsewhere(1), &["denied"]), true),
         ("ui.action.missing_refusal_surface", coded(&elsewhere(0), &["denied"]), false),
         ("ui.action.missing_refusal_surface", coded(&banner(r#"["other"]"#), &["denied"]), true),
-        ("ui.action.missing_refusal_surface", coded(&banner(r#"["denied"]"#), &["denied"]), false),
+        ("ui.action.missing_refusal_surface", coded(&banner(r#"["denied","authz.denied","scope.denied"]"#), &["denied"]), false),
         ("ui.claim.unconfirmed_consume", page(r#"/payload/ux/forms/0/submit/confirmation = {"severity":"irreversible","strength":"click"}"#), true),
         ("ui.claim.unconfirmed_consume", page(""), false),
         ("ui.copy.no_raw_ids", page(r#"/payload/ux/fields/1/label = {"en":"order_status"}"#), true),

@@ -2833,7 +2833,7 @@
   },
   {
     "code": "ui.action.missing_refusal_surface",
-    "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares, or an outcome surface with failure."
+    "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares plus `authz.denied` and `scope.denied`, or an outcome surface with failure. A catalog machine needs this on every page that hosts it."
   },
   {
     "code": "ui.action.unwired",
@@ -2841,7 +2841,7 @@
   },
   {
     "code": "ui.authz.raw_cell_fetch",
-    "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call the action, MCP or object routes as a host operation."
+    "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call a route the OpenAPI document marks `x-norn-commits`, or an object route, as a host operation."
   },
   {
     "code": "ui.chrome.nested_cards",

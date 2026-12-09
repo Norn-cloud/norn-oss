@@ -1,6 +1,6 @@
 {
   "code": "ui.authz.raw_cell_fetch",
-  "message": "a page reaches a Norn action or cell data outside a declared binding: {detail}",
+  "message": "a page commits to the cell or reads cell data outside a declared binding: {detail}",
   "severity": "error",
   "since": "0.2.0",
   "tier": "T2"

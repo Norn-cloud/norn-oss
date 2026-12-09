@@ -29,6 +29,8 @@ fn shows_failure(states: &[WidgetOutcomeState]) -> bool {
     states.contains(&WidgetOutcomeState::Failure)
 }
 
+const STANDARD_REFUSALS: [&str; 2] = ["authz.denied", "scope.denied"];
+
 const TOO_WEAK: [(&str, &str); 4] = [
     ("none", "confirm"),
     ("none", "destructive"),
@@ -39,6 +41,9 @@ const TOO_WEAK: [(&str, &str); 4] = [
 pub(super) fn collect(ux: &WidgetUx, facts: &mut LawFacts) {
     for (weak, severity) in TOO_WEAK {
         facts.add("too_weak", [weak, severity]);
+    }
+    for code in STANDARD_REFUSALS {
+        facts.add("standard_refusal", [code]);
     }
     for state in LIST_STATES {
         facts.add("list_state_kind", [list_state(state)]);
@@ -402,6 +407,7 @@ fn call(base: &str, site: &str, call: &WidgetMachineCall, facts: &mut LawFacts) 
 
 fn machine(base: &str, machine: &WidgetMachine, facts: &mut LawFacts) {
     let at = format!("{base}/machine");
+    facts.add("machine", [base]);
     for (index, state) in machine.states.iter().enumerate() {
         let role = match state.role {
             WidgetStateRole::Idle => "idle",

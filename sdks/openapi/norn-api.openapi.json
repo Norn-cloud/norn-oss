@@ -102,7 +102,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/actions/{actionId}": {
@@ -278,7 +279,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/cell/definitions:apply": {
@@ -497,7 +499,8 @@
               "refusal": "expectedVersion is required: the plan's baseVersion"
             }
           ]
-        }
+        },
+        "x-norn-commits": true
       }
     },
     "/v1/cell/definitions:plan": {
@@ -705,7 +708,8 @@
               "refusal": "approvals must be an array of { kind, id, payload, expectedVersion, signoff }"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/cell:provision": {
@@ -842,7 +846,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/datasets/{type}/rows/{row}:lineage": {
@@ -939,7 +944,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/datasets/{type}:iceberg": {
@@ -1044,7 +1050,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/datasets:import-iceberg": {
@@ -1151,7 +1158,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/datasets:load": {
@@ -1268,7 +1276,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/decisions": {
@@ -1383,7 +1392,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/decisions/{id}:decide": {
@@ -1519,7 +1529,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/decisions:requested": {
@@ -1605,7 +1616,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/definitions": {
@@ -1714,6 +1726,7 @@
             "hostToken": []
           }
         ],
+        "x-norn-commits": false,
         "x-norn-tool": {
           "name": "norn_catalog",
           "title": "Describe the workspace",
@@ -1863,7 +1876,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/definitions/{id}:retire": {
@@ -1988,7 +2002,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:admit": {
@@ -2146,7 +2161,8 @@
               "encoding": "value"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/definitions:install": {
@@ -2262,7 +2278,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:list": {
@@ -2435,7 +2452,8 @@
               "in": "query"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/definitions:stage": {
@@ -2541,7 +2559,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:stage/{stageId}": {
@@ -2636,7 +2655,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/definitions:stage/{stageId}/parts/{index}": {
@@ -2792,7 +2812,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:stage/{stageId}:abort": {
@@ -2897,7 +2918,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:stage/{stageId}:admit": {
@@ -3032,7 +3054,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/definitions:stage/{stageId}:install": {
@@ -3177,7 +3200,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/entities:resolve": {
@@ -3283,7 +3307,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/guard/{id}:restore": {
@@ -3391,7 +3416,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/guard:prompt": {
@@ -3488,7 +3514,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/inbox": {
@@ -3594,7 +3621,8 @@
           "view": "inbox",
           "offered": "always",
           "arguments": []
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/intelligence/{compiler}": {
@@ -3709,7 +3737,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/mcp": {
@@ -3809,7 +3838,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/mining:discover": {
@@ -3915,7 +3945,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}": {
@@ -4210,7 +4241,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}/{id}": {
@@ -4336,6 +4368,7 @@
             "hostToken": []
           }
         ],
+        "x-norn-commits": false,
         "x-norn-tool": {
           "name": "norn_get_object",
           "title": "Read a record",
@@ -4537,7 +4570,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}/{id}/history": {
@@ -4678,7 +4712,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}/{id}/lineage": {
@@ -4853,7 +4888,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}/{id}/links": {
@@ -5101,7 +5137,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}/{id}/reveal": {
@@ -5226,7 +5263,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/objects/{type}:export": {
@@ -5337,7 +5375,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}:facets": {
@@ -5462,7 +5501,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}:profile": {
@@ -5586,7 +5626,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/objects/{type}:quarantined": {
@@ -5733,7 +5774,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/optimize": {
@@ -5945,7 +5987,8 @@
               "encoding": "object"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/questions/{question}/answer": {
@@ -6090,7 +6133,8 @@
               "in": "path"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/questions/{question}/trace": {
@@ -6245,6 +6289,7 @@
             "hostToken": []
           }
         ],
+        "x-norn-commits": false,
         "x-norn-tool": {
           "name": "norn_trace_answer",
           "title": "Trace an answer to its source",
@@ -6369,6 +6414,7 @@
             "hostToken": []
           }
         ],
+        "x-norn-commits": false,
         "x-norn-tool": {
           "name": "norn_question_catalog",
           "title": "What can be asked",
@@ -6554,7 +6600,8 @@
               "encoding": "object"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/questions:evaluate": {
@@ -6713,7 +6760,8 @@
               "encoding": "value"
             }
           ]
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/questions:metrics": {
@@ -6797,7 +6845,8 @@
           },
           "offered": "withQuestions",
           "arguments": []
-        }
+        },
+        "x-norn-commits": false
       }
     },
     "/v1/questions:trace": {
@@ -6904,6 +6953,7 @@
             "hostToken": []
           }
         ],
+        "x-norn-commits": false,
         "x-norn-tool": {
           "name": "norn_trace_evaluated",
           "title": "Trace a new question's answer",
@@ -7079,7 +7129,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/runs/{id}": {
@@ -7175,7 +7226,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios": {
@@ -7241,7 +7293,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}": {
@@ -7326,7 +7379,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}/actions": {
@@ -7439,7 +7493,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}/actions/{actionId}": {
@@ -7604,7 +7659,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/scenarios/{scenarioId}/objects/{type}": {
@@ -7769,7 +7825,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}/objects/{type}/{id}": {
@@ -7892,7 +7949,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}/questions/{question}/answer": {
@@ -8019,7 +8077,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}:diff": {
@@ -8135,7 +8194,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/scenarios/{scenarioId}:discard": {
@@ -8220,7 +8280,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/scenarios/{scenarioId}:propose": {
@@ -8305,7 +8366,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/scenarios:fork": {
@@ -8421,7 +8483,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/science/{op}": {
@@ -8536,7 +8599,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transforms/{transform}/plan": {
@@ -8632,7 +8696,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transforms/{transform}/rows": {
@@ -8779,7 +8844,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transforms/{transform}/rows/{row}/lineage": {
@@ -8894,7 +8960,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transforms/{transform}:refresh": {
@@ -9010,7 +9077,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": true
       }
     },
     "/v1/transforms:compile": {
@@ -9107,7 +9175,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transparency/checkpoint": {
@@ -9184,7 +9253,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transparency/consistency": {
@@ -9282,7 +9352,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     },
     "/v1/transparency/inclusion": {
@@ -9390,7 +9461,8 @@
           {
             "hostToken": []
           }
-        ]
+        ],
+        "x-norn-commits": false
       }
     }
   },

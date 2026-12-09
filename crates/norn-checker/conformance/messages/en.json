@@ -2127,7 +2127,7 @@
       "message": "an action node or placement is not wired to a declared action binding: {$detail}"
     },
     "ui.authz.raw_cell_fetch": {
-      "message": "a page reaches a Norn action or cell data outside a declared binding: {$detail}"
+      "message": "a page commits to the cell or reads cell data outside a declared binding: {$detail}"
     },
     "ui.chrome.nested_cards": {
       "message": "a container nests inside a container of its kind beyond the one allowed well: {$detail}"

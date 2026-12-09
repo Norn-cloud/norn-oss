@@ -290,6 +290,7 @@ impl Workspace<'_> {
                 | "markdown-ratchet"
                 | "route-table-invalid"
                 | "route-authz-invalid"
+                | "route-effect-invalid"
                 | "route-public-unapproved"
                 | "route-dispatch-uncovered"
                 | "datalog-crate-cycle"
