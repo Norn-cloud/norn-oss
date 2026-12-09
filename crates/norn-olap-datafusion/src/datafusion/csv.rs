@@ -277,7 +277,7 @@ mod tests {
                 refusal(&mut reader, &meter(bytes, Duration::from_secs(60))),
                 code
             );
-            assert!(read.load(Ordering::SeqCst) <= usize::saturating_add(bound, 8192));
+            assert!(read.load(Ordering::SeqCst) <= u64::saturating_add(bound, 8192));
         }
         let mut quoted = vec![b'"'];
         quoted.extend(std::iter::repeat_n(b'\n', 200_000));
