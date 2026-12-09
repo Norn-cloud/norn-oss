@@ -165,7 +165,8 @@ impl AdmittedCore {
         &self.params
     }
 
-    pub(crate) const fn read_types(&self) -> &BTreeMap<ReadPath, CoreType> {
+    #[must_use]
+    pub const fn read_types(&self) -> &BTreeMap<ReadPath, CoreType> {
         &self.reads
     }
 

@@ -65,6 +65,7 @@ proptest = "1.11.0"
 sha2 = "0.10.9"
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 norn-core = { path = "../norn-core" }
+norn-cell-wasm = { path = "../norn-cell-wasm" }
 norn-testkit = { path = "../norn-testkit" }
 # This crate's own tests use the fault-injecting engine.
 norn-cell = { path = ".", features = ["fault-injection", "counters"] }

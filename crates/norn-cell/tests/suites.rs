@@ -123,6 +123,10 @@ mod synchronous_action;
 #[path = "v2_blind_cashier.rs"]
 mod v2_blind_cashier;
 #[cfg(feature = "native")]
+#[allow(clippy::expect_used, reason = "integration test fixtures")]
+#[path = "v2_local_cell.rs"]
+mod v2_local_cell;
+#[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;
 #[path = "wave3_runtime.rs"]

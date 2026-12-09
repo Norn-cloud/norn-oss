@@ -6,7 +6,8 @@
  * browser preflight is optimistic; the server cell decides and its receipt is final.
  */
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
-import type { ActionHookState, ActionRef, Refusal, RunProof, SubmitResult } from "../v2/hooks.ts"
+import type { ActionHookState, ActionRef, Refusal, RunProof, Settlement, SubmitResult } from "../v2/hooks.ts"
+import type { LocalCell, LocalPreflight } from "./local-cell.ts"
 
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
@@ -203,18 +204,30 @@ const unchecked = (code: string, message: string): Refusal => ({
   explanation: message,
 })
 
-const blocked = <In, Out, Id extends string>(refusal: Refusal): ActionHookState<In, Out, Id> => ({
+const blocked = <In, Out, Id extends string>(refusal: Refusal, local: LocalPreflight | null = null): ActionHookState<In, Out, Id> => ({
   canRun: false,
   refusal,
   proof: null,
   submit: null,
-  maskedFields: [],
-  revealPrompt: null,
+  maskedFields: local?.maskedFields ?? [],
+  revealPrompt: local?.revealPrompt ?? null,
   optimisticPreview: null,
+  settlement: null,
 })
 
+export interface ClientOptions {
+  readonly local?: LocalCell
+  readonly nextTurn?: () => string
+}
+
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, item: unknown) =>
+    typeof item === "object" && item !== null && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item,
+  )
+
 /** A headless client over `transport`. */
-export function createNornClient(transport: NornTransport): NornClient {
+export function createNornClient(transport: NornTransport, options: ClientOptions = {}): NornClient {
+  const nextTurn = options.nextTurn ?? (() => crypto.randomUUID())
   const actions = new Map<string, unknown>()
   const objects = new Map<string, unknown>()
   const listeners = new Set<() => void>()
@@ -225,11 +238,20 @@ export function createNornClient(transport: NornTransport): NornClient {
     actions.has(action.actionId)
       ? mint<ActionHookState<In, Out, Id>>(actions.get(action.actionId))
       : blocked(unchecked("norn.preflight.pending", `${action.actionId} has not been checked yet`))
+  const settle = <Id extends string, In, Out>(actionId: Id, state: ActionHookState<In, Out, Id>, settlement: Settlement<Out>): void => {
+    actions.set(actionId, { ...state, settlement })
+    notify()
+  }
   const check = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => {
     const body = action.encode(call)
-    const verdict = body.ok
-      ? await transport.preflight(action.actionId, body.value)
-      : { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
+    const idempotencyKey = nextTurn()
+    const local = body.ok && options.local ? options.local.preflight({ ...mint<{ actionId: string; ids: Record<string, string>; input: Record<string, unknown> }>(body.value), idempotencyKey }) : null
+    const verdict = !body.ok
+      ? { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
+      : local
+        ? local.canRun ? { ok: true as const } : { ok: false as const, refusal: local.refusal ?? unchecked("norn.preflight.refused", `${action.actionId} was refused`) }
+        : await transport.preflight(action.actionId, body.value)
+    const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
     const state: ActionHookState<In, Out, Id> = verdict.ok
       ? {
           canRun: true,
@@ -238,13 +260,24 @@ export function createNornClient(transport: NornTransport): NornClient {
           submit: async (input) => {
             const encoded = action.encode(input)
             if (!encoded.ok) return { ok: false, refusal: unchecked("norn.input.invalid", `${encoded.pointer} must be ${encoded.expected}`) }
-            return mint<SubmitResult<Out>>(await transport.submit(action.actionId, encoded.value))
+            const sent = JSON.stringify(encoded.value) === JSON.stringify(body.value) ? idempotencyKey : nextTurn()
+            settle(action.actionId, state, { status: "pending", idempotencyKey: sent })
+            const result = mint<SubmitResult<Out>>(await transport.submit(action.actionId, { ...mint<object>(encoded.value), idempotencyKey: sent }))
+            settle(
+              action.actionId,
+              state,
+              result.ok
+                ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && sent === idempotencyKey ? canonical(preview.output) === canonical(result.output) : null }
+                : { status: "refused", refusal: result.refusal },
+            )
+            return result
           },
-          maskedFields: [],
-          revealPrompt: null,
-          optimisticPreview: null,
+          maskedFields: local?.maskedFields ?? [],
+          revealPrompt: local?.revealPrompt ?? null,
+          optimisticPreview: preview,
+          settlement: null,
         }
-      : blocked(verdict.refusal)
+      : blocked(verdict.refusal, local)
     actions.set(action.actionId, state)
     notify()
     return state
@@ -283,3 +316,6 @@ export function createNornClient(transport: NornTransport): NornClient {
 }
 
 export type { CalendarDate, Decimal, ObjectId }
+export { wasmLocalCell } from "./local-cell.ts"
+export type { CellWasm, Explanation, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
+export type { Settlement } from "../v2/hooks.ts"

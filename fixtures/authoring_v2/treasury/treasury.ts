@@ -86,3 +86,15 @@ export const cashConservation = Norn.law(treasury, {
   on: CashCount,
   invariant: (count) => E.eq(E.add(count.shift.drawer.expected_balance, count.variance), count.counted),
 })
+
+export const ShiftNotOpen = Norn.refusal(treasury, { code: "shift_not_open", status: "conflict" })
+
+export const startCount = Norn.action(treasury, {
+  id: "start_count",
+  consumes: { shift: CashShift },
+  refusal: [ShiftNotOpen],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(E.ne(ctx.shift.status, "open"), ShiftNotOpen)],
+    write: { shift: { status: "counting" } },
+  }),
+})

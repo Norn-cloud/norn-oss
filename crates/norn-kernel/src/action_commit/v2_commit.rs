@@ -11,16 +11,18 @@
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_ir::RuntimeValue;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::claims::{ClaimDelta, ClaimRefusal};
 use norn_ir::v2::core::ReadPath;
 use norn_ir::v2::label::{IfcSummary, LabelSet};
 
 use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey};
+use crate::refusal::{Refusable, Refusal, RefusalCategory, RefusalReason};
 
 use super::types::ActionCallRecord;
 use super::v2_claims::{ClaimFence, ClaimRead, claim_delta_digest, verify_claim_delta};
-use super::v2_labels::{ClearedLabels, HostSnapshot, LabelRefusal, clear};
+use super::v2_labels::{ClearanceStage, ClearedLabels, HostSnapshot, LabelRefusal, clear};
 use super::v2_lcwa::{
     KleeneVal, LawAdmission, SliceCoverage, UnknownPolicy, admit_write_law, eval_exists_slice,
     eval_forall_slice, evaluate_slice_closure,
@@ -215,6 +217,145 @@ pub fn check_v2_commit<H: CellHost + ?Sized>(
         labels: checks.labels,
         fences: checks.fences,
     })
+}
+
+impl<E> Refusable for V2Stop<E> {
+    fn refusal(&self) -> Refusal {
+        let (code, category, message) = match self {
+            Self::Unwired | Self::Host(_) => ("commit.v2.unwired", RefusalCategory::Internal, ""),
+            Self::Replayed(_) => (
+                "commit.v2.replayed",
+                RefusalCategory::Conflict,
+                "this exact call is already committed",
+            ),
+            Self::ReplayMismatch => (
+                "commit.v2.replay_mismatch",
+                RefusalCategory::Conflict,
+                "another call is already committed under this turn",
+            ),
+            Self::DeltaDigestUnbound => (
+                "commit.v2.delta_unbound",
+                RefusalCategory::Invalid,
+                "the call does not bind its claim delta",
+            ),
+            Self::Unauthorized(_) => (
+                "authz.denied",
+                RefusalCategory::Permission,
+                "you may not run this action",
+            ),
+            Self::Labels(refusal) => return label_refusal(refusal),
+            Self::Claims(refusal) => return claim_refusal(refusal),
+            Self::Law { law, admission } => return law_refusal(law, *admission),
+            Self::StaleRead { .. } => (
+                "commit.stale_read",
+                RefusalCategory::Conflict,
+                "a row it read changed; read it again",
+            ),
+        };
+        Refusal {
+            retryable: matches!(self, Self::StaleRead { .. }),
+            ..Refusal::new(code, category, message)
+        }
+    }
+}
+
+fn reason(
+    law: &str,
+    subject: impl Into<String>,
+    values: impl IntoIterator<Item = (&'static str, String)>,
+) -> RefusalReason {
+    let values = values
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), RuntimeValue::String(value)))
+        .collect();
+    RefusalReason {
+        law: law.to_owned(),
+        subject: subject.into(),
+        values,
+        pin: None,
+    }
+}
+
+fn label_refusal<E>(refusal: &LabelRefusal<E>) -> Refusal {
+    let (code, category, message) = match refusal {
+        LabelRefusal::Uncleared { .. } => (
+            "ifc.uncleared",
+            RefusalCategory::Permission,
+            "the result depends on data above your clearance",
+        ),
+        LabelRefusal::MissingSink { .. } | LabelRefusal::LocalOnlyStripped { .. } => (
+            "ifc.invalid",
+            RefusalCategory::Invalid,
+            "the action's labels are not declared",
+        ),
+        LabelRefusal::Host(_)
+        | LabelRefusal::LineageUnavailable { .. }
+        | LabelRefusal::UnknownMarking { .. } => ("ifc.lineage", RefusalCategory::Internal, ""),
+    };
+    let stage = match refusal {
+        LabelRefusal::Uncleared { stage, .. } => Some(match stage {
+            ClearanceStage::CommitPc => "commit-pc",
+            ClearanceStage::WriteSetPc => "write-set-pc",
+            ClearanceStage::Write => "write",
+            ClearanceStage::Declassify => "declassify",
+        }),
+        LabelRefusal::Host(_)
+        | LabelRefusal::LineageUnavailable { .. }
+        | LabelRefusal::UnknownMarking { .. }
+        | LabelRefusal::MissingSink { .. }
+        | LabelRefusal::LocalOnlyStripped { .. } => None,
+    };
+    Refusal {
+        reason: stage.map(|stage| {
+            reason(
+                "norn.ifc.clearance",
+                "action",
+                [("stage", stage.to_owned())],
+            )
+        }),
+        ..Refusal::new(code, category, message)
+    }
+}
+
+fn claim_refusal(refusal: &ClaimRefusal) -> Refusal {
+    let (code, claim, message) = match refusal {
+        ClaimRefusal::AlreadyConsumed { claim } => {
+            ("claims.already_consumed", claim, "it was already consumed")
+        }
+        ClaimRefusal::Missing { claim } => ("claims.missing", claim, "it does not exist"),
+        ClaimRefusal::AlreadyProduced { claim } => {
+            ("claims.already_produced", claim, "it already exists")
+        }
+        ClaimRefusal::PinnedElsewhere { claim } => {
+            ("claims.pinned_elsewhere", claim, "another action holds it")
+        }
+    };
+    let subject = format!("{}/{}", claim.object_type.as_str(), claim.object_id);
+    Refusal {
+        reason: Some(reason("norn.claims.affine", subject.clone(), [])),
+        ..Refusal::new(
+            code,
+            RefusalCategory::Conflict,
+            format!("{subject}: {message}"),
+        )
+    }
+}
+
+fn law_refusal(law: &str, admission: LawAdmission) -> Refusal {
+    let (code, unknown) = match admission {
+        LawAdmission::Admit | LawAdmission::Violated => ("law.violated", None),
+        LawAdmission::EvidenceMissing(unknown) => ("law.evidence_missing", Some(unknown)),
+        LawAdmission::NeedsApproval(unknown) => ("law.needs_approval", Some(unknown)),
+    };
+    let values = unknown.map(|unknown| ("unknown", format!("{unknown:?}")));
+    Refusal {
+        reason: Some(reason(law, "action", values)),
+        ..Refusal::new(
+            code,
+            RefusalCategory::Precondition,
+            format!("the write law {law} does not admit the commit"),
+        )
+    }
 }
 
 #[cfg(test)]

@@ -7,5 +7,5 @@ allowed_norn = [
   "norn-projections",
   "norn-ir",
 ]
-dev_only_norn = ["norn-core"]
+dev_only_norn = ["norn-core", "norn-cell-wasm"]
 third_party = []

@@ -1,0 +1,31 @@
+[package]
+name = "norn-cell-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "browser local cell: optimistic v2 preflight over a pinned snapshot, never a receipt (ring 1)"
+autotests = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+norn-authz = { path = "../norn-authz" }
+norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
+norn-expr = { path = "../norn-expr" }
+norn-ir = { path = "../norn-ir" }
+norn-kernel = { path = "../norn-kernel" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.129"
+
+[[test]]
+name = "parity"
+path = "tests/parity.rs"
+
+[lints]
+workspace = true
