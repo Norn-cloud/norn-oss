@@ -147,9 +147,7 @@ impl QuantityDecl {
         if let (Some(template), []) = (&self.template, shape.as_slice()) {
             return Ok(Some(template));
         }
-        if self.template.is_none()
-            && self.parameters.is_empty()
-            && shape == ["binding", "property"]
+        if self.template.is_none() && self.parameters.is_empty() && shape == ["binding", "property"]
         {
             return Ok(None);
         }
@@ -448,9 +446,9 @@ impl Admitted<'_> {
             summary.implicit_reads.extend(part.implicit_reads);
             summary.declassify.extend(part.declassify);
         }
-        let constraints = self
-            .clauses
-            .constraint_labels(catalog, view.policy, &view.types, written);
+        let constraints =
+            self.clauses
+                .constraint_labels(catalog, view.policy, &view.types, written);
         commit.extend(constraints.iter().cloned());
         write_set.extend(constraints);
         summary.commit_pc = LabelExpr::Join { parts: commit };

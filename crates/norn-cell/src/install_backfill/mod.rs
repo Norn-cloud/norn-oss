@@ -305,7 +305,9 @@ fn run_install_and_backfill_tx<S: SqlEngine>(
         &preflight.migration.candidate_catalog,
         true,
     )?;
-    cell.store.law_checked.set(checked.saturating_add(v2_checked));
+    cell.store
+        .law_checked
+        .set(checked.saturating_add(v2_checked));
     Ok((installed, tx_host.committed_receipts))
 }
 
