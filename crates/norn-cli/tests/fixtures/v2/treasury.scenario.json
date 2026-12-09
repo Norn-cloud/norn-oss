@@ -66,7 +66,7 @@
       "actor": {
         "userId": "o1",
         "roles": [
-          "owner"
+          "cashier"
         ]
       },
       "expect": {
@@ -156,7 +156,7 @@
       "actor": {
         "userId": "o1",
         "roles": [
-          "owner"
+          "cashier"
         ]
       },
       "expect": {
@@ -176,7 +176,7 @@
       "actor": {
         "userId": "s2",
         "roles": [
-          "owner",
+          "cashier",
           "supervisor"
         ]
       },
@@ -189,7 +189,7 @@
       "actor": {
         "userId": "o1",
         "roles": [
-          "owner"
+          "cashier"
         ]
       },
       "expect": {

@@ -167,15 +167,25 @@ impl PolicySnapshot {
                 .is_some_and(|(_, receipt)| receipt == digest)
     }
 
-    /// Whether `actor` holds a role a governed action's permit rule names:
-    /// a domain role an installed access policy grants also reads the
-    /// definitions its actions run under.
+    /// Whether `actor` satisfies every role condition of some governed
+    /// action's permit rule: a domain role an installed access policy grants
+    /// also reads the definitions its actions run under.
     pub(super) fn grants_domain_role(&self, actor: &LocalActor) -> bool {
         !self.fail_closed
             && self.rules.governed.values().flatten().any(|rule| {
-                rule.all_of.iter().any(|condition| {
-                    matches!(condition, AccessCondition::Role(role) if actor.has_any_owned(&role.any_of))
-                })
+                let mut roles = rule
+                    .all_of
+                    .iter()
+                    .filter_map(|condition| match condition {
+                        AccessCondition::Role(role) => Some(role),
+                        AccessCondition::Marking(_)
+                        | AccessCondition::Rel(_)
+                        | AccessCondition::Context(_)
+                        | AccessCondition::Resource(_)
+                        | AccessCondition::Entitlement(_) => None,
+                    })
+                    .peekable();
+                roles.peek().is_some() && roles.all(|role| actor.has_any_owned(&role.any_of))
             })
     }
 

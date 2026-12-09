@@ -2,54 +2,63 @@
 //! its declaration in the `norn.v2/1.0.0` extension instead of a v1 effect.
 //!
 //! The turn binds every declared object (by id, or through a declared slice
-//! link), records the call bound to its claim-delta digest, replays an exact
-//! retry, and clears the caller's labels through [`check_v2_commit`] before
-//! any guard or write is evaluated. A guard that holds refuses under its own
-//! declared code and payload. The writes, produced links and consumed-claim
-//! markers are then checked against every write law over the post-state and
-//! committed through [`CellHost::commit_v2`], holding the claim fences in the
-//! commit's own compare-and-swap.
+//! link), authorizing each row for the caller as it is loaded, so neither
+//! existence, link targets nor claim state answer an unauthorized caller.
+//! It records the call bound to its claim-delta digest, replays an exact
+//! retry, and clears the caller's labels through [`check_v2_commit`] (with
+//! every governing law read and every claimed key's liveness in `commit_pc`)
+//! and every refusal guard and payload against a public sink before any
+//! guard, contradicted link id or claim conflict can answer. A guard that
+//! holds refuses under its own declared code and payload. Every written or
+//! produced row's post-state is authorized and checked against its
+//! lifecycle; the writes, produced links and consumed-claim markers are then
+//! checked against every write law over the post-state and committed through
+//! [`CellHost::commit_v2`], fencing every read row and link set and holding
+//! the claim fences in the commit's own compare-and-swap.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_core::{Abs, CoreEnv, Value};
-use norn_ir::v2::claims::{BindingMode, ClaimDelta, ClaimRef};
+use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{
-    JsonValue, MarkingId, PropertyId, RefusalReason, RuntimeValue, SliceKey, TransitionId,
-};
+use norn_ir::{JsonValue, MarkingId, PropertyId, RefusalReason, RuntimeValue, TransitionId};
 
 use crate::cell_host::{
     CellCommit, CellHost, CommitError, FactKey, FactMutation, FactState, FactWrite, JsonObject,
-    LinkKey, LinkMutation, LinkWrite,
 };
-use crate::decision_commit::{DecisionRefusal, FactEvent};
+use crate::decision_commit::{DecisionRefusal, FactEvent, TypeCatalog};
 use crate::refusal::{Refusal, RefusalCategory};
 
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution,
     ActionCallRecord, ActionDenial, ActionOutcome, ActionRefusal, ClaimBinding,
 };
-use super::v2_claims::{ClaimRead, ClaimSnapshotState, bind_claims, claim_delta_digest};
+use super::v2_claims::claim_delta_digest;
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
+use super::v2_labels::{HostSnapshot, clear};
 
 #[path = "v2_rules.rs"]
 mod rules;
 
+#[path = "v2_bind.rs"]
+mod bind;
+
+#[path = "v2_lineage.rs"]
+mod lineage;
+
+use bind::{Gate, bind, claim_key, claims, produced_links, state};
 use rules::{
-    ActionDecl, ActionExt, RefusalDecl, Rule, View, admit, core, decode, evaluate_pure, runtime,
-    summarize,
+    ActionDecl, ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, core, decode,
+    evaluate_pure, liveness_path, runtime, summarize,
 };
 pub use rules::{V2Lifecycle, V2Policy, V2Transition};
 
 /// The extension slot a v2 declaration lives in.
 pub const V2_EXTENSION: &str = "norn.v2/1.0.0";
 const FUEL_BUDGET: u64 = 10_000;
-const CLAIM_PREFIX: &str = "norn.claim/";
-const MAX_LINK_KEY_BYTES: u64 = 4_096;
 
 /// Whether `call` declares a v2 action.
 #[must_use]
@@ -81,6 +90,7 @@ type Refused<X> = ActionRefusal<X>;
 /// The first refusal of the pipeline the module documents.
 pub(super) fn commit_v2_action<H>(
     host: &mut H,
+    catalog: &TypeCatalog<'_>,
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
 ) -> Result<ActionOutcome, Refused<H::Error>>
@@ -101,8 +111,10 @@ where
     let decl = &ext.action;
     let (ids, input) = split_input(call)?;
     let inputs = inputs(decl, &input)?;
-    let bound = bind(&*host, decl, &ids)?;
-    let catalog = LabelCatalog::new(&policy.markings);
+    let log = LinkLog::default();
+    let gate = Gate::new(call, authorizer, decl);
+    let (bound, contradicted) = bind(&*host, &gate, (decl, &ids), &log)?;
+    let labels = LabelCatalog::new(&policy.markings);
     let aliases = bound
         .iter()
         .filter(|row| row.mode != BindingMode::Produce)
@@ -161,6 +173,18 @@ where
         authorize(&record).map_err(denied)?;
         return Ok(outcome);
     }
+    let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
+    let writers: BTreeMap<&str, usize> = decl
+        .writes
+        .iter()
+        .enumerate()
+        .map(|(at, write)| (write.binding.as_str(), at))
+        .collect();
+    let written: Vec<&Bound> = bound
+        .iter()
+        .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
+        .collect();
+    let link_writes = produced_links(&*host, policy, &bound)?;
     let view = View {
         host: &*host,
         policy,
@@ -175,24 +199,54 @@ where
             .collect(),
         pending: BTreeMap::new(),
         links: &[],
+        log: &log,
     };
+    let produced = View {
+        host: &*host,
+        policy,
+        aliases: bound
+            .iter()
+            .map(|row| (row.name.as_str(), &row.key))
+            .collect(),
+        types: view.types.clone(),
+        pending: BTreeMap::new(),
+        links: &link_writes,
+        log: &log,
+    };
+    let governing = produced.governing_paths(written.iter().copied())?;
+    let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()
         .chain(guards.iter().flat_map(|(_, rule, payload)| {
             std::iter::once(rule).chain(payload.iter().map(|(_, rule)| rule))
         }));
-    let (rows, links) = view.snapshot(rules)?;
-    let summary = summarize(call, decl, policy, &catalog, &view, &writes, &guards);
+    view.snapshot(rules.flat_map(|rule| rule.reads.keys()), &mut snapshot)?;
+    produced.snapshot(governing.iter(), &mut snapshot)?;
+    for row in bound.iter().filter(|row| row.state.exists()) {
+        snapshot.0.insert(
+            liveness_path(&row.name),
+            (row.key.clone(), row.state.version),
+        );
+    }
+    let summaries = summarize(
+        call,
+        decl,
+        &labels,
+        &view,
+        &writes,
+        &guards,
+        (&governing, &snapshot, &delta, &bound),
+    );
     let sinks = decl
         .writes
         .iter()
         .filter_map(|write| {
             let object_type = view.types.get(write.binding.as_str())?;
-            let label = policy.label(&catalog, object_type, write.property.as_str());
+            let label = policy.label(&labels, object_type, write.property.as_str());
             Some((((*object_type).clone(), write.property.clone()), label))
         })
         .collect();
-    let clearance = clearance(call, authorizer, &catalog, policy)?;
+    let clearance = clearance(call, authorizer, &labels, policy)?;
     let now_ms = call.turn.now.as_millis();
     let plan = |laws: &[WriteLaw]| -> Result<V2Admitted, Refused<H::Error>> {
         check_v2_commit(&V2CommitPlan {
@@ -200,12 +254,12 @@ where
             recorded: None,
             record: &record,
             authorize: &authorize,
-            summary: &summary,
-            catalog: &catalog,
+            summary: &summaries.main,
+            catalog: &labels,
             clearance: &clearance,
             sinks: &sinks,
-            rows: &rows,
-            links: &links,
+            rows: &snapshot.0,
+            links: &snapshot.1,
             delta: &delta,
             claim_reads: &claim_reads,
             laws,
@@ -214,6 +268,22 @@ where
         .map_err(stopped)
     };
     plan(&[])?;
+    let at = HostSnapshot {
+        host: &*host,
+        rows: &snapshot.0,
+        links: &snapshot.1,
+    };
+    clear(
+        &summaries.refusals,
+        &at,
+        &labels,
+        &clearance,
+        &summaries.refusal_sinks,
+    )
+    .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+    if let Some(refusal) = contradicted {
+        return Err(refusal);
+    }
     let subject = format!(
         "{}/{}",
         trigger_row.key.object_type.as_str(),
@@ -240,13 +310,11 @@ where
     let mut fact_writes = Vec::new();
     let mut events = Vec::new();
     let mut pending = BTreeMap::new();
-    for row in &bound {
-        let Some(values) = changed.remove(&row.name) else {
-            continue;
-        };
+    for row in written.iter().copied() {
         let mut after = row.state.values.clone().unwrap_or_default();
-        after.extend(values);
-        events.extend(transitions(policy, call, row, &after)?);
+        after.extend(changed.remove(&row.name).unwrap_or_default());
+        events.extend(transitions(policy, call, row, &mut after)?);
+        gate.check(&row.name, &row.key, Some(&after))?;
         pending.insert(row.key.clone(), after.clone());
         fact_writes.push(FactWrite {
             key: row.key.clone(),
@@ -254,7 +322,6 @@ where
             mutation: FactMutation::Put { values: after },
         });
     }
-    let link_writes = produced_links(&*host, policy, &bound)?;
     for claim in &delta.consume {
         let key = claim_key(claim);
         let expected = host.load(&key).map_err(super::host_failure)?.version;
@@ -273,10 +340,10 @@ where
     };
     let laws = after.laws(&bound)?;
     let mut admitted = plan(&laws)?;
-    let written: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
+    let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
     admitted.fences.retain(|fence| {
         fence.mode != BindingMode::Pin
-            || !written.contains(&FactKey::new(
+            || !written_keys.contains(&FactKey::new(
                 fence.claim.object_type.as_str(),
                 fence.claim.object_id.clone(),
             ))
@@ -292,8 +359,23 @@ where
     commit.events = events.into_iter().map(H::Event::from).collect();
     commit.writes = fact_writes;
     commit.links = link_writes;
+    lineage::fence(&mut commit, &snapshot, &bound, &log);
+    let targets: Vec<FactKey> = decl
+        .writes
+        .iter()
+        .filter_map(|write| named.get(write.binding.as_str()))
+        .map(|row| row.key.clone())
+        .collect();
+    let proof = lineage::proof(
+        &*host,
+        catalog,
+        &commit,
+        &snapshot.0,
+        &summaries.main,
+        &targets,
+    );
     let target = trigger_row.key.clone();
-    match host.commit_v2(commit, &admitted, None, None, None) {
+    match host.commit_v2(commit, &admitted, None, proof, None) {
         Ok(receipt) => {
             let target_version = receipt
                 .written
@@ -318,21 +400,17 @@ where
     }
 }
 
+/// The lifecycle events of writing `after` over `row`. A produced row takes
+/// its written state, or its lifecycle's one initial state, which must be
+/// initial; an existing row may not clear its state, nor leave it but by a
+/// declared transition.
 fn transitions<X>(
     policy: &V2Policy,
     call: &ActionCall<'_>,
     row: &Bound,
-    after: &JsonObject,
+    after: &mut JsonObject,
 ) -> Result<Vec<FactEvent>, Refused<X>> {
     let local = call.action.action_id.rsplit('.').next().unwrap_or_default();
-    let state = |values: Option<&JsonObject>, property: &str| match values?.get(property)? {
-        RuntimeValue::String(state) => Some(state.clone()),
-        RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Number(_)
-        | RuntimeValue::Array(_)
-        | RuntimeValue::Object(_) => None,
-    };
     let mut events = Vec::new();
     for lifecycle in policy
         .lifecycles
@@ -341,21 +419,42 @@ fn transitions<X>(
         .flatten()
     {
         let property = lifecycle.property.as_str();
-        let (Some(from), Some(to)) = (
-            state(row.state.values.as_ref(), property),
-            state(Some(after), property),
-        ) else {
-            continue;
+        let refused = |to: Option<&str>| {
+            typed(
+                "lifecycle.transition",
+                RefusalCategory::Precondition,
+                &format!("{property} cannot move to {}", to.unwrap_or("null")),
+            )
+        };
+        let from = state(row.state.values.as_ref(), property);
+        let unset = after
+            .get(property)
+            .is_none_or(|value| *value == RuntimeValue::Null);
+        let to = match state(Some(after), property) {
+            Some(to) => to,
+            None if from.is_none() && unset => {
+                match (row.state.exists(), lifecycle.initial.as_slice()) {
+                    (false, [only]) => {
+                        after.insert(property.to_owned(), RuntimeValue::String(only.clone()));
+                        only.clone()
+                    }
+                    (true, _) | (false, []) => continue,
+                    (false, _) => return Err(refused(None)),
+                }
+            }
+            None => return Err(refused(None)),
+        };
+        let Some(from) = from else {
+            if lifecycle.starts_at(&to) {
+                continue;
+            }
+            return Err(refused(Some(&to)));
         };
         if from == to {
             continue;
         }
-        let chosen =
-            declared_transition(&lifecycle.transitions, local, &from, &to).ok_or_else(|| {
-                unwired(&format!(
-                    "no declared transition moves {property} from {from} to {to}"
-                ))
-            })?;
+        let chosen = declared_transition(&lifecycle.transitions, local, &from, &to)
+            .ok_or_else(|| refused(Some(&to)))?;
         events.push(FactEvent::Transitioned {
             key: row.key.clone(),
             lifecycle: PropertyId(property.to_owned()),
@@ -432,129 +531,6 @@ fn inputs<X>(decl: &ActionDecl, input: &JsonObject) -> Result<BTreeMap<String, V
         .collect()
 }
 
-fn bind<H: CellHost + ?Sized>(
-    host: &H,
-    decl: &ActionDecl,
-    ids: &BTreeMap<String, String>,
-) -> Result<Vec<Bound>, Refused<H::Error>> {
-    if let Some(extra) = ids
-        .keys()
-        .find(|name| !decl.contract.bindings.iter().any(|b| &b.name == *name))
-    {
-        return Err(invalid(&format!("ids.{extra}")));
-    }
-    let mut bound: Vec<Bound> = Vec::new();
-    let mut keys: BTreeMap<String, FactKey> = BTreeMap::new();
-    for binding in &decl.contract.bindings {
-        let linked = decl.slice.iter().find_map(|entry| match &entry.key {
-            SliceKey::Link { from, link } if entry.name == binding.name => Some((from, link)),
-            SliceKey::Parameter { .. }
-            | SliceKey::Link { .. }
-            | SliceKey::TriggerObject
-            | SliceKey::TriggerBefore
-            | SliceKey::TriggerAfter
-            | SliceKey::TriggerChanges
-            | SliceKey::Property { .. }
-            | SliceKey::Predicate { .. } => None,
-        });
-        let derived = match linked {
-            Some((from, link)) => {
-                let source = keys
-                    .get(from.as_str())
-                    .ok_or_else(|| invalid(&format!("ids.{from}")))?;
-                single_target(host, source, link)?.map(|key| key.key)
-            }
-            None => None,
-        };
-        let id = match (ids.get(&binding.name), derived) {
-            (Some(given), Some(derived)) if *given != derived => {
-                return Err(ActionRefusal::TargetNotFound);
-            }
-            (Some(id), _) => id.clone(),
-            (None, Some(id)) => id,
-            (None, None) => return Err(invalid(&format!("ids.{}", binding.name))),
-        };
-        let key = FactKey::new(binding.object_type.as_str(), id);
-        let state = host.load(&key).map_err(super::host_failure)?;
-        if binding.mode != BindingMode::Produce && !state.exists() {
-            return Err(ActionRefusal::TargetNotFound);
-        }
-        keys.insert(binding.name.clone(), key.clone());
-        bound.push(Bound {
-            name: binding.name.clone(),
-            mode: binding.mode,
-            key,
-            state,
-        });
-    }
-    Ok(bound)
-}
-
-fn single_target<H: CellHost + ?Sized>(
-    host: &H,
-    source: &FactKey,
-    link: &str,
-) -> Result<Option<FactKey>, Refused<H::Error>> {
-    let targets = host
-        .read_link_targets(source, link, 2, MAX_LINK_KEY_BYTES)
-        .map_err(super::host_failure)?
-        .unwrap_or_default();
-    match targets.as_slice() {
-        [one] => Ok(Some(one.key.target.clone())),
-        [] => Ok(None),
-        [_, _, ..] => Err(ActionRefusal::SliceObjectMissing {
-            entry: link.to_owned(),
-        }),
-    }
-}
-
-fn claim_key(claim: &ClaimRef) -> FactKey {
-    FactKey::new(
-        ACTION_CALL_TYPE,
-        format!(
-            "{CLAIM_PREFIX}{}/{}",
-            claim.object_type.as_str(),
-            claim.object_id
-        ),
-    )
-}
-
-fn claims<H: CellHost + ?Sized>(
-    host: &H,
-    bound: &[Bound],
-) -> Result<(ClaimDelta, Vec<ClaimRead>), Refused<H::Error>> {
-    let refs: Vec<(BindingMode, ClaimRef)> = bound
-        .iter()
-        .map(|row| {
-            let claim = ClaimRef {
-                object_type: row.key.object_type.clone(),
-                object_id: row.key.key.clone(),
-            };
-            (row.mode, claim)
-        })
-        .collect();
-    let delta = bind_claims(refs.iter().map(|(mode, claim)| (*mode, claim)))
-        .map_err(|refused| stopped(V2Stop::Claims(refused)))?;
-    let mut reads = Vec::new();
-    for (row, (_, claim)) in bound.iter().zip(refs) {
-        let spent = host
-            .load(&claim_key(&claim))
-            .map_err(super::host_failure)?
-            .exists();
-        let state = match (spent, row.state.exists()) {
-            (true, _) => ClaimSnapshotState::Consumed,
-            (false, true) => ClaimSnapshotState::Live,
-            (false, false) => ClaimSnapshotState::Absent,
-        };
-        reads.push(ClaimRead {
-            claim,
-            state,
-            version: row.state.version.0,
-        });
-    }
-    Ok((delta, reads))
-}
-
 fn record<X>(
     call: &ActionCall<'_>,
     bound: &[Bound],
@@ -626,37 +602,6 @@ fn clearance<X>(
     catalog
         .label(&revealed)
         .map_err(|unknown| unwired(&format!("undeclared marking {}", unknown.0.as_str())))
-}
-
-fn produced_links<H: CellHost + ?Sized>(
-    host: &H,
-    policy: &V2Policy,
-    bound: &[Bound],
-) -> Result<Vec<LinkWrite>, Refused<H::Error>> {
-    let mut links = Vec::new();
-    for row in bound.iter().filter(|row| row.mode == BindingMode::Produce) {
-        for ((owner, link), target) in &policy.links {
-            if *owner != row.key.object_type {
-                continue;
-            }
-            let mut targets = bound.iter().filter(|other| {
-                other.mode != BindingMode::Produce && other.key.object_type == *target
-            });
-            let (Some(other), None) = (targets.next(), targets.next()) else {
-                continue;
-            };
-            let key = LinkKey::new(row.key.clone(), link.clone(), other.key.clone());
-            let expected = host.load_link(&key).map_err(super::host_failure)?.version;
-            links.push(LinkWrite {
-                key,
-                expected,
-                mutation: LinkMutation::Add {
-                    values: JsonObject::new(),
-                },
-            });
-        }
-    }
-    Ok(links)
 }
 
 fn domain<X>(

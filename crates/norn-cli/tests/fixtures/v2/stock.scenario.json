@@ -67,7 +67,7 @@
       "actor": {
         "userId": "o1",
         "roles": [
-          "owner"
+          "picker"
         ]
       },
       "expect": {
@@ -105,7 +105,7 @@
       "actor": {
         "userId": "o1",
         "roles": [
-          "owner"
+          "picker"
         ]
       },
       "expect": {

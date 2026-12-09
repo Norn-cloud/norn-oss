@@ -185,7 +185,12 @@ pub fn prepare_action_model_installed(
     let function = accepts_function_receipts(artifacts);
     let tombstone = declares_mappings(artifacts);
     let v2 = declares_v2_actions(artifacts);
-    for (observed_tombstone, claims) in [(tombstone, v2), (!tombstone, v2), (tombstone, !v2)] {
+    for (observed_tombstone, claims) in [
+        (tombstone, v2),
+        (!tombstone, v2),
+        (tombstone, !v2),
+        (!tombstone, !v2),
+    ] {
         for (principal, function) in [
             (principal, function),
             (true, function),

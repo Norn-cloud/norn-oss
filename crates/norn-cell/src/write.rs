@@ -376,7 +376,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                &write_inherited,
+                split.occurrence(has_split, &write_inherited),
             )?;
             if let Some(labels) = source.filter(|labels| !labels.is_empty()) {
                 for property in &from_source {
@@ -454,7 +454,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                &write_inherited,
+                split.occurrence(has_split, &write_inherited),
             )?;
             if !changed.is_empty() {
                 self.propagate_computed_markings(&row.object_type, key)?;

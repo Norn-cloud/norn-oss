@@ -25,7 +25,8 @@ use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLook
 pub trait SnapshotMarkings {
     /// The host's read failure.
     type Error;
-    /// Occurrence and property markings of the row `path` reads.
+    /// Occurrence and property markings of the row `path` reads; an empty
+    /// property names the row's occurrence markings alone.
     ///
     /// # Errors
     /// A host read failure.
@@ -53,8 +54,13 @@ impl<H: CellHost + ?Sized> SnapshotMarkings for HostSnapshot<'_, H> {
             return Ok(None);
         };
         let property = [path.property.as_str()];
+        let properties: &[&str] = if path.property.as_str().is_empty() {
+            &[]
+        } else {
+            &property
+        };
         self.host
-            .fact_property_markings(key, *version, Some(property.as_slice()))
+            .fact_property_markings(key, *version, Some(properties))
     }
 
     fn link_markings(&self, path: &ReadPath) -> Result<Option<BTreeSet<String>>, H::Error> {
@@ -103,6 +109,9 @@ pub enum LabelRefusal<E> {
     },
     /// A declassification would drop `local_only` residency.
     LocalOnlyStripped { rule: String },
+    /// A declassification lowers a marking its `<marking>/<purpose>` rule
+    /// does not cover.
+    DeclassifyUncovered { rule: String },
 }
 
 impl<E> LabelRefusal<E> {
@@ -116,6 +125,7 @@ impl<E> LabelRefusal<E> {
             Self::Uncleared { .. } => "ifc.v2.uncleared",
             Self::MissingSink { .. } => "ifc.v2.missing_sink",
             Self::LocalOnlyStripped { .. } => "ifc.v2.local_only_stripped",
+            Self::DeclassifyUncovered { .. } => "ifc.v2.declassify_uncovered",
         }
     }
 }
@@ -188,6 +198,9 @@ fn bounded<E>(
 ///
 /// The first [`LabelRefusal`], in summary order: `commit_pc` (joined with
 /// every implicit read), `write_set_pc`, declassifications, then writes.
+/// Implicit reads bound only what the caller observes: the write set
+/// inherits `commit_pc` without them. A declassification may lower only the
+/// marking its `<marking>/<purpose>` rule names, and its descendants.
 pub fn clear<S: SnapshotMarkings + ?Sized>(
     summary: &IfcSummary,
     snapshot: &S,
@@ -195,18 +208,30 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
     clearance: &LabelSet,
     sinks: &BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
 ) -> Result<ClearedLabels, LabelRefusal<S::Error>> {
-    let mut commit = instantiate(&summary.commit_pc, snapshot, catalog)?;
+    let program = instantiate(&summary.commit_pc, snapshot, catalog)?;
+    let mut commit = program.clone();
     for read in &summary.implicit_reads {
         commit = catalog.join(&commit, &instantiate(&read.label, snapshot, catalog)?);
     }
     let commit_pc = bounded(catalog, ClearanceStage::CommitPc, commit, clearance)?;
     let write_set = instantiate(&summary.write_set_pc, snapshot, catalog)?;
-    let write_set = catalog.join(&write_set, &commit_pc);
+    let write_set = catalog.join(&write_set, &program);
     let write_set_pc = bounded(catalog, ClearanceStage::WriteSetPc, write_set, clearance)?;
     for site in &summary.declassify {
         let from = instantiate(&site.from, snapshot, catalog)?;
         if from.local_only && !site.to.local_only {
             return Err(LabelRefusal::LocalOnlyStripped {
+                rule: site.rule.clone(),
+            });
+        }
+        let marking = site.rule.split_once('/').map_or("", |(marking, _)| marking);
+        let covered = |id: &MarkingId| {
+            id.as_str()
+                .strip_prefix(marking)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        };
+        if marking.is_empty() || !catalog.ids(&from).all(covered) {
+            return Err(LabelRefusal::DeclassifyUncovered {
                 rule: site.rule.clone(),
             });
         }

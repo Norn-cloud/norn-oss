@@ -18,6 +18,18 @@ pub(super) struct SplitLineage {
     values: WriteValueMarkings,
 }
 
+impl SplitLineage {
+    /// What a created row's occurrence inherits: a split row's program
+    /// counter, never the value operands only its properties carry.
+    pub(super) fn occurrence<'s>(
+        &'s self,
+        split: bool,
+        whole: &'s BTreeSet<String>,
+    ) -> &'s BTreeSet<String> {
+        if split { &self.counter } else { whole }
+    }
+}
+
 impl<E: SqlEngine> Writer<'_, E> {
     /// Add the written-value labels to `inherited`, the whole-commit
     /// lineage, and keep the program counter apart.

@@ -1,0 +1,230 @@
+{
+  "name": "v2 vault claims, lifecycle and lineage",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "vault.ts"
+  },
+  "steps": [
+    {
+      "op": "seed",
+      "type": "vault.Seal",
+      "id": "s1",
+      "values": {
+        "weight": 5,
+        "note": 3,
+        "status": "live"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "vault.Seal",
+      "id": "s2",
+      "values": {
+        "weight": 5,
+        "status": "live"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "vault.Crate",
+      "id": "k1",
+      "values": {
+        "weight": 700
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.spend",
+      "idempotencyKey": "e0",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "s2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "vault.no_note"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.spend",
+      "idempotencyKey": "e1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "s1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.spend",
+      "idempotencyKey": "e2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "s1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.spend",
+      "idempotencyKey": "e3",
+      "actor": {
+        "userId": "x1",
+        "roles": [
+          "outsider"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "s1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.spend",
+      "idempotencyKey": "e4",
+      "actor": {
+        "userId": "x1",
+        "roles": [
+          "outsider"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "absent"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "authz.denied"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.mint",
+      "idempotencyKey": "m1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "seal": "s3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "lifecycle.transition"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "vault.tag",
+      "idempotencyKey": "t1",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "crate": "k1",
+          "tag": "t1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "vault.Tag",
+      "id": "t1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "heavy": true
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "vault.Tag",
+      "id": "t1",
+      "property": "weight",
+      "purpose": "triage",
+      "idempotencyKey": "rv1",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "expectValue": 700,
+      "expectMarkings": [
+        "vault.secret"
+      ]
+    },
+    {
+      "op": "reveal",
+      "type": "vault.Tag",
+      "id": "t1",
+      "property": "heavy",
+      "purpose": "triage",
+      "idempotencyKey": "rv2",
+      "actor": {
+        "userId": "a1",
+        "roles": [
+          "clerk",
+          "auditor"
+        ]
+      },
+      "expectStatus": 404
+    }
+  ]
+}

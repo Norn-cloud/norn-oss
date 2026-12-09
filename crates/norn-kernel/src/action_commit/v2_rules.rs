@@ -2,16 +2,20 @@
 //! policy of its object types, its admitted rules and their evaluation over
 //! one snapshot or the commit's post-state.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::admission::{ActionFlows, ProgramFacts};
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::{DeclassifyGuard, WriteTarget};
 use norn_core::{Abs, CoreEnv, Date, Dec, EvalExit, ValidatedInputs, Value, eval};
+use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
 use norn_ir::v2::claims::ActionContractV2;
+use norn_ir::v2::claims::{ClaimDelta, ClaimRef};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, ReadSource, RulePayloadV3};
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::idx::{Idx, ValueId};
+use norn_ir::v2::label::{IfcSummary, ImplicitRead, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{
     ArtifactEnvelope, ArtifactKind, JsonValue, MarkingId, MarkingIr, ObjectTypeName, PropertyId,
@@ -20,21 +24,31 @@ use norn_ir::{
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 
-use crate::cell_host::{CellHost, FactKey, FactVersion, JsonObject, LinkKey, LinkWrite};
+use crate::cell_host::{
+    CellHost, FactKey, FactVersion, JsonObject, LinkKey, LinkReadTarget, LinkWrite,
+};
 use crate::refusal::RefusalCategory;
 
 use super::super::types::ActionCall;
+use super::super::v2_claims::claim_commit_pc;
 use super::super::v2_commit::{LawObservation, WriteLaw};
 use super::super::v2_lcwa::{SliceCoverage, UnknownPolicy};
-use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, single_target, typed, unwired};
+use super::bind::read_target;
+use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, typed, unwired};
+
+/// Every complete link target set the turn read from the host, by source and link.
+pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
 
 /// What a v2 commit is checked against beyond its action root: the declared
-/// markings, every property's markings, every link's target and every
-/// object type's write laws (laws, invariants and ledger laws).
+/// markings, every object's and property's markings, every link's target,
+/// every object type's write laws (laws, invariants and ledger laws) and the
+/// markings each access policy has a `norn.reveal` rule for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
+    pub objects: BTreeMap<ObjectTypeName, Vec<MarkingId>>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
+    pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
@@ -45,7 +59,17 @@ pub struct V2Policy {
 pub struct V2Lifecycle {
     pub property: String,
     #[serde(default)]
+    pub initial: Vec<String>,
+    #[serde(default)]
     pub transitions: Vec<V2Transition>,
+}
+
+impl V2Lifecycle {
+    /// Whether a new row may enter this lifecycle at `state`.
+    #[must_use]
+    pub fn starts_at(&self, state: &str) -> bool {
+        self.initial.iter().any(|initial| initial == state)
+    }
 }
 
 /// One declared transition of a lifecycle.
@@ -71,6 +95,8 @@ struct EntityWire {
 #[derive(Deserialize)]
 struct ObjectWire {
     name: ObjectTypeName,
+    #[serde(default)]
+    markings: Vec<MarkingId>,
     #[serde(default)]
     properties: Vec<PropertyWire>,
     #[serde(default)]
@@ -111,6 +137,23 @@ struct LedgerWire {
 struct ObjectExt {
     #[serde(default)]
     invariants: Vec<RulePayloadV3>,
+    #[serde(default)]
+    markings: Vec<MarkingId>,
+    #[serde(default)]
+    properties: BTreeMap<String, MarkedWire>,
+}
+
+#[derive(Deserialize)]
+struct MarkedWire {
+    #[serde(default)]
+    markings: Vec<MarkingId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyWire {
+    #[serde(default)]
+    policy_id: Option<String>,
 }
 
 impl V2Policy {
@@ -121,6 +164,10 @@ impl V2Policy {
     pub fn from_artifacts(artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
         let mut policy = Self::default();
         for artifact in artifacts {
+            if artifact.kind() == ArtifactKind::Policy {
+                policy.reveal_rules(artifact)?;
+                continue;
+            }
             if artifact.kind() != ArtifactKind::Entity {
                 continue;
             }
@@ -130,6 +177,11 @@ impl V2Policy {
             let Some(object) = entity.object_type else {
                 continue;
             };
+            policy
+                .objects
+                .entry(object.name.clone())
+                .or_default()
+                .extend(object.markings);
             for property in object.properties {
                 policy
                     .properties
@@ -148,25 +200,77 @@ impl V2Policy {
             if let Some(ext) = entity.extensions.get(V2_EXTENSION) {
                 let ext: EntityExt =
                     decode(ext.clone()).map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
-                let laws = policy.laws.entry(object.name).or_default();
+                let laws = policy.laws.entry(object.name.clone()).or_default();
                 laws.extend(ext.laws);
                 laws.extend(ext.ledgers.into_iter().map(|ledger| ledger.law));
-                laws.extend(ext.object.into_iter().flat_map(|object| object.invariants));
+                if let Some(declared) = ext.object {
+                    laws.extend(declared.invariants);
+                    policy
+                        .objects
+                        .entry(object.name.clone())
+                        .or_default()
+                        .extend(declared.markings);
+                    for (id, property) in declared.properties {
+                        policy
+                            .properties
+                            .entry((object.name.clone(), id))
+                            .or_default()
+                            .extend(property.markings);
+                    }
+                }
             }
         }
         Ok(policy)
     }
 
+    fn reveal_rules(&mut self, artifact: &ArtifactEnvelope) -> Result<(), String> {
+        let wire: PolicyWire = decode(artifact.payload.to_json_value())
+            .map_err(|e| format!("{}: {e}", artifact.artifact_id))?;
+        let Some(id) = wire.policy_id else {
+            return Ok(());
+        };
+        let rules = decode_policy_reveal_rules(artifact)?;
+        let granted = self.reveals.entry(id).or_default();
+        for condition in rules.iter().flat_map(|rule| &rule.all_of) {
+            if let AccessCondition::Marking(marking) = condition {
+                granted.extend(marking.any_of.iter().map(|id| id.as_str().to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `access` has a `norn.reveal` rule covering `marking`.
+    fn reveal_granted(&self, access: Option<&str>, marking: &str) -> bool {
+        let Some(granted) = access.and_then(|id| self.reveals.get(id)) else {
+            return false;
+        };
+        marking
+            .match_indices('.')
+            .filter_map(|(dot, _)| marking.get(..dot))
+            .chain([marking])
+            .any(|prefix| granted.contains(prefix))
+    }
+
+    fn object_label(&self, catalog: &LabelCatalog, object_type: &ObjectTypeName) -> LabelSet {
+        self.objects
+            .get(object_type)
+            .and_then(|ids| catalog.label(ids).ok())
+            .unwrap_or_default()
+    }
+
+    /// The declared label of `object_type.property`: its own and its object's markings.
     pub(super) fn label(
         &self,
         catalog: &LabelCatalog,
         object_type: &ObjectTypeName,
         property: &str,
     ) -> LabelSet {
-        self.properties
+        let own = self
+            .properties
             .get(&(object_type.clone(), property.to_owned()))
             .and_then(|ids| catalog.label(ids).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        catalog.join(&own, &self.object_label(catalog, object_type))
     }
 }
 
@@ -218,13 +322,15 @@ pub(super) struct RefusalDecl {
 }
 
 type Walked = Option<(FactKey, Vec<LinkKey>)>;
+pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
 
 pub(super) struct Rule {
     pub(super) id: String,
     pub(super) output: CoreType,
     pub(super) facts: ProgramFacts,
-    pub(super) reads: BTreeMap<ReadPath, CoreType>,
+    /// Every path the program reads (`Some` type) or only tests (`None`).
+    pub(super) reads: BTreeMap<ReadPath, Option<CoreType>>,
     pub(super) declassify: BTreeSet<String>,
 }
 
@@ -265,13 +371,16 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
 fn footprint(
     block: &Block,
     program: &CoreProgram,
-    reads: &mut BTreeMap<ReadPath, CoreType>,
+    reads: &mut BTreeMap<ReadPath, Option<CoreType>>,
     declassify: &mut BTreeSet<String>,
 ) {
     for binding in &block.lets {
         match &binding.op {
             Op::Read { path } => {
-                reads.insert(path.clone(), binding.ty.clone());
+                reads.insert(path.clone(), Some(binding.ty.clone()));
+            }
+            Op::Exists { path } => {
+                reads.entry(path.clone()).or_insert(None);
             }
             Op::If {
                 then, otherwise, ..
@@ -298,7 +407,6 @@ fn footprint(
             }
             Op::Const { .. }
             | Op::Param { .. }
-            | Op::Exists { .. }
             | Op::Un { .. }
             | Op::Bin { .. }
             | Op::Div { .. }
@@ -316,6 +424,7 @@ pub(super) struct View<'a, H: ?Sized> {
     pub(super) types: BTreeMap<&'a str, &'a ObjectTypeName>,
     pub(super) pending: BTreeMap<FactKey, JsonObject>,
     pub(super) links: &'a [LinkWrite],
+    pub(super) log: &'a LinkLog,
 }
 
 pub(super) type Snapshot = (
@@ -334,49 +443,110 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             .collect();
         for hop in &path.hops {
             let next = match pending.get(&(&at, &hop.0)).map(|&target| target.clone()) {
-                Some(next) => Some(next),
-                None => single_target(self.host, &at, &hop.0)?,
+                Some(next) => Some((next, false)),
+                None => read_target(self.host, &at, &hop.0, self.log)?.map(|next| (next, true)),
             };
-            let Some(next) = next else {
+            let Some((next, stored)) = next else {
                 return Ok(None);
             };
-            walked.push(LinkKey::new(at, hop.0.clone(), next.clone()));
+            if stored {
+                walked.push(LinkKey::new(at, hop.0.clone(), next.clone()));
+            }
             at = next;
         }
         Ok(Some((at, walked)))
     }
 
+    /// The stored row and links each of `paths` reaches; a path ending on
+    /// an absent row records only its links.
     pub(super) fn snapshot<'r>(
         &self,
-        rules: impl Iterator<Item = &'r Rule>,
-    ) -> Result<Snapshot, Refused<H::Error>> {
-        let (mut rows, mut links) = (BTreeMap::new(), BTreeMap::new());
-        for path in rules.flat_map(|rule| rule.reads.keys()) {
+        paths: impl Iterator<Item = &'r ReadPath>,
+        (rows, links): &mut Snapshot,
+    ) -> Result<(), Refused<H::Error>> {
+        for path in paths {
             let Some(start) = self.aliases.get(path.alias.as_str()) else {
                 continue;
             };
             let Some((key, walked)) = self.walk(start, path)? else {
                 continue;
             };
-            let version = self
-                .host
-                .load(&key)
-                .map_err(super::super::host_failure)?
-                .version;
-            rows.insert(path.clone(), (key, version));
             if !walked.is_empty() {
                 links.insert(path.clone(), walked);
             }
+            let state = self.host.load(&key).map_err(super::super::host_failure)?;
+            if state.exists() {
+                rows.insert(path.clone(), (key, state.version));
+            }
         }
-        Ok((rows, links))
+        Ok(())
     }
 
-    pub(super) fn path_type(&self, path: &ReadPath) -> Option<ObjectTypeName> {
+    /// The declared label of `path`: its property's and every object's on the way.
+    pub(super) fn path_label(&self, catalog: &LabelCatalog, path: &ReadPath) -> Option<LabelSet> {
         let mut at = (*self.types.get(path.alias.as_str())?).clone();
+        let mut label = self.policy.object_label(catalog, &at);
         for hop in &path.hops {
             at = self.policy.links.get(&(at, hop.0.clone()))?.clone();
+            label = catalog.join(&label, &self.policy.object_label(catalog, &at));
         }
-        Some(at)
+        Some(catalog.join(
+            &label,
+            &self.policy.label(catalog, &at, path.property.as_str()),
+        ))
+    }
+
+    /// Every law of every row in `written`, admitted at its trigger alias.
+    ///
+    /// # Errors
+    /// A law with no trigger object, or one core admission refuses.
+    pub(super) fn written_laws<'b>(
+        &self,
+        written: impl Iterator<Item = &'b Bound>,
+    ) -> Result<Vec<WrittenLaw<'b>>, Refused<H::Error>> {
+        let mut out = Vec::new();
+        for row in written {
+            for payload in self
+                .policy
+                .laws
+                .get(&row.key.object_type)
+                .into_iter()
+                .flatten()
+            {
+                let alias = trigger_alias(payload).ok_or_else(|| {
+                    unwired(&format!(
+                        "law {} declares no trigger object",
+                        payload.rule_id
+                    ))
+                })?;
+                let env = CoreEnv {
+                    aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
+                    budget: FUEL_BUDGET,
+                };
+                out.push((row, alias.to_owned(), admit(payload, &env)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every read of the laws of `written`, rooted at each row's binding.
+    ///
+    /// # Errors
+    /// As [`Self::written_laws`].
+    pub(super) fn governing_paths<'b>(
+        &self,
+        written: impl Iterator<Item = &'b Bound>,
+    ) -> Result<Vec<ReadPath>, Refused<H::Error>> {
+        Ok(self
+            .written_laws(written)?
+            .into_iter()
+            .flat_map(|(row, _, rule)| {
+                rule.reads.into_keys().map(move |path| ReadPath {
+                    alias: row.name.clone(),
+                    ..path
+                })
+            })
+            .collect())
     }
 
     fn value(
@@ -428,11 +598,16 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             let Some((key, _)) = self.walk(start, path)? else {
                 continue;
             };
-            let present = present(ty);
-            if let Some(raw) = self.value(&key, path.property.as_str())? {
-                let value = core(present, &raw).ok_or_else(|| rule_refusal(rule, "core.read"))?;
-                reads.insert(path.clone(), value);
-            }
+            let Some(raw) = self.value(&key, path.property.as_str())? else {
+                continue;
+            };
+            let value = match ty {
+                Some(ty) => {
+                    core(present(ty), &raw).ok_or_else(|| rule_refusal(rule, "core.read"))?
+                }
+                None => Value::Bool(true),
+            };
+            reads.insert(path.clone(), value);
         }
         let validated = ValidatedInputs::new(admitted, params, reads)
             .map_err(|_contract| rule_refusal(rule, "core.contract"))?;
@@ -450,43 +625,74 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
     }
 
+    /// Every write law of the rows this commit writes, observed over the
+    /// post-state. A changed property another type's law reads through a
+    /// link refuses: no inverse link read can find the rows it governs.
+    ///
+    /// # Errors
+    /// An alias-less or unadmitted law, or a law reaching a changed property
+    /// through a link.
     pub(super) fn laws(&self, bound: &[Bound]) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
-        let mut laws = Vec::new();
-        for row in bound
+        let written = bound
             .iter()
-            .filter(|row| self.pending.contains_key(&row.key))
-        {
-            for payload in self
-                .policy
-                .laws
-                .get(&row.key.object_type)
-                .into_iter()
-                .flatten()
-            {
-                let Some(alias) = trigger_alias(payload) else {
-                    continue;
-                };
-                let env = CoreEnv {
-                    aliases: BTreeMap::from([(alias.to_owned(), ReadSource::Snapshot)]),
-                    budget: FUEL_BUDGET,
-                };
-                let rule = admit(payload, &env)?;
-                let aliases = BTreeMap::from([(alias, &row.key)]);
-                let holds = matches!(
-                    self.evaluate_at(&rule, &BTreeMap::new(), &aliases),
-                    Ok(Value::Bool(true))
-                );
-                laws.push(WriteLaw {
-                    id: rule.id,
-                    observation: LawObservation::Forall {
-                        counterexample: !holds,
-                    },
-                    coverage: SliceCoverage::Native,
-                    policy: UnknownPolicy::Refuse,
-                });
+            .filter(|row| self.pending.contains_key(&row.key));
+        for row in written.clone().filter(|row| row.state.exists()) {
+            let Some(after) = self.pending.get(&row.key) else {
+                continue;
+            };
+            let before = row.state.values.clone().unwrap_or_default();
+            for (owner, payloads) in &self.policy.laws {
+                for payload in payloads {
+                    let Some(program) = &payload.program else {
+                        continue;
+                    };
+                    let (mut paths, mut ignored) = (BTreeMap::new(), BTreeSet::new());
+                    footprint(&program.body, program, &mut paths, &mut ignored);
+                    let reached = paths.keys().any(|path| {
+                        !path.hops.is_empty()
+                            && after.get(path.property.as_str())
+                                != before.get(path.property.as_str())
+                            && self.hop_type(owner, path) == Some(&row.key.object_type)
+                    });
+                    if reached {
+                        return Err(unwired(&format!(
+                            "law {} reads a changed {} property through a link",
+                            payload.rule_id,
+                            row.key.object_type.as_str()
+                        )));
+                    }
+                }
             }
         }
+        let mut laws = Vec::new();
+        for (row, alias, rule) in self.written_laws(written)? {
+            let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
+            let holds = matches!(
+                self.evaluate_at(&rule, &BTreeMap::new(), &aliases),
+                Ok(Value::Bool(true))
+            );
+            laws.push(WriteLaw {
+                id: rule.id,
+                observation: LawObservation::Forall {
+                    counterexample: !holds,
+                },
+                coverage: SliceCoverage::Native,
+                policy: UnknownPolicy::Refuse,
+            });
+        }
         Ok(laws)
+    }
+
+    fn hop_type<'p>(
+        &'p self,
+        owner: &'p ObjectTypeName,
+        path: &ReadPath,
+    ) -> Option<&'p ObjectTypeName> {
+        let mut at = owner;
+        for hop in &path.hops {
+            at = self.policy.links.get(&(at.clone(), hop.0.clone()))?;
+        }
+        Some(at)
     }
 }
 
@@ -498,15 +704,39 @@ fn trigger_alias(payload: &RulePayloadV3) -> Option<&str> {
         .map(|entry| entry.name.as_str())
 }
 
+/// The IFC summaries one v2 call is cleared under.
+pub(super) struct Summaries {
+    /// Every write, guard and payload, with the governing law reads and the
+    /// liveness of every claimed key as implicit reads.
+    pub(super) main: IfcSummary,
+    /// Every guard condition and refusal payload, each written to a public sink.
+    pub(super) refusals: IfcSummary,
+    pub(super) refusal_sinks: BTreeMap<(ObjectTypeName, PropertyId), LabelSet>,
+}
+
+/// What the summary reads beyond the programs: the governing law paths, the
+/// snapshot, the claim delta and the bound rows.
+pub(super) type Facts<'a> = (&'a [ReadPath], &'a Snapshot, &'a ClaimDelta, &'a [Bound]);
+
+/// The path whose row markings label the liveness of `binding`'s row.
+pub(super) fn liveness_path(binding: &str) -> ReadPath {
+    ReadPath {
+        alias: binding.to_owned(),
+        hops: Vec::new(),
+        property: PropertyId(String::new()),
+    }
+}
+
 pub(super) fn summarize<H: CellHost + ?Sized>(
     call: &ActionCall<'_>,
     decl: &ActionDecl,
-    policy: &V2Policy,
     catalog: &LabelCatalog,
     view: &View<'_, H>,
     writes: &[Rule],
     guards: &[Guard<'_>],
-) -> IfcSummary {
+    (governing, (rows, links), delta, bound): Facts<'_>,
+) -> Summaries {
+    let policy = view.policy;
     let ledger = (call.action.ledgered == ActionLedgerEffect::AppendEvent)
         .then_some(call.action.action_id.as_str());
     let declared: BTreeMap<&str, &MarkingIr> = policy
@@ -521,8 +751,10 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         }))
         .flat_map(|rule| rule.declassify.iter())
         .filter(|rule| {
-            rule.split_once('/')
-                .is_some_and(|(marking, _)| declared.contains_key(marking))
+            rule.split_once('/').is_some_and(|(marking, _)| {
+                declared.contains_key(marking)
+                    && policy.reveal_granted(decl.access.as_deref(), marking)
+            })
         })
         .map(|rule| (rule.clone(), LabelSet::default()))
         .collect();
@@ -536,13 +768,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         let schema: BTreeMap<ReadPath, LabelSet> = rule
             .reads
             .keys()
-            .filter_map(|path| {
-                let object_type = view.path_type(path)?;
-                Some((
-                    path.clone(),
-                    policy.label(catalog, &object_type, path.property.as_str()),
-                ))
-            })
+            .filter_map(|path| Some((path.clone(), view.path_label(catalog, path)?)))
             .collect();
         let result = [rule.facts.admitted().program().body.result];
         let flows = ActionFlows {
@@ -555,7 +781,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         };
         rule.facts.summarize(catalog, &flows).summary
     };
-    let mut parts = Vec::new();
+    let mut main = Vec::new();
     for (write, rule) in decl.writes.iter().zip(writes) {
         let target = view
             .types
@@ -566,12 +792,74 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
                 value: rule.facts.admitted().program().body.result,
                 sink: policy.label(catalog, object_type, write.property.as_str()),
             });
-        parts.push(part(rule, target.as_slice(), false));
+        main.push(part(rule, target.as_slice(), false));
     }
-    for (_, rule, payload) in guards {
-        parts.push(part(rule, &[], true));
-        parts.extend(payload.iter().map(|(_, rule)| part(rule, &[], true)));
+    let (mut refusals, mut refusal_sinks) = (Vec::new(), BTreeMap::new());
+    for (code, rule, payload) in guards {
+        main.push(part(rule, &[], true));
+        main.extend(payload.iter().map(|(_, rule)| part(rule, &[], true)));
+        let members = std::iter::once(("when", rule))
+            .chain(payload.iter().map(|(name, rule)| (name.as_str(), rule)));
+        for (member, rule) in members {
+            let target = WriteTarget {
+                object_type: ObjectTypeName(format!("$refusal/{code}")),
+                property: PropertyId(member.to_owned()),
+                value: rule.facts.admitted().program().body.result,
+                sink: LabelSet::default(),
+            };
+            refusal_sinks.insert(
+                (target.object_type.clone(), target.property.clone()),
+                LabelSet::default(),
+            );
+            refusals.push(part(rule, std::slice::from_ref(&target), member == "when"));
+        }
     }
+    let every = catalog
+        .label(policy.markings.iter().map(|marking| &marking.id))
+        .unwrap_or_default();
+    let guard = ValueId::from_raw(0);
+    let mut implicit: Vec<ImplicitRead> = governing
+        .iter()
+        .map(|path| {
+            let schema = view
+                .path_label(catalog, path)
+                .unwrap_or_else(|| every.clone());
+            let mut parts = vec![LabelExpr::Static { label: schema }];
+            if rows.contains_key(path) {
+                parts.push(LabelExpr::RowMarkings { path: path.clone() });
+            }
+            if links.contains_key(path) {
+                parts.push(LabelExpr::LinkMarkings { path: path.clone() });
+            }
+            ImplicitRead {
+                guard,
+                label: LabelExpr::Join { parts },
+            }
+        })
+        .collect();
+    let public = || LabelExpr::Static {
+        label: LabelSet::default(),
+    };
+    let liveness = claim_commit_pc(public(), delta, |claim: &ClaimRef| {
+        bound
+            .iter()
+            .find(|row| row.key.object_type == claim.object_type && row.key.key == claim.object_id)
+            .map(|row| liveness_path(&row.name))
+            .filter(|path| rows.contains_key(path))
+            .map_or_else(public, |path| LabelExpr::RowMarkings { path })
+    });
+    implicit.push(ImplicitRead {
+        guard,
+        label: liveness,
+    });
+    Summaries {
+        main: joined(main, implicit),
+        refusals: joined(refusals, Vec::new()),
+        refusal_sinks,
+    }
+}
+
+fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSummary {
     let (mut commit, mut write_set) = (Vec::new(), Vec::new());
     let mut out = IfcSummary {
         commit_pc: LabelExpr::Static {
@@ -581,7 +869,7 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
             label: LabelSet::default(),
         },
         writes: Vec::new(),
-        implicit_reads: Vec::new(),
+        implicit_reads,
         declassify: Vec::new(),
     };
     for part in parts {
@@ -612,10 +900,12 @@ pub(super) fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
         (CoreType::Decimal(decimal), RuntimeValue::String(text)) => {
             rescale(Dec::parse(text)?, decimal.scale).map(Value::Dec)
         }
-        (CoreType::Quantity(_), RuntimeValue::Number(number)) => {
-            Dec::parse(&number.to_string()).map(Value::Dec)
+        (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
+            rescale(Dec::parse(&number.to_string())?, quantity.amount.scale).map(Value::Dec)
         }
-        (CoreType::Quantity(_), RuntimeValue::String(text)) => Dec::parse(text).map(Value::Dec),
+        (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
+            rescale(Dec::parse(text)?, quantity.amount.scale).map(Value::Dec)
+        }
         (
             CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency,
             RuntimeValue::String(text),

@@ -275,7 +275,7 @@ where
     }
     check_scope(call)?;
     if v2_exec::declares_v2(call) {
-        return v2_exec::commit_v2_action(host, call, authorizer);
+        return v2_exec::commit_v2_action(host, catalog, call, authorizer);
     }
     let prepared_input = match preparation {
         Some(preparation) if preparation.matches_call(call) => preparation,
