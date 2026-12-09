@@ -177,6 +177,30 @@ export interface NornTransport {
   readonly load: (objectType: string, id: string) => Promise<unknown>
 }
 
+/** A fetch the hosted transport posts through. */
+export type Send = (url: string, init?: RequestInit) => Promise<Response>
+
+/** The hosted v2 routes: the server issues permission tokens, re-authorizes at commit and returns the final receipt. */
+export function hostedTransport(base: string, send: Send = (url, init) => fetch(url, init)): NornTransport {
+  const route = (actionId: string, verb = ""): string => `${base}/v2/actions/${encodeURIComponent(actionId)}${verb}`
+  const post = async (url: string, body: unknown): Promise<unknown> => {
+    const response = await send(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    const answer: unknown = await response.json()
+    if (!response.ok && !(typeof answer === "object" && answer !== null && "ok" in answer)) throw new Error(`${url}: ${response.status}`)
+    return answer
+  }
+  return {
+    authorize: async (actionId, body) => mint<CapabilityToken>(await post(route(actionId, "/capability"), body)),
+    preflight: async (actionId, body) => mint<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>(await post(route(actionId, "/preflight"), body)),
+    submit: async (actionId, body) => mint<SubmitResult<unknown>>(await post(route(actionId), body)),
+    load: async (objectType, id) => {
+      const response = await send(`${base}/v1/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(id)}`)
+      if (!response.ok) throw new Error(`${objectType}/${id}: ${response.status}`)
+      return response.json()
+    },
+  }
+}
+
 /** One object's load state. */
 export type ObjectState<Row> =
   | { readonly status: "loading"; readonly row: null; readonly error: null }

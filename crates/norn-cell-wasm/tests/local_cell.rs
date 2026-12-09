@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 
 use ed25519_dalek::SigningKey;
+use norn_api::actions::v2::{Caller, HostedCell};
 use norn_cell::{CellStore, InstalledDefinitionInput, Model, SqliteCell};
 use norn_cell_wasm::{
-    ActionMsg, CapabilityToken, Ctx, Definitions, Grant, LocalCell, Policies, Principal, REFRESH,
+    ActionMsg, CapabilityToken, Ctx, Definitions, LocalCell, Policies, Principal, REFRESH,
     Snapshot, decide, hex,
 };
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation, FactWrite};
 use serde_json::{Value, from_value, json};
-use sha2::{Digest, Sha256};
 
 type Cell = SqliteCell<(), (), ()>;
 
@@ -57,8 +59,7 @@ fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
         set.push(env(&format!("{}.entity", ty.get("name").and_then(Value::as_str).ok_or("name")?), json!({"entityVersion": "2.0", "objectType": ty})));
     }
     let canonical = String::from_utf8(RuntimeValue::from_json(Value::Array(set))?.canonical_json()?)?;
-    let model = Model::from_definitions(&defs, &[])?;
-    let mut store = CellStore::open_in_memory(model.clone())?;
+    let (model, mut store) = (Model::from_definitions(&defs, &[])?, CellStore::open_in_memory(Model::from_definitions(&defs, &[])?)?);
     let input: InstalledDefinitionInput = from_value(json!({"canonicalSet": canonical, "receiptSha256": "treasury", "diff": {}, "installedAt": 1}))?;
     store.install_definitions(model, input, Some(0), SCOPE)?;
     let mut cell = SqliteCell::new(store, SCOPE, |_| ())?;
@@ -96,10 +97,10 @@ fn keys() -> Vec<FactKey> {
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Result<(), Box<dyn std::error::Error>> {
     let (key, mut cell, consumed) = (SigningKey::from_bytes(&[7; 32]), cell()?, BTreeSet::new());
     let (definitions, policies) = definitions(&key);
-    let defs = Definitions::from_json(&definitions)?;
-    let supervisor = principal("sam", &["supervisor"], true);
-    let mut cases = Vec::new();
-    let issue = |who: &Principal, action: &str, ttl_ms: u64| policies.issue(&defs, who, &msg(action, "t1"), Grant { now_ms: 10, ttl_ms, nonce: "n1".into(), key: &key });
+    let (defs, hosted) = (Definitions::from_json(&definitions)?, HostedCell::new(Definitions::from_json(&definitions)?, definitions(&key).1, key.clone(), 10));
+    let (supervisor, revoked, mut cases) = (principal("sam", &["supervisor"], true), principal("sam", &[], true), Vec::new());
+    let at = |who: &Principal, now_ms: u64| Caller { principal: who.clone(), consumed: BTreeSet::new(), now_ms };
+    let issue = |who: &Principal, action: &str, now_ms: u64| hosted.capability(&at(who, now_ms), &msg(action, "t1")).map_err(|r| r.code);
     let local = |cases: &mut Vec<Value>, cell: &Cell, who: &Principal, action: &str, turn: &str, token: Option<CapabilityToken>| -> Result<norn_cell_wasm::Preflight, Box<dyn std::error::Error>> {
         let snapshot = serde_json::to_string(&Snapshot::capture(cell, who.clone(), &keys(), consumed.clone(), 10)?)?;
         let preflight = LocalCell::load(&definitions, &snapshot)?.preflight(&msg(action, turn), token.as_ref());
@@ -108,52 +109,50 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         Ok(preflight)
     };
     let both = |cases: &mut Vec<Value>, cell: &Cell, who: &Principal, action: &str, turn: &str| -> Result<norn_cell_wasm::Decided, Box<dyn std::error::Error>> {
-        let preflight = local(cases, cell, who, action, turn, Some(issue(who, action, 60_000)?))?;
+        let preflight = local(cases, cell, who, action, turn, Some(issue(who, action, 10)?))?;
         let server = decide(&Ctx { defs: &defs, host: cell, principal: who, consumed: &consumed, now_ms: 10, authz: &policies }, &msg(action, turn));
         assert_eq!(preflight, server.preflight, "{action}/{turn}: local and server preflights differ");
         Ok(server)
     };
-    let table = [
-        (principal("ivy", &[], true), "reconcile_count", "authz.denied", None),
-        (principal("cal", &["cashier"], false), "reconcile_count", "ifc.uncleared", Some("/count/variance")),
-        (supervisor.clone(), "reconcile_count", "ifc.uncleared", None),
-        (principal("ivy", &[], true), "start_count", "authz.denied", None),
-    ];
-    for (who, action, code, masked) in &table {
+    let (ivy, cal) = (principal("ivy", &[], true), principal("cal", &["cashier"], false));
+    for (who, action, code, masked) in [(&ivy, "reconcile_count", "authz.denied", None), (&cal, "reconcile_count", "ifc.uncleared", Some("/count/variance")), (&supervisor, "reconcile_count", "ifc.uncleared", None), (&ivy, "start_count", "authz.denied", None)] {
         let refused = both(&mut cases, &cell, who, action, "t1")?.preflight;
         let refusal = refused.refusal.ok_or("refused")?;
-        assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str()), (false, "norn/refusal@2", *code), "{refusal:?}");
+        assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str(), refusal.explanation.is_empty()), (false, "norn/refusal@2", code, false), "{refusal:?}");
         assert_eq!(refused.reveal_prompt.map(|p| p.pointer), masked.map(str::to_owned));
-        assert_ne!(refusal.explanation, "");
     }
-    let stale = local(&mut cases, &cell, &supervisor, "start_count", "t1", Some(issue(&supervisor, "start_count", 5)?))?;
-    let revoked = decide(&Ctx { defs: &defs, host: &cell, principal: &principal("sam", &[], true), consumed: &consumed, now_ms: 20, authz: &policies }, &msg("start_count", "t1"));
-    assert_eq!((stale.can_run, revoked.preflight.refusal.map(|r| r.code), revoked.commit.is_none()), (true, Some("authz.denied".to_owned()), true));
+    let seen = |who: Principal| Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10).map(|s| s.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))));
+    assert_eq!((seen(cal)?, seen(supervisor.clone())?), (false, true));
+    let stale = local(&mut cases, &cell, &supervisor, "start_count", "t1", Some(issue(&supervisor, "start_count", 10)?))?;
+    let fresh = local(&mut cases, &cell, &revoked, "start_count", "t1", Some(issue(&supervisor, "start_count", 10)?))?;
+    let server = decide(&Ctx { defs: &defs, host: &cell, principal: &revoked, consumed: &consumed, now_ms: 10, authz: &policies }, &msg("start_count", "t1")).preflight;
+    let commit = hosted.commit(&mut cell, &at(&revoked, 19), &msg("start_count", "t1")).map(|_| ()).map_err(|r| r.code);
+    assert_eq!((stale.can_run, fresh.can_run, server.can_run, commit), (true, false, false, Err("authz.denied".to_owned())));
     let admitted = both(&mut cases, &cell, &supervisor, "start_count", "t1")?;
     let preview = admitted.preflight.optimistic_preview.clone().ok_or("preview")?;
-    let commit = admitted.commit.ok_or("commit")?;
-    let receipt = cell.commit_v2(CellCommit { writes: commit.writes, ..CellCommit::empty() }, &commit.admitted)?;
+    let done = hosted.commit(&mut cell, &at(&supervisor, 10), &msg("start_count", "t1")).map_err(|r| r.code)?;
     let stored = cell.load(&FactKey::new("treasury.CashShift", "s1"))?.values.ok_or("row")?;
-    let output = json!({"shift": {"status": stored.get("status")}});
-    assert_eq!(output, serde_json::to_value(&preview.output)?);
+    assert_eq!((json!({"shift": {"status": stored.get("status")}}), &done.output), (serde_json::to_value(&preview.output)?, &preview.output));
     assert_eq!(preview.changes.iter().map(|c| (c.property.as_str(), &c.after)).collect::<Vec<_>>(), [("status", &RuntimeValue::String("counting".into()))]);
-    let replay = both(&mut cases, &cell, &supervisor, "start_count", "t1")?.preflight.refusal.ok_or("replayed")?;
-    assert_eq!(replay.code, "commit.v2.replayed");
+    assert_eq!(both(&mut cases, &cell, &supervisor, "start_count", "t1")?.preflight.refusal.ok_or("replayed")?.code, "commit.v2.replayed");
     let refused = both(&mut cases, &cell, &supervisor, "start_count", "t2")?.preflight.refusal.ok_or("not open")?;
-    let fix = (refused.code.as_str(), refused.reason.as_ref().map(|r| r.law.as_str()), refused.explanation.as_str());
-    assert_eq!(fix, ("treasury.shift_not_open", Some("treasury.start_count.refuse.shift_not_open"), "shift.status must be open."));
-    let mut bad = issue(&supervisor, "start_count", 60_000)?;
+    assert_eq!((refused.code.as_str(), refused.reason.as_ref().map(|r| r.law.as_str()), refused.explanation.as_str()), ("treasury.shift_not_open", Some("treasury.start_count.refuse.shift_not_open"), "shift.status must be open."));
+    let mut bad = issue(&supervisor, "start_count", 10)?;
     bad.signature = bad.signature.chars().rev().collect();
-    for (token, code) in [(Some(issue(&supervisor, "start_count", 0)?), "authz.token_expired"), (Some(issue(&supervisor, "reconcile_count", 60_000)?), "authz.token_mismatch"), (Some(bad), "authz.token_invalid"), (None, "authz.token_missing")] {
+    for (token, code) in [(Some(issue(&supervisor, "start_count", 0)?), "authz.token_expired"), (Some(issue(&supervisor, "reconcile_count", 10)?), "authz.token_mismatch"), (Some(bad), "authz.token_invalid"), (None, "authz.token_missing")] {
         let refused = local(&mut cases, &cell, &supervisor, "start_count", "t3", token)?;
-        let refusal = refused.refusal.ok_or("token refused")?;
-        assert_eq!((refused.can_run, refusal.code.as_str(), refusal.explanation.as_str(), refusal.retryable), (false, code, REFRESH, true));
+        assert_eq!((refused.can_run, refused.refusal.map(|r| (r.code, r.explanation, r.retryable))), (false, Some((code.to_owned(), REFRESH.to_owned(), true))));
     }
-    let hash = Sha256::digest(RuntimeValue::from_json(serde_json::to_value(&receipt)?)?.canonical_json()?);
-    let server = json!({"receiptHash": format!("sha256:{hash:x}"), "output": output, "receipt": receipt});
-    if let Some(dir) = std::env::var_os("NORN_CELL_WASM_PARITY_OUT").map(std::path::PathBuf::from) {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("cases.json"), json!({"definitions": definitions, "cases": cases, "server": server}).to_string())?;
+    let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return Ok(()) };
+    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string()))?;
+    let (mut served, demo) = (cell()?, "../../crates/norn-cell-wasm/tests/parity/demo.ts");
+    let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg(demo).arg(pkg).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let (mut to_demo, from_demo) = (child.stdin.take().ok_or("stdin")?, BufReader::new(child.stdout.take().ok_or("stdout")?));
+    for line in from_demo.lines().map_while(Result::ok) {
+        let Some((path, body)) = line.strip_prefix("POST ").and_then(|request| request.split_once(' ')) else { println!("{line}"); continue };
+        let (status, answer) = hosted.dispatch(&mut served, &at(&supervisor, 10), path, body.as_bytes());
+        writeln!(to_demo, "{} {answer}", status.as_u16())?;
     }
+    assert!(child.wait()?.success(), "the demo against the hosted routes failed");
     Ok(())
 }

@@ -1,53 +1,61 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
-import { actionCaller, type CapabilityToken, createNornClient, type NornTransport, wasmLocalCell } from "../../../../tools/norn-ts/src/client/index.ts"
+import { actionCaller, createNornClient, hostedTransport, type NornTransport, type Send, wasmLocalCell } from "../../../../tools/norn-ts/src/client/index.ts"
 
 const [pkgDir, nativeDir] = process.argv.slice(2)
-if (!pkgDir || !nativeDir) throw new Error("usage: bun demo.ts <cell-pkg-dir> <native-out-dir>")
+if (!pkgDir || !nativeDir) throw new Error("usage: bun demo.ts <cell-pkg-dir> <native-out-dir>, spawned by the local_cell test")
 const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href)
 wasm.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) })
-const { definitions, cases, server } = JSON.parse(readFileSync(resolve(nativeDir, "cases.json"), "utf8"))
-
-const startCount = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.start_count", { shift: "treasury.CashShift" }, {})
-const call = { ids: { shift: "s1" }, input: {} }
-const submitted: Array<unknown> = []
-const caseOf = (name: string): { snapshot: string; token: CapabilityToken } => cases.find((c: { name: string }) => c.name === name) ?? fail(`no case ${name}`)
-let token: CapabilityToken | null = null
-const transport: NornTransport = {
-  authorize: () => (token === null ? Promise.reject(new Error("offline")) : Promise.resolve(token)),
-  preflight: () => Promise.reject(new Error("the local cell preflights")),
-  submit: (_id, body) => {
-    submitted.push(body)
-    return Promise.resolve({ ok: true, output: server.output, receiptHash: server.receiptHash })
-  },
-  load: () => Promise.reject(new Error("unused")),
-}
+const { definitions, cases } = JSON.parse(readFileSync(resolve(nativeDir, "cases.json"), "utf8"))
 function fail(message: string): never {
   throw new Error(message)
 }
+const snapshotOf = (name: string): string => (cases.find((c: { name: string }) => c.name === name) ?? fail(`no case ${name}`)).snapshot
 
-const offline = await createNornClient(transport, { local: wasmLocalCell(wasm, definitions, caseOf("sam:start_count:t1:ok").snapshot), nextTurn: () => "t1" }).check(startCount, call)
-if (offline.canRun || offline.refusal.code !== "authz.token_missing" || offline.refusal.explanation !== "Refresh permissions.") fail(`expected a refresh refusal, got ${JSON.stringify(offline.refusal)}`)
-token = caseOf("sam:start_count:t2:treasury.shift_not_open").token
-const blockedCell = wasmLocalCell(wasm, definitions, caseOf("sam:start_count:t2:treasury.shift_not_open").snapshot)
-const blocked = await createNornClient(transport, { local: blockedCell, nextTurn: () => "t2" }).check(startCount, call)
-if (blocked.canRun || blocked.refusal.format !== "norn/refusal@2" || blocked.refusal.code !== "treasury.shift_not_open" || blocked.refusal.reason === null) {
-  fail(`expected a norn/refusal@2 shift_not_open with a reason, got ${JSON.stringify(blocked.refusal)}`)
+const replies = createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+const viaHost: Send = async (url, init) => {
+  process.stdout.write(`POST ${new URL(url).pathname} ${String(init?.body)}\n`)
+  const reply: string = (await replies.next()).value ?? fail("the host closed")
+  const space = reply.indexOf(" ")
+  return new Response(reply.slice(space + 1), { status: Number(reply.slice(0, space)), headers: { "content-type": "application/json" } })
 }
-const fix = blockedCell.explain(blocked.refusal).fix
-if (fix.length === 0) fail("refusal carries no fix")
+const hosted = hostedTransport("http://cell.local", viaHost)
+const offline: NornTransport = hostedTransport("http://cell.local", () => Promise.reject(new Error("offline")))
+const dropped: NornTransport = { ...hosted, submit: () => Promise.reject(new Error("connection reset")) }
+const startCount = actionCaller<{ ids: Record<string, string>; input: Record<string, never> }, unknown>("treasury.start_count", { shift: "treasury.CashShift" }, {})
+const call = { ids: { shift: "s1" }, input: {} }
+const open = snapshotOf("sam:start_count:t1:ok")
+const client = (transport: NornTransport, snapshot: string, turn: string) => createNornClient(transport, { local: wasmLocalCell(wasm, definitions, snapshot), nextTurn: () => turn })
 
-token = caseOf("sam:start_count:t1:ok").token
-const client = createNornClient(transport, { local: wasmLocalCell(wasm, definitions, caseOf("sam:start_count:t1:ok").snapshot), nextTurn: () => "t1" })
-const allowed = await client.check(startCount, call)
+const unsigned = await client(offline, open, "t1").check(startCount, call)
+if (unsigned.canRun || unsigned.refusal.code !== "authz.token_missing" || unsigned.refusal.explanation !== "Refresh permissions.") fail(`expected a refresh refusal, got ${JSON.stringify(unsigned.refusal)}`)
+
+const live = client(hosted, open, "t1")
+const allowed = await live.check(startCount, call)
 if (!allowed.canRun || allowed.optimisticPreview === null) fail(`expected an admitted preview, got ${JSON.stringify(allowed.refusal)}`)
 const states: Array<string> = []
-client.subscribe(() => states.push(client.useNornAction(startCount).settlement?.status ?? "none"))
-const result = allowed.canRun ? await allowed.submit(call, allowed.proof) : fail("not runnable")
-const settled = client.useNornAction(startCount).settlement
-if (!result.ok || settled?.status !== "committed" || settled.receiptHash !== server.receiptHash || settled.previewMatched !== true) {
-  fail(`expected the committed receipt to match the preview, got ${JSON.stringify(settled)}`)
+live.subscribe(() => states.push(live.useNornAction(startCount).settlement?.status ?? "none"))
+const result = await allowed.submit(call, allowed.proof)
+const settled = live.useNornAction(startCount).settlement
+if (!result.ok || settled?.status !== "committed" || !settled.receiptHash.startsWith("sha256:") || settled.previewMatched !== true) fail(`expected the hosted receipt to match the preview, got ${JSON.stringify(settled)}`)
+if (states.join(",") !== "pending,committed") fail(`settlement ${states.join(",")}`)
+
+const closedCell = wasmLocalCell(wasm, definitions, snapshotOf("sam:start_count:t2:treasury.shift_not_open"))
+const blocked = await createNornClient(hosted, { local: closedCell, nextTurn: () => "t2" }).check(startCount, call)
+if (blocked.canRun || blocked.refusal.code !== "treasury.shift_not_open" || blocked.refusal.reason === null) fail(`expected shift_not_open with a reason, got ${JSON.stringify(blocked.refusal)}`)
+const fix = closedCell.explain(blocked.refusal).fix
+if (fix.length === 0) fail("refusal carries no fix")
+
+const lost = client(dropped, open, "t9")
+const retry = await lost.check(startCount, call)
+const lostStates: Array<string> = []
+lost.subscribe(() => lostStates.push(lost.useNornAction(startCount).settlement?.status ?? "none"))
+const unknown = retry.canRun ? await retry.submit(call, retry.proof) : fail(`expected t9 to run, got ${JSON.stringify(retry.refusal)}`)
+const outcome = lost.useNornAction(startCount).settlement
+if (unknown.ok || unknown.refusal.code !== "norn.submit.unknown" || outcome?.status !== "unknown" || outcome.idempotencyKey !== "t9" || lostStates.join(",") !== "pending,unknown") {
+  fail(`expected an unknown outcome, got ${JSON.stringify(outcome)}`)
 }
-if (states.join(",") !== "pending,committed" || JSON.stringify(submitted[0]).includes("\"idempotencyKey\":\"t1\"") === false) fail(`settlement ${states.join(",")}`)
-console.log(`demo: without a token ${offline.refusal.code} (${offline.refusal.explanation}); refused locally (${blocked.refusal.code}: ${fix}); preview == committed ${server.receiptHash}`)
+console.log(`demo: offline ${unsigned.refusal.code}; hosted commit ${settled.receiptHash} == preview; refused locally (${blocked.refusal.code}: ${fix}); lost reply settles ${outcome.status}`)
+process.exit(0)

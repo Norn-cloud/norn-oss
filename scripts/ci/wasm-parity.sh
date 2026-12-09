@@ -13,6 +13,5 @@ cargo test --locked -p norn-checker-wasm --test parity -- --test-threads=1
 node crates/norn-checker-wasm/tests/parity/parity.mjs "$NORN_CHECKER_WASM_PKG" "$NORN_CHECKER_WASM_PARITY_OUT"
 node crates/norn-checker-wasm/tests/parity/engine-parity.mjs "$NORN_CHECKER_WASM_PKG" "$PWD/target/moon/wasm/engine"
 export NORN_CELL_WASM_PARITY_OUT="$upstream/cell-parity"
-cargo test --locked -p norn-cell-wasm
+NORN_CELL_WASM_DEMO="$PWD/target/moon/wasm/cell" cargo test --locked -p norn-cell-wasm -- --nocapture
 node crates/norn-cell-wasm/tests/parity/parity.mjs "$PWD/target/moon/wasm/cell" "$NORN_CELL_WASM_PARITY_OUT" "$PWD/target/moon/wasm/cell-conformance"
-(cd tools/norn-ts && bun ../../crates/norn-cell-wasm/tests/parity/demo.ts "$PWD/../../target/moon/wasm/cell" "$NORN_CELL_WASM_PARITY_OUT")

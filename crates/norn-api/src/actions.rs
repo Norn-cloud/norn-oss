@@ -11,6 +11,8 @@
 //! for a reader with whole-world Values, otherwise its keyed handle.
 mod commit_call;
 mod dispatch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod v2;
 pub(crate) use dispatch::{ActionCall, StepDispatch};
 
 use commit_call::commit_call;

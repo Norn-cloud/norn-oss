@@ -30,8 +30,8 @@ norn-authz = { path = "../norn-authz" }
 wasm-bindgen = "=0.2.129"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+norn-api = { path = "../norn-api" }
 norn-cell = { path = "../norn-cell" }
-sha2 = "0.10.9"
 
 [[test]]
 name = "parity"
