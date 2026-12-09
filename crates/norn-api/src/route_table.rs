@@ -59,6 +59,17 @@ pub struct RouteMeta {
     pub authz: AuthzPolicy,
     /// Asynchronous scenario exchange requirement.
     pub scenario_exchange: ScenarioExchange,
+    /// Whether the route may change durable state.
+    pub effect: RouteEffect,
+}
+
+/// Whether a route may change durable state the cell or its host keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteEffect {
+    /// Answers from state without changing it.
+    Reads,
+    /// May commit to the cell or change state the host keeps for it.
+    Commits,
 }
 
 /// Default limits and dispatch behavior for routes with no special requirements.
@@ -68,6 +79,7 @@ const DEFAULT_CELL_ROUTE: RouteMeta = RouteMeta {
     max_body_bytes: DEFAULT_MAX_BODY_BYTES,
     authz: AuthzPolicy::CellAuthz,
     scenario_exchange: ScenarioExchange::None,
+    effect: RouteEffect::Commits,
 };
 
 /// Canonical static route metadata table.
@@ -79,6 +91,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/healthz",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::PublicHealth,
         scenario_exchange: ScenarioExchange::None,
@@ -86,6 +99,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/optimize",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -93,6 +107,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/questions:compose",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -100,6 +115,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/intelligence/{compiler}",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -107,6 +123,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/intelligence/ocel/discover",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -114,6 +131,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/intelligence/replay/diff",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -121,6 +139,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/science/{op}",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -128,6 +147,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/entities:resolve",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -135,6 +155,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/mining:discover",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -142,6 +163,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/mcp",
+        effect: RouteEffect::Commits,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::McpBody,
@@ -149,6 +171,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/uploads/{id}:ingest-batch",
+        effect: RouteEffect::Commits,
         max_body_bytes: PROVISION_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -156,6 +179,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/cell:provision",
+        effect: RouteEffect::Commits,
         max_body_bytes: PROVISION_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -163,6 +187,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/cell/definitions:plan",
+        effect: RouteEffect::Reads,
         max_body_bytes: PROVISION_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -170,6 +195,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/cell/definitions:apply",
+        effect: RouteEffect::Commits,
         max_body_bytes: PROVISION_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -177,6 +203,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "PUT",
         template: "/v1/definitions:stage/{stageId}/parts/{index}",
+        effect: RouteEffect::Commits,
         max_body_bytes: STAGE_PART_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -184,6 +211,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/datasets/{type}:iceberg",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -191,6 +219,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/datasets:import-iceberg",
+        effect: RouteEffect::Commits,
         max_body_bytes: PROVISION_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -198,6 +227,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/transparency/checkpoint",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -205,6 +235,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/transparency/inclusion",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -212,6 +243,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/transparency/consistency",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -219,6 +251,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/connections/{id}/credentials",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -226,6 +259,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "PUT",
         template: "/v1/connections/{id}/credentials",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -233,6 +267,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "DELETE",
         template: "/v1/connections/{id}/credentials",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -240,6 +275,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/connections/{id}/oauth:start",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -247,6 +283,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/connections/oauth:callback",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -254,6 +291,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/connections/{id}/oauth:complete",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::None,
@@ -261,6 +299,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios:fork",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -268,6 +307,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/scenarios/{scenarioId}:diff",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -275,6 +315,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}:discard",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -282,6 +323,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "GET",
         template: "/v1/scenarios/{scenarioId}/*",
+        effect: RouteEffect::Reads,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -289,6 +331,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}/intelligence/{compiler}",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -296,6 +339,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}/science/{op}",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -303,6 +347,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}/entities:resolve",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -310,6 +355,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}/mining:discover",
+        effect: RouteEffect::Reads,
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -317,6 +363,7 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}/*",
+        effect: RouteEffect::Commits,
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,
         scenario_exchange: ScenarioExchange::Always,
@@ -324,360 +371,420 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     RouteMeta {
         method: "DELETE",
         template: "/v1/definitions:stage/{stageId}:abort",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/access",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/actions",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/datasets/{type}/rows/{row}:lineage",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/decisions",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/decisions:requested",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/definitions",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/definitions/{id}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/definitions:list",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/definitions:stage/{stageId}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/inbox",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}/findings",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}/history",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}/lineage",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}/{id}/links",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}:export",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}:facets",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}:profile",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/objects/{type}:quarantined",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/questions/{question}/answer",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/questions/{question}/trace",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/questions:catalog",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/questions:metrics",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/runs/{id}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/scenarios",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/scenarios/{scenarioId}",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/subscribe",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/transforms/{transform}/plan",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/transforms/{transform}/rows",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "GET",
         template: "/v1/transforms/{transform}/rows/{row}/lineage",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/access:decide",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/actions/{actionId}",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/batches",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/datasets:load",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/decisions/{id}:decide",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions/{id}:retire",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions:admit",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions:install",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions:stage",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions:stage/{stageId}:admit",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/definitions:stage/{stageId}:install",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/guard/{id}:restore",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/guard:prompt",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/objects/{type}/{id}/reveal",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/observations:load",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/process",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/questions:evaluate",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/questions:trace",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/runs",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/scenarios/{scenarioId}:propose",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/sources/{id}:sync",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/transforms/{transform}:refresh",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/transforms:compile",
+        effect: RouteEffect::Reads,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/uploads/{id}:complete",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/uploads/{id}:define",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/uploads/{id}:load",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/uploads:begin",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
     RouteMeta {
         method: "POST",
         template: "/v1/uploads:read",
+        effect: RouteEffect::Commits,
         authz: AuthzPolicy::CellAuthz,
         ..DEFAULT_CELL_ROUTE
     },
@@ -707,6 +814,12 @@ pub fn scenario_exchange(method: &str, path: &str) -> ScenarioExchange {
 #[must_use]
 pub fn authz_policy(method: &str, path: &str) -> AuthzPolicy {
     lookup(method, path).map_or(AuthzPolicy::CellAuthz, |entry| entry.authz)
+}
+
+/// The declared effect of the route `method` and `path` name, if any.
+#[must_use]
+pub fn effect(method: &str, path: &str) -> Option<RouteEffect> {
+    lookup(method, path).map(|entry| entry.effect)
 }
 
 /// Whether `method` and `path` name the unauthenticated health probe.

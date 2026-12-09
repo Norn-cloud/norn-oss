@@ -5665,6 +5665,86 @@
       "no_fix": null
     },
     {
+      "code": "ui.action.missing_refusal_surface",
+      "tier": "T2",
+      "severity": "error",
+      "message": "an action's refusal returns the page to rest with nothing that shows it: {detail}",
+      "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares plus `authz.denied` and `scope.denied`, or an outcome surface with failure. A catalog machine needs this on every page that hosts it.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.action.unwired",
+      "tier": "T2",
+      "severity": "error",
+      "message": "an action node or placement is not wired to a declared action binding: {detail}",
+      "fix": "Point the action node at a declared placement and the placement at a declared action binding for its ActionIR.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.authz.raw_cell_fetch",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a page commits to the cell or reads cell data outside a declared binding: {detail}",
+      "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call a route the OpenAPI document marks `x-norn-commits`, or an object route, as a host operation.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.chrome.nested_cards",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a container nests inside a container of its kind beyond the one allowed well: {detail}",
+      "fix": "Flatten the nesting: keep at most one inner section or detail inside another of its kind.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.claim.unconfirmed_consume",
+      "tier": "T2",
+      "severity": "error",
+      "message": "an action that consumes or cannot be undone lacks the confirmation its severity requires: {detail}",
+      "fix": "Use click confirmation for confirm and destructive actions and typed confirmation with a phrase for irreversible ones.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.copy.no_raw_ids",
+      "tier": "T2",
+      "severity": "error",
+      "message": "user-facing text is a raw identifier instead of localized text: {detail}",
+      "fix": "Replace the identifier with words a person reads, as a message or locale text.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.dup.fact",
+      "tier": "T2",
+      "severity": "error",
+      "message": "one page presents the same fact more than once: {detail}",
+      "fix": "Present each property of a record once per page and remove the repeated presentation.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.empty.missing_state",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a list its page machine reads declares no loading, empty or unavailable state: {detail}",
+      "fix": "Declare the list's loading, empty and unavailable states.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.ifc.unmasked_secret",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {detail}",
+      "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively.",
+      "no_fix": null
+    },
+    {
+      "code": "ui.tier.custom_contract",
+      "tier": "T2",
+      "severity": "error",
+      "message": "a custom catalog entry renders data without a declared contract: {detail}",
+      "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values.",
+      "no_fix": null
+    },
+    {
       "code": "v2.core.admit",
       "tier": "T3",
       "severity": "error",
@@ -5745,27 +5825,11 @@
       "no_fix": null
     },
     {
-      "code": "widget.authority.action_outside_binding",
-      "tier": "T2",
-      "severity": "error",
-      "message": "a page reaches a Norn action outside its action binding: {detail}",
-      "fix": "Declare an action binding for the action and start it with a call of kind \"action\"; never call the action or MCP route as a host operation.",
-      "no_fix": null
-    },
-    {
       "code": "widget.binding.exact_value_unhandled",
       "tier": "T2",
       "severity": "error",
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {detail}",
       "fix": "Declare handles: [\"exact\"] on the catalog entry that renders numbers, once it never rounds through a binary float, or render the property natively.",
-      "no_fix": null
-    },
-    {
-      "code": "widget.binding.marked_value_unhandled",
-      "tier": "T2",
-      "severity": "error",
-      "message": "a marked property is rendered by a catalog component that does not declare it handles masked values: {detail}",
-      "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively.",
       "no_fix": null
     },
     {

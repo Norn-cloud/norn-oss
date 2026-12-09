@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{
     WidgetActionConfirmation, WidgetComponent, WidgetEffectHandler, WidgetMachine,
-    WidgetMachineCall, WidgetMachineEffect, WidgetMessage, WidgetNode, WidgetOverrideValue,
-    WidgetText, WidgetUx, WidgetValueType, widget_message_id,
+    WidgetMachineCall, WidgetMachineEffect, WidgetNode, WidgetOverrideValue, WidgetText, WidgetUx,
+    WidgetValueType, widget_message_id,
 };
 
 use super::UxChecker;
@@ -107,10 +107,12 @@ impl UxChecker<'_, '_, '_, '_> {
     }
 
     pub(super) fn check_messages(&self) {
-        let mut found = Texts::default();
-        found.ux(self.ux);
         let mut named: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
-        for (pointer, message) in found.0 {
+        for (pointer, text) in texts(self.ux) {
+            let WidgetText::Message(message) = text else {
+                continue;
+            };
+            let message = &message.msg;
             let (id, source, context) = (
                 message.id.as_str(),
                 message.source.as_str(),
@@ -214,16 +216,20 @@ fn machine_calls<'m>(
     calls
 }
 
-/// Every source message of a contract, with its pointer: a walk of the typed [`WidgetText`]
+pub(crate) fn texts(ux: &WidgetUx) -> Vec<(String, &WidgetText)> {
+    let mut found = Texts::default();
+    found.ux(ux);
+    found.0
+}
+
+/// Every text of a contract, with its pointer: a walk of the typed [`WidgetText`]
 /// members, so a JSON value (a machine field's `initial`, a filter literal) is never read as one.
 #[derive(Default)]
-struct Texts<'u>(Vec<(String, &'u WidgetMessage)>);
+struct Texts<'u>(Vec<(String, &'u WidgetText)>);
 
 impl<'u> Texts<'u> {
     fn text(&mut self, pointer: String, text: &'u WidgetText) {
-        if let WidgetText::Message(message) = text {
-            self.0.push((pointer, &message.msg));
-        }
+        self.0.push((pointer, text));
     }
 
     fn confirmation(&mut self, pointer: &str, confirmation: &'u WidgetActionConfirmation) {

@@ -1,0 +1,7 @@
+{
+  "code": "ui.chrome.nested_cards",
+  "message": "a container nests inside a container of its kind beyond the one allowed well: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

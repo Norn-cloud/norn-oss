@@ -1,10 +1,10 @@
 //! the outcome algebra, UI SDK layers (L1), every pending exit (L2),
-//! notifications (L3), Retry or Close (L4), the authority split (L5), agent capabilities (L6),
+//! notifications (L3), Retry or Close (L4), agent capabilities (L6),
 //! marked and exact values, and behaviours from the generated UI SDK catalog. Each law has a
 //! fixture it refuses and one it admits.
 
 use super::{
-    WIDGET_ID, action_artifact, approve_machine, customer_entity, drop_transition, edit, envelope,
+    WIDGET_ID, action_artifact, approve_machine, customer_entity, drop_transition, envelope,
     findings_with_support, machine_widget, order_entity, widget_findings,
 };
 use crate::{JsonAt, TestMust};
@@ -77,10 +77,6 @@ fn layered(entry: &str, props: &Value, held_in: &Value, change: impl FnOnce(&mut
     widget
 }
 
-fn without(machine: &mut Value, transition: &str) {
-    drop_transition(machine, transition);
-}
-
 fn layer_codes(widget: Value) -> Vec<(String, String, String)> {
     coded(
         widget_findings(widget),
@@ -93,45 +89,31 @@ fn layer_codes(widget: Value) -> Vec<(String, String, String)> {
     )
 }
 
+fn assert_verdict(found: &[(String, String, String)], code: &str, refusal: Option<&str>) {
+    match refusal {
+        Some(part) => assert_refuses(found, code, part),
+        None => assert_admits(found, code),
+    }
+}
+
 #[test]
+#[rustfmt::skip]
 fn l1_an_accidental_dismissal_lock_needs_pending_a_question_or_cancel() {
-    let found = layer_codes(layered(
-        "ui-sdk:alert-dialog",
-        &json!({}),
-        &json!(["confirming"]),
-        |_| {},
-    ));
-    assert_admits(&found, LAYER);
-    let found = layer_codes(layered(
-        "ui-sdk:alert-dialog",
-        &json!({}),
-        &json!(["confirming"]),
-        |m| {
-            without(m, "confirm-cancel");
-        },
-    ));
-    assert_refuses(&found, LAYER, "locks out an outside press or swipe");
-    let found = layer_codes(layered(
-        "ui-sdk:dialog",
-        &json!({ "dismissible": "false" }),
-        &json!(["confirming"]),
-        |m| {
-            without(m, "confirm-cancel");
-            m.at_mut("transitions").as_array_mut().req("transitions").push(json!({
-            "transitionId": "confirm-ask", "from": "confirming", "on": "confirm-ask", "target": "browsing"
-        }));
-        },
-    ));
-    assert_admits(&found, LAYER);
-    let found = layer_codes(layered(
-        "ui-sdk:alert-dialog",
-        &json!({}),
-        &json!(["failed"]),
-        |_| {},
-    ));
-    assert_refuses(&found, LAYER, "`failed`");
-    let found = layer_codes(layered("ui-sdk:dialog", &json!({}), &json!([]), |_| {}));
-    assert_admits(&found, LAYER);
+    for (entry, props, held_in, cancel, ask, refusal) in [
+        ("ui-sdk:alert-dialog", json!({}), json!(["confirming"]), false, false, None),
+        ("ui-sdk:alert-dialog", json!({}), json!(["confirming"]), true, false, Some("locks out an outside press or swipe")),
+        ("ui-sdk:dialog", json!({ "dismissible": "false" }), json!(["confirming"]), true, true, None),
+        ("ui-sdk:alert-dialog", json!({}), json!(["failed"]), false, false, Some("`failed`")),
+        ("ui-sdk:dialog", json!({}), json!([]), false, false, None),
+    ] {
+        let widget = layered(entry, &props, &held_in, |m| {
+            if cancel { drop_transition(m, "confirm-cancel"); }
+            if ask { m.at_mut("transitions").as_array_mut().req("transitions").push(json!({
+                "transitionId": "confirm-ask", "from": "confirming", "on": "confirm-ask", "target": "browsing"
+            })); }
+        });
+        assert_verdict(&layer_codes(widget), LAYER, refusal);
+    }
 }
 
 const NOTIFICATION: &str = "widget.layer.notification_intrusive";
@@ -156,65 +138,22 @@ fn toast(props: &Value, held_in: &Value) -> Vec<(String, String, String)> {
 }
 
 #[test]
+#[rustfmt::skip]
 fn l3_notifications_never_hold_the_page() {
-    assert_admits(
-        &toast(
-            &json!({ "priority": "\"polite\"", "duration": "5000" }),
-            &json!([]),
-        ),
-        NOTIFICATION,
-    );
-    assert_admits(&toast(&json!({}), &json!([])), NOTIFICATION);
-    assert_admits(
-        &toast(&json!({ "priority": "\"assertive\"" }), &json!([])),
-        NOTIFICATION,
-    );
-    assert_admits(
-        &toast(&json!({ "type": "\"error\"" }), &json!([])),
-        NOTIFICATION,
-    );
-    assert_refuses(
-        &toast(
-            &json!({ "type": "\"loading\"", "dismissible": "false" }),
-            &json!([]),
-        ),
-        NOTIFICATION,
-        "neither expires nor can be dismissed",
-    );
-    assert_refuses(
-        &toast(&json!({}), &json!(["browsing"])),
-        NOTIFICATION,
-        "held open",
-    );
+    for (props, held_in, refusal) in [
+        (json!({ "priority": "\"polite\"", "duration": "5000" }), json!([]), None),
+        (json!({}), json!([]), None),
+        (json!({ "priority": "\"assertive\"" }), json!([]), None),
+        (json!({ "type": "\"error\"" }), json!([]), None),
+        (json!({ "type": "\"loading\"", "dismissible": "false" }), json!([]), Some("neither expires nor can be dismissed")),
+        (json!({}), json!(["browsing"]), Some("held open")),
+    ] {
+        assert_verdict(&toast(&props, &held_in), NOTIFICATION, refusal);
+    }
     let mut widget = machine_widget(approve_machine());
     widget["payload"]["ux"]["pages"][0]["root"]["behaviors"] =
         json!(["platform/announce", "popups/modal"]);
     assert_refuses(&layer_codes(widget), NOTIFICATION, "never modal");
-}
-
-const AUTHORITY: &str = "widget.authority.action_outside_binding";
-
-#[test]
-fn l5_an_action_is_reached_only_through_its_binding() {
-    let operation = |operation_id: &str| {
-        coded(
-            widget_findings(edit(approve_machine(), |m| {
-                m["states"][1]["awaits"] =
-                    json!({ "kind": "operation", "operationId": operation_id });
-            })),
-            &["widget.authority."],
-        )
-    };
-    assert_refuses(&operation("callAction"), AUTHORITY, "callAction");
-    assert_refuses(&operation("post_message"), AUTHORITY, "post_message");
-    assert_admits(&operation("decideDecision"), AUTHORITY);
-    assert_admits(
-        &coded(
-            widget_findings(machine_widget(approve_machine())),
-            &["widget.authority."],
-        ),
-        AUTHORITY,
-    );
 }
 
 #[test]
@@ -248,7 +187,7 @@ fn l6_a_renderer_without_agent_redaction_and_confirm_must_refuse() {
 
 /// The order entity with an exact decimal `total` and a marked `email`, and a widget listing both
 /// through the contract's own renderers for numbers and text.
-fn handled(number: Value, text: Value) -> Vec<(String, String, String)> {
+pub(super) fn handled(number: Value, text: Value) -> Vec<Diagnostic> {
     let mut order = order_entity();
     let payload = order.at_mut("payload");
     let properties = payload
@@ -281,23 +220,21 @@ fn handled(number: Value, text: Value) -> Vec<(String, String, String)> {
         }
     }
     ux.set("catalog", Value::Array(catalog));
-    coded(
-        findings_with_support(
-            widget,
-            vec![order, customer_entity(), action_artifact()],
-            &[],
-        ),
-        &["widget.binding."],
+    findings_with_support(
+        widget,
+        vec![order, customer_entity(), action_artifact()],
+        &[],
     )
 }
 
 #[test]
 fn a_marked_or_exact_value_needs_a_renderer_that_handles_it() {
-    let found = handled(json!([]), json!([]));
-    assert_refuses(&found, "widget.binding.exact_value_unhandled", "total");
-    assert_refuses(&found, "widget.binding.marked_value_unhandled", "email");
-    let found = handled(json!(["exact"]), json!(["masked"]));
-    assert_eq!(found, [], "{found:#?}");
-    let found = handled(Value::Null, Value::Null);
-    assert_eq!(found, [], "{found:#?}");
+    let exact = |number, text| coded(handled(number, text), &["widget.binding."]);
+    assert_refuses(
+        &exact(json!([]), json!([])),
+        "widget.binding.exact_value_unhandled",
+        "total",
+    );
+    assert_eq!(exact(json!(["exact"]), json!(["masked"])), []);
+    assert_eq!(exact(Value::Null, Value::Null), []);
 }

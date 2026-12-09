@@ -1,0 +1,7 @@
+{
+  "code": "ui.action.missing_refusal_surface",
+  "message": "an action's refusal returns the page to rest with nothing that shows it: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

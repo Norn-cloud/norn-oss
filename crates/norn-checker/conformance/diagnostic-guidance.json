@@ -2832,6 +2832,46 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "ui.action.missing_refusal_surface",
+    "fix": "Route the refused outcome to an error state, to a state a component is held in, or, on the same page, give the action's placement or form an error banner that lists every refusal code the action declares plus `authz.denied` and `scope.denied`, or an outcome surface with failure. A catalog machine needs this on every page that hosts it."
+  },
+  {
+    "code": "ui.action.unwired",
+    "fix": "Point the action node at a declared placement and the placement at a declared action binding for its ActionIR."
+  },
+  {
+    "code": "ui.authz.raw_cell_fetch",
+    "fix": "Declare an action or data binding and start it with a call of kind \"action\" or \"read\"; never call a route the OpenAPI document marks `x-norn-commits`, or an object route, as a host operation."
+  },
+  {
+    "code": "ui.chrome.nested_cards",
+    "fix": "Flatten the nesting: keep at most one inner section or detail inside another of its kind."
+  },
+  {
+    "code": "ui.claim.unconfirmed_consume",
+    "fix": "Use click confirmation for confirm and destructive actions and typed confirmation with a phrase for irreversible ones."
+  },
+  {
+    "code": "ui.copy.no_raw_ids",
+    "fix": "Replace the identifier with words a person reads, as a message or locale text."
+  },
+  {
+    "code": "ui.dup.fact",
+    "fix": "Present each property of a record once per page and remove the repeated presentation."
+  },
+  {
+    "code": "ui.empty.missing_state",
+    "fix": "Declare the list's loading, empty and unavailable states."
+  },
+  {
+    "code": "ui.ifc.unmasked_secret",
+    "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively."
+  },
+  {
+    "code": "ui.tier.custom_contract",
+    "fix": "Declare the entry's density with its renderer, and never let an opaque island render or handle field values."
+  },
+  {
     "code": "v2.core.admit",
     "fix": "Fix the v2 lambda so it type-checks within its declared ranges, or recompile the module with the current @norn/authoring/v2 compiler."
   },
@@ -2872,16 +2912,8 @@
     "fix": "Retain reachable states, outcomes and observable transitions."
   },
   {
-    "code": "widget.authority.action_outside_binding",
-    "fix": "Declare an action binding for the action and start it with a call of kind \"action\"; never call the action or MCP route as a host operation."
-  },
-  {
     "code": "widget.binding.exact_value_unhandled",
     "fix": "Declare handles: [\"exact\"] on the catalog entry that renders numbers, once it never rounds through a binary float, or render the property natively."
-  },
-  {
-    "code": "widget.binding.marked_value_unhandled",
-    "fix": "Declare handles: [\"masked\"] on the catalog entry that renders the field type, once it shows a masked or withheld value as such, or render the property natively."
   },
   {
     "code": "widget.catalog.duplicate_entry",
