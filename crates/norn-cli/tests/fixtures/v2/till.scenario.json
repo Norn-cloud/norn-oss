@@ -1,0 +1,326 @@
+{
+  "name": "v2 transfers, timers, commands and receipts",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "till.ts"
+  },
+  "functionAuthorities": [
+    "svc.till-pay"
+  ],
+  "steps": [
+    {
+      "op": "seed",
+      "type": "till.Wallet",
+      "id": "w1",
+      "values": {
+        "balance": "10.00"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "till.Wallet",
+      "id": "w2",
+      "values": {
+        "balance": "0.00"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "till.Order",
+      "id": "o1",
+      "values": {
+        "total": "7.50",
+        "confirmed": false,
+        "paid_by": "",
+        "receipt_digest": "",
+        "status": "open"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "till.Order",
+      "id": "o2",
+      "values": {
+        "total": "5.00",
+        "confirmed": false,
+        "paid_by": "",
+        "receipt_digest": "",
+        "status": "open"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "till.Order",
+      "id": "o3",
+      "values": {
+        "total": "1.00",
+        "confirmed": false,
+        "paid_by": "",
+        "receipt_digest": "",
+        "status": "open"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.settle",
+      "idempotencyKey": "s1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o1",
+          "buyer": "w1",
+          "seller": "w2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.settle",
+      "idempotencyKey": "s1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o1",
+          "buyer": "w1",
+          "seller": "w2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "replayed": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "till.Wallet",
+      "id": "w1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "balance": 2.5
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "till.Wallet",
+      "id": "w2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "balance": 7.5
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.settle",
+      "idempotencyKey": "s2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o1",
+          "buyer": "w1",
+          "seller": "w2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.settle",
+      "idempotencyKey": "s3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o2",
+          "buyer": "w1",
+          "seller": "w2"
+        },
+        "input": {}
+      },
+      "expect": {
+        "ok": false
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "till.Wallet",
+      "id": "w1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "balance": 2.5
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "till.Order",
+      "id": "o2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "status": "open"
+        }
+      }
+    },
+    {
+      "op": "retain_function_receipt",
+      "as": "p3",
+      "commandId": "till-o3",
+      "runId": "o3",
+      "authority": "svc.till-pay",
+      "manifest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "inputs": {
+        "order": "o3"
+      },
+      "pins": [
+        {
+          "type": "till.Order",
+          "id": "o3"
+        }
+      ],
+      "result": {
+        "payer": "bank-1"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.confirm",
+      "idempotencyKey": "c1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      },
+      "receiptInputs": {
+        "payment_ref": "p3"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.confirm",
+      "idempotencyKey": "c1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "replayed": true
+      },
+      "receiptInputs": {
+        "payment_ref": "p3"
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "till.Order",
+      "id": "o3",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "confirmed": true,
+          "paid_by": "bank-1"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "till.confirm",
+      "idempotencyKey": "c2",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "clerk"
+        ]
+      },
+      "input": {
+        "ids": {
+          "order": "o3"
+        },
+        "input": {}
+      },
+      "expect": {
+        "ok": false
+      },
+      "receiptInputs": {
+        "payment_ref": "p3"
+      }
+    }
+  ]
+}

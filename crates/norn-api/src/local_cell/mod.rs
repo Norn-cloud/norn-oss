@@ -635,6 +635,35 @@ impl LocalCell {
         })
     }
 
+    /// The actions the caller may call, each as a form needs it
+    /// (`GET /v1/actions`), narrowed to one object's state when the query
+    /// names `objectId`.
+    ///
+    /// # Errors
+    /// Scope, authorization, invalid-query or catalog refusal.
+    pub fn list_actions(
+        &self,
+        query: &crate::action_catalog::ActionCatalogQuery,
+        actor: Option<&LocalActor>,
+    ) -> Result<crate::action_catalog::NornActionCatalog, Refusal> {
+        let scope = ScopeQuery {
+            org_id: query.org_id.clone(),
+            environment_id: query.environment_id.clone(),
+        };
+        self.admit_read(&scope, actor)?;
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        let (version, snapshot) = self.prepare_read()?;
+        let actor_id = actor.map(|caller| caller.user_id.as_str());
+        let access = LocalObjectAccess {
+            snapshot: Arc::clone(&snapshot),
+            host: &self.host,
+            version,
+        };
+        with_authority(actor, &self.policies, &snapshot, || {
+            crate::action_catalog::list_actions_on(&self.host, query, actor_id, Some(&access))
+        })
+    }
+
     /// Read one visible object (`GET /v1/objects/{type}/{id}`).
     ///
     /// # Errors

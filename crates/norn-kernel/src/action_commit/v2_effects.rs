@@ -12,14 +12,15 @@
 //!   to an evaluated target id, replacing its previous targets. An evaluated
 //!   target is authorized and cleared before its existence can answer, and
 //!   the target row and the link set it replaces are fenced in the commit.
-//! - `action.transfers`, `action.commands`, `action.timers`,
-//!   `action.ownedRows` and `action.acceptReceipt` refuse the call until this
-//!   host executes them, never committing without them.
+//! - `action.transfers`, `action.commands`, `action.timers` and
+//!   `action.acceptReceipt` ([`clauses`]): conserved ledger moves, outbox
+//!   commands, timers and an authenticated receipt, all in the one commit.
+//!   `action.ownedRows` refuses the call, never committing without it.
 //! - `quantityEffects`: an entry naming a `template` posts one transfer whose
 //!   amounts the core evaluates; the host's quantity ledger prepares it and
 //!   enforces conservation and unit balance in the same commit. An entry
-//!   naming a written ledger property is governed by its ledger law; any
-//!   other entry refuses the call.
+//!   naming a written ledger property, or an `action.transfers` move of its
+//!   ledger, is governed by its ledger law; any other entry refuses the call.
 //! - `unique` and `noOverlap` ([`constraints`]): the post-state of a binding
 //!   may not repeat another row's key, nor overlap another row's interval.
 //! - `makerChecker`: the caller may not be the requester recorded on the
@@ -29,7 +30,7 @@
 //! Every program these clauses evaluate joins the action's IFC summary as a
 //! decision input, and every field a constraint reads joins `commit_pc`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::admission::ActionFlows;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
@@ -43,7 +44,6 @@ use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{RuntimeValue, SettingRoot, SettingValue};
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::cell_host::{
     CellHost, FactExpectation, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite,
@@ -58,9 +58,13 @@ use super::bind::{Clearance, Gate};
 use super::rules::{Rule, V2Policy, V2Setting, View, admit, liveness_path};
 use super::values::{core, decode, parse_instant_nanos, runtime};
 
+#[path = "v2_effects_clauses.rs"]
+mod clauses;
 #[path = "v2_constraints.rs"]
 mod constraints;
 use super::{Bound, Refused, invalid, stopped, unwired};
+
+use clauses::Transfer;
 
 const SYSTEM_PREFIX: &str = "__norn_";
 const ACTOR_ID: &str = "__norn_actor_id";
@@ -101,15 +105,15 @@ struct SystemDecl {
     #[serde(default)]
     link_writes: Vec<LinkWriteDecl>,
     #[serde(default)]
-    transfers: Vec<IgnoredAny>,
+    transfers: Vec<clauses::Transfer>,
     #[serde(default)]
-    commands: Vec<IgnoredAny>,
+    commands: Vec<clauses::ActionCommand>,
     #[serde(default)]
-    timers: Vec<IgnoredAny>,
+    timers: Vec<clauses::ActionTimer>,
     #[serde(default)]
-    owned_rows: Vec<IgnoredAny>,
+    owned_rows: Vec<clauses::OwnedRows>,
     #[serde(default)]
-    accept_receipt: Option<IgnoredAny>,
+    accept_receipt: Option<clauses::Receipt>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,14 +145,14 @@ impl QuantityDecl {
     /// which its ledger law governs as a write law.
     ///
     /// # Errors
-    /// An entry that is neither, such as a transfer this host does not execute.
+    /// An entry that is none of these, nor an `action.transfers` move.
     fn posting<X>(&self) -> Result<Option<&str>, Refused<X>> {
         let shape: Vec<&str> = self.shape.keys().map(String::as_str).collect();
         if let (Some(template), []) = (&self.template, shape.as_slice()) {
             return Ok(Some(template));
         }
-        if self.template.is_none() && self.parameters.is_empty() && shape == ["binding", "property"]
-        {
+        let written = shape == ["binding", "property"] || shape == ["transfer"];
+        if self.template.is_none() && self.parameters.is_empty() && written {
             return Ok(None);
         }
         Err(unwired(&format!(
@@ -213,6 +217,7 @@ type Amounts = Vec<(String, u8, Rule)>;
 /// The clauses with every program they evaluate admitted.
 pub(super) struct Admitted<'c> {
     clauses: &'c Clauses,
+    effects: clauses::Planned<'c>,
     links: Vec<Option<Rule>>,
     transfer: Option<(&'c QuantityDecl, &'c str, Amounts)>,
     commands: Vec<Fields>,
@@ -246,19 +251,6 @@ impl Clauses {
         schema: &BTreeMap<String, CoreType>,
         inputs: &mut BTreeMap<String, Value>,
     ) -> Result<(), Refused<X>> {
-        let unexecuted = [
-            ("transfers", self.action.transfers.len()),
-            ("commands", self.action.commands.len()),
-            ("timers", self.action.timers.len()),
-            ("ownedRows", self.action.owned_rows.len()),
-            (
-                "acceptReceipt",
-                usize::from(self.action.accept_receipt.is_some()),
-            ),
-        ];
-        if let Some((clause, _)) = unexecuted.iter().find(|(_, count)| *count > 0) {
-            return Err(unwired(&format!("this host does not execute v2 {clause}")));
-        }
         for name in self.action.system_params.keys() {
             if schema.contains_key(name) {
                 return Err(unwired(&format!(
@@ -298,6 +290,13 @@ impl Clauses {
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
+        let moved: BTreeSet<&str> = self.action.transfers.iter().map(Transfer::ledger).collect();
+        let unmoved = self.quantity_effects.iter().find(|decl| {
+            decl.shape.contains_key("transfer") && !moved.contains(decl.ledger.as_str())
+        });
+        if let Some(decl) = unmoved {
+            return Err(unwired(&format!("{} moves no declared transfer", decl.ledger)));
+        }
         let mut transfers = Vec::new();
         for decl in &self.quantity_effects {
             if let Some(template) = decl.posting()? {
@@ -318,6 +317,7 @@ impl Clauses {
         };
         Ok(Admitted {
             clauses: self,
+            effects: clauses::plan(&self.action, env)?,
             links,
             transfer,
             commands: self
@@ -373,6 +373,11 @@ impl Clauses {
             .maker_checker
             .iter()
             .map(|d| (&d.binding, vec![d.requester_field.clone()]));
+        let balances = self.action.transfers.iter().flat_map(|transfer| {
+            transfer
+                .sides()
+                .map(|(binding, property)| (binding, vec![property.clone()]))
+        });
         let entity_overlap = written.iter().flat_map(|row| {
             policy
                 .no_overlap
@@ -388,6 +393,7 @@ impl Clauses {
         unique
             .chain(overlap)
             .chain(makers)
+            .chain(balances)
             .filter_map(|(name, fields)| Some((*types.get(name.as_str())?, fields)))
             .chain(entity_overlap)
             .flat_map(|(object_type, fields)| {
@@ -412,6 +418,22 @@ impl Admitted<'_> {
             )
             .chain(self.commands.iter().flat_map(|fields| field_rules(fields)))
             .chain(self.timers.iter().flat_map(|fields| field_rules(fields)))
+            .chain(self.effects.rules())
+    }
+
+    /// The binding an accepted receipt writes onto, if any.
+    pub(super) fn receipt_binding(&self) -> Option<&str> {
+        self.effects.receipt_binding()
+    }
+
+    /// Authenticate the accepted receipt, if any, into writes onto its binding.
+    pub(super) fn accept<H: CellHost + ?Sized>(
+        &self,
+        host: &H,
+        input: &JsonObject,
+        bound: &[Bound],
+    ) -> Result<Option<clauses::Accepted>, Refused<H::Error>> {
+        self.effects.accept(host, input, bound)
     }
 
     /// Join every evaluated program, as a decision input, and every field a
@@ -455,12 +477,13 @@ impl Admitted<'_> {
         summary.write_set_pc = LabelExpr::Join { parts: write_set };
     }
 
-    /// Evaluate the clauses into link writes, one transfer, and effects.
+    /// Evaluate the clauses into link writes, one transfer, and effects,
+    /// checking every `action.transfers` move against the `pending` post-state.
     pub(super) fn stage<H: CellHost + ?Sized>(
         &self,
         call: &super::ActionCall<'_>,
         (view, access): (&View<'_, H>, &TargetGate<'_>),
-        bound: &[Bound],
+        (bound, pending): (&[Bound], &BTreeMap<FactKey, JsonObject>),
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Staged, Refused<H::Error>> {
         let mut staged = Staged::default();
@@ -553,6 +576,8 @@ impl Admitted<'_> {
                 payload: payload(fields)?,
             }));
         }
+        self.effects
+            .stage(call, view, (bound, pending), inputs, &mut staged.effects)?;
         Ok(staged)
     }
 }
@@ -816,9 +841,19 @@ mod tests {
         for (millis, want) in [(0, "1970-01-01"), (31_536_000_000, "1971-01-01"), (1_796_083_200_000, "2026-12-01")] { assert_eq!(today::<()>(millis).ok(), Date::parse(want)); }
         for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
-        for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
-        let refused: Clauses = serde_json::from_str(r#"{"action":{"ownedRows":[{}],"acceptReceipt":{}}}"#).unwrap();
-        assert_eq!((refused.action.owned_rows.len(), refused.action.accept_receipt.is_some()), (1, true));
+        for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, Some(None)), (r#"{"ledger":"l","transfer":{},"binding":"a"}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
+        for (decl, decodes) in [(r#"{"action":{"ownedRows":[{"binding":"b","collection":"c","childType":"t","input":"i"}]}}"#, true), (r#"{"action":{"ownedRows":[{}]}}"#, false), (r#"{"action":{"timers":[{"id":"t","after":"PT1H","action":"a","x":1}]}}"#, false)] {
+            let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err());
+            assert_eq!(refused, decodes.then_some(true), "{decl}");
+        }
+        use super::clauses as c; let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4)));
+        for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
+        for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); }
+        assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
+        let receipt = |reference: &str, digest: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"total":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok();
+        assert_eq!([receipt("ref", &digest), receipt("ref", "sha256:x"), receipt("__norn_now", &digest)], [Some(1), None, None]);
+        let shapes: [(&str, fn(&str) -> bool); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())];
+        for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }

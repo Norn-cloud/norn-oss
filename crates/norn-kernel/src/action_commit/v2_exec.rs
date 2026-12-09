@@ -208,9 +208,14 @@ where
         .enumerate()
         .map(|(at, write)| (write.binding.as_str(), at))
         .collect();
+    let receipt_binding = admitted_clauses.receipt_binding();
     let written: Vec<&Bound> = bound
         .iter()
-        .filter(|row| row.mode != BindingMode::Pin || writers.contains_key(row.name.as_str()))
+        .filter(|row| {
+            row.mode != BindingMode::Pin
+                || writers.contains_key(row.name.as_str())
+                || receipt_binding == Some(row.name.as_str())
+        })
         .collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
     let today = effects::today(call.turn.now.as_millis())?;
@@ -343,6 +348,7 @@ where
             return Err(domain(&ext.refusals, code, &rule.id, subject, values));
         }
     }
+    let accepted = admitted_clauses.accept(&*host, &input, &bound)?;
     let mut changed: BTreeMap<String, JsonObject> = BTreeMap::new();
     for (write, rule) in decl.writes.iter().zip(&writes) {
         let value = runtime(&view.evaluate(rule, &inputs)?, &rule.output)?;
@@ -350,6 +356,13 @@ where
             .entry(write.binding.clone())
             .or_default()
             .insert(write.property.as_str().to_owned(), value);
+    }
+    if let Some(receipt) = &accepted {
+        let row = changed.entry(receipt.binding.clone()).or_default();
+        if receipt.values.keys().any(|property| row.contains_key(property)) {
+            return Err(unwired("a receipt property is also written by the action"));
+        }
+        row.extend(receipt.values.clone());
     }
     let mut fact_writes = Vec::new();
     let mut events = Vec::new();
@@ -371,7 +384,7 @@ where
         gate: &gate,
         clearance: (policy, &labels, &clearance),
     };
-    let staged = admitted_clauses.stage(call, (&view, &access), &bound, &inputs)?;
+    let staged = admitted_clauses.stage(call, (&view, &access), (&bound, &pending), &inputs)?;
     let replaced: BTreeSet<(&FactKey, &str)> = staged
         .links
         .iter()
@@ -433,6 +446,16 @@ where
         }
     }
     commit.predicate_reads = predicate_reads;
+    if let Some(receipt) = &accepted {
+        let consumed = super::receipt::consume_receipt::<H::Error>(
+            catalog,
+            false,
+            &receipt.acceptance,
+            &commit.writes,
+            &mut commit.reads,
+        )?;
+        commit.consumes = Some(consumed);
+    }
     let mut intent_reads = commit.reads.clone();
     intent_reads.extend(admitted.fences.iter().map(|fence| FactExpectation {
         key: FactKey::new(
@@ -448,7 +471,7 @@ where
             effective_input: &call.input,
             record: &record_key,
             parameter_pins: &[],
-            consumes: None,
+            consumes: commit.consumes.as_ref(),
             reads: &intent_reads,
             link_reads: &commit.link_reads,
             predicate_reads: &commit.predicate_reads,

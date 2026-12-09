@@ -1,5 +1,7 @@
 //! `@norn/authoring/v2` actions on the host. ACTION-CATALOG-V2-1:
 //! `GET /v1/actions` lists the installed v2 action as a form needs it.
+//! ACTION-CATALOG-UI-1: a ledger-moving pin asks for a click, names its
+//! refusal codes, and omits its unrestricted consumption.
 //! APPROVAL-1: an approval gate parks a v2 call with nothing committed.
 //! APPROVAL-INTENT-1: an approval binds the exact v2 commit; a changed intent
 //! refuses, the approved one commits once, and its retry replays.
@@ -179,6 +181,11 @@ fn the_catalog_lists_a_v2_action_and_its_approval_gate_parks_the_call() -> Check
             "/items/0/inputSchema/properties/input/properties/qty/type",
             json!("integer"),
         ),
+        ("/items/0/requiredConfirmation", json!("click")),
+        (
+            "/items/0/refusalCodes",
+            json!(["stock.bin_blocked", "stock.short_pick"]),
+        ),
     ] {
         assert_eq!(
             catalog.pointer(pointer),
@@ -186,6 +193,7 @@ fn the_catalog_lists_a_v2_action_and_its_approval_gate_parks_the_call() -> Check
             "{pointer} in {catalog}"
         );
     }
+    assert_eq!(catalog.pointer("/items/0/consumption"), None);
     let query = ActionQuery {
         org_id,
         environment_id,

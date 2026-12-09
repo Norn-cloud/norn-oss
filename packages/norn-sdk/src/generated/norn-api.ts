@@ -2622,6 +2622,16 @@ export interface components {
             items: components["schemas"]["NornActionSummary"][];
         };
         /**
+         * @description The confirmation a form asks for before it calls an action.
+         * @enum {string}
+         */
+        NornActionConfirmation: "none" | "click" | "typed";
+        /**
+         * @description How strictly an action consumes the objects it binds.
+         * @enum {string}
+         */
+        NornActionConsumption: "unrestricted" | "affine" | "linear";
+        /**
          * @description How an action's admitted effect program changes its target.
          * @enum {string}
          */
@@ -2654,6 +2664,8 @@ export interface components {
         NornActionSummary: {
             /** @description The admitted action identity, the path segment of its call. */
             actionId: string;
+            /** @description How strictly it consumes what it binds; omitted when unrestricted. */
+            consumption?: components["schemas"]["NornActionConsumption"];
             /** @description Its description, when it declares one. */
             description?: string | null;
             /** @description How its effect changes that object. */
@@ -2673,6 +2685,10 @@ export interface components {
             objectIdField: string;
             /** @description The object type its effect targets. */
             objectKind: string;
+            /** @description Every refusal code it declares it may raise; omitted when none. */
+            refusalCodes?: string[];
+            /** @description The confirmation a form asks for before it calls; omitted when none. */
+            requiredConfirmation?: components["schemas"]["NornActionConfirmation"];
             /** @description Its title, or its identity when it declares none. */
             title: string;
             /**

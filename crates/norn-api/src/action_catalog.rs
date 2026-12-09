@@ -24,6 +24,14 @@
 //! not produce), named by `ids.<binding>`; every other binding the caller
 //! names (one not derived through a declared link) is an input link of its
 //! object type, and its input schema is the admitted `{ ids, input }` one.
+//!
+//! ACTION-CATALOG-UI-1: each item also says how strictly it consumes what it
+//! binds (the strictest consumption of the object types it consumes), the
+//! confirmation a form asks for before it calls (`typed` for an irreversible
+//! or destructive action, `click` for one that consumes an affine or linear
+//! object, moves money or a ledger quantity, or sends a command, `none`
+//! otherwise) and every refusal code it declares. All three are read from
+//! the definitions alone and default to omitted for a v1 action.
 use crate::{
     actions::{ActionQuery, action_denied},
     authz::{AccessRequest, Operation},
@@ -32,9 +40,11 @@ use crate::{
 };
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
+use norn_ir::entity_v2::object::ConsumptionMode;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::{ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, SliceKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::openapi::schema::Object;
 use utoipa::{IntoParams, ToSchema};
 
@@ -139,6 +149,32 @@ pub enum NornActionEffect {
     MutateParentWithRows,
 }
 
+/// How strictly an action consumes the objects it binds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NornActionConsumption {
+    /// It consumes no affine or linear object.
+    #[default]
+    Unrestricted,
+    /// It consumes an object that may be consumed at most once.
+    Affine,
+    /// It consumes an object that must be consumed exactly once.
+    Linear,
+}
+
+/// The confirmation a form asks for before it calls an action.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NornActionConfirmation {
+    /// A plain call.
+    #[default]
+    None,
+    /// One deliberate click.
+    Click,
+    /// The caller types the action's confirmation.
+    Typed,
+}
+
 /// The effects a form must handle before it calls, from the action's own definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +227,15 @@ pub struct NornActionSummary {
     pub input_schema: serde_json::Value,
     /// The effects a caller must handle.
     pub ui_effects: NornActionUiEffects,
+    /// How strictly it consumes what it binds; omitted when unrestricted.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub consumption: NornActionConsumption,
+    /// The confirmation a form asks for before it calls; omitted when none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub required_confirmation: NornActionConfirmation,
+    /// Every refusal code it declares it may raise; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusal_codes: Vec<String>,
     /// Input fields that name an existing record (a link the action creates
     /// to it), so a form offers a picker of that type's records
     /// . Omitted when none.
@@ -240,6 +285,10 @@ pub struct NornActionCatalog {
     pub definitions_version: u64,
     /// The callable actions an effect program can run, ordered by identity.
     pub items: Vec<NornActionSummary>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 fn input_schema_schema() -> Object {
@@ -294,11 +343,14 @@ fn existing_targets(action: &ActionRoot) -> Vec<NornActionInputLink> {
         .collect()
 }
 
-/// The `norn.v2/1.0.0` declaration of a v2 action: its contract bindings and
-/// the slice entries that derive a binding through a link.
+/// The `norn.v2/1.0.0` declaration of a v2 action: its contract bindings,
+/// the slice entries that derive a binding through a link, its refusal
+/// codes and commands, and the ledger quantities it moves.
 #[derive(Deserialize)]
 struct V2Extension {
     action: V2Declaration,
+    #[serde(default, rename = "quantityEffects")]
+    quantity_effects: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -306,6 +358,26 @@ struct V2Declaration {
     contract: ActionContractV2,
     #[serde(default)]
     slice: Vec<norn_ir::SliceDeclaration>,
+    #[serde(default)]
+    refusals: Vec<String>,
+    #[serde(default)]
+    commands: Vec<serde::de::IgnoredAny>,
+}
+
+/// The `norn.v2/1.0.0` extension of `action`, if it is a v2 action.
+fn v2_extension(action: &ActionRoot) -> Option<V2Extension> {
+    if action.effect_program.is_some() || action.synchronous_rule.is_some() {
+        return None;
+    }
+    let ext = action.extensions.as_ref()?.get(V2_EXTENSION)?;
+    serde_json::to_value(ext)
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+/// The `norn.v2/1.0.0` declaration of `action`, if it is a v2 action.
+fn v2_declaration(action: &ActionRoot) -> Option<V2Declaration> {
+    v2_extension(action).map(|ext| ext.action)
 }
 
 /// A v2 action's target: its trigger binding (the first consumed, then
@@ -313,21 +385,14 @@ struct V2Declaration {
 /// caller names as an existing record. `None` for an action without a v2
 /// declaration or one that binds nothing.
 fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInputLink>)> {
-    if action.effect_program.is_some() || action.synchronous_rule.is_some() {
-        return None;
-    }
-    let ext = action.extensions.as_ref()?.get(V2_EXTENSION)?;
-    let decl: V2Extension = serde_json::to_value(ext)
-        .ok()
-        .and_then(|value| serde_json::from_value(value).ok())?;
-    let bindings = decl.action.contract.bindings;
+    let decl = v2_declaration(action)?;
+    let bindings = decl.contract.bindings;
     let trigger = [BindingMode::Consume, BindingMode::Pin, BindingMode::Produce]
         .into_iter()
         .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))?
         .clone();
     let derived = |name: &str| {
-        decl.action
-            .slice
+        decl.slice
             .iter()
             .any(|entry| entry.name == name && matches!(entry.key, SliceKey::Link { .. }))
     };
@@ -399,6 +464,11 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
         input_schema: caller_input_schema(action)?,
         input_links,
         to_state: None,
+        consumption: NornActionConsumption::Unrestricted,
+        required_confirmation: NornActionConfirmation::None,
+        refusal_codes: v2_declaration(action)
+            .map(|decl| decl.refusals)
+            .unwrap_or_default(),
         interval: action.interval.as_ref().map(|interval| NornActionInterval {
             start: NornActionIntervalBound {
                 input: interval.start.input.clone(),
@@ -500,6 +570,7 @@ pub fn list_actions_on<E: SqlEngine>(
     }
     matched.sort_by(|(_, a), (_, b)| a.action_id.cmp(&b.action_id));
     let targets = transition_targets(host)?;
+    let modes = consumption_modes(host)?;
     let items = matched
         .into_iter()
         .map(|(action, mut item)| {
@@ -518,6 +589,8 @@ pub fn list_actions_on<E: SqlEngine>(
                     .cloned(),
                 _ => None,
             };
+            item.consumption = consumed(action, &modes);
+            item.required_confirmation = confirmation(action, &item);
             item
         })
         .collect();
@@ -602,6 +675,56 @@ fn fires_from(action: &ActionRoot, states: &[LifecycleState]) -> bool {
                 .as_ref()
                 .is_some_and(|state| declared.from.iter().any(|from| from == state))
         })
+}
+
+/// The strictest consumption of the object types `action` consumes.
+fn consumed(
+    action: &ActionRoot,
+    modes: &BTreeMap<String, NornActionConsumption>,
+) -> NornActionConsumption {
+    v2_declaration(action)
+        .into_iter()
+        .flat_map(|decl| decl.contract.bindings)
+        .filter(|binding| binding.mode == BindingMode::Consume)
+        .filter_map(|binding| modes.get(binding.object_type.as_str()).copied())
+        .max()
+        .unwrap_or_default()
+}
+
+/// The confirmation `item` asks for (ACTION-CATALOG-UI-1).
+fn confirmation(action: &ActionRoot, item: &NornActionSummary) -> NornActionConfirmation {
+    let effects = &item.ui_effects;
+    if effects.destructive || effects.irreversible == ActionReversibility::Irreversible {
+        return NornActionConfirmation::Typed;
+    }
+    let moves = v2_extension(action)
+        .is_some_and(|ext| !ext.quantity_effects.is_empty() || !ext.action.commands.is_empty());
+    let consumes = item.consumption != NornActionConsumption::Unrestricted;
+    if consumes || moves || !effects.money.is_empty() {
+        NornActionConfirmation::Click
+    } else {
+        NornActionConfirmation::None
+    }
+}
+
+/// Every object type's consumption discipline, by type name.
+fn consumption_modes<E: SqlEngine>(
+    host: &DevHost<E>,
+) -> Result<BTreeMap<String, NornActionConsumption>, Refusal> {
+    let cell = host.cell()?;
+    let reader = cell.store().read();
+    Ok(reader
+        .model()
+        .object_types()
+        .map(|object_type| {
+            let mode = match object_type.consumption {
+                ConsumptionMode::Unrestricted => NornActionConsumption::Unrestricted,
+                ConsumptionMode::Affine => NornActionConsumption::Affine,
+                ConsumptionMode::Linear => NornActionConsumption::Linear,
+            };
+            (object_type.name.as_str().to_owned(), mode)
+        })
+        .collect())
 }
 
 /// Every declared transition's target state, by (object type, lifecycle
