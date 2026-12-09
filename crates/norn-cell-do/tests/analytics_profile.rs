@@ -17,10 +17,9 @@ use norn_api::host::DevHost;
 use norn_api::question_routes::AdHocQuestions;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::olap::InProcess;
-use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
 use norn_cell_do::questions::DerivedQuestions;
-use norn_cell_do::{seed, server};
+use norn_cell_do::server;
 use serde_json::{Value, json};
 
 const MEMBER: Option<&str> = Some("Bearer fixture:admin@demo");
@@ -35,24 +34,25 @@ fn profile_of(response: &server::Response) -> Value {
     document
 }
 
+fn engine_demo() -> (
+    DevHost<NativeEngine>,
+    FixturePrincipals,
+    tempfile::TempDir,
+    InProcess<Engine>,
+) {
+    let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(Settings {
+        root: dir.path().to_path_buf(),
+        memory_limit: "256MB".into(),
+        threads: 1,
+    });
+    (host, principals, dir, InProcess(engine.unwrap()))
+}
+
 #[test]
 fn the_engine_profile_equals_the_exact_profile_of_every_demo_type() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let dir = tempfile::tempdir().unwrap();
-    let transport = InProcess(
-        Engine::new(Settings {
-            root: dir.path().to_path_buf(),
-            memory_limit: "256MB".into(),
-            threads: 1,
-        })
-        .unwrap(),
-    );
+    let (host, principals, _dir, transport) = engine_demo();
     let names = host.object_type_names().unwrap();
     assert_ne!(names.len(), 0);
     for name in names {
@@ -96,23 +96,8 @@ impl<F: Fn(&mut EngineAnswer) + Send + Sync> Transport for Edited<F> {
 /// `metric.validation.mixed_unit`.
 #[test]
 fn a_derived_question_on_the_engine_is_grouped_by_the_unit_sources_it_leaves_free() {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory().unwrap(), &scope).expect("demo");
-    let policy = ReadPolicy::compile(store.model().object_types(), &scope, &DEMO_GRANTS).unwrap();
-    let principals = FixturePrincipals::new(DEMO_FIXTURES, policy.caller());
-    let host = DevHost::from_store(store, scope.clone(), |command| command.payload.clone())
-        .unwrap()
-        .with_authorizer(policy);
-    let dir = tempfile::tempdir().unwrap();
-    let transport = InProcess(
-        Engine::new(Settings {
-            root: dir.path().to_path_buf(),
-            memory_limit: "256MB".into(),
-            threads: 1,
-        })
-        .unwrap(),
-    );
-    let derived = DerivedQuestions::new([7; 32], scope);
+    let (host, principals, _dir, transport) = engine_demo();
+    let derived = DerivedQuestions::new([7; 32], host.scope().clone());
     let runtime = derived
         .questions(&host)
         .expect("the demo's derived metrics");

@@ -18,7 +18,7 @@ use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
 use norn_cell::{CellStore, ObjectRecord};
 use norn_cell_do::analytics::{self, DemoQuestions};
-use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
+use norn_cell_do::principal::FixturePrincipals;
 use norn_cell_do::server::{self, Response};
 use norn_checker::EffectiveCatalog;
 use norn_checker::metric::compute::QuestionPlan;
@@ -117,13 +117,8 @@ struct Cell {
 }
 
 fn cell() -> Cell {
-    let scope = analytics::analytics_scope();
-    let opened = analytics::provision(NativeEngine::open_in_memory().unwrap(), &scope).unwrap();
-    let (host, principals) =
-        crate::hosted::fixture_host(opened.store, scope.clone(), DEMO_FIXTURES).unwrap();
-    let inner = DemoQuestions::new(opened.plan, scope)
-        .with_handle_key(&[5; 32])
-        .with_metrics(opened.definitions, opened.catalog);
+    let engine = NativeEngine::open_in_memory().unwrap();
+    let (host, inner, principals) = crate::hosted::analytics_host(engine).unwrap();
     Cell {
         host,
         runtime: Bounded {

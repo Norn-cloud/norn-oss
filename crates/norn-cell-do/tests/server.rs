@@ -9,7 +9,7 @@ use crate::hosted::request as http_request;
 use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
-use norn_cell_do::{seed, server};
+use norn_cell_do::server;
 use serde_json::Value;
 
 const VIEWER: Option<&str> = Some("Bearer fixture:admin@demo");
@@ -21,10 +21,8 @@ struct Demo {
     principals: FixturePrincipals,
 }
 
-fn host(engine: NativeEngine) -> Demo {
-    let scope = seed::demo_scope();
-    let store = seed::provision(engine, &scope).expect("demo cell provisions");
-    let (host, principals) = crate::hosted::fixture_host(store, scope, DEMO_FIXTURES).unwrap();
+fn host() -> Demo {
+    let (host, principals) = crate::hosted::demo_host(DEMO_FIXTURES).unwrap();
     Demo { host, principals }
 }
 
@@ -49,7 +47,7 @@ fn get(host: &Demo, path: &str, query: &str, auth: Option<&str>) -> (u16, Value)
 
 #[test]
 fn anonymous_foreign_and_unknown_principals_get_one_denial() {
-    let host = host(NativeEngine::open_in_memory().unwrap());
+    let host = host();
     let denied = call(&host, "GET", "/v1/definitions", SCOPE, None);
     assert_eq!(denied.status, 403);
     for (query, auth) in [
@@ -70,7 +68,7 @@ fn anonymous_foreign_and_unknown_principals_get_one_denial() {
 
 #[test]
 fn malformed_requests_and_other_routes_refuse_without_reading() {
-    let host = host(NativeEngine::open_in_memory().unwrap());
+    let host = host();
     for query in [
         "orgId=org_demo&environmentId=dev&sql=select",
         "orgId=org_demo&orgId=org_demo&environmentId=dev",
@@ -104,7 +102,7 @@ fn malformed_requests_and_other_routes_refuse_without_reading() {
 /// segment, never a query separator that truncates it.
 #[test]
 fn object_path_segments_keep_a_raw_ampersand() {
-    let demo = host(NativeEngine::open_in_memory().unwrap());
+    let demo = host();
     let status = |path| get(&demo, path, SCOPE, VIEWER).0;
     assert_eq!(status("/v1/objects/canon.Party"), 200);
     assert_eq!(status("/v1/objects/canon%2EParty"), 200);
@@ -118,7 +116,7 @@ fn object_path_segments_keep_a_raw_ampersand() {
 /// rather than alias another id through the replacement character.
 #[test]
 fn a_non_utf8_object_path_segment_refuses() {
-    let demo = host(NativeEngine::open_in_memory().unwrap());
+    let demo = host();
     for path in [
         "/v1/objects/canon.Party/%FF",
         "/v1/objects/canon.Party/%FE",
@@ -133,7 +131,7 @@ fn a_non_utf8_object_path_segment_refuses() {
 /// string's length: it reaches the route, which judges the cursor itself.
 #[test]
 fn a_cursor_at_the_cursor_bound_reaches_the_route() {
-    let demo = host(NativeEngine::open_in_memory().unwrap());
+    let demo = host();
     let after = "A".repeat(norn_api::object_query::MAX_CURSOR_BYTES);
     let (status, body) = get(
         &demo,
@@ -196,7 +194,7 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
         .map(|route| { let (m, t) = route.signature(); (m.to_owned(), t.to_owned()) }).collect();
     assert_eq!(documented, served);
 
-    let demo = host(NativeEngine::open_in_memory().unwrap());
+    let demo = host();
     for &route in server::Route::ALL {
         let (method, template) = route.signature();
         let path = concrete(template);

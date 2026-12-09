@@ -19,6 +19,7 @@ mod lake_transparency;
 mod process_mining;
 mod science;
 mod trace_query;
+mod v2;
 use trace_query::{TransformLeaf, trace_query, transform_path, transform_refresh_path};
 
 use std::collections::BTreeMap;
@@ -270,6 +271,9 @@ impl Route {
                 | Self::UploadLoad
                 | Self::UploadDefine
                 | Self::ObservationsLoad
+                | Self::V2Capability
+                | Self::V2Preflight
+                | Self::V2Commit
         )
     }
 
@@ -315,13 +319,8 @@ impl Route {
         if let Some(route) = crate::scenarios::route_of(path) {
             return Some(route);
         }
-        if let Some(rest) = path.strip_prefix("/v2/actions/") {
-            return match rest.split_once('/') {
-                None if !rest.is_empty() => Some(Self::V2Commit),
-                Some((id, "capability")) if !id.is_empty() => Some(Self::V2Capability),
-                Some((id, "preflight")) if !id.is_empty() => Some(Self::V2Preflight),
-                None | Some(_) => None,
-            };
+        if let Some(route) = v2::route_of(path) {
+            return Some(route);
         }
         if path
             .strip_prefix("/v1/decisions/")
@@ -626,16 +625,8 @@ pub fn handle_all<E: SqlEngine>(
         return response;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((status, body)) = norn_api::actions::v2::serve(
-        host,
-        actor.as_deref(),
-        (request.method, request.path, request.body),
-        request.now.saturating_mul(1000),
-    ) {
-        return Response {
-            status: status.as_u16(),
-            body: body.to_string(),
-        };
+    if let Some(response) = v2::serve(host, actor.as_deref(), request) {
+        return response;
     }
     if let Some(action) = action_path(request.path) {
         return respond_with_at(
@@ -763,16 +754,6 @@ fn route<E: SqlEngine>(
         )
     } else if let Some(route) = definitions_route(path) {
         definitions(host, questions, kinds, actor, route, request)
-    } else if matches!(
-        route_of,
-        Some(Route::V2Capability | Route::V2Preflight | Route::V2Commit)
-    ) {
-        Err(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "route.v2_not_mounted",
-            "this host serves no browser local cell",
-            "mount a hosted v2 cell on the host to serve the local cell's routes",
-        ))
     } else if path == "/v1/actions" {
         action_catalog(host.ok_or_else(action_denied)?, actor, method, query)
     } else if let Some(action) = action {

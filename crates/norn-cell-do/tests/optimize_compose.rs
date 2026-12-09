@@ -6,16 +6,14 @@ use norn_api::host::DevHost;
 use norn_cell::engine::NativeEngine;
 use norn_cell_do::mcp::MCP_PATH;
 use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals};
-use norn_cell_do::{seed, server};
+use norn_cell_do::server;
 use serde_json::{Value, json};
 
 const SCOPE: &str = "orgId=org_demo&environmentId=dev";
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@demo");
 
 fn demo_cell() -> Result<(DevHost<NativeEngine>, FixturePrincipals), Box<dyn std::error::Error>> {
-    let scope = seed::demo_scope();
-    let store = seed::provision(NativeEngine::open_in_memory()?, &scope)?;
-    crate::hosted::fixture_host(store, scope, DEMO_FIXTURES).map_err(Into::into)
+    crate::hosted::demo_host(DEMO_FIXTURES).map_err(Into::into)
 }
 
 fn post(

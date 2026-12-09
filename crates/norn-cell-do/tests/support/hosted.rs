@@ -12,7 +12,7 @@ use norn_cell::{CellStore, StoreOptions};
 use norn_cell_do::analytics::{self, DemoQuestions};
 use norn_cell_do::base;
 use norn_cell_do::policy::{DEMO_GRANTS, ReadPolicy};
-use norn_cell_do::principal::{FixturePrincipals, TokenPrincipals};
+use norn_cell_do::principal::{DEMO_FIXTURES, FixturePrincipals, TokenPrincipals};
 use norn_cell_do::server::{self, Request, Response};
 use norn_cell_do::tenant::Tenant;
 use serde_json::{Value, json};
@@ -195,6 +195,39 @@ pub(crate) fn fixture_host<E: SqlEngine>(
         .map_err(|refusal| format!("{refusal:?}"))?
         .with_authorizer(policy);
     Ok((host, principals))
+}
+
+pub(crate) fn demo_host(
+    fixtures: &'static [(&'static str, &'static [&'static str])],
+) -> Result<(DevHost<NativeEngine>, FixturePrincipals), String> {
+    let scope = norn_cell_do::seed::demo_scope();
+    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
+    let store = norn_cell_do::seed::provision(engine, &scope).map_err(|error| error.to_string())?;
+    fixture_host(store, scope, fixtures)
+}
+
+pub(crate) fn analytics_host(
+    engine: NativeEngine,
+) -> Result<(DevHost<NativeEngine>, DemoQuestions, FixturePrincipals), String> {
+    let scope = analytics::analytics_scope();
+    let opened = analytics::provision(engine, &scope).map_err(|error| format!("{error:?}"))?;
+    let (host, principals) = fixture_host(opened.store, scope.clone(), DEMO_FIXTURES)?;
+    let questions = DemoQuestions::new(opened.plan, scope)
+        .with_handle_key(&[5; 32])
+        .with_metrics(opened.definitions, opened.catalog);
+    Ok((host, questions, principals))
+}
+
+pub(crate) fn flow_cell(
+    fixtures: &'static [(&'static str, &'static [&'static str])],
+    builtins: norn_api::flow_definitions::Builtins,
+) -> Result<AnalyticsCell, String> {
+    let kinds = DefinitionKinds::default()
+        .with_roles(["viewer", "member", "admin", "owner"])
+        .with_restater(norn_api::definition_routes::checker_restatement)
+        .with_builtins(builtins);
+    let engine = NativeEngine::open_in_memory().map_err(|error| error.to_string())?;
+    AnalyticsCell::open(engine, fixtures, kinds, &[5; 32], |_, _| {})
 }
 
 pub(crate) struct AnalyticsCell<E: SqlEngine = NativeEngine> {

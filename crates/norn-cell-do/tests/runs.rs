@@ -11,8 +11,6 @@
 )]
 
 use super::hosted::{ANALYTICS_SCOPE as SCOPE, AnalyticsCell as Cell, NOW, document, request};
-use norn_api::definition_routes::DefinitionKinds;
-use norn_cell::engine::NativeEngine;
 use serde_json::{Value, json};
 
 const ADMIN: Option<&str> = Some("Bearer fixture:admin@runs");
@@ -23,7 +21,6 @@ const FIXTURES: &[(&str, &[&str])] = &[
     ("member@runs", &["member"]),
     ("guest@runs", &["viewer"]),
 ];
-const ROLES: [&str; 4] = ["viewer", "member", "admin", "owner"];
 
 /// `lowerFlow`'s golden output: one perform step, `classify`.
 const LOWERED: &str =
@@ -37,18 +34,7 @@ fn resolve(function: &str, version: u32) -> bool {
 }
 
 fn cell() -> Cell {
-    let kinds = DefinitionKinds::default()
-        .with_roles(ROLES)
-        .with_restater(norn_api::definition_routes::checker_restatement)
-        .with_builtins(resolve);
-    Cell::open(
-        NativeEngine::open_in_memory().unwrap(),
-        FIXTURES,
-        kinds,
-        &[5; 32],
-        |_, _| {},
-    )
-    .unwrap()
+    crate::hosted::flow_cell(FIXTURES, resolve).unwrap()
 }
 
 fn call(
