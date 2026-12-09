@@ -69,7 +69,7 @@ impl HostedCell {
         &self,
         caller: &Caller,
         msg: &ActionMsg,
-    ) -> Result<CapabilityToken, RefusalV2> {
+    ) -> Result<CapabilityToken, Box<RefusalV2>> {
         let nonce = format!(
             "{}-{}",
             caller.now_ms,
@@ -91,7 +91,7 @@ impl HostedCell {
         cell: &mut SqliteCell<E, C, I, S>,
         caller: &Caller,
         msg: &ActionMsg,
-    ) -> Result<Committed, RefusalV2>
+    ) -> Result<Committed, Box<RefusalV2>>
     where
         E: Serialize + 'static,
         C: Serialize + DeserializeOwned,
@@ -100,7 +100,11 @@ impl HostedCell {
         let decided = self.decide(cell, caller, msg);
         let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
         else {
-            return Err(decided.preflight.refusal.unwrap_or_else(internal));
+            return Err(decided
+                .preflight
+                .refusal
+                .map(Box::new)
+                .unwrap_or_else(internal));
         };
         let writes = CellCommit {
             writes: commit.writes,
@@ -177,7 +181,7 @@ impl HostedCell {
         I: Serialize + DeserializeOwned,
     {
         let Some(rest) = path.strip_prefix(ROUTE_PREFIX) else {
-            return refused(refusal(
+            return refused(&refusal(
                 "route.unknown",
                 RefusalCategory::Visibility,
                 "no such route",
@@ -186,12 +190,12 @@ impl HostedCell {
         let (action_id, verb) = rest.split_once('/').unwrap_or((rest, ""));
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,
-            Err(error) => return refused(error),
+            Err(error) => return refused(&error),
         };
         match verb {
             "capability" => match self.capability(caller, &msg) {
                 Ok(token) => (StatusCode::OK, json!(token)),
-                Err(error) => refused(error),
+                Err(error) => refused(&error),
             },
             "preflight" => match self.preflight(cell, caller, &msg) {
                 None => (StatusCode::OK, json!({"ok": true})),
@@ -204,7 +208,7 @@ impl HostedCell {
                 ),
                 Err(error) => (status(&error), json!({"ok": false, "refusal": error})),
             },
-            _ => refused(refusal(
+            _ => refused(&refusal(
                 "route.unknown",
                 RefusalCategory::Visibility,
                 "no such route",
@@ -213,7 +217,7 @@ impl HostedCell {
     }
 }
 
-fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, RefusalV2> {
+fn message(action_id: &str, verb: &str, body: &[u8]) -> Result<ActionMsg, Box<RefusalV2>> {
     if body.len() > MAX_ACTION_BODY_BYTES {
         return Err(refusal(
             "action.body_too_large",
@@ -269,12 +273,12 @@ fn status(refusal: &RefusalV2) -> StatusCode {
     }
 }
 
-fn refused(refusal: RefusalV2) -> (StatusCode, Value) {
-    (status(&refusal), json!(refusal))
+fn refused(refusal: &RefusalV2) -> (StatusCode, Value) {
+    (status(refusal), json!(refusal))
 }
 
-fn refusal(code: &str, category: RefusalCategory, message: &str) -> RefusalV2 {
-    RefusalV2 {
+fn refusal(code: &str, category: RefusalCategory, message: &str) -> Box<RefusalV2> {
+    Box::new(RefusalV2 {
         format: REFUSAL_FORMAT.to_owned(),
         retryable: category == RefusalCategory::Conflict,
         reason: None,
@@ -282,10 +286,10 @@ fn refusal(code: &str, category: RefusalCategory, message: &str) -> RefusalV2 {
         category,
         message: message.to_owned(),
         explanation: message.to_owned(),
-    }
+    })
 }
 
-fn internal() -> RefusalV2 {
+fn internal() -> Box<RefusalV2> {
     refusal(
         "internal",
         RefusalCategory::Internal,
