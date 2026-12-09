@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Bounded explicit-state temporal and workflow model checker with partial-order reduction over Norn action contracts (ring 1)"
+description = "Bounded explicit-state temporal and workflow model checker with partial-order reduction over Norn action contracts and v2 domains (ring 0)"
 autotests = false
 
 [lib]

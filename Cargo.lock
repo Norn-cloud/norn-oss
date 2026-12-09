@@ -4611,6 +4611,7 @@ dependencies = [
  "norn-datalog",
  "norn-expr",
  "norn-ir",
+ "norn-mc",
  "norn-testkit",
  "proptest",
  "quote",

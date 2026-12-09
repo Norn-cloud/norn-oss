@@ -30,6 +30,11 @@
 //! `max_states` is [`McOutcome::BudgetExceeded`]. Neither is a proof beyond
 //! the explored bound.
 //!
+//! A `store_gated` [`ActionModel`] answers claims that do not line up the
+//! way the v2 claim store does, and its refusals disable it while they hold;
+//! [`LawSpec::WhilePresent`] binds a v2 object invariant to one object. This
+//! is the shape `norn-checker` lowers v2 domains into.
+//!
 //! Timers are per-object untimed clocks: each object's clock advances by its
 //! own tick step, an over-approximation of shared real time.
 //!

@@ -46,6 +46,17 @@ pub mod codes {
     pub const MATCH_OVERLAP: &str = "v2.match.overlap";
     /// A marked value flows to a sink its markings do not allow.
     pub const IFC_FLOW: &str = "v2.ifc.flow";
+    /// A modelled action admits a step the claim store would refuse on a
+    /// consumed object whose lifecycle still lets it act.
+    pub const MC_CLAIM_FAULT: &str = "v2.mc.claim_fault";
+    /// Modelled steps reach a state that violates a v2 invariant or law.
+    pub const MC_LAW_VIOLATION: &str = "v2.mc.law_violation";
+    /// Modelled steps leave a linear object live with no step that can ever
+    /// consume it.
+    pub const MC_STRANDED_LINEAR: &str = "v2.mc.stranded_linear";
+    /// Modelled steps leave an object in a non-terminal lifecycle state no
+    /// step can ever leave.
+    pub const MC_DEADLOCK: &str = "v2.mc.deadlock";
 }
 
 /// Markings a policy lets some role reveal, each with the roles that may.
@@ -54,9 +65,9 @@ type Grants = BTreeMap<String, BTreeSet<String>>;
 /// The fuel a v2 program may spend.
 const BUDGET: u64 = 1_000_000;
 /// The JSON pointer of the extension slot in a payload.
-const EXT: &str = "/extensions/norn.v2~11.0.0";
+pub(crate) const EXT: &str = "/extensions/norn.v2~11.0.0";
 /// The JSON pointer of the extension slot in an envelope.
-const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
+pub(crate) const SLOT: &str = "/payload/extensions/norn.v2~11.0.0";
 
 /// One v2 law and whether core admission admitted it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +104,9 @@ pub fn v2_laws(artifacts: &[ArtifactEnvelope]) -> Vec<V2Law> {
     out
 }
 
-/// Admit every v2 program of `artifacts` and check each action program's
-/// information flow against the markings `base` and `artifacts` declare.
+/// Admit every v2 program of `artifacts`, check each action program's
+/// information flow against the markings `base` and `artifacts` declare, and
+/// model-check the v2 domain they declare together (`v2_mc`).
 #[must_use]
 pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
     let candidates = extensions(artifacts);
@@ -120,6 +132,15 @@ pub fn check(artifacts: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<D
             site.matches(&pointer, &payload.rule_id, &facts);
         }
     }
+    let declared: Vec<(&ArtifactEnvelope, Value)> = pool
+        .iter()
+        .map(|artifact| (*artifact, payload_json(artifact)))
+        .collect();
+    let named: BTreeSet<&str> = candidates
+        .iter()
+        .map(|(artifact, _)| artifact.artifact_id.as_str())
+        .collect();
+    out.extend(crate::v2_mc::check(&declared, &named));
     out
 }
 
@@ -633,7 +654,7 @@ fn programs(action: &Value) -> Vec<Program<'_>> {
 }
 
 /// Every v2 invariant, law and ledger law of one extension, with its pointer.
-fn laws(ext: &Value) -> Vec<(String, Value)> {
+pub(crate) fn laws(ext: &Value) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for (index, rule) in array(at(ext, "/object/invariants")).iter().enumerate() {
         out.push((format!("{SLOT}/object/invariants/{index}"), rule.clone()));
@@ -652,7 +673,7 @@ fn laws(ext: &Value) -> Vec<(String, Value)> {
     out
 }
 
-fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
+pub(crate) fn decode(rule: &Value) -> Result<RulePayloadV3, String> {
     serde_json::from_value(rule.clone())
         .map_err(|error| format!("v2 rule does not decode: {error}"))
 }
@@ -708,7 +729,7 @@ fn exact(value: Value) -> Value {
 static NULL: Value = Value::Null;
 
 /// `value` at JSON `pointer`, or `null`.
-fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
+pub(crate) fn at<'v>(value: &'v Value, pointer: &str) -> &'v Value {
     value.pointer(pointer).unwrap_or(&NULL)
 }
 
@@ -717,7 +738,7 @@ fn member<'v>(value: &'v Value, name: &str) -> &'v Value {
     value.get(name).unwrap_or(&NULL)
 }
 
-fn array(value: &Value) -> &[Value] {
+pub(crate) fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[][..], Vec::as_slice)
 }
 
@@ -729,7 +750,7 @@ fn strings(value: &Value) -> Vec<String> {
 }
 
 /// Visit every operation of `core`: its body, branches, fold steps and match arms.
-fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
+pub(crate) fn each_op<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Op)) {
     each_block_op(&core.body, visit);
     for table in core.tables.iter() {
         for arm in table.arms.iter() {

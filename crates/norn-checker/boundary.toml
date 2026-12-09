@@ -1,6 +1,6 @@
 name = "norn-checker"
 ring = "Zero"
-allowed_norn = ["norn-ir", "norn-expr", "norn-canonical", "norn-cert", "norn-core", "norn-datalog"]
+allowed_norn = ["norn-ir", "norn-expr", "norn-canonical", "norn-cert", "norn-core", "norn-datalog", "norn-mc"]
 dev_only_norn = []
 third_party = [
   "serde_json",

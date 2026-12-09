@@ -251,7 +251,6 @@ non_runtime_support_crate(C) :- crate_ring(C, "Tooling").
 non_runtime_support_crate(C) :- crate_ring(C, "TestSupport").
 non_runtime_support_crate("norn-kpi-bench").
 shelfware_crate_waived("norn-formats").
-shelfware_crate_waived("norn-mc").
 prod_reachable(C) :- runtime_entry(C).
 prod_reachable(To) :- prod_reachable(From), prod_code_uses_crate(From, To).
 unreachable_engine_crate(C) :- norn_crate(C), !runtime_entry(C), !non_runtime_support_crate(C), !prod_reachable(C), !shelfware_crate_waived(C).

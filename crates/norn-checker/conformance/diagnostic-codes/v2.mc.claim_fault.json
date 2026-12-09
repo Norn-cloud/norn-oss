@@ -1,0 +1,7 @@
+{
+  "code": "v2.mc.claim_fault",
+  "message": "{action}: its preconditions and lifecycle still admit it on {object} after it is consumed ({fault}): {trace}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T3"
+}

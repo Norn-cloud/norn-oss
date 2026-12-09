@@ -3608,6 +3608,7 @@ dependencies = [
  "norn-datalog",
  "norn-expr",
  "norn-ir",
+ "norn-mc",
  "quote",
  "regex-lite",
  "serde_json",
@@ -3683,6 +3684,15 @@ name = "norn-match"
 version = "0.1.0"
 dependencies = [
  "norn-ir",
+]
+
+[[package]]
+name = "norn-mc"
+version = "0.1.0"
+dependencies = [
+ "norn-core",
+ "norn-ir",
+ "serde",
 ]
 
 [[package]]

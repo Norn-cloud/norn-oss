@@ -2888,6 +2888,22 @@
     "fix": "Make the arms of a unique Norn.match disjoint, or declare { hitPolicy: \"first\" } when the first matching arm should win."
   },
   {
+    "code": "v2.mc.claim_fault",
+    "fix": "Move the object to a terminal lifecycle state in the step that consumes it, or refuse the reported step with a precondition."
+  },
+  {
+    "code": "v2.mc.deadlock",
+    "fix": "Add an action that leaves the reported state, or relax the preconditions that keep every such action refused there."
+  },
+  {
+    "code": "v2.mc.law_violation",
+    "fix": "Refuse the last step of the reported trace with a precondition that keeps the law, or correct the write that breaks it."
+  },
+  {
+    "code": "v2.mc.stranded_linear",
+    "fix": "Add an action that consumes the object from the state the trace leaves it in."
+  },
+  {
     "code": "verification.analysis.advisory",
     "fix": "Inspect the named artifact and the evidence for the finding."
   },
