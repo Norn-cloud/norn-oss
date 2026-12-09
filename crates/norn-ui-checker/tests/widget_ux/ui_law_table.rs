@@ -79,7 +79,17 @@ fn wide(count: usize) -> Vec<Diagnostic> {
                 .iter()
                 .map(|id| json!({"bindingId": "orders", "propertyId": id})),
         );
-    supported(doc, order, &[])
+    doc.pointer_mut("/payload/ux/fields")
+        .req("field presentations")
+        .as_array_mut()
+        .req("fields")
+        .extend((0..count).map(|i| {
+            json!({"control": "text", "fieldId": format!("wide-{i:04}"), "label": {"en": format!("Wide {i}")},
+                "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": format!("wide_{i:04}")}}})
+        }));
+    let found = supported(doc, order, &[]);
+    assert!(found.is_empty(), "{found:#?}");
+    found
 }
 
 #[test]
