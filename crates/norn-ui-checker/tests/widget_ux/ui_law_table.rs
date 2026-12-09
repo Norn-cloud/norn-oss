@@ -26,10 +26,9 @@ fn awaits(operation: &str) -> Vec<Diagnostic> {
 }
 
 fn subscribes(bindings: &[&str]) -> String {
-    bindings
-        .iter()
-        .map(|binding| format!(r#" ; /payload/ux/pages/0/machine/events/- = {{"eventId":"live-{binding}","source":{{"kind":"subscription","bindingId":"{binding}"}}}}"#))
-        .collect()
+    bindings.iter().fold(String::new(), |edits, binding| {
+        edits + &format!(r#" ; /payload/ux/pages/0/machine/events/- = {{"eventId":"live-{binding}","source":{{"kind":"subscription","bindingId":"{binding}"}}}}"#)
+    })
 }
 
 fn elsewhere(page_index: usize) -> String {
