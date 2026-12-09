@@ -118,11 +118,6 @@ impl UxChecker<'_, '_, '_, '_> {
                         &format!("{path}/component/placementId"),
                     );
                     self.referenced_placements.insert(placement_id.clone());
-                } else {
-                    self.error(
-                        &format!("{path}/component/placementId"),
-                        "action component names an unknown placement",
-                    );
                 }
             }
             WidgetComponent::Navigation { item_id } => {

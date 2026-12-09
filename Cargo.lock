@@ -4876,6 +4876,7 @@ name = "norn-ui-checker"
 version = "0.2.0"
 dependencies = [
  "norn-checker",
+ "norn-datalog",
  "norn-expr",
  "norn-ir",
  "proptest",

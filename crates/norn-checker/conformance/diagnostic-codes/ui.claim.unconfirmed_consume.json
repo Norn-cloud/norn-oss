@@ -1,0 +1,7 @@
+{
+  "code": "ui.claim.unconfirmed_consume",
+  "message": "an action that consumes or cannot be undone lacks the confirmation its severity requires: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

@@ -1,0 +1,7 @@
+{
+  "code": "ui.action.unwired",
+  "message": "an action node or placement is not wired to a declared action binding: {detail}",
+  "severity": "error",
+  "since": "0.2.0",
+  "tier": "T2"
+}

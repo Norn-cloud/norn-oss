@@ -13,6 +13,7 @@
 pub mod envelope;
 pub mod ui_catalog;
 pub mod ui_interaction;
+mod ui_laws;
 pub mod ui_layer;
 pub mod ui_lifecycle;
 pub mod ui_machine;

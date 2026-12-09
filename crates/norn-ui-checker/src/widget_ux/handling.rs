@@ -16,7 +16,6 @@ use norn_ir::{
 
 use super::{DeclaredCodes, UxChecker};
 
-const MARKED_UNHANDLED: &str = "widget.binding.marked_value_unhandled";
 const EXACT_UNHANDLED: &str = "widget.binding.exact_value_unhandled";
 
 /// The field type a property renders as, and whether its value is an exact decimal.
@@ -111,14 +110,8 @@ impl UxChecker<'_, '_, '_, '_> {
                 return;
             }
         };
-        if marked && !renderer.handles.contains(&WidgetValueHandling::Masked) {
-            self.coded(
-                MARKED_UNHANDLED,
-                pointer,
-                format!(
-                    "property `{property_id}` is marked, so its value may arrive masked or withheld, but its renderer `{entry}` does not declare `handles: [\"masked\"]`"
-                ),
-            );
+        if marked {
+            self.law("marked_render", [pointer, property_id, entry.as_str()]);
         }
         if exact && !renderer.handles.contains(&WidgetValueHandling::Exact) {
             self.coded(
