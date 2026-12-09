@@ -51,8 +51,11 @@ instance(M, M) :- machine(M), !hosted(M).
 refuses(B, C) :- refusal_code(B, C).
 refuses(B, C) :- awaits_command(M, F, B), standard_refusal(C).
 surfaced(M, P, B) :- instance(M, P), surface_any(P, B).
+surfaced(M, P, B) :- instance(M, P), awaits_command(M, F, B), surface_any(P, '*').
 surfaced(M, P, B) :- instance(M, P), awaits_command(M, F, B), shell_surface('shell').
 shown(M, P, B, C) :- instance(M, P), surface(P, B, C).
+shown(M, P, B, C) :- instance(M, P), awaits_command(M, F, B), surface(P, '*', C).
+shown(M, P, B, C) :- instance(M, P), surface_all(P, '*'), refuses(B, C).
 shown(M, P, B, C) :- instance(M, P), surface_all(P, B), refuses(B, C).
 shown(M, P, B, C) :- instance(M, P), awaits_command(M, F, B), shell_code(C).
 unshown(M, P, B) :- instance(M, P), awaits_command(M, F, B), refuses(B, C), !shown(M, P, B, C).
@@ -64,7 +67,7 @@ ui.claim.unconfirmed_consume(S, A, E) :- unconfirmed_effect(S, A, E).
 ui.copy.no_raw_ids(S, T, 'identifier') :- identifier_text(S, T).
 ui.copy.no_raw_ids(S, T, 'key') :- kebab_text(S, T), ir_key(T).
 ui.dup.fact(T, P, S) :- presents(G, K, P, T), opens(G, K, S), !opens(G, K, T).
-ui.chrome.nested_cards(S, K, P) :- child(Q, P), child(P, S), container(Q, K), container(P, K), container(S, K).
+ui.chrome.nested_cards(S, K, P) :- nested(S, P, K), nested(P, Q, K).
 ui.empty.missing_state(S, B, X) :- list_view(G, B, S), reads(G, B), list_state_kind(X), !list_state(S, X).
 ui.tier.custom_contract(S, E, 'density') :- custom_entry(S, E), renders_data(E), !has_density(E).
 ui.tier.custom_contract(S, E, 'island') :- island_entry(S, E), renders_data(E).

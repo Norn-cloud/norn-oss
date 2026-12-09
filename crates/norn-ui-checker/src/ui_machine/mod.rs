@@ -179,7 +179,8 @@ pub(crate) fn check_catalog_entries(
         }
         if let Some(machine) = &entry.machine {
             let base = format!("/payload/ux/catalog/{index}/machine");
-            let checker = MachineChecker::new(ux, None, true, machine, BTreeMap::new(), &base);
+            let mut checker = MachineChecker::new(ux, None, true, machine, BTreeMap::new(), &base);
+            checker.binding_owner = Some(ux);
             findings.extend(checker.run(None));
         }
     }
@@ -565,6 +566,7 @@ pub(super) struct MachineChecker<'m> {
     pub(super) event_index: BTreeMap<&'m str, &'m WidgetMachineEvent>,
     pub(super) base: &'m str,
     pub(super) findings: Vec<Finding>,
+    pub(super) binding_owner: Option<&'m WidgetUx>,
 }
 
 impl<'m> MachineChecker<'m> {
@@ -594,6 +596,7 @@ impl<'m> MachineChecker<'m> {
             event_index,
             base,
             findings: Vec::new(),
+            binding_owner: None,
         }
     }
 
@@ -632,16 +635,33 @@ impl<'m> MachineChecker<'m> {
     }
 
     pub(super) fn check_call(&mut self, call: &WidgetMachineCall, pointer: &str) {
-        if let WidgetMachineCall::Operation { operation_id } = call
-            && (operation_id.is_empty()
-                || !operation_id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'))
-        {
+        let known = match call {
+            WidgetMachineCall::Action { binding_id } => self.binding_owner.is_none_or(|ux| {
+                ux.action_bindings
+                    .iter()
+                    .any(|binding| &binding.binding_id == binding_id)
+            }),
+            WidgetMachineCall::Read { binding_id } => self.binding_owner.is_none_or(|ux| {
+                ux.data_bindings
+                    .iter()
+                    .any(|binding| &binding.binding_id == binding_id)
+                    || ux
+                        .context_reads
+                        .iter()
+                        .any(|read| &read.binding_id == binding_id)
+            }),
+            WidgetMachineCall::Operation { operation_id } => {
+                !operation_id.is_empty()
+                    && operation_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            }
+        };
+        if !known {
             self.push(
                 UNKNOWN_REFERENCE,
                 pointer.to_owned(),
-                format!("{call:?} names no valid operation id"),
+                format!("{call:?} names no declared binding or valid operation id"),
             );
         }
     }

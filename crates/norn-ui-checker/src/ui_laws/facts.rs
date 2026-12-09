@@ -29,6 +29,8 @@ fn shows_failure(states: &[WidgetOutcomeState]) -> bool {
     states.contains(&WidgetOutcomeState::Failure)
 }
 
+const PAGE_WIDE: &str = "*";
+
 const STANDARD_REFUSALS: [&str; 2] = ["authz.denied", "scope.denied"];
 
 const TOO_WEAK: [(&str, &str); 4] = [
@@ -58,9 +60,9 @@ pub(super) fn collect(ux: &WidgetUx, facts: &mut LawFacts) {
             records: &records,
             facts: &mut *facts,
             opened: BTreeMap::new(),
-            shown: Vec::new(),
+            wells: BTreeMap::new(),
         };
-        walk.node(&page.root, &format!("{base}/root"), None);
+        walk.node(&page.root, &format!("{base}/root"));
         if let Some(machine) = &page.machine {
             self::machine(&base, machine, facts);
         }
@@ -176,25 +178,25 @@ struct Walk<'a> {
     records: &'a BTreeMap<String, String>,
     facts: &'a mut LawFacts,
     opened: BTreeMap<String, String>,
-    shown: Vec<&'a WidgetEffectHandler>,
+    wells: BTreeMap<&'static str, String>,
 }
 
 impl<'a> Walk<'a> {
-    fn node(&mut self, node: &'a WidgetNode, pointer: &str, parent: Option<&str>) {
+    fn node(&mut self, node: &'a WidgetNode, pointer: &str) {
         let page = self.page;
         let ux = self.ux;
         self.facts.add("ir_key", [node.node_id.as_str()]);
         if let Some(semantic) = &node.semantic_id {
             self.facts.add("ir_key", [semantic.as_str()]);
         }
-        if let Some(parent) = parent {
-            self.facts.add("child", [parent, pointer]);
-        }
-        if let Some(kind) = container(node) {
-            self.facts.add("container", [pointer, kind]);
-        }
-        let depth = self.shown.len();
-        self.shown.extend(&node.handlers);
+        let kind = container(node);
+        let outer = kind.and_then(|kind| {
+            if let Some(outer) = self.wells.get(kind) {
+                self.facts.add("nested", [pointer, outer.as_str(), kind]);
+            }
+            self.wells.insert(kind, pointer.to_owned())
+        });
+        self.surfaces(None, &node.handlers);
         match &node.component {
             WidgetComponent::List {
                 data_binding_id,
@@ -252,9 +254,14 @@ impl<'a> Walk<'a> {
             | WidgetComponent::Composition { .. } => {}
         }
         for (index, child) in node.children.iter().enumerate() {
-            self.node(child, &format!("{pointer}/children/{index}"), Some(pointer));
+            self.node(child, &format!("{pointer}/children/{index}"));
         }
-        self.shown.truncate(depth);
+        if let Some(kind) = kind {
+            match outer {
+                Some(outer) => self.wells.insert(kind, outer),
+                None => self.wells.remove(kind),
+            };
+        }
     }
 
     fn list(
@@ -294,7 +301,7 @@ impl<'a> Walk<'a> {
             .iter()
             .find(|placement| placement.placement_id == placement_id)
         {
-            self.surfaces(&placement.binding_id, &placement.handlers);
+            self.surfaces(Some(&placement.binding_id), &placement.handlers);
             if let Some(form_id) = &placement.form_id {
                 self.form_surfaces(form_id);
             }
@@ -303,13 +310,14 @@ impl<'a> Walk<'a> {
 
     fn form_surfaces(&mut self, form_id: &str) {
         if let Some(form) = self.ux.forms.iter().find(|form| form.form_id == form_id) {
-            self.surfaces(&form.submit_binding_id, &form.submit.handlers);
+            self.surfaces(Some(&form.submit_binding_id), &form.submit.handlers);
         }
     }
 
-    fn surfaces(&mut self, binding: &str, own: &[WidgetEffectHandler]) {
+    fn surfaces(&mut self, binding: Option<&str>, handlers: &[WidgetEffectHandler]) {
         let page = self.page;
-        for handler in own.iter().chain(self.shown.iter().copied()) {
+        let binding = binding.unwrap_or(PAGE_WIDE);
+        for handler in handlers {
             match handler {
                 WidgetEffectHandler::ErrorBanner { codes } => {
                     self.facts.add("surface_any", [page, binding]);
