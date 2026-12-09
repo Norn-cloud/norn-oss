@@ -75,7 +75,7 @@ impl Modify for HostTokenSecurity {
     }
 }
 
-/// The extension that marks whether an operation may commit, read from the route table.
+/// The path extension listing the methods whose route may commit, read from the route table.
 pub const COMMITS_EXTENSION: &str = "x-norn-commits";
 
 pub(crate) struct RouteEffects;
@@ -84,25 +84,24 @@ impl Modify for RouteEffects {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         for (path, item) in &mut openapi.paths.paths {
             let methods = [
-                ("GET", &mut item.get),
-                ("PUT", &mut item.put),
-                ("POST", &mut item.post),
-                ("DELETE", &mut item.delete),
-                ("PATCH", &mut item.patch),
+                ("delete", item.delete.is_some()),
+                ("get", item.get.is_some()),
+                ("patch", item.patch.is_some()),
+                ("post", item.post.is_some()),
+                ("put", item.put.is_some()),
             ];
-            for (method, operation) in methods {
-                if let (Some(operation), Some(effect)) =
-                    (operation.as_mut(), crate::route_table::effect(method, path))
-                {
-                    operation
-                        .extensions
-                        .get_or_insert_with(Default::default)
-                        .insert(
-                            COMMITS_EXTENSION.to_owned(),
-                            Value::Bool(effect == crate::route_table::RouteEffect::Commits),
-                        );
-                }
-            }
+            let commits: Vec<Value> = methods
+                .into_iter()
+                .filter(|(method, served)| {
+                    *served
+                        && crate::route_table::effect(&method.to_uppercase(), path)
+                            != Some(crate::route_table::RouteEffect::Reads)
+                })
+                .map(|(method, _)| Value::from(method))
+                .collect();
+            item.extensions
+                .get_or_insert_with(Default::default)
+                .insert(COMMITS_EXTENSION.to_owned(), Value::Array(commits));
         }
     }
 }

@@ -200,7 +200,7 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
         assert_eq!(server::Route::of(&path), Some(route), "{template}");
         let effect = norn_api::route_table::effect(method, &path).unwrap_or_else(|| panic!("{method} {template} has no route table entry"));
         let commits = effect == norn_api::route_table::RouteEffect::Commits;
-        if !UNDOCUMENTED.contains(&route) { assert_eq!(document["paths"][template][method.to_lowercase()]["x-norn-commits"], commits, "{method} {template}"); }
+        if !UNDOCUMENTED.contains(&route) { assert_eq!(document["paths"][template]["x-norn-commits"].as_array().unwrap().iter().any(|m| *m == method.to_lowercase()), commits, "{method} {template}"); }
         if UNDOCUMENTED.contains(&route) { continue; }
         let served = call(&demo, method, &path, SCOPE, VIEWER);
         let code: Value = serde_json::from_str(&served.body).unwrap();

@@ -557,9 +557,10 @@ mod tests {
         let document: Value = serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json")).expect("openapi");
         let (mut commits, mut reads) = (BTreeSet::new(), BTreeSet::new());
         for (path, operations) in document["paths"].as_object().expect("paths") {
-            for operation in operations.as_object().expect("operations").values() {
+            let committing = operations["x-norn-commits"].as_array().expect("x-norn-commits");
+            for (method, operation) in operations.as_object().expect("operations").iter().filter(|(key, _)| !key.starts_with("x-")) {
                 let id = operation["operationId"].as_str().expect("id").to_owned();
-                if operation["x-norn-commits"].as_bool().expect("x-norn-commits") { assert!(commits.insert(id)); }
+                if committing.iter().any(|m| m == method.as_str()) { assert!(commits.insert(id)); }
                 else if path.split('/').any(|segment| segment == "objects") { assert!(reads.insert(id)); }
             }
         }
