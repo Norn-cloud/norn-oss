@@ -216,14 +216,10 @@ fn legacy_compile_args(path: &Path, tool_root: Option<&Path>) -> CompileArgs {
         scope: crate::authoring::CompileScope {
             org: Some("local".to_owned()),
             env: Some("dev".to_owned()),
-            forbid_unsafe_zen: false,
             tool_root: tool_root.map(Path::to_path_buf),
+            ..crate::authoring::CompileScope::default()
         },
-        out: None,
-        metadata: crate::authoring::PackMetadataArgs::default(),
-        modules: None,
-        allow_empty: false,
-        max_expansion_work: None,
+        ..CompileArgs::default()
     }
 }
 

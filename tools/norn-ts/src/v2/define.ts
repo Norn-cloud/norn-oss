@@ -5,8 +5,8 @@
  * (`decide`, invariants, laws) are pure; the native compiler lowers their source to structured core
  * programs and derives each action's input schema, slice, writes and claim contract from them.
  */
-import { type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
-import type { Expr, Operand, TypeSpec } from "./builders.ts"
+import { type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
+import type { Expr, Native, Operand, TypeSpec } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
 /** An L1/L2 interface an object type implements (`finance.CashContainer`). */
@@ -76,14 +76,14 @@ export interface ObjectDef<
 }
 
 type FieldView<S> =
-  S extends LinkSpec<infer Target> ? ObjectView<Target> : S extends Marked<infer Inner> ? Expr<ValueOf<Inner>> : Expr<ValueOf<S>>
+  S extends LinkSpec<infer Target> ? ObjectView<Target> : S extends Marked<infer Inner> ? Native<ValueOf<Inner>> : Native<ValueOf<S>>
 
 /** What a lambda sees of one object: every property and lifecycle `status` as an expression, every link as a view. */
 export type ObjectView<D> =
   D extends ObjectDef<string, infer Props, infer Links, infer State>
     ? { readonly [K in keyof Props]: FieldView<Props[K]> } & { readonly [K in keyof Links]: FieldView<Links[K]> } & ([State] extends [never]
           ? unknown
-          : { readonly status: Expr<State> })
+          : { readonly status: Native<State> })
     : Readonly<Record<string, Expr<never>>>
 
 type Writable<Props> = { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> }
@@ -115,7 +115,7 @@ type PayloadArgs<P> = [keyof P] extends [never] ? [] : [payload: { readonly [K i
 type ObjectRef = ObjectDef | ObjectTypeName
 type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
-type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Expr<Unmarked<In[K]>> }
+type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
 
 /** The `decide` context: `ctx.input.<name>`, and a view of every consumed or pinned binding. */
 export type ActionCtx<In, C, Pi> = { readonly input: InputView<In> } & { readonly [K in keyof C]: ObjectView<C[K]> } & {
@@ -125,7 +125,7 @@ export type ActionCtx<In, C, Pi> = { readonly input: InputView<In> } & { readonl
 /** What `decide` returns: refusal preconditions and the writes of a successful commit. */
 export interface Decision<B> {
   readonly refuse?: ReadonlyArray<RefuseIf>
-  readonly write?: { readonly [K in keyof B]?: WriteShape<B[K]> }
+  readonly write?: { readonly [K in keyof B as string extends K ? never : K]?: WriteShape<B[K]> }
 }
 
 /** `Norn.action`: a claim contract and a pure `decide` lambda. */
@@ -148,6 +148,40 @@ export interface DomainLaw<Id extends string = string, D = unknown> {
   readonly on: D
   readonly invariant: (row: ObjectView<D>) => Operand<boolean>
 }
+
+/** `Norn.setting`: one reviewed, effective-dated parameter (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SSZ` bounds). */
+export interface SettingDef<Key extends string = string, V = unknown> {
+  readonly kind: "setting"
+  readonly key: Key
+  readonly type: TypeSpec<V>
+  readonly value: SettingValue<V>
+  readonly effectiveFrom: string
+  readonly effectiveTo: string | null
+}
+
+/** A setting literal: an exact decimal string for decimals, a number for ints, else the value itself. */
+export type SettingValue<V> = V extends Decimal ? DecimalString : V extends number ? number : V extends boolean ? boolean : V extends string ? V : string
+
+/** `Norn.ledger`: a conserved Ring-0 quantity held in one int or decimal property of an object. */
+export interface LedgerDef<Id extends string = string, D = unknown> {
+  readonly kind: "ledger"
+  readonly id: Id
+  readonly on: D
+  readonly quantity: string
+  readonly unit: string | null
+  readonly negative: boolean
+}
+
+/** `Norn.access`: the roles that run a policy's actions, extra per-role grants, and per-role marking reveals. */
+export interface AccessDef<Id extends string = string> {
+  readonly kind: "access"
+  readonly policyId: Id
+  readonly roles: ReadonlyArray<string>
+  readonly grants: Readonly<Record<string, ReadonlyArray<ActionDef | QualifiedId>>>
+  readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
+}
+
+type NumericKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends number | Decimal ? K : never }[keyof Props] & string : string
 
 /** A `Norn.match` pattern: a `P.*` pattern or an exact literal. */
 export type Pattern = { readonly pat: string; readonly args: ReadonlyArray<unknown> } | boolean | number | string
@@ -257,6 +291,49 @@ export const Define = {
     domain: DomainDef<NS>,
     spec: { readonly id: Id; readonly on: D; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
   ): DomainLaw<`${NS}.${Id}`, D> => ({ kind: "domainLaw", id: `${domain.namespace}.${spec.id}`, on: spec.on, invariant: spec.invariant }),
+  setting: <const NS extends string, const Key extends string, V>(
+    domain: DomainDef<NS>,
+    spec: {
+      readonly key: Key
+      readonly type: TypeSpec<V>
+      readonly value: NoInfer<SettingValue<V>>
+      readonly effectiveFrom: string
+      readonly effectiveTo?: string
+    },
+  ): SettingDef<`${NS}.${Key}`, V> => ({
+    kind: "setting",
+    key: `${domain.namespace}.${spec.key}`,
+    type: spec.type,
+    value: spec.value,
+    effectiveFrom: spec.effectiveFrom,
+    effectiveTo: spec.effectiveTo ?? null,
+  }),
+  ledger: <const NS extends string, const Id extends string, const D extends ObjectDef>(
+    domain: DomainDef<NS>,
+    spec: { readonly id: Id; readonly on: D; readonly quantity: NumericKeys<D>; readonly unit?: string; readonly negative?: boolean },
+  ): LedgerDef<`${NS}.${Id}`, D> => ({
+    kind: "ledger",
+    id: `${domain.namespace}.${spec.id}`,
+    on: spec.on,
+    quantity: spec.quantity,
+    unit: spec.unit ?? null,
+    negative: spec.negative ?? false,
+  }),
+  access: <const NS extends string, const Id extends string>(
+    domain: DomainDef<NS>,
+    spec: {
+      readonly id: Id
+      readonly roles?: readonly [string, ...string[]]
+      readonly grants?: Readonly<Record<string, ReadonlyArray<ActionDef | QualifiedId>>>
+      readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
+    },
+  ): AccessDef<`${NS}.${Id}`> => ({
+    kind: "access",
+    policyId: `${domain.namespace}.${spec.id}`,
+    roles: spec.roles ?? [],
+    grants: spec.grants ?? {},
+    reveal: spec.reveal ?? {},
+  }),
   /** A refusal precondition: refuse with `refusal` (and its payload operands) when `when` holds. */
   refuseIf: <const R extends RefusalDef>(
     when: Operand<boolean>,

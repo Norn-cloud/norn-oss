@@ -15,7 +15,7 @@ mod security_tests;
 #[cfg(test)]
 mod tests;
 mod trusted_dir;
-mod ts;
+pub(crate) mod ts;
 mod zero_ci;
 
 use std::collections::BTreeSet;
@@ -124,6 +124,8 @@ pub(crate) struct CompileArgs {
     /// Write compiled canonical JSON artifacts to this file instead of stdout.
     #[arg(long)]
     pub(crate) out: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) client: ts::v2::ClientArgs,
     #[command(flatten)]
     pub(crate) metadata: PackMetadataArgs,
     /// Path to a JSON manifest listing explicit `TypeScript` modules to compile together.
@@ -674,7 +676,7 @@ fn execute_compile_with_boundary(
     if args.metadata.pack_json {
         return pack_json::execute_compile_pack_json(args, boundary_root);
     }
-    match compile_scope::compile_with_project_scope(args, boundary_root) {
+    match ts::v2::compile_with_client(args, boundary_root) {
         Ok(canonical) => {
             if let Some(out_path) = &args.out {
                 match write_file_atomic(out_path, &canonical) {

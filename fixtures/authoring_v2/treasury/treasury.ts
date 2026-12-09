@@ -86,3 +86,30 @@ export const cashConservation = Norn.law(treasury, {
   on: CashCount,
   invariant: (count) => E.eq(E.add(count.shift.drawer.expected_balance, count.variance), count.counted),
 })
+
+export const ShiftNotOpen = Norn.refusal(treasury, { code: "shift_not_open", status: "conflict" })
+
+export const beginCount = Norn.action(treasury, {
+  id: "begin_count",
+  pins: { shift: CashShift },
+  refusal: [ShiftNotOpen],
+  decide: (ctx) => ({
+    refuse: [Norn.refuseIf(ctx.shift.status !== "open", ShiftNotOpen)],
+    write: { shift: { status: "counting" } },
+  }),
+})
+
+export const cashOffice = Norn.access(treasury, {
+  id: "cash_office",
+  roles: ["cashier"],
+  reveal: { supervisor: ["treasury.blind_count"] },
+})
+
+export const minorVarianceLimit = Norn.setting(treasury, {
+  key: "minor_variance_limit",
+  type: T.decimal({ scale: 2, lo: "0", hi: "1000.00" }),
+  value: "50.00",
+  effectiveFrom: "2026-12-01",
+})
+
+export const drawerCash = Norn.ledger(treasury, { id: "drawer_cash", on: CashDrawer, quantity: "expected_balance", unit: "minor_unit" })

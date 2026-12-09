@@ -6,6 +6,7 @@
 
 mod effect;
 mod output;
+pub(crate) mod v2;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -674,7 +675,8 @@ fn run_ts_program_compilation_into(
     scope.insert("environmentId".to_owned(), opts.env.to_owned());
     scope.insert("orgId".to_owned(), opts.org.to_owned());
 
-    let outcomes = compile_definitions_program(&checker, &program, &root_slices, |vpath| {
+    let (v2_roots, v1_roots) = v2::partition(&program, &root_slices);
+    let outcomes = compile_definitions_program(&checker, &program, &v1_roots, |vpath| {
         let source_path = mounted
             .source_paths
             .get(vpath)
@@ -706,11 +708,11 @@ fn run_ts_program_compilation_into(
         },
     };
     let mut failures = Vec::new();
-    for (vpath, outcome) in mounted.root_vpaths.iter().zip(outcomes) {
+    for (&vpath, outcome) in v1_roots.iter().zip(outcomes) {
         let source_path = mounted
             .source_paths
             .get(vpath)
-            .map_or(vpath.as_str(), String::as_str);
+            .map_or(vpath, String::as_str);
         failures.extend(collect_module_artifacts(
             &cfg,
             vpath,
@@ -719,6 +721,13 @@ fn run_ts_program_compilation_into(
             sink,
         )?);
     }
+    failures.extend(v2::compile(
+        &program,
+        &v2_roots,
+        &mounted.source_paths,
+        &scope,
+        sink,
+    )?);
 
     if !failures.is_empty() {
         let doc = json!({

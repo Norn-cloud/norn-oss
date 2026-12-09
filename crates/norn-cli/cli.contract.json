@@ -1071,6 +1071,17 @@
             "false"
           ]
         },
+        "client_out": {
+          "long": "client-out",
+          "short": null,
+          "aliases": [],
+          "positional": false,
+          "takes_value": true,
+          "multiple": false,
+          "required": false,
+          "default": [],
+          "values": []
+        },
         "env": {
           "long": "env",
           "short": null,
