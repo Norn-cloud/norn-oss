@@ -81,7 +81,7 @@ export function decodeField(schema: FieldSchema, value: unknown, pointer = ""): 
     case "quantity":
       return decimalFits(value, schema.amount.scale) ? pass(value) : fail(pointer, "an exact quantity")
     case "date":
-      return typeof value === "string" && DATE.test(value) ? pass(value) : fail(pointer, "a YYYY-MM-DD date")
+      return typeof value === "string" && parseDate(value) !== null ? pass(value) : fail(pointer, "a YYYY-MM-DD date")
     case "currency":
     case "instant":
     case "duration":

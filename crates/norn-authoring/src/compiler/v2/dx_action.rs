@@ -57,10 +57,13 @@ struct Pending {
     at: P<Node>,
 }
 
+type PendingGuard = (String, Pending, Vec<(String, Pending)>);
+pub(super) type LoweredAction = (String, ActionDecl, Vec<(String, CoreProgram)>);
+
 /// Everything `decide` lowers to, before payloads are printed.
 struct Lowered {
     writes: Vec<(Target, Pending)>,
-    guards: Vec<(String, Pending, Vec<(String, Pending)>)>,
+    guards: Vec<PendingGuard>,
 }
 
 /// Lowers one `Norn.action(domain, spec)` to its declaration and core programs.
@@ -71,7 +74,7 @@ pub(super) fn action(
     binding: &str,
     spec: P<Node>,
     origins: &mut OriginMap,
-) -> Result<(String, ActionDecl, Vec<(String, CoreProgram)>), CompileError> {
+) -> Result<LoweredAction, CompileError> {
     let record = scope.record(spec, &ACTION_MEMBERS, &["id", "decide"])?;
     let action_id = local_id(scope, domain, record.require("id")?)?;
     let bindings = bindings(scope, registry, &record, binding, origins)?;
@@ -457,10 +460,7 @@ fn refuses(
     Ok(out)
 }
 
-fn refusal_decl<'r>(
-    registry: &'r Registry,
-    input: P<Node>,
-) -> Result<&'r RefusalDecl, CompileError> {
+fn refusal_decl(registry: &Registry, input: P<Node>) -> Result<&RefusalDecl, CompileError> {
     let node = Scope::unwrap(input);
     (node.kind() == Kind::Identifier)
         .then(|| registry.refusals.get(node.text()))
@@ -558,13 +558,12 @@ fn slice(
     let links: BTreeMap<&ObjectTypeName, &String> = registry
         .objects
         .get(&trigger.object_type.0)
-        .map(|decl| {
+        .map_or_else(BTreeMap::new, |decl| {
             decl.links
                 .iter()
                 .map(|(id, link)| (&link.target, id))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let mut out = vec![SliceDeclaration {
         name: trigger.name.clone(),
         object_type: trigger.object_type.clone(),

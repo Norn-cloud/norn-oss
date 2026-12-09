@@ -250,12 +250,13 @@ mod tests {
         let (bound, other, unbound) = (record(1, Some(&delta)), record(2, Some(&delta)), record(1, None));
         let (deny, allow) = (|_: &ActionCallRecord| -> Result<(), String> { Err("denied".to_owned()) }, |_: &ActionCallRecord| -> Result<(), String> { Ok(()) });
         let run = |wired, recorded, record, laws: &[WriteLaw], authorize: &dyn Fn(&ActionCallRecord) -> Result<(), String>| check_v2_commit(&V2CommitPlan { host: &Host(wired), recorded, record, authorize, summary: &summary, catalog: &catalog, clearance: &clearance, sinks: &sinks, rows: &rows, links: &links, delta: &delta, claim_reads: &[], laws, now_ms: 100 });
-        let cases: [(bool, Option<&ActionCallRecord>, &ActionCallRecord, &[WriteLaw], bool, V2Stop<String, std::convert::Infallible>); 6] = [
-            (false, None, &bound, &[], true, V2Stop::Unwired),
-            (true, None, &unbound, &[], true, V2Stop::DeltaDigestUnbound),
-            (true, Some(&bound), &bound, &[], false, V2Stop::Replayed(Box::new(bound.clone()))),
-            (true, Some(&other), &bound, &[], true, V2Stop::ReplayMismatch),
-            (true, None, &bound, &[], false, V2Stop::Unauthorized("denied".into())),
+        let empty: &[WriteLaw] = &[];
+        let cases = [
+            (false, None, &bound, empty, true, V2Stop::Unwired),
+            (true, None, &unbound, empty, true, V2Stop::DeltaDigestUnbound),
+            (true, Some(&bound), &bound, empty, false, V2Stop::Replayed(Box::new(bound.clone()))),
+            (true, Some(&other), &bound, empty, true, V2Stop::ReplayMismatch),
+            (true, None, &bound, empty, false, V2Stop::Unauthorized("denied".into())),
             (true, None, &bound, std::slice::from_ref(&stale), true, V2Stop::Law { law: "fresh".into(), admission: LawAdmission::EvidenceMissing(UnknownReason::StaleWatermark) }),
         ];
         for (wired, recorded, rec, laws, ok, want) in cases {
