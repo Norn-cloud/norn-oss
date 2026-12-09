@@ -4,14 +4,17 @@
 //! v2 laws, on the migration candidate's view of each object (its values
 //! overlaid with the defaults the migration will materialize, and the links
 //! the store holds). Each law is evaluated by the kernel exactly as a v2
-//! commit's post-state law check evaluates it. A violated law, or one that
-//! cannot be evaluated on an object, refuses the install, as a v1 governing
-//! law does. Returns how many objects were evaluated.
+//! commit's post-state law check evaluates it, its setting reads answered by
+//! the candidate's settings as of the install's UTC date; a type whose laws
+//! read a setting is rechecked whenever the settings change. A violated law,
+//! one that cannot be evaluated on an object, or one with no trigger alias to
+//! evaluate it under, refuses the install, as a v1 governing law does.
+//! Returns how many objects were evaluated.
 
 use norn_ir::RuntimeValue;
 use norn_ir::v2::core::ReadPath;
 use norn_kernel::FactKey;
-use norn_kernel::action_commit::v2_row_laws::evaluate_row_law;
+use norn_kernel::action_commit::v2_row_laws::{RowSettings, evaluate_row_law, reads_settings};
 use norn_kernel::governing_laws::LinkTargets as _;
 
 use norn_checker::EffectiveCatalog;
@@ -32,15 +35,21 @@ pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
     candidate: &Model,
     (previous_set, candidate_set): (Option<&str>, &str),
     candidate_catalog: &EffectiveCatalog,
+    installed_at: u64,
 ) -> Result<u64, CellError> {
-    let after = Model::v2_write_laws(candidate_set)?;
+    let policy = Model::v2_write_laws(candidate_set)?;
+    let after = &policy.laws;
     if after.is_empty() {
         return Ok(0);
     }
-    let before = previous_set
+    let previous_policy = previous_set
         .map(Model::v2_write_laws)
         .transpose()?
         .unwrap_or_default();
+    let before = &previous_policy.laws;
+    let settings_changed = previous_policy.settings != policy.settings;
+    let settings = RowSettings::at(&policy, installed_at)
+        .ok_or_else(|| refused("the install time has no UTC date".to_owned()))?;
     let declared = |model: &Model, name: &str| {
         model
             .object_types()
@@ -49,11 +58,12 @@ pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
     };
     let reader = StoreReader::new(engine, previous);
     let (mut checked, mut findings) = (0_u64, Vec::new());
-    for (object_type, laws) in &after {
+    for (object_type, laws) in after {
         let name = object_type.as_str().to_owned();
         if !previous.has_type(&name)
             || (before.get(object_type) == Some(laws)
-                && declared(previous, &name) == declared(candidate, &name))
+                && declared(previous, &name) == declared(candidate, &name)
+                && !(settings_changed && reads_settings(laws)))
         {
             continue;
         }
@@ -121,8 +131,15 @@ pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
                     Ok(at.1.get(path.property.as_str()).cloned())
                 };
                 for law in laws {
-                    let (message, unchecked) = match evaluate_row_law(law, &mut read) {
-                        None | Some(Ok(true)) => continue,
+                    let (message, unchecked) = match evaluate_row_law(law, &mut read, &settings) {
+                        Some(Ok(true)) => continue,
+                        None => (
+                            format!(
+                                "{name} {id} was not evaluated under {}: it names no trigger alias",
+                                law.rule_id
+                            ),
+                            true,
+                        ),
                         Some(Ok(false)) => (format!("{name} {id} breaks {}", law.rule_id), false),
                         Some(Err(reason)) => (
                             format!(

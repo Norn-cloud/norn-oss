@@ -295,7 +295,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         )?);
         inherited.extend(self.link_context.extra_read_markings.iter().cloned());
         let split = self.split_lineage(&mut inherited)?;
-        let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
+        let occurrence_inherited =
+            self.occurrence_lineage_markings(split.occurrence(&inherited))?;
         let destination_markings = self.value_lineage_markings()?;
         if !self.batch.links.is_empty() {
             self.link_read_markings = self.occurrence_lineage_markings(split.counter())?;
@@ -313,12 +314,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let mut claim_ordinal: u64 = 0;
         let mut claim_journal: Option<crate::link_claim_frontier_verify::JournalPass> = None;
         for write in &self.batch.writes {
-            let write_inherited = self.destination_value_lineage(
-                &inherited,
-                &destination_markings,
-                write.target().0,
-                write.target().1,
-            )?;
+            let (whole, write_inherited) =
+                self.row_lineage((&inherited, &split), &destination_markings, write.target())?;
             let changed = self.write_changed_properties(write)?;
             let derived = self.derived_properties(write);
             let source = mapped
@@ -368,7 +365,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self.apply_split_lineage(
                     (&row.object_type, &row.key, row.version),
                     (&lineage_properties, &derived),
-                    &write_inherited,
+                    if has_split { &whole } else { &write_inherited },
                     (&split, &destination_markings),
                 )?;
             }
@@ -376,7 +373,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                split.occurrence(has_split, &write_inherited),
+                &write_inherited,
             )?;
             if let Some(labels) = source.filter(|labels| !labels.is_empty()) {
                 for property in &from_source {
@@ -422,11 +419,10 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         for fact in &self.batch.facts {
             let (object_type, key) = Self::fact_target(fact);
-            let write_inherited = self.destination_value_lineage(
-                &inherited,
+            let (whole, write_inherited) = self.row_lineage(
+                (&inherited, &split),
                 &destination_markings,
-                object_type,
-                key,
+                (object_type, key),
             )?;
             let changed = self.fact_changed_properties(fact)?;
             let concrete_before = self.live(object_type, key)?;
@@ -446,7 +442,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self.apply_split_lineage(
                     (&row.object_type, &row.key, row.version),
                     (&changed, &BTreeSet::new()),
-                    &write_inherited,
+                    if has_split { &whole } else { &write_inherited },
                     (&split, &destination_markings),
                 )?;
             }
@@ -454,7 +450,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                split.occurrence(has_split, &write_inherited),
+                &write_inherited,
             )?;
             if !changed.is_empty() {
                 self.propagate_computed_markings(&row.object_type, key)?;
@@ -1741,21 +1737,6 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 )?);
         }
         Ok(destinations)
-    }
-
-    fn destination_value_lineage(
-        &self,
-        inherited: &BTreeSet<String>,
-        destinations: &DestinationMarkings,
-        object_type: &str,
-        key: &str,
-    ) -> Result<BTreeSet<String>, CellError> {
-        let mut labels = inherited.clone();
-        let root = self.reader().root_type(object_type)?;
-        if let Some(destination) = destinations.get(&(root.to_owned(), key.to_owned())) {
-            labels.extend(destination.iter().cloned());
-        }
-        Ok(labels)
     }
 
     fn read_lineage_markings(

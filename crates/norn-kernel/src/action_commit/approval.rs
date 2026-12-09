@@ -223,21 +223,10 @@ pub(super) fn bind_approved_intent<X>(
     }
 }
 
-/// What a v2 call handed to [`CellHost::commit_v2`]: everything its commit
-/// changes and every version and claim it was decided on.
-struct V2Intent {
-    reads: Vec<FactExpectation>,
-    link_reads: Vec<LinkReadExpectation>,
-    predicate_reads: Vec<PredicateReadExpectation>,
-    writes: Vec<FactWrite>,
-    links: Vec<LinkWrite>,
-}
-
 /// Read-only host adapter that guarantees [`prepare_action_intent`] never
-/// mutates storage. A v2 call's commit stops here and is kept as its intent.
+/// mutates storage.
 struct ReadOnlyIntentHost<'a, H: ?Sized> {
     host: &'a H,
-    v2: Option<V2Intent>,
 }
 
 impl<H> CellHost for ReadOnlyIntentHost<'_, H>
@@ -350,27 +339,12 @@ where
     }
     fn commit_v2(
         &mut self,
-        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
-        admitted: &super::v2_commit::V2Admitted,
+        _commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        _admitted: &super::v2_commit::V2Admitted,
         _stamp: Option<crate::CreatorStampProof>,
         _references: Option<ActionReferenceReads>,
         _quantity: Option<(&QuantityRequest, &str, crate::cell_host::QuantityFenceMode)>,
     ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-        let mut reads = commit.reads;
-        reads.extend(admitted.fences.iter().map(|fence| FactExpectation {
-            key: FactKey::new(
-                fence.claim.object_type.as_str(),
-                fence.claim.object_id.clone(),
-            ),
-            expected: crate::FactVersion(fence.expected_version),
-        }));
-        self.v2 = Some(V2Intent {
-            reads,
-            link_reads: commit.link_reads,
-            predicate_reads: commit.predicate_reads,
-            writes: commit.writes,
-            links: commit.links,
-        });
         Err(CommitError::ObservationAuthorization)
     }
     fn commit_action_quantity(
@@ -433,7 +407,7 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    let mut readonly = ReadOnlyIntentHost { host, v2: None };
+    let mut readonly = ReadOnlyIntentHost { host };
     let mut captured = None;
     let outcome = super::commit_action_inner(
         &mut readonly,
@@ -447,89 +421,9 @@ where
             capture: Some(&mut captured),
         },
     );
-    let v2 = readonly
-        .v2
-        .take()
-        .filter(|_| super::v2_exec::declares_v2(call));
-    if captured.is_none()
-        && let Some(intent) = &v2
-    {
-        return v2_intent(call, intent).map(Prepared::Commit);
-    }
     match (captured, outcome) {
         (Some(intent), _) => Ok(Prepared::Commit(intent)),
         (None, Ok(replayed)) => Ok(Prepared::Replayed(Box::new(replayed))),
         (None, Err(refusal)) => Err(refusal),
-    }
-}
-
-/// The prepared intent of a v2 call's commit, digested as a v1 commit is:
-/// its writes (the call record aside), links, and the versions and claims it
-/// was decided on. The trigger is the first object it writes.
-fn v2_intent<X>(
-    call: &ActionCall<'_>,
-    intent: &V2Intent,
-) -> Result<PreparedIntent, ActionRefusal<X>> {
-    let record = FactKey::new(
-        super::types::ACTION_CALL_TYPE,
-        format!("{}/{}", call.action.action_id, call.idempotency_key),
-    );
-    let target = intent
-        .writes
-        .iter()
-        .map(|write| &write.key)
-        .find(|key| **key != record)
-        .unwrap_or(&record);
-    let commit = PreparedCommit {
-        target,
-        effective_input: &call.input,
-        record: &record,
-        parameter_pins: &[],
-        consumes: None,
-        reads: &intent.reads,
-        link_reads: &intent.link_reads,
-        predicate_reads: &intent.predicate_reads,
-        writes: &intent.writes,
-        links: &intent.links,
-        effects: &[],
-        quantity: None,
-    };
-    Ok(PreparedIntent {
-        digest: prepared_intent_digest(call, &commit)?,
-        writes: intent.writes.clone(),
-    })
-}
-
-/// APPROVAL-INTENT-1 for a v2 call: the commit it is about to make is
-/// prepared read-only first and must be the one its approval was granted
-/// for. The commit then runs under the same exclusive host borrow, so
-/// nothing it reads can move in between. A call without an approval, or a
-/// v1 call (bound inside its own commit), passes.
-///
-/// # Errors
-/// [`ActionRefusal::ApprovedIntentChanged`] when the prepared commit differs
-/// from the approved one; the call's own refusal when it cannot be prepared.
-pub(super) fn check_approved_v2<H>(
-    host: &H,
-    catalog: &TypeCatalog<'_>,
-    call: &ActionCall<'_>,
-    authorizer: &dyn ActionAuthorizer,
-) -> Result<(), ActionRefusal<H::Error>>
-where
-    H: CellHost + ?Sized,
-    H::Event: From<FactEvent>,
-    H::Command: From<JsonObject>,
-    H::Input: From<JsonObject>,
-{
-    let Some(approved) = call.approved_intent.as_deref() else {
-        return Ok(());
-    };
-    if !super::v2_exec::declares_v2(call) {
-        return Ok(());
-    }
-    match prepare_action_intent(host, catalog, call, authorizer)? {
-        Prepared::Replayed(_) => Ok(()),
-        Prepared::Commit(intent) if intent.digest == approved => Ok(()),
-        Prepared::Commit(_) => Err(ActionRefusal::ApprovedIntentChanged),
     }
 }

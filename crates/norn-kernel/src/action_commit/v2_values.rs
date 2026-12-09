@@ -17,7 +17,7 @@ const NANOS_PER_DAY: i128 = SECS_PER_DAY * NANOS_PER_SEC;
 
 /// Convert a persisted [`RuntimeValue`] into a [`Value`] of `ty`, returning
 /// `None` when the shape, range, or lexical form does not match.
-pub(super) fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
+pub(crate) fn core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
     match (ty, value) {
         (CoreType::Option { .. }, RuntimeValue::Null) => Some(Value::None),
         (CoreType::Option { inner }, present) => {
@@ -101,6 +101,10 @@ pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, R
             let scaled = rescale(*number, decimal.scale).ok_or_else(fail)?;
             Ok(RuntimeValue::String(scaled.to_string()))
         }
+        (Value::Dec(number), CoreType::Quantity(quantity)) => {
+            let scaled = rescale(*number, quantity.amount.scale).ok_or_else(fail)?;
+            Ok(RuntimeValue::String(scaled.to_string()))
+        }
         (Value::Dec(number), _) => Ok(RuntimeValue::String(number.to_string())),
         (Value::Bool(flag), _) => Ok(RuntimeValue::Bool(*flag)),
         (Value::Int(number), _) => {
@@ -148,7 +152,7 @@ pub(super) fn runtime<X>(value: &Value, ty: &CoreType) -> Result<RuntimeValue, R
 }
 
 /// The type of a present value of `ty`.
-pub(super) fn present(ty: &CoreType) -> &CoreType {
+pub(crate) fn present(ty: &CoreType) -> &CoreType {
     match ty {
         CoreType::Option { inner } => inner,
         CoreType::Bool
@@ -168,7 +172,7 @@ pub(super) fn present(ty: &CoreType) -> &CoreType {
 }
 
 /// `number` at `scale` decimal places, exactly; `None` when it has more.
-fn rescale(number: Dec, scale: u8) -> Option<Dec> {
+pub(crate) fn rescale(number: Dec, scale: u8) -> Option<Dec> {
     if number.scale() == scale {
         return Some(number);
     }
@@ -185,7 +189,7 @@ fn rescale(number: Dec, scale: u8) -> Option<Dec> {
 
 /// Parse an RFC 3339 instant (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into
 /// signed nanoseconds since the Unix epoch.
-fn parse_instant_nanos(text: &str) -> Option<i128> {
+pub(crate) fn parse_instant_nanos(text: &str) -> Option<i128> {
     let bytes = text.as_bytes();
     if bytes.len() < 20 || !matches!(bytes.get(10), Some(b'T' | b't')) {
         return None;
@@ -199,9 +203,9 @@ fn parse_instant_nanos(text: &str) -> Option<i128> {
     if bytes.get(13) != Some(&b':') || bytes.get(16) != Some(&b':') {
         return None;
     }
-    let hour: i128 = text.get(11..13)?.parse().ok()?;
-    let minute: i128 = text.get(14..16)?.parse().ok()?;
-    let second: i128 = text.get(17..19)?.parse().ok()?;
+    let hour = digits(text.get(11..13)?)?;
+    let minute = digits(text.get(14..16)?)?;
+    let second = digits(text.get(17..19)?)?;
     if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
         return None;
     }
@@ -227,8 +231,8 @@ fn parse_instant_nanos(text: &str) -> Option<i128> {
         } else {
             return None;
         };
-        let oh: i128 = tz.get(1..3)?.parse().ok()?;
-        let om: i128 = tz.get(4..6)?.parse().ok()?;
+        let oh = digits(tz.get(1..3)?)?;
+        let om = digits(tz.get(4..6)?)?;
         if !(0..24).contains(&oh) || !(0..60).contains(&om) {
             return None;
         }
@@ -273,7 +277,7 @@ fn format_instant_nanos(nanos: i128) -> Option<String> {
 
 /// Parse an ISO-8601 time duration (`[-+]?PT([0-9]+H)?([0-9]+M)?([0-9]+(\.[0-9]{1,9})?S)?`)
 /// or signed nanosecond integer string.
-fn parse_duration_nanos(text: &str) -> Option<i128> {
+pub(crate) fn parse_duration_nanos(text: &str) -> Option<i128> {
     if let Ok(raw) = text.parse::<i128>() {
         return Some(raw);
     }
@@ -290,12 +294,12 @@ fn parse_duration_nanos(text: &str) -> Option<i128> {
     }
     let mut total: i128 = 0;
     if let Some((hours, after)) = rest.split_once('H') {
-        let h: i128 = hours.parse().ok()?;
+        let h = digits(hours)?;
         total = total.checked_add(h.checked_mul(3600)?.checked_mul(NANOS_PER_SEC)?)?;
         rest = after;
     }
     if let Some((mins, after)) = rest.split_once('M') {
-        let m: i128 = mins.parse().ok()?;
+        let m = digits(mins)?;
         total = total.checked_add(m.checked_mul(60)?.checked_mul(NANOS_PER_SEC)?)?;
         rest = after;
     }
@@ -307,15 +311,23 @@ fn parse_duration_nanos(text: &str) -> Option<i128> {
             }
             let frac: i128 = f.parse().ok()?;
             let scale = 10_i128.checked_pow(u32::try_from(9_usize.checked_sub(f.len())?).ok()?)?;
-            (w.parse::<i128>().ok()?, frac.checked_mul(scale)?)
+            (digits(w)?, frac.checked_mul(scale)?)
         } else {
-            (secs.parse::<i128>().ok()?, 0)
+            (digits(secs)?, 0)
         };
         total = total
             .checked_add(whole.checked_mul(NANOS_PER_SEC)?)?
             .checked_add(frac_nanos)?;
     }
     sign.checked_mul(total)
+}
+
+/// An unsigned run of ASCII digits; `None` for an empty, signed or other text.
+fn digits(text: &str) -> Option<i128> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn format_duration_nanos(nanos: i128) -> String {

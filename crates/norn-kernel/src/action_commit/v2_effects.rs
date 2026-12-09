@@ -9,15 +9,19 @@
 //! - Reviewed, effective-dated settings: every admitted `setting` artifact
 //!   answers `ReadSetting` with the one version active on the read date.
 //! - `action.linkWrites`: set a link of a bound object to another binding or
-//!   to an evaluated target id, replacing its previous targets.
-//! - `action.transfers`, `action.commands` and `action.timers` refuse the
-//!   call until this host executes them, never committing without them.
+//!   to an evaluated target id, replacing its previous targets. An evaluated
+//!   target is authorized and cleared before its existence can answer, and
+//!   the target row and the link set it replaces are fenced in the commit.
+//! - `action.transfers`, `action.commands`, `action.timers`,
+//!   `action.ownedRows` and `action.acceptReceipt` refuse the call until this
+//!   host executes them, never committing without them.
 //! - `quantityEffects`: an entry naming a `template` posts one transfer whose
 //!   amounts the core evaluates; the host's quantity ledger prepares it and
-//!   enforces conservation and unit balance in the same commit.
-//! - `unique` and `noOverlap`: the post-state of a binding may not repeat a
-//!   live row's key, nor overlap a live row's half-open `[start, end)` within
-//!   its partition. The rows read are predicate reads the commit re-checks.
+//!   enforces conservation and unit balance in the same commit. An entry
+//!   naming a written ledger property is governed by its ledger law; any
+//!   other entry refuses the call.
+//! - `unique` and `noOverlap` ([`constraints`]): the post-state of a binding
+//!   may not repeat another row's key, nor overlap another row's interval.
 //! - `makerChecker`: the caller may not be the requester recorded on the
 //!   bound object.
 //! - `commands` and `timers`: outbox commands and timers enqueued atomically.
@@ -25,32 +29,38 @@
 //! Every program these clauses evaluate joins the action's IFC summary as a
 //! decision input, and every field a constraint reads joins `commit_pc`.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use norn_checker::ifc::v2::admission::ActionFlows;
 use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_checker::ifc::v2::summary::DeclassifyGuard;
-use norn_core::{AdmittedCore, CoreEnv, Date, Dec, SettingVersion, Settings, Value};
+use norn_core::{AdmittedCore, CoreEnv, Date, SettingVersion, Settings, Value};
 use norn_ir::quantity_ledger::{
     LedgerParameterValue, QUANTITY_CELL_VERSION, QuantityOperation, QuantityRequest,
 };
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
 use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
 use norn_ir::v2::ty::CoreType;
-use norn_ir::{RefusalReason, RuntimeValue, SettingRoot, SettingValue};
+use norn_ir::{RuntimeValue, SettingRoot, SettingValue};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
-use crate::cell_host::{CellHost, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite};
+use crate::cell_host::{
+    CellHost, FactExpectation, FactKey, JsonObject, LinkKey, LinkMutation, LinkWrite,
+};
 use crate::effect::{
     Command, CommandId, Effect, FreshnessPolicy, Generation, IdempotencyKey, Timer, TimerId,
 };
-use crate::predicate_read::{MAX_PREDICATE_MEMBERS, PredicateQuery, PredicateReadExpectation};
-use crate::refusal::{Refusal, RefusalCategory};
 
-use super::rules::{Rule, V2Policy, V2Setting, View, admit};
-use super::values::{core, decode, runtime};
-use super::{Bound, Refused, invalid, unwired};
+use super::super::v2_commit::V2Stop;
+use super::super::v2_labels::{HostSnapshot, LabelRefusal, instantiate};
+use super::bind::{Clearance, Gate};
+use super::rules::{Rule, V2Policy, V2Setting, View, admit, liveness_path};
+use super::values::{core, decode, parse_instant_nanos, runtime};
+
+#[path = "v2_constraints.rs"]
+mod constraints;
+use super::{Bound, Refused, invalid, stopped, unwired};
 
 const SYSTEM_PREFIX: &str = "__norn_";
 const ACTOR_ID: &str = "__norn_actor_id";
@@ -58,9 +68,10 @@ const NOW: &str = "__norn_now";
 const TODAY: &str = "__norn_today";
 const MILLIS_PER_DAY: u64 = 86_400_000;
 const NANOS_PER_MILLI: i128 = 1_000_000;
+const NANOS_PER_DAY: i128 = 86_400_000_000_000;
 const MAX_LINK_TARGETS: usize = 64;
 const MAX_LINK_KEY_BYTES: u64 = 4_096;
-const MAX_PREDICATE_BYTES: u64 = 1 << 20;
+pub(super) const MAX_PREDICATE_BYTES: u64 = 1 << 20;
 
 /// The additive clauses of one v2 action extension.
 #[derive(Debug, Default, Deserialize)]
@@ -90,11 +101,15 @@ struct SystemDecl {
     #[serde(default)]
     link_writes: Vec<LinkWriteDecl>,
     #[serde(default)]
-    transfers: Vec<serde::de::IgnoredAny>,
+    transfers: Vec<IgnoredAny>,
     #[serde(default)]
-    commands: Vec<serde::de::IgnoredAny>,
+    commands: Vec<IgnoredAny>,
     #[serde(default)]
-    timers: Vec<serde::de::IgnoredAny>,
+    timers: Vec<IgnoredAny>,
+    #[serde(default)]
+    owned_rows: Vec<IgnoredAny>,
+    #[serde(default)]
+    accept_receipt: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +130,31 @@ struct QuantityDecl {
     template: Option<String>,
     #[serde(default)]
     parameters: BTreeMap<String, AmountDecl>,
+    /// Every other member: `binding` and `property` of a written ledger
+    /// property, or the declaration of an effect this host does not execute.
+    #[serde(flatten)]
+    shape: BTreeMap<String, norn_ir::JsonValue>,
+}
+
+impl QuantityDecl {
+    /// The template this entry posts; `None` for a written ledger property,
+    /// which its ledger law governs as a write law.
+    ///
+    /// # Errors
+    /// An entry that is neither, such as a transfer this host does not execute.
+    fn posting<X>(&self) -> Result<Option<&str>, Refused<X>> {
+        let shape: Vec<&str> = self.shape.keys().map(String::as_str).collect();
+        if let (Some(template), []) = (&self.template, shape.as_slice()) {
+            return Ok(Some(template));
+        }
+        if self.template.is_none() && shape == ["binding", "property"] {
+            return Ok(None);
+        }
+        Err(unwired(&format!(
+            "this host does not execute the v2 quantity effect on {}",
+            self.ledger
+        )))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,7 +213,7 @@ type Amounts = Vec<(String, u8, Rule)>;
 pub(super) struct Admitted<'c> {
     clauses: &'c Clauses,
     links: Vec<Option<Rule>>,
-    transfer: Option<(&'c QuantityDecl, Amounts)>,
+    transfer: Option<(&'c QuantityDecl, &'c str, Amounts)>,
     commands: Vec<Fields>,
     timers: Vec<Fields>,
 }
@@ -184,6 +224,9 @@ pub(super) struct Staged {
     pub(super) links: Vec<LinkWrite>,
     pub(super) quantity: Option<(QuantityRequest, String)>,
     pub(super) effects: Vec<Effect<JsonObject, JsonObject>>,
+    /// Link targets the commit reads but does not write, fenced at the
+    /// version their authorization and existence were decided on.
+    pub(super) reads: Vec<FactExpectation>,
 }
 
 impl Clauses {
@@ -206,6 +249,11 @@ impl Clauses {
             ("transfers", self.action.transfers.len()),
             ("commands", self.action.commands.len()),
             ("timers", self.action.timers.len()),
+            ("ownedRows", self.action.owned_rows.len()),
+            (
+                "acceptReceipt",
+                usize::from(self.action.accept_receipt.is_some()),
+            ),
         ];
         if let Some((clause, _)) = unexecuted.iter().find(|(_, count)| *count > 0) {
             return Err(unwired(&format!("this host does not execute v2 {clause}")));
@@ -249,21 +297,23 @@ impl Clauses {
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
-        let mut transfers = self
-            .quantity_effects
-            .iter()
-            .filter(|decl| decl.template.is_some());
-        let transfer = match (transfers.next(), transfers.next()) {
-            (None, _) => None,
-            (Some(decl), None) => {
+        let mut transfers = Vec::new();
+        for decl in &self.quantity_effects {
+            if let Some(template) = decl.posting()? {
+                transfers.push((decl, template));
+            }
+        }
+        let transfer = match transfers.as_slice() {
+            [] => None,
+            [(decl, template)] => {
                 let amounts = decl
                     .parameters
                     .iter()
                     .map(|(id, p)| admit(&p.amount, env).map(|rule| (id.clone(), p.scale, rule)))
                     .collect::<Result<_, _>>()?;
-                Some((decl, amounts))
+                Some((*decl, *template, amounts))
             }
-            (Some(_), Some(_)) => return Err(unwired("an action posts at most one transfer")),
+            [_, _, ..] => return Err(unwired("an action posts at most one transfer")),
         };
         Ok(Admitted {
             clauses: self,
@@ -302,53 +352,6 @@ impl Clauses {
             return Err(super::ActionRefusal::PermissionDenied { reason });
         }
         Ok(())
-    }
-
-    /// Check `unique` and `noOverlap` against the live rows of each binding's
-    /// type, returning the predicate reads the commit re-checks.
-    pub(super) fn check_constraints<H: CellHost + ?Sized>(
-        &self,
-        host: &H,
-        bound: &[Bound],
-        pending: &BTreeMap<FactKey, JsonObject>,
-    ) -> Result<Vec<PredicateReadExpectation>, Refused<H::Error>> {
-        let mut reads: Vec<PredicateReadExpectation> = Vec::new();
-        let after = |row: &Bound| pending.get(&row.key).or(row.state.values.as_ref()).cloned();
-        for decl in &self.unique {
-            let row = binding(bound, &decl.binding)?;
-            let values = after(row).unwrap_or_default();
-            let Some(filter) = filter(&values, &decl.fields) else {
-                continue;
-            };
-            let others = live(host, row, filter, &mut reads)?;
-            if let Some(other) = others.first() {
-                let code = decl.refusal.as_deref().unwrap_or("v2.unique");
-                return Err(conflict(code, &other.key, &values, &decl.fields));
-            }
-        }
-        for decl in &self.no_overlap {
-            let row = binding(bound, &decl.binding)?;
-            let values = after(row).unwrap_or_default();
-            let own =
-                interval(&values, &decl.start, &decl.end).ok_or_else(|| invalid(&decl.start))?;
-            if own
-                .1
-                .is_some_and(|end| order(own.0, end) != Some(Ordering::Less))
-            {
-                return Err(invalid(&decl.end));
-            }
-            let Some(filter) = filter(&values, &decl.partition) else {
-                continue;
-            };
-            for other in live(host, row, filter, &mut reads)? {
-                let theirs = interval(&other.values, &decl.start, &decl.end);
-                if theirs.is_none_or(|theirs| overlaps(own, theirs)) {
-                    let code = decl.refusal.as_deref().unwrap_or("v2.no_overlap");
-                    return Err(conflict(code, &other.key, &values, &decl.partition));
-                }
-            }
-        }
-        Ok(reads)
     }
 
     /// The labels of every field a constraint or maker-checker reads.
@@ -390,7 +393,7 @@ impl Admitted<'_> {
             .chain(
                 self.transfer
                     .iter()
-                    .flat_map(|(_, a)| a.iter().map(|(.., r)| r)),
+                    .flat_map(|(.., a)| a.iter().map(|(.., r)| r)),
             )
             .chain(self.commands.iter().flat_map(|fields| field_rules(fields)))
             .chain(self.timers.iter().flat_map(|fields| field_rules(fields)))
@@ -440,7 +443,7 @@ impl Admitted<'_> {
     pub(super) fn stage<H: CellHost + ?Sized>(
         &self,
         call: &super::ActionCall<'_>,
-        view: &View<'_, H>,
+        (view, access): (&View<'_, H>, &TargetGate<'_>),
         bound: &[Bound],
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Staged, Refused<H::Error>> {
@@ -458,9 +461,9 @@ impl Admitted<'_> {
                     return Err(unwired(&format!("link {} needs one target", decl.link)));
                 }
             };
-            set_link(view, bound, decl, &target, &mut staged.links)?;
+            set_link((view, access), bound, decl, &target, &mut staged)?;
         }
-        if let Some((decl, amounts)) = &self.transfer {
+        if let Some((decl, template, amounts)) = &self.transfer {
             let mut parameters = Vec::new();
             for (id, scale, rule) in amounts {
                 let value = view.evaluate(rule, inputs)?;
@@ -484,7 +487,7 @@ impl Admitted<'_> {
                 balance_versions: Vec::new(),
                 operation: QuantityOperation::Post {
                     posting_id: key.clone(),
-                    template_id: decl.template.clone().unwrap_or_default(),
+                    template_id: (*template).to_owned(),
                     parameters,
                 },
             };
@@ -547,13 +550,23 @@ enum Target<'a> {
     Bound(&'a FactKey),
 }
 
+/// The caller's authority over a link write's evaluated target: its read
+/// grant and clearance, checked before the target's existence answers.
+pub(super) struct TargetGate<'a> {
+    pub(super) gate: &'a Gate<'a>,
+    pub(super) clearance: Clearance<'a>,
+}
+
 /// Set `decl.link` of its source to `target`, removing its other targets.
+/// An evaluated target answers not found whether it is absent, ungranted or
+/// labelled above the caller's clearance; the complete link set replaced is
+/// recorded so the commit fences it.
 fn set_link<H: CellHost + ?Sized>(
-    view: &View<'_, H>,
+    (view, access): (&View<'_, H>, &TargetGate<'_>),
     bound: &[Bound],
     decl: &LinkWriteDecl,
     target: &Target<'_>,
-    links: &mut Vec<LinkWrite>,
+    staged: &mut Staged,
 ) -> Result<(), Refused<H::Error>> {
     let host = view.host;
     let source = &binding(bound, &decl.from)?.key;
@@ -563,35 +576,42 @@ fn set_link<H: CellHost + ?Sized>(
         .get(&(source.object_type.clone(), decl.link.clone()))
         .ok_or_else(|| unwired(&format!("undeclared link {}", decl.link)))?;
     let target = match target {
-        Target::Id(id) => FactKey::new(declared.as_str(), id.clone()),
+        Target::Id(id) => {
+            let key = FactKey::new(declared.as_str(), id.clone());
+            if !bound.iter().any(|row| row.key == key) {
+                let state = host.load(&key).map_err(super::super::host_failure)?;
+                let name = format!("{}.{}", decl.from, decl.link);
+                access.gate.check(&name, &key, state.values.as_ref())?;
+                target_cleared(host, &key, &state, access.clearance)?;
+                staged.reads.push(FactExpectation {
+                    key: key.clone(),
+                    expected: state.version,
+                });
+            }
+            key
+        }
         Target::Bound(key) if key.object_type == *declared => (*key).clone(),
         Target::Bound(_) => {
             return Err(unwired(&format!("link {} targets another type", decl.link)));
         }
     };
-    let produced = bound.iter().any(|row| row.key == target);
-    if !produced
-        && !host
-            .load(&target)
-            .map_err(super::super::host_failure)?
-            .exists()
-    {
-        return Err(super::ActionRefusal::TargetNotFound);
-    }
     let current = host
         .read_link_targets(source, &decl.link, MAX_LINK_TARGETS, MAX_LINK_KEY_BYTES)
         .map_err(super::super::host_failure)?
-        .unwrap_or_default();
+        .ok_or_else(|| unwired(&format!("the host cannot read link {}", decl.link)))?;
     if current.len() >= MAX_LINK_TARGETS {
         return Err(unwired(&format!("link {} has too many targets", decl.link)));
     }
+    view.log
+        .borrow_mut()
+        .insert((source.clone(), decl.link.clone()), current.clone());
     for old in current.iter().filter(|old| old.key.target != target) {
         let key = LinkKey::new(source.clone(), decl.link.clone(), old.key.target.clone());
         let expected = host
             .load_link(&key)
             .map_err(super::super::host_failure)?
             .version;
-        links.push(LinkWrite {
+        staged.links.push(LinkWrite {
             key,
             expected,
             mutation: LinkMutation::Remove,
@@ -602,7 +622,7 @@ fn set_link<H: CellHost + ?Sized>(
         .load_link(&key)
         .map_err(super::super::host_failure)?
         .version;
-    links.push(LinkWrite {
+    staged.links.push(LinkWrite {
         key,
         expected,
         mutation: LinkMutation::Add {
@@ -612,109 +632,40 @@ fn set_link<H: CellHost + ?Sized>(
     Ok(())
 }
 
+/// Refuse, as not found, a caller uncleared for `key`'s type or occurrence.
+fn target_cleared<H: CellHost + ?Sized>(
+    host: &H,
+    key: &FactKey,
+    state: &crate::cell_host::FactState,
+    (policy, labels, clearance): Clearance<'_>,
+) -> Result<(), Refused<H::Error>> {
+    let mut label = policy.object_label(labels, &key.object_type);
+    if state.exists() {
+        let path = liveness_path("$link_target");
+        let rows = BTreeMap::from([(path.clone(), (key.clone(), state.version))]);
+        let links = BTreeMap::new();
+        let snapshot = HostSnapshot {
+            host,
+            rows: &rows,
+            links: &links,
+        };
+        let occurrence = instantiate(&LabelExpr::RowMarkings { path }, &snapshot, labels).map_err(
+            |refusal: LabelRefusal<H::Error>| stopped(V2Stop::Labels(Box::new(refusal))),
+        )?;
+        label = labels.join(&label, &occurrence);
+    }
+    if labels.flows_to(&label, clearance) {
+        Ok(())
+    } else {
+        Err(super::ActionRefusal::TargetNotFound)
+    }
+}
+
 fn binding<'b, X>(bound: &'b [Bound], name: &str) -> Result<&'b Bound, Refused<X>> {
     bound
         .iter()
         .find(|row| row.name == name)
         .ok_or_else(|| unwired(&format!("undeclared binding {name}")))
-}
-
-/// Equality terms over `fields`; `None` when one is absent or null.
-fn filter(values: &JsonObject, fields: &[String]) -> Option<JsonObject> {
-    fields
-        .iter()
-        .map(|field| {
-            let value = values.get(field).filter(|value| !value.is_null())?;
-            Some((field.clone(), value.clone()))
-        })
-        .collect()
-}
-
-/// The live rows of `row`'s type matching `filter`, other than `row`,
-/// recording the read for the commit to re-check.
-fn live<H: CellHost + ?Sized>(
-    host: &H,
-    row: &Bound,
-    filter: JsonObject,
-    reads: &mut Vec<PredicateReadExpectation>,
-) -> Result<Vec<crate::predicate_read::PredicateObject>, Refused<H::Error>> {
-    let predicate = PredicateQuery {
-        object_type: row.key.object_type.clone(),
-        filter,
-        window: None,
-    };
-    let objects = host
-        .read_predicate(&predicate, MAX_PREDICATE_MEMBERS, MAX_PREDICATE_BYTES)
-        .map_err(super::super::host_failure)?
-        .filter(|objects| objects.len() <= MAX_PREDICATE_MEMBERS)
-        .ok_or_else(|| unwired("the host cannot read the constrained rows"))?;
-    if !reads.iter().any(|read| read.predicate == predicate) {
-        reads.push(PredicateReadExpectation {
-            predicate,
-            members: objects
-                .iter()
-                .map(crate::predicate_read::PredicateObject::member)
-                .collect(),
-        });
-    }
-    Ok(objects
-        .into_iter()
-        .filter(|object| object.key.key != row.key.key)
-        .collect())
-}
-
-type Interval<'v> = (&'v RuntimeValue, Option<&'v RuntimeValue>);
-
-/// `[start, end)` of a row; an absent or null end is open.
-fn interval<'v>(values: &'v JsonObject, start: &str, end: &str) -> Option<Interval<'v>> {
-    let start = values.get(start).filter(|value| !value.is_null())?;
-    Some((start, values.get(end).filter(|value| !value.is_null())))
-}
-
-/// Whether two half-open intervals share a point; incomparable edges overlap.
-fn overlaps(a: Interval<'_>, b: Interval<'_>) -> bool {
-    let ends_before = |end: Option<&RuntimeValue>, start: &RuntimeValue| {
-        end.is_some_and(|end| matches!(order(end, start), Some(Ordering::Less | Ordering::Equal)))
-    };
-    !ends_before(a.1, b.0) && !ends_before(b.1, a.0)
-}
-
-/// The order of two interval edges: numbers by value, ISO dates as dates,
-/// other text lexically; `None` across kinds.
-fn order(a: &RuntimeValue, b: &RuntimeValue) -> Option<Ordering> {
-    let number = |value: &RuntimeValue| match value {
-        RuntimeValue::Number(number) => Dec::parse(&number.to_string()).map(Value::Dec),
-        RuntimeValue::String(text) => Date::parse(text).map(Value::Date),
-        RuntimeValue::Null
-        | RuntimeValue::Bool(_)
-        | RuntimeValue::Array(_)
-        | RuntimeValue::Object(_) => None,
-    };
-    if let (Some(a), Some(b)) = (number(a), number(b)) {
-        return a.compare(&b);
-    }
-    if let (RuntimeValue::String(a), RuntimeValue::String(b)) = (a, b) {
-        return Some(a.cmp(b));
-    }
-    None
-}
-
-fn conflict<X>(code: &str, other: &FactKey, values: &JsonObject, fields: &[String]) -> Refused<X> {
-    let category = RefusalCategory::Conflict;
-    let mut refusal = Refusal::new(code, category, format!("{code} refused the action"));
-    refusal.reason = Some(RefusalReason {
-        law: code.to_owned(),
-        subject: format!("{}/{}", other.object_type.as_str(), other.key),
-        values: fields
-            .iter()
-            .filter_map(|field| Some((field.clone(), values.get(field)?.clone())))
-            .collect(),
-        pin: None,
-    });
-    super::ActionRefusal::V2Domain {
-        category,
-        refusal: Box::new(refusal),
-    }
 }
 
 /// `value` as an exact unscaled integer at `scale`.
@@ -731,7 +682,7 @@ fn unscaled(value: &Value, scale: u8) -> Option<String> {
 }
 
 /// The UTC calendar date of `millis` since the epoch.
-pub(super) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
+pub(crate) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
     let days = millis
         .checked_div(MILLIS_PER_DAY)
         .and_then(|days| i64::try_from(days).ok());
@@ -746,9 +697,18 @@ pub(super) fn today<X>(millis: u64) -> Result<Date, Refused<X>> {
         .ok_or_else(|| unwired("the turn date is out of range"))
 }
 
-/// The UTC date of an RFC 3339 instant or an ISO date.
+/// The UTC date of an ISO date or of a full RFC 3339 instant.
 fn utc_date(text: &str) -> Option<Date> {
-    Date::parse(text.get(..10)?)
+    if let Some(date) = Date::parse(text) {
+        return Some(date);
+    }
+    let days = i64::try_from(parse_instant_nanos(text)?.div_euclid(NANOS_PER_DAY)).ok()?;
+    let (year, month, day) = norn_ir::calendar::civil_from_days(days)?;
+    Date::new(
+        u16::try_from(year).ok()?,
+        u8::try_from(month).ok()?,
+        u8::try_from(day).ok()?,
+    )
 }
 
 /// One admitted `setting` artifact as an effective-dated version of its key.
@@ -770,7 +730,7 @@ pub(super) fn setting_version(root: SettingRoot) -> Result<(String, V2Setting), 
 
 /// The settings `core` reads, typed by its reads, as of `today`; `None`
 /// when a version's value does not decode at its read's type.
-pub(super) fn settings(policy: &V2Policy, core: &AdmittedCore, today: Date) -> Option<Settings> {
+pub(crate) fn settings(policy: &V2Policy, core: &AdmittedCore, today: Date) -> Option<Settings> {
     let mut versions = BTreeMap::new();
     for (key, ty) in core.settings() {
         let present = if let CoreType::Option { inner } = ty {
@@ -819,18 +779,31 @@ fn public() -> LabelExpr {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clauses, Date, Dec, RuntimeValue, Value, interval, overlaps, today, unscaled};
+    use std::cmp::Ordering::{Greater, Less};
+
+    use super::constraints::{interval, order, overlaps};
+    use norn_core::Dec;
+
+    use super::{Clauses, Date, QuantityDecl, RuntimeValue, Value, today, unscaled, utc_date};
 
     #[test]
     #[rustfmt::skip]
-    fn intervals_amounts_dates_and_spoofs_fail_closed() {
+    fn intervals_amounts_dates_clauses_and_spoofs_fail_closed() {
         let row = |text: &str| { let RuntimeValue::Object(row) = RuntimeValue::from_json_text(text).unwrap() else { panic!() }; row };
         let spans = [(r#"{"s":"2026-01-01","e":"2026-02-01"}"#, r#"{"s":"2026-02-01"}"#, false), (r#"{"s":1,"e":5}"#, r#"{"s":4}"#, true),
             (r#"{"s":"2026-01-01","e":"2026-03-01"}"#, r#"{"s":"2026-02-01","e":"2026-02-02"}"#, true), (r#"{"s":1,"e":2}"#, r#"{"s":"x","e":"y"}"#, true)];
         for (a, b, want) in spans { let (a, b) = (row(a), row(b)); assert_eq!(overlaps(interval(&a, "s", "e").unwrap(), interval(&b, "s", "e").unwrap()), want, "{a:?} {b:?}"); }
+        let text = |t: &str| RuntimeValue::String(t.into());
+        for (a, b, want) in [("2026-01-01T10:00:00Z", "2026-01-01T10:00:00.5Z", Some(Less)), ("2.00", "10.00", Some(Less)), ("2026-01-01", "2026-01-01T00:00:00Z", None), ("b", "a", Some(Greater))] { assert_eq!(order(&text(a), &text(b)), want, "{a} {b}"); }
         let dec = |m, s| Value::Dec(Dec::new(m, s).unwrap());
         for (value, scale, want) in [(Value::Int(5), 2, Some("500")), (dec(125, 2), 2, Some("125")), (dec(1255, 3), 2, None), (Value::Text("1".into()), 0, None)] { assert_eq!(unscaled(&value, scale).as_deref(), want); }
         for (millis, want) in [(0, "1970-01-01"), (31_536_000_000, "1971-01-01"), (1_796_083_200_000, "2026-12-01")] { assert_eq!(today::<()>(millis).ok(), Date::parse(want)); }
+        for (instant, want) in [("2026-01-01T23:30:00-02:00", "2026-01-02"), ("2026-03-04", "2026-03-04"), ("2026-03-04T+1:00:00Z", ""), ("2026-01-01T01:02:03+-1:00", "")] { assert_eq!(utc_date(instant), Date::parse(want), "{instant}"); }
         for (input, spoofed) in [(r#"{"__norn_actor_id":"boss"}"#, true), (r#"{"qty":1}"#, false)] { assert_eq!(Clauses::refuse_spoofed::<()>(&row(input)).is_err(), spoofed); }
+        for (decl, posts) in [(r#"{"ledger":"l","template":"t"}"#, Some(Some("t"))), (r#"{"ledger":"l","binding":"a","property":"p"}"#, Some(None)), (r#"{"ledger":"l","transfer":{}}"#, None), (r#"{"ledger":"l"}"#, None)] { assert_eq!(serde_json::from_str::<QuantityDecl>(decl).unwrap().posting::<()>().ok(), posts); }
+        let refused: Clauses = serde_json::from_str(r#"{"action":{"ownedRows":[{}],"acceptReceipt":{}}}"#).unwrap();
+        assert_eq!((refused.action.owned_rows.len(), refused.action.accept_receipt.is_some()), (1, true));
+        for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
+        for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }
     }
 }

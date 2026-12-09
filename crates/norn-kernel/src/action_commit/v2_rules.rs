@@ -42,8 +42,9 @@ pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget
 
 /// What a v2 commit is checked against beyond its action root: the declared
 /// markings, every object's and property's markings, every link's target,
-/// every object type's write laws (laws, invariants and ledger laws) and the
-/// markings each access policy has a `norn.reveal` rule for.
+/// every object type's write laws (laws, invariants and ledger laws), its
+/// interval exclusions, and the markings each access policy has a
+/// `norn.reveal` rule for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V2Policy {
     pub markings: Vec<MarkingIr>,
@@ -55,6 +56,20 @@ pub struct V2Policy {
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
     /// Every admitted setting's effective-dated versions, by key.
     pub settings: BTreeMap<String, Vec<V2Setting>>,
+    /// Every `noOverlap` law, by the object type it constrains.
+    pub no_overlap: BTreeMap<ObjectTypeName, Vec<V2NoOverlap>>,
+}
+
+/// `noOverlap`: no two rows of one partition hold overlapping half-open
+/// `[start, end)` intervals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V2NoOverlap {
+    pub id: String,
+    #[serde(default)]
+    pub partition_by: Vec<String>,
+    pub start: String,
+    pub end: String,
 }
 
 /// One admitted version of a setting, active on `[from, to)` UTC dates.
@@ -135,6 +150,8 @@ struct EntityExt {
     laws: Vec<RulePayloadV3>,
     #[serde(default)]
     ledgers: Vec<LedgerWire>,
+    #[serde(default, rename = "noOverlap")]
+    no_overlap: Vec<V2NoOverlap>,
     #[serde(default)]
     object: Option<ObjectExt>,
 }
@@ -224,6 +241,13 @@ impl V2Policy {
                 let laws = policy.laws.entry(object.name.clone()).or_default();
                 laws.extend(ext.laws);
                 laws.extend(ext.ledgers.into_iter().filter_map(|ledger| ledger.law));
+                if !ext.no_overlap.is_empty() {
+                    policy
+                        .no_overlap
+                        .entry(object.name.clone())
+                        .or_default()
+                        .extend(ext.no_overlap);
+                }
                 if let Some(declared) = ext.object {
                     laws.extend(declared.invariants);
                     policy

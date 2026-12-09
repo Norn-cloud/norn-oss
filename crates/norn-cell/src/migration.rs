@@ -177,7 +177,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         &norn_ir::ScopeRef,
         Option<&std::sync::Arc<EffectiveCatalog>>,
     ),
-    run_law_check: bool,
+    law_check_at: Option<u64>,
 ) -> Result<MigrationPlan, CellError> {
     check_removed_types(engine, previous, candidate)?;
     check_removed_links(engine, previous, candidate)?;
@@ -267,7 +267,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         previous_catalog.as_deref(),
         &candidate_catalog,
     )?;
-    let law_checked = if retained.is_none() && run_law_check {
+    let law_checked = if let Some(installed_at) = law_check_at.filter(|_| retained.is_none()) {
         path_equations::validate_candidate_path_equations(engine, previous, candidate, false)?;
         let sets = (previous_canonical_set, candidate_canonical_set);
         let v2 = v2_laws::validate_candidate_v2_laws(
@@ -276,6 +276,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             candidate,
             sets,
             &candidate_catalog,
+            installed_at,
         )?;
         validate_candidate_laws(
             engine,

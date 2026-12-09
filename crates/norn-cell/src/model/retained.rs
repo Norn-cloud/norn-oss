@@ -146,31 +146,34 @@ impl super::Model {
         )
     }
 
-    /// The `norn.v2/1.0.0` write laws (invariants, laws and ledger laws) the
-    /// entities of `canonical_set` declare, by object type: the laws a v2
-    /// commit checks its post-state against and an install rechecks live
+    /// The `norn.v2/1.0.0` policy of `canonical_set`: the write laws
+    /// (invariants, laws and ledger laws) its v2 entities declare, by object
+    /// type, and every reviewed setting those laws read. These are the laws a
+    /// v2 commit checks its post-state against and an install rechecks live
     /// objects under. A set without v2 entities declares none.
     ///
     /// # Errors
-    /// A malformed canonical set or v2 entity extension.
+    /// A malformed canonical set, v2 entity extension or setting.
     pub(crate) fn v2_write_laws(
         canonical_set: &str,
-    ) -> Result<BTreeMap<norn_ir::ObjectTypeName, Vec<norn_ir::v2::core::RulePayloadV3>>, CellError>
-    {
+    ) -> Result<norn_kernel::action_commit::v2_exec::V2Policy, CellError> {
         let v2 = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
-        let entities: Vec<ArtifactEnvelope> =
+        let artifacts: Vec<ArtifactEnvelope> =
             serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)?
                 .into_iter()
                 .filter(|artifact| {
-                    matches!(&artifact.payload, norn_ir::ArtifactPayload::Entity(entity)
-                    if entity.extensions.as_ref().is_some_and(|e| e.contains_key(v2)))
+                    artifact.kind() == norn_ir::ArtifactKind::Setting
+                        || matches!(&artifact.payload, norn_ir::ArtifactPayload::Entity(entity)
+                        if entity.extensions.as_ref().is_some_and(|e| e.contains_key(v2)))
                 })
                 .collect();
-        if entities.is_empty() {
-            return Ok(BTreeMap::new());
+        if artifacts
+            .iter()
+            .all(|artifact| artifact.kind() == norn_ir::ArtifactKind::Setting)
+        {
+            return Ok(norn_kernel::action_commit::v2_exec::V2Policy::default());
         }
-        norn_kernel::action_commit::v2_exec::V2Policy::from_artifacts(&entities)
-            .map(|policy| policy.laws)
+        norn_kernel::action_commit::v2_exec::V2Policy::from_artifacts(&artifacts)
             .map_err(CellError::DefinitionReceiptInvalid)
     }
 

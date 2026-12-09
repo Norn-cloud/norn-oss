@@ -16,6 +16,7 @@ type WriteValueMarkings = BTreeMap<(String, String, String), BTreeSet<String>>;
 pub(super) struct SplitLineage {
     counter: BTreeSet<String>,
     values: WriteValueMarkings,
+    complete: bool,
 }
 
 impl SplitLineage {
@@ -26,22 +27,51 @@ impl SplitLineage {
         &self.counter
     }
 
-    /// What a created row's occurrence inherits: in a split commit, the
-    /// program counter, never the value operands only its properties carry.
-    pub(super) fn occurrence<'s>(
-        &'s self,
-        split: bool,
-        whole: &'s BTreeSet<String>,
-    ) -> &'s BTreeSet<String> {
-        if split || !self.values.is_empty() {
-            &self.counter
-        } else {
-            whole
-        }
+    /// What every row of the commit inherits beyond its own split value
+    /// operands, and every created occurrence inherits: in a commit carrying
+    /// a complete kernel-proven split, the program counter, never another
+    /// row's value operands; otherwise `whole`, the whole-commit lineage.
+    pub(super) fn occurrence<'s>(&'s self, whole: &'s BTreeSet<String>) -> &'s BTreeSet<String> {
+        if self.complete { &self.counter } else { whole }
     }
 }
 
 impl<E: SqlEngine> Writer<'_, E> {
+    /// The whole-commit lineage of the row at `target`, and what it inherits
+    /// beyond its own split value operands: in a complete kernel-proven split
+    /// only the program counter, never another row's value operands. Both
+    /// keep the row's destination markings.
+    pub(super) fn row_lineage(
+        &self,
+        (inherited, split): (&BTreeSet<String>, &SplitLineage),
+        destinations: &DestinationMarkings,
+        (object_type, key): (&str, &str),
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), CellError> {
+        let whole = self.destination_value_lineage(inherited, destinations, object_type, key)?;
+        let base = self.destination_value_lineage(
+            split.occurrence(inherited),
+            destinations,
+            object_type,
+            key,
+        )?;
+        Ok((whole, base))
+    }
+
+    pub(super) fn destination_value_lineage(
+        &self,
+        inherited: &BTreeSet<String>,
+        destinations: &DestinationMarkings,
+        object_type: &str,
+        key: &str,
+    ) -> Result<BTreeSet<String>, CellError> {
+        let mut labels = inherited.clone();
+        let root = self.reader().root_type(object_type)?;
+        if let Some(destination) = destinations.get(&(root.to_owned(), key.to_owned())) {
+            labels.extend(destination.iter().cloned());
+        }
+        Ok(labels)
+    }
+
     /// Add the written-value labels to `inherited`, the whole-commit
     /// lineage, and keep the program counter apart.
     pub(super) fn split_lineage(
@@ -53,7 +83,12 @@ impl<E: SqlEngine> Writer<'_, E> {
         for labels in values.values() {
             inherited.extend(labels.iter().cloned());
         }
-        Ok(SplitLineage { counter, values })
+        let complete = !self.batch.marking_write_reads.is_empty();
+        Ok(SplitLineage {
+            counter,
+            values,
+            complete,
+        })
     }
 
     /// Resolve each written property's kernel-proven value operands before

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use norn_expr::schema::Schema;
-use norn_ir::{ActionRoot, PropertyOrigin, ResourceLimitProfile, RuntimeValue};
+use norn_ir::{ActionRoot, JsonValue, PropertyOrigin, ResourceLimitProfile, RuntimeValue};
 
 use crate::cell_host::{CellHost, JsonObject};
 use crate::decision_commit::TypeCatalog;
@@ -43,13 +43,43 @@ pub fn clock_derived_fields(action: &ActionRoot) -> BTreeSet<String> {
 }
 
 /// ACTION-CLOCK-1: returns `true` when ANY derivation step on `action` (including
-/// `inputRequired: true` or unparseable expressions, failing closed) reads `clock`.
+/// `inputRequired: true` or unparseable expressions, failing closed) reads
+/// `clock`, or its v2 declaration reads the turn's time or date
+/// (`__norn_now`, `__norn_today`) or a reviewed effective-dated setting.
+/// Either makes the commit an approval binds move as the clock advances.
 #[must_use]
 pub fn action_reads_clock(action: &ActionRoot) -> bool {
+    derive_reads_clock(action)
+        || action
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get(super::v2_exec::V2_EXTENSION))
+            .is_some_and(v2_reads_clock)
+}
+
+/// Whether a derivation step on `action` reads `clock` (failing closed).
+pub(super) fn derive_reads_clock(action: &ActionRoot) -> bool {
     action
         .derive
         .iter()
         .any(|step| expr_reads_clock_fail_closed(step.expression.as_str()))
+}
+
+/// Whether a v2 declaration names a time system parameter or holds a
+/// `read-setting` operation anywhere, failing closed on any such mention.
+pub(super) fn v2_reads_clock(value: &JsonValue) -> bool {
+    const CLOCKED: [&str; 2] = ["__norn_now", "__norn_today"];
+    match value {
+        JsonValue::String(text) => CLOCKED.contains(&text.as_str()),
+        JsonValue::Array(items) => items.iter().any(v2_reads_clock),
+        JsonValue::Object(members) => {
+            members.get("kind") == Some(&JsonValue::String("read-setting".to_owned()))
+                || members.iter().any(|(name, member)| {
+                    CLOCKED.contains(&name.as_str()) || v2_reads_clock(member)
+                })
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => false,
+    }
 }
 
 pub(super) fn seed_derived_slots_and_receipt_bytes<X>(

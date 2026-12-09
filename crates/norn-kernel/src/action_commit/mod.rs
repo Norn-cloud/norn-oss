@@ -146,12 +146,11 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    if post_slice::action_reads_clock(call.action) {
+    if post_slice::derive_reads_clock(call.action) {
         return Err(ActionRefusal::InvalidInput {
             field: "clock".to_owned(),
         });
     }
-    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
@@ -184,7 +183,6 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
-    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
@@ -222,7 +220,6 @@ where
     H::Input: From<JsonObject>,
 {
     let limits = meter.decision_limits();
-    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
