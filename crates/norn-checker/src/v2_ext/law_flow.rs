@@ -6,14 +6,21 @@
 //! not the property's declared marking (which bounds only stored values the
 //! action did not compute). A law whose every read is such a write and whose
 //! body is a linear identity over the write programs (`a + (b - a) == b`)
-//! holds on every post-state, so whether it holds depends on nothing.
+//! holds on every post-state, so whether it holds depends on nothing. A read
+//! through a link the action sets resolves to the row the link's target
+//! binding names (`Bindings`), and a law of an existing row reading none of
+//! the properties the action writes on it keeps its pre-state value
+//! ([`framed`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
 use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::LabelSet;
+use serde_json::Value;
+
+use super::{array, at};
 
 /// One property an action writes on one binding: the label of the value it
 /// stores and, when a single program writes it, that program.
@@ -24,6 +31,191 @@ pub struct Written {
 
 /// Every `(binding, property)` an action writes.
 pub type Writes = BTreeMap<(String, String), Written>;
+
+/// One binding of an action: its name, object type and whether it produces
+/// its row.
+pub struct Binding<'a> {
+    pub name: &'a str,
+    pub object_type: &'a str,
+    pub produced: bool,
+}
+
+/// One link an action writes: `alias.link` set to the row `target` binds,
+/// or to a computed id when `target` is `None`.
+pub struct LinkWrite<'a> {
+    pub alias: &'a str,
+    pub link: &'a str,
+    pub target: Option<&'a str>,
+}
+
+/// The bindings of one action and the binding each `(binding, link)` targets
+/// once it commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bindings {
+    produced: BTreeMap<String, bool>,
+    targets: BTreeMap<(String, String), String>,
+    /// Every link the action writes starts at a row it produces, so no stored
+    /// row's links change.
+    stable: bool,
+}
+
+/// What a law's read of the post-state is: a property the action writes, or
+/// a pre-state read the action leaves unchanged.
+enum Source<'w> {
+    Written(&'w Written),
+    Unchanged(ReadPath),
+}
+
+impl Bindings {
+    /// Each produced row links to the one non-produced binding of each of its
+    /// links' target type, unless the action writes that link itself; an
+    /// explicit link write targets its named binding. `links_of` lists the
+    /// `(link, target type)` of an object type.
+    #[must_use]
+    pub fn new(
+        bindings: &[Binding<'_>],
+        writes: &[LinkWrite<'_>],
+        links_of: &dyn Fn(&str) -> Vec<(String, String)>,
+    ) -> Self {
+        let produced: BTreeMap<String, bool> = bindings
+            .iter()
+            .map(|binding| (binding.name.to_owned(), binding.produced))
+            .collect();
+        let mut explicit: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+        for write in writes {
+            let named = write.target.filter(|name| produced.contains_key(*name));
+            explicit
+                .entry((write.alias.to_owned(), write.link.to_owned()))
+                .and_modify(|slot| *slot = None)
+                .or_insert_with(|| named.map(str::to_owned));
+        }
+        let mut targets = BTreeMap::new();
+        for binding in bindings.iter().filter(|binding| binding.produced) {
+            for (link, object_type) in links_of(binding.object_type) {
+                let key = (binding.name.to_owned(), link);
+                if explicit.contains_key(&key) {
+                    continue;
+                }
+                let mut found = bindings
+                    .iter()
+                    .filter(|other| !other.produced && other.object_type == object_type);
+                if let (Some(other), None) = (found.next(), found.next()) {
+                    targets.insert(key, other.name.to_owned());
+                }
+            }
+        }
+        for (key, target) in explicit {
+            if let Some(target) = target {
+                targets.insert(key, target);
+            }
+        }
+        let stable = writes
+            .iter()
+            .all(|write| produced.get(write.alias) == Some(&true));
+        Self {
+            produced,
+            targets,
+            stable,
+        }
+    }
+
+    /// The bindings and link writes of a v2 `action` declaration, each
+    /// object type's links read from `objects`.
+    #[must_use]
+    pub(crate) fn of_action(action: &Value, objects: &BTreeMap<String, Value>) -> Self {
+        fn text<'v>(value: &'v Value, pointer: &str) -> &'v str {
+            at(value, pointer).as_str().unwrap_or_default()
+        }
+        let bindings: Vec<Binding<'_>> = array(at(action, "/contract/bindings"))
+            .iter()
+            .map(|binding| Binding {
+                name: text(binding, "/name"),
+                object_type: text(binding, "/objectType"),
+                produced: text(binding, "/mode") == "produce",
+            })
+            .collect();
+        let writes: Vec<LinkWrite<'_>> = array(at(action, "/linkWrites"))
+            .iter()
+            .map(|write| LinkWrite {
+                alias: text(write, "/alias"),
+                link: text(write, "/link"),
+                target: at(write, "/targetBinding")
+                    .as_str()
+                    .filter(|_| at(write, "/rule").is_null()),
+            })
+            .collect();
+        let links_of = |object_type: &str| {
+            let mut out = Vec::new();
+            let Some(object) = objects.get(object_type) else {
+                return out;
+            };
+            for (link, decl) in at(object, "/links").as_object().into_iter().flatten() {
+                if let Some(target) = at(decl, "/target").as_str() {
+                    out.push((link.clone(), target.to_owned()));
+                }
+            }
+            out
+        };
+        Self::new(&bindings, &writes, &links_of)
+    }
+
+    /// What `path`, read by a law on the row `binding` names, is in the
+    /// post-state: the write of a property the action writes on the row it
+    /// reaches with no further hop, or the pre-state read of a non-produced
+    /// row a link the action sets reaches when nothing the action writes can
+    /// change it (no binding writes that property, and no stored row's link
+    /// changes when the read hops on).
+    fn source<'w>(
+        &self,
+        path: &ReadPath,
+        (trigger, binding): (&str, &str),
+        writes: &'w Writes,
+    ) -> Option<Source<'w>> {
+        if path.alias != trigger {
+            return None;
+        }
+        let (alias, hops) = match path.hops.split_first() {
+            None => (binding, &[][..]),
+            Some((link, rest)) => {
+                let key = (binding.to_owned(), link.as_str().to_owned());
+                (self.targets.get(&key)?.as_str(), rest)
+            }
+        };
+        let property = path.property.as_str();
+        if hops.is_empty()
+            && let Some(written) = writes.get(&(alias.to_owned(), property.to_owned()))
+        {
+            return Some(Source::Written(written));
+        }
+        let unchanged = alias != binding
+            && self.produced.get(alias) == Some(&false)
+            && (hops.is_empty() || self.stable)
+            && !writes.keys().any(|(_, written)| written == property);
+        let read = ReadPath {
+            alias: alias.to_owned(),
+            hops: hops.to_vec(),
+            property: path.property.clone(),
+        };
+        unchanged.then_some(Source::Unchanged(read))
+    }
+}
+
+/// Every `(binding, object type)` a v2 `action` declaration consumes,
+/// produces or writes.
+pub(crate) fn written(action: &Value) -> BTreeSet<(&str, &str)> {
+    let bindings = array(at(action, "/contract/bindings"))
+        .iter()
+        .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
+    bindings
+        .chain(array(at(action, "/writes")))
+        .filter_map(|entry| {
+            let binding = at(entry, "/name")
+                .as_str()
+                .or_else(|| at(entry, "/binding").as_str())?;
+            Some((binding, at(entry, "/objectType").as_str()?))
+        })
+        .collect()
+}
 
 /// A value of the action's pre-state or input.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,18 +330,26 @@ fn linear(
     }
 }
 
-/// Whether every `Op` anywhere in `law` (including unreferenced `lets`, nested
-/// blocks, and match tables) reads only direct properties of `trigger` written
-/// in `writes`, with no parameters, settings, or existence probes.
-fn all_ops_written(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
-    let mut ok = true;
+/// Whether `law`, evaluated on the row `binding` names, holds on every
+/// post-state of an action writing `writes`: every `Op` anywhere in it
+/// (including unreferenced `lets`, nested blocks and match tables) reads a
+/// post-state value `shape` resolves, with no parameters, settings or
+/// existence probes, and its result is a conjunction of `==`, `<=` or `>=`
+/// comparisons whose sides are equal linear forms once each read is replaced
+/// by the program that writes it or its unchanged pre-state read. A write
+/// that traps never commits, so only the law itself must be total.
+#[must_use]
+pub fn holds(
+    law: &CoreProgram,
+    (trigger, binding): (&str, &str),
+    writes: &Writes,
+    shape: &Bindings,
+) -> bool {
+    let mut accounted = law.params.is_empty();
     super::each_op(law, &mut |op| match op {
-        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => ok = false,
+        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => accounted = false,
         Op::Read { path } => {
-            let key = (binding.to_owned(), path.property.as_str().to_owned());
-            if path.alias != trigger || !path.hops.is_empty() || !writes.contains_key(&key) {
-                ok = false;
-            }
+            accounted &= shape.source(path, (trigger, binding), writes).is_some();
         }
         Op::Const { .. }
         | Op::Un { .. }
@@ -163,30 +363,50 @@ fn all_ops_written(law: &CoreProgram, trigger: &str, binding: &str, writes: &Wri
         | Op::Field { .. }
         | Op::Declassify { .. } => {}
     });
-    ok
+    let read = |path: &ReadPath| match shape.source(path, (trigger, binding), writes)? {
+        Source::Written(written) => {
+            let program = written.program.as_ref()?;
+            linear(program, program.body.result, true, &|inner: &ReadPath| {
+                Some(Linear::atom(Atom::Read(inner.clone())))
+            })
+        }
+        Source::Unchanged(path) => Some(Linear::atom(Atom::Read(path))),
+    };
+    accounted && always(law, law.body.result, &read)
 }
 
-/// Whether `law`, evaluated on the row `binding` names, holds on every
-/// post-state of an action writing `writes`: its result is a conjunction of
-/// `==`, `<=` or `>=` comparisons whose sides are equal linear forms once
-/// each read of the row is replaced by the program that writes it. A write
-/// that traps never commits, so only the law itself must be total.
+/// Whether `law`, governing the existing row `binding` names, reads only
+/// direct properties of that row the action does not write, with no
+/// parameters, settings, existence probes or links: its post-state value is
+/// its pre-state value, so the action neither changes nor depends on it.
 #[must_use]
-pub fn holds(law: &CoreProgram, trigger: &str, binding: &str, writes: &Writes) -> bool {
-    if !law.params.is_empty() || !all_ops_written(law, trigger, binding, writes) {
-        return false;
-    }
-    let read = |path: &ReadPath| {
-        if path.alias != trigger || !path.hops.is_empty() {
-            return None;
+pub fn framed(
+    law: &CoreProgram,
+    (trigger, binding): (&str, &str),
+    writes: &Writes,
+    shape: &Bindings,
+) -> bool {
+    let mut unchanged = law.params.is_empty() && shape.produced.get(binding) == Some(&false);
+    super::each_op(law, &mut |op| match op {
+        Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => unchanged = false,
+        Op::Read { path } => {
+            let key = (binding.to_owned(), path.property.as_str().to_owned());
+            let direct = path.alias == trigger && path.hops.is_empty();
+            unchanged &= direct && !writes.contains_key(&key);
         }
-        let key = (binding.to_owned(), path.property.as_str().to_owned());
-        let program = writes.get(&key)?.program.as_ref()?;
-        linear(program, program.body.result, true, &|inner: &ReadPath| {
-            Some(Linear::atom(Atom::Read(inner.clone())))
-        })
-    };
-    always(law, law.body.result, &read)
+        Op::Const { .. }
+        | Op::Un { .. }
+        | Op::Bin { .. }
+        | Op::Div { .. }
+        | Op::DateAddMonths { .. }
+        | Op::If { .. }
+        | Op::Match { .. }
+        | Op::Fold { .. }
+        | Op::Unwrap { .. }
+        | Op::Field { .. }
+        | Op::Declassify { .. } => {}
+    });
+    unchanged
 }
 
 fn always(core: &CoreProgram, id: ValueId, read: &dyn Fn(&ReadPath) -> Option<Linear>) -> bool {

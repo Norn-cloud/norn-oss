@@ -6,7 +6,10 @@
 //! the commit; nothing falls back to a weaker label. [`clear`] then checks the
 //! three summary levels: `commit_pc` and `write_set_pc` against the caller's
 //! clearance, each write against its property's sink, and each
-//! declassification against residency and the caller's clearance.
+//! declassification against residency and the caller's clearance. A marked
+//! read flowing only into a sink marked as high needs no clearance; nor does
+//! a declassification the policy grants the caller by its `<marking>/<purpose>`
+//! rule, which [`release`] checks and drops first.
 //!
 //! Inert for v1: no v1 commit path calls this module.
 
@@ -16,7 +19,7 @@ use norn_checker::ifc::v2::lattice::LabelCatalog;
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::ReadPath;
-use norn_ir::v2::label::{IfcSummary, LabelExpr, LabelSet};
+use norn_ir::v2::label::{DeclassifySite, IfcSummary, LabelExpr, LabelSet};
 
 use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey, LinkMarkingsLookup};
 
@@ -300,21 +303,7 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
     let write_set = catalog.join(&write_set, &commit_pc);
     let write_set_pc = bounded(catalog, ClearanceStage::WriteSetPc, write_set, clearance)?;
     for site in &summary.declassify {
-        let from = instantiate(&site.from, snapshot, catalog)?;
-        if from.local_only && !site.to.local_only {
-            return Err(LabelRefusal::LocalOnlyStripped {
-                rule: site.rule.clone(),
-            });
-        }
-        let marking = site.rule.split_once('/').map_or("", |(marking, _)| marking);
-        let covered = catalog
-            .label([&MarkingId(marking.to_owned())])
-            .is_ok_and(|allowed| catalog.flows_to(&from, &catalog.join(&allowed, &site.to)));
-        if marking.is_empty() || !covered {
-            return Err(LabelRefusal::DeclassifyUncovered {
-                rule: site.rule.clone(),
-            });
-        }
+        let from = released(site, snapshot, catalog)?;
         bounded(catalog, ClearanceStage::Declassify, from, clearance)?;
     }
     let mut writes = Vec::with_capacity(summary.writes.len());
@@ -335,6 +324,60 @@ pub fn clear<S: SnapshotMarkings + ?Sized>(
     })
 }
 
+/// The label `site` lowers, once it keeps `local_only` residency and lowers
+/// only what its `<marking>/<purpose>` rule's marking covers.
+fn released<S: SnapshotMarkings + ?Sized>(
+    site: &DeclassifySite,
+    snapshot: &S,
+    catalog: &LabelCatalog,
+) -> Result<LabelSet, LabelRefusal<S::Error>> {
+    let from = instantiate(&site.from, snapshot, catalog)?;
+    if from.local_only && !site.to.local_only {
+        return Err(LabelRefusal::LocalOnlyStripped {
+            rule: site.rule.clone(),
+        });
+    }
+    let marking = site.rule.split_once('/').map_or("", |(marking, _)| marking);
+    let covered = catalog
+        .label([&MarkingId(marking.to_owned())])
+        .is_ok_and(|allowed| catalog.flows_to(&from, &catalog.join(&allowed, &site.to)));
+    if marking.is_empty() || !covered {
+        return Err(LabelRefusal::DeclassifyUncovered {
+            rule: site.rule.clone(),
+        });
+    }
+    Ok(from)
+}
+
+/// Drop from `summary` every declassification whose `<marking>/<purpose>`
+/// rule is `granted` to the caller, once its residency and coverage hold:
+/// the policy lets the caller trigger that audited release, so [`clear`]
+/// does not bound its source by the caller's clearance. Every other
+/// declassification still needs the caller cleared for what it lowers, so a
+/// caller holding no grant cannot use a declassified guard as an oracle.
+///
+/// # Errors
+///
+/// A granted declassification that would strip `local_only` residency or
+/// lower a marking its rule does not cover.
+pub fn release<S: SnapshotMarkings + ?Sized>(
+    summary: &mut IfcSummary,
+    snapshot: &S,
+    catalog: &LabelCatalog,
+    granted: &BTreeSet<String>,
+) -> Result<(), LabelRefusal<S::Error>> {
+    let (dropped, kept): (Vec<_>, Vec<_>) = summary
+        .declassify
+        .iter()
+        .cloned()
+        .partition(|site| granted.contains(&site.rule));
+    for site in &dropped {
+        released(site, snapshot, catalog)?;
+    }
+    summary.declassify = kept;
+    Ok(())
+}
+
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
@@ -346,7 +389,7 @@ mod tests {
     use norn_ir::v2::label::{DeclassifySite, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
     use serde_json::{from_value, json};
     use super::super::{stub::Stub, v2_exec::V2Policy};
-    use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, instantiate, visited};
+    use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, instantiate, release, visited};
     use crate::cell_host::{FactKey, FactVersion};
 
     struct Snap(Option<BTreeSet<String>>);
@@ -415,8 +458,9 @@ mod tests {
     }
 
     /// A `<marking>/<purpose>` rule lowers no descendant marked more
-    /// severely than its own marking, and a reveal rule naming no role
-    /// reveals nothing.
+    /// severely than its own marking, a blind caller triggers one only when
+    /// granted that exact rule, and a reveal rule naming no role reveals
+    /// nothing.
     #[test]
     fn declassify_respects_severity_and_role_less_reveals_grant_nothing() {
         let mark = |id: &str, severity: &str| from_value::<norn_ir::MarkingIr>(json!({"id": id, "label": id, "severity": severity, "category": "pii", "mask": {"kind": "null"}})).expect("marking");
@@ -425,6 +469,8 @@ mod tests {
         let site = |from: &str| IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet::default() }, write_set_pc: LabelExpr::Static { label: LabelSet::default() }, writes: vec![], implicit_reads: vec![], declassify: vec![DeclassifySite { at: ValueId::from_raw(0), rule: "pii/review".into(), from: LabelExpr::Static { label: label(from) }, to: LabelSet::default() }] };
         let code = |from: &str| clear(&site(from), &Snap(Some(BTreeSet::new())), &cat, &label("pii"), &BTreeMap::new()).err().map(|r| r.code());
         assert_eq!([code("pii.salary"), code("pii")], [Some("ifc.v2.declassify_uncovered"), None]);
+        let blind = |from: &str, grant: &str| { let (mut summary, snap) = (site(from), Snap(Some(BTreeSet::new()))); release(&mut summary, &snap, &cat, &BTreeSet::from([grant.to_owned()])).and_then(|()| clear(&summary, &snap, &cat, &LabelSet::default(), &BTreeMap::new()).map(drop)).map_err(|r| r.code()) };
+        assert_eq!([blind("pii", "pii/review"), blind("pii", "pii/audit"), blind("pii.salary", "pii/review")], [Ok(()), Err("ifc.v2.uncleared"), Err("ifc.v2.declassify_uncovered")]);
         let policy = |all_of: serde_json::Value| from_value::<norn_ir::ArtifactEnvelope>(json!({"artifactId": "t.p.policy", "dependencies": [], "irVersion": "0.1", "kind": "policy", "lifecycle": "draft", "name": "p", "namespace": "t", "version": "1.0.0", "provenance": {"source": "authoring_sdk"}, "scope": {"orgId": "o", "environmentId": "dev"}, "payload": {"accessVersion": "0.1", "policyId": "t.p", "rules": [{"ruleId": "r", "actions": ["norn.reveal"], "resourceType": "norn.Marking", "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of}]}})).expect("policy");
         let marking = json!({"marking": {"anyOf": ["pii"]}});
         for (all_of, revealed) in [(json!([{"role": {"anyOf": []}}, marking]), false), (json!([marking]), false), (json!([{"role": {"anyOf": ["auditor"]}}, marking]), true)] {

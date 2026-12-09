@@ -24,12 +24,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_checker::ifc::v2::lattice::LabelCatalog;
+use norn_checker::v2_ext::law_flow::{Binding, Bindings, LinkWrite};
 use norn_core::{Abs, CoreEnv, Value};
 use norn_ir::v2::claims::{BindingMode, ClaimDelta};
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{JsonValue, MarkingId, PropertyId, RefusalReason, RuntimeValue, TransitionId};
+use serde::Deserialize;
 
 use crate::cell_host::{
     CellCommit, CellHost, CommitError, FactExpectation, FactKey, FactMutation, FactState,
@@ -45,7 +47,7 @@ use super::types::{
 };
 use super::v2_claims::claim_delta_digest;
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
-use super::v2_labels::{HostSnapshot, clear};
+use super::v2_labels::{HostSnapshot, clear, release};
 
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
@@ -255,7 +257,9 @@ where
                 program: Some(rule.facts.admitted().program().clone()),
             });
     }
-    let governing = produced.governing_paths(written.iter().copied(), &action_writes)?;
+    let links = shape(raw, &bound, policy)?;
+    let flow = (&action_writes, &links);
+    let (governing, framed) = produced.governing_paths(&written, flow)?;
     let mut snapshot = Snapshot::default();
     let rules = writes
         .iter()
@@ -281,6 +285,24 @@ where
         (&governing, &snapshot, &delta, &bound),
     )?;
     admitted_clauses.summarize_into(&mut summaries.main, &labels, &view, &written);
+    let at = HostSnapshot {
+        host: &*host,
+        rows: &snapshot.0,
+        links: &snapshot.1,
+    };
+    let sites = summaries
+        .main
+        .declassify
+        .iter()
+        .chain(&summaries.refusals.declassify);
+    let granted: BTreeSet<String> = sites
+        .map(|site| site.rule.clone())
+        .filter(|rule| authorizer.reveals_marking(&call.actor, rule))
+        .collect();
+    for summary in [&mut summaries.main, &mut summaries.refusals] {
+        release(summary, &at, &labels, &granted)
+            .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+    }
     let sinks = decl
         .writes
         .iter()
@@ -311,11 +333,6 @@ where
         .map_err(stopped)
     };
     plan(&[])?;
-    let at = HostSnapshot {
-        host: &*host,
-        rows: &snapshot.0,
-        links: &snapshot.1,
-    };
     clear(
         &summaries.refusals,
         &at,
@@ -399,7 +416,7 @@ where
         links: &link_writes,
         ..view
     };
-    let laws = after.laws(&bound)?;
+    let laws = after.laws(&bound, &framed)?;
     let mut admitted = plan(&laws)?;
     let written_keys: BTreeSet<&FactKey> = fact_writes.iter().map(|write| &write.key).collect();
     admitted.fences.retain(|fence| {
@@ -751,6 +768,82 @@ fn domain<X>(
         category,
         refusal: Box::new(refusal),
     }
+}
+
+/// The `linkWrites` of a v2 action declaration.
+#[derive(Deserialize)]
+struct LinkExt {
+    action: LinkDecls,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDecls {
+    #[serde(default)]
+    link_writes: Vec<LinkDecl>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDecl {
+    alias: String,
+    link: String,
+    #[serde(default)]
+    target_binding: Option<String>,
+    #[serde(default)]
+    rule: Option<serde::de::IgnoredAny>,
+}
+
+impl LinkDecl {
+    /// The binding this link targets, unless a rule computes its target.
+    fn target(&self) -> Option<&str> {
+        if self.rule.is_some() {
+            return None;
+        }
+        self.target_binding.as_deref()
+    }
+}
+
+/// The bindings of `bound` and the links the action `raw` declares writes,
+/// with every object type's links from `policy`, as the law flow reads them.
+fn shape<X>(raw: &JsonValue, bound: &[Bound], policy: &V2Policy) -> Result<Bindings, Refused<X>> {
+    let decls: LinkExt = decode(raw.clone()).map_err(|e| unwired(&e))?;
+    let bindings: Vec<Binding<'_>> = bound
+        .iter()
+        .map(|row| Binding {
+            name: &row.name,
+            object_type: row.key.object_type.as_str(),
+            produced: row.mode == BindingMode::Produce,
+        })
+        .collect();
+    let writes: Vec<LinkWrite<'_>> = decls
+        .action
+        .link_writes
+        .iter()
+        .map(|decl| LinkWrite {
+            alias: &decl.alias,
+            link: &decl.link,
+            target: decl.target(),
+        })
+        .collect();
+    let links_of = |object_type: &str| {
+        let mut out = Vec::new();
+        for ((owner, link), target) in &policy.links {
+            if owner.as_str() == object_type {
+                out.push((link.clone(), target.as_str().to_owned()));
+            }
+        }
+        out
+    };
+    Ok(Bindings::new(&bindings, &writes, &links_of))
+}
+
+fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
+    typed(
+        code,
+        RefusalCategory::Precondition,
+        &format!("{} cannot be evaluated", rule.id),
+    )
 }
 
 fn typed<X>(code: &str, category: RefusalCategory, message: &str) -> Refused<X> {

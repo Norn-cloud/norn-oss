@@ -15,9 +15,10 @@
 //! action's access policy lets some role reveal, and only on an audited
 //! action (ledgered, bound to that policy, tenant-scoped). Every `Norn.view`
 //! an entity carries is admitted and checked the same way (`view`). A law's
-//! read of a property the action itself writes carries that write's label,
-//! and a law that is a linear identity over the action's writes reads
-//! nothing (`law_flow`).
+//! read of a property the action itself writes carries that write's label; a
+//! law that is a linear identity over the action's writes, or that reads only
+//! properties of an existing row the action leaves unchanged, reads nothing
+//! (`law_flow`).
 
 pub mod law_flow;
 mod view;
@@ -250,29 +251,17 @@ impl World {
     /// or writes: the commit refuses when one fails, so each bounds the
     /// commit and every write. A read of a property the action writes on
     /// that row carries the write's label; a total law that is a linear
-    /// identity over the action's writes reads nothing. Each law that reads a
-    /// marked value is paired with the label its reads carry, so a flow it
-    /// taints can name it.
+    /// identity over the action's writes, or a [`law_flow::framed`] one,
+    /// reads nothing. Each law that reads a marked value is paired with the
+    /// label its reads carry, so a flow it taints can name it.
     fn governing(
         &self,
         action: &Value,
         writes: &law_flow::Writes,
     ) -> (Vec<ImplicitRead>, Vec<(String, LabelSet)>) {
-        let bindings = array(at(action, "/contract/bindings"))
-            .iter()
-            .filter(|binding| at(binding, "/mode").as_str() != Some("pin"));
-        let written: BTreeSet<(&str, &str)> = bindings
-            .chain(array(at(action, "/writes")))
-            .filter_map(|entry| {
-                let binding = at(entry, "/name")
-                    .as_str()
-                    .or_else(|| at(entry, "/binding").as_str())?;
-                Some((binding, at(entry, "/objectType").as_str()?))
-            })
-            .collect();
-        let mut out = Vec::new();
-        let mut laws: BTreeMap<String, LabelSet> = BTreeMap::new();
-        for (binding, object_type) in written {
+        let shape = law_flow::Bindings::of_action(action, &self.objects);
+        let (mut out, mut laws) = (Vec::new(), BTreeMap::<String, LabelSet>::new());
+        for (binding, object_type) in law_flow::written(action) {
             for rule in self.governed.get(object_type).into_iter().flatten() {
                 let Some(core) = decode(rule).ok().and_then(|payload| payload.program) else {
                     continue;
@@ -284,7 +273,10 @@ impl World {
                         .and_then(|payload| ProgramFacts::admit_rule(&payload, &env_of(rule)).ok())
                         .is_some_and(|facts| facts.total())
                 };
-                if law_flow::holds(&core, &trigger, binding, writes) && total() {
+                let governs = (trigger.as_str(), binding);
+                if law_flow::framed(&core, governs, writes, &shape)
+                    || (law_flow::holds(&core, governs, writes, &shape) && total())
+                {
                     continue;
                 }
                 let slice = aliases(rule);

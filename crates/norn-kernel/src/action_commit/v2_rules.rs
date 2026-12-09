@@ -10,6 +10,7 @@ use norn_checker::ifc::v2::{
     lattice::LabelCatalog,
     summary::{DeclassifyGuard, WriteTarget},
 };
+use norn_checker::v2_ext::law_flow::{self, Bindings, Writes};
 use norn_core::{Abs, CoreEnv, Date, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::access::{AccessCondition, decode_policy_reveal_rules};
 use norn_ir::action::ActionLedgerEffect;
@@ -38,7 +39,7 @@ use super::super::{
 };
 use super::bind::read_target;
 use super::values::{core, decode, present};
-use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, typed, unwired};
+use super::{Bound, FUEL_BUDGET, Refused, V2_EXTENSION, invalid, rule_refusal, typed, unwired};
 
 /// Every complete link target set the turn read from the host, by source and link.
 pub(super) type LinkLog = RefCell<BTreeMap<(FactKey, String), Vec<LinkReadTarget>>>;
@@ -389,6 +390,8 @@ pub(super) struct RefusalDecl {
 type Walked = Option<(FactKey, Vec<LinkKey>, Vec<FactKey>)>;
 pub(super) type WrittenLaw<'b> = (&'b Bound, String, Rule);
 pub(super) type Guard<'a> = (&'a str, Rule, Vec<(String, Rule)>);
+/// Each `(row, law)` a commit leaves unchanged ([`law_flow::framed`]).
+pub(super) type Framed = BTreeSet<(FactKey, String)>;
 
 pub(super) struct Rule {
     pub(super) id: String,
@@ -604,33 +607,39 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         Ok(out)
     }
 
-    /// Every read of the laws of `written`, rooted at each row's binding.
+    /// Every read of the laws of `written`, rooted at each row's binding,
+    /// but those of a total linear identity over `writes`, and each law of an
+    /// existing row every binding of that row leaves [`law_flow::framed`]:
+    /// its post-state value is its pre-state value, so it is neither read
+    /// nor observed again.
     ///
     /// # Errors
     /// As [`Self::written_laws`].
-    pub(super) fn governing_paths<'b>(
+    pub(super) fn governing_paths(
         &self,
-        written: impl Iterator<Item = &'b Bound>,
-        action_writes: &norn_checker::v2_ext::law_flow::Writes,
-    ) -> Result<Vec<ReadPath>, Refused<H::Error>> {
-        Ok(self
-            .written_laws(written)?
-            .into_iter()
-            .filter(|(row, alias, rule)| {
-                !(norn_checker::v2_ext::law_flow::holds(
-                    rule.facts.admitted().program(),
-                    alias,
-                    &row.name,
-                    action_writes,
-                ) && rule.facts.total())
-            })
-            .flat_map(|(row, _, rule)| {
-                rule.reads.into_keys().map(move |path| ReadPath {
-                    alias: row.name.clone(),
-                    ..path
-                })
-            })
-            .collect())
+        written: &[&Bound],
+        (writes, shape): (&Writes, &Bindings),
+    ) -> Result<(Vec<ReadPath>, Framed), Refused<H::Error>> {
+        let (mut paths, mut framed) = (Vec::new(), Framed::new());
+        for (row, alias, rule) in self.written_laws(written.iter().copied())? {
+            let program = rule.facts.admitted().program();
+            let mut unchanged = row.state.exists();
+            for other in written.iter().filter(|other| other.key == row.key) {
+                unchanged &= law_flow::framed(program, (&alias, &other.name), writes, shape);
+            }
+            if unchanged {
+                framed.insert((row.key.clone(), rule.id));
+                continue;
+            }
+            if law_flow::holds(program, (&alias, &row.name), writes, shape) && rule.facts.total() {
+                continue;
+            }
+            for path in rule.reads.into_keys() {
+                let alias = row.name.clone();
+                paths.push(ReadPath { alias, ..path });
+            }
+        }
+        Ok((paths, framed))
     }
 
     fn value(
@@ -712,14 +721,19 @@ impl<H: CellHost + ?Sized> View<'_, H> {
         }
     }
 
-    /// Every write law of the rows this commit writes, observed over the
-    /// post-state. A changed property another type's law reads through a
-    /// link refuses: no inverse link read can find the rows it governs.
+    /// Every write law of the rows this commit writes but the `framed` ones,
+    /// observed over the post-state. A changed property another type's law
+    /// reads through a link refuses: no inverse link read can find the rows
+    /// it governs.
     ///
     /// # Errors
     /// An alias-less or unadmitted law, or a law reaching a changed property
     /// through a link.
-    pub(super) fn laws(&self, bound: &[Bound]) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
+    pub(super) fn laws(
+        &self,
+        bound: &[Bound],
+        framed: &Framed,
+    ) -> Result<Vec<WriteLaw>, Refused<H::Error>> {
         let written = bound
             .iter()
             .filter(|row| self.pending.contains_key(&row.key));
@@ -755,7 +769,10 @@ impl<H: CellHost + ?Sized> View<'_, H> {
             }
         }
         let mut laws = Vec::new();
-        for (row, alias, rule) in self.written_laws(written)? {
+        let mut observed = self.written_laws(written)?;
+        observed
+            .retain(|(row, _, rule)| !framed.contains(&(row.key.clone(), rule.id.clone())));
+        for (row, alias, rule) in observed {
             let aliases = BTreeMap::from([(alias.as_str(), &row.key)]);
             let holds = matches!(
                 self.evaluate_at(&rule, &BTreeMap::new(), &aliases),
@@ -978,12 +995,4 @@ pub(super) fn summarize<H: CellHost + ?Sized>(
         refusals: joined(refusals, Vec::new()),
         refusal_sinks,
     })
-}
-
-pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
-    typed(
-        code,
-        RefusalCategory::Precondition,
-        &format!("{} cannot be evaluated", rule.id),
-    )
 }
