@@ -184,23 +184,7 @@ impl<'a> Walk<'a> {
                 fields,
                 states,
                 ..
-            } => {
-                for (index, field) in fields.iter().enumerate() {
-                    self.present(
-                        &field.binding_id,
-                        &field.property_id,
-                        &format!("{pointer}/component/fields/{index}"),
-                    );
-                }
-                let site = format!("{pointer}/component/dataBindingId");
-                self.facts
-                    .add("list_view", [page, data_binding_id.as_str(), site.as_str()]);
-                for (state, name) in LIST_STATES {
-                    if states.contains(&state) {
-                        self.facts.add("list_state", [site.as_str(), name]);
-                    }
-                }
-            }
+            } => self.list(pointer, data_binding_id, fields, states),
             WidgetComponent::Section { section } => {
                 for (index, field) in section.fields.iter().enumerate() {
                     self.present(
@@ -225,25 +209,7 @@ impl<'a> Walk<'a> {
                     );
                 }
             }
-            WidgetComponent::Action { placement_id } => {
-                self.facts.add(
-                    "action_node",
-                    [
-                        format!("{pointer}/component/placementId").as_str(),
-                        placement_id.as_str(),
-                    ],
-                );
-                if let Some(placement) = ux
-                    .action_placements
-                    .iter()
-                    .find(|placement| &placement.placement_id == placement_id)
-                {
-                    self.surfaces(&placement.binding_id, &placement.handlers);
-                    if let Some(form_id) = &placement.form_id {
-                        self.form_surfaces(form_id);
-                    }
-                }
-            }
+            WidgetComponent::Action { placement_id } => self.action(pointer, placement_id),
             WidgetComponent::Form { form_id } => self.form_surfaces(form_id),
             WidgetComponent::Catalog { entry, held_in, .. } => {
                 for state in held_in {
@@ -272,6 +238,51 @@ impl<'a> Walk<'a> {
             self.node(child, &format!("{pointer}/children/{index}"), Some(pointer));
         }
         self.shown.truncate(depth);
+    }
+
+    fn list(
+        &mut self,
+        pointer: &str,
+        binding: &str,
+        fields: &[norn_ir::PropertyRef],
+        states: &[WidgetListState],
+    ) {
+        for (index, field) in fields.iter().enumerate() {
+            self.present(
+                &field.binding_id,
+                &field.property_id,
+                &format!("{pointer}/component/fields/{index}"),
+            );
+        }
+        let site = format!("{pointer}/component/dataBindingId");
+        self.facts
+            .add("list_view", [self.page, binding, site.as_str()]);
+        for (state, name) in LIST_STATES {
+            if states.contains(&state) {
+                self.facts.add("list_state", [site.as_str(), name]);
+            }
+        }
+    }
+
+    fn action(&mut self, pointer: &str, placement_id: &str) {
+        self.facts.add(
+            "action_node",
+            [
+                format!("{pointer}/component/placementId").as_str(),
+                placement_id,
+            ],
+        );
+        if let Some(placement) = self
+            .ux
+            .action_placements
+            .iter()
+            .find(|placement| placement.placement_id == placement_id)
+        {
+            self.surfaces(&placement.binding_id, &placement.handlers);
+            if let Some(form_id) = &placement.form_id {
+                self.form_surfaces(form_id);
+            }
+        }
     }
 
     fn form_surfaces(&mut self, form_id: &str) {
@@ -309,14 +320,12 @@ impl<'a> Walk<'a> {
             None => format!("binding\u{1f}{binding}\u{1f}{property}"),
         };
         let next = self.opened.len();
-        let (id, first) = match self.opened.get(&key) {
-            Some(id) => (id.clone(), false),
-            None => {
-                let id = format!("fact{next}");
-                self.opened.insert(key, id.clone());
-                (id, true)
-            }
-        };
+        let first = !self.opened.contains_key(&key);
+        let id = self
+            .opened
+            .entry(key)
+            .or_insert_with(|| format!("fact{next}"))
+            .clone();
         self.facts
             .add("presents", [self.page, id.as_str(), property, site]);
         if first {
