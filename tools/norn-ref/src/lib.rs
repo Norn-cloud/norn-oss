@@ -1,4 +1,7 @@
-//! Independent evaluation of structured v2 JSON programs and action traces.
+//! Independent evaluation of structured v2 JSON programs, views, and action traces.
+//!
+//! Standalone workspace (`serde`, `serde_json`, `sha2` only; verified by `tests/independence.rs`).
+//! CLI subcommands: `eval-program`, `eval-view`, `replay-trace`, and `diff-fixtures`.
 
 mod action;
 mod calendar;
