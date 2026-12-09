@@ -312,8 +312,8 @@ Values outside the core exact decimal range are refusal vectors, including the
 retired u128-maximum examples; no wider numeric parity is claimed.
 '''
 evidence = [
-  "crates/norn-testkit/tests/fixtures/decision/fold-fifo-oracle.json",
-  "crates/norn-testkit/tests/fixtures/decision/fold-average-oracle.json",
+  "crates/norn-expr/tests/fixtures/decision/fold-fifo-oracle.json",
+  "crates/norn-expr/tests/fixtures/decision/fold-average-oracle.json",
   "tools/norn-ts/fixtures/jewelry/cp1-inventory.source.ts",
   "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
@@ -580,7 +580,7 @@ evidence = [
   "crates/norn-authoring/src/compiler/expr_type.rs",
   "tools/norn-ts/test/authoring-sdk.test.ts",
   "tools/norn-ts/fixtures/decisions/ordered-fold.source.ts",
-  "crates/norn-testkit/tests/fixtures/decision/typed-ordered-fold.json",
+  "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
   "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
@@ -594,7 +594,7 @@ The evaluator tests never spawn a compiler or acquire a process capability.
 '''
 evidence = [
   "tools/norn-ts/test/authoring-sdk.test.ts",
-  "crates/norn-testkit/tests/fixtures/decision/typed-ordered-fold.json",
+  "crates/norn-expr/tests/fixtures/decision/typed-ordered-fold.json",
   "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
 
@@ -664,6 +664,6 @@ proof claim follows from allocation conformance alone.
 evidence = [
   "tools/norn-ts/fixtures/jewelry/cp3-folds.source.ts",
   "tools/norn-ts/test/authoring-sdk.test.ts",
-  "crates/norn-testkit/tests/fixtures/decision/jewelry-folds.json",
+  "crates/norn-expr/tests/fixtures/decision/jewelry-folds.json",
   "crates/norn-testkit/tests/decision/evaluate.rs",
 ]
