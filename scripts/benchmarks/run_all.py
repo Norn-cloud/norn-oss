@@ -21,6 +21,25 @@ from p3_noninterference import run_pillar_3  # noqa: E402
 from p4_bird_questions import run_pillar_4  # noqa: E402
 from p5_solver_ocr_oracle import run_pillar_5  # noqa: E402
 
+REQUIRED_PILLARS: frozenset[int] = frozenset({1, 2, 3, 4, 5})
+
+
+def verdict(
+    selected: frozenset[int], results: list[dict[str, Any]], bugs: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A run passes only when every required pillar ran, passed outright and found no bug."""
+    partial = selected != REQUIRED_PILLARS
+    passed = sum(1 for r in results if r.get("passed") is True)
+    complete = len(results) == len(selected) and passed == len(results)
+    return {
+        "required_pillars": sorted(REQUIRED_PILLARS),
+        "selected_pillars": sorted(selected),
+        "partial_run": partial,
+        "total_pillars": len(results),
+        "pillars_passed": passed,
+        "all_passed": not partial and complete and len(bugs) == 0,
+    }
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(
@@ -40,7 +59,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    selected = {int(tok.strip()) for tok in args.pillars.split(",") if tok.strip()}
+    selected = frozenset(int(tok.strip()) for tok in args.pillars.split(",") if tok.strip())
+    unknown = sorted(selected - REQUIRED_PILLARS)
+    if unknown or not selected:
+        parser.error(f"--pillars must name pillars from {sorted(REQUIRED_PILLARS)}, got {unknown}")
     tools = discover_tools()
 
     runners = [
@@ -64,13 +86,10 @@ def main() -> int:
         results.append(res)
         all_bugs.extend(res.get("bugs", []))
 
-    passed_count = sum(1 for r in results if r.get("passed"))
     summary = {
         "schema": "norn.empirical-benchmark-summary/v1",
         "seed": SEED,
-        "total_pillars": len(results),
-        "pillars_passed": passed_count,
-        "all_passed": passed_count == len(results) and len(all_bugs) == 0,
+        **verdict(selected, results, all_bugs),
         "total_duration_sec": round(time.monotonic() - suite_start, 3),
         "bugs_discovered": all_bugs,
         "pillars": results,

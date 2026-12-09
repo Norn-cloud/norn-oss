@@ -20,8 +20,8 @@ use crate::rollup_mirror::{
     Aggregate, OnlineForecastSpec, ReactiveRollupMirror, RollupSpec, SubscriberId as Sub,
 };
 use crate::snapshot_bus::{
-    ArrowSnapshotBus, ColumnValues as V, SnapshotColumn as Col, SnapshotTable, as_decimal128_slice,
-    as_f64_slice, as_i64_slice, as_str_iter, label_flows_to,
+    ArrowSnapshotBus, BusError, ColumnValues as V, SnapshotColumn as Col, SnapshotTable,
+    as_decimal128_slice, as_f64_slice, as_i64_slice, as_str_iter, label_flows_to,
 };
 use crate::v2_view::ViewError;
 
@@ -67,17 +67,19 @@ fn snapshot(child: &str, costs: &str, margin: &str) -> [SnapshotTable; 2] {
 #[test]
 #[rustfmt::skip]
 fn bus_extracts_once_redacts_by_clearance_and_reuses_footprints() {
-    let bus = ArrowSnapshotBus::new(8);
+    let bus = ArrowSnapshotBus::scoped("org/a", 8);
     bus.publish(1, &snapshot("x", COSTS, "0.5")).unwrap();
     let part = fp("Part", &["id", "cost", "margin"]);
     for (clearance, columns, rows, withheld) in [(0, 2, 6, 1), (3, 3, 7, 0)] {
         let slice = bus.read(&level(clearance), &part).unwrap();
         let batch = slice.table("Part").unwrap();
         assert_eq!((batch.num_columns(), batch.num_rows(), slice.withheld_columns.len()), (columns, rows, withheld));
-        assert_eq!(slice.label, level(clearance));
+        assert_eq!((&slice.label, slice.scope_key.as_ref()), (&level(clearance), "org/a"));
     }
     let low = bus.read(&level(0), &part).unwrap();
     let batch = low.table("Part").unwrap();
+    assert_eq!((batch.num_columns(), low.clearance_digest == bus.read_scoped("org/a", &level(3), &part).unwrap().clearance_digest), (2, false), "a cached low read never serves the high slice");
+    assert_eq!(bus.read_scoped("org/b", &level(3), &part).map(|slice| slice.version), Err(BusError::ScopeMismatch { bound: "org/a".into(), requested: "org/b".into() }));
     assert_eq!(as_decimal128_slice(batch, "cost").unwrap().values, &[100, 250, 300, 400, 500, 600]);
     assert_eq!(as_str_iter(batch, "id").unwrap().flatten().collect::<String>(), "p0p1p2p3p4p5");
     assert!(format!("{:?}", as_f64_slice(batch, "cost")).contains("ColumnType"));
@@ -86,7 +88,7 @@ fn bus_extracts_once_redacts_by_clearance_and_reuses_footprints() {
     let bom = bus.read(&level(1), &fp("Bom", &["qty"])).unwrap();
     assert_eq!(as_i64_slice(bom.table("Bom").unwrap(), "qty").unwrap(), &[2; 6]);
     let s = bus.stats().unwrap();
-    assert_eq!([s.tables_extracted, s.cache_hits, s.cache_misses, s.carried_forward], [3, 2, 3, 2]);
+    assert_eq!([s.tables_extracted, s.cache_hits, s.cache_misses, s.carried_forward], [3, 3, 3, 2]);
     assert_eq!(format!("{:?}", bus.publish(2, &[])), "Err(StaleVersion { published: 2, offered: 2 })");
     let hop: Footprint = serde_json::from_value(json!({"exists": [{"alias": "Bom", "hops": ["uses"], "property": "qty"}]})).unwrap();
     assert!(format!("{:?}", bus.read(&level(0), &hop)).contains("HopUnsupported"));

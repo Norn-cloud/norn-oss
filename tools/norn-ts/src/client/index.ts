@@ -297,8 +297,29 @@ export interface InvalidateScope {
   readonly id?: string
 }
 
+declare const intentBrand: unique symbol
+
+/** An opaque handle on one prepared call; only `prepare` mints one. */
+export type IntentId = string & { readonly [intentBrand]: true }
+
+/** A frozen call: its canonical wire bytes bound to one immutable idempotency key. */
+export interface PreparedIntent<Id extends string> {
+  readonly intentId: IntentId
+  readonly actionId: Id
+  readonly idempotencyKey: string
+  /** The canonical wire body `submit` must match byte for byte. */
+  readonly body: string
+}
+
 /** The headless client a UI binding wraps. */
 export interface NornClient {
+  /** Freezes `call` into an intent; its key is never reused for another payload. */
+  readonly prepare: <Id extends string, In, Out>(
+    action: ActionCaller<Id, In, Out>,
+    call: In,
+  ) => { readonly ok: true; readonly intent: PreparedIntent<Id> } | { readonly ok: false; readonly refusal: Refusal }
+  /** Submits a checked call under its prepared intent; input that differs from the frozen bytes is refused. */
+  readonly submit: <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intent: IntentId, input: In) => Promise<SubmitResult<Out>>
   /**
    * The latest checked state of `call` (or, without one, of the action's most recent check);
    * unchecked calls cannot run.
@@ -416,6 +437,18 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     const stale = cached !== undefined && first.refusal !== null && first.refusal.code.startsWith("authz.token_")
     return stale ? cell.preflight(msg, await fetchToken(key, actionId, body), now()) : first
   }
+  const intents = new Map<string, { readonly actionId: string; readonly body: string; readonly idempotencyKey: string }>()
+  let nextIntent = 1
+  const bound = new Map<string, string>()
+  const routed = new Map<string, unknown>()
+  const frozenSubmitters = new WeakMap<object, (body: string, idempotencyKey: string) => Promise<SubmitResult<unknown>>>()
+  const bind = (idempotencyKey: string, actionId: string, body: string): Refusal | null => {
+    const payload = `${actionId}\u0000${body}`
+    const held = bound.get(idempotencyKey)
+    if (held !== undefined && held !== payload) return clientRefusal("norn.intent.key_reused", `idempotency key ${idempotencyKey} is bound to another payload`, "invalid", false)
+    bound.set(idempotencyKey, payload)
+    return null
+  }
   const objects = new Map<string, { readonly objectType: string; readonly state: unknown }>()
   const listeners = new Set<() => void>()
   const notify = (): void => {
@@ -456,6 +489,42 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
   ): ActionHookState<In, Out, Id> => {
     const keys = new Map<string, string>()
     const preview = mint<ActionHookState<In, Out, Id>["optimisticPreview"]>(local?.optimisticPreview ?? null)
+    const submitWire = async (body: string, requestedKey?: string): Promise<SubmitResult<Out>> => {
+      const idempotencyKey =
+        requestedKey ?? (checkedKey !== null && body === checkedBody ? checkedKey : (keys.get(body) ?? newKey()))
+      const reused = bind(idempotencyKey, action.actionId, body)
+      if (reused !== null) return { ok: false, status: "refused", refusal: reused }
+      keys.set(body, idempotencyKey)
+      if (local !== null) settleAction(key, action.actionId, state, { status: "pending", idempotencyKey })
+      const frozenValue: unknown = JSON.parse(body)
+      const wireBody = local !== null ? { ...mint<object>(frozenValue), idempotencyKey } : frozenValue
+      const result = await transport.submit(action.actionId, wireBody, { idempotencyKey }).then(
+        (answer) => mint<SubmitResult<Out>>(answer),
+        () => null,
+      )
+      if (result === null) {
+        const unknown = clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
+        if (local !== null) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
+        return { ok: false, status: "refused", refusal: unknown }
+      }
+      if (!result.ok && result.refusal.category === "permission") tokens.clear()
+      if (local !== null) {
+        if (result.ok) objects.clear()
+        settleAction(
+          key,
+          action.actionId,
+          state,
+          result.ok
+            ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && idempotencyKey === checkedKey ? canonical(preview.output) === canonical(result.output) : null }
+            : { status: "refused", refusal: result.refusal },
+        )
+      } else if (result.ok) invalidate()
+      else if (result.status === "pending") {
+        calls.delete(key)
+        notify()
+      }
+      return result
+    }
     const state: ActionHookState<In, Out, Id> = {
       canRun: true,
       refusal: null,
@@ -463,44 +532,14 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       submit: async (input, _proof, submitOptions) => {
         const encoded = action.encode(input)
         if (!encoded.ok) return { ok: false, status: "refused", refusal: invalidInput(encoded) }
-        const body = canonical(encoded.value)
-        const idempotencyKey =
-          submitOptions?.idempotencyKey ?? (checkedKey !== null && body === checkedBody ? checkedKey : (keys.get(body) ?? newKey()))
-        keys.set(body, idempotencyKey)
-        if (local !== null) settleAction(key, action.actionId, state, { status: "pending", idempotencyKey })
-        const wireBody = local !== null ? { ...mint<object>(encoded.value), idempotencyKey } : encoded.value
-        const result = await transport.submit(action.actionId, wireBody, { idempotencyKey }).then(
-          (answer) => mint<SubmitResult<Out>>(answer),
-          () => null,
-        )
-        if (result === null) {
-          const unknown = clientRefusal("norn.submit.unknown", UNKNOWN, "internal")
-          if (local !== null) settleAction(key, action.actionId, state, { status: "unknown", idempotencyKey, message: UNKNOWN })
-          return { ok: false, status: "refused", refusal: unknown }
-        }
-        if (!result.ok && result.refusal.category === "permission") tokens.clear()
-        if (local !== null) {
-          if (result.ok) objects.clear()
-          settleAction(
-            key,
-            action.actionId,
-            state,
-            result.ok
-              ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && idempotencyKey === checkedKey ? canonical(preview.output) === canonical(result.output) : null }
-              : { status: "refused", refusal: result.refusal },
-          )
-        } else if (result.ok) invalidate()
-        else if (result.status === "pending") {
-          calls.delete(key)
-          notify()
-        }
-        return result
+        return submitWire(canonical(encoded.value), submitOptions?.idempotencyKey)
       },
       maskedFields: local?.maskedFields ?? [],
       revealPrompt: local?.revealPrompt ?? null,
       optimisticPreview: preview,
       settlement: null,
     }
+    frozenSubmitters.set(state, submitWire)
     return state
   }
   const check = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => {
@@ -522,6 +561,38 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     latest.set(action.actionId, key)
     notify()
     return state
+  }
+  const prepare: NornClient["prepare"] = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In) => {
+    const encoded = action.encode(call)
+    if (!encoded.ok) return { ok: false, refusal: invalidInput(encoded) }
+    const body = canonical(encoded.value)
+    const idempotencyKey = newKey()
+    const reused = bind(idempotencyKey, action.actionId, body)
+    if (reused !== null) return { ok: false, refusal: reused }
+    const intentId = mint<IntentId>(`intent:${nextIntent++}`)
+    intents.set(intentId, { actionId: action.actionId, body, idempotencyKey })
+    return { ok: true, intent: Object.freeze({ intentId, actionId: action.actionId, idempotencyKey, body }) }
+  }
+  const submit: NornClient["submit"] = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, intentId: IntentId, input: In): Promise<SubmitResult<Out>> => {
+    const intent = intents.get(intentId)
+    if (intent === undefined || intent.actionId !== action.actionId) {
+      return { ok: false, status: "refused", refusal: clientRefusal("norn.intent.unknown", `${intentId} is not a prepared ${action.actionId} intent`, "invalid", false) }
+    }
+    const encoded = action.encode(input)
+    if (!encoded.ok) return { ok: false, status: "refused", refusal: invalidInput(encoded) }
+    if (canonical(encoded.value) !== intent.body) {
+      return { ok: false, status: "refused", refusal: clientRefusal("norn.intent.mismatch", "the input differs from the bytes the intent froze", "invalid", false) }
+    }
+    const held = routed.get(intentId)
+    const state = held === undefined ? useNornAction(action, input) : mint<ActionHookState<In, Out, Id>>(held)
+    if (!state.canRun) return { ok: false, status: "refused", refusal: state.refusal }
+    const submitFrozen = frozenSubmitters.get(state)
+    const result =
+      submitFrozen !== undefined
+        ? mint<SubmitResult<Out>>(await submitFrozen(intent.body, intent.idempotencyKey))
+        : await state.submit(input, state.proof, { idempotencyKey: intent.idempotencyKey })
+    if (result.ok || (result.status === "refused" && result.refusal.code === "norn.submit.unknown")) routed.set(intentId, state)
+    return result
   }
   const settle = <Row>(key: string, objectType: string, state: ObjectState<Row>): void => {
     objects.set(key, { objectType, state })
@@ -594,6 +665,8 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
     return { ok: true, rows }
   }
   return {
+    prepare,
+    submit,
     useNornAction,
     check,
     retry: async (action, call) => {

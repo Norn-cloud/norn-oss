@@ -304,6 +304,57 @@ pub fn stored_version<E: SqlEngine>(engine: &E) -> Result<StoredVersion, CellErr
     }
 }
 
+/// DURABILITY-1: what a store's connection runs with, as SQLite reports it,
+/// so a host or benchmark can show a commit was durable rather than assume it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Durability {
+    /// `PRAGMA journal_mode` as SQLite reports it (`wal`, `delete`, `memory`).
+    pub journal_mode: String,
+    /// `PRAGMA synchronous`: 0 off, 1 normal, 2 full, 3 extra.
+    pub synchronous: i64,
+    /// The main database file; `None` for an in-memory store.
+    pub file: Option<String>,
+}
+
+/// The [`Durability`] of `engine`'s connection.
+///
+/// # Errors
+/// Engine failures.
+pub fn durability<E: SqlEngine>(engine: &E) -> Result<Durability, CellError> {
+    let pragma = |name: &str| format!("PRAGMA {name}");
+    let journal_mode = engine
+        .query_optional(&pragma("journal_mode"), params![], |row| {
+            row.get::<String>(0)
+        })?
+        .unwrap_or_default();
+    let synchronous = engine
+        .query_optional(&pragma("synchronous"), params![], |row| row.get::<i64>(0))?
+        .unwrap_or_default();
+    let file = engine
+        .query_optional(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            params![],
+            |row| row.get::<String>(0),
+        )?
+        .filter(|file| !file.is_empty());
+    Ok(Durability {
+        journal_mode,
+        synchronous,
+        file,
+    })
+}
+
+impl<E: SqlEngine> crate::CellStore<E> {
+    /// The [`Durability`] of this store's connection.
+    ///
+    /// # Errors
+    /// Engine failures.
+    pub fn durability(&self) -> Result<Durability, CellError> {
+        durability(&self.conn)
+    }
+}
+
 /// This engine's admission of `engine`'s cell, read-only.
 ///
 /// # Errors

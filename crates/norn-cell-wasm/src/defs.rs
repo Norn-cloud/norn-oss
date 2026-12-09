@@ -120,6 +120,8 @@ struct ObjectWire {
 struct PropertyWire {
     #[serde(default)]
     markings: Vec<MarkingId>,
+    #[serde(default, rename = "type")]
+    ty: Option<serde_json::Value>,
 }
 
 pub struct Rule {
@@ -175,6 +177,7 @@ pub struct Definitions {
     pub actions: BTreeMap<String, Action>,
     pub refusals: BTreeMap<String, RefusalDef>,
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
+    pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
     pub catalog: LabelCatalog,
     pub declassify: BTreeMap<String, LabelSet>,
     pub authz: AuthzKeys,
@@ -192,6 +195,7 @@ impl Definitions {
                 .map_err(|e| error("marking", format!("{e:?}")))
         };
         let mut properties = BTreeMap::new();
+        let mut types = BTreeMap::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
         for definition in wire.authoring.definitions {
@@ -199,7 +203,12 @@ impl Definitions {
                 "object" => {
                     let object: ObjectWire = decode(definition.payload, "object")?;
                     for (name, property) in object.properties {
-                        properties.insert((object.name.clone(), name), property.markings);
+                        let key = (object.name.clone(), name);
+                        let ty = property.ty.map(serde_json::from_value::<CoreType>);
+                        if let Some(Ok(ty)) = ty {
+                            types.insert(key.clone(), ty);
+                        }
+                        properties.insert(key, property.markings);
                     }
                 }
                 "refusal" => {
@@ -221,6 +230,7 @@ impl Definitions {
             actions: BTreeMap::new(),
             refusals,
             properties,
+            types,
             catalog,
             declassify,
             authz: wire.authz,

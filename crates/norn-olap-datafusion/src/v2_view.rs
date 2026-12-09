@@ -268,6 +268,23 @@ impl ArrowSnapshotBus {
         clearance: &LabelSet,
         limit: Option<u32>,
     ) -> Result<ViewRows, ViewError> {
+        self.query_view_scoped(self.scope_key(), view, clearance, limit)
+    }
+
+    /// Execute `view` for `scope_key`, refusing any request whose scope differs
+    /// from the bus's bound scope before touching cached slices or row counts.
+    ///
+    /// # Errors
+    ///
+    /// [`ViewError`] for scope mismatch, invalid limits, withheld columns, or
+    /// evaluation traps.
+    pub fn query_view_scoped(
+        &self,
+        scope_key: &str,
+        view: &ViewIrV2,
+        clearance: &LabelSet,
+        limit: Option<u32>,
+    ) -> Result<ViewRows, ViewError> {
         let limit = limit.unwrap_or(view.default_limit);
         if limit == 0 || limit > view.max_limit {
             return Err(ViewError::Limit {
@@ -294,7 +311,7 @@ impl ArrowSnapshotBus {
         }
         let table = view.from.0.as_str();
         let (version, label, kept) = if properties.is_empty() {
-            let (version, row_count, label) = self.table_row_count(table, clearance)?;
+            let (version, row_count, label) = self.table_row_count(scope_key, table, clearance)?;
             let keep = match &filter {
                 Some(filter) => {
                     if let Value::Bool(flag) = run(filter, &Row::new())? {
@@ -323,7 +340,7 @@ impl ArrowSnapshotBus {
                     .collect(),
                 exists: BTreeSet::new(),
             };
-            let slice = self.read(clearance, &footprint)?;
+            let slice = self.read_scoped(scope_key, clearance, &footprint)?;
             if let Some(path) = slice.withheld_columns.first() {
                 return Err(ViewError::Withheld(path.property.clone()));
             }
