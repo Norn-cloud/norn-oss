@@ -7,7 +7,7 @@
  */
 import { type CalendarDate, type Decimal, type ObjectId, mint } from "../v2/brand.ts"
 import type { ActionHookState, ActionRef, Refusal, RunProof, Settlement, SubmitResult } from "../v2/hooks.ts"
-import type { LocalCell, LocalPreflight } from "./local-cell.ts"
+import type { LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
 
 /** A refined core type as the compiler serializes it (`norn_ir::v2::ty::CoreType`). */
 export type CoreTypeJson =
@@ -245,7 +245,7 @@ export function createNornClient(transport: NornTransport, options: ClientOption
   const check = async <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Promise<ActionHookState<In, Out, Id>> => {
     const body = action.encode(call)
     const idempotencyKey = nextTurn()
-    const local = body.ok && options.local ? options.local.preflight({ ...mint<{ actionId: string; ids: Record<string, string>; input: Record<string, unknown> }>(body.value), idempotencyKey }) : null
+    const local = body.ok && options.local ? options.local.preflight({ ...mint<Omit<LocalActionMsg, "idempotencyKey">>(body.ok ? body.value : null), idempotencyKey }) : null
     const verdict = !body.ok
       ? { ok: false as const, refusal: unchecked("norn.input.invalid", `${body.pointer} must be ${body.expected}`) }
       : local

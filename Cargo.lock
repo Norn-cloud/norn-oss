@@ -4533,7 +4533,6 @@ dependencies = [
  "js-sys",
  "norn-builtins",
  "norn-cell",
- "norn-cell-wasm",
  "norn-checker",
  "norn-core",
  "norn-ir",
@@ -4594,6 +4593,7 @@ name = "norn-cell-wasm"
 version = "0.1.0"
 dependencies = [
  "norn-authz",
+ "norn-cell",
  "norn-checker",
  "norn-core",
  "norn-expr",
@@ -4601,6 +4601,7 @@ dependencies = [
  "norn-kernel",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "wasm-bindgen",
 ]
 

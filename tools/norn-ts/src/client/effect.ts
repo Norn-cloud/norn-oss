@@ -8,7 +8,7 @@ export const nornActionsLayer = (client: NornClient): Layer.Layer<NornActions> =
 
 export const actionStates = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>): Stream.Stream<ActionHookState<In, Out, Id>, never, NornActions> =>
   Stream.unwrap(
-    Effect.map(NornActions.asEffect(), (client) =>
+    NornActions.useSync((client) =>
       Stream.callback<ActionHookState<In, Out, Id>>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -22,7 +22,7 @@ export const actionStates = <Id extends string, In, Out>(action: ActionCaller<Id
   )
 
 export const checkAction = <Id extends string, In, Out>(action: ActionCaller<Id, In, Out>, call: In): Effect.Effect<ActionHookState<In, Out, Id>, never, NornActions> =>
-  Effect.flatMap(NornActions.asEffect(), (client) => Effect.promise(() => client.check(action, call)))
+  NornActions.use((client) => Effect.promise(() => client.check(action, call)))
 
 export const submitAction = <Id extends string, In, Out>(state: ActionHookState<In, Out, Id>, input: In): Effect.Effect<SubmitResult<Out>> =>
   state.canRun ? Effect.promise(() => state.submit(input, state.proof)) : Effect.succeed({ ok: false, refusal: state.refusal })
