@@ -23,13 +23,17 @@ use sha2::{Digest, Sha256};
 const LAW_DEFINITION_DOMAIN: &[u8] = b"norn-checker/law-definition/v1\0";
 const LAW_CERTIFICATE_DOMAIN: &[u8] = b"norn-checker/law-certificate/v1\0";
 
-/// Where one law is enforced: its id, the digest of its admitted program and
-/// the digest of its effective writer set.
+/// Where one law is enforced: its id, the digest of its admitted program,
+/// the digest of its effective writer set, the checker semantics version and
+/// arithmetic scale, plus any expected obligation goal hashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LawSite {
     pub law_id: String,
     pub program_digest: [u8; 32],
     pub writer_set_digest: [u8; 32],
+    pub semantics_version: u32,
+    pub arithmetic_scale: u32,
+    pub expected_goals: BTreeSet<[u8; 32]>,
 }
 
 impl LawSite {
@@ -43,16 +47,41 @@ impl LawSite {
         hasher.finalize().into()
     }
 
-    /// Whether `binding` names exactly this site.
+    /// Whether `binding` names exactly this site and its semantics/scale.
     #[must_use]
     pub fn binds(&self, binding: &CertBinding) -> bool {
         binding.definition_digest == self.definition_digest()
             && binding.frame_assumptions_digest == self.writer_set_digest
+            && binding.semantics_version == self.semantics_version
+            && binding.arithmetic_scale == self.arithmetic_scale
+            && (self.expected_goals.is_empty() || self.expected_goals.contains(&binding.goal_hash))
+    }
+
+    /// Whether `certificates` are non-empty, all bound to this site, and cover
+    /// every expected obligation goal hash.
+    #[must_use]
+    pub fn covers(&self, certificates: &[VerifiedCertificate]) -> bool {
+        if certificates.is_empty()
+            || !certificates
+                .iter()
+                .all(|certificate| self.binds(&certificate.binding()))
+        {
+            return false;
+        }
+        if self.expected_goals.is_empty() {
+            return true;
+        }
+        let proved: BTreeSet<[u8; 32]> = certificates
+            .iter()
+            .map(|certificate| certificate.binding().goal_hash)
+            .collect();
+        self.expected_goals.is_subset(&proved)
     }
 }
 
 /// A law's admission-time proof: `norn-cert` verified certificates, all bound
-/// to one site. Only [`LawCertificate::seal`] constructs it.
+/// to one site. Only crate-internal Ring-0 discharge paths construct it via
+/// `LawCertificate::seal`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LawCertificate {
     site: LawSite,
@@ -61,14 +90,11 @@ pub struct LawCertificate {
 }
 
 impl LawCertificate {
-    /// Seal `certificates` for `site`; `None` when there are none or any is
-    /// bound to another site.
+    /// Seal `certificates` for `site`; `None` when there are none, any is
+    /// bound to another site/semantics/scale, or an expected goal is missing.
     #[must_use]
-    pub fn seal(site: LawSite, certificates: Vec<VerifiedCertificate>) -> Option<Self> {
-        let bound = certificates
-            .iter()
-            .all(|certificate| site.binds(&certificate.binding()));
-        if certificates.is_empty() || !bound {
+    pub(crate) fn seal(site: LawSite, certificates: Vec<VerifiedCertificate>) -> Option<Self> {
+        if !site.covers(&certificates) {
             return None;
         }
         let certificate_ref = bundle_ref(&site, &certificates);
@@ -102,6 +128,12 @@ fn bundle_ref(site: &LawSite, certificates: &[VerifiedCertificate]) -> [u8; 32] 
     update_text(&mut hasher, &site.law_id);
     hasher.update(site.program_digest);
     hasher.update(site.writer_set_digest);
+    hasher.update(site.semantics_version.to_be_bytes());
+    hasher.update(site.arithmetic_scale.to_be_bytes());
+    update_len(&mut hasher, site.expected_goals.len());
+    for goal in &site.expected_goals {
+        hasher.update(goal);
+    }
     update_len(&mut hasher, certificates.len());
     for certificate in certificates {
         hasher.update(certificate.certificate_ref());
@@ -237,10 +269,7 @@ pub fn residual_runtime_checks(
         let Some(site) = current.get(law_id.as_str()) else {
             return Err(SliceRefusal::UnknownLaw { law_id });
         };
-        let bound = certificate
-            .certificates
-            .iter()
-            .all(|verified| site.binds(&verified.binding()));
+        let covers = site.covers(&certificate.certificates);
         let sealed = bundle_ref(&certificate.site, &certificate.certificates);
         if certificate.site.program_digest != site.program_digest {
             return Err(SliceRefusal::StaleProgram { law_id });
@@ -248,7 +277,7 @@ pub fn residual_runtime_checks(
         if certificate.site.writer_set_digest != site.writer_set_digest {
             return Err(SliceRefusal::StaleWriterSet { law_id });
         }
-        if certificate.certificates.is_empty() || !bound || sealed != certificate.certificate_ref {
+        if certificate.site != **site || !covers || sealed != certificate.certificate_ref {
             return Err(SliceRefusal::CertificateMismatch { law_id });
         }
         if !sliced.insert(law_id.clone()) {

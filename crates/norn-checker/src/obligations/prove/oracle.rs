@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::DecimalLiteral;
-use norn_ir::v2::core::Literal;
+use norn_ir::v2::core::{CoreType, Literal};
 use norn_ir::v2::idx::{DagNodeId, Idx};
 use norn_ir::v2::proof::{DiagnosticWitness, ProofOutcome};
 
@@ -141,7 +141,12 @@ pub fn decide(
 pub fn violates(law: &AdmittedCore, model: &[Value]) -> bool {
     ValidatedInputs::new(law, model.to_vec(), BTreeMap::new())
         .and_then(|inputs| eval(law, &inputs))
-        .is_ok_and(|report| report.exit == EvalExit::Value(Value::Bool(false)))
+        .is_ok_and(|report| {
+            matches!(
+                report.exit,
+                EvalExit::Value(Value::Bool(false)) | EvalExit::Trap(_)
+            )
+        })
 }
 
 impl OracleAnswer {
@@ -158,7 +163,7 @@ impl OracleAnswer {
                 .params
                 .iter()
                 .zip(model)
-                .map(|(param, value)| Some((param.name.clone(), literal(value)?)))
+                .map(|(param, value)| Some((param.name.clone(), literal(value, &param.ty)?)))
                 .collect::<Option<BTreeMap<_, _>>>()
                 .map_or_else(
                     || unknown("counterexample value has no literal"),
@@ -181,12 +186,27 @@ fn unknown(reason: &str) -> ProofOutcome {
     }
 }
 
-fn literal(value: &Value) -> Option<Literal> {
+fn literal(value: &Value, ty: &CoreType) -> Option<Literal> {
     match value {
         Value::Bool(flag) => Some(Literal::Bool(*flag)),
         Value::Int(number) => Some(Literal::Int(*number)),
         Value::Dec(decimal) => Some(Literal::Decimal(DecimalLiteral(decimal.to_string()))),
-        Value::Text(text) => Some(Literal::Text(text.clone())),
+        Value::Text(text) => match ty {
+            CoreType::Enum { .. } => Some(Literal::Enum(text.clone())),
+            CoreType::Bool
+            | CoreType::Int(_)
+            | CoreType::Decimal(_)
+            | CoreType::Quantity(_)
+            | CoreType::Currency
+            | CoreType::Text { .. }
+            | CoreType::Instant
+            | CoreType::Date
+            | CoreType::Duration
+            | CoreType::Option { .. }
+            | CoreType::List { .. }
+            | CoreType::Record { .. }
+            | CoreType::JsonExt => Some(Literal::Text(text.clone())),
+        },
         Value::Date(date) => Some(Literal::Date(date.to_string())),
         Value::None => Some(Literal::None),
         Value::Instant(_)

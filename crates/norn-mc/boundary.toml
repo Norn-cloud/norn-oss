@@ -1,5 +1,5 @@
 name = "norn-mc"
 ring = "One"
-allowed_norn = ["norn-ir", "norn-core", "norn-cert"]
+allowed_norn = ["norn-ir", "norn-core"]
 dev_only_norn = []
 third_party = ["serde", "serde_json"]

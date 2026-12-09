@@ -410,6 +410,9 @@ impl Search<'_, '_> {
     }
 
     fn run(&mut self) -> Explored {
+        if self.config.max_states == 0 {
+            return Explored::Budget;
+        }
         let initial = self.compiled.initial.clone();
         self.index.insert(initial.clone(), 0);
         let law = law_violation(self.compiled.model, &initial);

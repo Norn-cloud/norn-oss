@@ -426,7 +426,7 @@ impl McModel {
         let mut roles = BTreeSet::new();
         for slot in action.claims.slots() {
             let object = binding(action, slot)?;
-            if self.type_of(object)?.consumption.is_unrestricted() || !roles.insert(slot) {
+            if self.type_of(object)?.consumption.is_unrestricted() || !roles.insert(object) {
                 return Err(McError::Invalid(format!(
                     "claim slot {slot} of {}",
                     action.name
@@ -442,22 +442,18 @@ impl McModel {
             if timer != Some(None) {
                 return Err(McError::Invalid(format!("transition {}", id.as_str())));
             }
-            if let Some(lifecycle) = self.lifecycle_of(object)
-                && action
-                    .writes
-                    .iter()
-                    .any(|write| write.target.property == lifecycle.property)
+        }
+        for write in &action.writes {
+            let target_object = binding(action, &write.target.alias)?;
+            if self
+                .lifecycle_of(target_object)
+                .is_some_and(|lifecycle| lifecycle.property == write.target.property)
             {
                 return Err(McError::Invalid("direct lifecycle write".into()));
             }
-        }
-        for write in &action.writes {
             if let (Update::Add(_), FieldDomain::Bool | FieldDomain::Enum(_)) = (
                 &write.update,
-                self.domain(
-                    binding(action, &write.target.alias)?,
-                    &write.target.property,
-                )?,
+                self.domain(target_object, &write.target.property)?,
             ) {
                 return Err(McError::Invalid(format!(
                     "add to {}",

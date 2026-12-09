@@ -687,7 +687,7 @@ mod cert_tests {
     use crate::{LawCertificate, LawSite, SliceRefusal, residual_runtime_checks, slice_residual_plan};
 
     fn row(coefficients: &[i64], constant: i64) -> Row { Row { coefficients: coefficients.to_vec(), constant } }
-    fn site(law: &str, program: u8, writers: u8) -> LawSite { LawSite { law_id: law.into(), program_digest: [program; 32], writer_set_digest: [writers; 32] } }
+    fn site(law: &str, program: u8, writers: u8) -> LawSite { LawSite { law_id: law.into(), program_digest: [program; 32], writer_set_digest: [writers; 32], semantics_version: 1, arithmetic_scale: 0, expected_goals: std::collections::BTreeSet::new() } }
     fn program(param: &Json, lets: &Json, result: u32) -> CoreProgram { from_value(json!({ "params": [{ "name": "x", "ty": param }], "body": { "lets": lets, "result": result } })).expect("program") }
     fn infeasible() -> Vec<Row> { vec![row(&[1], -1), row(&[-1], 0)] }
     fn ctx(site: &LawSite) -> GoalContext { GoalContext::for_site(site, 1, 0) }
@@ -707,7 +707,10 @@ mod cert_tests {
         for (left, right, congruent) in [(1, 2, false), (3, 4, true), (0, 1, false), (3, 3, true)] { assert_eq!(closure.congruent(id(left), id(right)), congruent, "{left} ~ {right}"); }
         let script = encode_violation_query(&law).expect("encodes");
         assert_eq!(encode_violation_query(&law), Ok(script.clone()));
-        for line in ["(declare-const p0 Int)", "(define-fun v1 () Int (- v0 v0))", "(define-fun v2 () Int 0)", "(assert (not v5))"] { assert!(script.contains(line), "{line}\n{script}"); }
+        for line in ["(declare-const p0 Int)", "(define-fun v1 () Int (- v0 v0))", "(define-fun v2 () Int 0)", "(assert (or (not v5)"] { assert!(script.contains(line), "{line}\n{script}"); }
+        let enums: CoreProgram = from_value(json!({ "params": [{ "name": "a", "ty": { "kind": "enum", "values": ["a"] } }, { "name": "b", "ty": { "kind": "enum", "values": ["b"] } }], "body": { "lets": [{ "id": 0, "ty": { "kind": "enum", "values": ["a"] }, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": { "kind": "enum", "values": ["b"] }, "op": { "kind": "param", "param": 1 } }, { "id": 2, "ty": { "kind": "bool" }, "op": bin("eq", 0, 1) }], "result": 2 } })).expect("enums");
+        let enum_smt = encode_violation_query(&enums).expect("enum smt");
+        assert!(enum_smt.contains("(= p0 0)") && enum_smt.contains("(= p1 1)"), "{enum_smt}");
         let div = program(&dec, &json!([{ "id": 0, "ty": dec, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": dec, "op": { "kind": "div", "num": 0, "den": 0, "rounding": "half_even", "scale": 2 } }]), 1);
         assert!(matches!(encode_violation_query(&div), Err(EncodeError::Unsupported { what: "rounded division", .. })));
     }
@@ -779,8 +782,11 @@ mod cert_tests {
         assert_eq!(plan.sliced.iter().map(|certificate| certificate.site().law_id.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(plan.residual_checks.iter().map(|check| (check.law_id.as_str(), check.reason)).collect::<Vec<_>>(), [("b", R::StaleCertificate), ("c", R::Unproved)]);
         assert_eq!(slice_residual_plan(&[a.clone(), a.clone()], &[certify(&a)]).residual_checks[0].reason, R::AmbiguousSite);
+        let stale_ver = LawSite { semantics_version: 2, ..a.clone() };
+        let wrong_goal = LawSite { expected_goals: std::collections::BTreeSet::from([[9_u8; 32]]), ..a.clone() };
         let cases = [(vec![a.clone(), b.clone(), c.clone()], Ok(vec!["b", "c"])), (vec![site("a", 7, 1), b.clone()], Err(SliceRefusal::StaleProgram { law_id: "a".into() })),
-            (vec![site("a", 1, 7)], Err(SliceRefusal::StaleWriterSet { law_id: "a".into() })), (vec![b.clone(), c], Err(SliceRefusal::UnknownLaw { law_id: "a".into() })),
+            (vec![site("a", 1, 7)], Err(SliceRefusal::StaleWriterSet { law_id: "a".into() })), (vec![stale_ver], Err(SliceRefusal::CertificateMismatch { law_id: "a".into() })),
+            (vec![wrong_goal], Err(SliceRefusal::CertificateMismatch { law_id: "a".into() })), (vec![b.clone(), c], Err(SliceRefusal::UnknownLaw { law_id: "a".into() })),
             (vec![a, b.clone(), b], Err(SliceRefusal::AmbiguousSite { law_id: "b".into() }))];
         for (sites, expected) in cases {
             let checks = residual_runtime_checks(&plan, &sites).map(|laws| laws.into_iter().collect::<Vec<_>>());

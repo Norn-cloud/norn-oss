@@ -73,7 +73,10 @@ pub fn certify_law(
     (semantics_version, arithmetic_scale): (u32, u32),
     budget: &CertBudget,
 ) -> Result<LawCertificate, InductiveFailure> {
-    if law.conjuncts.is_empty() {
+    if law.conjuncts.is_empty()
+        || law.site.semantics_version != semantics_version
+        || law.site.arithmetic_scale != arithmetic_scale
+    {
         return Err(InductiveFailure::Malformed);
     }
     let context = GoalContext::for_site(&law.site, semantics_version, arithmetic_scale);

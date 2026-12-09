@@ -18,7 +18,7 @@
 //! Names are `p<param>` and `v<value>`, so one program always yields the same
 //! script bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
 use norn_core::Dec;
@@ -86,10 +86,18 @@ impl Sort {
     }
 
     fn decimal(decimal: &DecimalTy) -> Option<Self> {
+        if decimal.scale > 28 {
+            return None;
+        }
+        let lo = scaled(&decimal.lo, decimal.scale)?;
+        let hi = scaled(&decimal.hi, decimal.scale)?;
+        if lo > hi {
+            return None;
+        }
         Some(Self::Num {
             scale: decimal.scale,
-            lo: scaled(&decimal.lo, decimal.scale)?,
-            hi: scaled(&decimal.hi, decimal.scale)?,
+            lo,
+            hi,
         })
     }
 
@@ -108,7 +116,19 @@ impl Sort {
         }
     }
 
-    fn range(&self, term: &str) -> Option<String> {
+    fn same_exact_representation(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bool, Self::Bool) | (Self::Enum(_), Self::Enum(_)) => true,
+            (Self::Num { scale: left, .. }, Self::Num { scale: right, .. }) => left == right,
+            (Self::Opt(left), Self::Opt(right)) => left.same_exact_representation(right),
+            (
+                Self::Bool | Self::Num { .. } | Self::Enum(_) | Self::Opt(_),
+                Self::Bool | Self::Num { .. } | Self::Enum(_) | Self::Opt(_),
+            ) => false,
+        }
+    }
+
+    fn range(&self, term: &str, enums: &BTreeMap<String, usize>) -> Option<String> {
         match self {
             Self::Bool => None,
             Self::Num { lo, hi, .. } => Some(format!(
@@ -116,9 +136,19 @@ impl Sort {
                 int(*lo),
                 int(*hi)
             )),
-            Self::Enum(values) => Some(format!("(and (<= 0 {term}) (< {term} {}))", values.len())),
+            Self::Enum(values) => {
+                let members: Vec<String> = values
+                    .iter()
+                    .filter_map(|value| enums.get(value).map(|idx| format!("(= {term} {idx})")))
+                    .collect();
+                Some(match members.as_slice() {
+                    [] => "false".to_owned(),
+                    [only] => only.clone(),
+                    [_, _, ..] => format!("(or {})", members.join(" ")),
+                })
+            }
             Self::Opt(inner) => inner
-                .range(&format!("(val {term})"))
+                .range(&format!("(val {term})"), enums)
                 .map(|range| format!("(=> ((_ is some) {term}) {range})")),
         }
     }
@@ -165,24 +195,105 @@ fn none_of(terms: &[String]) -> String {
     }
 }
 
-/// Encode the query "some valid input makes boolean `program` evaluate,
-/// without trapping, to `false`".
+fn collect_type_enums(ty: &CoreType, out: &mut BTreeSet<String>) {
+    match ty {
+        CoreType::Enum { values } => {
+            for value in values {
+                out.insert(value.clone());
+            }
+        }
+        CoreType::Option { inner } => collect_type_enums(inner, out),
+        CoreType::Bool
+        | CoreType::Int(_)
+        | CoreType::Decimal(_)
+        | CoreType::Quantity(_)
+        | CoreType::Currency
+        | CoreType::Text { .. }
+        | CoreType::Instant
+        | CoreType::Date
+        | CoreType::Duration
+        | CoreType::List { .. }
+        | CoreType::Record { .. }
+        | CoreType::JsonExt => {}
+    }
+}
+
+fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
+    for binding in &block.lets {
+        collect_type_enums(&binding.ty, out);
+        match &binding.op {
+            Op::Const {
+                value: Literal::Enum(member),
+            } => {
+                out.insert(member.clone());
+            }
+            Op::If {
+                then, otherwise, ..
+            } => {
+                collect_block_enums(then, out);
+                collect_block_enums(otherwise, out);
+            }
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Declassify { .. }
+            | Op::Div { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::DateAddMonths { .. }
+            | Op::Fold { .. }
+            | Op::Field { .. } => {}
+        }
+    }
+}
+
+fn enum_universe(program: &CoreProgram) -> BTreeMap<String, usize> {
+    let mut symbols = BTreeSet::new();
+    for param in &program.params {
+        collect_type_enums(&param.ty, &mut symbols);
+    }
+    collect_block_enums(&program.body, &mut symbols);
+    for table in &program.tables {
+        for column in &table.columns {
+            collect_type_enums(column, &mut symbols);
+        }
+        for arm in &table.arms {
+            if let Some(guard) = &arm.guard {
+                collect_block_enums(guard, &mut symbols);
+            }
+            collect_block_enums(&arm.body, &mut symbols);
+        }
+    }
+    symbols
+        .into_iter()
+        .enumerate()
+        .map(|(index, symbol)| (symbol, index))
+        .collect()
+}
+
+/// Encode the query "some valid input makes boolean `program` trap or evaluate
+/// to `false`".
 ///
 /// # Errors
 ///
 /// [`EncodeError`] when the program has a construct with no exact encoding
 /// or does not yield a boolean.
 pub fn encode_violation_query(program: &CoreProgram) -> Result<String, EncodeError> {
+    let enums = enum_universe(program);
     let mut out = String::from(PRELUDE);
     for (index, param) in program.params.iter().enumerate() {
         let sort = Sort::of(&param.ty).ok_or_else(|| unsupported(None, "parameter type"))?;
         writeln!(out, "(declare-const p{index} {})", sort.smt())?;
-        if let Some(range) = sort.range(&format!("p{index}")) {
+        if let Some(range) = sort.range(&format!("p{index}"), &enums) {
             writeln!(out, "(assert {range})")?;
         }
     }
     let mut encoder = Encoder {
         program,
+        enums: &enums,
         sorts: BTreeMap::new(),
         body: String::new(),
         traps: Vec::new(),
@@ -192,16 +303,23 @@ pub fn encode_violation_query(program: &CoreProgram) -> Result<String, EncodeErr
         return Err(unsupported(Some(result), "non-boolean law"));
     }
     out.push_str(&encoder.body);
-    for trap in &encoder.traps {
-        writeln!(out, "(assert (not {trap}))")?;
+    if encoder.traps.is_empty() {
+        writeln!(out, "(assert (not {}))", name(result))?;
+    } else {
+        writeln!(
+            out,
+            "(assert (or (not {}) {}))",
+            name(result),
+            encoder.traps.join(" ")
+        )?;
     }
-    writeln!(out, "(assert (not {}))", name(result))?;
     out.push_str("(check-sat)\n(get-model)\n");
     Ok(out)
 }
 
 struct Encoder<'p> {
     program: &'p CoreProgram,
+    enums: &'p BTreeMap<String, usize>,
     sorts: BTreeMap<ValueId, Sort>,
     body: String,
     traps: Vec<String>,
@@ -220,7 +338,7 @@ impl Encoder<'_> {
         let term = self.term(binding, &sort, path)?;
         let name = name(binding.id);
         writeln!(self.body, "(define-fun {name} () {} {term})", sort.smt())?;
-        if let Some(range) = sort.range(&name) {
+        if let Some(range) = sort.range(&name, self.enums) {
             self.traps.push(format!("(and {path} (not {range}))"));
         }
         self.sorts.insert(binding.id, sort);
@@ -236,20 +354,25 @@ impl Encoder<'_> {
     /// `id` as a term of `target`'s scale; a narrower target needs rounding.
     fn operand(&self, id: ValueId, target: &Sort) -> Result<String, EncodeError> {
         let source = self.sort_of(id)?;
-        let (Some(from), Some(to)) = (source.scale(), target.scale()) else {
-            return Ok(name(id));
-        };
-        match rescale(1, from, to) {
-            Some(1) => Ok(name(id)),
-            Some(factor) => Ok(format!("(* {} {factor})", name(id))),
-            None => Err(unsupported(Some(id), "rounding rescale")),
+        match (source, target) {
+            (Sort::Num { scale: from, .. }, Sort::Num { scale: to, .. }) => {
+                match rescale(1, *from, *to) {
+                    Some(1) => Ok(name(id)),
+                    Some(factor) => Ok(format!("(* {} {factor})", name(id))),
+                    None => Err(unsupported(Some(id), "rounding rescale")),
+                }
+            }
+            _ if source.same_exact_representation(target) => Ok(name(id)),
+            _ => Err(unsupported(Some(id), "sort coercion")),
         }
     }
 
     fn term(&mut self, binding: &Let, sort: &Sort, path: &str) -> Result<String, EncodeError> {
         let at = Some(binding.id);
         match &binding.op {
-            Op::Const { value } => constant(value, sort).ok_or_else(|| unsupported(at, "constant")),
+            Op::Const { value } => {
+                constant(value, sort, self.enums).ok_or_else(|| unsupported(at, "constant"))
+            }
             Op::Param { param } => {
                 let declared = self
                     .program
@@ -257,8 +380,8 @@ impl Encoder<'_> {
                     .get(*param)
                     .and_then(|param| Sort::of(&param.ty))
                     .ok_or_else(|| unsupported(at, "parameter"))?;
-                if declared.scale() != sort.scale() {
-                    return Err(unsupported(at, "parameter rescale"));
+                if !declared.same_exact_representation(sort) {
+                    return Err(unsupported(at, "parameter coercion"));
                 }
                 Ok(format!("p{}", param.raw()))
             }
@@ -278,13 +401,13 @@ impl Encoder<'_> {
             Op::Match { table, scrutinees } => self.matching(*table, scrutinees, sort, path),
             Op::Unwrap { value } => {
                 let inner = match self.sort_of(*value)? {
-                    Sort::Opt(inner) => inner.scale(),
+                    Sort::Opt(inner) => inner.as_ref(),
                     Sort::Bool | Sort::Num { .. } | Sort::Enum(_) => {
                         return Err(unsupported(at, "unwrap of a present value"));
                     }
                 };
-                if inner != sort.scale() {
-                    return Err(unsupported(at, "unwrap rescale"));
+                if !inner.same_exact_representation(sort) {
+                    return Err(unsupported(at, "unwrap coercion"));
                 }
                 let value = name(*value);
                 self.traps
@@ -365,15 +488,20 @@ impl Encoder<'_> {
     }
 
     fn aligned(&self, lhs: ValueId, rhs: ValueId) -> Result<(String, String), EncodeError> {
-        let common = match (self.sort_of(lhs)?.scale(), self.sort_of(rhs)?.scale()) {
-            (Some(left), Some(right)) => Sort::Num {
-                scale: left.max(right),
-                lo: 0,
-                hi: 0,
-            },
-            (None, _) | (_, None) => Sort::Bool,
-        };
-        Ok((self.operand(lhs, &common)?, self.operand(rhs, &common)?))
+        let left_sort = self.sort_of(lhs)?;
+        let right_sort = self.sort_of(rhs)?;
+        match (left_sort, right_sort) {
+            (Sort::Num { scale: left, .. }, Sort::Num { scale: right, .. }) => {
+                let common = Sort::Num {
+                    scale: (*left).max(*right),
+                    lo: 0,
+                    hi: 0,
+                };
+                Ok((self.operand(lhs, &common)?, self.operand(rhs, &common)?))
+            }
+            _ if left_sort.same_exact_representation(right_sort) => Ok((name(lhs), name(rhs))),
+            _ => Err(unsupported(None, "incomparable sorts")),
+        }
     }
 
     fn matching(
@@ -395,7 +523,7 @@ impl Encoder<'_> {
         for (id, column) in scrutinees.iter().zip(&table.columns) {
             let column = Sort::of(column).ok_or_else(|| unsupported(Some(*id), "column type"))?;
             let term = self.operand(*id, &column)?;
-            if let Some(range) = column.range(&term) {
+            if let Some(range) = column.range(&term, self.enums) {
                 self.traps.push(format!("(and {path} (not {range}))"));
             }
             columns.push((term, column));
@@ -403,11 +531,14 @@ impl Encoder<'_> {
         let mut taken: Vec<String> = Vec::new();
         let mut arms = Vec::new();
         for arm in table.arms.iter() {
+            if arm.pats.len() != columns.len() {
+                return Err(unsupported(None, "ragged match arm"));
+            }
             let matched = arm
                 .pats
                 .iter()
                 .zip(&columns)
-                .map(|(pat, (term, column))| pattern(term, column, pat))
+                .map(|(pat, (term, column))| pattern(term, column, pat, self.enums))
                 .collect::<Result<Vec<_>, _>>()?;
             let mut cond = all(&matched);
             if let Some(guard) = &arm.guard {
@@ -430,23 +561,31 @@ impl Encoder<'_> {
     }
 }
 
-fn constant(value: &Literal, sort: &Sort) -> Option<String> {
+fn constant(value: &Literal, sort: &Sort, enums: &BTreeMap<String, usize>) -> Option<String> {
     match (value, sort) {
         (Literal::Bool(flag), Sort::Bool) => Some(flag.to_string()),
         (Literal::Int(number), Sort::Num { scale, .. }) => {
             Some(int(rescale(i128::from(*number), 0, *scale)?))
         }
         (Literal::Decimal(decimal), Sort::Num { scale, .. }) => Some(int(scaled(decimal, *scale)?)),
-        (Literal::Enum(member), Sort::Enum(values)) => values
-            .iter()
-            .position(|value| value == member)
-            .map(|index| index.to_string()),
+        (Literal::Enum(member), Sort::Enum(values)) => {
+            if values.iter().any(|value| value == member) {
+                enums.get(member).map(usize::to_string)
+            } else {
+                None
+            }
+        }
         (Literal::None, Sort::Opt(_)) => Some(format!("(as none {})", sort.smt())),
         _ => None,
     }
 }
 
-fn pattern(term: &str, sort: &Sort, pat: &Pat) -> Result<String, EncodeError> {
+fn pattern(
+    term: &str,
+    sort: &Sort,
+    pat: &Pat,
+    enums: &BTreeMap<String, usize>,
+) -> Result<String, EncodeError> {
     let refused = || unsupported(None, "pattern");
     let interval = |lo: Option<i128>, hi: Option<i128>| -> Result<String, EncodeError> {
         let (lo, hi) = lo.zip(hi).ok_or_else(refused)?;
@@ -467,16 +606,16 @@ fn pattern(term: &str, sort: &Sort, pat: &Pat) -> Result<String, EncodeError> {
             interval(scaled(lo, *scale), scaled(hi, *scale))
         }
         (Pat::EnumIn { values }, Sort::Enum(all_values)) => {
-            let indices: BTreeMap<&str, usize> = all_values
+            let declared: BTreeMap<&str, usize> = all_values
                 .iter()
-                .enumerate()
-                .map(|(index, known)| (known.as_str(), index))
+                .filter_map(|known| enums.get(known).map(|index| (known.as_str(), *index)))
                 .collect();
             let members = values
                 .iter()
                 .map(|value| {
-                    let index = indices.get(value.as_str());
-                    index.map(|index| format!("(= {term} {index})"))
+                    declared
+                        .get(value.as_str())
+                        .map(|index| format!("(= {term} {index})"))
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(refused)?;
@@ -489,7 +628,7 @@ fn pattern(term: &str, sort: &Sort, pat: &Pat) -> Result<String, EncodeError> {
         (Pat::None, Sort::Opt(_)) => Ok(format!("(not ((_ is some) {term}))")),
         (Pat::Some { inner }, Sort::Opt(inner_sort)) => Ok(format!(
             "(and ((_ is some) {term}) {})",
-            pattern(&format!("(val {term})"), inner_sort, inner)?
+            pattern(&format!("(val {term})"), inner_sort, inner, enums)?
         )),
         _ => Err(refused()),
     }
