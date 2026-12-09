@@ -3,7 +3,7 @@
 //!
 //! A transform is admitted against the cell's installed definitions on every
 //! read, so the plan a reader sees is the one the checker admits now. Reading
-//! rows needs the transform's collection grant and Population on every object
+//! its rows or plan needs the cell's scope and Population on every object
 //! type it reads, decided before evaluation with one opaque refusal; each
 //! input row then enters only with Population and Values, and a row the
 //! reader may only count is excluded and counted. No physical table, SQL or
@@ -26,7 +26,7 @@ use crate::authz::{
     ReadRequest, read_denied,
 };
 use crate::host::DevHost;
-use crate::object_routes::{ObjectAccess, collection, mapped};
+use crate::object_routes::{ObjectAccess, mapped};
 use crate::privacy::{
     DisclosedTransformLineage, DisclosedTransformPage, MarkingCatalog,
     disclosure::{
@@ -348,6 +348,19 @@ fn installed_plan<E: SqlEngine>(
     })
 }
 
+fn transform_gate<'h, E: SqlEngine>(
+    host: &'h DevHost<E>,
+    scope: &ScopeQuery,
+    actor: Option<&str>,
+) -> Result<(std::sync::RwLockReadGuard<'h, ()>, String), Refusal> {
+    let actor = actor.ok_or_else(read_denied)?;
+    let epoch = host.definition_read()?;
+    host.scope()
+        .admit(scope.org_id.as_deref(), scope.environment_id.as_deref())
+        .map_err(|_refused| read_denied())?;
+    Ok((epoch, actor.to_owned()))
+}
+
 /// VIEW-READ-1: Population on every object type the plan reads.
 fn input_gates<E: SqlEngine>(
     host: &DevHost<E>,
@@ -449,7 +462,7 @@ fn evaluate<E: SqlEngine>(
     access: &dyn ObjectAccess,
     now: LogicalTime,
 ) -> Result<EvaluatedTransform, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, transform, access)?;
+    let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
     let store = cell.store();
     let eval_defs = store
@@ -758,9 +771,10 @@ pub fn get_transform_plan<E: SqlEngine>(
     transform: &str,
     access: &dyn ObjectAccess,
 ) -> Result<NornTransformPlan, Refusal> {
-    let (_epoch, _actor) = collection(host, scope, actor, transform, access)?;
+    let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
     let plan = installed_plan(cell.store(), transform)?;
+    input_gates(host, access, &actor, &plan)?;
     Ok(plan_document(&plan))
 }
 
@@ -946,7 +960,7 @@ pub fn refresh_transform<E: SqlEngine>(
     access: &dyn ObjectAccess,
     now: LogicalTime,
 ) -> Result<NornMaterialization, Refusal> {
-    let (_epoch, actor) = collection(host, scope, actor, transform, access)?;
+    let (_epoch, actor) = transform_gate(host, scope, actor)?;
     let cell = host.cell()?;
     let store = cell.store();
     let eval_defs = store
