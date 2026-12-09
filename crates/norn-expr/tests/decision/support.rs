@@ -1,5 +1,4 @@
 //! Shared helpers for the decision-engine integration tests.
-#![rustfmt::skip]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use norn_expr::{EvaluationBudget, Number, Value, decision::{AdmissionError, AdmittedDecision, DecisionBinding, DecisionError, Evaluated, evaluate}};

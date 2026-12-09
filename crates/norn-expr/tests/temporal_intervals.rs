@@ -18,7 +18,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-#![rustfmt::skip]
 
 //! `norn-zen/7` temporal interval, DST resolution, Allen-relation, and tzdb bundle tests.
 use super::support::{Model, eval, fields, refused, roomy_limits};

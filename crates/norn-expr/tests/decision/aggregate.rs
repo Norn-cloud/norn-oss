@@ -1,5 +1,4 @@
 //! Exact aggregate folds: order independence, final range check, and non-numeric members.
-#![rustfmt::skip]
 use norn_expr::decision::{AggregateError, fold_aggregate};
 use norn_ir::{AggregateFunction, PropertyId, RuntimeObject, RuntimeValue, runtime::Decimal};
 

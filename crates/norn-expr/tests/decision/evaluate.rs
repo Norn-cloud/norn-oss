@@ -1,5 +1,4 @@
 //! Decision-engine behavioral, fold, exact arithmetic, admission, and tzdb tests.
-#![rustfmt::skip]
 use std::collections::BTreeMap;
 use serde_json::{Value as Json, json};
 use super::decision_support::{admit_fixture, binding, generated_rules, member, num, read_json, repo_root, rule, run, value};
@@ -57,7 +56,7 @@ fn fold_stages(it: &Json, st: &Json, g: &str, ex: Option<&Json>, oe: &str) -> (R
     r["outputSchema"]["properties"]["commands"]["items"] = json!({"type":"object","properties":{"actionId":{"type":"string"},"state":st},"required":["actionId","state"],"additionalProperties":false});
     ins_call(&mut r, "fold", &json!({"key":"example.step","inputField":"slice.items","outputPath":"result","passThrough":true}));
     let mut root = rule(&r);
-    dn(&mut root, 1).ordered_fold = Some(serde_json::from_value(json!({"semanticsVersion":"1.0","identity":"id","order":[{"property":"id","kind":"string"}],"itemSchema":it,"accumulatorSchema":st,"initial":"slice.initial","maxItems":4096,"maxAccumulatorBytes":1048576,"arithmetic":{"scale":0,"rounding":"half_away_from_zero"}})).unwrap());
+    dn(&mut root, 1).ordered_fold = Some(serde_json::from_value(json!({"semanticsVersion":"1.0","identity":"id","order":[{"property":"id","kind":"string"}],"itemSchema":it,"accumulatorSchema":st,"initial":"slice.initial","maxItems":4096,"maxAccumulatorBytes":1_048_576,"arithmetic":{"scale":0,"rounding":"half_away_from_zero"}})).unwrap());
     let (stgs, mut mid) = (g.split("\n---\n").collect::<Vec<_>>(), Vec::new());
     for (i, s) in stgs.iter().enumerate() {
         let ex: Vec<_> = s.split(";;").map(|kv| { let (k, v) = kv.trim().split_once('=').unwrap(); json!({"id": k, "key": k, "value": v}) }).collect();
@@ -299,7 +298,7 @@ fn check_average_rounding_and_rates() -> Built<()> {
 #[cfg(not(target_arch = "wasm32"))]
 fn check_rounding_and_fold_hegel(b: Eb, chk_q: impl Fn(i32, i32)) {
     let s2 = |r: Option<R>| -> PropertyType { serde_json::from_str(&format!(r#"{{"kind":"decimal","scale":2{}}}"#, r.and_then(R::canonical_field).map_or(String::new(), |s| format!(r#","rounding":"{s}""#)))).unwrap() };
-    let eval_ex = |src: &str, site: Option<&PropertyType>| Expression::compile(src).unwrap().evaluate_exact_metered(&Value::Null, b, site).result.map(norn_expr::Evaluated::into_value);
+    let eval_ex = |src: &str, site: Option<&PropertyType>| Expression::compile(src).unwrap().evaluate_exact_metered(&Value::Null, b, site).result.map(norn_expr::Evaluation::into_value);
     let dec_txt = |c: i128, s: u32| if s == 0 { c.to_string() } else { let (f, a, w) = (10_u128.pow(s), c.unsigned_abs(), usize::try_from(s).unwrap()); format!("{}{}.{:0w$}", if c < 0 { "-" } else { "" }, a / f, a % f) };
     let r_ratio = |n: i128, d: i128, m: R| -> Option<i128> {
         let (q, r) = (n / d, (n % d).abs());
@@ -309,7 +308,7 @@ fn check_rounding_and_fold_hegel(b: Eb, chk_q: impl Fn(i32, i32)) {
     const M: &[R] = &[R::Refuse, R::TowardZero, R::HalfEven, R::HalfAwayFromZero, R::Floor];
     let xty = Type::Decimal { scale: 2, unit: None, rounding: R::Refuse, currency_source: None, per_unit: None };
     let (ne, ce) = (ZenTypeEnv::input_only(BTreeMap::from([("x".into(), xty)]), EnvOptions::default()).unwrap(), ZenTypeEnv::input_only(BTreeMap::new(), EnvOptions::default()).unwrap());
-    let ev_t = |s: &str, i: &Value, e: &ZenTypeEnv, t: &Type| Expression::compile(s).unwrap().evaluate_typed_metered(i, b, e, t).result.ok().map(norn_expr::Evaluated::into_value);
+    let ev_t = |s: &str, i: &Value, e: &ZenTypeEnv, t: &Type| Expression::compile(s).unwrap().evaluate_typed_metered(i, b, e, t).result.ok().map(norn_expr::Evaluation::into_value);
     heg(|tc| {
         let (d, u) = (|lo: i32, hi: i32| i128::from(di(&tc, lo, hi)), |hi: u32| di(&tc, 0_u32, hi));
         chk_q(di(&tc, -1_000_i32, 999), di(&tc, 0_i32, 999));

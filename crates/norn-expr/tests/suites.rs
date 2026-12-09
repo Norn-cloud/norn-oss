@@ -27,13 +27,16 @@ mod support;
 mod check;
 #[path = "corpus.rs"]
 mod corpus;
+#[rustfmt::skip]
 #[path = "cost.rs"]
 mod cost;
 #[path = "decimal_binding_zero.rs"]
 mod decimal_binding_zero;
+#[rustfmt::skip]
 #[allow(clippy::expect_used, reason = "fold assertions")]
 #[path = "decision/aggregate.rs"]
 mod decision_aggregate;
+#[rustfmt::skip]
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
@@ -44,10 +47,12 @@ mod decision_aggregate;
 )]
 #[path = "decision/corpus.rs"]
 mod decision_corpus;
+#[rustfmt::skip]
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::expect_used,
     clippy::indexing_slicing,
+    clippy::many_single_char_names,
     clippy::panic,
     clippy::unwrap_in_result,
     clippy::unwrap_used,
@@ -55,8 +60,10 @@ mod decision_corpus;
 )]
 #[path = "decision/evaluate.rs"]
 mod decision_evaluate;
+#[rustfmt::skip]
 #[path = "decision/principal_inputs.rs"]
 mod decision_principal_inputs;
+#[rustfmt::skip]
 #[allow(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -66,10 +73,12 @@ mod decision_principal_inputs;
 )]
 #[path = "decision/support.rs"]
 mod decision_support;
+#[rustfmt::skip]
 #[path = "decision/table_decimals.rs"]
 mod decision_table_decimals;
 #[path = "profile_conformance.rs"]
 mod profile_conformance;
+#[rustfmt::skip]
 #[path = "temporal_intervals.rs"]
 mod temporal_intervals;
 #[path = "type_env.rs"]

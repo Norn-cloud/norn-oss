@@ -1,5 +1,4 @@
 //! Exact decimal evaluation and admission checks for `decisionTableNode`.
-#![rustfmt::skip]
 use std::collections::BTreeMap;
 use norn_expr::{EvaluationBudget, Value, decision::{AdmittedDecision, evaluate}};
 use norn_ir::{RuleRoot, RuntimeValue};

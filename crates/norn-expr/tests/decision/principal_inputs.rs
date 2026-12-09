@@ -1,4 +1,3 @@
-#![rustfmt::skip]
 use std::collections::BTreeMap;
 use norn_expr::{EvaluationBudget, Value, decision::{AdmissionError, AdmittedDecision, DecisionError, TypedEvent, ValidatedSlice, evaluate}};
 use norn_ir::{FactChange, RuntimeValue};

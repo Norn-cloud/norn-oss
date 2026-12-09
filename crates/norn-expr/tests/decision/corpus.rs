@@ -1,5 +1,4 @@
 //! JDM fixture coverage and Lean hit-policy cases against the real evaluator.
-#![rustfmt::skip]
 use std::path::Path;
 use super::decision_support::{self as support, check_fixture};
 

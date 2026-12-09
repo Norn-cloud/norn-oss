@@ -17,7 +17,6 @@
     clippy::needless_pass_by_value,
     clippy::large_futures
 )]
-#![rustfmt::skip]
 
 //! Structural and static cost bounds of `norn-expr/4` and the metered evaluation budget.
 use std::collections::BTreeMap;
@@ -345,7 +344,8 @@ fn conjunction_invariance_holds_under_bounded_root_bounds() {
         let ctx = exact_ctx(10, f0, &rest, code, &format!("{}{}.{:04}", if d < 0 { "-" } else { "" }, m / 10_000, m % 10_000));
         let ev = |e: &Expression, p: &norn_expr::PreparedAdmission| e.evaluate_prepared_with_bounds(p, &ctx, bud, &env, &Type::Bool, (&lim, &bounds)).result.expect("ev");
         let all = singles.iter().all(|(e, p)| ev(e, p).value() == &Value::Bool(true));
-        prop_assert_eq!(ev(&conj, &cprep).value(), &Value::Bool(all));
+        let out = ev(&conj, &cprep);
+        prop_assert_eq!(out.value(), &Value::Bool(all));
         Ok(())
     }).expect("conjunction invariance");
 }
