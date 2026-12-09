@@ -48,13 +48,12 @@ export const settle = Norn.action(till, {
 export const confirm = Norn.action(till, {
   id: "confirm",
   pins: { order: Order },
-  input: { payment_ref: T.text({ maxBytes: 128 }) },
   acceptReceipt: {
     referenceField: "payment_ref",
     manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     digestProperty: "receipt_digest",
   },
-  commands: [{ connector: "erp", operation: "create", doctype: "Payment", fields: { order: "ids.order", ref: "input.payment_ref" } }],
+  commands: [{ connector: "erp", operation: "create", doctype: "Payment", fields: { order: "ids.order" } }],
   decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true } } }),
 })
 
