@@ -348,16 +348,28 @@ fn written_state(program: &serde_json::Value) -> Option<&str> {
     fn text<'v>(value: &'v serde_json::Value, pointer: &str) -> Option<&'v str> {
         value.pointer(pointer)?.as_str()
     }
-    let result = program.pointer("/body/result")?.as_u64()?;
+    let result = integral(program.pointer("/body/result")?)?;
     let bound = program
         .pointer("/body/lets")?
         .as_array()?
         .iter()
-        .find(|binding| binding.get("id").and_then(serde_json::Value::as_u64) == Some(result))?;
+        .find(|binding| binding.get("id").and_then(integral) == Some(result))?;
     if text(bound, "/op/kind")? != "const" || text(bound, "/op/value/kind")? != "enum" {
         return None;
     }
     text(bound, "/op/value/value")
+}
+
+/// A JSON integer, or a finite non-negative integral binary64 number as
+/// envelope payloads hold them, as a `u64`; `None` past `u64::MAX`.
+fn integral(value: &serde_json::Value) -> Option<u64> {
+    if let Some(exact) = value.as_u64() {
+        return Some(exact);
+    }
+    let float = value.as_f64()?;
+    (float.is_finite() && float >= 0.0 && float.fract() == 0.0)
+        .then(|| format!("{float:.0}").parse().ok())
+        .flatten()
 }
 
 fn record_fired_transition(

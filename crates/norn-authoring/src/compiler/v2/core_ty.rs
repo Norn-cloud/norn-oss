@@ -128,18 +128,27 @@ pub(super) fn join(lhs: &CoreType, rhs: &CoreType) -> Option<CoreType> {
 }
 
 /// The `(value, declared)` scales when a decimal or quantity would be stored at
-/// another scale than it was computed at; integers rescale exactly.
+/// another scale than it was computed at, or in an integer at all; only an
+/// integer widens into a decimal exactly.
 pub(super) fn rescaled(value: &CoreType, declared: &CoreType) -> Option<(u8, u8)> {
-    let unwrap = |ty: &CoreType| match ty {
-        CoreType::Option { inner } => inner.as_ref().clone(),
-        other => other.clone(),
-    };
-    let (value, declared) = (unwrap(value), unwrap(declared));
-    if matches!(value, CoreType::Int(_)) || matches!(declared, CoreType::Int(_)) {
+    let (value, declared) = (unwrap_option(value), unwrap_option(declared));
+    if matches!(value, CoreType::Int(_)) {
         return None;
     }
-    let ((from, _), (to, _)) = (numeric(&value)?, numeric(&declared)?);
-    (from != to).then_some((from, to))
+    let ((from, _), (to, _)) = (numeric(value)?, numeric(declared)?);
+    (from != to || matches!(declared, CoreType::Int(_))).then_some((from, to))
+}
+
+/// Whether `ty` is an integer or an optional one.
+pub(super) fn is_int(ty: &CoreType) -> bool {
+    matches!(unwrap_option(ty), CoreType::Int(_))
+}
+
+fn unwrap_option(ty: &CoreType) -> &CoreType {
+    match ty {
+        CoreType::Option { inner } => inner,
+        other => other,
+    }
 }
 
 /// Whether a value of type `value` may be stored as `declared`: enum values

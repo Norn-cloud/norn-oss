@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::{ObjectTypeName, PropertyId};
 use norn_ir::v2::core::{Block, CoreProgram, Op, ReadPath, TotalityReport};
 use norn_ir::v2::idx::{TableId, ValueId};
@@ -474,16 +475,29 @@ impl Walk<'_> {
 
     /// An approved declassification is a leaf of the flow graph: it lowers the
     /// value's observed label (explicit data and internal selection flow) to
-    /// the rule's target. `bind` still joins the enclosing branch `pc` after
-    /// this returns, so declassification never strips an enclosing secret `pc`.
+    /// the rule's target. A `"<marking>/<purpose>"` rule releases only what
+    /// that declared marking and the target cover, so it never launders any
+    /// other marking. `bind` still joins the enclosing branch `pc` after this
+    /// returns, so declassification never strips an enclosing secret `pc`.
     fn declassify(&mut self, at: ValueId, value: ValueId, rule: &str) -> (Labels, Vec<ValueId>) {
         let input = self.input;
         let source = self.labels(value);
         let observed = source.observed(self.catalog);
         let target = input.declassify.rules.get(rule);
         let from_lower = self.lower_bound(&observed);
-        let approved = target
-            .filter(|to| input.declassify.audited() && (!from_lower.local_only || to.local_only));
+        let releases = |to: &LabelSet| match rule.split_once('/') {
+            Some((marking, _)) => self
+                .catalog
+                .label([&MarkingId(marking.to_owned())])
+                .is_ok_and(|allowed| {
+                    let ceiling = self.catalog.join(&allowed, to);
+                    self.catalog.flows_to(&from_lower, &ceiling)
+                }),
+            None => true,
+        };
+        let approved = target.filter(|to| {
+            input.declassify.audited() && (!from_lower.local_only || to.local_only) && releases(to)
+        });
         let Some(to) = approved else {
             self.findings.push(DiagnosticWitness::IfcFlowPath {
                 source: observed.expr(),

@@ -54,8 +54,21 @@
       "/diagnostics/3/code": "NORN-V2-LAMBDA",
       "/diagnostics/4/code": "NORN-V2-TYPE",
       "/diagnostics/5/code": "NORN-V2-SCALE",
-      "/diagnostics/6/code": "NORN-V2-SETTING",
-      "/diagnostics/7": null
+      "/diagnostics/6/code": "NORN-V2-SCALE",
+      "/diagnostics/6/message": "this value is a decimal of scale 2 but the property is an integer; a decimal never narrows into an integer, so declare the property T.decimal({ scale: 2 }) or compute an integer",
+      "/diagnostics/7/code": "NORN-V2-SETTING",
+      "/diagnostics/8": null
+    }
+  },
+  {
+    "file": "dx/grants.ts",
+    "probes": {
+      "/envelopes/4/kind": "policy",
+      "/envelopes/4/payload/rules/2/ruleId": "read_Bay",
+      "/envelopes/4/payload/rules/2/allOf/0/role/anyOf": ["clerk", "picker"],
+      "/envelopes/4/payload/rules/3/ruleId": "read_Till",
+      "/envelopes/4/payload/rules/3/allOf/0/role/anyOf": ["clerk"],
+      "/envelopes/4/payload/rules/4": null
     }
   },
   {

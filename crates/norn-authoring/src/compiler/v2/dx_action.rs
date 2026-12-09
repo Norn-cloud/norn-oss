@@ -211,13 +211,16 @@ fn lower(
         if let Some(declared) = &output
             && let Some((from, to)) = core_ty::rescaled(&ty, declared)
         {
-            return Err(CompileError::new(
-                "NORN-V2-SCALE",
+            let message = if core_ty::is_int(declared) {
+                format!(
+                    "this value is a decimal of scale {from} but the property is an integer; a decimal never narrows into an integer, so declare the property T.decimal({{ scale: {from} }}) or compute an integer"
+                )
+            } else {
                 format!(
                     "this value has scale {from} but is stored at scale {to}; state the rounding with E.round(value, {to}, mode) or E.div(num, den, {{ scale: {to}, rounding }})"
-                ),
-                at,
-            ));
+                )
+            };
+            return Err(CompileError::new("NORN-V2-SCALE", message, at));
         }
         let output = match output {
             Some(declared) if core_ty::fits(&ty, &declared) => declared,

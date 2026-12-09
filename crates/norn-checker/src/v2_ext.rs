@@ -7,10 +7,11 @@
 //! `unique` disjointness come from the same admission (`norn-match`). Each
 //! action program is then summarized by the v2 information-flow analysis:
 //! a write flows into its property's declared markings, and a refusal's
-//! condition and payload flow to the caller, so both are public sinks. A
-//! `Norn.declassify` is approved only for a marking the action's access
-//! policy lets some role reveal, and only on an audited action (ledgered,
-//! bound to that policy, tenant-scoped).
+//! condition and payload flow to the caller, so both are public sinks, and so
+//! does whether the action commits: the join of every program's `commit_pc`
+//! must be public. A `Norn.declassify` is approved only for a marking the
+//! action's access policy lets some role reveal, and only on an audited
+//! action (ledgered, bound to that policy, tenant-scoped).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -198,6 +199,7 @@ impl World {
                 .collect(),
             budget: BUDGET,
         };
+        let mut deciders = Vec::new();
         for program in programs(action) {
             let Some((rule, facts)) = site.admit(&program.pointer, program.rule, &core_env) else {
                 continue;
@@ -219,14 +221,11 @@ impl World {
                     property,
                 } => match self.sink(object_type, property) {
                     Ok(label) => (object_type.clone(), property.clone(), label),
-                    Err(marking) => {
+                    Err(reason) => {
                         site.push(
                             codes::IFC_FLOW,
                             &program.pointer,
-                            format!(
-                                "{} writes {object_type}.{property}, whose marking {marking:?} the catalog does not declare",
-                                rule.rule_id
-                            ),
+                            format!("{} writes {object_type}.{property}, {reason}", rule.rule_id),
                         );
                         continue;
                     }
@@ -251,7 +250,11 @@ impl World {
                 declassify: guard,
                 schema: &schema,
             };
-            for finding in facts.summarize(&self.catalog, &flows).findings {
+            let report = facts.summarize(&self.catalog, &flows);
+            if !self.public(&report.summary.commit_pc, &schema) {
+                deciders.push(report.summary.commit_pc);
+            }
+            for finding in report.findings {
                 let FlowWitness::IfcFlowPath { source, .. } = finding else {
                     continue;
                 };
@@ -270,24 +273,78 @@ impl World {
                 );
             }
         }
+        site.commits(action_id, deciders);
     }
 
-    /// The declared label of `object_type.property`: its own and its row's markings.
-    fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, MarkingId> {
-        let object = self.objects.get(object_type).unwrap_or(&Value::Null);
-        let mut ids: Vec<MarkingId> = strings(at(object, "/markings"))
-            .into_iter()
-            .map(MarkingId)
-            .collect();
-        ids.extend(
-            strings(at(member(at(object, "/properties"), property), "/markings"))
-                .into_iter()
-                .map(MarkingId),
+    /// Whether the least label `expr` carries is public.
+    fn public(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> bool {
+        let floor = self.floor(expr, schema);
+        self.catalog.flows_to(&floor, &LabelSet::default())
+    }
+
+    /// The least label `expr` carries: its static part joined with the schema
+    /// label of every row it reads, and every marking for a row the schema
+    /// does not resolve.
+    fn floor(&self, expr: &LabelExpr, schema: &BTreeMap<ReadPath, LabelSet>) -> LabelSet {
+        match expr {
+            LabelExpr::Static { label } => label.clone(),
+            LabelExpr::RowMarkings { path } => schema
+                .get(path)
+                .cloned()
+                .unwrap_or_else(|| self.every.clone()),
+            LabelExpr::LinkMarkings { .. } => LabelSet::default(),
+            LabelExpr::Join { parts } => parts.iter().fold(LabelSet::default(), |acc, part| {
+                self.catalog.join(&acc, &self.floor(part, schema))
+            }),
+        }
+    }
+
+    /// The declared label of `object_type.property`: its own and its row's
+    /// markings. An object type no v2 declaration declares has no sink.
+    fn sink(&self, object_type: &str, property: &str) -> Result<LabelSet, String> {
+        let row = self.row(object_type)?;
+        let object = at(
+            self.objects.get(object_type).unwrap_or(&NULL),
+            "/properties",
         );
-        self.catalog.label(&ids).map_err(|unknown| unknown.0)
+        let own = self.marked(at(member(object, property), "/markings"))?;
+        Ok(self.catalog.join(&row, &own))
     }
 
-    /// The declared label of every path `core` reads, through its links.
+    /// The object-level markings of `object_type`.
+    fn row(&self, object_type: &str) -> Result<LabelSet, String> {
+        let object = self
+            .objects
+            .get(object_type)
+            .ok_or_else(|| format!("whose object type {object_type} no v2 declaration declares"))?;
+        self.marked(at(object, "/markings"))
+    }
+
+    fn marked(&self, ids: &Value) -> Result<LabelSet, String> {
+        let ids: Vec<MarkingId> = strings(ids).into_iter().map(MarkingId).collect();
+        self.catalog.label(&ids).map_err(|unknown| {
+            format!("whose marking {:?} the catalog does not declare", unknown.0)
+        })
+    }
+
+    /// The declared label of `path`: the markings of every object it passes
+    /// through and of the property it reads.
+    fn read(&self, aliases: &BTreeMap<String, String>, path: &ReadPath) -> Option<LabelSet> {
+        let mut object_type = aliases.get(&path.alias)?.clone();
+        let mut label = self.row(&object_type).ok()?;
+        for hop in &path.hops {
+            let links = at(self.objects.get(&object_type)?, "/links");
+            object_type = at(member(links, hop.as_str()), "/target")
+                .as_str()?
+                .to_owned();
+            label = self.catalog.join(&label, &self.row(&object_type).ok()?);
+        }
+        let own = self.sink(&object_type, path.property.as_str()).ok()?;
+        Some(self.catalog.join(&label, &own))
+    }
+
+    /// The declared label of every path `core` reads, through its links; every
+    /// marking for a path no declaration resolves.
     fn schema(
         &self,
         core: &CoreProgram,
@@ -299,25 +356,15 @@ impl World {
                 paths.insert(path.clone());
             }
         });
-        let mut out = BTreeMap::new();
-        for path in paths {
-            let mut object_type = aliases.get(&path.alias).cloned();
-            for hop in &path.hops {
-                object_type = object_type.and_then(|name| {
-                    at(
-                        member(at(self.objects.get(&name)?, "/links"), hop.as_str()),
-                        "/target",
-                    )
-                    .as_str()
-                    .map(str::to_owned)
-                });
-            }
-            let label = object_type
-                .and_then(|name| self.sink(&name, path.property.as_str()).ok())
-                .unwrap_or_else(|| self.every.clone());
-            out.insert(path, label);
-        }
-        out
+        paths
+            .into_iter()
+            .map(|path| {
+                let label = self
+                    .read(aliases, &path)
+                    .unwrap_or_else(|| self.every.clone());
+                (path, label)
+            })
+            .collect()
     }
 }
 
@@ -334,6 +381,22 @@ impl Site<'_> {
             remediation: RemediationHint::Suggested(DiagnosticRemediation::FixDefinition),
             witness: None,
         });
+    }
+
+    /// Report an action whose commit or refusal depends on the marked values
+    /// `deciders` name: the caller observes which way it went.
+    fn commits(&mut self, action_id: &str, deciders: Vec<LabelExpr>) {
+        if deciders.is_empty() {
+            return;
+        }
+        self.push(
+            codes::IFC_FLOW,
+            &format!("{SLOT}/action"),
+            format!(
+                "{action_id}: whether it commits or refuses depends on {}, which the caller observes; make the operations on it total or Norn.declassify it first",
+                describe(&LabelExpr::Join { parts: deciders })
+            ),
+        );
     }
 
     /// Decode and admit one rule, reporting why it fails.
@@ -418,7 +481,9 @@ fn aliases(action: &Value) -> BTreeMap<String, String> {
 }
 
 /// The `"<marking>/<purpose>"` declassifications of `core` whose marking a
-/// role may reveal, each approved to release into the empty label.
+/// role may reveal, each approved to release into the empty label. The
+/// summary still checks that the released value carries nothing beyond
+/// `<marking>`.
 fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
     declassifications(core)
         .into_iter()
@@ -430,7 +495,8 @@ fn approved(core: &CoreProgram, grants: &Grants) -> BTreeMap<String, LabelSet> {
         .collect()
 }
 
-/// The markings `rules` let some role reveal, each with the roles that may.
+/// The markings `rules` let some role reveal, each with the roles that may; a
+/// rule naming no role reveals nothing.
 fn grants(rules: &[AccessRule]) -> Grants {
     let mut out = Grants::new();
     for rule in rules {
@@ -447,6 +513,9 @@ fn grants(rules: &[AccessRule]) -> Grants {
                 | AccessCondition::Resource(_)
                 | AccessCondition::Entitlement(_) => {}
             }
+        }
+        if revealers.is_empty() {
+            continue;
         }
         for marking in markings {
             out.entry(marking)

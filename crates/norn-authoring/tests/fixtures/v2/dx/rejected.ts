@@ -33,13 +33,19 @@ export const badWrite = Norn.action(shop, {
 export const Account = Norn.object(shop, {
   name: "Account",
   implements: ["finance.CashContainer"],
-  properties: { balance: T.decimal({ scale: 2, lo: "0", hi: "1000.00" }), rate: T.decimal({ scale: 4, lo: "0", hi: "1.0000" }) },
+  properties: { balance: T.decimal({ scale: 2, lo: "0", hi: "1000.00" }), rate: T.decimal({ scale: 4, lo: "0", hi: "1.0000" }), visits: T.int({ lo: 0, hi: 1000 }) },
 })
 
 export const unroundedAccrual = Norn.action(shop, {
   id: "unrounded_accrual",
   pins: { account: Account },
   decide: (ctx) => ({ write: { account: { balance: ctx.account.balance * ctx.account.rate } } }),
+})
+
+export const decimalIntoInt = Norn.action(shop, {
+  id: "decimal_into_int",
+  pins: { account: Account },
+  decide: (ctx) => ({ write: { account: { visits: ctx.account.balance } } }),
 })
 
 export const settingBelowUse = Norn.action(shop, {

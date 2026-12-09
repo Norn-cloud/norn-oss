@@ -503,16 +503,26 @@ impl<'a> Module<'a> {
                 "allOf": [{ "role": { "anyOf": roles } }],
             }));
         }
-        let readers: BTreeSet<&str> = access
-            .roles
-            .iter()
-            .chain(access.grants.keys())
-            .map(String::as_str)
-            .collect();
+        let mut granted_readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (role, actions) in &access.grants {
+            for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {
+                for binding in &action.contract.bindings {
+                    granted_readers
+                        .entry(binding.object_type.0.as_str())
+                        .or_default()
+                        .insert(role.as_str());
+                }
+            }
+        }
         let namespace = namespace_of(policy_id);
         for object in &self.objects {
             let name = object.name.0.as_str();
-            if readers.is_empty() || namespace_of(name) != namespace {
+            if namespace_of(name) != namespace {
+                continue;
+            }
+            let mut readers = granted_readers.remove(name).unwrap_or_default();
+            readers.extend(access.roles.iter().map(String::as_str));
+            if readers.is_empty() {
                 continue;
             }
             rules.push(json!({
