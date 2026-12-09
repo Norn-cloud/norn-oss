@@ -1,0 +1,128 @@
+use serde::Deserialize;
+use serde_json::Value as Json;
+
+use crate::decimal::Rounding;
+use crate::value::Ty;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Program {
+    pub params: Vec<Param>,
+    #[serde(default)]
+    pub tables: Vec<Table>,
+    pub body: Block,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Param {
+    pub name: String,
+    pub ty: Ty,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Table {
+    #[serde(rename = "hitPolicy")]
+    pub policy: Policy,
+    pub columns: Vec<Ty>,
+    pub arms: Vec<Arm>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Policy {
+    Unique,
+    First,
+    Collect,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Arm {
+    pub pats: Vec<Pattern>,
+    pub guard: Option<Block>,
+    pub body: Block,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Pattern {
+    Wild,
+    Bool { value: bool },
+    IntRange { lo: i64, hi: i64 },
+    DecInterval { scale: u8, lo: String, hi: String },
+    EnumIn { values: Vec<String> },
+    TextIn { values: Vec<String> },
+    None,
+    Some { inner: Box<Self> },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Path {
+    pub alias: String,
+    #[serde(default)]
+    pub hops: Vec<String>,
+    pub property: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Block {
+    pub lets: Vec<Binding>,
+    pub result: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Binding {
+    pub id: u32,
+    pub ty: Ty,
+    pub op: Op,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Literal {
+    Bool(bool),
+    Int(i64),
+    Decimal(String),
+    Enum(String),
+    Text(String),
+    Date(String),
+    None,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase",
+        deny_unknown_fields)]
+pub(crate) enum Op {
+    Const { value: Literal },
+    Param { param: usize },
+    Read { path: Path },
+    Exists { path: Path },
+    Un { fun: String, arg: u32 },
+    Bin { fun: String, lhs: u32, rhs: u32 },
+    Div { num: u32, den: u32, rounding: Rounding, scale: u8 },
+    DateAddMonths { date: u32, months: u32, mode: DateMode },
+    If { cond: u32, then: Block, otherwise: Block },
+    Match { table: usize, scrutinees: Vec<u32> },
+    Fold { list: u32, init: u32, acc: u32, elem: u32, step: Block },
+    Unwrap { value: u32 },
+    Field { record: u32, field: String },
+    Declassify { value: u32, rule: String },
+    ReadSetting { key: String, as_of: Option<u32> },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DateMode {
+    Clamp,
+    Reject,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Setting {
+    pub key: String,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    #[serde(rename = "type")]
+    pub ty: Ty,
+    pub value: Json,
+}
