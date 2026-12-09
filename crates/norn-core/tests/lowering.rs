@@ -49,28 +49,27 @@ fn rows(key: &str) -> Vec<Json> {
 fn manifest_maps_twenty_five_live_suites_both_targets_and_shift_two() {
     let (targets, suites, acceptance) = (rows("targets"), rows("suites"), rows("acceptance"));
     let mut ids = BTreeSet::new();
-    for (kind, entry) in [("target", &targets), ("suite", &suites), ("acceptance", &acceptance)].into_iter().flat_map(|(k, all)| all.iter().map(move |e| (k, e))) {
-        assert!(ids.insert(entry["id"].as_str().unwrap()), "{entry}");
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../").to_owned() + entry["file"].as_str().unwrap();
-        let live = std::fs::read_to_string(file).map(|s| s.contains(&format!("fn {}(", entry["test"].as_str().unwrap())));
-        assert!(cfg!(target_arch = "wasm32") || live.unwrap(), "{kind}: {entry}");
+    for (kind, all) in [("target", &targets), ("suite", &suites), ("acceptance", &acceptance)] {
+        for entry in all {
+            assert!(ids.insert(entry["id"].as_str().unwrap()), "{entry}");
+            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../").to_owned() + entry["file"].as_str().unwrap();
+            let live = std::fs::read_to_string(file).map(|s| s.contains(&format!("fn {}(", entry["test"].as_str().unwrap())));
+            assert!(cfg!(target_arch = "wasm32") || live.unwrap(), "{kind}: {entry}");
+        }
     }
     assert_eq!((suites.len(), targets.iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>()), (25, vec!["native", "wasm32"]));
     assert!(acceptance[0]["suites"].as_array().unwrap().iter().all(|s| ids.contains(s.as_str().unwrap())));
 }
 #[test]
-fn v1_and_v2_agree_on_every_parity_row() {
-    for row in rows("parity") {
-        let (source, c) = (row["source"].as_str().unwrap(), row["c"].as_i64());
-        let want = &row["want"];
-        assert_eq!((&v1(source, c), &v2(source, c)), (want, want), "{source}");
-    }
-}
-#[test]
-fn constructs_outside_the_fragment_are_unsupported() {
-    for row in rows("unsupported") {
-        let source = row["source"].as_str().unwrap();
-        let error = lower_core_source(source, "root", &columns()).unwrap_err();
-        assert_eq!(error.construct, row["construct"], "{source}: {error}");
+#[rustfmt::skip]
+fn v1_v2_parity_and_unsupported_constructs_table() {
+    for (section, supported) in [("parity", true), ("unsupported", false)] {
+        for row in rows(section) {
+            let source = row["source"].as_str().unwrap();
+            if supported {
+                let (c, want) = (row["c"].as_i64(), &row["want"]);
+                assert_eq!((&v1(source, c), &v2(source, c)), (want, want), "{source}");
+            } else { assert_eq!(lower_core_source(source, "root", &columns()).unwrap_err().construct, row["construct"], "{source}"); }
+        }
     }
 }

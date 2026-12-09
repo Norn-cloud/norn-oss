@@ -1,12 +1,12 @@
 {
  "oracle": "norn.v2-conformance/1",
  "targets": [
-  {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_and_v2_agree_on_every_parity_row"},
+  {"id": "native", "runner": "cargo nextest", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
   {"id": "wasm32", "runner": "scripts/ci/wasm-parity.sh", "file": "crates/norn-checker-wasm/tests/parity.rs", "test": "writes_native_outputs_for_the_wasm_parity_run"}
  ],
  "suites": [
-  {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_and_v2_agree_on_every_parity_row"},
-  {"id": "core.lowering.fragment", "file": "crates/norn-core/tests/lowering.rs", "test": "constructs_outside_the_fragment_are_unsupported"},
+  {"id": "core.lowering.parity", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
+  {"id": "core.lowering.fragment", "file": "crates/norn-core/tests/lowering.rs", "test": "v1_v2_parity_and_unsupported_constructs_table"},
   {"id": "core.calendar", "file": "crates/norn-core/tests/cases.rs", "test": "month_arithmetic_clamps_or_rejects_month_ends"},
   {"id": "core.checked-arithmetic", "file": "crates/norn-core/tests/cases.rs", "test": "checked_arithmetic_traps_where_the_analysis_says"},
   {"id": "core.division", "file": "crates/norn-core/tests/cases.rs", "test": "division_rounds_explicitly_and_traps_on_min_over_minus_one_and_zero"},

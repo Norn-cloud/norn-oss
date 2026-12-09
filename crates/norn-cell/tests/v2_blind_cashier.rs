@@ -188,14 +188,20 @@ fn blind_cashier_reconciles_without_spill_and_consumes_the_shift_once() -> Resul
     let recorded = ActionCallRecord::from_values(&stored).ok_or("decodes")?;
     assert_eq!(recorded.claim_binding, first.claim_binding);
     let consumed = [ClaimRead { claim: claim.clone(), state: St::Consumed, version: 2 }];
-    let retry = check(&cell, &total, Some(&recorded), &first, &consume, &consumed, 2);
-    assert!(matches!(retry, Err(V2Stop::Replayed(_))), "{retry:?}");
-    let mismatch = check(&cell, &total, Some(&recorded), &record("turn-1", &pin), &pin, &consumed, 2);
-    assert!(matches!(mismatch, Err(V2Stop::ReplayMismatch)), "{mismatch:?}");
-
-    let second = record("turn-2", &consume);
-    let again = check(&cell, &total, None, &second, &consume, &consumed, 2);
-    assert!(matches!(again, Err(V2Stop::Claims(_))), "{again:?}");
+    let (mismatch_rec, second) = (record("turn-1", &pin), record("turn-2", &consume));
+    for (rec_opt, rec, delta, tag) in [
+        (Some(&recorded), &first, &consume, "replayed"),
+        (Some(&recorded), &mismatch_rec, &pin, "mismatch"),
+        (None, &second, &consume, "claims"),
+    ] {
+        let got = check(&cell, &total, rec_opt, rec, delta, &consumed, 2);
+        let ok = match tag {
+            "replayed" => matches!(got, Err(V2Stop::Replayed(_))),
+            "mismatch" => matches!(got, Err(V2Stop::ReplayMismatch)),
+            _ => matches!(got, Err(V2Stop::Claims(_))),
+        };
+        assert!(ok, "{tag}: {got:?}");
+    }
     assert!(conflicted(cell.commit_v2(commit(&second, Some(FactVersion(1))), &admitted), 1, 2));
     let stale_pin = V2Admitted { fences: vec![ClaimFence { claim: claim.clone(), mode: BindingMode::Pin, expected_version: 1 }], ..admitted.clone() };
     assert!(conflicted(cell.commit_v2(commit(&record("turn-3", &pin), None), &stale_pin), 1, 2));
