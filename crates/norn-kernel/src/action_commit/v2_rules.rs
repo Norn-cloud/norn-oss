@@ -960,7 +960,6 @@ fn joined(parts: Vec<IfcSummary>, implicit_reads: Vec<ImplicitRead>) -> IfcSumma
     out
 }
 
-
 pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
     typed(
         code,
@@ -968,4 +967,3 @@ pub(super) fn rule_refusal<X>(rule: &Rule, code: &str) -> Refused<X> {
         &format!("{} cannot be evaluated", rule.id),
     )
 }
-

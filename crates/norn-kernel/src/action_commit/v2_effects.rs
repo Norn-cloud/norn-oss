@@ -48,7 +48,8 @@ use crate::effect::{
 use crate::predicate_read::{MAX_PREDICATE_MEMBERS, PredicateQuery, PredicateReadExpectation};
 use crate::refusal::{Refusal, RefusalCategory};
 
-use super::rules::{Rule, V2Policy, V2Setting, View, admit, core, decode, runtime};
+use super::rules::{Rule, V2Policy, V2Setting, View, admit};
+use super::values::{core, decode, runtime};
 use super::{Bound, Refused, invalid, unwired};
 
 const SYSTEM_PREFIX: &str = "__norn_";
