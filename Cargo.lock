@@ -4441,6 +4441,7 @@ dependencies = [
  "jsonschema",
  "jwt-compact",
  "norn-cell",
+ "norn-cell-wasm",
  "norn-checker",
  "norn-ir",
  "norn-kernel",
@@ -4593,6 +4594,7 @@ name = "norn-cell-wasm"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "norn-api",
  "norn-authz",
  "norn-cell",
  "norn-checker",
@@ -4602,7 +4604,6 @@ dependencies = [
  "norn-kernel",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "wasm-bindgen",
 ]
 

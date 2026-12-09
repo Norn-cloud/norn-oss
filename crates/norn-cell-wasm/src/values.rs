@@ -12,11 +12,15 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
         (CoreType::Int(_), RuntimeValue::Number(number)) => {
             number.to_string().parse().ok().map(Value::Int)
         }
-        (CoreType::Decimal(_) | CoreType::Quantity(_), RuntimeValue::Number(number)) => {
-            Dec::parse(&number.to_string()).map(Value::Dec)
+        (CoreType::Decimal(decimal), RuntimeValue::Number(number)) => {
+            at_scale(&number.to_string(), decimal.scale)
         }
-        (CoreType::Decimal(_) | CoreType::Quantity(_), RuntimeValue::String(text)) => {
-            Dec::parse(text).map(Value::Dec)
+        (CoreType::Quantity(quantity), RuntimeValue::Number(number)) => {
+            at_scale(&number.to_string(), quantity.amount.scale)
+        }
+        (CoreType::Decimal(decimal), RuntimeValue::String(text)) => at_scale(text, decimal.scale),
+        (CoreType::Quantity(quantity), RuntimeValue::String(text)) => {
+            at_scale(text, quantity.amount.scale)
         }
         (
             CoreType::Text { .. } | CoreType::Enum { .. } | CoreType::Currency,
@@ -40,6 +44,21 @@ pub(crate) fn to_core(ty: &CoreType, value: &RuntimeValue) -> Option<Value> {
             _,
         ) => None,
     }
+}
+
+fn at_scale(text: &str, scale: u8) -> Option<Value> {
+    let dec = Dec::parse(text)?;
+    let mut mantissa = dec.mantissa();
+    for _ in dec.scale()..scale {
+        mantissa = mantissa.checked_mul(10)?;
+    }
+    for _ in scale..dec.scale() {
+        if mantissa.checked_rem(10)? != 0 {
+            return None;
+        }
+        mantissa = mantissa.checked_div(10)?;
+    }
+    Dec::new(mantissa, scale).map(Value::Dec)
 }
 
 pub(crate) fn to_runtime(value: &Value) -> Option<RuntimeValue> {
