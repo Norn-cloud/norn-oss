@@ -339,7 +339,7 @@ mod tests {
     /// secret cap) bounds every write: a caller cleared for the secret still
     /// cannot write a public sink. A read is labelled by every row it passes.
     #[test]
-    fn noninterference_governing_reads_and_hop_rows_bound_writes() {
+    fn noninterference_and_multi_shift_precision_over_secret_derives() {
         let (cat, sec, _) = fixture();
         for fallible in [false, true] {
             let views = BTreeSet::from([i64::MIN, -1, 0, 1, i64::MAX].map(|s| run(fallible, s, true)));
