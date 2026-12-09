@@ -256,8 +256,12 @@ impl Definitions {
             budget: FUEL_BUDGET,
         };
         let rule = |payload: &RulePayloadV3| -> Result<Rule, DefsError> {
+            let program = payload
+                .program
+                .clone()
+                .ok_or_else(|| error(&payload.rule_id, "the rule carries no compiled program"))?;
             let facts =
-                ProgramFacts::admit_rule(payload, &env).map_err(|e| error(&payload.rule_id, e))?;
+                ProgramFacts::admit(program, &env).map_err(|e| error(&payload.rule_id, e))?;
             Ok(Rule {
                 id: payload.rule_id.clone(),
                 output: payload.output.clone(),

@@ -264,6 +264,5 @@ lto = "thin"
 [profile.wasm-release]
 inherits = "release"
 opt-level = "s"
-panic = "abort"
 lto = true
 codegen-units = 1
