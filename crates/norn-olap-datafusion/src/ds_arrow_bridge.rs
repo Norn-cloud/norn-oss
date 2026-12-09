@@ -392,10 +392,6 @@ pub fn discover_ocel_batch(
         return Err(DsBridgeError::InvalidValue {
             column: "version".to_owned(),
             row: 0,
-            reason: format!(
-                "snapshot skew between events (v{}) and relations (v{})",
-                events_slice.version, relations_slice.version
-            ),
         });
     }
     let event_needed = [
