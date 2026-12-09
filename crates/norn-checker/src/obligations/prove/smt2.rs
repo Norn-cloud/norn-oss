@@ -252,15 +252,15 @@ fn collect_block_enums(block: &Block, out: &mut BTreeSet<String>) {
 
 fn enum_universe(program: &CoreProgram) -> BTreeMap<String, usize> {
     let mut symbols = BTreeSet::new();
-    for param in &program.params {
+    for param in program.params.iter() {
         collect_type_enums(&param.ty, &mut symbols);
     }
     collect_block_enums(&program.body, &mut symbols);
-    for table in &program.tables {
+    for table in program.tables.iter() {
         for column in &table.columns {
             collect_type_enums(column, &mut symbols);
         }
-        for arm in &table.arms {
+        for arm in table.arms.iter() {
             if let Some(guard) = &arm.guard {
                 collect_block_enums(guard, &mut symbols);
             }

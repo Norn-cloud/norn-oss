@@ -18,9 +18,10 @@ use std::collections::BTreeMap;
 
 use norn_core::{AdmittedCore, EvalExit, ValidatedInputs, Value, eval};
 use norn_ir::DecimalLiteral;
-use norn_ir::v2::core::{CoreType, Literal};
+use norn_ir::v2::core::Literal;
 use norn_ir::v2::idx::{DagNodeId, Idx};
 use norn_ir::v2::proof::{DiagnosticWitness, ProofOutcome};
+use norn_ir::v2::ty::CoreType;
 
 use crate::residual_slicer::{
     BoundCertificate, CertBudget, CertError, CertGoal, Certificate, VerifiedCertificate,
