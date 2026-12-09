@@ -209,7 +209,7 @@ const reserved = new Set(
 
 /** `name` when it is dot-separated ASCII identifiers, so it can neither close a JSDoc comment nor form a malformed export. */
 const checked = (name: string): string => {
-  if (!name.split(".").every((segment) => /^[A-Za-z][A-Za-z0-9_]*$/.test(segment))) throw new Error(`client schema: ${JSON.stringify(name)} is not a dotted ASCII identifier`)
+  if (!name.split(".").every((segment) => /^[a-z]\w*$/i.test(segment))) throw new Error(`client schema: ${JSON.stringify(name)} is not a dotted ASCII identifier`)
   return name
 }
 

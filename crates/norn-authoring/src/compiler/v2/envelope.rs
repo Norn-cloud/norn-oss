@@ -674,10 +674,10 @@ fn input_schema(ty: &CoreType) -> Value {
             "items": input_schema(elem),
             "maxItems": max_len,
         }),
-        CoreType::Record { fields } => {
+        CoreType::Record { members } => {
             let mut properties = serde_json::Map::new();
             let mut required = Vec::new();
-            for (name, field_ty) in fields {
+            for (name, field_ty) in members {
                 if !matches!(field_ty, CoreType::Option { .. }) {
                     required.push(name.clone());
                 }

@@ -92,6 +92,10 @@ fn total_sources(
     Some(sources)
 }
 
+fn needs_field(fields: &BTreeSet<String>, field: &str) -> bool {
+    fields.contains(field)
+}
+
 fn without_derives(action: &ActionRoot, keep: &BTreeSet<usize>) -> ActionRoot {
     let mut copy = action.clone();
     copy.derive = keep
@@ -126,7 +130,7 @@ pub(super) fn split<E, C, I>(
         let Some(step) = action.derive.get(index) else {
             continue;
         };
-        if used_fields.get(&step.field).is_some() {
+        if needs_field(&used_fields, &step.field) {
             split_derives.insert(index);
             used_fields.extend(input_fields(step.expression.as_str())?);
         }
