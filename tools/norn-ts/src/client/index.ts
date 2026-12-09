@@ -186,7 +186,15 @@ export function hostedTransport(base: string, send: Send = (url, init) => fetch(
   return {
     authorize: async (actionId, body) => mint<CapabilityToken>(await post(route(actionId, "/capability"), body)),
     preflight: async (actionId, body) => mint<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>(await post(route(actionId, "/preflight"), body)),
-    submit: async (actionId, body) => mint<SubmitResult<unknown>>(await post(route(actionId), body)),
+    submit: async (actionId, body, options) =>
+      mint<SubmitResult<unknown>>(
+        await post(
+          route(actionId),
+          options?.idempotencyKey !== undefined && isRecord(body) && !("idempotencyKey" in body)
+            ? { ...body, idempotencyKey: options.idempotencyKey }
+            : body,
+        ),
+      ),
     load: async (objectType, id) => {
       const response = await send(`${base}/v1/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(id)}`)
       if (!response.ok) throw new Error(`${objectType}/${id}: ${response.status}`)
@@ -439,6 +447,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
         }
         if (!result.ok && result.refusal.category === "permission") tokens.clear()
         if (local !== null) {
+          if (result.ok) objects.clear()
           settleAction(
             key,
             action.actionId,
@@ -447,7 +456,6 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
               ? { status: "committed", receiptHash: result.receiptHash, output: result.output, previewMatched: preview && idempotencyKey === checkedKey ? canonical(preview.output) === canonical(result.output) : null }
               : { status: "refused", refusal: result.refusal },
           )
-          if (result.ok) objects.clear()
         } else if (result.ok) invalidate()
         else if (result.status === "pending") {
           calls.delete(key)

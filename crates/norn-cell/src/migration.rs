@@ -7,7 +7,7 @@ mod column_defaults;
 mod identity_indexes;
 pub(crate) mod path_equations;
 mod reparent;
-mod v2_laws;
+pub(crate) mod v2_laws;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write as _;
@@ -276,7 +276,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             candidate,
             sets,
             &candidate_catalog,
-            installed_at,
+            (installed_at, false),
         )?;
         validate_candidate_laws(
             engine,

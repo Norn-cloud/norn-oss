@@ -147,7 +147,10 @@ impl QuantityDecl {
         if let (Some(template), []) = (&self.template, shape.as_slice()) {
             return Ok(Some(template));
         }
-        if self.template.is_none() && shape == ["binding", "property"] {
+        if self.template.is_none()
+            && self.parameters.is_empty()
+            && shape == ["binding", "property"]
+        {
             return Ok(None);
         }
         Err(unwired(&format!(
@@ -360,6 +363,7 @@ impl Clauses {
         catalog: &LabelCatalog,
         policy: &V2Policy,
         types: &BTreeMap<&str, &norn_ir::ObjectTypeName>,
+        written: &[&Bound],
     ) -> Vec<LabelExpr> {
         let unique = self.unique.iter().map(|d| (&d.binding, d.fields.clone()));
         let overlap = self.no_overlap.iter().map(|d| {
@@ -371,10 +375,23 @@ impl Clauses {
             .maker_checker
             .iter()
             .map(|d| (&d.binding, vec![d.requester_field.clone()]));
+        let entity_overlap = written.iter().flat_map(|row| {
+            policy
+                .no_overlap
+                .get(&row.key.object_type)
+                .into_iter()
+                .flatten()
+                .map(|law| {
+                    let mut fields = law.partition_by.clone();
+                    fields.extend([law.start.clone(), law.end.clone()]);
+                    (&row.key.object_type, fields)
+                })
+        });
         unique
             .chain(overlap)
             .chain(makers)
             .filter_map(|(name, fields)| Some((*types.get(name.as_str())?, fields)))
+            .chain(entity_overlap)
             .flat_map(|(object_type, fields)| {
                 fields.into_iter().map(move |field| LabelExpr::Static {
                     label: policy.label(catalog, object_type, &field),
@@ -406,6 +423,7 @@ impl Admitted<'_> {
         summary: &mut IfcSummary,
         catalog: &LabelCatalog,
         view: &View<'_, H>,
+        written: &[&Bound],
     ) {
         let mut commit = vec![std::mem::replace(&mut summary.commit_pc, public())];
         let mut write_set = vec![std::mem::replace(&mut summary.write_set_pc, public())];
@@ -432,7 +450,7 @@ impl Admitted<'_> {
         }
         let constraints = self
             .clauses
-            .constraint_labels(catalog, view.policy, &view.types);
+            .constraint_labels(catalog, view.policy, &view.types, written);
         commit.extend(constraints.iter().cloned());
         write_set.extend(constraints);
         summary.commit_pc = LabelExpr::Join { parts: commit };

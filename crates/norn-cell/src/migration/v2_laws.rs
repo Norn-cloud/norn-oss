@@ -29,13 +29,13 @@ use crate::link_laws::CurrentLinks;
 use crate::model::Model;
 use crate::read::StoreReader;
 
-pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
+pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
     (previous_set, candidate_set): (Option<&str>, &str),
     candidate_catalog: &EffectiveCatalog,
-    installed_at: u64,
+    (installed_at, post_backfill): (u64, bool),
 ) -> Result<u64, CellError> {
     let policy = Model::v2_write_laws(candidate_set)?;
     let after = &policy.laws;
@@ -56,18 +56,19 @@ pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
             .find(|t| t.name.as_str() == name)
             .cloned()
     };
-    let reader = StoreReader::new(engine, previous);
+    let active_model = if post_backfill { candidate } else { previous };
+    let reader = StoreReader::new(engine, active_model);
     let (mut checked, mut findings) = (0_u64, Vec::new());
     for (object_type, laws) in after {
         let name = object_type.as_str().to_owned();
-        if !previous.has_type(&name)
+        if (!post_backfill && !previous.has_type(&name))
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
                 && !(settings_changed && reads_settings(laws)))
         {
             continue;
         }
-        let root = previous
+        let root = active_model
             .tables(&name)?
             .first()
             .copied()
@@ -104,16 +105,18 @@ pub(super) fn validate_candidate_v2_laws<E: SqlEngine>(
                         limit: MAX_LAW_CHECKED_OBJECTS,
                     });
                 }
-                overlay_candidate_object_values(
-                    engine,
-                    previous,
-                    candidate,
-                    candidate_catalog,
-                    &world,
-                    &id,
-                    &name,
-                    &mut object.values,
-                )?;
+                if !post_backfill {
+                    overlay_candidate_object_values(
+                        engine,
+                        previous,
+                        candidate,
+                        candidate_catalog,
+                        &world,
+                        &id,
+                        &name,
+                        &mut object.values,
+                    )?;
+                }
                 let subject = FactKey::new(&name, &id);
                 let mut read = |path: &ReadPath| -> Result<Option<RuntimeValue>, String> {
                     let mut at = (subject.clone(), object.values.clone());

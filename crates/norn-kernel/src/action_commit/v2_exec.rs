@@ -269,7 +269,7 @@ where
         &guards,
         (&governing, &snapshot, &delta, &bound),
     )?;
-    admitted_clauses.summarize_into(&mut summaries.main, &labels, &view);
+    admitted_clauses.summarize_into(&mut summaries.main, &labels, &view, &written);
     let sinks = decl
         .writes
         .iter()
