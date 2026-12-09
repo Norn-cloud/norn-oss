@@ -667,7 +667,8 @@ pub(super) fn rule_payload(
         params,
         output,
         slice,
-        body: ZenExpression(body),
+        program: Some(core.clone()),
+        body: Some(ZenExpression(body)),
     })
 }
 

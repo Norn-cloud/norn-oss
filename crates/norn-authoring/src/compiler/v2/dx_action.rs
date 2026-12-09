@@ -299,6 +299,7 @@ fn bindings(
                 name: name.to_owned(),
                 object_type,
                 mode,
+                object_id_field: None,
             });
             origins.spans.insert(
                 scope.origin_key(binding, &format!("bindings.{name}")),

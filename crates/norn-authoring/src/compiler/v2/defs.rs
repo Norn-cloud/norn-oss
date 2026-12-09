@@ -122,7 +122,8 @@ fn rule(
         params,
         output,
         slice,
-        body: ZenExpression(body),
+        program: None,
+        body: Some(ZenExpression(body)),
     };
     Ok((rule_id, payload))
 }
@@ -251,6 +252,7 @@ fn affine(
                 name: name.to_owned(),
                 object_type: object_type(scope, value)?,
                 mode,
+                object_id_field: None,
             });
             origins.spans.insert(
                 scope.origin_key(binding, &format!("bindings.{name}")),
