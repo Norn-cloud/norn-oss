@@ -17,14 +17,13 @@ use super::model::{AccessDecl, ActionDecl, NoOverlapDecl, ObjectDecl};
 pub(super) const SUBJECT_ATTRIBUTE: &str = "subject_id";
 
 /// `EntityIR` identity keys of `object`'s unique keys, in declaration order.
-pub(super) fn identity(object: &ObjectDecl) -> Option<Value> {
-    let keys: Vec<Value> = object
+pub(super) fn identity(object: &ObjectDecl) -> Vec<Value> {
+    object
         .unique
         .iter()
         .enumerate()
         .map(|(index, key)| json!({ "name": format!("unique_{index}"), "properties": key }))
-        .collect();
-    (!keys.is_empty()).then_some(Value::Array(keys))
+        .collect()
 }
 
 /// The interval exclusion laws on `object`.
@@ -132,4 +131,102 @@ pub(super) fn abac_rules(access: &AccessDecl, dimensions: &[&str]) -> Vec<Value>
             })
         })
         .collect()
+}
+
+/// The kernel scope keys and policy dimensions a domain scope requires: every
+/// commit is bound to its org and environment, plus each dimension the domain
+/// declares, in kernel order.
+pub(super) fn scope_keys(scope: &[String]) -> (Vec<&'static str>, Vec<&'static str>) {
+    let keys: BTreeMap<u8, (&str, &str)> = ["org", "environment"]
+        .into_iter()
+        .chain(scope.iter().map(String::as_str))
+        .filter_map(scope_key)
+        .collect();
+    keys.into_values().unzip()
+}
+
+/// A scope dimension's kernel order, scope key and policy dimension.
+fn scope_key(dimension: &str) -> Option<(u8, (&'static str, &'static str))> {
+    match dimension {
+        "org" => Some((0, ("orgId", "org"))),
+        "tenant" => Some((1, ("tenantId", "tenant"))),
+        "workspace" => Some((2, ("workspaceId", "workspace"))),
+        "environment" => Some((3, ("environmentId", "environment"))),
+        "business_unit" => Some((4, ("businessUnitId", "businessUnit"))),
+        _ => None,
+    }
+}
+
+/// The generated identity key of `object`'s naming series.
+pub(super) fn naming_key(object: &ObjectDecl) -> Option<Value> {
+    let series = object.naming_series.as_ref()?;
+    let (period, reset) = match series.reset.as_str() {
+        "yearly" => ("{YYYY}-", "year"),
+        "monthly" => ("{YYYY}{MM}-", "month"),
+        _ => ("", "never"),
+    };
+    let counter = "#".repeat(usize::from(series.pad));
+    Some(json!({
+        "name": "naming_series",
+        "properties": [series.property],
+        "namingSeries": {
+            "pattern": format!("{}{period}{{{counter}}}", series.prefix),
+            "timezone": "UTC",
+            "resetPolicy": reset,
+            "gapPolicy": "gapless_within_commit",
+        },
+    }))
+}
+
+/// The owned child collections of `object`, each backed by its link.
+pub(super) fn owned_collections(object: &ObjectDecl) -> Vec<Value> {
+    object
+        .owned_rows
+        .iter()
+        .map(|(id, rows)| {
+            json!({
+                "id": id,
+                "childType": rows.child_type,
+                "rowIdProperty": rows.row_id,
+                "orderingKey": rows.order,
+                "cascadeOnParentDelete": rows.cascade,
+                "maxRows": rows.max_rows,
+            })
+        })
+        .collect()
+}
+
+/// The entity kinds replacing owned rows changes: the parent, and its rows
+/// created, renumbered and removed.
+pub(super) fn row_writes(action: &ActionDecl, writes: &mut BTreeSet<(String, &'static str)>) {
+    let existing: BTreeMap<&str, &str> = action
+        .contract
+        .bindings
+        .iter()
+        .filter(|binding| binding.mode != BindingMode::Produce)
+        .map(|binding| (binding.name.as_str(), binding.object_type.0.as_str()))
+        .collect();
+    for rows in &action.owned_rows {
+        if let Some(object_type) = existing.get(rows.binding.as_str()) {
+            writes.insert(((*object_type).to_owned(), "modified"));
+        }
+        for change in ["created", "modified", "deleted"] {
+            writes.insert((rows.child_type.0.clone(), change));
+        }
+    }
+}
+
+/// Every interface an object implements that the module does not declare as
+/// an object type, by name.
+pub(super) fn interfaces<'a>(objects: &[&'a ObjectDecl]) -> BTreeSet<&'a str> {
+    let types: BTreeSet<&str> = objects
+        .iter()
+        .map(|object| object.name.0.as_str())
+        .collect();
+    let implemented: BTreeSet<&str> = objects
+        .iter()
+        .flat_map(|object| &object.implements)
+        .map(|name| name.0.as_str())
+        .collect();
+    implemented.difference(&types).copied().collect()
 }

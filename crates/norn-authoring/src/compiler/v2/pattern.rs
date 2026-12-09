@@ -52,7 +52,10 @@ pub(super) fn pattern(
                 set.insert(scope.string(value)?.to_owned());
             }
             match column {
-                CoreType::Enum { .. } => Ok(Pat::EnumIn { values: set }),
+                CoreType::Enum { values: declared } => {
+                    member_of(call, &set, declared)?;
+                    Ok(Pat::EnumIn { values: set })
+                }
                 CoreType::Text { .. } => Ok(Pat::TextIn { values: set }),
                 CoreType::Bool
                 | CoreType::Int(_)
@@ -82,11 +85,17 @@ pub(super) fn pattern(
 fn literal(scope: &Scope, input: P<Node>, column: &CoreType) -> Result<Pat, CompileError> {
     let node = scope.deref(input);
     if node.kind() == Kind::TrueKeyword || node.kind() == Kind::FalseKeyword {
+        if !matches!(column, CoreType::Bool | CoreType::JsonExt) {
+            return Err(mismatch(node, "a boolean pattern", column));
+        }
         return Ok(Pat::Bool {
             value: scope.boolean(node)?,
         });
     }
     if Scope::numeric(node).is_some() {
+        if !matches!(column, CoreType::Int(_) | CoreType::JsonExt) {
+            return Err(mismatch(node, "an integer pattern", column));
+        }
         let value = scope.integer(node)?;
         return Ok(Pat::IntRange(IntRange {
             lo: value,
@@ -102,9 +111,11 @@ fn literal(scope: &Scope, input: P<Node>, column: &CoreType) -> Result<Pat, Comp
     }
     let text = node.text().to_owned();
     match column {
-        CoreType::Enum { .. } => Ok(Pat::EnumIn {
-            values: BTreeSet::from([text]),
-        }),
+        CoreType::Enum { values } => {
+            let set = BTreeSet::from([text]);
+            member_of(node, &set, values)?;
+            Ok(Pat::EnumIn { values: set })
+        }
         CoreType::Text { .. } => Ok(Pat::TextIn {
             values: BTreeSet::from([text]),
         }),
@@ -177,6 +188,22 @@ fn padded(scope: &Scope, node: P<Node>, scale: u8) -> Result<DecimalLiteral, Com
         "{text}{point}{}",
         "0".repeat(missing)
     )))
+}
+
+/// Every pattern value is one of the scrutinee's declared enum values.
+fn member_of(
+    node: P<Node>,
+    values: &BTreeSet<String>,
+    declared: &BTreeSet<String>,
+) -> Result<(), CompileError> {
+    match values.difference(declared).next() {
+        Some(unknown) => Err(CompileError::new(
+            "NORN-V2-MATCH",
+            format!("{unknown:?} is not a value of the scrutinee's enum"),
+            node,
+        )),
+        None => Ok(()),
+    }
 }
 
 fn mismatch(node: P<Node>, what: &str, column: &CoreType) -> CompileError {

@@ -1,6 +1,6 @@
 import { E, Norn, T } from "@norn/authoring/v2"
 
-export const mart = Norn.domain({ namespace: "mart", version: "1.0.0", scope: ["store"], access: "mart.desk" })
+export const mart = Norn.domain({ namespace: "mart", version: "1.0.0", scope: ["org", "business_unit"], access: "mart.desk" })
 
 export const Purse = Norn.object(mart, {
   name: "Purse",

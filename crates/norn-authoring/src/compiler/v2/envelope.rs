@@ -32,8 +32,6 @@ use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
 pub const EXTENSION_KEY: &str = "norn.v2/1.0.0";
 
 const STATUS: &str = "status";
-const SCOPE_REQUIRED: [&str; 2] = ["orgId", "environmentId"];
-const POLICY_DIMENSIONS: [&str; 2] = ["org", "environment"];
 const DEFAULT_VERSION: &str = "0.1.0";
 
 /// Every declaration of one module, grouped for lowering.
@@ -49,6 +47,7 @@ struct Module<'a> {
     laws: Vec<&'a RulePayloadV3>,
     overlaps: Vec<&'a NoOverlapDecl>,
     carried: Vec<(&'a str, Value)>,
+    modules: Option<&'a BTreeMap<String, String>>,
 }
 
 /// Lowers `output` to canonical artifact envelopes in a stable order.
@@ -61,6 +60,7 @@ pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value
     let module = Module::collect(output);
     let mut out = Vec::new();
     let mut envelope = |kind: &str, id: String, version: &str, payload: Value| {
+        let dependencies = module.dependencies(&id);
         let namespace = namespace_of(&id).to_owned();
         let name = id.strip_prefix(&format!("{namespace}.")).unwrap_or(&id);
         let meta = EnvelopeMeta {
@@ -69,7 +69,7 @@ pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value
             namespace,
             name: name.to_owned(),
             version: version.to_owned(),
-            dependencies: Vec::new(),
+            dependencies,
         };
         build_envelope(meta, payload, options)
             .map(|env| out.push(env))
@@ -102,15 +102,23 @@ pub fn envelopes(output: &Output, options: &EnvelopeOptions) -> Result<Vec<Value
             "setting",
             setting.key.clone(),
             &setting.version,
-            setting_payload(setting),
+            setting_payload(setting, &module.scope_required(namespace_of(&setting.key))),
         )?;
+    }
+    for interface in ext::interfaces(&module.objects) {
+        let payload = json!({ "entityVersion": "2.0", "interface": { "name": interface } });
+        let version = module.version(namespace_of(interface));
+        envelope("entity", interface.to_owned(), version, payload)?;
     }
     Ok(out)
 }
 
 impl<'a> Module<'a> {
     fn collect(output: &'a Output) -> Self {
-        let mut module = Self::default();
+        let mut module = Self {
+            modules: Some(&output.modules),
+            ..Self::default()
+        };
         for definition in &output.definitions {
             match (&definition.payload, definition.kind) {
                 (Payload::Domain(domain), _) => {
@@ -137,6 +145,22 @@ impl<'a> Module<'a> {
                 )),
             }
         }
+        let objects: BTreeSet<&str> = module
+            .objects
+            .iter()
+            .map(|object| object.name.0.as_str())
+            .collect();
+        let (bound, unbound): (Vec<_>, Vec<_>) = module.laws.into_iter().partition(|law| {
+            law.slice
+                .first()
+                .is_some_and(|row| objects.contains(row.object_type.0.as_str()))
+        });
+        module.laws = bound;
+        module.carried.extend(
+            unbound
+                .into_iter()
+                .map(|law| (namespace_of(&law.rule_id), json!({ "law": law }))),
+        );
         module
     }
 
@@ -200,6 +224,9 @@ impl<'a> Module<'a> {
             .collect();
         let mut object_type = Map::new();
         object_type.insert("name".to_owned(), json!(object.name));
+        if !object.implements.is_empty() {
+            object_type.insert("implements".to_owned(), json!(object.implements));
+        }
         if !object.consumption.is_unrestricted() {
             object_type.insert("consumption".to_owned(), json!(object.consumption));
         }
@@ -212,6 +239,10 @@ impl<'a> Module<'a> {
         if !links.is_empty() {
             object_type.insert("links".to_owned(), Value::Array(links));
         }
+        let owned = ext::owned_collections(object);
+        if !owned.is_empty() {
+            object_type.insert("ownedCollections".to_owned(), Value::Array(owned));
+        }
         if let Some(lifecycle) = &object.lifecycle {
             object_type.insert(
                 "lifecycles".to_owned(),
@@ -221,8 +252,12 @@ impl<'a> Module<'a> {
         if !object.markings.is_empty() {
             object_type.insert("markings".to_owned(), json!(object.markings));
         }
-        if let Some(identity) = ext::identity(object) {
-            object_type.insert("identity".to_owned(), identity);
+        let identity: Vec<Value> = ext::identity(object)
+            .into_iter()
+            .chain(ext::naming_key(object))
+            .collect();
+        if !identity.is_empty() {
+            object_type.insert("identity".to_owned(), Value::Array(identity));
         }
         let laws: Vec<&RulePayloadV3> = self
             .laws
@@ -346,6 +381,7 @@ impl<'a> Module<'a> {
             }
         }
         ext::extra_writes(action, &mut writes);
+        ext::row_writes(action, &mut writes);
         ext::transfer_effects(action, &mut effects);
         let writes: Vec<Value> = writes
             .into_iter()
@@ -365,7 +401,7 @@ impl<'a> Module<'a> {
         }
         let mut payload = json!({
             "actionId": action.contract.action_id,
-            "scopeRequired": SCOPE_REQUIRED,
+            "scopeRequired": ext::scope_keys(&action.scope).0,
             "idempotent": false,
             "ledgered": true,
             "inputSchema": call_schema(action),
@@ -380,6 +416,76 @@ impl<'a> Module<'a> {
             set(&mut payload, "writes", Value::Array(writes));
         }
         payload
+    }
+
+    fn dimensions(&self, namespace: &str) -> Vec<&'static str> {
+        ext::scope_keys(self.scope(namespace)).1
+    }
+
+    fn scope_required(&self, namespace: &str) -> Vec<&'static str> {
+        ext::scope_keys(self.scope(namespace)).0
+    }
+
+    fn scope(&self, namespace: &str) -> &'a [String] {
+        self.domains
+            .get(namespace)
+            .map_or(&[][..], |domain| domain.scope.as_slice())
+    }
+
+    /// The artifacts `payload` of `id` references that another file of the
+    /// module graph declares: link targets, owned children, bound object
+    /// types and the access policy. Single-file modules carry none.
+    fn dependencies(&self, id: &str) -> Vec<Value> {
+        let Some(modules) = self.modules else {
+            return Vec::new();
+        };
+        let Some(file) = modules.get(id) else {
+            return Vec::new();
+        };
+        let mut targets: BTreeSet<(&str, &str)> = BTreeSet::new();
+        if let Some(object) = self.objects.iter().find(|object| object.name.0 == id) {
+            targets.extend(
+                object
+                    .links
+                    .values()
+                    .map(|link| (link.target.0.as_str(), "entity")),
+            );
+        }
+        if let Some(action) = self
+            .actions
+            .iter()
+            .find(|action| action.contract.action_id == id)
+        {
+            targets.extend(
+                action
+                    .contract
+                    .bindings
+                    .iter()
+                    .map(|binding| (binding.object_type.0.as_str(), "entity")),
+            );
+            targets.insert((action.access.as_str(), "policy"));
+        }
+        let versions: BTreeMap<&str, &str> = self
+            .objects
+            .iter()
+            .map(|object| (object.name.0.as_str(), object.version.as_str()))
+            .collect();
+        targets
+            .into_iter()
+            .filter(|(target, _)| modules.get(*target).is_some_and(|other| other != file))
+            .map(|(target, kind)| {
+                let version = if kind == "policy" {
+                    self.policy_version(target)
+                } else {
+                    versions
+                        .get(target)
+                        .copied()
+                        .unwrap_or_else(|| self.version(namespace_of(target)))
+                        .to_owned()
+                };
+                json!({ "artifactId": format!("{target}.{kind}"), "kind": kind, "version": version, "required": true })
+            })
+            .collect()
     }
 
     fn policy_version(&self, policy_id: &str) -> String {
@@ -477,6 +583,7 @@ impl<'a> Module<'a> {
         let Some(access) = access else {
             return Ok(Vec::new());
         };
+        let dimensions = self.dimensions(namespace_of(policy_id));
         let mut granted: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for action in &self.actions {
             if action.access == policy_id {
@@ -516,11 +623,11 @@ impl<'a> Module<'a> {
                 "ruleId": local_name(action_id),
                 "actions": [action_id],
                 "resourceType": resource,
-                "scope": { "dimensions": POLICY_DIMENSIONS },
+                "scope": { "dimensions": dimensions },
                 "allOf": all_of,
             }));
         }
-        rules.extend(ext::abac_rules(access, &POLICY_DIMENSIONS));
+        rules.extend(ext::abac_rules(access, &dimensions));
         let mut granted_readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for (role, actions) in &access.grants {
             for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {
@@ -547,7 +654,7 @@ impl<'a> Module<'a> {
                 "ruleId": format!("read_{}", local_name(name)),
                 "actions": [norn_ir::access::READ_ACTION],
                 "resourceType": name,
-                "scope": { "dimensions": POLICY_DIMENSIONS },
+                "scope": { "dimensions": dimensions },
                 "allOf": [{ "role": { "anyOf": readers } }],
             }));
         }
@@ -556,7 +663,7 @@ impl<'a> Module<'a> {
                 "ruleId": format!("reveal_{role}"),
                 "actions": [norn_ir::access::REVEAL_ACTION],
                 "resourceType": norn_ir::access::MARKING_RESOURCE_TYPE,
-                "scope": { "dimensions": POLICY_DIMENSIONS },
+                "scope": { "dimensions": dimensions },
                 "allOf": [{ "role": { "anyOf": [role] } }, { "marking": { "anyOf": markings } }],
             }));
         }
@@ -771,7 +878,7 @@ fn input_schema(ty: &CoreType) -> Value {
     }
 }
 
-fn setting_payload(setting: &SettingDecl) -> Value {
+fn setting_payload(setting: &SettingDecl, scope_required: &[&str]) -> Value {
     let value_type = if setting.ty == CoreType::Bool {
         "boolean"
     } else if matches!(setting.ty, CoreType::Int(_) | CoreType::Decimal(_)) {
@@ -786,7 +893,7 @@ fn setting_payload(setting: &SettingDecl) -> Value {
         "value": setting.value,
         "effectiveFrom": setting.effective_from,
         "review": { "state": "draft" },
-        "scopeRequired": SCOPE_REQUIRED,
+        "scopeRequired": scope_required,
         "extensions": { EXTENSION_KEY: { "type": setting.ty } },
     });
     if let Some(to) = &setting.effective_to {

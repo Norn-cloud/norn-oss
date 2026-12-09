@@ -129,5 +129,70 @@
       "/envelopes/6/payload/inputSchema/properties/input/properties": {},
       "/envelopes/7/payload/inputSchema/properties/input/properties/payment_ref/type": "string"
     }
-  }
+  },
+  { "files": ["../../../../../fixtures/authoring_v2/billing/billing.ts", "../../../../../fixtures/authoring_v2/billing/catalog.ts", "../../../../../fixtures/authoring_v2/billing/invoicing.ts"], "probes": {
+    "/modules/billing.settle": "fixtures/authoring_v2/billing/invoicing.ts",
+    "/definitions/8/payload/slice/1/name": "to",
+    "/definitions/8/payload/preconditions/1/rule/ruleId": "billing.move.refuse.overdrawn_2",
+    "/corePrograms/billing.settle.refuse.on_hold/body/lets/1/op/value/kind": "text",
+    "/corePrograms/billing.settle.write.invoice.discount/body/lets/0/op/value/kind": "none",
+    "/corePrograms/billing.settle.write.invoice.total/body/lets/2/op/fun": "is-some",
+    "/envelopes/1/payload/objectType/implements/0": "finance.Receivable",
+    "/envelopes/1/payload/objectType/identity/0/namingSeries/pattern": "INV-{YYYY}-{#####}",
+    "/envelopes/1/payload/objectType/ownedCollections/0/maxRows": 50,
+    "/envelopes/1/payload/objectType/links/0/cardinality/from": "one",
+    "/envelopes/1/dependencies/0": null,
+    "/envelopes/3/dependencies/0/artifactId": "billing.Invoice.entity",
+    "/envelopes/3/dependencies/1/artifactId": "billing.desk.policy",
+    "/envelopes/3/payload/scopeRequired/2": "businessUnitId",
+    "/envelopes/3/payload/writes/1/entityKind": "billing.InvoiceLine",
+    "/envelopes/3/payload/inputSchema/properties/input/properties/lines/items/required/0": "amount",
+    "/envelopes/5/payload/rules/0/scope/dimensions/2": "businessUnit",
+    "/envelopes/8/payload/interface/name": "finance.Receivable"
+  } },
+  { "file": "dx/typing.ts", "probes": {
+    "/corePrograms/desk.triage.refuse.held_2/body/lets/1/op/value/kind": "none",
+    "/corePrograms/desk.triage.write.ticket.level/body/lets/1/op/fun": "is-some",
+    "/envelopes/0/payload/objectType/identity/0/namingSeries/pattern": "T-{YYYY}{MM}-{####}",
+    "/envelopes/0/payload/objectType/identity/0/properties/0": "code",
+    "/envelopes/1/payload/scopeRequired/1": "tenantId",
+    "/envelopes/3/payload/interface/name": "desk.Work"
+  } },
+  { "file": "dx/typing_bad.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-TYPE",
+    "/diagnostics/1/code": "NORN-V2-TYPE",
+    "/diagnostics/2/code": "NORN-V2-TYPE",
+    "/diagnostics/3/code": "NORN-V2-MATCH",
+    "/diagnostics/4/code": "NORN-V2-MATCH",
+    "/diagnostics/5/code": "NORN-V2-TYPE",
+    "/diagnostics/6/code": "NORN-V2-LAMBDA",
+    "/diagnostics/7/code": "NORN-V2-TYPE",
+    "/diagnostics/8": null
+  } },
+  { "file": "dx/honesty.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-ACCESS",
+    "/diagnostics/1/code": "NORN-V2-LAW",
+    "/diagnostics/2": null
+  } },
+  { "file": "dx/rows_bad.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-ROWS",
+    "/diagnostics/1/code": "NORN-V2-ROWS",
+    "/diagnostics/2/code": "NORN-V2-ROWS",
+    "/diagnostics/3/code": "NORN-V2-ROWS",
+    "/diagnostics/4/code": "NORN-V2-SCOPE",
+    "/diagnostics/5": null
+  } },
+  { "file": "graph/a.ts", "probes": {
+    "/diagnostics/0/code": "NORN-V2-IMPORT"
+  } },
+  { "files": ["graph/a.ts", "graph/b.ts"], "probes": {
+    "/diagnostics/0/message": "circular import: /graph/a.ts -> /graph/b.ts -> /graph/a.ts",
+    "/diagnostics/1": null
+  } },
+  { "files": ["../../../../../fixtures/authoring_v2/billing/billing.ts", "graph/dup.ts"], "probes": {
+    "/diagnostics/0/code": "NORN-V2-NAME"
+  } },
+  { "files": ["graph/dup.ts", "graph/lost.ts"], "probes": {
+    "/diagnostics/0/code": "NORN-V2-IMPORT"
+  } }
 ]

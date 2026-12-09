@@ -78,25 +78,41 @@ impl Record {
 /// One object-literal member: its name, its value node, and the property node.
 pub(super) type Entry = (&'static str, P<Node>, P<Node>);
 
+/// The top-level `const` bindings of every file of a module graph, by virtual path.
+pub(super) type Exports = BTreeMap<String, BTreeMap<&'static str, P<Node>>>;
+
 /// Bindings visible to every v2 pass of one module.
 pub(super) struct Scope {
     file: String,
     tool_root: String,
     imports: BTreeMap<&'static str, Import>,
     consts: BTreeMap<&'static str, P<Node>>,
+    /// Bindings imported from sibling files: local name to declared name.
+    linked: BTreeMap<&'static str, &'static str>,
 }
 
 impl Scope {
-    pub(super) fn new(source: P<SourceFile>, tool_root: &str) -> Result<Self, CompileError> {
+    /// The scope of `source`; `exports` resolves its relative imports when it is one file of a module graph.
+    pub(super) fn new(
+        source: P<SourceFile>,
+        tool_root: &str,
+        exports: Option<&Exports>,
+    ) -> Result<Self, CompileError> {
         let mut scope = Self {
             file: relative_virtual_path(tool_root, source.file_name()),
             tool_root: tool_root.to_owned(),
             imports: BTreeMap::new(),
             consts: BTreeMap::new(),
+            linked: BTreeMap::new(),
         };
         for &stmt in source.as_node().statements() {
             if stmt.kind() == Kind::ImportDeclaration {
-                scope.import(stmt)?;
+                let specifier = stmt.as_import_declaration().module_specifier.text();
+                if is_relative(specifier) {
+                    scope.link(stmt, source.file_name(), exports)?;
+                } else {
+                    scope.import(stmt)?;
+                }
             } else if stmt.kind() == Kind::VariableStatement {
                 let list = stmt.as_variable_statement().declaration_list;
                 for &decl in list.as_variable_declaration_list().declarations.nodes() {
@@ -104,7 +120,14 @@ impl Scope {
                     if let Some(init) = declaration.initializer()
                         && declaration.name().kind() == Kind::Identifier
                     {
-                        scope.consts.insert(declaration.name().text(), init);
+                        let name = declaration.name().text();
+                        if scope.consts.insert(name, init).is_some() {
+                            return Err(CompileError::new(
+                                "NORN-V2-NAME",
+                                format!("{name:?} is already imported or declared"),
+                                decl,
+                            ));
+                        }
                     }
                 }
             }
@@ -121,6 +144,76 @@ impl Scope {
             ));
         }
         Ok(scope)
+    }
+
+    /// `import { a, b as c } from "./sibling"`: const bindings of a sibling file of the module graph.
+    fn link(
+        &mut self,
+        stmt: P<Node>,
+        from: &str,
+        exports: Option<&Exports>,
+    ) -> Result<(), CompileError> {
+        let decl = stmt.as_import_declaration();
+        let specifier = decl.module_specifier;
+        let import_error =
+            |node: P<Node>, message: String| CompileError::new("NORN-V2-IMPORT", message, node);
+        let Some(exports) = exports else {
+            return Err(import_error(
+                specifier,
+                format!(
+                    "a single-file v2 module imports only from \"{SDK_MODULE}\"; compile a multi-file module as a module graph"
+                ),
+            ));
+        };
+        let Some(target) = resolve(from, specifier.text()).and_then(|path| exports.get(&path))
+        else {
+            return Err(import_error(
+                specifier,
+                format!("{:?} is not a file of this module graph", specifier.text()),
+            ));
+        };
+        let named = decl
+            .import_clause
+            .filter(|clause| clause.as_import_clause().name().is_none() && !clause.is_type_only())
+            .and_then(|clause| clause.as_import_clause().named_bindings())
+            .filter(|bindings| bindings.kind() == Kind::NamedImports);
+        let Some(named) = named else {
+            return Err(import_error(
+                stmt,
+                "import sibling bindings by name: import { domain, Vault } from \"./vault\""
+                    .to_owned(),
+            ));
+        };
+        for &spec in named.as_named_imports().elements.nodes() {
+            let specifier = spec.as_import_specifier();
+            let local = specifier.name().text();
+            let imported = specifier.property_name().map_or(local, |name| name.text());
+            let Some((&name, &init)) = target
+                .get_key_value(imported)
+                .filter(|_| !specifier.is_type_only())
+            else {
+                return Err(import_error(
+                    spec,
+                    format!(
+                        "{imported:?} is not a const binding of the imported file; share types through the SDK"
+                    ),
+                ));
+            };
+            if self.consts.insert(local, init).is_some() {
+                return Err(import_error(spec, format!("{local:?} is imported twice")));
+            }
+            self.linked.insert(local, name);
+        }
+        Ok(())
+    }
+
+    /// The module-graph binding a top-level identifier names: a local `const`
+    /// or the declared name of an imported one.
+    pub(super) fn symbol(&self, name: &'static str) -> Option<&'static str> {
+        self.linked
+            .get(name)
+            .copied()
+            .or_else(|| self.consts.contains_key(name).then_some(name))
     }
 
     fn import(&mut self, stmt: P<Node>) -> Result<(), CompileError> {
@@ -242,6 +335,11 @@ impl Scope {
         (callee.kind() == Kind::Identifier
             && self.imports.get(callee.text()) == Some(&Import::Marking))
         .then_some(call)
+    }
+
+    /// The module file, relative to the tool root.
+    pub(super) fn file(&self) -> &str {
+        &self.file
     }
 
     pub(super) fn origin_key(&self, binding: &str, member: &str) -> String {
@@ -451,6 +549,34 @@ impl Scope {
         }
         None
     }
+}
+
+/// Whether an import specifier names a sibling file (`./vault`, `../shared/types.ts`).
+pub(super) fn is_relative(specifier: &str) -> bool {
+    specifier.starts_with("./") || specifier.starts_with("../")
+}
+
+/// The virtual path a relative specifier names from the file at `from`; `.ts` is implied.
+pub(super) fn resolve(from: &str, specifier: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
+    parts.pop()?;
+    for segment in specifier.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    let mut path = format!("/{}", parts.join("/"));
+    if std::path::Path::new(&path)
+        .extension()
+        .is_none_or(|extension| extension != "ts")
+    {
+        path.push_str(".ts");
+    }
+    Some(path)
 }
 
 fn plain_member(prop: P<Node>) -> Result<(&'static str, P<Node>), CompileError> {

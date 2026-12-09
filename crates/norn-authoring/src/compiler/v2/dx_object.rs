@@ -25,8 +25,12 @@ use crate::compiler::types::CompileError;
 const NO_OVERLAP_MEMBERS: [&str; 5] = ["id", "on", "partitionBy", "start", "end"];
 
 /// The supertype `node` names: a `Norn.object` binding declared above.
-pub(super) fn parent(registry: &Registry, node: P<Node>) -> Result<ObjectDecl, CompileError> {
-    let name = object_ref(registry, node)?;
+pub(super) fn parent(
+    scope: &Scope,
+    registry: &Registry,
+    node: P<Node>,
+) -> Result<ObjectDecl, CompileError> {
+    let name = object_ref(scope, registry, node)?;
     registry.objects.get(&name.0).cloned().ok_or_else(|| {
         extends_error(
             node,
@@ -224,7 +228,7 @@ pub(super) fn no_overlap(
 ) -> Result<Declared, CompileError> {
     let record = scope.record(spec, &NO_OVERLAP_MEMBERS, &["id", "on", "start", "end"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(registry, record.require("on")?)?;
+    let object_type = object_ref(scope, registry, record.require("on")?)?;
     let decl = registry.objects.get(&object_type.0);
     let bound = |key: &str| -> Result<(PropertyId, CoreType), CompileError> {
         let node = record.require(key)?;

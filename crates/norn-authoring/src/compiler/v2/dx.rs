@@ -31,8 +31,10 @@ use super::{DefinitionKind, Payload};
 use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_MEMBERS: [&str; 4] = ["namespace", "version", "scope", "access"];
-const OBJECT_MEMBERS: [&str; 10] = [
+const OBJECT_MEMBERS: [&str; 12] = [
     "name",
+    "namingSeries",
+    "ownedRows",
     "extends",
     "unique",
     "implements",
@@ -53,6 +55,8 @@ const CATEGORIES: [&str; 7] = [
     "internal",
 ];
 const STATUS: &str = "status";
+/// The kernel scope dimensions a domain may require, in scope-key order.
+const SCOPE_DIMENSIONS: [&str; 5] = ["org", "tenant", "workspace", "environment", "business_unit"];
 
 /// Declarations visible to later builders of the same module.
 #[derive(Default)]
@@ -103,7 +107,7 @@ pub(super) fn lower(
             cores: Vec::new(),
         });
     }
-    let (domain, spec) = domain_args(registry, call)?;
+    let (domain, spec) = domain_args(scope, registry, call)?;
     match builder {
         Builder::Object => object(scope, registry, &domain, binding, spec),
         Builder::Refusal => {
@@ -134,7 +138,18 @@ pub(super) fn lower(
             let record =
                 scope.record(spec, &["id", "on", "invariant"], &["id", "on", "invariant"])?;
             let id = local_id(scope, &domain, record.require("id")?)?;
-            let on = object_ref(registry, record.require("on")?)?;
+            let on_node = record.require("on")?;
+            let on = object_ref(scope, registry, on_node)?;
+            if !registry.objects.contains_key(&on.0) {
+                return Err(CompileError::new(
+                    "NORN-V2-LAW",
+                    format!(
+                        "law {id} holds on {}, which no Norn.object of this module declares; the law would bind no rows",
+                        on.0
+                    ),
+                    on_node,
+                ));
+            }
             let invariant = record.require("invariant")?;
             let (payload, core) = row_rule(scope, registry, &id, &on, invariant)?;
             origins.spans.insert(
@@ -160,7 +175,11 @@ pub(super) fn lower(
     }
 }
 
-fn domain_args(registry: &Registry, call: P<Node>) -> Result<(DomainDecl, P<Node>), CompileError> {
+fn domain_args(
+    scope: &Scope,
+    registry: &Registry,
+    call: P<Node>,
+) -> Result<(DomainDecl, P<Node>), CompileError> {
     let [domain, spec] = call.as_call_expression().arguments().nodes() else {
         return Err(CompileError::new(
             "NORN-V2-DOMAIN",
@@ -170,8 +189,9 @@ fn domain_args(registry: &Registry, call: P<Node>) -> Result<(DomainDecl, P<Node
     };
     let name = Scope::unwrap(*domain);
     let decl = (name.kind() == Kind::Identifier)
-        .then(|| registry.domains.get(name.text()))
+        .then(|| scope.symbol(name.text()))
         .flatten()
+        .and_then(|key| registry.domains.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-DOMAIN",
@@ -221,10 +241,25 @@ fn domain(scope: &Scope, call: P<Node>) -> Result<DomainDecl, CompileError> {
             *node,
         ));
     }
+    let scope_node = record.require("scope")?;
+    let dimensions = names(scope, scope_node)?;
+    if let Some(unknown) = dimensions
+        .iter()
+        .find(|name| !SCOPE_DIMENSIONS.contains(&name.as_str()))
+    {
+        return Err(CompileError::new(
+            "NORN-V2-SCOPE",
+            format!(
+                "{unknown:?} is not a kernel scope dimension; a domain is scoped by {}, and a business partition such as a site or branch is business_unit",
+                SCOPE_DIMENSIONS.join(", ")
+            ),
+            scope_node,
+        ));
+    }
     Ok(DomainDecl {
         namespace: namespace.to_owned(),
         version: version.to_owned(),
-        scope: names(scope, record.require("scope")?)?,
+        scope: dimensions,
         access: access.to_owned(),
     })
 }
@@ -256,7 +291,7 @@ fn object(
         None => Vec::new(),
     };
     let parent = match record.get("extends") {
-        Some(node) => Some(super::dx_object::parent(registry, node)?),
+        Some(node) => Some(super::dx_object::parent(scope, registry, node)?),
         None => None,
     };
     let implements = match (record.get("implements"), &parent) {
@@ -276,9 +311,15 @@ fn object(
         invariants: Vec::new(),
         version: domain.version.clone(),
         scope: domain.scope.clone(),
+        naming_series: None,
+        owned_rows: BTreeMap::new(),
     };
     members(scope, registry, &mut decl, &record)?;
+    let rows = parent
+        .as_ref()
+        .map(|parent| (parent.naming_series.clone(), parent.owned_rows.clone()));
     let inherited = super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    super::dx_rows::object_rows(scope, registry, &mut decl, rows, &record)?;
     super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     let object_type = decl.name.clone();
     registry.objects.insert(type_name.clone(), decl);
@@ -425,7 +466,7 @@ fn link_spec(
             call,
         ));
     };
-    let target = object_ref(registry, *target)?;
+    let target = object_ref(scope, registry, *target)?;
     let card_name = scope.string(*card)?;
     let cardinality = cardinality(card_name).ok_or_else(|| {
         CompileError::new(
@@ -442,12 +483,15 @@ fn link_spec(
 
 /// The object type a binding identifier or a qualified type string names.
 pub(super) fn object_ref(
+    scope: &Scope,
     registry: &Registry,
     input: P<Node>,
 ) -> Result<ObjectTypeName, CompileError> {
     let node = Scope::unwrap(input);
     if node.kind() == Kind::Identifier
-        && let Some(name) = registry.object_bindings.get(node.text())
+        && let Some(name) = scope
+            .symbol(node.text())
+            .and_then(|key| registry.object_bindings.get(key))
     {
         return Ok(name.clone());
     }
@@ -607,7 +651,9 @@ pub(super) fn value_type(
     if node.kind() == Kind::PropertyAccessExpression {
         if let Some((root, segments)) = flatten(node)
             && let ["properties", property] = segments.as_slice()
-            && let Some(type_name) = registry.object_bindings.get(root.text())
+            && let Some(type_name) = scope
+                .symbol(root.text())
+                .and_then(|key| registry.object_bindings.get(key))
             && let Some(prop) = registry
                 .objects
                 .get(&type_name.0)
@@ -652,13 +698,14 @@ pub(super) fn row_rule(
     node: P<Node>,
 ) -> Result<(RulePayloadV3, CoreProgram), CompileError> {
     let row = lambda(scope, node)?;
-    if !is_member_id(row.param) || !is_zen_identifier(row.param) {
+    if !row.members.is_empty() || !is_member_id(row.param) || !is_zen_identifier(row.param) {
         return Err(name_error(row.node, row.param));
     }
     let aliases = BTreeMap::from([(row.param.to_owned(), object.clone())]);
     let inputs = BTreeMap::new();
     let env = Env {
         ctx: None,
+        members: &row.members,
         aliases: &aliases,
         locals: &row.locals,
         inputs: &inputs,

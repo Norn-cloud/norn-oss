@@ -16,7 +16,7 @@ use norn_ir::{ObjectTypeName, PropertyId, SliceDeclaration, SliceKey};
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::anf::{Core, Env, flatten};
+use super::anf::{Core, Env};
 use super::core_ty;
 use super::dx::{Registry, local_id, name_error, object_ref, rule_payload, value_type};
 use super::dx_effects::{ID_TYPE, Transfer, bound_target, is_ctx_member};
@@ -27,8 +27,9 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_dotted_id, is_member_id, is_zen_identifier};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 11] = [
+const ACTION_MEMBERS: [&str; 12] = [
     "id",
+    "ownedRows",
     "consumes",
     "pins",
     "produces",
@@ -104,7 +105,9 @@ pub(super) fn action(
     let moves =
         super::dx_effects::transfers(scope, registry, &bindings, decision.get("transfers"))?;
     let receipt = super::dx_effects::receipt(scope, registry, &record, &bindings)?;
-    let mut inputs = inputs(scope, registry, &record, &decide, &targets)?;
+    let mut rows = BTreeMap::new();
+    let owned_rows = super::dx_rows::action_rows(scope, registry, &record, &bindings, &mut rows)?;
+    let mut inputs = inputs(scope, registry, &record, &decide, &targets, rows)?;
     if let Some(receipt) = &receipt {
         let field = receipt.reference_field.clone();
         if inputs.get(&field).is_some_and(|ty| *ty != ID_TYPE) {
@@ -124,6 +127,7 @@ pub(super) fn action(
         .collect();
     let env = Env {
         ctx: Some(decide.param),
+        members: &decide.members,
         aliases: &readable,
         locals: &decide.locals,
         inputs: &params,
@@ -140,7 +144,7 @@ pub(super) fn action(
             }
         }
     }
-    let slice = slice(registry, &bindings, &read, spec)?;
+    let slice = slice(registry, &bindings, &read);
     let access = match record.get("access") {
         Some(node) => {
             let policy = scope.string(node)?;
@@ -176,6 +180,7 @@ pub(super) fn action(
         commands,
         timers,
         accept_receipt: receipt,
+        owned_rows,
     };
     Ok((action_id, decl, finished.cores))
 }
@@ -283,7 +288,7 @@ fn lower(
 ) -> Result<Lowered, CompileError> {
     let program =
         |rule_id: String, output: Option<CoreType>, at: P<Node>| -> Result<Pending, CompileError> {
-            let (core, ty) = Core::program(scope, env, at)?;
+            let (core, ty) = Core::program_expect(scope, env, at, output.as_ref())?;
             let output = fit(&ty, output, at)?;
             Ok(Pending {
                 rule_id,
@@ -397,23 +402,19 @@ fn lower_guards(
     program: impl Fn(String, Option<CoreType>, P<Node>) -> Result<Pending, CompileError>,
 ) -> Result<Lowered, CompileError> {
     let mut guards = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for refuse in refuses {
         let tail = refuse
             .code
             .rsplit_once('.')
             .map_or(refuse.code.as_str(), |(_, tail)| tail);
-        if !seen.insert(tail.to_owned()) {
-            return Err(CompileError::new(
-                "NORN-V2-NAME",
-                format!(
-                    "refusal {:?} is raised twice; join the conditions with E.or",
-                    refuse.code
-                ),
-                refuse.when,
-            ));
-        }
-        let rule_id = format!("{action_id}.refuse.{tail}");
+        let count = seen.entry(tail.to_owned()).or_default();
+        *count = count.saturating_add(1);
+        let rule_id = if *count == 1 {
+            format!("{action_id}.refuse.{tail}")
+        } else {
+            format!("{action_id}.refuse.{tail}_{count}")
+        };
         let mut fields = Vec::new();
         for (field, ty, node) in refuse.payload {
             let pending = program(format!("{rule_id}.{field}"), Some(ty), node)?;
@@ -447,7 +448,7 @@ fn bindings(
             if !is_member_id(name) || is_ctx_member(name) || !names.insert(name) {
                 return Err(name_error(prop, name));
             }
-            let object_type = object_ref(registry, value)?;
+            let object_type = object_ref(scope, registry, value)?;
             if mode == BindingMode::Consume
                 && registry
                     .objects
@@ -534,7 +535,7 @@ fn targets(
                     ),
                 ));
             }
-            match bound_target(decide.param, bindings, expr) {
+            match bound_target(decide, bindings, expr) {
                 Some(other) if other.object_type == link.target => bound.push(LinkWriteDecl {
                     alias: name.to_owned(),
                     object_type: resource.object_type.clone(),
@@ -572,19 +573,21 @@ fn inputs(
     record: &Record,
     decide: &Lambda,
     targets: &[Target],
+    mut schema: BTreeMap<String, CoreType>,
 ) -> Result<BTreeMap<String, CoreType>, CompileError> {
-    let mut schema = BTreeMap::new();
     if let Some(node) = record.get("input") {
         for (name, value, prop) in scope.entries(node)? {
-            if !is_zen_identifier(name) {
+            if !is_zen_identifier(name)
+                || schema
+                    .insert(name.to_owned(), value_type(scope, registry, value)?)
+                    .is_some()
+            {
                 return Err(name_error(prop, name));
             }
-            schema.insert(name.to_owned(), value_type(scope, registry, value)?);
         }
     }
     for target in targets {
-        if let Some((root, segments)) = flatten(target.value)
-            && root.text() == decide.param
+        if let Some(segments) = decide.ctx_path(target.value)
             && let ["input", name] = segments.as_slice()
         {
             schema
@@ -637,7 +640,7 @@ fn refuses(
                 ));
             }
         };
-        let decl = refusal_decl(registry, refusal)?;
+        let decl = refusal_decl(scope, registry, refusal)?;
         let mut given: BTreeMap<&str, P<Node>> = BTreeMap::new();
         if let Some(payload) = payload {
             for (field, value, prop) in scope.entries(payload)? {
@@ -667,11 +670,16 @@ fn refuses(
     Ok(out)
 }
 
-fn refusal_decl(registry: &Registry, input: P<Node>) -> Result<&RefusalDecl, CompileError> {
+fn refusal_decl<'r>(
+    scope: &Scope,
+    registry: &'r Registry,
+    input: P<Node>,
+) -> Result<&'r RefusalDecl, CompileError> {
     let node = Scope::unwrap(input);
     (node.kind() == Kind::Identifier)
-        .then(|| registry.refusals.get(node.text()))
+        .then(|| scope.symbol(node.text()))
         .flatten()
+        .and_then(|key| registry.refusals.get(key))
         .ok_or_else(|| {
             CompileError::new(
                 "NORN-V2-NAME",
@@ -700,7 +708,7 @@ fn refusal_codes(
     let mut declared = Vec::new();
     let mut listed = BTreeSet::new();
     for item in scope.list(node)? {
-        let code = refusal_decl(registry, item)?.code.clone();
+        let code = refusal_decl(scope, registry, item)?.code.clone();
         if !listed.insert(code.clone()) {
             return Err(name_error(item, &code));
         }
@@ -750,8 +758,7 @@ fn slice(
     registry: &Registry,
     bindings: &[ResourceBinding],
     read: &BTreeSet<String>,
-    at: P<Node>,
-) -> Result<Vec<SliceDeclaration>, CompileError> {
+) -> Vec<SliceDeclaration> {
     let trigger = bindings
         .iter()
         .find(|resource| resource.mode == BindingMode::Consume)
@@ -761,16 +768,23 @@ fn slice(
                 .find(|resource| resource.mode == BindingMode::Pin)
         });
     let Some(trigger) = trigger else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     let trigger_decl = registry.objects.get(&trigger.object_type.0);
-    let links: BTreeMap<&ObjectTypeName, &String> =
-        trigger_decl.map_or_else(BTreeMap::new, |decl| {
-            decl.links
-                .iter()
-                .map(|(id, link)| (&link.target, id))
-                .collect()
-        });
+    let mut links: BTreeMap<&ObjectTypeName, Vec<&String>> = BTreeMap::new();
+    for (id, link) in trigger_decl.into_iter().flat_map(|decl| &decl.links) {
+        links.entry(&link.target).or_default().push(id);
+    }
+    let readable: BTreeMap<&str, &ObjectTypeName> = bindings
+        .iter()
+        .filter(|resource| resource.mode != BindingMode::Produce)
+        .map(|resource| (resource.name.as_str(), &resource.object_type))
+        .collect();
+    let mut peers: BTreeMap<&ObjectTypeName, usize> = BTreeMap::new();
+    for object_type in read.iter().filter_map(|name| readable.get(name.as_str())) {
+        let count = peers.entry(object_type).or_default();
+        *count = count.saturating_add(1);
+    }
     let mut out = vec![SliceDeclaration {
         name: trigger.name.clone(),
         object_type: trigger.object_type.clone(),
@@ -792,25 +806,25 @@ fn slice(
             .and_then(|decl| decl.links.get_key_value(&resource.name))
             .filter(|(_, link)| link.target == resource.object_type)
             .map(|(id, _)| id);
-        let Some(link) = named.or_else(|| links.get(&resource.object_type).copied()) else {
-            return Err(CompileError::new(
-                "NORN-V2-SLICE",
-                format!(
-                    "cannot derive how to load {}: {} has no link to {}; read it as ctx.{}.<link>.<property>",
-                    resource.name, trigger.object_type.0, resource.object_type.0, trigger.name
-                ),
-                at,
-            ));
+        let unambiguous = resource.object_type != trigger.object_type
+            && peers.get(&resource.object_type) == Some(&1);
+        let by_type = links
+            .get(&resource.object_type)
+            .filter(|ids| unambiguous && ids.len() == 1)
+            .and_then(|ids| ids.first().copied());
+        let key = match named.or(by_type) {
+            Some(link) => SliceKey::Link {
+                from: trigger.name.clone(),
+                link: link.clone(),
+            },
+            None => SliceKey::TriggerObject,
         };
         out.push(SliceDeclaration {
             name: resource.name.clone(),
             object_type: resource.object_type.clone(),
-            key: SliceKey::Link {
-                from: trigger.name.clone(),
-                link: link.clone(),
-            },
+            key,
             optional: false,
         });
     }
-    Ok(out)
+    out
 }

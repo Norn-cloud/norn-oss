@@ -7,7 +7,9 @@
 //! lower to the same operations as their `E.*` spellings.
 //!
 //! Bare string literals are enum constants (`E.text` spells text), so a
-//! lifecycle state or a band label compares and stores as its enum.
+//! lifecycle state or a band label compares and stores as its enum; a bare
+//! literal compared with or stored as text is text, and `null` takes the
+//! option type it is compared with or stored as.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +33,8 @@ use crate::compiler::types::{CompileError, is_string_literal_like};
 
 #[path = "anf_ext.rs"]
 mod ext;
+#[path = "anf_lit.rs"]
+mod lit;
 
 const MAX_DEPTH: usize = 64;
 
@@ -38,6 +42,8 @@ const MAX_DEPTH: usize = 64;
 pub(super) struct Env<'a> {
     /// The action context parameter (`ctx.input.<name>`, `ctx.<binding>.<path>`).
     pub(super) ctx: Option<&'static str>,
+    /// Destructured context names: local name to `ctx` member.
+    pub(super) members: &'a BTreeMap<&'static str, &'static str>,
     /// Readable aliases (read bindings, or the row parameter) and their types.
     pub(super) aliases: &'a BTreeMap<String, ObjectTypeName>,
     /// Block-local `const` bindings of the lambda.
@@ -144,9 +150,17 @@ impl<'a> Core<'a> {
         {
             return self.local(unwrapped, init, next);
         }
+        if unwrapped.kind() == Kind::Identifier
+            && let Some(segments) = self.ctx_segments(unwrapped)
+        {
+            return self.ctx_read(&segments, unwrapped);
+        }
         let env = self.env;
         if unwrapped.kind() == Kind::Identifier
-            && let Some(setting) = env.settings.get(unwrapped.text())
+            && let Some(setting) = self
+                .scope
+                .symbol(unwrapped.text())
+                .and_then(|key| env.settings.get(key))
         {
             let value = setting.value.clone().ok_or_else(|| {
                 CompileError::new(
@@ -182,6 +196,9 @@ impl<'a> Core<'a> {
         if node.kind() == Kind::TrueKeyword || node.kind() == Kind::FalseKeyword {
             let value = self.scope.boolean(node)?;
             return self.bind(CoreType::Bool, constant(Literal::Bool(value)), node);
+        }
+        if node.kind() == Kind::NullKeyword {
+            return self.bind(lit::untyped_none(), constant(Literal::None), node);
         }
         if node.kind() == Kind::BinaryExpression {
             return self.native_binary(node, next);
@@ -273,26 +290,8 @@ impl<'a> Core<'a> {
         if let Some(param) = self.fold_param(root_name) {
             return self.fields(param, &segments, node);
         }
-        if Some(root_name) == self.env.ctx {
-            if let Some(name) = super::dx_effects::system_param(&segments) {
-                return self.input(name, node);
-            }
-            return match segments.as_slice() {
-                ["input", name] if name.starts_with(super::dx_effects::RESERVED) => {
-                    Err(CompileError::new(
-                        "NORN-V2-INPUT",
-                        format!("input {name:?} uses the reserved __norn_ prefix"),
-                        node,
-                    ))
-                }
-                ["input", name] => self.input(name, node),
-                [alias, rest @ ..] if *alias != "input" => self.read(alias, rest, node, false),
-                [..] => Err(CompileError::new(
-                    "NORN-V2-LAMBDA",
-                    "read an input as ctx.input.<name> and state as ctx.<binding>.<property>",
-                    node,
-                )),
-            };
+        if let Some(segments) = self.ctx_segments(node) {
+            return self.ctx_read(&segments, node);
         }
         if self.env.aliases.contains_key(root_name) {
             return self.read(root_name, &segments, node, false);
@@ -302,6 +301,35 @@ impl<'a> Core<'a> {
             format!("{root_name:?} is not the lambda parameter or a local const"),
             root,
         ))
+    }
+
+    /// The `ctx`-relative members `node` reads, if it is a context path.
+    fn ctx_segments(&self, node: P<Node>) -> Option<Vec<&'static str>> {
+        let param = self.env.ctx?;
+        super::lambda::ctx_path(param, self.env.members, node)
+    }
+
+    /// `ctx.input.<name>`, a reserved runtime parameter, or `ctx.<binding>.<path>`.
+    fn ctx_read(&mut self, segments: &[&str], node: P<Node>) -> Result<Lowered, CompileError> {
+        if let Some(name) = super::dx_effects::system_param(segments) {
+            return self.input(name, node);
+        }
+        match segments {
+            ["input", name] if name.starts_with(super::dx_effects::RESERVED) => {
+                Err(CompileError::new(
+                    "NORN-V2-INPUT",
+                    format!("input {name:?} uses the reserved __norn_ prefix"),
+                    node,
+                ))
+            }
+            ["input", name] => self.input(name, node),
+            [alias, rest @ ..] if *alias != "input" => self.read(alias, rest, node, false),
+            [..] => Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                "read an input as ctx.input.<name> and state as ctx.<binding>.<property>",
+                node,
+            )),
+        }
     }
 
     fn input(&mut self, name: &str, at: P<Node>) -> Result<Lowered, CompileError> {
@@ -425,6 +453,7 @@ impl<'a> Core<'a> {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
             ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
+            ("orElse", [value, fallback]) => self.or_else(*value, *fallback, call, depth),
             ("div", [_, _]) => Err(CompileError::new(
                 "NORN-V2-ROUNDING",
                 "a division states its result: E.div(num, den, { scale, rounding })",
@@ -445,10 +474,13 @@ impl<'a> Core<'a> {
     fn native_binary(&mut self, node: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
         let binary = node.as_binary_expression();
         let operator = binary.operator_token().kind();
+        if operator == Kind::QuestionQuestionToken {
+            return self.or_else(binary.left(), binary.right(), node, depth);
+        }
         let Some(&(_, fun)) = NATIVE_BINARY.iter().find(|(kind, _)| *kind == operator) else {
             return Err(CompileError::new(
                 "NORN-V2-LAMBDA",
-                "native operators are + - * === !== < <= > >= && ||; divide with E.div and compare with === or !==",
+                "native operators are + - * === !== < <= > >= && || ??; divide with E.div and compare with === or !==",
                 node,
             ));
         };
@@ -481,10 +513,12 @@ impl<'a> Core<'a> {
         at: P<Node>,
         depth: usize,
     ) -> Result<Lowered, CompileError> {
-        let (cond, _) = self.lower(cond, depth)?;
-        let (then, then_ty) = self.block(then, depth)?;
-        let (otherwise, else_ty) = self.block(otherwise, depth)?;
-        let ty = core_ty::join(&then_ty, &else_ty).ok_or_else(|| ill_typed(at, "a conditional"))?;
+        let (cond, cond_ty) = self.lower(cond, depth)?;
+        lit::boolean(&cond_ty, at)?;
+        let (mut then, then_ty) = self.block(then, depth)?;
+        let (mut otherwise, else_ty) = self.block(otherwise, depth)?;
+        let ty = lit::join_branches((&mut then, then_ty), (&mut otherwise, else_ty))
+            .ok_or_else(|| ill_typed(at, "a conditional"))?;
         self.bind(
             ty,
             Op::If {
@@ -572,6 +606,7 @@ impl<'a> Core<'a> {
         depth: usize,
     ) -> Result<Lowered, CompileError> {
         let (value, ty) = self.lower(arg, depth)?;
+        lit::unary_operand(fun, &ty, at)?;
         let out = match fun {
             UnOp::Not | UnOp::IsSome => Some(CoreType::Bool),
             UnOp::Neg | UnOp::Abs => core_ty::widen(&ty),
@@ -600,10 +635,11 @@ impl<'a> Core<'a> {
     fn combine(
         &mut self,
         fun: BinOp,
-        (lhs, lhs_ty): Lowered,
-        (rhs, rhs_ty): Lowered,
+        lhs: Lowered,
+        rhs: Lowered,
         at: P<Node>,
     ) -> Result<Lowered, CompileError> {
+        let ((lhs, lhs_ty), (rhs, rhs_ty)) = self.operands(fun, lhs, rhs, at)?;
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),

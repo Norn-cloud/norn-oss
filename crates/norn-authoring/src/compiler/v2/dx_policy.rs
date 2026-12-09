@@ -262,7 +262,7 @@ fn ledger(
 ) -> Result<(LedgerDecl, Option<(String, CoreProgram)>), CompileError> {
     let record = scope.record(spec, &LEDGER_MEMBERS, &["id", "on", "quantity"])?;
     let id = local_id(scope, domain, record.require("id")?)?;
-    let object_type = object_ref(registry, record.require("on")?)?;
+    let object_type = object_ref(scope, registry, record.require("on")?)?;
     let quantity_node = record.require("quantity")?;
     let quantity = scope.string(quantity_node)?;
     let ty = registry
@@ -441,7 +441,9 @@ pub(super) fn action_ref(
 ) -> Result<String, CompileError> {
     let node = Scope::unwrap(input);
     if node.kind() == Kind::Identifier
-        && let Some(id) = registry.actions.get(node.text())
+        && let Some(id) = scope
+            .symbol(node.text())
+            .and_then(|key| registry.actions.get(key))
     {
         return Ok(id.clone());
     }

@@ -19,7 +19,6 @@ use norn_ir::{ObjectTypeName, PropertyId};
 use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::anf::flatten;
 use super::dx::Registry;
 use super::dx_policy::action_ref;
 use super::lambda::Lambda;
@@ -61,37 +60,25 @@ fn system_type(name: &str) -> CoreType {
 
 /// Every reserved parameter `decide` reads.
 pub(super) fn system_params(decide: &Lambda) -> BTreeMap<String, CoreType> {
-    let mut out = BTreeMap::new();
-    let mut pending = vec![decide.node];
-    while let Some(node) = pending.pop() {
-        if node.kind() == Kind::PropertyAccessExpression
-            && let Some((root, segments)) = flatten(node)
-            && root.text() == decide.param
-            && let Some(name) = system_param(&segments)
-        {
-            out.insert(name.to_owned(), system_type(name));
-        }
-        node.for_each_child(&mut |child| {
-            pending.push(child);
-            false
-        });
-    }
-    out
+    decide
+        .ctx_paths()
+        .into_iter()
+        .filter_map(|(segments, _)| system_param(&segments))
+        .map(|name| (name.to_owned(), system_type(name)))
+        .collect()
 }
 
 /// The binding a link value names (`ctx.<binding>`), if it names one.
 pub(super) fn bound_target<'b>(
-    decide_param: &str,
+    decide: &Lambda,
     bindings: &'b [ResourceBinding],
     value: P<Node>,
 ) -> Option<&'b ResourceBinding> {
-    let (root, segments) = flatten(value)?;
+    let segments = decide.ctx_path(value)?;
     let [name] = segments.as_slice() else {
         return None;
     };
-    (root.text() == decide_param)
-        .then(|| bindings.iter().find(|binding| binding.name == *name))
-        .flatten()
+    bindings.iter().find(|binding| binding.name == *name)
 }
 
 /// One `{ ledger, from, to, amount }` of `transfers`.
@@ -174,7 +161,9 @@ fn ledger<'r>(
 ) -> Result<&'r LedgerDecl, CompileError> {
     let node = Scope::unwrap(input);
     let found = if node.kind() == Kind::Identifier {
-        registry.ledgers.get(node.text())
+        scope
+            .symbol(node.text())
+            .and_then(|key| registry.ledgers.get(key))
     } else {
         let id = scope.string(node)?;
         registry.ledgers.values().find(|ledger| ledger.id == id)

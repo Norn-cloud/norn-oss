@@ -48,8 +48,28 @@ export interface DomainDef<NS extends string = string> {
   readonly kind: "domain"
   readonly namespace: NS
   readonly version: SemVer
-  readonly scope: readonly [string, ...string[]]
+  readonly scope: readonly [ScopeDimension, ...ScopeDimension[]]
   readonly access: QualifiedId
+}
+
+/** A tenant scope dimension every commit of a domain is bound to. */
+export type ScopeDimension = "org" | "tenant" | "workspace" | "environment" | "business_unit"
+
+/** `namingSeries`: a generated business number, `prefix` then a yearly or monthly part then a `pad`-digit counter. */
+export interface NamingSeries {
+  readonly prefix: string
+  readonly pad?: number
+  readonly reset?: "none" | "yearly" | "monthly"
+  readonly property?: string
+}
+
+/** One `ownedRows` collection: ordered child rows that live and die with the parent. */
+export interface OwnedRows<Child extends ObjectDef = ObjectDef> {
+  readonly of: Child
+  readonly max?: number
+  readonly rowId?: string
+  readonly order?: string
+  readonly cascade?: boolean
 }
 
 /** A lifecycle the object's `status` moves through. */
@@ -75,6 +95,8 @@ export interface ObjectDef<
   readonly markings: ReadonlyArray<string>
   readonly extends: ObjectDef | null
   readonly unique: ReadonlyArray<ReadonlyArray<string>>
+  readonly namingSeries: NamingSeries | null
+  readonly ownedRows: Readonly<Record<string, OwnedRows>>
 }
 
 type BaseProps<B> = B extends ObjectDef<string, infer Props> ? Props : NoSpecs
@@ -202,7 +224,11 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
   readonly timers: ReadonlyArray<Timer>
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
+  readonly ownedRows: RowWrites<C & Pi & Pr>
 }
+
+/** `ownedRows` of an action: per binding, each owned collection replaced by the row list in the named input. */
+export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
 
 /** `Norn.law(domain, ...)`: a universal law over every row of one object type. */
 export interface DomainLaw<Id extends string = string, D = unknown> {
@@ -327,6 +353,8 @@ export const Define = {
       readonly lifecycle?: Lifecycle<State>
       readonly markings?: ReadonlyArray<string>
       readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
+      readonly namingSeries?: NamingSeries
+      readonly ownedRows?: Readonly<Record<string, OwnedRows>>
       readonly invariants?: Readonly<
         Record<
           string,
@@ -345,6 +373,8 @@ export const Define = {
     markings: [...(spec.extends?.markings ?? []), ...(spec.markings ?? [])],
     extends: spec.extends ?? null,
     unique: spec.unique ?? [],
+    namingSeries: spec.namingSeries ?? spec.extends?.namingSeries ?? null,
+    ownedRows: { ...spec.extends?.ownedRows, ...spec.ownedRows },
   }),
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
     domain: DomainDef<NS>,
@@ -376,6 +406,7 @@ export const Define = {
       readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
       readonly timers?: ReadonlyArray<Timer>
       readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
+      readonly ownedRows?: RowWrites<C & Pi & Pr>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
     kind: "action",
@@ -390,6 +421,7 @@ export const Define = {
     commands: spec.commands ?? [],
     timers: spec.timers ?? [],
     acceptReceipt: spec.acceptReceipt ?? null,
+    ownedRows: spec.ownedRows ?? {},
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,

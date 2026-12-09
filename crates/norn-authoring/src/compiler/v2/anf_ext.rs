@@ -78,6 +78,7 @@ impl<'a> Core<'a> {
         let env = self.env;
         for name in step.params {
             if Some(name) == env.ctx
+                || env.members.contains_key(name)
                 || env.aliases.contains_key(name)
                 || env.locals.contains_key(name)
                 || self.fold_param(name).is_some()

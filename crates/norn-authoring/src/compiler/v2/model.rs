@@ -104,6 +104,59 @@ pub struct ObjectDecl {
     pub version: String,
     /// The domain's tenant scope.
     pub scope: Vec<String>,
+    /// The business-number series generating one text property of new rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming_series: Option<NamingSeriesDecl>,
+    /// Owned child row collections, by link id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub owned_rows: BTreeMap<String, OwnedRowsDecl>,
+}
+
+/// `namingSeries` of `Norn.object`: `prefix`, an optional date part, and a
+/// zero-padded counter, generated into `property` inside the create commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamingSeriesDecl {
+    /// The generated text property, the type's naming key.
+    pub property: PropertyId,
+    /// The literal text every number starts with.
+    pub prefix: String,
+    /// Counter digits, zero-padded.
+    pub pad: u8,
+    /// When the counter restarts: `none`, `yearly` or `monthly`.
+    pub reset: String,
+}
+
+/// One `ownedRows` collection of `Norn.object`: ordered child rows that live
+/// and die inside the parent's write boundary, held through a many/from-one link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedRowsDecl {
+    /// The child object type.
+    pub child_type: ObjectTypeName,
+    /// The child's text property equal to its row key.
+    pub row_id: PropertyId,
+    /// The child's integer property holding dense 1-based row order.
+    pub order: PropertyId,
+    /// The most live rows one parent holds (at most 100).
+    pub max_rows: u32,
+    /// Whether deleting the parent deletes its rows.
+    pub cascade: bool,
+}
+
+/// One `ownedRows` entry of `Norn.action`: the rows of `binding.collection`
+/// are replaced by the list in input field `input`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedRowsWriteDecl {
+    /// The parent binding.
+    pub binding: String,
+    /// The owned collection of the parent's type.
+    pub collection: String,
+    /// The child object type.
+    pub child_type: ObjectTypeName,
+    /// The input field carrying the rows, in order.
+    pub input: String,
 }
 
 /// `Norn.refusal`: a structured `norn/refusal@2` refusal an action may raise.
@@ -189,6 +242,9 @@ pub struct ActionDecl {
     /// The host-authenticated Function receipt the action accepts, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_receipt: Option<ReceiptDecl>,
+    /// Owned row collections the call replaces from list inputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_rows: Vec<OwnedRowsWriteDecl>,
 }
 
 /// One link `decide` re-points: to another binding, or to the id a rule computes.
