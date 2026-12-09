@@ -399,8 +399,8 @@ fn access(
             grants.insert(role.to_owned(), actions);
         }
     }
-    let reveal = role_markings(scope, record.get("reveal").copied())?;
-    let declassify = role_markings(scope, record.get("declassify").copied())?;
+    let reveal = role_markings(scope, record.get("reveal"))?;
+    let declassify = role_markings(scope, record.get("declassify"))?;
     let abac = match record.get("abac") {
         Some(node) => Some(super::dx_abac::abac(scope, registry, node)?),
         None => None,
@@ -431,7 +431,7 @@ fn access(
 fn role_markings(
     scope: &Scope,
     node: Option<P<Node>>,
-) -> Result<BTreeMap<String, Vec<MarkingId>>, CompileError> {
+) -> Result<BTreeMap<String, Vec<norn_ir::MarkingId>>, CompileError> {
     let mut out = BTreeMap::new();
     let Some(node) = node else {
         return Ok(out);

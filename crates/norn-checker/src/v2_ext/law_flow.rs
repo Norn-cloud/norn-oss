@@ -101,7 +101,7 @@ impl Bindings {
             a == b
                 || (produced.get(a) == Some(&false)
                     && produced.get(b) == Some(&false)
-                    && groups.get(a).is_some()
+                    && groups.contains_key(a)
                     && groups.get(a) == groups.get(b))
         };
         let mut explicit: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
@@ -155,7 +155,7 @@ impl Bindings {
         a == b
             || (self.produced.get(a) == Some(&false)
                 && self.produced.get(b) == Some(&false)
-                && self.groups.get(a).is_some()
+                && self.groups.contains_key(a)
                 && self.groups.get(a) == self.groups.get(b))
     }
 

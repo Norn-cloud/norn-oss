@@ -138,14 +138,14 @@ pub fn extract_marking_rules(
             continue;
         }
         let policy_id = artifact.artifact_id.as_str();
-        let reveal_rules = decode_policy_reveal_rules(artifact)
-            .map_err(|error| (policy_id, error))?;
+        let reveal_rules =
+            decode_policy_reveal_rules(artifact).map_err(|error| (policy_id, error))?;
         rules.extend(reveal_rules.into_iter().map(|mut rule| {
             rule.rule_id = format!("reveal.{}", rule.rule_id);
             (policy_id, rule)
         }));
-        let declassify_rules = decode_policy_declassify_rules(artifact)
-            .map_err(|error| (policy_id, error))?;
+        let declassify_rules =
+            decode_policy_declassify_rules(artifact).map_err(|error| (policy_id, error))?;
         rules.extend(declassify_rules.into_iter().map(|mut rule| {
             rule.rule_id = format!("declassify.{}", rule.rule_id);
             (policy_id, rule)

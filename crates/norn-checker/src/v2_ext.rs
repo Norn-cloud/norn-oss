@@ -411,7 +411,9 @@ impl World {
             ledger: ledgered.then_some(action_id),
             access,
             scope: &scope,
-            grants: access.and_then(|id| self.declassifies.get(id)).unwrap_or(&none),
+            grants: access
+                .and_then(|id| self.declassifies.get(id))
+                .unwrap_or(&none),
         };
         let aliases = aliases(action);
         let core_env = CoreEnv {
