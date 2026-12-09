@@ -55,11 +55,8 @@ impl Authorizer for Grants {
                     ReadCapability::Sources => false,
                 }
             };
-        if allowed {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        if allowed { Ok(()) } else { deny() }
     }
 }
 
@@ -83,18 +80,10 @@ fn host(rows: &[(&str, String)], grants: Grants) -> DevHost<NativeEngine> {
         })
         .collect();
     let key = physical().key();
-    let retained = crate::cell_fixture::retained(
-        serde_json::to_string(&artifacts).unwrap(),
-        "synthetic-catalog-counts",
-        CLOCK,
-    );
-    let mut store = CellStore::provision_definitions(
-        NativeEngine::open_in_memory().unwrap(),
-        model,
-        &retained,
-        &key,
-    )
-    .unwrap();
+    let set = serde_json::to_string(&artifacts).unwrap();
+    let retained = crate::cell_fixture::retained(set, "synthetic-catalog-counts", CLOCK);
+    let engine = NativeEngine::open_in_memory().unwrap();
+    let mut store = CellStore::provision_definitions(engine, model, &retained, &key).unwrap();
     if !rows.is_empty() {
         let writes = rows
             .iter()

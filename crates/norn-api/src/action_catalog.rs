@@ -17,6 +17,13 @@
 //! (`GET /v1/objects/{type}/{id}`), so an object the reader cannot see is
 //! refused exactly as that read is, and its state is never disclosed. Guards
 //! are not evaluated here: the call decides them.
+//!
+//! ACTION-CATALOG-V2-1: an `@norn/authoring/v2` action declares no effect
+//! program; its `norn.v2/1.0.0` contract does. It is listed as an
+//! `upsert_input_object` of its trigger binding (the first binding it does
+//! not produce), named by `ids.<binding>`; every other binding the caller
+//! names (one not derived through a declared link) is an input link of its
+//! object type, and its input schema is the admitted `{ ids, input }` one.
 use crate::{
     actions::{ActionQuery, action_denied},
     authz::{AccessRequest, Operation},
@@ -25,7 +32,8 @@ use crate::{
 };
 use http::StatusCode;
 use norn_cell::engine::SqlEngine;
-use norn_ir::{ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope};
+use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
+use norn_ir::{ActionEffectProgram, ActionRoot, ActionUiEffect, ArtifactEnvelope, SliceKey};
 use serde::{Deserialize, Serialize};
 use utoipa::openapi::schema::Object;
 use utoipa::{IntoParams, ToSchema};
@@ -286,16 +294,97 @@ fn existing_targets(action: &ActionRoot) -> Vec<NornActionInputLink> {
         .collect()
 }
 
+/// The `norn.v2/1.0.0` declaration of a v2 action: its contract bindings and
+/// the slice entries that derive a binding through a link.
+#[derive(Deserialize)]
+struct V2Extension {
+    action: V2Declaration,
+}
+
+#[derive(Deserialize)]
+struct V2Declaration {
+    contract: ActionContractV2,
+    #[serde(default)]
+    slice: Vec<norn_ir::SliceDeclaration>,
+}
+
+/// A v2 action's target: its trigger binding, and every other binding the
+/// caller names as an existing record. `None` for an action without a v2
+/// declaration or one that binds nothing.
+fn v2_target(action: &ActionRoot) -> Option<(ResourceBinding, Vec<NornActionInputLink>)> {
+    if action.effect_program.is_some() || action.synchronous_rule.is_some() {
+        return None;
+    }
+    let ext = action.extensions.as_ref()?.get(V2_EXTENSION)?;
+    let decl: V2Extension = serde_json::to_value(ext)
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())?;
+    let bindings = decl.action.contract.bindings;
+    let trigger = bindings
+        .iter()
+        .find(|binding| binding.mode != BindingMode::Produce)
+        .or_else(|| bindings.first())?
+        .clone();
+    let derived = |name: &str| {
+        decl.action
+            .slice
+            .iter()
+            .any(|entry| entry.name == name && matches!(entry.key, SliceKey::Link { .. }))
+    };
+    let links = bindings
+        .iter()
+        .filter(|binding| {
+            binding.name != trigger.name
+                && binding.mode != BindingMode::Produce
+                && !derived(&binding.name)
+        })
+        .map(|binding| NornActionInputLink {
+            field: format!("ids.{}", binding.name),
+            object_kind: binding.object_type.as_str().to_owned(),
+        })
+        .collect();
+    Some((trigger, links))
+}
+
+const V2_EXTENSION: &str = norn_kernel::action_commit::v2_exec::V2_EXTENSION;
+
+/// The object type an action's effect targets, v1 or v2.
+fn target_kind(action: &ActionRoot) -> Option<String> {
+    match &action.effect_program {
+        Some(program) => Some(program.target().object_kind.to_owned()),
+        None => v2_target(action).map(|(trigger, _)| trigger.object_type.as_str().to_owned()),
+    }
+}
+
 fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
-    let Some(program) = &action.effect_program else {
-        return Ok(None);
+    let (effect, object_kind, object_id_field, input_links) = if let Some(program) =
+        &action.effect_program
+    {
+        let effect = match program {
+            ActionEffectProgram::UpsertInputObject { .. } => NornActionEffect::UpsertInputObject,
+            ActionEffectProgram::FireTransition { .. } => NornActionEffect::FireTransition,
+            ActionEffectProgram::MutateParentWithRows { .. } => {
+                NornActionEffect::MutateParentWithRows
+            }
+        };
+        let target = program.target();
+        (
+            effect,
+            target.object_kind.to_owned(),
+            target.object_id_field.to_owned(),
+            existing_targets(action),
+        )
+    } else {
+        let Some((trigger, links)) = v2_target(action) else {
+            return Ok(None);
+        };
+        (
+            NornActionEffect::UpsertInputObject,
+            trigger.object_type.as_str().to_owned(),
+            format!("ids.{}", trigger.name),
+            links,
+        )
     };
-    let effect = match program {
-        ActionEffectProgram::UpsertInputObject { .. } => NornActionEffect::UpsertInputObject,
-        ActionEffectProgram::FireTransition { .. } => NornActionEffect::FireTransition,
-        ActionEffectProgram::MutateParentWithRows { .. } => NornActionEffect::MutateParentWithRows,
-    };
-    let target = program.target();
     let effects = action.effective_ui_effects();
     Ok(Some(NornActionSummary {
         action_id: action.action_id.clone(),
@@ -304,11 +393,11 @@ fn summary(action: &ActionRoot) -> Result<Option<NornActionSummary>, Refusal> {
             .clone()
             .unwrap_or_else(|| action.action_id.clone()),
         description: action.description.clone(),
-        object_kind: target.object_kind.to_owned(),
+        object_kind,
         effect,
-        object_id_field: target.object_id_field.to_owned(),
+        object_id_field,
         input_schema: caller_input_schema(action)?,
-        input_links: existing_targets(action),
+        input_links,
         to_state: None,
         interval: action.interval.as_ref().map(|interval| NornActionInterval {
             start: NornActionIntervalBound {
@@ -389,13 +478,13 @@ pub fn list_actions_on<E: SqlEngine>(
     )?;
     let mut matched = Vec::new();
     for (_, action) in &callable.actions {
-        let Some(program) = &action.effect_program else {
+        let Some(kind) = target_kind(action) else {
             continue;
         };
         if query
             .object_kind
             .as_deref()
-            .is_some_and(|kind| kind != program.target().object_kind)
+            .is_some_and(|wanted| wanted != kind)
         {
             continue;
         }

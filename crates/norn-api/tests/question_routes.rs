@@ -112,11 +112,8 @@ impl Authorizer for Policy {
             }
             ReadCapability::Sources => a == "auditor",
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(Refusal::invalid("private policy diagnostic"))
-        }
+        let deny = || Err(Refusal::invalid("private policy diagnostic"));
+        if ok { Ok(()) } else { deny() }
     }
     fn read_unconditional(&self, r: &ReadRequest<'_>) -> bool {
         self.read(r).is_ok() && r.access.principal().subject_id == "auditor"

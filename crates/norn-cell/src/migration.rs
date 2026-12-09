@@ -7,6 +7,7 @@ mod column_defaults;
 mod identity_indexes;
 pub(crate) mod path_equations;
 mod reparent;
+mod v2_laws;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write as _;
@@ -268,6 +269,14 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     )?;
     let law_checked = if retained.is_none() && run_law_check {
         path_equations::validate_candidate_path_equations(engine, previous, candidate, false)?;
+        let sets = (previous_canonical_set, candidate_canonical_set);
+        let v2 = v2_laws::validate_candidate_v2_laws(
+            engine,
+            previous,
+            candidate,
+            sets,
+            &candidate_catalog,
+        )?;
         validate_candidate_laws(
             engine,
             previous,
@@ -276,6 +285,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             &candidate_catalog,
             false,
         )?
+        .saturating_add(v2)
     } else {
         0
     };

@@ -114,18 +114,9 @@ fn fixture(
         for ((id, lb), m) in pairs.into_iter().zip(msk) {
             marks.push(json!({"id":id,"label":lb,"severity":"high","category":id,"mask":m}));
         }
-        let set = json!([
-            ent(
-                name,
-                name,
-                json!({"entityVersion": "2.0", "objectType": objects[0]})
-            ),
-            ent(
-                "markings",
-                "Markings",
-                json!({"entityVersion": "2.0", "markings": marks})
-            )
-        ]);
+        let ty = json!({"entityVersion": "2.0", "objectType": objects[0]});
+        let mk = json!({"entityVersion": "2.0", "markings": marks});
+        let set = json!([ent(name, name, ty), ent("markings", "Markings", mk)]);
         let tag = match (ns, msk.len()) {
             ("canon", _) => "privacy-demo",
             (_, 2) => "privacy-s6",
@@ -281,19 +272,13 @@ fn a_viewer_reads_stable_pseudonyms_that_keep_joins_and_counts() {
     assert_ne!(read("c3")["values"]["email"], text);
     for (value, count) in [(text, 2), ("ada@example.com", 0)] {
         let filter = json!({"all": [{"property": "email", "op": "eq", "value": value}]});
-        let total = page(&cell, &at, "viewer", TYPE, Some(filter))
-            .total
-            .unwrap();
-        assert_eq!(total.count, count);
+        let total = page(&cell, &at, "viewer", TYPE, Some(filter)).total;
+        assert_eq!(total.unwrap().count, count);
     }
     let mut distinct = BTreeSet::new();
     for r in &page(&cell, &at, "viewer", TYPE, None).records {
-        distinct.insert(
-            r.values.as_ref().unwrap()["email"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
-        );
+        let v = r.values.as_ref().unwrap();
+        distinct.insert(v["email"].as_str().unwrap().to_owned());
     }
     assert_eq!(distinct.len(), 2);
     let (other, _dir) = host("org_b", &pseudonym(), Some(&SECRET));
@@ -326,14 +311,8 @@ fn assert_reveal_sequence(attempts: &[RevealAttempt]) {
             Unmarked => ("auditor", "c1", "name", ""),
         };
         let before = cell.verified_head().unwrap();
-        let out = reveal_for(
-            &cell,
-            &at,
-            actor,
-            (TYPE, id, prop),
-            "refund dispute #12",
-            "k1",
-        );
+        let tgt = (TYPE, id, prop);
+        let out = reveal_for(&cell, &at, actor, tgt, "refund dispute #12", "k1");
         let after = cell.verified_head().unwrap();
         match (attempt, committed) {
             (Viewer, _) => assert_eq!(out.unwrap_err().status, http::StatusCode::FORBIDDEN),
@@ -526,34 +505,16 @@ fn retained_guard_documents_are_the_servers_own() {
     retained("guard.prompt.json", &g);
     let reply = "Weekly refunds for [CUSTOMER_1]: the duplicate charge on [CARD_1] shows in the October 24 week. The catalog holds no contact fields, so [EMAIL_1] and [PHONE_1] are not used.";
     let safe = g.safe_prompt.as_str();
-    for (name, actor, text, key, complete) in [
-        (
-            "guard.reply.auditor.json",
-            "auditor",
-            reply,
-            "demo-reply-auditor",
-            Some(true),
-        ),
-        (
-            "guard.reply.viewer.json",
-            "viewer",
-            reply,
-            "demo-reply-viewer",
-            Some(false),
-        ),
-        (
-            "guard.original.auditor.json",
-            "auditor",
-            safe,
-            "demo-original",
-            None,
-        ),
+    for (kind, actor, text, key, complete) in [
+        ("reply", "auditor", reply, "reply-auditor", Some(true)),
+        ("reply", "viewer", reply, "reply-viewer", Some(false)),
+        ("original", "auditor", safe, "original", None),
     ] {
-        let restored = restore_for(&cell, &at, &g, actor, text, key);
+        let restored = restore_for(&cell, &at, &g, actor, text, &format!("demo-{key}"));
         if let Some(complete) = complete {
             assert_eq!(restored.complete, complete);
         }
-        retained(name, &restored);
+        retained(&format!("guard.{kind}.{actor}.json"), &restored);
     }
 }
 
@@ -660,11 +621,8 @@ fn a_reader_who_may_not_reveal_a_context_field_cannot_probe_its_value() {
         ("viewer", text),
         ("auditor", "Is the contact on file [CUSTOMER_1]?"),
     ] {
-        assert!(
-            guard("vip-grace", actor, text)
-                .safe_prompt
-                .starts_with(prefix)
-        );
+        let safe = guard("vip-grace", actor, text).safe_prompt;
+        assert!(safe.starts_with(prefix));
     }
 }
 
@@ -784,10 +742,8 @@ fn a_question_cannot_group_or_filter_by_a_marked_party_name() {
     let by_kind = question(json!([{"path": owner("kind")}]), json!([]));
     let fs = norn_checker::check_metrics_and_questions(ms, &[by_kind], &catalog);
     assert_eq!(fs, [], "{fs:?}");
-    assert!(refused(&question(
-        json!([{"path": owner("display_name")}]),
-        json!([])
-    )));
+    let by_name = question(json!([{"path": owner("display_name")}]), json!([]));
+    assert!(refused(&by_name));
     let filt = json!([{"path": owner("display_name"), "operator": "eq", "value": "Ada"}]);
     assert!(refused(&question(json!([{"path": owner("kind")}]), filt)));
 }
@@ -931,11 +887,8 @@ fn an_export_never_carries_a_row_committed_after_its_marking_decision() {
     let dir = tempfile::tempdir().unwrap();
     let types = unmarked_types().map(from_v);
     let model = Model::from_definitions(&types, &[]).unwrap();
-    let init = writes(
-        physical(ORG).key(),
-        2,
-        vec![put_one(ITEM, "i1", "name", "Lathe")],
-    );
+    let lathe = put_one(ITEM, "i1", "name", "Lathe");
+    let init = writes(physical(ORG).key(), 2, vec![lathe]);
     open_store(&dir, model.clone()).commit(&init).unwrap();
     let at = scope(ORG);
     let query = ExportQuery {
@@ -1031,14 +984,8 @@ fn history_keeps_equal_value_versions_when_marking_changes() {
             ..main_batch(key, 3)
         },
     ];
-    let mks = [redacted(), redacted()];
-    let (host, _dir) = fixture(
-        physical(ORG),
-        &[customer_type(&[])],
-        &mks,
-        Some(&SECRET),
-        batches,
-    );
+    let (mks, types) = ([redacted(), redacted()], [customer_type(&[])]);
+    let (host, _dir) = fixture(physical(ORG), &types, &mks, Some(&SECRET), batches);
     assert_eq!(history_versions(&history(&host, TYPE, "c1")), [2, 1]);
 }
 

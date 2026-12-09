@@ -56,6 +56,7 @@ pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
 mod v2_live;
+pub mod v2_row_laws;
 pub mod v2_witness;
 mod write_lineage;
 
@@ -150,6 +151,7 @@ where
             field: "clock".to_owned(),
         });
     }
+    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
@@ -182,6 +184,7 @@ where
     H::Command: From<JsonObject>,
     H::Input: From<JsonObject>,
 {
+    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
@@ -219,6 +222,7 @@ where
     H::Input: From<JsonObject>,
 {
     let limits = meter.decision_limits();
+    approval::check_approved_v2(&*host, catalog, call, authorizer)?;
     commit_action_inner(
         host,
         catalog,
