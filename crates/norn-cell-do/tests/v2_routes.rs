@@ -42,8 +42,8 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
         host
     };
     let post = |host: &DevHost<NativeEngine>, principals: &FixturePrincipals, who: &str, path: &str, body: &str| {
-        let request = crate::hosted::request("POST", path, "", Some(&format!("Bearer fixture:{who}")), 1, body);
-        let response = server::handle_all(host, principals, None, &norn_api::definition_routes::DefinitionKinds::default(), &request);
+        let auth = format!("Bearer fixture:{who}");
+        let response = server::handle_all(host, principals, None, &norn_api::definition_routes::DefinitionKinds::default(), &crate::hosted::request("POST", path, "", Some(&auth), 1, body));
         (response.status, serde_json::from_str::<Value>(&response.body).unwrap())
     };
     let (host, live, revoked) = (mounted(), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
