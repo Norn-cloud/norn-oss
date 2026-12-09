@@ -286,6 +286,20 @@ pub(crate) fn check(root: &Path, summaries: &Summaries) -> Findings {
     Ok(findings)
 }
 
+/// The shrink-only `*_waived(..).` facts of a `[[datalog_law]]` program.
+fn waivers(program: &str) -> BTreeSet<&str> {
+    program
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.contains(":-")
+                && line
+                    .split_once('(')
+                    .is_some_and(|(head, _)| head.ends_with("_waived"))
+        })
+        .collect()
+}
+
 pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
     let parse = |text| toml::from_str::<Manifest>(text).map_err(|err| format!("{MANIFEST}: {err}"));
     let old = parse(old)?;
@@ -318,16 +332,24 @@ pub(crate) fn monotonic(old: &str, current: &str) -> Findings {
             }
         }
     }
-    let dl_ids: BTreeSet<_> = current
+    let programs: BTreeMap<_, _> = current
         .datalog_law
         .iter()
-        .map(|law| law.id.as_str())
+        .map(|law| (law.id.as_str(), law.program.as_str()))
         .collect();
     for law in old.datalog_law {
-        if !dl_ids.contains(law.id.as_str()) {
+        let Some(program) = programs.get(law.id.as_str()) else {
             findings.push(violation(
                 "law-removed",
                 format!("{MANIFEST}: datalog_law {} was removed", law.id),
+            ));
+            continue;
+        };
+        let before = waivers(&law.program);
+        for added in waivers(program).difference(&before) {
+            findings.push(violation(
+                "law-waiver-added",
+                format!("{MANIFEST}: datalog_law {} gained waiver {added}", law.id),
             ));
         }
     }

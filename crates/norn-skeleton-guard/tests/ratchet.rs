@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -45,7 +45,7 @@ fn ignore_needs_an_issue_link() {
 }
 
 #[test]
-fn sleeps_count_only_in_test_code() {
+fn sleeps_count_only_in_test_code_through_aliased_clock_modules() {
     let source = r"
         use std::thread::sleep as nap;
         fn production() { std::thread::sleep(D); tokio::time::sleep(D); }
@@ -55,8 +55,12 @@ fn sleeps_count_only_in_test_code() {
             fn helper() { thread::sleep(D); }
             #[test] fn c() { tokio::select! { _ = time::sleep(D) => {} } assert!(f()); }
         }
+        use std::thread as t;
+        use tokio::time::{self as tm};
+        #[test]
+        fn d() { t::sleep(D); tm::sleep(D); tokio::select! { _ = t::sleep(D) => {} } assert!(f()); }
     ";
-    assert_eq!(count(source, false, TEST_SLEEP), 5);
+    assert_eq!(count(source, false, TEST_SLEEP), 8);
     assert_eq!(
         count("fn f() { std::thread::sleep(D); }", true, TEST_SLEEP),
         1
@@ -92,18 +96,6 @@ fn tests_must_check_something() {
     assert_eq!(count("fn helper() {}", true, TEST_WITHOUT_ASSERTION), 0);
 }
 
-#[test]
-fn too_many_lines_allows_are_counted() {
-    let source = r#"
-        #![allow(clippy::too_many_lines, reason = "x")]
-        #[allow(clippy::too_many_lines, clippy::unwrap_used, reason = "x")] fn a() {}
-        #[expect(clippy::too_many_lines, reason = "x")] fn b() {}
-        #[cfg_attr(test, allow(clippy::too_many_lines, reason = "x"))] fn c() {}
-        #[allow(clippy::unwrap_used, reason = "x")] fn d() {}
-    "#;
-    assert_eq!(count(source, false, TOO_MANY_LINES_ALLOW), 4);
-}
-
 /// A throwaway workspace: one crate whose `src/tests.rs` is test code only
 /// through `#[cfg(test)] mod tests;`.
 fn seed(root: &Path, test_body: &str) {
@@ -120,10 +112,6 @@ fn seed(root: &Path, test_body: &str) {
 
 fn baseline_with(counts: &RatchetCounts) -> String {
     json!({ "ratchets": ratchets_json(counts) }).to_string()
-}
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
 }
 
 #[test]
@@ -191,12 +179,17 @@ fn malformed_baselines_are_refused() {
 #[test]
 fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
     let too_many = r#"
+        #![allow(clippy::too_many_lines, reason = "x")]
+        #[allow(clippy::too_many_lines, clippy::unwrap_used, reason = "x")] fn a() {}
+        #[expect(clippy::too_many_lines, reason = "x")] fn b() {}
+        #[cfg_attr(test, allow(clippy::too_many_lines, reason = "x"))] fn c() {}
+        #[allow(clippy::unwrap_used, reason = "x")] fn d() {}
         #[cfg_attr(true, allow(clippy::too_many_lines, reason = "x"))]
-        fn a() {}
+        fn e() {}
         #[cfg_attr(all(true, not(false)), expect(clippy::too_many_lines, reason = "x"))]
-        fn b() {}
+        fn g() {}
     "#;
-    assert_eq!(count(too_many, false, TOO_MANY_LINES_ALLOW), 2);
+    assert_eq!(count(too_many, false, TOO_MANY_LINES_ALLOW), 6);
 
     let inner = r#"
         #![cfg_attr(true, allow(clippy::unwrap_used, reason = "x"))]
@@ -217,20 +210,7 @@ fn cfg_attr_boolean_predicates_do_not_bypass_ratchets() {
 }
 
 #[test]
-fn aliased_clock_modules_and_item_level_blanket_allows_are_caught() {
-    let aliased_sleep = r"
-        use std::thread as t;
-        use tokio::time::{self as tm};
-        #[test]
-        fn a() {
-            t::sleep(D);
-            tm::sleep(D);
-            tokio::select! { _ = t::sleep(D) => {} }
-            assert!(f());
-        }
-    ";
-    assert_eq!(count(aliased_sleep, false, TEST_SLEEP), 3);
-
+fn item_level_blanket_allows_are_caught() {
     let item_blankets = r#"
         #[allow(clippy::pedantic, reason = "x")]
         fn a() {}

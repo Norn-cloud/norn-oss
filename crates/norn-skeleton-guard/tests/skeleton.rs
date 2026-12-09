@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::path::{Path, PathBuf};
 
@@ -106,10 +106,6 @@ fn with_dep_as(from: &str, to: &str, kind: Option<&str>, source: Option<&str>) -
 
 fn with_dep(from: &str, to: &str) -> Metadata {
     with_dep_as(from, to, None, None)
-}
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
 }
 
 #[test]

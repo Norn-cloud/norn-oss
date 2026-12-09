@@ -3,12 +3,11 @@
 //! shrink-only gate refuses raised ceilings and new entries for old units.
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::fmt::Write as _;
 use std::path::Path;
 
-use norn_skeleton_guard::Violation;
 use norn_skeleton_guard::loc_cap::loc_counts;
 use norn_skeleton_guard::test_loc::{
     TestLoc, check_test_loc, is_ts_test_file, parse_test_loc_baseline, rust_test_loc,
@@ -17,10 +16,6 @@ use norn_skeleton_guard::test_loc::{
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
-}
 
 fn lines(count: usize) -> TestResult<String> {
     let mut out = String::new();
