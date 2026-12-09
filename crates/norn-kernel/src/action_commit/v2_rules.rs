@@ -426,7 +426,7 @@ pub(super) fn admit<X>(payload: &RulePayloadV3, env: &CoreEnv) -> Result<Rule, R
     let mut reads = BTreeMap::new();
     let mut declassify = BTreeSet::new();
     footprint(&program.body, &program, &mut reads, &mut declassify);
-    let facts = ProgramFacts::admit(program, env)
+    let facts = ProgramFacts::admit_output(program, &payload.output, env)
         .map_err(|e| unwired(&format!("{}: {e}", payload.rule_id)))?;
     Ok(Rule {
         id: payload.rule_id.clone(),
