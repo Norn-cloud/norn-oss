@@ -316,13 +316,19 @@ pub fn grade_rules_with_solver(
         grading.grades.push(entry);
         grading.findings.extend(finding);
     }
+    let mut checked = crate::law_honesty::v2_commit_checked(artifacts);
     grading
         .grades
         .extend(crate::v2_ext::v2_laws(artifacts).into_iter().map(|law| {
-            let reason = law.refusal.map_or_else(
-                || "v2 core law admitted by norn-core; not enforced at commit".to_owned(),
-                |refusal| format!("v2 core admission refused it: {refusal}"),
-            );
+            let checked = checked.remove(&(law.artifact_id.clone(), law.law_id.clone()));
+            let reason = match (law.refusal, checked) {
+                (Some(refusal), _) => format!("v2 core admission refused it: {refusal}"),
+                (None, true) => format!(
+                    "{}; no symbolic model, so agreement is not checked",
+                    crate::law_honesty::V2_ENFORCED
+                ),
+                (None, false) => crate::law_honesty::V2_UNREACHED.to_owned(),
+            };
             Graded {
                 kind: RuleKind::Law,
                 artifact_id: law.artifact_id,

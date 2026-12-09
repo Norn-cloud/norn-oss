@@ -611,7 +611,7 @@ fn parse_get_object_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep,
 
 fn parse_list_objects_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioStep, String> {
     let allowed = [
-        "op", "type", "actor", "org", "env", "limit", "sort", "filter", "expect",
+        "op", "type", "actor", "org", "env", "limit", "sort", "filter", "after", "expect",
     ];
     reject_unknown_keys(obj, &allowed, ctx)?;
     let limit = match obj.get("limit") {
@@ -639,10 +639,11 @@ fn parse_list_objects_step(obj: &RuntimeObject, ctx: &str) -> Result<ScenarioSte
         object_type: req_string(obj, "type", ctx)?,
         actor: parse_opt_actor(obj, ctx)?,
         scope: parse_step_scope(obj, ctx)?,
-        query: super::scenario::ListObjectsQuery {
+        query: norn_api::object_query::ObjectQueryParams {
             limit,
             sort: opt_string(obj, "sort", ctx)?,
             filter,
+            after: opt_string(obj, "after", ctx)?,
         },
         expect: parse_expect(
             obj,

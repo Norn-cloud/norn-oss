@@ -11,7 +11,7 @@ use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 
 use super::dev_auth::DevAuth;
-use super::dev_server::{dispatch_http_request, parse_loopback_bind};
+use super::dev_server::{DevPackArgs, dev_app_pack, dispatch_http_request, parse_loopback_bind};
 use super::http_wire::{HttpRequest, percent_decode_path, percent_decode_query};
 use super::pack::{PackInput, load_packs, load_packs_with_budget};
 use super::scenario::encode_action_body;
@@ -121,20 +121,16 @@ fn make_http_request(
 }
 
 #[test]
-fn loopback_bind_rejects_non_loopback_and_accepts_loopback() -> TestResult {
-    for forbidden in [
-        "0.0.0.0:4040",
-        "192.168.1.5:4040",
-        "[::]:4040",
-        "not-an-addr",
-    ] {
-        assert!(
-            parse_loopback_bind(forbidden).is_err(),
-            "expected `{forbidden}` to be rejected"
-        );
+#[rustfmt::skip]
+fn loopback_bind_and_bare_dev_discovers_an_app_root() -> TestResult {
+    for (bind, loopback) in [("0.0.0.0:4040", false), ("192.168.1.5:4040", false), ("[::]:4040", false), ("not-an-addr", false), ("127.0.0.1:0", true), ("[::1]:0", true)] {
+        assert_eq!(parse_loopback_bind(bind).is_ok_and(|addr| addr.ip().is_loopback()), loopback, "{bind}");
     }
-    assert!(parse_loopback_bind("127.0.0.1:0")?.ip().is_loopback());
-    assert!(parse_loopback_bind("[::1]:0")?.ip().is_loopback());
+    let (app, bare) = (TempWorkspace::new("dev-app")?, DevPackArgs { source: None, artifacts: None });
+    app.write("norn.json", "{}")?;
+    for (dir, found) in [(app.path().to_path_buf(), true), (repo_root().join("fixtures/authoring_v2/stock"), false)] {
+        assert_eq!(dev_app_pack(&bare, &dir), found.then(|| PackInput::Source(dir.clone())), "{dir:?}");
+    }
     Ok(())
 }
 

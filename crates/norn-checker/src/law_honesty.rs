@@ -5,16 +5,17 @@
 //! `norn check`, WASM consumers, and `CheckReceipt` projections never conflate
 //! "structurally admitted" with "enforced at commit" or "formally proved".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::law_support::classify_law_support;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, LawIR};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, LawIR};
 use serde_json::{Map, Value, json};
 
 /// Whether `norn-kernel` enforces this law on every commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LawEnforcementStatus {
-    /// Checked on every native commit by `norn-kernel::governing_laws`.
+    /// Checked on every native commit by `norn-kernel::governing_laws`, or, for
+    /// a v2 law, over the post-state of every v2 action commit writing its object.
     Enforced,
     /// Structurally admitted (or undecodable), but not enforced on commits yet
     /// (refused with `core.laws.unsupported_semantics` if installed as a governing law).
@@ -138,8 +139,8 @@ pub fn classify_law_honesty(artifacts: &[ArtifactEnvelope]) -> Vec<LawReceiptEnt
 /// Classifies every `Law` artifact envelope and every `norn.v2/1.0.0` law,
 /// invariant and ledger law in `artifacts` in deterministic order by
 /// `(artifact_id, law_id)`, attaching verified proof statuses and evidence
-/// digests from `proofs`. A v2 law is structural once `norn-core` admits it
-/// and declared-only until a commit path enforces it.
+/// digests from `proofs`. A v2 law is structural once `norn-core` admits it,
+/// and enforced when the v2 commit path evaluates it (see [`v2_commit_checked`]).
 #[must_use]
 pub fn classify_law_honesty_with_evidence(
     artifacts: &[ArtifactEnvelope],
@@ -173,27 +174,116 @@ pub fn classify_law_honesty_with_evidence(
             }),
         }
     }
+    let mut checked = v2_commit_checked(artifacts);
     for law in crate::v2_ext::v2_laws(artifacts) {
+        let checked = checked.remove(&(law.artifact_id.clone(), law.law_id.clone()));
+        let (enforcement, proof, reason) = match (law.refusal, checked) {
+            (Some(refusal), _) => (
+                LawEnforcementStatus::DeclaredOnly,
+                LawProofStatus::Unknown,
+                format!("v2 core admission refused it: {refusal}"),
+            ),
+            (None, true) => (
+                LawEnforcementStatus::Enforced,
+                LawProofStatus::Structural,
+                V2_ENFORCED.to_owned(),
+            ),
+            (None, false) => (
+                LawEnforcementStatus::DeclaredOnly,
+                LawProofStatus::Structural,
+                V2_UNREACHED.to_owned(),
+            ),
+        };
         entries.push(LawReceiptEntry {
             artifact_id: law.artifact_id,
             law_id: law.law_id,
-            enforcement: LawEnforcementStatus::DeclaredOnly,
-            proof: if law.refusal.is_some() {
-                LawProofStatus::Unknown
-            } else {
-                LawProofStatus::Structural
-            },
+            enforcement,
+            proof,
             evidence_digest: None,
-            reason: Some(law.refusal.map_or_else(
-                || V2_DECLARED_ONLY.to_owned(),
-                |refusal| format!("v2 core admission refused it: {refusal}"),
-            )),
+            reason: Some(reason),
         });
     }
     entries.sort();
     entries
 }
 
-/// Why an admitted v2 law is declared-only.
-const V2_DECLARED_ONLY: &str =
-    "v2 core program admitted by norn-core; no commit path enforces v2 laws yet";
+/// Why an admitted v2 law the commit path evaluates is enforced but not proved.
+pub(crate) const V2_ENFORCED: &str = "v2 core program admitted by norn-core; runtime-enforced over the post-state of every v2 action commit writing its object, not proved";
+/// Why an admitted v2 law no commit path evaluates is declared-only.
+pub(crate) const V2_UNREACHED: &str = "v2 core program admitted by norn-core, but it is not an entity law with a trigger-object slice, so no v2 commit evaluates it";
+
+/// The `(artifact id, rule id)` of every v2 law, ledger law and invariant the
+/// v2 action commit path evaluates: the kernel collects them from each entity
+/// declaring an object type and checks each one whose slice binds the trigger
+/// object; it skips any other.
+pub(crate) fn v2_commit_checked(artifacts: &[ArtifactEnvelope]) -> BTreeSet<(String, String)> {
+    let mut checked = BTreeSet::new();
+    for artifact in artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Entity)
+    {
+        let payload = artifact.payload.to_json_value();
+        let ext = member(&payload, "extensions").and_then(|ext| member(ext, V2_SLOT));
+        let (Some(JsonValue::Object(_)), Some(ext)) = (member(&payload, "objectType"), ext) else {
+            continue;
+        };
+        let invariants = member(ext, "object").and_then(|object| member(object, "invariants"));
+        let ledgers = items(member(ext, "ledgers"))
+            .iter()
+            .filter_map(|ledger| member(ledger, "law"));
+        for rule in items(member(ext, "laws"))
+            .iter()
+            .chain(items(invariants))
+            .chain(ledgers)
+        {
+            let triggered = items(member(rule, "slice"))
+                .iter()
+                .map(|entry| member(entry, "key"))
+                .any(|key| matches!(key, Some(JsonValue::String(key)) if key == "triggerObject"));
+            if let (true, Some(JsonValue::String(id))) = (triggered, member(rule, "ruleId")) {
+                checked.insert((artifact.artifact_id.clone(), id.clone()));
+            }
+        }
+    }
+    checked
+}
+
+/// The `norn.v2/1.0.0` extension slot.
+const V2_SLOT: &str = "norn.v2/1.0.0";
+
+fn member<'a>(value: &'a JsonValue, key: &str) -> Option<&'a JsonValue> {
+    match value {
+        JsonValue::Object(members) => members.get(key),
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_) => None,
+    }
+}
+
+fn items(value: Option<&JsonValue>) -> &[JsonValue] {
+    match value {
+        Some(JsonValue::Array(items)) => items,
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Object(_),
+        )
+        | None => &[],
+    }
+}
+
+#[cfg(test)] #[rustfmt::skip] mod tests {
+    #[test]
+    fn admitted_v2_laws_are_enforced_only_when_the_commit_path_binds_their_trigger_object() {
+        for (rules, enforced) in [(&[][..], 2), (&["object/invariants/0"][..], 1), (&["object/invariants/0", "ledgers/0/law"][..], 0)] {
+            let mut doc: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/v2/stock.json")).expect("fixture");
+            for rule in rules { *doc.pointer_mut(&format!("/0/payload/extensions/norn.v2~11.0.0/{rule}/slice/0/key")).expect("slice") = "triggerAfter".into(); }
+            let v2: Vec<_> = super::classify_law_honesty(&serde_json::from_value::<Vec<norn_ir::ArtifactEnvelope>>(doc).expect("envelopes")).into_iter().filter(|entry| entry.reason.as_deref().is_some_and(|reason| reason.starts_with("v2 core program"))).collect();
+            assert_eq!((v2.len(), v2.iter().filter(|entry| entry.enforcement == super::LawEnforcementStatus::Enforced).count()), (2, enforced), "{rules:?} {v2:?}");
+        }
+    }
+}

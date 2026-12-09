@@ -6,9 +6,18 @@
 //!
 //! - `ext_slot_literal(crate, slot)`: a `"norn.<ident>/<major>.<minor>.<patch>"`
 //!   string literal, also inside macro invocations;
+//! - `ext_slot_major_literal(crate, slot)`: a `"norn.<ident>/<major>"` literal
+//!   (`norn.feed/1`, `norn.pull/1`), kept apart so laws opt into it;
+//! - `ext_key_written(crate, slot, key)`: a top-level member key of the object a
+//!   macro (`json!`) writes under a slot literal key;
+//! - `ext_key_read(crate, key)`: a written key that production code reads, by a
+//!   `.get("key")`/index literal, a JSON-pointer literal segment, or a field of a
+//!   `#[derive(Deserialize)]` struct (after `rename_all = "camelCase"`/`rename`);
 //! - `trait_default_hook(crate, trait, method)`: a non-private trait method whose
 //!   default body is a trivial fallback (`None`, `false`, `Ok(<trivial>)`,
-//!   `Default::default()`, an empty collection);
+//!   `Err(<constant>)`, `Default::default()`, an empty collection);
+//! - `trait_default_deny(crate, trait, method)`: such a hook whose default
+//!   denies (`false`, `None`, `Err(..)`), the fail-closed security/authz shape;
 //! - `trait_hook_called(crate, method)`: a `.method(..)` call of a hook name;
 //! - `trait_prod_override(crate, trait, method)`: a method of an
 //!   `impl Trait for Type` block;
@@ -37,12 +46,35 @@ const EMPTY_COLLECTIONS: [&str; 6] = [
 
 /// Wiring facts of one production source file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub(crate) struct Wiring {
     slots: BTreeSet<String>,
+    major_slots: BTreeSet<String>,
+    ext_keys: BTreeSet<(String, String)>,
+    keys_read: BTreeSet<String>,
     hooks: BTreeSet<(String, String)>,
+    denies: BTreeSet<(String, String)>,
     calls: BTreeSet<String>,
     overrides: BTreeSet<(String, String)>,
     uses: BTreeSet<String>,
+}
+
+/// The shape of a `norn.<ident>/<version>` slot literal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// `norn.<ident>/<major>.<minor>.<patch>`.
+    Semver,
+    /// `norn.<ident>/<major>`.
+    Major,
+}
+
+/// What a trivial default body does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fallback {
+    /// `false`, `None` or `Err(<constant>)`: the hook refuses by default.
+    Deny,
+    /// Any other trivial value.
+    Empty,
 }
 
 impl Wiring {
@@ -51,8 +83,31 @@ impl Wiring {
     }
 
     fn slot(&mut self, text: &str) {
-        if is_slot(text) {
-            self.slots.insert(text.to_owned());
+        match is_slot(text) {
+            Some(Slot::Semver) => {
+                self.slots.insert(text.to_owned());
+            }
+            Some(Slot::Major) => {
+                self.major_slots.insert(text.to_owned());
+            }
+            None => {}
+        }
+        self.pointer(text);
+    }
+
+    fn pointer(&mut self, text: &str) {
+        let Some(path) = text.strip_prefix('/') else {
+            return;
+        };
+        let segments: Vec<String> = path
+            .split('/')
+            .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+            .collect();
+        if segments
+            .iter()
+            .all(|segment| !segment.is_empty() && !segment.contains(char::is_whitespace))
+        {
+            self.keys_read.extend(segments);
         }
     }
 
@@ -63,14 +118,43 @@ impl Wiring {
     }
 
     fn tokens(&mut self, tokens: TokenStream) {
+        let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+        for window in trees.windows(3) {
+            if let [
+                TokenTree::Literal(slot),
+                TokenTree::Punct(colon),
+                TokenTree::Group(body),
+            ] = window
+                && colon.as_char() == ':'
+                && body.delimiter() == proc_macro2::Delimiter::Brace
+                && let Some(slot) = lit_str(slot).filter(|text| is_slot(text).is_some())
+            {
+                let members: Vec<TokenTree> = body.stream().into_iter().collect();
+                for (index, member) in members.iter().enumerate() {
+                    let opens = index
+                        .checked_sub(1)
+                        .and_then(|prev| members.get(prev))
+                        .is_none_or(
+                            |prev| matches!(prev, TokenTree::Punct(p) if p.as_char() == ','),
+                        );
+                    let keyed = matches!(members.get(index.saturating_add(1)), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+                    if let TokenTree::Literal(key) = member
+                        && opens
+                        && keyed
+                        && let Some(key) = lit_str(key)
+                    {
+                        self.ext_keys.insert((slot.clone(), key));
+                    }
+                }
+            }
+        }
         for token in tokens {
             match token {
                 TokenTree::Group(group) => self.tokens(group.stream()),
                 TokenTree::Ident(ident) => self.crate_ref(&ident.to_string()),
                 TokenTree::Literal(literal) => {
-                    if let Ok(text) = syn::parse2::<syn::LitStr>(TokenTree::Literal(literal).into())
-                    {
-                        self.slot(&text.value());
+                    if let Some(text) = lit_str(&literal) {
+                        self.slot(&text);
                     }
                 }
                 TokenTree::Punct(_) => {}
@@ -79,44 +163,124 @@ impl Wiring {
     }
 }
 
-fn is_slot(text: &str) -> bool {
-    let Some((ident, version)) = text
+fn lit_str(literal: &proc_macro2::Literal) -> Option<String> {
+    syn::parse2::<syn::LitStr>(TokenTree::Literal(literal.clone()).into())
+        .ok()
+        .map(|text| text.value())
+}
+
+fn is_slot(text: &str) -> Option<Slot> {
+    let (ident, version) = text
         .strip_prefix("norn.")
-        .and_then(|rest| rest.split_once('/'))
-    else {
-        return false;
-    };
+        .and_then(|rest| rest.split_once('/'))?;
     let parts: Vec<&str> = version.split('.').collect();
-    ident
+    let named = ident
         .chars()
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let numeric = parts
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    match (named && numeric, parts.len()) {
+        (true, 3) => Some(Slot::Semver),
+        (true, 1) => Some(Slot::Major),
+        _ => None,
+    }
 }
 
-fn trivial(expr: &Expr) -> bool {
+/// Whether `expr` is a value fixed at compile time: a literal, a constant or
+/// variant path, or a call, method call or macro over such values only.
+#[expect(
+    clippy::match_same_arms,
+    reason = "every known `syn::Expr` variant is named so a new one is reviewed; the foreign non-exhaustive enum still needs a catch-all"
+)]
+fn constant(expr: &Expr) -> bool {
     match expr {
-        Expr::Lit(lit) => matches!(&lit.lit, syn::Lit::Bool(value) if !value.value),
-        Expr::Path(path) => path.path.is_ident("None"),
+        Expr::Lit(_) => true,
+        Expr::Path(path) => {
+            path.qself.is_none()
+                && path.path.segments.last().is_some_and(|last| {
+                    name(&last.ident)
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_uppercase())
+                })
+        }
+        Expr::Paren(inner) => constant(&inner.expr),
+        Expr::Reference(inner) => constant(&inner.expr),
+        Expr::Call(call) => constant(&call.func) && call.args.iter().all(constant),
+        Expr::MethodCall(call) => constant(&call.receiver) && call.args.iter().all(constant),
+        Expr::Macro(mac) => mac
+            .mac
+            .tokens
+            .clone()
+            .into_iter()
+            .all(|token| matches!(token, TokenTree::Literal(_) | TokenTree::Punct(_))),
+        Expr::Array(_)
+        | Expr::Assign(_)
+        | Expr::Async(_)
+        | Expr::Await(_)
+        | Expr::Binary(_)
+        | Expr::Block(_)
+        | Expr::Break(_)
+        | Expr::Cast(_)
+        | Expr::Closure(_)
+        | Expr::Const(_)
+        | Expr::Continue(_)
+        | Expr::Field(_)
+        | Expr::ForLoop(_)
+        | Expr::Group(_)
+        | Expr::If(_)
+        | Expr::Index(_)
+        | Expr::Infer(_)
+        | Expr::Let(_)
+        | Expr::Loop(_)
+        | Expr::Match(_)
+        | Expr::Range(_)
+        | Expr::RawAddr(_)
+        | Expr::Repeat(_)
+        | Expr::Return(_)
+        | Expr::Struct(_)
+        | Expr::Try(_)
+        | Expr::TryBlock(_)
+        | Expr::Tuple(_)
+        | Expr::Unary(_)
+        | Expr::Unsafe(_)
+        | Expr::Verbatim(_)
+        | Expr::While(_)
+        | Expr::Yield(_) => false,
+        _ => false,
+    }
+}
+
+#[expect(
+    clippy::match_same_arms,
+    reason = "every known `syn::Expr` variant is named so a new one is reviewed; the foreign non-exhaustive enum still needs a catch-all"
+)]
+fn trivial(expr: &Expr) -> Option<Fallback> {
+    match expr {
+        Expr::Lit(lit) => {
+            matches!(&lit.lit, syn::Lit::Bool(value) if !value.value).then_some(Fallback::Deny)
+        }
+        Expr::Path(path) => path.path.is_ident("None").then_some(Fallback::Deny),
         Expr::Paren(inner) => trivial(&inner.expr),
-        Expr::Macro(mac) => mac.mac.path.is_ident("vec") && mac.mac.tokens.is_empty(),
-        Expr::Tuple(tuple) => tuple.elems.is_empty(),
+        Expr::Macro(mac) => {
+            (mac.mac.path.is_ident("vec") && mac.mac.tokens.is_empty()).then_some(Fallback::Empty)
+        }
+        Expr::Tuple(tuple) => tuple.elems.is_empty().then_some(Fallback::Empty),
         Expr::Call(call) => {
             let Expr::Path(func) = call.func.as_ref() else {
-                return false;
+                return None;
             };
             let segments: Vec<String> = func.path.segments.iter().map(|s| name(&s.ident)).collect();
             match (segments.as_slice(), call.args.first(), call.args.len()) {
-                ([ok], Some(arg), 1) if ok == "Ok" => trivial(arg),
-                ([owner, method], None, 0) => {
-                    (owner == "Default" && method == "default")
-                        || (method == "new" && EMPTY_COLLECTIONS.contains(&owner.as_str()))
-                }
-                _ => false,
+                ([ok], Some(arg), 1) if ok == "Ok" => trivial(arg).map(|_| Fallback::Empty),
+                ([err], Some(arg), 1) if err == "Err" => constant(arg).then_some(Fallback::Deny),
+                ([owner, method], None, 0) => ((owner == "Default" && method == "default")
+                    || (method == "new" && EMPTY_COLLECTIONS.contains(&owner.as_str())))
+                .then_some(Fallback::Empty),
+                _ => None,
             }
         }
         Expr::Array(_)
@@ -152,19 +316,67 @@ fn trivial(expr: &Expr) -> bool {
         | Expr::Unsafe(_)
         | Expr::Verbatim(_)
         | Expr::While(_)
-        | Expr::Yield(_)
-        | _ => false,
+        | Expr::Yield(_) => None,
+        _ => None,
     }
 }
 
-fn trivial_body(block: &syn::Block) -> bool {
+fn trivial_body(block: &syn::Block) -> Option<Fallback> {
     let Some((Stmt::Expr(last, None), rest)) = block.stmts.split_last() else {
-        return false;
+        return None;
     };
-    trivial(last)
-        && rest
-            .iter()
-            .all(|stmt| matches!(stmt, Stmt::Local(local) if matches!(local.pat, Pat::Wild(_))))
+    if rest
+        .iter()
+        .all(|stmt| matches!(stmt, Stmt::Local(local) if matches!(local.pat, Pat::Wild(_))))
+    {
+        trivial(last)
+    } else {
+        None
+    }
+}
+
+/// The `camelCase` spelling `rename_all = "camelCase"` gives a `snake_case` field.
+fn camel(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut upper = false;
+    for c in field.chars() {
+        if c == '_' {
+            upper = !out.is_empty();
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The `#[serde(<key> = "..")]` string of `attrs`, if any.
+fn serde_str(attrs: &[syn::Attribute], key: &str) -> Option<String> {
+    let mut found = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        let _ignored = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident(key) {
+                found = Some(meta.value()?.parse::<syn::LitStr>()?.value());
+            } else if meta.input.peek(syn::Token![=]) {
+                let _skipped: syn::Expr = meta.value()?.parse()?;
+            }
+            Ok(())
+        });
+    }
+    found
+}
+
+fn derives_deserialize(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("derive"))
+        .any(|attr| {
+            attr.meta
+                .require_list()
+                .is_ok_and(|list| list.tokens.to_string().contains("Deserialize"))
+        })
 }
 
 impl<'ast> Visit<'ast> for Wiring {
@@ -204,7 +416,47 @@ impl<'ast> Visit<'ast> for Wiring {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         self.calls.insert(name(&call.method));
+        if name(&call.method) == "get"
+            && let Some(Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(key),
+                ..
+            })) = call.args.first()
+        {
+            self.keys_read.insert(key.value());
+        }
         visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_index(&mut self, index: &'ast syn::ExprIndex) {
+        if let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(key),
+            ..
+        }) = index.index.as_ref()
+        {
+            self.keys_read.insert(key.value());
+        }
+        visit::visit_expr_index(self, index);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        if derives_deserialize(&item.attrs) {
+            let camel_case = serde_str(&item.attrs, "rename_all").as_deref() == Some("camelCase");
+            for field in &item.fields {
+                let Some(ident) = &field.ident else {
+                    continue;
+                };
+                let field_name = name(ident);
+                let key = serde_str(&field.attrs, "rename").unwrap_or_else(|| {
+                    if camel_case {
+                        camel(&field_name)
+                    } else {
+                        field_name
+                    }
+                });
+                self.keys_read.insert(key);
+            }
+        }
+        visit::visit_item_struct(self, item);
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
@@ -215,10 +467,13 @@ impl<'ast> Visit<'ast> for Wiring {
                 .filter(|member| node_is_production(*member))
             {
                 if let TraitItem::Fn(func) = member
-                    && func.default.as_ref().is_some_and(trivial_body)
+                    && let Some(fallback) = func.default.as_ref().and_then(trivial_body)
                 {
-                    self.hooks
-                        .insert((name(&item.ident), name(&func.sig.ident)));
+                    let hook = (name(&item.ident), name(&func.sig.ident));
+                    if fallback == Fallback::Deny {
+                        self.denies.insert(hook.clone());
+                    }
+                    self.hooks.insert(hook);
                 }
             }
         }
@@ -261,20 +516,46 @@ fn insert<W: Borrow<Wiring>>(storage: &mut InMemoryStorage, files: &[(&str, W)])
                 .map(|(_, method)| method.as_str())
         })
         .collect();
+    let keys: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|(_, wiring)| {
+            Borrow::<Wiring>::borrow(wiring)
+                .ext_keys
+                .iter()
+                .map(|(_, key)| key.as_str())
+        })
+        .collect();
     let mut facts: BTreeSet<(&str, Vec<&str>)> = RUNTIMES
         .iter()
         .map(|entry| ("runtime_entry", vec![*entry]))
         .collect();
     for (krate, wiring) in files {
         let (krate, wiring) = (*krate, Borrow::<Wiring>::borrow(wiring));
+        for (relation, set) in [
+            ("ext_slot_literal", &wiring.slots),
+            ("ext_slot_major_literal", &wiring.major_slots),
+        ] {
+            facts.extend(
+                set.iter()
+                    .map(|slot| (relation, vec![krate, slot.as_str()])),
+            );
+        }
         facts.extend(
             wiring
-                .slots
+                .ext_keys
                 .iter()
-                .map(|slot| ("ext_slot_literal", vec![krate, slot.as_str()])),
+                .map(|(slot, key)| ("ext_key_written", vec![krate, slot.as_str(), key.as_str()])),
+        );
+        facts.extend(
+            wiring
+                .keys_read
+                .iter()
+                .filter(|key| keys.contains(key.as_str()))
+                .map(|key| ("ext_key_read", vec![krate, key.as_str()])),
         );
         for (relation, set) in [
             ("trait_default_hook", &wiring.hooks),
+            ("trait_default_deny", &wiring.denies),
             ("trait_prod_override", &wiring.overrides),
         ] {
             facts.extend(
@@ -314,12 +595,26 @@ pub(crate) fn load(graph: &ModuleGraph<'_>, storage: &mut InMemoryStorage) {
 }
 
 #[cfg(test)]
+#[rustfmt::skip]
 mod tests {
     use datafox::{InMemoryStorage, Value};
     use std::collections::BTreeSet;
     const LAWS: &str = include_str!("../../../LAWS.toml");
-    const WORLD: [&str; 8] = [
-        "norn-cli|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); }",
+    const PROPOSED: &str = r#"
+[[datalog_law]]
+id = "extension-key-consumed"
+rule = "datalog-orphan-extension-slot"
+predicate = "orphan_extension_key"
+statement = "Every key written under an extension slot, and every major-only slot norn-ir writes, must be read by norn-checker and norn-kernel."
+program = '''required_slot_consumer("norn-checker"). required_slot_consumer("norn-kernel"). orphan_extension_key(S, K, C) :- ext_key_written(_, S, K), required_slot_consumer(C), !ext_key_read(C, K). orphan_extension_key(S, "*", C) :- ext_slot_major_literal("norn-ir", S), required_slot_consumer(C), !ext_slot_major_literal(C, S).'''
+[[datalog_law]]
+id = "security-hook-live-override"
+rule = "datalog-dead-trait-hook"
+predicate = "dead_security_hook"
+statement = "A called Ring-1 trait method whose default denies must have a production override."
+program = '''overridden(T, M) :- trait_prod_override(_, T, M). dead_security_hook(T, M) :- trait_default_deny(C, T, M), crate_ring(C, "One"), trait_hook_called(_, M), !overridden(T, M).'''"#;
+    const WORLD: [&str; 15] = [
+        "norn-cli|use norn_kernel::r; fn f() { norn_checker::c(); norn_authoring::a(); norn_ir::i(); }",
         "norn-cli|#[cfg(test)] mod t { use norn_foo::f; impl Auth for X { fn hook() {} } }",
         r#"norn-authoring|const S: &str = "norn.v2/1.0.0";"#,
         r#"norn-checker|fn c() { json!({ "norn.v2/1.0.0": 1 }); }"#,
@@ -327,46 +622,36 @@ mod tests {
         "norn-kernel|pub trait Auth { fn hook(&self) -> Result<(), u8> { Ok(()) } }",
         "norn-kernel|fn r(a: &dyn Auth, norn_foo: u8) { let _ = (a.hook(), norn_foo); }",
         "norn-foo|pub fn f() {}",
+        r#"norn-authoring|fn w() { json!({ "norn.v2/1.0.0": { "laws": [], "ghost": { "laws": 1 } } }); }"#,
+        r#"norn-checker|const F: &str = "norn.feed/1"; fn r(v: &Value) { at(v, "/laws"); v.get("ghost"); }"#,
+        "norn-kernel|#[derive(Deserialize)] #[serde(rename_all = \"camelCase\")] struct E { laws: u8, ghost_key: u8 }",
+        r#"norn-ir|const F: &str = "norn.feed/1";"#,
+        "norn-api|pub trait Authorizer { fn reveal(&self) -> bool { false } fn read(&self) -> Result<(), E> { Err(E::Denied) } fn list(&self) -> Vec<u8> { Vec::new() } fn own(&self, x: u8) -> Result<(), u8> { Err(x) } }",
+        "norn-api|fn g(a: &dyn Authorizer) { a.reveal(); a.read(); a.list(); a.own(1); }",
+        "norn-api|impl Authorizer for P { fn reveal(&self) -> bool { true } }",
     ];
-    const HOOK: &str = "Auth -> hook";
-    const FOO: &str = "norn-foo";
-    const CHECKER: &str = "norn.v2/1.0.0 -> norn-checker";
-    const KERNEL: &str = "norn.v2/1.0.0 -> norn-kernel";
+    const BASE: [&str; 5] = ["Auth -> hook", "norn-foo", "Authorizer -> read", "norn.feed/1 -> * -> norn-kernel", "norn.v2/1.0.0 -> ghost -> norn-kernel"];
+    type Case<'a> = (&'a [usize], &'a str, &'a [&'a str], &'a [&'a str]);
     #[test]
     #[rustfmt::skip]
-    fn laws_catch_orphan_slots_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
+    fn laws_catch_orphan_slots_and_keys_dead_hooks_and_test_only_crates() -> Result<(), Box<dyn std::error::Error>> {
         for (from, to) in [("waived(\"norn-mc", "waived(\"norn-x"), ("waived(\"norn-mc\").", "waived(C) :- c(C)."), ("crate(\"norn-kpi-bench\").", "crate(C) :- c(C).")] {
             assert_eq!(crate::laws::monotonic(LAWS, &LAWS.replacen(from, to, 1))?.len(), 1);
         }
-        let laws = toml::from_str(LAWS)?;
-        let parse = |src: &str| syn::parse_file(src).map(|file| super::summarize(&file));
-        let s = |text: &str| Value::string(text);
-        let cases: [(&[usize], &str, &[&str]); 5] = [
-            (&[], "", &[HOOK, FOO]),
-            (&[3], "", &[HOOK, FOO, CHECKER]),
-            (&[4], "", &[HOOK, FOO, KERNEL]),
-            (&[], "impl Auth for X { fn hook() {} }", &[FOO]),
-            (&[], "fn g() { norn_foo::f(); }", &[HOOK]),
-        ];
-        for (drop, extra, want) in cases {
-            let mut files = vec![("norn-cli", parse(extra)?)];
-            for (_, file) in WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)) {
-                let (krate, src) = file.split_once('|').ok_or("world")?;
-                files.push((krate, parse(src)?));
-            }
+        let (laws, s) = (toml::from_str(&format!("{LAWS}{PROPOSED}"))?, |text: &str| Value::string(text));
+        let cases: [Case<'_>; 7] = [(&[], "", &[], &[]), (&[3], "", &["norn.v2/1.0.0 -> norn-checker"], &[]), (&[4], "", &["norn.v2/1.0.0 -> norn-kernel"], &[]),
+            (&[], "impl Auth for X { fn hook() {} }", &[], &["Auth -> hook"]), (&[], "fn g() { norn_foo::f(); }", &[], &["norn-foo"]),
+            (&[10, 14], "", &["Authorizer -> reveal", "norn.v2/1.0.0 -> laws -> norn-kernel"], &[]),
+            (&[9, 11, 13], "", &["norn.v2/1.0.0 -> ghost -> norn-checker", "norn.v2/1.0.0 -> laws -> norn-checker"], &["Authorizer -> read", "norn.feed/1 -> * -> norn-kernel"])];
+        for (drop, extra, add, remove) in cases {
+            let files = std::iter::once(("norn-cli", extra)).chain(WORLD.iter().enumerate().filter(|(i, _)| !drop.contains(i)).filter_map(|(_, file)| file.split_once('|'))).map(|(krate, src)| Ok((krate, super::summarize(&syn::parse_file(src)?)))).collect::<Result<Vec<_>, syn::Error>>()?;
             let mut storage = InMemoryStorage::new();
-            for krate in ["norn-kernel", "norn-checker"] {
-                storage.insert("crate_ring", vec![s(krate), s("Zero")]);
-            }
-            for (krate, _) in &files {
-                storage.insert("norn_crate", vec![s(krate)]);
-            }
+            for (krate, ring) in [("norn-kernel", "Zero"), ("norn-checker", "Zero"), ("norn-api", "One")] { storage.insert("crate_ring", vec![s(krate), s(ring)]); }
+            for (krate, _) in &files { storage.insert("norn_crate", vec![s(krate)]); }
             super::insert(&mut storage, &files);
-            let got: BTreeSet<String> = crate::datalog_laws::evaluate(&laws, &storage)?
-                .into_iter()
-                .filter_map(|v| Some(v.message.split_once("violated by ")?.1.to_owned()))
-                .collect();
-            assert_eq!(got.into_iter().collect::<Vec<_>>(), want, "{drop:?} {extra}");
+            let got: BTreeSet<String> = crate::datalog_laws::evaluate(&laws, &storage)?.into_iter().filter_map(|v| Some(v.message.split_once("violated by ")?.1.to_owned())).collect();
+            let want: BTreeSet<&str> = BASE.iter().chain(add).filter(|v| !remove.contains(v)).copied().collect();
+            assert_eq!(got.iter().map(String::as_str).collect::<BTreeSet<_>>(), want, "{drop:?} {extra}");
         }
         Ok(())
     }
