@@ -18,7 +18,6 @@ type Cell = SqliteCell<(), (), ()>;
 const SCOPE: &str = "example/dev";
 const COMPILED: &str = include_str!("../../../fixtures/authoring_v2/treasury/compiled.json");
 const BLIND: &str = "treasury.blind_count";
-const DECLASSIFY: &str = "ifc.declassify";
 
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
@@ -116,10 +115,11 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         Ok(server)
     };
     let (ivy, cal) = (principal("ivy", &[], true), principal("cal", &["cashier"], false));
-    for (who, action, code, masked) in [(&ivy, "reconcile_count", "authz.denied", None), (&cal, "reconcile_count", DECLASSIFY, Some("/count/variance")), (&ivy, "begin_count", "authz.denied", None)] {
+    for (who, action, code, masked) in [(&ivy, "reconcile_count", "authz.denied", None), (&cal, "reconcile_count", "ifc.uncleared", Some("/count/variance")), (&ivy, "begin_count", "authz.denied", None)] {
         let refused = both(&mut cases, &cell, who, action, "t1")?.preflight;
         let refusal = refused.refusal.ok_or("refused")?;
-        assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str(), refusal.explanation.is_empty()), (false, "norn/refusal@2", code, false), "{refusal:?}");
+        let stage = refusal.reason.as_ref().and_then(|r| r.values.get("stage")).cloned();
+        assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str(), refusal.explanation.is_empty(), stage), (false, "norn/refusal@2", code, false, masked.map(|_| RuntimeValue::String("declassify".into()))), "{refusal:?}");
         assert_eq!(refused.reveal_prompt.map(|p| p.pointer), masked.map(str::to_owned));
     }
     let seen = |who: Principal| Snapshot::capture(&cell, who, &keys(), BTreeSet::new(), 10).map(|s| s.rows.iter().any(|row| row.values.as_ref().is_some_and(|v| v.contains_key("expected_balance"))));
