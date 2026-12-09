@@ -106,6 +106,20 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "POST",
+        template: "/v1/intelligence/ocel/discover",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        scenario_exchange: ScenarioExchange::None,
+    },
+    RouteMeta {
+        method: "POST",
+        template: "/v1/intelligence/replay/diff",
+        max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        scenario_exchange: ScenarioExchange::None,
+    },
+    RouteMeta {
+        method: "POST",
         template: "/v1/science/{op}",
         max_body_bytes: LARGE_COMPUTE_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,

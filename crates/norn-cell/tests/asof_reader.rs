@@ -84,23 +84,16 @@ mod tests {
         store
             .install_definitions(
                 model,
-                norn_cell::InstalledDefinitionInput {
-                    canonical_set: String::from_utf8(
+                crate::builders::install_input(
+                    String::from_utf8(
                         norn_ir::canonical::canonical_json_of(artifacts).expect("canonical set"),
                     )
                     .expect("utf8"),
-                    registry: Vec::new(),
-                    receipt_sha256: norn_ir::canonical::domain_hash_hex(
-                        b"norn.test.receipt\0",
-                        &tag,
-                    )
-                    .expect("receipt digest"),
-                    admission_receipt: None,
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: CLOCK,
-                    layout: None,
-                },
+                    norn_ir::canonical::domain_hash_hex(b"norn.test.receipt\0", &tag)
+                        .expect("receipt digest"),
+                    json!({}),
+                    CLOCK,
+                ),
                 None,
                 SCOPE,
             )

@@ -121,7 +121,7 @@
   "crates/norn-cell/src/dataset_manifest.rs:loop-linear-scan": 1,
   "crates/norn-cell/src/decision_ledger.rs:loop-sql": 5,
   "crates/norn-cell/src/definition_scope.rs:loop-heavy-work": 2,
-  "crates/norn-cell/src/definition_scope.rs:loop-linear-scan": 2,
+  "crates/norn-cell/src/definition_scope.rs:loop-linear-scan": 1,
   "crates/norn-cell/src/engine_release.rs:loop-sql": 2,
   "crates/norn-cell/src/export_evidence.rs:loop-linear-scan": 8,
   "crates/norn-cell/src/export_evidence.rs:loop-sql": 3,

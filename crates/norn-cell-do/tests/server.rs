@@ -155,6 +155,8 @@ const UNDOCUMENTED: &[server::Route] = &[
     server::Route::UploadLoad,
     server::Route::UploadDefine,
     server::Route::ObservationsLoad,
+    server::Route::ProcessMiningDiscover,
+    server::Route::ProcessMiningReplayDiff,
 ];
 
 /// The route's path template with every `{parameter}` filled by `x`.
@@ -179,31 +181,16 @@ fn concrete(template: &str) -> String {
 /// route is documented or named above, the document names no route the host
 /// does not serve, and each route's method is the one the router accepts.
 #[test]
+#[rustfmt::skip]
 fn every_served_route_is_documented_or_named_as_undocumented() {
-    let document: Value =
-        serde_json::from_str(&norn_api::openapi::openapi_json().unwrap()).unwrap();
-    let documented: std::collections::BTreeSet<(String, String)> = document["paths"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .flat_map(|(path, item)| {
-            item.as_object()
-                .unwrap()
-                .keys()
-                .filter(|method| {
-                    matches!(method.as_str(), "get" | "post" | "put" | "patch" | "delete")
-                })
-                .map(move |method| (method.to_uppercase(), path.clone()))
-        })
-        .collect();
-    let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL
-        .iter()
+    let document: Value = serde_json::from_str(&norn_api::openapi::openapi_json().unwrap()).unwrap();
+    let documented: std::collections::BTreeSet<(String, String)> = document["paths"].as_object().unwrap().iter()
+        .flat_map(|(path, item)| item.as_object().unwrap().keys()
+            .filter(|m| matches!(m.as_str(), "get" | "post" | "put" | "patch" | "delete"))
+            .map(move |m| (m.to_uppercase(), path.clone()))).collect();
+    let served: std::collections::BTreeSet<(String, String)> = server::Route::ALL.iter()
         .filter(|route| !UNDOCUMENTED.contains(route))
-        .map(|route| {
-            let (method, template) = route.signature();
-            (method.to_owned(), template.to_owned())
-        })
-        .collect();
+        .map(|route| { let (m, t) = route.signature(); (m.to_owned(), t.to_owned()) }).collect();
     assert_eq!(documented, served);
 
     let demo = host(NativeEngine::open_in_memory().unwrap());
@@ -211,33 +198,30 @@ fn every_served_route_is_documented_or_named_as_undocumented() {
         let (method, template) = route.signature();
         let path = concrete(template);
         assert_eq!(server::Route::of(&path), Some(route), "{template}");
-        if UNDOCUMENTED.contains(&route) {
-            continue;
-        }
+        if UNDOCUMENTED.contains(&route) { continue; }
         let served = call(&demo, method, &path, SCOPE, VIEWER);
         let code: Value = serde_json::from_str(&served.body).unwrap();
-        assert!(
-            served.status != 405 && code["code"] != "route.not_found",
-            "{method} {template}: {} {}",
-            served.status,
-            served.body
-        );
+        assert!(served.status != 405 && code["code"] != "route.not_found", "{method} {template}: {} {}", served.status, served.body);
         let other = if method == "GET" { "POST" } else { "GET" };
         let refused = call(&demo, other, &path, SCOPE, VIEWER);
         assert_eq!(refused.status, 405, "{other} {template}: {}", refused.body);
     }
-
-    for path in [
-        "/v1/nothing",
-        "/v1/access",
-        "/v1/objects",
-        "/v1/objects/x/x/audit",
-    ] {
+    for path in ["/v1/nothing", "/v1/access", "/v1/objects", "/v1/objects/x/x/audit"] {
         let (status, body) = get(&demo, path, SCOPE, VIEWER);
-        assert_eq!(
-            (status, body["code"].as_str()),
-            (404, Some("route.not_found")),
-            "{path}"
-        );
+        assert_eq!((status, body["code"].as_str()), (404, Some("route.not_found")), "{path}");
     }
+    let post = |path: &str, auth: Option<&str>, body: &str| server::handle(&demo.host, &demo.principals, &http_request("POST", path, SCOPE, auth, 0, body));
+    let ok_trace = r#"{"action_id":"a","call_id":"c1","committed_at_ms":1,"actor_id":"u","outcome":{"kind":"committed"},"latency_us":5,"markings":[]}"#;
+    let secret_trace = r#"{"traces":[{"action_id":"a","call_id":"c1","committed_at_ms":1,"actor_id":"u","outcome":{"kind":"committed"},"latency_us":5,"markings":["restricted.secret"]}]}"#;
+    let discover_ok = format!(r#"{{"traces":[{ok_trace}]}}"#);
+    let replay_ok = format!(r#"{{"baseline":[{ok_trace}],"counterfactual":[{ok_trace}]}}"#);
+    for (path, auth, body, want_status) in [
+        ("/v1/intelligence/ocel/discover", None, "{bad", 403), ("/v1/intelligence/replay/diff", None, "{bad", 403),
+        ("/v1/intelligence/ocel/discover", VIEWER, r#"{"traces":[]}"#, 400), ("/v1/intelligence/ocel/discover", VIEWER, secret_trace, 403),
+        ("/v1/intelligence/ocel/discover", VIEWER, &discover_ok, 200), ("/v1/intelligence/replay/diff", VIEWER, &replay_ok, 200),
+    ] {
+        let got = post(path, auth, body);
+        assert_eq!(got.status, want_status, "{path} {auth:?}: {}", got.body);
+    }
+    assert_eq!(call(&demo, "GET", "/v1/intelligence/ocel/discover", SCOPE, VIEWER).status, 405);
 }

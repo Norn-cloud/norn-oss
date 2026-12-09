@@ -39,6 +39,11 @@ pub struct ResourceBinding {
     pub name: String,
     pub object_type: ObjectTypeName,
     pub mode: BindingMode,
+    /// The input field naming the bound object's id. When absent the
+    /// action's effect target `objectIdField` is used; a contract binding
+    /// several resources of one effect must name it on every other binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id_field: Option<String>,
 }
 
 /// The v2 claim contract of one action.

@@ -118,6 +118,10 @@ mod retained_definitions;
 mod single_currency_clearing;
 #[path = "synchronous_action.rs"]
 mod synchronous_action;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::expect_used, reason = "integration test fixtures")]
+#[path = "v2_blind_cashier.rs"]
+mod v2_blind_cashier;
 #[cfg(feature = "native")]
 #[path = "vortex_iceberg.rs"]
 mod vortex_iceberg;

@@ -1,0 +1,59 @@
+[
+  { "file": "accepted.ts", "golden": "accepted.json" },
+  { "file": "forgery.ts", "golden": "forgery.json" },
+  { "file": "refused.ts", "golden": "refused.json" },
+  {
+    "file": "../../../../../fixtures/authoring_v2/treasury/treasury.ts",
+    "probes": {
+      "/definitions/0/kind": "domain",
+      "/definitions/0/payload/access": "treasury.cash_office",
+      "/definitions/1/payload/implements/0": "finance.CashContainer",
+      "/definitions/1/payload/properties/expected_balance/markings/0": "treasury.blind_count",
+      "/definitions/1/payload/version": "2.0.0",
+      "/definitions/2/payload/consumption": "affine",
+      "/definitions/2/payload/properties/status/type/kind": "enum",
+      "/definitions/2/payload/links/drawer/target": "treasury.CashDrawer",
+      "/definitions/3/payload/invariants/0/ruleId": "treasury.cash_count.counted_non_negative",
+      "/definitions/4/payload/category": "conflict",
+      "/definitions/5/payload/payload/band/kind": "enum",
+      "/definitions/6/kind": "action",
+      "/definitions/6/payload/contract/actionId": "treasury.reconcile_count",
+      "/definitions/6/payload/contract/bindings/0/mode": "consume",
+      "/definitions/6/payload/contract/bindings/1/mode": "pin",
+      "/definitions/6/payload/contract/bindings/2/objectType": "treasury.CashCount",
+      "/definitions/6/payload/inputSchema/counted/scale": 2,
+      "/definitions/6/payload/slice/0/name": "shift",
+      "/definitions/6/payload/slice/1/name": "drawer",
+      "/definitions/6/payload/writes/2/property": "band",
+      "/definitions/6/payload/preconditions/1/payload/band/ruleId": "treasury.reconcile_count.refuse.variance_out_of_band.band",
+      "/definitions/6/payload/refusals/1": "treasury.variance_out_of_band",
+      "/definitions/6/payload/access": "treasury.cash_office",
+      "/definitions/7/kind": "law",
+      "/corePrograms/treasury.reconcile_count.write.count.band/tables/0/hitPolicy": "first",
+      "/corePrograms/treasury.reconcile_count.write.count.band/tables/0/columns/0/scale": 2,
+      "/corePrograms/treasury.cash_conservation/body/lets/0/op/kind": "read",
+      "/corePrograms/treasury.cash_conservation/body/lets/0/op/path/hops/1": "drawer",
+      "/corePrograms/treasury.cash_conservation/body/lets/0/op/path/property": "expected_balance"
+    }
+  },
+  {
+    "file": "dx/guard.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-CLASS",
+      "/diagnostics/1/code": "NORN-V2-STORY",
+      "/diagnostics/2/code": "NORN-V2-BRAND-CAST",
+      "/diagnostics/3": null
+    }
+  },
+  {
+    "file": "dx/rejected.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-ANCHOR",
+      "/diagnostics/1/code": "NORN-V2-ANCHOR",
+      "/diagnostics/2/code": "NORN-V2-CLAIM",
+      "/diagnostics/3/code": "NORN-V2-LAMBDA",
+      "/diagnostics/4/code": "NORN-V2-TYPE",
+      "/diagnostics/5": null
+    }
+  }
+]

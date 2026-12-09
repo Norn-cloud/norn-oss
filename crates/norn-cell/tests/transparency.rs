@@ -22,6 +22,13 @@ fn batch(key: &str) -> CommitBatch {
     }
 }
 
+fn open_bound(path: &std::path::Path) -> CellStore {
+    let mut store =
+        CellStore::open(path, common::corpus_model(), StoreOptions::default()).expect("open");
+    store.bind("scope", "org_demo/dev").expect("scope");
+    store
+}
+
 fn cell() -> CellStore {
     let mut cell = CellStore::open_in_memory(common::corpus_model()).expect("cell");
     cell.bind("scope", "org_demo/dev").expect("scope");
@@ -92,9 +99,7 @@ fn runtime_proofs_reject_tampering_forks_and_truncation() {
 fn reopen_replay_and_rollback_preserve_the_commitment() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
-    let mut store =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
-    store.bind("scope", "org_demo/dev").expect("scope");
+    let mut store = open_bound(&path);
     store.commit(&batch("first")).expect("commit");
     let root = store.transparency_checkpoint().expect("checkpoint");
     store.commit(&batch("first")).expect("replay");
@@ -121,9 +126,7 @@ fn reopen_replay_and_rollback_preserve_the_commitment() {
 fn another_handle_is_included_before_and_after_our_commit() {
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
-    let mut first =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
-    first.bind("scope", "org_demo/dev").expect("scope");
+    let mut first = open_bound(&path);
     let mut second =
         CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
     first.commit(&batch("one")).expect("commit");
@@ -163,9 +166,7 @@ fn cache_read_failure_cannot_turn_a_durable_commit_into_an_error() {
     }
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("cell.sqlite");
-    let mut first =
-        CellStore::open(&path, common::corpus_model(), StoreOptions::default()).expect("open");
-    first.bind("scope", "org_demo/dev").expect("scope");
+    let mut first = open_bound(&path);
     let fail = Rc::new(Cell::new(false));
     let engine = NativeEngine::open(&path, StoreOptions::default()).expect("engine");
     let mut second = CellStore::from_engine(
@@ -202,45 +203,38 @@ fn untrusted_proof_inputs_return_errors_without_panicking() {
     let inclusion = InclusionProof::try_from_bytes(vec![]).expect("empty path");
     let consistency = ConsistencyProof::try_from_bytes(vec![]).expect("empty path");
     let checkpoint = |size| Checkpoint::new([0; 32], size);
-    assert!(
-        checkpoint(u64::MAX)
-            .verify_inclusion(&"leaf", 1_u64 << 63, &inclusion)
-            .is_err()
-    );
-    for size in [(1_u64 << 63) + 1, u64::MAX] {
-        assert!(
-            checkpoint(size)
-                .verify_inclusion(&"leaf", 0, &inclusion)
-                .is_err()
-        );
-        assert!(
-            checkpoint(size)
-                .verify_consistency(&checkpoint(1_u64 << 63), &consistency)
-                .is_err()
-        );
-        assert!(
-            checkpoint(1_u64 << 63)
-                .verify_consistency(&checkpoint(size), &consistency)
-                .is_err()
-        );
-        assert!(
-            checkpoint(size)
-                .verify_consistency(&checkpoint(size), &consistency)
-                .is_err()
-        );
-    }
-    for (size, index) in [(0, 0), (1, 1), (2, 0), (1_u64 << 63, (1_u64 << 63) - 1)] {
+    for (size, index) in [
+        (u64::MAX, 1_u64 << 63),
+        ((1_u64 << 63) + 1, 0),
+        (u64::MAX, 0),
+        (0, 0),
+        (1, 1),
+        (2, 0),
+        (1_u64 << 63, (1_u64 << 63) - 1),
+    ] {
         assert!(
             checkpoint(size)
                 .verify_inclusion(&"leaf", index, &inclusion)
-                .is_err()
+                .is_err(),
+            "inclusion size={size} index={index}"
         );
     }
-    for (old, new) in [(0, 1), (2, 1), (1, 2)] {
+    for (new, old) in [
+        ((1_u64 << 63) + 1, 1_u64 << 63),
+        (u64::MAX, 1_u64 << 63),
+        (1_u64 << 63, (1_u64 << 63) + 1),
+        (1_u64 << 63, u64::MAX),
+        ((1_u64 << 63) + 1, (1_u64 << 63) + 1),
+        (u64::MAX, u64::MAX),
+        (1, 0),
+        (1, 2),
+        (2, 1),
+    ] {
         assert!(
             checkpoint(new)
                 .verify_consistency(&checkpoint(old), &consistency)
-                .is_err()
+                .is_err(),
+            "consistency new={new} old={old}"
         );
     }
     assert!(

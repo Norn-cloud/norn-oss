@@ -446,7 +446,43 @@ pub struct ActionCallRecord {
     /// PRINCIPAL-INPUT-1: the principal inputs resolved for the pinned
     /// decision. Replay reads them here; they are never resolved again.
     pub principal_inputs: Option<crate::principal_inputs::ActionPrincipalInputs>,
+    /// The claim delta the call binds. An exact retry must bind the same
+    /// delta to replay; a different delta is refused.
+    pub claim_binding: ClaimBinding,
 }
+
+/// The claim delta an [`ActionCallRecord`] binds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum ClaimBinding {
+    /// A v1 call: it consumes, produces and pins no claim.
+    #[default]
+    Unclaimed,
+    /// A v2 call: the canonical digest of its claim delta.
+    Delta(norn_ir::function::Digest),
+}
+
+impl ClaimBinding {
+    /// The bound claim-delta digest, if any.
+    #[must_use]
+    pub const fn digest(&self) -> Option<&norn_ir::function::Digest> {
+        match self {
+            Self::Unclaimed => None,
+            Self::Delta(digest) => Some(digest),
+        }
+    }
+}
+
+type RecordIdentity<'a> = crate::replay_decision::CallIdentity<
+    &'a String,
+    &'a FactKey,
+    &'a JsonObject,
+    (
+        &'a Option<String>,
+        &'a Option<TraceContext>,
+        &'a ClaimBinding,
+    ),
+>;
 
 impl ActionCallRecord {
     /// Generated JSON Schema of this record's wire contract.
@@ -510,6 +546,7 @@ impl ActionCallRecord {
             row_operations: Vec::new(),
             trace: call.trace.clone(),
             principal_inputs: None,
+            claim_binding: ClaimBinding::Unclaimed,
         }
     }
 
@@ -517,20 +554,17 @@ impl ActionCallRecord {
         crate::replay_decision::same_call(&self.call_identity(), &other.call_identity())
     }
 
-    const fn call_identity(
-        &self,
-    ) -> crate::replay_decision::CallIdentity<
-        &String,
-        &FactKey,
-        &JsonObject,
-        (&Option<String>, &Option<TraceContext>),
-    > {
+    const fn call_identity(&self) -> RecordIdentity<'_> {
         crate::replay_decision::CallIdentity {
             action: &self.action_id,
             object: &self.object,
             input: &self.input,
             actor: &self.actor,
-            rule_binding: (&self.attribution.rule_binding, &self.trace),
+            rule_binding: (
+                &self.attribution.rule_binding,
+                &self.trace,
+                &self.claim_binding,
+            ),
         }
     }
 

@@ -1,0 +1,710 @@
+//! Pure `decide`, invariant and law lambdas lowered to a typed A-normal-form
+//! [`CoreProgram`]: `ctx.input.<name>` becomes [`Op::Param`], every
+//! `ctx.<binding>.<link>*.<property>` path becomes [`Op::Read`] with its
+//! [`ReadPath`], `Norn.match` becomes [`Op::Match`] over a [`MatchTable`], and
+//! division, month shifts and declassification keep their stated modes.
+//!
+//! Bare string literals are enum constants (`E.text` spells text), so a
+//! lifecycle state or a band label compares and stores as its enum.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_ir::v2::core::{
+    BinOp, Block, CoreProgram, DateOverflowMode, Let, Literal, Op, Param, ReadPath, UnOp,
+};
+use norn_ir::v2::idx::{ArmId, Idx, IdxVec, ParamId, TableId, ValueId};
+use norn_ir::v2::matching::{Arm, HitPolicyV3, MatchTable};
+use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
+use norn_ir::{LinkId, ObjectTypeName, PropertyId};
+use tsrs_ast::{Kind, Node};
+use tsrs_core::P;
+
+use super::core_ty;
+use super::expr::is_iso_date;
+use super::model::ObjectDecl;
+use super::pattern::pattern;
+use super::syntax::{Namespace, Scope, decimal_scale, is_dotted_id, is_member_id};
+use super::types::{MAX_DECIMAL_SCALE, rounding};
+use crate::compiler::types::{CompileError, is_string_literal_like};
+
+const MAX_DEPTH: usize = 64;
+
+/// What the names of one lambda body resolve to.
+pub(super) struct Env<'a> {
+    /// The action context parameter (`ctx.input.<name>`, `ctx.<binding>.<path>`).
+    pub(super) ctx: Option<&'static str>,
+    /// Readable aliases (read bindings, or the row parameter) and their types.
+    pub(super) aliases: &'a BTreeMap<String, ObjectTypeName>,
+    /// Block-local `const` bindings of the lambda.
+    pub(super) locals: &'a BTreeMap<&'static str, P<Node>>,
+    /// Typed inputs; each is one program parameter.
+    pub(super) inputs: &'a BTreeMap<String, CoreType>,
+    /// Object declarations by qualified type name.
+    pub(super) objects: &'a BTreeMap<String, ObjectDecl>,
+}
+
+type Lowered = (ValueId, CoreType);
+
+/// Builds one [`CoreProgram`].
+pub(super) struct Core<'a> {
+    scope: &'a Scope,
+    env: &'a Env<'a>,
+    params: IdxVec<ParamId, Param>,
+    param_of: BTreeMap<String, ParamId>,
+    tables: IdxVec<TableId, MatchTable>,
+    lets: Vec<Let>,
+    next: u32,
+    active: Vec<&'static str>,
+}
+
+impl<'a> Core<'a> {
+    /// Lowers `node` to a program over every input of `env`, and its result type.
+    pub(super) fn program(
+        scope: &'a Scope,
+        env: &'a Env<'a>,
+        node: P<Node>,
+    ) -> Result<(CoreProgram, CoreType), CompileError> {
+        let mut core = Self {
+            scope,
+            env,
+            params: IdxVec::new(),
+            param_of: BTreeMap::new(),
+            tables: IdxVec::new(),
+            lets: Vec::new(),
+            next: 0,
+            active: Vec::new(),
+        };
+        for (name, ty) in env.inputs {
+            let id = core
+                .params
+                .push(Param {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                })
+                .map_err(|error| unbounded(node, &error.to_string()))?;
+            core.param_of.insert(name.clone(), id);
+        }
+        let (result, ty) = core.lower(node, 0)?;
+        let program = CoreProgram {
+            params: core.params,
+            tables: core.tables,
+            body: Block {
+                lets: core.lets,
+                result,
+            },
+        };
+        Ok((program, ty))
+    }
+
+    fn lower(&mut self, input: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let unwrapped = Scope::unwrap(input);
+        if depth > MAX_DEPTH {
+            return Err(unbounded(
+                unwrapped,
+                "expressions nest deeper than the compiler bound",
+            ));
+        }
+        let next = depth.saturating_add(1);
+        if unwrapped.kind() == Kind::Identifier
+            && let Some(&init) = self.env.locals.get(unwrapped.text())
+        {
+            return self.local(unwrapped, init, next);
+        }
+        if unwrapped.kind() == Kind::PropertyAccessExpression {
+            return self.path(unwrapped);
+        }
+        let node = self.scope.deref(unwrapped);
+        if Scope::numeric(node).is_some() {
+            let value = self.scope.integer(node)?;
+            let ty = CoreType::Int(IntRange {
+                lo: value,
+                hi: value,
+            });
+            return self.bind(ty, constant(Literal::Int(value)), node);
+        }
+        if is_string_literal_like(node) {
+            let text = node.text().to_owned();
+            let ty = CoreType::Enum {
+                values: BTreeSet::from([text.clone()]),
+            };
+            return self.bind(ty, constant(Literal::Enum(text)), node);
+        }
+        if node.kind() == Kind::TrueKeyword || node.kind() == Kind::FalseKeyword {
+            let value = self.scope.boolean(node)?;
+            return self.bind(CoreType::Bool, constant(Literal::Bool(value)), node);
+        }
+        match self.scope.builder_call(node) {
+            Some((Namespace::Expr, name, call)) => self.expr(name, call, next),
+            Some((Namespace::Norn, "declassify", call)) => self.declassify(call, next),
+            Some((Namespace::Norn, "match", call)) => self.matching(call, next),
+            Some((Namespace::Norn | Namespace::Type | Namespace::Pat, name, call)) => {
+                Err(CompileError::new(
+                    "NORN-V2-LAMBDA",
+                    format!("{name} is not an expression a lambda can compute"),
+                    call,
+                ))
+            }
+            None => Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                "a pure lambda computes with E.*, Norn.match, Norn.declassify, exact literals, local consts and ctx paths; this construct does not lower",
+                node,
+            )),
+        }
+    }
+
+    fn local(
+        &mut self,
+        name_node: P<Node>,
+        init: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let name = name_node.text();
+        if self.active.contains(&name) {
+            return Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                format!("local {name:?} depends on itself"),
+                name_node,
+            ));
+        }
+        self.active.push(name);
+        let lowered = self.lower(init, depth);
+        self.active.pop();
+        lowered
+    }
+
+    fn bind(&mut self, ty: CoreType, op: Op, at: P<Node>) -> Result<Lowered, CompileError> {
+        let id = ValueId::from_raw(self.next);
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| unbounded(at, "the program exceeds the value id space"))?;
+        self.lets.push(Let {
+            id,
+            ty: ty.clone(),
+            op,
+        });
+        Ok((id, ty))
+    }
+
+    fn block(&mut self, node: P<Node>, depth: usize) -> Result<(Block, CoreType), CompileError> {
+        let outer = std::mem::take(&mut self.lets);
+        let lowered = self.lower(node, depth);
+        let lets = std::mem::replace(&mut self.lets, outer);
+        let (result, ty) = lowered?;
+        Ok((Block { lets, result }, ty))
+    }
+
+    fn path(&mut self, node: P<Node>) -> Result<Lowered, CompileError> {
+        let Some((root, segments)) = flatten(node) else {
+            return Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                "paths are plain name.member chains rooted at the lambda parameter",
+                node,
+            ));
+        };
+        let root_name = root.text();
+        if Some(root_name) == self.env.ctx {
+            return match segments.as_slice() {
+                ["input", name] => self.input(name, node),
+                [alias, rest @ ..] if *alias != "input" => self.read(alias, rest, node, false),
+                [..] => Err(CompileError::new(
+                    "NORN-V2-LAMBDA",
+                    "read an input as ctx.input.<name> and state as ctx.<binding>.<property>",
+                    node,
+                )),
+            };
+        }
+        if self.env.aliases.contains_key(root_name) {
+            return self.read(root_name, &segments, node, false);
+        }
+        Err(CompileError::new(
+            "NORN-V2-NAME",
+            format!("{root_name:?} is not the lambda parameter or a local const"),
+            root,
+        ))
+    }
+
+    fn input(&mut self, name: &str, at: P<Node>) -> Result<Lowered, CompileError> {
+        let (Some(&param), Some(ty)) = (self.param_of.get(name), self.env.inputs.get(name)) else {
+            return Err(CompileError::new(
+                "NORN-V2-INPUT",
+                format!("input {name:?} has no derivable type"),
+                at,
+            ));
+        };
+        self.bind(ty.clone(), Op::Param { param }, at)
+    }
+
+    fn read(
+        &mut self,
+        alias: &str,
+        segments: &[&'static str],
+        at: P<Node>,
+        exists: bool,
+    ) -> Result<Lowered, CompileError> {
+        let (path, ty) = self.read_path(alias, segments, at)?;
+        if exists {
+            self.bind(CoreType::Bool, Op::Exists { path }, at)
+        } else {
+            self.bind(ty, Op::Read { path }, at)
+        }
+    }
+
+    fn read_path(
+        &self,
+        alias: &str,
+        segments: &[&'static str],
+        at: P<Node>,
+    ) -> Result<(ReadPath, CoreType), CompileError> {
+        let Some(start) = self.env.aliases.get(alias) else {
+            return Err(CompileError::new(
+                "NORN-V2-NAME",
+                format!(
+                    "{alias:?} is not a readable binding; consumed and pinned bindings are readable, produced ones are not"
+                ),
+                at,
+            ));
+        };
+        let Some((property, hops)) = segments.split_last() else {
+            return Err(CompileError::new(
+                "NORN-V2-LAMBDA",
+                format!("read a property of {alias}, not the object itself"),
+                at,
+            ));
+        };
+        let mut current = self.env.objects.get(&start.0);
+        let mut links = Vec::new();
+        for &hop in hops {
+            if let Some(decl) = current {
+                let Some(link) = decl.link(hop) else {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("{} has no link {hop:?}", decl.name.0),
+                        at,
+                    ));
+                };
+                current = self.env.objects.get(&link.target.0);
+            }
+            links.push(LinkId(hop.to_owned()));
+        }
+        let ty = match current {
+            Some(decl) => match decl.properties.get(*property) {
+                Some(prop) => prop.ty.clone(),
+                None => {
+                    return Err(CompileError::new(
+                        "NORN-V2-NAME",
+                        format!("{} has no property {property:?}", decl.name.0),
+                        at,
+                    ));
+                }
+            },
+            None => CoreType::JsonExt,
+        };
+        let path = ReadPath {
+            alias: alias.to_owned(),
+            hops: links,
+            property: PropertyId((*property).to_owned()),
+        };
+        Ok((path, ty))
+    }
+
+    fn expr(&mut self, name: &str, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let args = call.as_call_expression().arguments().nodes();
+        if let Some(fun) = bin_op(name)
+            && let [lhs, rhs] = args
+        {
+            return self.binary(fun, *lhs, *rhs, call, depth);
+        }
+        match (name, args) {
+            ("param", [param]) => {
+                let input = self.scope.string(*param)?;
+                self.input(input, *param)
+            }
+            ("read" | "exists", [alias, path @ ..]) if !path.is_empty() => {
+                let alias_name = self.scope.string(*alias)?;
+                let mut segments = Vec::new();
+                for &segment in path {
+                    segments.push(self.scope.string(segment)?);
+                }
+                self.read(alias_name, &segments, call, name == "exists")
+            }
+            ("bool" | "int", [value]) => self.lower(*value, depth),
+            ("dec", [value]) => self.decimal(*value),
+            ("text" | "date", [value]) => self.text_or_date(name, *value),
+            ("neg", [value]) => self.unary(UnOp::Neg, *value, call, depth),
+            ("abs", [value]) => self.unary(UnOp::Abs, *value, call, depth),
+            ("not", [value]) => self.unary(UnOp::Not, *value, call, depth),
+            ("isSome", [value]) => self.unary(UnOp::IsSome, *value, call, depth),
+            ("len", [value]) => self.unary(UnOp::Len, *value, call, depth),
+            ("if", [cond, then, otherwise]) => {
+                let (cond, _) = self.lower(*cond, depth)?;
+                let (then, then_ty) = self.block(*then, depth)?;
+                let (otherwise, else_ty) = self.block(*otherwise, depth)?;
+                let ty =
+                    core_ty::join(&then_ty, &else_ty).ok_or_else(|| ill_typed(call, "E.if"))?;
+                self.bind(
+                    ty,
+                    Op::If {
+                        cond,
+                        then,
+                        otherwise,
+                    },
+                    call,
+                )
+            }
+            ("div", [num, den, spec]) => self.divide(*num, *den, *spec, call, depth),
+            ("dateAddMonths", [date, months, mode]) => {
+                self.date_add_months(*date, *months, *mode, call, depth)
+            }
+            ("div", [_, _]) => Err(CompileError::new(
+                "NORN-V2-ROUNDING",
+                "a division states its result: E.div(num, den, { scale, rounding })",
+                call,
+            )),
+            _ => Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!(
+                    "E.{name} with {} arguments is not a v2 expression",
+                    args.len()
+                ),
+                call,
+            )),
+        }
+    }
+
+    fn text_or_date(&mut self, name: &str, value: P<Node>) -> Result<Lowered, CompileError> {
+        let text = self.scope.string(value)?;
+        if name == "text" {
+            let max_bytes =
+                u32::try_from(text.len()).map_err(|error| unbounded(value, &error.to_string()))?;
+            let ty = CoreType::Text { max_bytes };
+            return self.bind(ty, constant(Literal::Text(text.to_owned())), value);
+        }
+        if !is_iso_date(text) {
+            return Err(CompileError::new(
+                "NORN-V2-LITERAL",
+                format!("{text:?} is not a YYYY-MM-DD date"),
+                value,
+            ));
+        }
+        self.bind(
+            CoreType::Date,
+            constant(Literal::Date(text.to_owned())),
+            value,
+        )
+    }
+
+    fn date_add_months(
+        &mut self,
+        date: P<Node>,
+        months: P<Node>,
+        mode: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let mode = match self.scope.string(mode)? {
+            "clamp" => DateOverflowMode::Clamp,
+            "reject" => DateOverflowMode::Reject,
+            other => {
+                return Err(CompileError::new(
+                    "NORN-V2-OVERFLOW-MODE",
+                    format!("{other:?} is not \"clamp\" or \"reject\""),
+                    mode,
+                ));
+            }
+        };
+        let (date, _) = self.lower(date, depth)?;
+        let (months, _) = self.lower(months, depth)?;
+        let op = Op::DateAddMonths { date, months, mode };
+        self.bind(CoreType::Date, op, at)
+    }
+
+    fn decimal(&mut self, value: P<Node>) -> Result<Lowered, CompileError> {
+        let literal = self.scope.decimal(value)?;
+        let scale = u8::try_from(decimal_scale(literal.as_str()))
+            .ok()
+            .filter(|scale| *scale <= MAX_DECIMAL_SCALE)
+            .ok_or_else(|| {
+                CompileError::new(
+                    "NORN-V2-NUMERIC",
+                    format!("{} exceeds scale {MAX_DECIMAL_SCALE}", literal.as_str()),
+                    value,
+                )
+            })?;
+        let ty = CoreType::Decimal(Box::new(DecimalTy {
+            scale,
+            lo: literal.clone(),
+            hi: literal.clone(),
+            rounding: None,
+        }));
+        self.bind(ty, constant(Literal::Decimal(literal)), value)
+    }
+
+    fn unary(
+        &mut self,
+        fun: UnOp,
+        arg: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let (value, ty) = self.lower(arg, depth)?;
+        let out = match fun {
+            UnOp::Not | UnOp::IsSome => Some(CoreType::Bool),
+            UnOp::Neg | UnOp::Abs => core_ty::widen(&ty),
+            UnOp::Len => Some(CoreType::Int(IntRange {
+                lo: 0,
+                hi: i64::from(u32::MAX),
+            })),
+        };
+        let out = out.ok_or_else(|| ill_typed(at, "a unary operation"))?;
+        self.bind(out, Op::Un { fun, arg: value }, at)
+    }
+
+    fn binary(
+        &mut self,
+        fun: BinOp,
+        lhs: P<Node>,
+        rhs: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let (lhs, lhs_ty) = self.lower(lhs, depth)?;
+        let (rhs, rhs_ty) = self.lower(rhs, depth)?;
+        let ty = match fun {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
+            BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or => Some(CoreType::Bool),
+        };
+        let ty = ty.ok_or_else(|| ill_typed(at, "a binary operation"))?;
+        self.bind(ty, Op::Bin { fun, lhs, rhs }, at)
+    }
+
+    fn divide(
+        &mut self,
+        num: P<Node>,
+        den: P<Node>,
+        spec: P<Node>,
+        at: P<Node>,
+        depth: usize,
+    ) -> Result<Lowered, CompileError> {
+        let record = self
+            .scope
+            .record(spec, &["scale", "rounding"], &["scale"])?;
+        let Some(mode) = record.get("rounding") else {
+            return Err(CompileError::new(
+                "NORN-V2-ROUNDING",
+                "a division states its result: E.div(num, den, { scale, rounding })",
+                spec,
+            ));
+        };
+        let rounding = rounding(self.scope, mode)?;
+        let scale_node = record.require("scale")?;
+        let scale: u8 = self.scope.unsigned(scale_node)?;
+        let (num, num_ty) = self.lower(num, depth)?;
+        let (den, den_ty) = self.lower(den, depth)?;
+        let ty = match (core_ty::numeric(&num_ty), core_ty::numeric(&den_ty)) {
+            (Some((_, unit)), Some((_, None))) => core_ty::wide(scale, unit),
+            (Some(_), Some(_)) => core_ty::wide(scale, None),
+            (None, _) | (_, None) => None,
+        };
+        let ty = ty.ok_or_else(|| ill_typed(at, "E.div"))?;
+        let op = Op::Div {
+            num,
+            den,
+            rounding,
+            scale,
+        };
+        self.bind(ty, op, at)
+    }
+
+    fn declassify(&mut self, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let [value, marking, purpose] = call.as_call_expression().arguments().nodes() else {
+            return Err(CompileError::new(
+                "NORN-V2-DECLASSIFY",
+                "Norn.declassify(value, marking, purpose) takes exactly three arguments",
+                call,
+            ));
+        };
+        let marking_id = self.scope.string(*marking)?;
+        let purpose_id = self.scope.string(*purpose)?;
+        if !is_dotted_id(marking_id, 1) || !is_member_id(purpose_id) {
+            return Err(CompileError::new(
+                "NORN-V2-DECLASSIFY",
+                format!(
+                    "{marking_id:?} must be a marking id and {purpose_id:?} a snake_case purpose"
+                ),
+                call,
+            ));
+        }
+        let (value, ty) = self.lower(*value, depth)?;
+        if self
+            .lets
+            .last()
+            .is_some_and(|last| last.id == value && matches!(last.op, Op::Const { .. }))
+        {
+            return Err(CompileError::new(
+                "NORN-V2-DECLASSIFY",
+                "declassifying a constant releases nothing; declassify an input or a read",
+                call,
+            ));
+        }
+        let rule = format!("{marking_id}/{purpose_id}");
+        self.bind(ty, Op::Declassify { value, rule }, call)
+    }
+
+    fn matching(&mut self, call: P<Node>, depth: usize) -> Result<Lowered, CompileError> {
+        let (list, arms_node, options) = match call.as_call_expression().arguments().nodes() {
+            [list, arms] => (*list, *arms, None),
+            [list, arms, options] => (*list, *arms, Some(*options)),
+            _ => {
+                return Err(match_error(
+                    call,
+                    "Norn.match(scrutinees, arms, { hitPolicy }?) takes two or three arguments",
+                ));
+            }
+        };
+        let hit_policy = hit_policy(self.scope, options)?;
+        let mut scrutinees = Vec::new();
+        let mut columns = Vec::new();
+        for node in self.scope.list(list)? {
+            let (value, ty) = self.lower(node, depth)?;
+            scrutinees.push(value);
+            columns.push(ty);
+        }
+        if columns.is_empty() {
+            return Err(match_error(list, "a match tests at least one scrutinee"));
+        }
+        let mut arms: IdxVec<ArmId, Arm> = IdxVec::new();
+        let mut result: Option<CoreType> = None;
+        for arm in self.scope.list(arms_node)? {
+            let record = self
+                .scope
+                .record(arm, &["when", "value"], &["when", "value"])?;
+            let when = self.scope.list(record.require("when")?)?;
+            if when.len() != columns.len() {
+                return Err(match_error(arm, "an arm has one pattern per scrutinee"));
+            }
+            let mut pats = Vec::new();
+            for (node, column) in when.iter().zip(&columns) {
+                pats.push(pattern(self.scope, *node, column, 0)?);
+            }
+            let (body, ty) = self.block(record.require("value")?, depth)?;
+            result = Some(match result {
+                Some(previous) => core_ty::join(&previous, &ty)
+                    .ok_or_else(|| ill_typed(arm, "Norn.match arms"))?,
+                None => ty,
+            });
+            arms.push(Arm {
+                pats,
+                guard: None,
+                body,
+            })
+            .map_err(|error| unbounded(arm, &error.to_string()))?;
+        }
+        let Some(out) = result else {
+            return Err(match_error(arms_node, "a match needs at least one arm"));
+        };
+        let ty = if hit_policy == HitPolicyV3::Collect {
+            let max_len =
+                u32::try_from(arms.len()).map_err(|error| unbounded(call, &error.to_string()))?;
+            CoreType::List {
+                elem: Box::new(out),
+                max_len,
+            }
+        } else {
+            out
+        };
+        let table = MatchTable {
+            hit_policy,
+            columns,
+            arms,
+        };
+        let table = self
+            .tables
+            .push(table)
+            .map_err(|error| unbounded(call, &error.to_string()))?;
+        self.bind(ty, Op::Match { table, scrutinees }, call)
+    }
+}
+
+fn hit_policy(scope: &Scope, options: Option<P<Node>>) -> Result<HitPolicyV3, CompileError> {
+    let Some(options) = options else {
+        return Ok(HitPolicyV3::Unique);
+    };
+    let record = scope.record(options, &["hitPolicy"], &["hitPolicy"])?;
+    let node = record.require("hitPolicy")?;
+    match scope.string(node)? {
+        "unique" => Ok(HitPolicyV3::Unique),
+        "first" => Ok(HitPolicyV3::First),
+        "collect" => Ok(HitPolicyV3::Collect),
+        other => Err(match_error(
+            node,
+            &format!("hit policy {other:?} is not unique, first or collect"),
+        )),
+    }
+}
+
+/// The root identifier and member names of a plain `a.b.c` chain.
+pub(super) fn flatten(node: P<Node>) -> Option<(P<Node>, Vec<&'static str>)> {
+    let mut segments = Vec::new();
+    let mut current = Scope::unwrap(node);
+    while current.kind() == Kind::PropertyAccessExpression {
+        let access = current.as_property_access_expression();
+        if access.name().kind() != Kind::Identifier {
+            return None;
+        }
+        segments.push(access.name().text());
+        current = Scope::unwrap(access.expression());
+    }
+    if current.kind() != Kind::Identifier || segments.is_empty() {
+        return None;
+    }
+    segments.reverse();
+    Some((current, segments))
+}
+
+fn bin_op(name: &str) -> Option<BinOp> {
+    Some(match name {
+        "add" => BinOp::Add,
+        "sub" => BinOp::Sub,
+        "mul" => BinOp::Mul,
+        "min" => BinOp::Min,
+        "max" => BinOp::Max,
+        "eq" => BinOp::Eq,
+        "ne" => BinOp::Ne,
+        "lt" => BinOp::Lt,
+        "le" => BinOp::Le,
+        "gt" => BinOp::Gt,
+        "ge" => BinOp::Ge,
+        "and" => BinOp::And,
+        "or" => BinOp::Or,
+        _ => return None,
+    })
+}
+
+fn constant(value: Literal) -> Op {
+    Op::Const { value }
+}
+
+fn ill_typed(at: P<Node>, what: &str) -> CompileError {
+    CompileError::new(
+        "NORN-V2-TYPE",
+        format!("{what} has operands of incompatible types"),
+        at,
+    )
+}
+
+fn match_error(at: P<Node>, message: &str) -> CompileError {
+    CompileError::new("NORN-V2-MATCH", message, at)
+}
+
+fn unbounded(at: P<Node>, message: &str) -> CompileError {
+    CompileError::new("NORN-V2-UNBOUNDED", message, at)
+}

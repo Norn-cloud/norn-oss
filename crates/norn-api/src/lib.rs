@@ -109,6 +109,9 @@ pub mod plan_ripples;
 pub mod privacy;
 /// PRIVACY-GUARD-1: every model call's prompt is tokenized; replies restore through the PDP.
 pub mod privacy_guard;
+/// Governed OCEL 2.0 trace discovery and counterfactual replay comparison
+/// (`POST /v1/intelligence/ocel/discover`, `POST /v1/intelligence/replay/diff`).
+pub mod process_mining_routes;
 /// The generic sans-IO pull engine for declared HTTP sources (`norn.pull/1`).
 pub mod pull;
 mod pull_feed;

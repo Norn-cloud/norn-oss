@@ -1195,6 +1195,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "datafox"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be244aea9a03e4cf8cc29c8d3bc92025aecf15b53338fe86c1e09ff3c2037332"
+dependencies = [
+ "async-trait",
+ "hashbrown 0.15.5",
+ "rayon",
+ "regex",
+ "rustc-hash",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "datafusion"
 version = "55.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3571,11 +3588,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-cert"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "norn-ir",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "norn-checker"
 version = "0.2.0"
 dependencies = [
  "ascent",
  "norn-canonical",
+ "norn-cert",
+ "norn-core",
  "norn-datalog",
  "norn-expr",
  "norn-ir",
@@ -3584,6 +3613,15 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "norn-core"
+version = "0.1.0"
+dependencies = [
+ "norn-canonical",
+ "norn-ir",
+ "norn-match",
 ]
 
 [[package]]
@@ -3650,11 +3688,13 @@ dependencies = [
 name = "norn-olap-datafusion"
 version = "0.1.0"
 dependencies = [
+ "datafox",
  "datafusion",
  "futures",
  "norn-cell",
  "norn-checker",
  "norn-ir",
+ "norn-projections",
  "parquet",
  "redb",
  "serde",

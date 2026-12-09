@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use norn_cell::compute::ivm::IncrementalQuestion;
 use norn_cell::compute::lineage::LineageDisclosure;
 use norn_cell::compute::{
-    ForkQuestionResult, QueryContext, QueryResult, compare_forks, compare_main_and_fork,
-    main_result_pin,
+    ForkQuestionResult, QueryContext, QueryResult, WorldCompareResult, compare_forks,
+    compare_main_and_fork, main_result_pin,
 };
 use norn_cell::{CellError, CellStore, KnowledgeCutoff, MAIN_WORLD, Model, SqliteCell};
 use norn_checker::metric::compute::{QuestionPlan, admit};
@@ -143,6 +143,28 @@ fn commit_conversion(
     Ok(())
 }
 
+fn seeded(
+    store: CellStore,
+    lots: &[(&str, i64, i64, &str)],
+) -> Result<SimCell, Box<dyn std::error::Error>> {
+    let mut cell = open_sim_cell(store, Arc::new(AtomicU64::new(0)))?;
+    for &(key, input, recovered, at) in lots {
+        commit_conversion(&mut cell, key, input, recovered, at)?;
+    }
+    Ok(cell)
+}
+
+fn assert_deltas(diff: &WorldCompareResult, want: &[(&str, &str)]) -> TestResult {
+    for &(week, value) in want {
+        assert_eq!(
+            diff.deltas.get(week).and_then(|d| d.delta_value),
+            Some(Decimal::parse(value)?),
+            "delta for {week}"
+        );
+    }
+    Ok(())
+}
+
 fn seed_main_with_outbox_command(cell: &mut SimCell) -> TestResult {
     cell.commit(CellCommit {
         writes: vec![FactWrite {
@@ -246,13 +268,9 @@ fn qualify_nested_scenario_fork(
         s1_store.fork_pin().map(|p| p.parent.as_str()),
         Some("decision-d1")
     );
-    let mut s1_cell = open_sim_cell(s1_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut s1_cell,
-        "lot-s1",
-        30_000,
-        15_000,
-        "2026-07-10T00:00:00Z",
+    let s1_cell = seeded(
+        s1_store,
+        &[("lot-s1", 30_000, 15_000, "2026-07-10T00:00:00Z")],
     )?;
     let s1_answer = s1_cell
         .store()
@@ -263,14 +281,10 @@ fn qualify_nested_scenario_fork(
         s1_cell.store().transparency_checkpoint(),
         Err(CellError::ForkEvidenceForbidden)
     ));
-    let d1_vs_s1 = compare_forks(d1_answer, &s1_answer)?;
-    assert_eq!(
-        d1_vs_s1
-            .deltas
-            .get("\"2026-07-06\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("15.000000")?)
-    );
+    assert_deltas(
+        &compare_forks(d1_answer, &s1_answer)?,
+        &[("\"2026-07-06\"", "15.000000")],
+    )?;
     assert_eq!(d1_cell.store().image()?, d1_image_before_s1);
     Ok(())
 }
@@ -300,28 +314,13 @@ fn assert_fork_world_pin_isolated(
 #[test]
 fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
-    let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut main_cell,
-        "lot-1",
-        100_000,
-        80_000,
-        "2026-07-08T00:00:00Z",
-    )?;
-    commit_conversion(
-        &mut main_cell,
-        "lot-2",
-        50_000,
-        40_000,
-        "2026-07-09T00:00:00Z",
-    )?;
-    commit_conversion(
-        &mut main_cell,
-        "lot-secret",
-        30_000,
-        25_000,
-        "2026-07-10T00:00:00Z",
+    let main_cell = seeded(
+        CellStore::open_in_memory(model)?,
+        &[
+            ("lot-1", 100_000, 80_000, "2026-07-08T00:00:00Z"),
+            ("lot-2", 50_000, 40_000, "2026-07-09T00:00:00Z"),
+            ("lot-secret", 30_000, 25_000, "2026-07-10T00:00:00Z"),
+        ],
     )?;
 
     let ctx = main_context();
@@ -337,13 +336,9 @@ fn fork_question_evaluates_under_world_pin_isolates_pins_and_enforces_pdp() -> T
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.store().verified_head()?;
     let fork_store = main_cell.store().fork("port-strike", &base)?;
-    let mut fork_cell = open_sim_cell(fork_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut fork_cell,
-        "lot-4",
-        60_000,
-        50_000,
-        "2026-07-11T00:00:00Z",
+    let fork_cell = seeded(
+        fork_store,
+        &[("lot-4", 60_000, 50_000, "2026-07-11T00:00:00Z")],
     )?;
 
     assert!(matches!(
@@ -427,21 +422,12 @@ fn assert_fork_pdp_and_withholding(
 #[test]
 fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
-    let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut main_cell,
-        "w1-a",
-        100_000,
-        80_000,
-        "2026-07-08T00:00:00Z",
-    )?;
-    commit_conversion(
-        &mut main_cell,
-        "w2-a",
-        50_000,
-        40_000,
-        "2026-07-15T00:00:00Z",
+    let main_cell = seeded(
+        CellStore::open_in_memory(model)?,
+        &[
+            ("w1-a", 100_000, 80_000, "2026-07-08T00:00:00Z"),
+            ("w2-a", 50_000, 40_000, "2026-07-15T00:00:00Z"),
+        ],
     )?;
 
     let ctx = main_context();
@@ -450,21 +436,21 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
         .evaluate_question(&plan, ctx.clone(), |_| Ok(true))?;
     let base = main_cell.store().verified_head()?;
 
-    let mut fork_a = open_sim_cell(
+    let fork_a = seeded(
         main_cell.store().fork("option-a", &base)?,
-        Arc::new(AtomicU64::new(0)),
+        &[
+            ("w1-b", 40_000, 25_000, "2026-07-09T00:00:00Z"),
+            ("w3-a", 40_000, 30_000, "2026-07-22T00:00:00Z"),
+        ],
     )?;
-    commit_conversion(&mut fork_a, "w1-b", 40_000, 25_000, "2026-07-09T00:00:00Z")?;
-    commit_conversion(&mut fork_a, "w3-a", 40_000, 30_000, "2026-07-22T00:00:00Z")?;
     let ans_a = fork_a
         .store()
         .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true))?;
 
-    let mut fork_b = open_sim_cell(
+    let fork_b = seeded(
         main_cell.store().fork("option-b", &base)?,
-        Arc::new(AtomicU64::new(0)),
+        &[("w1-a", 100_000, 70_000, "2026-07-08T00:00:00Z")],
     )?;
-    commit_conversion(&mut fork_b, "w1-a", 100_000, 70_000, "2026-07-08T00:00:00Z")?;
     let ans_b = fork_b
         .store()
         .evaluate_question_in_fork(&plan, ctx, |_| Ok(true))?;
@@ -486,45 +472,25 @@ fn host_compare_composition_returns_frontiers_pins_and_exact_deltas() -> TestRes
         main_vs_a.candidate.source_cursors,
         ans_a.result.context.source_cursors
     );
-    assert_eq!(
-        main_vs_a
-            .deltas
-            .get("\"2026-07-06\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("25.000000")?)
-    );
-    assert_eq!(
-        main_vs_a
-            .deltas
-            .get("\"2026-07-13\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("0.000000")?)
-    );
-    assert_eq!(
-        main_vs_a
-            .deltas
-            .get("\"2026-07-20\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("30.000000")?)
-    );
+    assert_deltas(
+        &main_vs_a,
+        &[
+            ("\"2026-07-06\"", "25.000000"),
+            ("\"2026-07-13\"", "0.000000"),
+            ("\"2026-07-20\"", "30.000000"),
+        ],
+    )?;
 
     let a_vs_b = compare_forks(&ans_a, &ans_b)?;
     assert!(a_vs_b.baseline.simulated && a_vs_b.candidate.simulated);
     assert_ne!(a_vs_b.baseline.query_pin, a_vs_b.candidate.query_pin);
-    assert_eq!(
-        a_vs_b
-            .deltas
-            .get("\"2026-07-06\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("-35.000000")?)
-    );
-    assert_eq!(
-        a_vs_b
-            .deltas
-            .get("\"2026-07-20\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("-30.000000")?)
-    );
+    assert_deltas(
+        &a_vs_b,
+        &[
+            ("\"2026-07-06\"", "-35.000000"),
+            ("\"2026-07-20\"", "-30.000000"),
+        ],
+    )?;
 
     Ok(())
 }
@@ -537,21 +503,12 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
     let (_, later_window_plan) =
         sum_plan_with_window("demo.recovered_total", "recovered", "2026-07-13T00:00:00Z")?;
 
-    let main_store = CellStore::open_in_memory(model)?;
-    let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut main_cell,
-        "w1-a",
-        100_000,
-        80_000,
-        "2026-07-08T00:00:00Z",
-    )?;
-    commit_conversion(
-        &mut main_cell,
-        "w2-a",
-        50_000,
-        40_000,
-        "2026-07-15T00:00:00Z",
+    let main_cell = seeded(
+        CellStore::open_in_memory(model)?,
+        &[
+            ("w1-a", 100_000, 80_000, "2026-07-08T00:00:00Z"),
+            ("w2-a", 50_000, 40_000, "2026-07-15T00:00:00Z"),
+        ],
     )?;
 
     let ctx = main_context();
@@ -611,14 +568,9 @@ fn host_compare_rejects_incompatible_questions_scopes_and_forged_fork_pins() -> 
 #[test]
 fn main_only_compute_boundaries_refuse_forked_stores() -> TestResult {
     let (model, plan) = sum_plan_and_model()?;
-    let main_store = CellStore::open_in_memory(model)?;
-    let mut main_cell = open_sim_cell(main_store, Arc::new(AtomicU64::new(0)))?;
-    commit_conversion(
-        &mut main_cell,
-        "lot-1",
-        100_000,
-        80_000,
-        "2026-07-08T00:00:00Z",
+    let main_cell = seeded(
+        CellStore::open_in_memory(model)?,
+        &[("lot-1", 100_000, 80_000, "2026-07-08T00:00:00Z")],
     )?;
     let ctx = main_context();
     let main_ans = main_cell
@@ -698,13 +650,10 @@ fn nonempty_simulated_outbox_fork_isolation_and_noninterference() -> TestResult 
     let d1_answer = d1_cell
         .store()
         .evaluate_question_in_fork(&plan, ctx.clone(), |_| Ok(true))?;
-    let diff = compare_main_and_fork(&main_answer_before, &d1_answer)?;
-    assert_eq!(
-        diff.deltas
-            .get("\"2026-07-06\"")
-            .and_then(|d| d.delta_value),
-        Some(Decimal::parse("45.000000")?)
-    );
+    assert_deltas(
+        &compare_main_and_fork(&main_answer_before, &d1_answer)?,
+        &[("\"2026-07-06\"", "45.000000")],
+    )?;
 
     qualify_nested_scenario_fork(&d1_cell, &d1_answer, main_head_before.commits, &plan, &ctx)?;
 

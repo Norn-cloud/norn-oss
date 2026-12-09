@@ -16,6 +16,8 @@ import {
   type Rounding,
   mint,
 } from "./brand.ts"
+import { Define, link } from "./define.ts"
+import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
 
 declare const valueType: unique symbol
 
@@ -52,6 +54,8 @@ export const T = {
   list: <V>(elem: TypeSpec<V>, spec: { readonly maxLen: number }): TypeSpec<ReadonlyArray<V>> => type("list", [elem, spec]),
   record: <const M extends Readonly<Record<string, TypeSpec<unknown>>>>(members: M): TypeSpec<{ readonly [K in keyof M]: ValueOf<M[K]> }> =>
     type("record", members),
+  /** A link property to an object definition or a qualified type name, with its cardinality. */
+  link,
 } as const
 
 /** Core expressions. Division and month shifts always state their rounding or overflow mode. */
@@ -131,16 +135,28 @@ export interface AffineAction<Id extends QualifiedId, C extends Bindings, Pr ext
 const handles = <B extends Bindings, M extends BindingMode>(bindings: B | undefined, mode: M): Handles<B, M> =>
   mint<Handles<B, M>>(Object.fromEntries(Object.entries(bindings ?? {}).map(([name, objectType]) => [name, { name, mode, objectType }])))
 
+/** `Norn.law(spec)`: a boolean `RuleIR` v3 rule; `Norn.law(domain, spec)`: a universal law over every row of one object. */
+function law<const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P>
+function law<const NS extends string, const Id extends string, const D extends ObjectDef>(
+  domain: DomainDef<NS>,
+  spec: { readonly id: Id; readonly on: D; readonly invariant: (row: ObjectView<D>) => Operand<boolean> },
+): DomainLaw<`${NS}.${Id}`, D>
+function law(first: unknown, second?: unknown): unknown {
+  if (second === undefined) {
+    return { kind: "law", ...mint<Readonly<Record<string, unknown>>>(first) }
+  }
+  const domain = mint<DomainDef>(first)
+  const spec = mint<Readonly<Record<string, unknown>>>(second)
+  return { kind: "domainLaw", ...spec, id: `${domain.namespace}.${String(spec["id"])}` }
+}
+
 /** Typed v2 definition builders. */
 export const Norn = {
   rule: <const Id extends QualifiedId, const P extends Params, O>(spec: Omit<RuleDefinition<Id, P, O>, "kind">): RuleDefinition<Id, P, O> => ({
     kind: "rule",
     ...spec,
   }),
-  law: <const Id extends QualifiedId, const P extends Params>(spec: Omit<LawDefinition<Id, P>, "kind">): LawDefinition<Id, P> => ({
-    kind: "law",
-    ...spec,
-  }),
+  law,
   affine: <const Id extends QualifiedId, const C extends Bindings = NoBindings, const Pr extends Bindings = NoBindings, const Pi extends Bindings = NoBindings>(spec: {
     readonly id: Id
     readonly consumes?: C
@@ -155,4 +171,10 @@ export const Norn = {
   }),
   /** Lower `value`'s label under `marking` for the named `purpose` (`Op::Declassify`). */
   declassify: <V>(value: Expr<V>, marking: string, purpose: string): Expr<V> => expr("declassify", value, marking, purpose),
+  domain: Define.domain,
+  object: Define.object,
+  refusal: Define.refusal,
+  action: Define.action,
+  refuseIf: Define.refuseIf,
+  match: Define.match,
 } as const

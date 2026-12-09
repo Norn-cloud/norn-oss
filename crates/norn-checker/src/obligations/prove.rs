@@ -5,9 +5,21 @@
 //! - Induction frame decision (`induction::build` + `induction::frame::discharges` -> `FrameProved`)
 //! - Exhaustive finite-state lifecycle verification (`lifecycle::derived::check_lifecycles` -> `ExhaustiveFinite`)
 //! - Exact-rational ledger conservation (`conservation::ledger` -> `CheckedProof`)
-//! - Pure-Rust linear-integer agreement & value checks (`values::check_values` + [`LinearSolver`])
+//! - Pure-Rust linear-integer agreement & value checks (`values::check_values` + [`LinearSolver`](crate::obligations::prove::LinearSolver))
+//!
+//! Certificate-producing provers, every result admitted through `norn-cert`:
+//! [`smt2`](crate::obligations::prove::smt2) encodes law queries, [`congruence`](crate::obligations::prove::congruence)
+//! closes values under checked congruence, [`farkas`](crate::obligations::prove::farkas) produces
+//! linear refutations, [`inductive`](crate::obligations::prove::inductive) splits a law into
+//! `init`/`preserved`/`implies` obligations and [`oracle`](crate::obligations::prove::oracle)
+//! admits external solver answers fail-closed.
 
+pub mod congruence;
+pub mod farkas;
+pub mod inductive;
 mod linear_solver;
+pub mod oracle;
+pub mod smt2;
 pub use linear_solver::LinearSolver;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -655,5 +667,130 @@ mod tests {
         assert_eq!(classify_law_honesty_with_evidence(&imm, &rep.laws)[0].enforcement, LawEnforcementStatus::Enforced);
         let mut solver = LinearSolver;
         assert_eq!(grade_rules_with_solver(&imm, &[], &BTreeSet::new(), &rep.evidence, true, Some(&mut solver)).grades[0].grade, Grade::Checked);
+    }
+}
+
+#[rustfmt::skip]
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, reason = "compact certificate tests")]
+mod cert_tests {
+    use norn_core::{CoreEnv, Value, admit_core};
+    use norn_ir::v2::core::CoreProgram;
+    use norn_ir::v2::idx::{Idx, ValueId};
+    use serde_json::{from_value, json, Value as Json};
+    use super::congruence::CongruenceClosure;
+    use super::farkas::{FarkasFailure, GoalContext, certify_infeasible, farkas_certificate};
+    use super::inductive::{InductiveFailure, InductiveStep, LinearLaw, LinearSystem, certify_law};
+    use super::oracle::{OracleAnswer, OracleQuery, SmtOracle, SolverReply, UnavailableOracle, UnknownCause, decide};
+    use super::smt2::{EncodeError, encode_violation_query};
+    use crate::residual_slicer::{BoundCertificate, CertBudget, CertError, Certificate, LinearInequality as Row, Obligation, ResidualReason as R};
+    use crate::{LawCertificate, LawSite, SliceRefusal, residual_runtime_checks, slice_residual_plan};
+
+    fn row(coefficients: &[i64], constant: i64) -> Row { Row { coefficients: coefficients.to_vec(), constant } }
+    fn site(law: &str, program: u8, writers: u8) -> LawSite { LawSite { law_id: law.into(), program_digest: [program; 32], writer_set_digest: [writers; 32], semantics_version: 1, arithmetic_scale: 0, expected_goals: std::collections::BTreeSet::new() } }
+    fn program(param: &Json, lets: &Json, result: u32) -> CoreProgram { from_value(json!({ "params": [{ "name": "x", "ty": param }], "body": { "lets": lets, "result": result } })).expect("program") }
+    fn infeasible() -> Vec<Row> { vec![row(&[1], -1), row(&[-1], 0)] }
+    fn ctx(site: &LawSite) -> GoalContext { GoalContext::for_site(site, 1, 0) }
+    struct Fixed(SolverReply);
+    impl SmtOracle for Fixed { fn solve(&mut self, _script: &str) -> SolverReply { self.0.clone() } }
+
+    #[test]
+    fn encoding_is_deterministic_and_congruence_never_rewrites_trapping_identities() {
+        let dec = json!({ "kind": "decimal", "scale": 2, "lo": "-1.00", "hi": "1.00" });
+        let bin = |fun: &str, lhs: u32, rhs: u32| json!({ "kind": "bin", "fun": fun, "lhs": lhs, "rhs": rhs });
+        let lets = json!([{ "id": 0, "ty": dec, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": dec, "op": bin("sub", 0, 0) },
+            { "id": 2, "ty": dec, "op": { "kind": "const", "value": { "kind": "decimal", "value": "0.00" } } }, { "id": 3, "ty": dec, "op": bin("add", 0, 1) },
+            { "id": 4, "ty": dec, "op": bin("add", 1, 0) }, { "id": 5, "ty": { "kind": "bool" }, "op": bin("ge", 1, 2) }]);
+        let law = program(&dec, &lets, 5);
+        let closure = CongruenceClosure::close(&law);
+        let id = ValueId::from_raw;
+        for (left, right, congruent) in [(1, 2, false), (3, 4, true), (0, 1, false), (3, 3, true)] { assert_eq!(closure.congruent(id(left), id(right)), congruent, "{left} ~ {right}"); }
+        let script = encode_violation_query(&law).expect("encodes");
+        assert_eq!(encode_violation_query(&law), Ok(script.clone()));
+        for line in ["(declare-const p0 Int)", "(define-fun v1 () Int (- v0 v0))", "(define-fun v2 () Int 0)", "(assert (or (not v5)"] { assert!(script.contains(line), "{line}\n{script}"); }
+        let enums: CoreProgram = from_value(json!({ "params": [{ "name": "a", "ty": { "kind": "enum", "values": ["a"] } }, { "name": "b", "ty": { "kind": "enum", "values": ["b"] } }], "body": { "lets": [{ "id": 0, "ty": { "kind": "enum", "values": ["a"] }, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": { "kind": "enum", "values": ["b"] }, "op": { "kind": "param", "param": 1 } }, { "id": 2, "ty": { "kind": "bool" }, "op": bin("eq", 0, 1) }], "result": 2 } })).expect("enums");
+        let enum_smt = encode_violation_query(&enums).expect("enum smt");
+        assert!(enum_smt.contains("(= p0 0)") && enum_smt.contains("(= p1 1)"), "{enum_smt}");
+        let div = program(&dec, &json!([{ "id": 0, "ty": dec, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": dec, "op": { "kind": "div", "num": 0, "den": 0, "rounding": "half_even", "scale": 2 } }]), 1);
+        assert!(matches!(encode_violation_query(&div), Err(EncodeError::Unsupported { what: "rounded division", .. })));
+    }
+
+    #[test]
+    fn farkas_certificates_pass_norn_cert_and_tampering_fails_closed() {
+        let (law, budget) = (site("law", 1, 2), CertBudget::default());
+        let cases = [(1, infeasible(), true), (2, vec![row(&[1, -1], 0), row(&[-1, 1], -1)], true), (2, vec![row(&[1, 0], 0), row(&[0, 1], 0), row(&[-1, -1], -1)], true), (1, vec![row(&[1], 0)], false), (2, vec![row(&[1, -1], 0), row(&[-1, 1], 0)], false)];
+        for (variables, rows, proved) in cases {
+            let outcome = certify_infeasible(&ctx(&law), variables, &rows, &budget);
+            assert_eq!(outcome.is_ok(), proved, "{rows:?}");
+            if !proved { assert_eq!(outcome, Err(FarkasFailure::NoCertificate)); }
+        }
+        let goal = ctx(&law).goal(Obligation::LinearInfeasible { variables: 1, inequalities: infeasible() });
+        let forged = |multipliers: &[&str]| Certificate::FarkasLra { multipliers: multipliers.iter().map(|text| (*text).to_owned()).collect() };
+        assert_eq!(farkas_certificate(1, &infeasible()), Some(forged(&["1", "1"])));
+        let stale = ctx(&site("law", 9, 2)).goal(Obligation::LinearInfeasible { variables: 1, inequalities: infeasible() }).binding();
+        for (binding, certificate, error) in [(goal.binding(), forged(&["0", "1"]), CertError::VariableNotCancelled { variable: 0 }), (goal.binding(), forged(&["-1", "1"]), CertError::NegativeMultiplier { index: 0 }), (stale, forged(&["1", "1"]), CertError::BindingMismatch)] {
+            assert_eq!(norn_cert::verify(&goal, &BoundCertificate { binding, certificate }, &budget), Err(error));
+        }
+    }
+
+    #[test]
+    fn inductive_invariants_certify_laws_only_when_initial_preserved_and_sufficient() {
+        let system = LinearSystem { variables: 1, init: vec![row(&[1], 0), row(&[-1], 0)], writers: vec![vec![row(&[-1, 1], -1), row(&[1, -1], 1), row(&[-1, 0], 9)]] };
+        let law = LinearLaw { site: site("bounded", 3, 4), conjuncts: vec![row(&[-1], 10)] };
+        let cases = [(vec![row(&[1], 0), row(&[-1], 10)], None), (vec![row(&[1], 0)], Some(InductiveStep::Implies { conjunct: 0 })), (vec![row(&[-1], 5)], Some(InductiveStep::Preserved { writer: 0, conjunct: 0 })), (vec![row(&[-1], -1)], Some(InductiveStep::Init { conjunct: 0 }))];
+        for (proposal, failed) in cases {
+            let outcome = certify_law(&system, &law, &proposal, (1, 0), &CertBudget::default());
+            match (outcome, failed) {
+                (Ok(certificate), None) => { assert_eq!(certificate.certificates().len(), 5); assert_eq!(certificate.site(), &law.site); }
+                (Err(InductiveFailure::Obligation { step, cause: FarkasFailure::NoCertificate }), Some(expected)) => assert_eq!(step, expected),
+                (other, expected) => panic!("{proposal:?}: {other:?} vs {expected:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn differential_oracle_admits_only_checked_certificates_and_replayed_violations() {
+        let int = json!({ "kind": "int", "lo": 0, "hi": 10 });
+        let lets = json!([{ "id": 0, "ty": int, "op": { "kind": "param", "param": 0 } }, { "id": 1, "ty": { "kind": "int", "lo": 5, "hi": 5 }, "op": { "kind": "const", "value": { "kind": "int", "value": 5 } } },
+            { "id": 2, "ty": { "kind": "bool" }, "op": { "kind": "bin", "fun": "le", "lhs": 0, "rhs": 1 } }]);
+        let core = admit_core(program(&int, &lets, 2), &CoreEnv { budget: 1_000, ..CoreEnv::default() }).expect("admits");
+        let (law, budget) = (site("at_most_five", 5, 6), CertBudget::default());
+        let goal = ctx(&law).goal(Obligation::LinearInfeasible { variables: 1, inequalities: infeasible() });
+        let proof = |multipliers: [&str; 2]| SolverReply::Proved(BoundCertificate { binding: goal.binding(), certificate: Certificate::FarkasLra { multipliers: multipliers.map(str::to_owned).to_vec() } });
+        let model = |value: i64| SolverReply::Refuted(vec![Value::Int(value)]);
+        let query = OracleQuery { goal: &goal, script: "(check-sat)", law: &core, budget: &budget };
+        let cases = [(proof(["1", "1"]), proof(["1", "1"]), "proved"), (proof(["0", "1"]), proof(["1", "1"]), "rejected"), (model(7), model(7), "refuted"), (model(3), model(3), "spurious"),
+            (proof(["1", "1"]), model(7), "disagree"), (model(7), proof(["1", "1"]), "disagree"), (SolverReply::Timeout, proof(["1", "1"]), "timeout"), (proof(["1", "1"]), SolverReply::Crashed, "crashed")];
+        for (primary, differential, expected) in cases {
+            let answer = decide(&query, &mut Fixed(primary), &mut Fixed(differential));
+            let kind = match &answer { OracleAnswer::Proved { .. } => "proved", OracleAnswer::Refuted(_) => "refuted", OracleAnswer::Unknown(UnknownCause::CertificateRejected(_)) => "rejected",
+                OracleAnswer::Unknown(UnknownCause::SpuriousModel) => "spurious", OracleAnswer::Unknown(UnknownCause::Disagreement) => "disagree", OracleAnswer::Unknown(UnknownCause::Timeout) => "timeout",
+                OracleAnswer::Unknown(UnknownCause::Crashed) => "crashed", OracleAnswer::Unknown(UnknownCause::Unavailable) => "unavailable" };
+            assert_eq!(kind, expected);
+            assert_eq!(matches!(answer.outcome("at_most_five", &core), norn_ir::v2::proof::ProofOutcome::Unknown { .. }), !matches!(expected, "proved" | "refuted"));
+        }
+        assert_eq!(decide(&query, &mut UnavailableOracle, &mut Fixed(proof(["1", "1"]))), OracleAnswer::Unknown(UnknownCause::Unavailable));
+    }
+
+    #[test]
+    fn residual_slicer_and_commit_admission_fail_closed_on_stale_or_unknown_certificates() {
+        let (a, b, c) = (site("a", 1, 1), site("b", 2, 2), site("c", 3, 3));
+        let certify = |at: &LawSite| LawCertificate::seal(at.clone(), vec![certify_infeasible(&ctx(at), 1, &infeasible(), &CertBudget::default()).expect("proved")]).expect("sealed");
+        let verified = certify_infeasible(&ctx(&a), 1, &infeasible(), &CertBudget::default()).expect("proved");
+        assert_eq!(LawCertificate::seal(b.clone(), vec![verified]), None);
+        let plan = slice_residual_plan(&[c.clone(), b.clone(), a.clone()], &[certify(&a), certify(&site("b", 9, 2))]);
+        assert_eq!(plan.sliced.iter().map(|certificate| certificate.site().law_id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(plan.residual_checks.iter().map(|check| (check.law_id.as_str(), check.reason)).collect::<Vec<_>>(), [("b", R::StaleCertificate), ("c", R::Unproved)]);
+        assert_eq!(slice_residual_plan(&[a.clone(), a.clone()], &[certify(&a)]).residual_checks[0].reason, R::AmbiguousSite);
+        let stale_ver = LawSite { semantics_version: 2, ..a.clone() };
+        let wrong_goal = LawSite { expected_goals: std::collections::BTreeSet::from([[9_u8; 32]]), ..a.clone() };
+        let cases = [(vec![a.clone(), b.clone(), c.clone()], Ok(vec!["b", "c"])), (vec![site("a", 7, 1), b.clone()], Err(SliceRefusal::StaleProgram { law_id: "a".into() })),
+            (vec![site("a", 1, 7)], Err(SliceRefusal::StaleWriterSet { law_id: "a".into() })), (vec![stale_ver], Err(SliceRefusal::CertificateMismatch { law_id: "a".into() })),
+            (vec![wrong_goal], Err(SliceRefusal::CertificateMismatch { law_id: "a".into() })), (vec![b.clone(), c], Err(SliceRefusal::UnknownLaw { law_id: "a".into() })),
+            (vec![a, b.clone(), b], Err(SliceRefusal::AmbiguousSite { law_id: "b".into() }))];
+        for (sites, expected) in cases {
+            let checks = residual_runtime_checks(&plan, &sites).map(|laws| laws.into_iter().collect::<Vec<_>>());
+            assert_eq!(checks, expected.map(|laws| laws.into_iter().map(str::to_owned).collect()), "{sites:?}");
+        }
     }
 }

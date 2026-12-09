@@ -1,4 +1,8 @@
 pub mod cedar;
+/// Borrowed columnar views feeding the forecasting, conformal, survival and
+/// lexicographic optimization engines without a JSON round trip.
+#[cfg(feature = "data-science")]
+pub mod columnar;
 /// Ontology-native Ring-0 data science primitives (censoring/survival,
 /// bitemporal forecasting + `MinT`, conformal calibration, statistical checker).
 #[cfg(feature = "data-science")]
@@ -23,6 +27,13 @@ pub use cedar::{
     project_cedar_schema, project_cedar_schema_with_catalog,
     project_cedar_schema_with_catalog_and_principal_attributes,
     project_cedar_schema_with_principal_attributes, project_host_access_schema,
+};
+#[cfg(feature = "data-science")]
+pub use columnar::{
+    ColumnarDurationView, ColumnarError, ColumnarEventLogView, ColumnarForecast,
+    ColumnarOptimizationInput, ColumnarSeriesView, CooperativePlan, CooperativePlanReceipt,
+    EventColumns, ForecastBound, NumericColumn, PlanDecision, PlanStage, RelationColumns,
+    forecast_from_columnar, plan_from_forecast_and_constraints, survival_from_columnar,
 };
 #[cfg(feature = "data-science")]
 pub use data_science::{

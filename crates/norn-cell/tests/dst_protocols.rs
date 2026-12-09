@@ -11,9 +11,7 @@ use norn_cell::federation::{
     ActorReceipt, AuthorityBoundary, AuthorityKind, CellCommand, CellSplitHandoff, FederationError,
     NornCell, PartitionPlacement, PartitionTopology,
 };
-use norn_cell::{
-    CellError, CellStore, InstalledDefinitionInput, MAIN_WORLD, Model, SqliteCell, StoreOptions,
-};
+use norn_cell::{CellError, CellStore, MAIN_WORLD, Model, SqliteCell, StoreOptions};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::cell_commitment::{
     CommitmentEnvelope, CommitmentError, CommitmentId, CommitmentState,
@@ -353,16 +351,12 @@ impl CellHistory {
     #[allow(clippy::arithmetic_side_effects, reason = "bounded test counter")]
     fn install(&mut self, stale: bool) -> Check {
         let expected = if stale { self.active + 1 } else { self.active };
-        let input = InstalledDefinitionInput {
-            canonical_set: definition_set()?,
-            registry: vec![],
-            receipt_sha256: format!("definition-{}", self.active + 1),
-            admission_receipt: None,
-            readmission: None,
-            diff: json!({}),
-            installed_at: self.active + 1,
-            layout: None,
-        };
+        let input = super::builders::install_input(
+            definition_set()?,
+            format!("definition-{}", self.active + 1),
+            json!({}),
+            self.active + 1,
+        );
         let res = self
             .cell()
             .install_definitions(model(), input, Some(expected));

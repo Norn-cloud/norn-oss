@@ -348,7 +348,7 @@ pub const PRINCIPAL_INPUTS_PROPERTY: &str = "principalInputs";
 /// [`kernel_record_types`] for a cell that records principal inputs: the
 /// call record also keeps [`PRINCIPAL_INPUTS_PROPERTY`]. A cell gains it with
 /// the first installed set that declares principal inputs and keeps it under
-/// every later revision. It is the only other form a cell model may carry.
+/// every later revision.
 #[must_use]
 pub fn kernel_record_types_recording_principal_inputs() -> Vec<ObjectTypeDef> {
     let mut types = kernel_record_types();
@@ -359,6 +359,30 @@ pub fn kernel_record_types_recording_principal_inputs() -> Vec<ObjectTypeDef> {
         call.properties.push(nullable(
             PRINCIPAL_INPUTS_PROPERTY,
             PropertyType::JsonExt { schema: None },
+        ));
+    }
+    types
+}
+
+/// The call record's property that keeps the claim-delta digest a v2 call
+/// binds: an exact retry replays it and a different delta is refused.
+pub const CLAIM_DELTA_DIGEST_PROPERTY: &str = "claimDeltaDigest";
+
+/// [`kernel_record_types_recording_principal_inputs`] for a cell that commits
+/// v2 actions: the call record also keeps [`CLAIM_DELTA_DIGEST_PROPERTY`], so
+/// a v2 record round-trips losslessly. A cell gains it with the first
+/// installed set that commits a v2 action and keeps it under every later
+/// revision. It is the last form a cell model may carry.
+#[must_use]
+pub fn kernel_record_types_recording_claim_deltas() -> Vec<ObjectTypeDef> {
+    let mut types = kernel_record_types_recording_principal_inputs();
+    if let Some(call) = types
+        .iter_mut()
+        .find(|def| def.name.as_str() == norn_kernel::ACTION_CALL_TYPE)
+    {
+        call.properties.push(nullable(
+            CLAIM_DELTA_DIGEST_PROPERTY,
+            PropertyType::Text { format: None },
         ));
     }
     types
@@ -387,8 +411,9 @@ fn nullable(id: &str, property_type: PropertyType) -> Property {
 /// Refuse a `model` whose definitions are not those `artifacts` declare: the
 /// same object types and interfaces, besides only the exact
 /// [`kernel_record_types`] a host adds (or, for a cell that records principal
-/// inputs, [`kernel_record_types_recording_principal_inputs`]), and only
-/// shared property types the
+/// inputs, [`kernel_record_types_recording_principal_inputs`], or one that
+/// commits v2 actions, [`kernel_record_types_recording_claim_deltas`]), and
+/// only shared property types the
 /// set declares identically. As at provisioning, a set may declare neither a
 /// reserved kernel name nor a model member absent from its admitted definitions.
 fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
@@ -433,18 +458,18 @@ fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellE
         }
     }
     Model::apply_extensions(objects.values_mut(), extensions)?;
-    let kernel = kernel_record_types();
-    let recording = kernel_record_types_recording_principal_inputs();
-    let function_command = function_command_record_type();
-    let observed_tombstone = observed_tombstone_record_type();
+    let system: Vec<ObjectTypeDef> = kernel_record_types()
+        .into_iter()
+        .chain(kernel_record_types_recording_principal_inputs())
+        .chain(kernel_record_types_recording_claim_deltas())
+        .chain([
+            function_command_record_type(),
+            observed_tombstone_record_type(),
+        ])
+        .collect();
     let modelled: BTreeMap<_, _> = model
         .object_types()
-        .filter(|def| {
-            !kernel.contains(def)
-                && !recording.contains(def)
-                && *def != &function_command
-                && *def != &observed_tombstone
-        })
+        .filter(|def| !system.contains(def))
         .map(|def| (def.name.0.clone(), def.clone()))
         .collect();
     let model_interfaces: BTreeMap<_, _> = model

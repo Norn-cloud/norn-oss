@@ -126,6 +126,17 @@
           "type": "null"
         }
       ]
+    },
+    "claimDeltaDigest": {
+      "description": "The canonical claim-delta digest a v2 call binds; absent on v1 calls. An\nexact retry must bind the same delta to replay; a different delta is refused.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,

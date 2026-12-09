@@ -1654,6 +1654,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "datafox"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be244aea9a03e4cf8cc29c8d3bc92025aecf15b53338fe86c1e09ff3c2037332"
+dependencies = [
+ "async-trait",
+ "hashbrown 0.15.5",
+ "rayon",
+ "regex",
+ "rustc-hash",
+ "serde",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "datafusion"
 version = "55.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4517,6 +4534,7 @@ dependencies = [
  "norn-builtins",
  "norn-cell",
  "norn-checker",
+ "norn-core",
  "norn-ir",
  "norn-kernel",
  "norn-projections",
@@ -4588,6 +4606,8 @@ dependencies = [
  "ascent",
  "jsonschema",
  "norn-canonical",
+ "norn-cert",
+ "norn-core",
  "norn-datalog",
  "norn-expr",
  "norn-ir",
@@ -4642,8 +4662,10 @@ dependencies = [
 name = "norn-core"
 version = "0.1.0"
 dependencies = [
+ "norn-canonical",
  "norn-expr",
  "norn-ir",
+ "norn-match",
  "norn-testkit",
  "serde_json",
 ]
@@ -4751,6 +4773,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-kpi-bench"
+version = "0.1.0"
+dependencies = [
+ "norn-cell",
+ "norn-core",
+ "norn-ir",
+ "norn-match",
+ "norn-olap-datafusion",
+ "norn-projections",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "norn-match"
 version = "0.1.0"
 dependencies = [
@@ -4760,9 +4796,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "norn-mc"
+version = "0.1.0"
+dependencies = [
+ "norn-core",
+ "norn-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "norn-olap-datafusion"
 version = "0.1.0"
 dependencies = [
+ "datafox",
  "datafusion",
  "futures",
  "jiff",
@@ -4771,6 +4818,7 @@ dependencies = [
  "norn-ir",
  "norn-kernel",
  "norn-olap-datafusion",
+ "norn-projections",
  "norn-testkit",
  "parquet",
  "proptest",

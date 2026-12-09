@@ -25,8 +25,11 @@ pub(crate) struct ApplyArgs {
     #[arg(long)]
     pub(crate) state: Option<PathBuf>,
     /// Object type tiers as JSON (`{"<objectType>": "config" | "master" | "transactional"}`); omitted types classify as transactional. Defaults to the manifest's declared tiers.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "artifacts")]
     pub(crate) classes: Option<PathBuf>,
+    /// Artifact set (JSON array of envelopes) whose checker-inferred cardinality tiers classify every object type; types it does not declare classify as transactional.
+    #[arg(long)]
+    pub(crate) artifacts: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) drift: DriftArgs,
     /// Emit the canonical JSON plan (or structured refusal JSON).
@@ -563,8 +566,12 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
         Some(path) => parse_state(&read_input(path, "state snapshot")?)?,
         None => Vec::new(),
     };
-    let classes: Option<BTreeMap<String, ResourceTier>> = match &args.classes {
-        Some(path) => {
+    let classes: Option<BTreeMap<String, ResourceTier>> = match (&args.classes, &args.artifacts) {
+        (None, Some(path)) => Some(
+            inferred_tiers(&read_input(path, "artifact set")?)
+                .map_err(|error| format!("{}: invalid artifact set: {error}", path.display()))?,
+        ),
+        (Some(path), _) => {
             let text = read_input(path, "tier classes")?;
             parse_json(&text)
                 .map_err(|error| format!("{}: invalid tier classes: {error}", path.display()))?;
@@ -574,7 +581,7 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
                 })?,
             )
         }
-        None => None,
+        (None, None) => None,
     };
     let mut by_id: BTreeMap<(&str, &str), ResourceTier> = BTreeMap::new();
     for resource in &manifest.resources {
@@ -603,6 +610,30 @@ fn load_and_plan(args: &ApplyArgs) -> Result<Result<ApplyPlan, ApplyError>, Stri
         &classifier,
         args.drift.strict_drift,
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TierInference {
+    object_type: String,
+    class: ResourceTier,
+}
+
+fn inferred_tiers(artifacts_json: &str) -> Result<BTreeMap<String, ResourceTier>, String> {
+    let report = norn_checker_wasm::analyze_cardinality_json(artifacts_json, "null")
+        .map_err(|error| error.to_string())?;
+    let report: serde_json::Value =
+        serde_json::from_str(&report).map_err(|error| error.to_string())?;
+    let inferences = report
+        .pointer("/cardinality/inferences")
+        .cloned()
+        .unwrap_or_default();
+    let inferences: Vec<TierInference> =
+        serde_json::from_value(inferences).map_err(|error| error.to_string())?;
+    Ok(inferences
+        .into_iter()
+        .map(|inference| (inference.object_type, inference.class))
+        .collect())
 }
 
 fn read_input(path: &Path, label: &str) -> Result<String, String> {
@@ -778,8 +809,9 @@ mod tests {
         let manifest_path = write("manifest.json", manifest(&[store("a", &json!({"name": "A"})), store("b", &json!({"name": "B"}))]));
         let state_path = write("state.json", state(&[(STORE, "a", json!({"name": "A"})), (STORE, "z", json!({}))]));
         let classes_path = write("classes.json", json!({"ops.Role": "config"}).to_string());
+        let artifacts_path = write("artifacts.json", "[]".to_owned());
         let args = |state: bool, classes: bool, strict_drift: bool, json: bool| ApplyArgs {
-            manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), drift: DriftArgs { strict_drift }, json,
+            manifest: manifest_path.clone(), state: state.then(|| state_path.clone()), classes: classes.then(|| classes_path.clone()), artifacts: None, drift: DriftArgs { strict_drift }, json,
         };
         let cases = [
             (args(true, false, false, false), 0, vec!["1 create, 0 update, 1 noop, 0 drift", "+ create ops.Store/b  config  via ops.Store.upsert", "= noop   ops.Store/a  config"]),
@@ -787,6 +819,7 @@ mod tests {
             (args(false, false, false, true), 0, vec![r#""format":"norn.apply.plan/1""#, r#""op":"create""#, r#""idempotencyKey":""#]),
             (args(true, true, false, true), 1, vec![r#""code":"apply.transactional_forbidden""#, r#""format":"norn.apply.refusal/1""#]),
             (args(true, true, false, false), 1, vec!["norn apply: refused: ops.Store/a: ops.Store is transactional"]),
+            (ApplyArgs { artifacts: Some(artifacts_path), ..args(true, false, false, true) }, 1, vec![r#""code":"apply.transactional_forbidden""#]),
             (ApplyArgs { manifest: dir.path().join("absent.json"), ..args(false, false, false, false) }, 2, vec![]),
         ];
         for (args, exit_code, needles) in cases {

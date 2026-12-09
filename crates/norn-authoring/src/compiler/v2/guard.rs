@@ -2,6 +2,10 @@
 //! `as` or `<T>` cast onto a Norn brand or witness type (or onto a local type
 //! that contains one), no `any`, and no lint or type-check suppression
 //! directive. A linter rule can be disabled in place; this pass cannot.
+//!
+//! The same pass keeps authoring functional and law-first: no `class` or
+//! `extends`, and no `Story` API (exploratory replay belongs in the CLI and
+//! runtime, universal laws in `Norn.law`).
 
 use std::collections::BTreeSet;
 
@@ -61,6 +65,25 @@ pub(super) fn check(source: P<SourceFile>, limits: CompilerLimits) -> Vec<Profil
                 "NORN-V2-ANY",
                 "`any` erases Norn brand and witness types; v2 authoring modules may not use it",
             ));
+        } else if matches!(kind, Kind::ClassDeclaration | Kind::ClassExpression) {
+            out.push(diagnostic_for_node(
+                node,
+                "NORN-V2-CLASS",
+                "v2 authoring is functional: declare with Norn.* value builders, never a class",
+            ));
+            continue;
+        } else if kind == Kind::HeritageClause {
+            out.push(diagnostic_for_node(
+                node,
+                "NORN-V2-CLASS",
+                "v2 authoring is functional: compose types instead of extends",
+            ));
+        } else if is_story(node) {
+            out.push(diagnostic_for_node(
+                node,
+                "NORN-V2-STORY",
+                "@norn/authoring has no Story API: state universal laws with Norn.law; exploratory replay belongs in the CLI or runtime",
+            ));
         } else if let Some((expr, target)) = forbidden_cast(node) {
             if !in_cast_chain {
                 let message = match chain_brand_reference(node, &banned) {
@@ -82,6 +105,21 @@ pub(super) fn check(source: P<SourceFile>, limits: CompilerLimits) -> Vec<Profil
     }
     out.sort_by_key(|diagnostic| (diagnostic.start.line, diagnostic.start.column));
     out
+}
+
+fn is_story(node: P<Node>) -> bool {
+    let kind = node.kind();
+    if kind == Kind::Identifier {
+        return node.text() == "Story";
+    }
+    if kind != Kind::PropertyAccessExpression {
+        return false;
+    }
+    let access = node.as_property_access_expression();
+    let receiver = access.expression();
+    access.name().text() == "story"
+        && receiver.kind() == Kind::Identifier
+        && receiver.text() == "Norn"
 }
 
 fn forbidden_cast(node: P<Node>) -> Option<(P<Node>, P<Node>)> {

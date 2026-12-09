@@ -63,6 +63,7 @@ pub mod cell_commitment;
 pub mod cell_host;
 mod cell_host_proofs;
 mod cell_host_stage;
+mod cert_admission;
 mod commit;
 mod commit_check;
 mod commit_order;
@@ -177,12 +178,12 @@ pub use action_commit::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,
     ActionDenial, ActionDerivedValue, ActionInputPreparation, ActionOutcome, ActionParameterPin,
     ActionPreconditionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest, ActionRefusal,
-    AutomationInputViolation, NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, Prepared,
-    PreparedIntent, action_reads_clock, actor_derived_fields, clock_derived_fields, commit_action,
-    commit_action_with_limits, commit_action_with_meter, commit_action_with_preparation,
-    independent_accountable_people, owned_rows_manifest_key, prepare_action_input,
-    prepare_action_input_for_call, prepare_action_intent, retained_person_matches,
-    validate_accountable_person, validate_automation_static_input,
+    AutomationInputViolation, ClaimBinding, NamingSeriesInspectionRequest, OWNED_ROWS_TYPE,
+    Prepared, PreparedIntent, action_reads_clock, actor_derived_fields, clock_derived_fields,
+    commit_action, commit_action_with_limits, commit_action_with_meter,
+    commit_action_with_preparation, independent_accountable_people, owned_rows_manifest_key,
+    prepare_action_input, prepare_action_input_for_call, prepare_action_intent,
+    retained_person_matches, validate_accountable_person, validate_automation_static_input,
 };
 pub use agent_capability::{
     AgentCapabilityKind, AgentCapabilityRefusal, AgentInvocationRequest,
@@ -198,6 +199,7 @@ pub use cell_host::{
     PredicateObject, PredicateQuery, PredicateReadExpectation, PredicateReadMember, Provenance,
     QuantityFenceMode, SerializationLane, WrittenLinkVersion, WrittenVersion, check_commit,
 };
+pub use cert_admission::{CertAdmission, admit_certified_laws};
 pub use creator_stamp::{CreatorStampProof, check_commit_stamped};
 pub use decider::{
     Decider, Decision, DecisionOf, EnvelopeKind, Step, StepError, StepOf, StepResult, fold, replay,
