@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use norn_ir::MarkingId;
 use norn_ir::entity_v2::object::PropertyId;
-use norn_ir::v2::core::{ReadPath, ReadSource};
+use norn_ir::v2::core::{ReadPath, ReadSource, RulePayloadV3};
 use norn_ir::v2::label::LabelSet;
 use norn_ir::v2::proof::DiagnosticWitness as FlowWitness;
 use norn_ir::v2::ty::CoreType;
@@ -46,6 +46,62 @@ fn supported_column_ty(ty: &CoreType) -> bool {
     }
 }
 
+struct ViewContext<'a> {
+    pointer: &'a str,
+    view: &'a ViewIrV2,
+    raw: &'a Value,
+    access: Option<&'a str>,
+    grants: &'a Grants,
+    revealed: &'a LabelSet,
+    policy: &'a str,
+}
+
+fn validate_view_shape(site: &mut Site<'_>, pointer: &str, view: &ViewIrV2) {
+    if view.default_limit == 0 || view.default_limit > view.max_limit {
+        site.push(
+            codes::CORE_ADMIT,
+            pointer,
+            format!(
+                "{}: view limits must satisfy 1 <= defaultLimit ({}) <= maxLimit ({})",
+                view.view_id, view.default_limit, view.max_limit
+            ),
+        );
+    }
+    for (col_index, column) in view.select.iter().enumerate() {
+        if !supported_column_ty(&column.ty) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/select/{col_index}"),
+                format!(
+                    "{}: column {} has unsupported view type",
+                    view.view_id, column.name
+                ),
+            );
+        }
+        if let ViewValue::Computed { rule } = &column.value
+            && rule.output != column.ty
+        {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{pointer}/select/{col_index}"),
+                format!(
+                    "{}: computed column {} output type does not match column type",
+                    view.view_id, column.name
+                ),
+            );
+        }
+    }
+    if let Some(filter) = &view.filter
+        && filter.output != CoreType::Bool
+    {
+        site.push(
+            codes::CORE_ADMIT,
+            &format!("{pointer}/filter"),
+            format!("{}: view filter must return bool", view.view_id),
+        );
+    }
+}
+
 impl World {
     /// Admit every program of the view at `views/<index>` and check that
     /// nothing it reads carries a marking its access policy does not reveal.
@@ -75,49 +131,7 @@ impl World {
             );
             return;
         }
-        if view.default_limit == 0 || view.default_limit > view.max_limit {
-            site.push(
-                codes::CORE_ADMIT,
-                &pointer,
-                format!(
-                    "{}: view limits must satisfy 1 <= defaultLimit ({}) <= maxLimit ({})",
-                    view.view_id, view.default_limit, view.max_limit
-                ),
-            );
-        }
-        for (col_index, column) in view.select.iter().enumerate() {
-            if !supported_column_ty(&column.ty) {
-                site.push(
-                    codes::CORE_ADMIT,
-                    &format!("{pointer}/select/{col_index}"),
-                    format!(
-                        "{}: column {} has unsupported view type",
-                        view.view_id, column.name
-                    ),
-                );
-            }
-            if let ViewValue::Computed { rule } = &column.value
-                && rule.output != column.ty
-            {
-                site.push(
-                    codes::CORE_ADMIT,
-                    &format!("{pointer}/select/{col_index}"),
-                    format!(
-                        "{}: computed column {} output type does not match column type",
-                        view.view_id, column.name
-                    ),
-                );
-            }
-        }
-        if let Some(filter) = &view.filter
-            && filter.output != CoreType::Bool
-        {
-            site.push(
-                codes::CORE_ADMIT,
-                &format!("{pointer}/filter"),
-                format!("{}: view filter must return bool", view.view_id),
-            );
-        }
+        validate_view_shape(site, &pointer, &view);
         let none = Grants::new();
         let access = view.access.as_deref();
         let grants = access.and_then(|id| self.policies.get(id)).unwrap_or(&none);
@@ -136,94 +150,115 @@ impl World {
                 ),
             );
         }
+        let ctx = ViewContext {
+            pointer: &pointer,
+            view: &view,
+            raw,
+            access,
+            grants,
+            revealed: &revealed,
+            policy,
+        };
         for (member, rule) in view.rules() {
-            let at = format!("{pointer}{member}");
-            let raw_rule = raw.pointer(&member).cloned().unwrap_or(Value::Null);
-            let mut foreign_slice = false;
-            for entry in &rule.slice {
-                if entry.object_type != view.from {
-                    foreign_slice = true;
-                    site.push(
-                        codes::CORE_ADMIT,
-                        &at,
-                        format!(
-                            "{}: rule slice alias {} targets {}, not {}",
-                            view.view_id, entry.name, entry.object_type.0, view.from.0
-                        ),
-                    );
-                }
-            }
-            if foreign_slice {
-                continue;
-            }
-            let aliases: BTreeMap<String, String> = rule
-                .slice
-                .iter()
-                .map(|entry| (entry.name.clone(), view.from.0.clone()))
-                .collect();
-            let env = norn_core::CoreEnv {
-                aliases: aliases
-                    .keys()
-                    .map(|alias| (alias.clone(), ReadSource::Snapshot))
-                    .collect(),
-                budget: BUDGET,
-            };
-            let Some((payload, facts)) = site.admit(&at, &raw_rule, &env) else {
-                continue;
-            };
-            site.matches(&at, &payload.rule_id, &facts);
-            let core = facts.admitted().program();
-            let schema = self.schema(core, &aliases);
-            let rules = approved(core, grants);
-            let target = WriteTarget {
-                object_type: view.from.clone(),
-                property: PropertyId(member.clone()),
-                value: core.body.result,
-                sink: revealed.clone(),
-            };
-            let flows = ActionFlows {
-                preconditions: &[],
-                identity: &[],
-                writes: std::slice::from_ref(&target),
-                governing: &[],
-                declassify: DeclassifyGuard {
-                    ledger_category: None,
-                    access_policy: access,
-                    scope_required: &[],
-                    rules: &rules,
-                },
-                schema: &schema,
-            };
-            let report = facts.summarize(&self.catalog, &flows);
-            for finding in report.findings {
-                if let FlowWitness::IfcFlowPath { source, .. } = finding {
-                    site.push(
-                        codes::IFC_FLOW,
-                        &at,
-                        format!(
-                            "{}: {} flows into the rows of view {} ({member}), which {policy} reveals to no role",
-                            payload.rule_id,
-                            describe(&source),
-                            view.view_id
-                        ),
-                    );
-                }
-            }
-            let decider = self.floor(&report.summary.commit_pc, &schema);
-            if !self.catalog.flows_to(&decider, &revealed) {
+            self.view_rule(site, &ctx, &member, rule);
+        }
+        self.outputs(site, &pointer, &view, &revealed, policy);
+    }
+
+    fn view_rule(
+        &self,
+        site: &mut Site<'_>,
+        ctx: &ViewContext<'_>,
+        member: &str,
+        rule: &RulePayloadV3,
+    ) {
+        let at = format!("{}{member}", ctx.pointer);
+        let raw_rule = ctx.raw.pointer(member).cloned().unwrap_or(Value::Null);
+        let mut foreign_slice = false;
+        for entry in &rule.slice {
+            if entry.object_type != ctx.view.from {
+                foreign_slice = true;
                 site.push(
-                    codes::IFC_FLOW,
+                    codes::CORE_ADMIT,
                     &at,
                     format!(
-                        "{}: whether view {} returns rows depends on {}, which {policy} reveals to no role",
-                        payload.rule_id,
-                        view.view_id,
-                        describe(&report.summary.commit_pc)
+                        "{}: rule slice alias {} targets {}, not {}",
+                        ctx.view.view_id, entry.name, entry.object_type.0, ctx.view.from.0
                     ),
                 );
             }
         }
-        self.outputs(site, &pointer, &view, &revealed, policy);
+        if foreign_slice {
+            return;
+        }
+        let aliases: BTreeMap<String, String> = rule
+            .slice
+            .iter()
+            .map(|entry| (entry.name.clone(), ctx.view.from.0.clone()))
+            .collect();
+        let env = norn_core::CoreEnv {
+            aliases: aliases
+                .keys()
+                .map(|alias| (alias.clone(), ReadSource::Snapshot))
+                .collect(),
+            budget: BUDGET,
+        };
+        let Some((payload, facts)) = site.admit(&at, &raw_rule, &env) else {
+            return;
+        };
+        site.matches(&at, &payload.rule_id, &facts);
+        let core = facts.admitted().program();
+        let schema = self.schema(core, &aliases);
+        let rules = approved(core, ctx.grants);
+        let target = WriteTarget {
+            object_type: ctx.view.from.clone(),
+            property: PropertyId(member.to_owned()),
+            value: core.body.result,
+            sink: ctx.revealed.clone(),
+        };
+        let flows = ActionFlows {
+            preconditions: &[],
+            identity: &[],
+            writes: std::slice::from_ref(&target),
+            governing: &[],
+            declassify: DeclassifyGuard {
+                ledger_category: None,
+                access_policy: ctx.access,
+                scope_required: &[],
+                rules: &rules,
+            },
+            schema: &schema,
+        };
+        let report = facts.summarize(&self.catalog, &flows);
+        for finding in report.findings {
+            if let FlowWitness::IfcFlowPath { source, .. } = finding {
+                site.push(
+                    codes::IFC_FLOW,
+                    &at,
+                    format!(
+                        "{}: {} flows into the rows of view {} ({member}), which {} reveals to no role",
+                        payload.rule_id,
+                        describe(&source),
+                        ctx.view.view_id,
+                        ctx.policy
+                    ),
+                );
+            }
+        }
+        let decider = self.floor(&report.summary.commit_pc, &schema);
+        if !self.catalog.flows_to(&decider, ctx.revealed) {
+            site.push(
+                codes::IFC_FLOW,
+                &at,
+                format!(
+                    "{}: whether view {} returns rows depends on {}, which {} reveals to no role",
+                    payload.rule_id,
+                    ctx.view.view_id,
+                    describe(&report.summary.commit_pc),
+                    ctx.policy
+                ),
+            );
+        }
     }
 
     /// Check that every field column, aggregate column and group key of

@@ -221,7 +221,7 @@ function renderObject(type: string, object: ClientObject, uses: Set<string>): st
     `/** \`${type}\`: its branded id codec and row decoder. */`,
     `export const ${name} = {`,
     `  id: objectIdOf(${literal(type)}),`,
-    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(object.fields)}),`,
+    `  decoder: objectDecoder<${name}Row, ${literal(type)}>(${literal(type)}, ${literal(Object.fromEntries(sorted(object.fields)))}),`,
     "} as const",
   ].join("\n")
 }
