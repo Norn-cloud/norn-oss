@@ -26,14 +26,18 @@ impl SplitLineage {
         &self.counter
     }
 
-    /// What a created row's occurrence inherits: a split row's program
-    /// counter, never the value operands only its properties carry.
+    /// What a created row's occurrence inherits: in a split commit, the
+    /// program counter, never the value operands only its properties carry.
     pub(super) fn occurrence<'s>(
         &'s self,
         split: bool,
         whole: &'s BTreeSet<String>,
     ) -> &'s BTreeSet<String> {
-        if split { &self.counter } else { whole }
+        if split || !self.values.is_empty() {
+            &self.counter
+        } else {
+            whole
+        }
     }
 }
 

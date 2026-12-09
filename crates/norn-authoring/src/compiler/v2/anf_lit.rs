@@ -233,7 +233,8 @@ fn retype_in(lets: &mut [Let], id: ValueId, hint: &CoreType) -> Option<CoreType>
         | Op::Fold { .. }
         | Op::Unwrap { .. }
         | Op::Field { .. }
-        | Op::Declassify { .. } => return None,
+        | Op::Declassify { .. }
+        | Op::ReadSetting { .. } => return None,
     };
     binding.ty = ty.clone();
     Some(ty)

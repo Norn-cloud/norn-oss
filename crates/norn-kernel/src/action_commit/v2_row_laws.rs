@@ -129,6 +129,7 @@ fn footprint(
             | Op::Bin { .. }
             | Op::Div { .. }
             | Op::DateAddMonths { .. }
+            | Op::ReadSetting { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. } => {}
         }

@@ -2,6 +2,7 @@
   "name": "business treasury v2 lifecycle",
   "org": "org_demo",
   "env": "dev",
+  "clockMs": 1796774400000,
   "pack": {
     "source": "business_treasury.ts"
   },

@@ -1793,7 +1793,9 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 labels.extend(unknown_lineage());
                 continue;
             };
-            let operands = properties.iter().filter(|_| !live || version.is_none());
+            let operands = properties
+                .iter()
+                .filter(|property| !property.is_empty() && (!live || version.is_none()));
             for property in identity.iter().chain(operands) {
                 match snapshot.get(property) {
                     Some(markings) => labels.extend(markings.iter().cloned()),

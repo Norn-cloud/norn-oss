@@ -17,7 +17,7 @@ const blindCount = "treasury.blind_count"
 
 export const FinancialAccount = Norn.object(treasury, {
   name: "FinancialAccount",
-  implements: ["core.HoldableResource"],
+  implements: ["finance.HoldableResource"],
   properties: {
     resource_code: Code,
     account_kind: T.enum(["bank", "cash_till", "petty_cash", "collection", "owner_current", "vault"]),
@@ -37,7 +37,7 @@ export const accountCash = Norn.ledger(treasury, { id: "account_cash", on: Finan
 
 export const BankStatementLine = Norn.object(treasury, {
   name: "BankStatementLine",
-  implements: ["core.Observation"],
+  implements: ["finance.Observation"],
   properties: {
     source_system: Code,
     source_ref: Code,
@@ -61,7 +61,7 @@ export const BankStatementLine = Norn.object(treasury, {
 
 export const PayoutCommitment = Norn.object(treasury, {
   name: "PayoutCommitment",
-  implements: ["core.Commitment"],
+  implements: ["finance.Commitment"],
   consumption: "affine",
   properties: {
     payout_ref: Code,

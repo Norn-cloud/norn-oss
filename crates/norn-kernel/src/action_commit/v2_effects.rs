@@ -8,8 +8,10 @@
 //!   refused, so none of them can be spoofed.
 //! - Reviewed, effective-dated settings: every admitted `setting` artifact
 //!   answers `ReadSetting` with the one version active on the read date.
-//! - `linkWrites`: set a link of a bound object to another binding or to an
-//!   evaluated target id, replacing its previous targets.
+//! - `action.linkWrites`: set a link of a bound object to another binding or
+//!   to an evaluated target id, replacing its previous targets.
+//! - `action.transfers`, `action.commands` and `action.timers` refuse the
+//!   call until this host executes them, never committing without them.
 //! - `quantityEffects`: an entry naming a `template` posts one transfer whose
 //!   amounts the core evaluates; the host's quantity ledger prepares it and
 //!   enforces conservation and unit balance in the same commit.
@@ -66,8 +68,6 @@ pub(super) struct Clauses {
     #[serde(default)]
     action: SystemDecl,
     #[serde(default)]
-    link_writes: Vec<LinkWriteDecl>,
-    #[serde(default)]
     quantity_effects: Vec<QuantityDecl>,
     #[serde(default)]
     unique: Vec<UniqueDecl>,
@@ -85,16 +85,25 @@ pub(super) struct Clauses {
 #[serde(rename_all = "camelCase")]
 struct SystemDecl {
     #[serde(default)]
-    system_params: Vec<String>,
+    system_params: BTreeMap<String, CoreType>,
+    #[serde(default)]
+    link_writes: Vec<LinkWriteDecl>,
+    #[serde(default)]
+    transfers: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    commands: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    timers: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
 struct LinkWriteDecl {
+    #[serde(rename = "alias")]
     from: String,
     link: String,
-    #[serde(default)]
+    #[serde(default, rename = "targetBinding")]
     to: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "rule")]
     target: Option<RulePayloadV3>,
 }
 
@@ -192,7 +201,15 @@ impl Clauses {
         schema: &BTreeMap<String, CoreType>,
         inputs: &mut BTreeMap<String, Value>,
     ) -> Result<(), Refused<X>> {
-        for name in &self.action.system_params {
+        let unexecuted = [
+            ("transfers", self.action.transfers.len()),
+            ("commands", self.action.commands.len()),
+            ("timers", self.action.timers.len()),
+        ];
+        if let Some((clause, _)) = unexecuted.iter().find(|(_, count)| *count > 0) {
+            return Err(unwired(&format!("this host does not execute v2 {clause}")));
+        }
+        for name in self.action.system_params.keys() {
             if schema.contains_key(name) {
                 return Err(unwired(&format!(
                     "{name} is both input and system parameter"
@@ -221,6 +238,7 @@ impl Clauses {
                 .collect::<Result<Fields, _>>()
         };
         let links = self
+            .action
             .link_writes
             .iter()
             .map(|decl| {
@@ -391,13 +409,7 @@ impl Admitted<'_> {
             let schema: BTreeMap<ReadPath, LabelSet> = rule
                 .reads
                 .keys()
-                .filter_map(|path| {
-                    let object_type = view.path_type(path)?;
-                    let label = view
-                        .policy
-                        .label(catalog, &object_type, path.property.as_str());
-                    Some((path.clone(), label))
-                })
+                .filter_map(|path| Some((path.clone(), view.path_label(catalog, path)?)))
                 .collect();
             let result = [rule.facts.admitted().program().body.result];
             let flows = ActionFlows {
@@ -432,7 +444,7 @@ impl Admitted<'_> {
         inputs: &BTreeMap<String, Value>,
     ) -> Result<Staged, Refused<H::Error>> {
         let mut staged = Staged::default();
-        for (decl, rule) in self.clauses.link_writes.iter().zip(&self.links) {
+        for (decl, rule) in self.clauses.action.link_writes.iter().zip(&self.links) {
             let target = match (rule, &decl.to) {
                 (Some(rule), None) => {
                     let Value::Text(id) = view.evaluate(rule, inputs)? else {

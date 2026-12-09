@@ -37,7 +37,8 @@ pub(super) fn has_fold(program: &CoreProgram) -> bool {
             | Op::Match { .. }
             | Op::Unwrap { .. }
             | Op::Field { .. }
-            | Op::Declassify { .. } => false,
+            | Op::Declassify { .. }
+            | Op::ReadSetting { .. } => false,
         })
     }
     folds(&program.body)

@@ -3,7 +3,7 @@ import { E, Norn, T, marking } from "@norn/authoring/v2"
 export const vault = Norn.domain({
   namespace: "vault",
   version: "1.0.0",
-  scope: ["site"],
+  scope: ["org", "environment"],
   access: "vault.desk",
 })
 

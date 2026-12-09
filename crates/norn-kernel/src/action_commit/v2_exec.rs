@@ -349,6 +349,13 @@ where
         });
     }
     let staged = admitted_clauses.stage(call, &view, &bound, &inputs)?;
+    let replaced: BTreeSet<(&FactKey, &str)> = staged
+        .links
+        .iter()
+        .map(|explicit| (&explicit.key.source, explicit.key.link.as_str()))
+        .collect();
+    link_writes
+        .retain(|implicit| !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str())));
     link_writes.extend(staged.links);
     let predicate_reads = clauses.check_constraints(&*host, &bound, &pending)?;
     let action_call = format!("{}/{}", call.action.action_id, call.idempotency_key);

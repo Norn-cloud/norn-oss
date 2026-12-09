@@ -147,7 +147,8 @@ pub(crate) fn endpoint_markings<E: SqlEngine>(
 
 /// Effective dynamic and schema markings on `key` at `version` for
 /// `properties` (`Some(&[])` for occurrence only; `Some(props)` for occurrence
-/// plus those properties; `None` for occurrence plus all properties).
+/// plus those properties, where the empty liveness property names occurrence
+/// alone; `None` for occurrence plus all properties).
 pub(crate) fn fact_property_markings<E: SqlEngine>(
     reader: &crate::read::StoreReader<'_, E>,
     key: &norn_kernel::FactKey,
@@ -175,7 +176,7 @@ pub(crate) fn fact_property_markings<E: SqlEngine>(
     };
     match properties {
         Some(props) => {
-            for &prop in props {
+            for &prop in props.iter().filter(|prop| !prop.is_empty()) {
                 match snapshot.get(prop) {
                     Some(markings) => labels.extend(markings.iter().cloned()),
                     None => {

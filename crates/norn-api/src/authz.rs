@@ -643,11 +643,12 @@ mod tests {
                 request.actor == "hr" && request.action_id == "commerce.sales_order.submit_invoice"
             }
         }
-        for (policy, actor, granted) in [
-            (&Disclose as &dyn Authorizer, "hr", true),
+        let cases: [(&dyn Authorizer, &str, bool); 3] = [
+            (&Disclose, "hr", true),
             (&Disclose, "viewer", false),
             (&ReadMetadata, "hr", false),
-        ] {
+        ];
+        for (policy, actor, granted) in cases {
             let inspect = norn_kernel::NamingSeriesInspectionRequest {
                 action: &action,
                 scope: &scope,

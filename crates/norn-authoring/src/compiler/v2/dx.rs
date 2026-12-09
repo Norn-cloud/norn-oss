@@ -526,6 +526,15 @@ fn anchors(
         if !is_object_type_name(name) {
             return Err(anchor(item));
         }
+        if name.starts_with("core.") || name.starts_with("std.") {
+            return Err(CompileError::new(
+                "NORN-V2-ANCHOR",
+                format!(
+                    "{name:?} is a trusted-base interface the host supplies; anchor to a module interface such as \"finance.CashContainer\""
+                ),
+                item,
+            ));
+        }
         out.push(InterfaceName(name.to_owned()));
     }
     if out.is_empty() {

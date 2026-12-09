@@ -207,10 +207,7 @@ fn parse_instant_nanos(text: &str) -> Option<i128> {
     }
     let rest = text.get(19..)?;
     let (frac_nanos, tz) = if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits_len = after_dot
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
+        let digits_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
         if digits_len == 0 || digits_len > 9 {
             return None;
         }
@@ -223,10 +220,12 @@ fn parse_instant_nanos(text: &str) -> Option<i128> {
     let offset_secs: i128 = if tz == "Z" || tz == "z" {
         0
     } else if tz.len() == 6 && tz.as_bytes().get(3) == Some(&b':') {
-        let sign: i128 = match tz.as_bytes().first() {
-            Some(b'+') => 1,
-            Some(b'-') => -1,
-            _ => return None,
+        let sign: i128 = if tz.starts_with('+') {
+            1
+        } else if tz.starts_with('-') {
+            -1
+        } else {
+            return None;
         };
         let oh: i128 = tz.get(1..3)?.parse().ok()?;
         let om: i128 = tz.get(4..6)?.parse().ok()?;

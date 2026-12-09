@@ -5777,6 +5777,38 @@
       "no_fix": null
     },
     {
+      "code": "v2.mc.claim_fault",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{action}: its preconditions and lifecycle still admit it on {object} after it is consumed ({fault}): {trace}",
+      "fix": "Move the object to a terminal lifecycle state in the step that consumes it, or refuse the reported step with a precondition.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.mc.deadlock",
+      "tier": "T3",
+      "severity": "warning",
+      "message": "{type}: {object} can be stuck in non-terminal state {state} with no step that can ever move it: {trace}",
+      "fix": "Add an action that leaves the reported state, or relax the preconditions that keep every such action refused there.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.mc.law_violation",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{law}: modelled steps reach a state of {object} that violates it: {trace}",
+      "fix": "Refuse the last step of the reported trace with a precondition that keeps the law, or correct the write that breaks it.",
+      "no_fix": null
+    },
+    {
+      "code": "v2.mc.stranded_linear",
+      "tier": "T3",
+      "severity": "error",
+      "message": "{type}: linear {object} can be left live with no step that can ever consume it: {trace}",
+      "fix": "Add an action that consumes the object from the state the trace leaves it in.",
+      "no_fix": null
+    },
+    {
       "code": "verification.analysis.advisory",
       "tier": "T3",
       "severity": "warning",

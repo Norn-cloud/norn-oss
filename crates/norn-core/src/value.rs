@@ -121,6 +121,18 @@ impl Date {
         Self::new(year, month, day)
     }
 
+    /// The calendar year.
+    #[must_use]
+    pub const fn year(self) -> u16 {
+        self.year
+    }
+
+    /// The month of the year, `1..=12`.
+    #[must_use]
+    pub const fn month(self) -> u8 {
+        self.month
+    }
+
     /// The day of the month.
     #[must_use]
     pub const fn day(self) -> u8 {

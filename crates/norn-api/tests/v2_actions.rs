@@ -30,6 +30,13 @@ type Checked = Result<(), Box<dyn std::error::Error>>;
 const SCOPE: &str = "org_demo/dev";
 const CALL: &str = r#"{"input":{"ids":{"bin":"b1"},"input":{"qty":3}},"idempotencyKey":"k1"}"#;
 
+fn demo_scope() -> CellScope {
+    CellScope {
+        org_id: "org_demo".into(),
+        environment_id: "dev".into(),
+    }
+}
+
 fn refused(Refusal { code, message, .. }: Refusal) -> Box<dyn std::error::Error> {
     format!("{code}: {message}").into()
 }
@@ -153,11 +160,7 @@ fn the_catalog_lists_a_v2_action_and_its_approval_gate_parks_the_call() -> Check
     };
     let model = store.model().clone();
     store.install_retained_definition(model, &input, Some(active.version), SCOPE, &change)?;
-    let scope = CellScope {
-        org_id: "org_demo".into(),
-        environment_id: "dev".into(),
-    };
-    let host = DevHost::from_store(store, scope, |command| command.payload.clone());
+    let host = DevHost::from_store(store, demo_scope(), |command| command.payload.clone());
     let host = host.map_err(refused)?.with_authorizer(Floor);
     let (org_id, environment_id) = (Some("org_demo".to_owned()), Some("dev".to_owned()));
     let (object_kind, object_id) = (Some("stock.Bin".into()), None);
@@ -217,7 +220,7 @@ fn an_approval_binds_the_exact_v2_commit_and_commits_it_once() -> Checked {
     let types = TypeCatalog::new(model.object_types());
     let mut cell =
         SqliteCell::<FactEvent, JsonObject, JsonObject>::new(store, SCOPE, |_| JsonObject::new())?;
-    let authorizer = KernelAuthorizer(&Floor, &CellScope::new("org_demo", "dev"), Some(&policy));
+    let authorizer = KernelAuthorizer(&Floor, &demo_scope(), Some(&policy));
     let now = LogicalTime::from_millis(1_800_000_000_000);
     let turn = DecisionTurn {
         id: "turn-k1".into(),
