@@ -54,7 +54,7 @@ impl Authorizer for Policy {
 }
 
 #[rustfmt::skip]
-fn host(caller: &Arc<CallerSlot>) -> DevHost<NativeEngine> {
+fn mounted(caller: &Arc<CallerSlot>) -> DevHost<NativeEngine> {
     let key = SigningKey::from_bytes(&[7; 32]);
     let (definitions, policies) = treasury::fixture(&key);
     let scope = CellScope { org_id: "example".into(), environment_id: "dev".into() };
@@ -75,7 +75,7 @@ fn post(host: &DevHost<NativeEngine>, principals: &FixturePrincipals, who: &str,
 #[rustfmt::skip]
 fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
     let caller = Arc::new(CallerSlot::default());
-    let (host, live, revoked) = (host(&caller), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
+    let (host, live, revoked) = (mounted(&caller), FixturePrincipals::new(NAMES, Arc::clone(&caller)), FixturePrincipals::new(REVOKED, Arc::clone(&caller)));
     let body = |turn: &str| serde_json::to_string(&treasury::msg("reconcile_count", turn)).unwrap();
     let (status, token) = post(&host, &live, "sam", &format!("{ROUTE}/capability"), &body("t1"));
     assert_eq!((status, token["claims"]["decision"].as_str(), token["claims"]["roles"][0].as_str()), (200, Some("allow"), Some("supervisor")), "{token}");
@@ -88,7 +88,7 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
     assert!(status == 200 && done["receiptHash"].as_str().is_some_and(|hash| hash.starts_with("sha256:")), "{done}");
     assert_eq!(post(&host, &live, "sam", "/v2/actions/x/other", "{}").1["code"].as_str(), Some("route.not_found"));
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return };
-    let served = host(&caller);
+    let served = mounted(&caller);
     #[allow(clippy::disallowed_methods, reason = "test-only: the demo reaches the dev host through bun")] let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg("../../crates/norn-cell-wasm/tests/parity/demo.ts").arg(pkg).arg(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let (mut to_demo, from_demo) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
     for line in from_demo.lines().map_while(Result::ok) {
