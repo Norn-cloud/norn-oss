@@ -3458,11 +3458,13 @@ dependencies = [
  "base64 0.23.1",
  "csv",
  "ed25519-dalek",
+ "getrandom 0.3.4",
  "http",
  "ipnet",
  "jiff",
  "jwt-compact",
  "norn-cell",
+ "norn-cell-wasm",
  "norn-checker",
  "norn-ir",
  "norn-kernel",
@@ -3474,6 +3476,7 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "utoipa 6.0.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -3585,6 +3588,22 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "norn-cell-wasm"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "norn-authz",
+ "norn-checker",
+ "norn-core",
+ "norn-expr",
+ "norn-ir",
+ "norn-kernel",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
