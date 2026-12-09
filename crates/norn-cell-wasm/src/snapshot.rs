@@ -64,11 +64,20 @@ impl Snapshot {
                     markings.insert(property.clone(), found);
                 }
             }
+            let mut values = state.values;
+            for (property, marked) in &markings {
+                let cleared = marked
+                    .iter()
+                    .all(|marking| principal.clearance.iter().any(|c| c.0 == *marking));
+                if !cleared && let Some(values) = values.as_mut() {
+                    values.remove(property);
+                }
+            }
             rows.push(Row {
                 object_type: key.object_type.clone(),
                 key: key.key.clone(),
                 version: state.version.0,
-                values: state.values,
+                values,
                 markings,
             });
         }
