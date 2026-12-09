@@ -48,7 +48,7 @@ export const FinancialAccount = Norn.type({
   implements: ["core.HoldableResource"], dependencies: [partyPin, facilityPin],
   properties: AccountFields,
   immutableAfterCreate: ["resource_code", "currency", "currency_code"],
-  defaults: { quantity: 0, expected_balance: 0, shift_number: 0, shift_status: "closed" },
+  defaults: { quantity: 0, expected_balance: "0", shift_number: 0, shift_status: "closed" },
   identity: [{ name: "primary", properties: ["id"] }, { name: "code", properties: ["resource_code"] }],
   links: [
     { id: "owner", target: party, cardinality: toOne },
@@ -406,7 +406,7 @@ const ReconcileInput = Schema.Struct({
 const ReconcileContext = Schema.Struct({
   input: ReconcileInput,
   slice: Schema.Struct({ count: Schema.Struct({
-    financial_account_id: Schema.String, assigned_cashier_id: Schema.String,
+    financial_account_id: Schema.String, assigned_cashier_id: Schema.String, count_status: Schema.String,
     counted_amount: Money, expected_amount_snapshot: Schema.NullOr(Money),
   }) }),
 })
@@ -418,7 +418,7 @@ export const ReconcileCount = Norn.action({
   slice: [{ name: "count", type: CashCountInspection, key: { input: "id" } }],
   preconditions: [Norn.expression(ReconcileContext, c =>
     c.input.financial_account_id === c.slice.count.financial_account_id &&
-    c.slice.count.expected_amount_snapshot !== null &&
+    c.slice.count.count_status === "submitted" &&
     c.input.reconciler_principal !== c.slice.count.assigned_cashier_id)],
   derive: [
     { field: "variance_amount", inputRequired: false,

@@ -1,15 +1,14 @@
 //! Per-property lineage of a transition target, split from the action's
-//! program counter by the checker's derive-totality and presence answers.
+//! program counter by the checker's derive-totality answer.
 //!
-//! A total derive cannot refuse, so its slice operands reach only the target
-//! properties its field is patched into; every other changed property keeps
-//! the program-counter reads. A precondition read compared only against null
-//! contributes only the markings whose mask hides presence. Anything this
-//! split cannot attribute stays on the whole-row lineage path.
+//! A total derive no precondition or fallible derive reads cannot refuse, so
+//! its slice operands reach only the target properties its field is patched
+//! into; every other changed property keeps the program-counter reads.
+//! Anything this split cannot attribute stays on the whole-row lineage path.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_checker::ifc::totality::{DeriveTypes, presence_only_reads, total_derives};
+use norn_checker::ifc::totality::{DeriveTypes, pc_free_derives};
 use norn_ir::{ActionEffectProgram, ActionRoot, ObjectTypeName};
 
 use crate::cell_host::{CellCommit, FactKey, JsonObject};
@@ -93,21 +92,19 @@ fn total_sources(
     Some(sources)
 }
 
-fn without_derives(action: &ActionRoot, keep: &BTreeSet<usize>, preconditions: bool) -> ActionRoot {
+fn without_derives(action: &ActionRoot, keep: &BTreeSet<usize>) -> ActionRoot {
     let mut copy = action.clone();
     copy.derive = keep
         .iter()
         .filter_map(|index| action.derive.get(*index))
         .cloned()
         .collect();
-    if !preconditions {
-        copy.preconditions.clear();
-    }
     copy
 }
 
-/// Split `full` for a transition whose derives the checker proves total.
-/// `None` keeps the ordinary whole-target lineage.
+/// Split `full` for a transition whose derives the checker proves total and
+/// free of the program counter. `None` keeps the ordinary whole-target
+/// lineage.
 pub(super) fn split<E, C, I>(
     catalog: &TypeCatalog<'_>,
     action: &ActionRoot,
@@ -119,106 +116,26 @@ pub(super) fn split<E, C, I>(
     else {
         return None;
     };
-    let total = total_derives(action, &KernelTypes(catalog));
-    let presence: BTreeSet<Pair> = action
-        .preconditions
-        .iter()
-        .flat_map(|condition| presence_only_reads(condition.as_str()))
-        .collect();
-    if total.is_empty() && presence.is_empty() {
+    let free = pc_free_derives(action, &KernelTypes(catalog));
+    if free.is_empty() {
         return None;
     }
-    let total_fields: BTreeSet<String> = total
-        .iter()
-        .filter_map(|index| action.derive.get(*index))
-        .map(|step| step.field.clone())
-        .collect();
-    let fallible: BTreeSet<usize> = (0..action.derive.len())
-        .collect::<BTreeSet<_>>()
-        .difference(&total)
-        .copied()
-        .collect();
-    let mut program_counter = BTreeSet::new();
-    let mut fallible_inputs = BTreeSet::new();
-    for condition in &action.preconditions {
-        fallible_inputs.extend(input_fields(condition.as_str())?);
-        let reads = slice_pairs(condition.as_str())?;
-        let only = presence_only_reads(condition.as_str());
-        program_counter.extend(reads.difference(&only).cloned());
-    }
-    for step in fallible
-        .iter()
-        .filter_map(|index| action.derive.get(*index))
-    {
-        program_counter.extend(slice_pairs(step.expression.as_str())?);
-        fallible_inputs.extend(input_fields(step.expression.as_str())?);
-    }
-    if !fallible_inputs.is_disjoint(&total_fields) {
-        return None;
-    }
-    let counter_action = without_derives(action, &fallible, true);
-    let bare_action = without_derives(action, &fallible, false);
-    let (references, counter_reads) = build_reference_property_reads(
+    let all: BTreeSet<usize> = (0..action.derive.len()).collect();
+    let counter_derives: BTreeSet<usize> = all.difference(&free).copied().collect();
+    let (references, counter) = build_reference_property_reads(
         catalog,
-        &counter_action,
+        &without_derives(action, &counter_derives),
         commit,
         target,
         effective_input,
         predicate_members,
     )?;
-    let (bare_references, bare_reads) = build_reference_property_reads(
-        catalog,
-        &bare_action,
-        commit,
-        target,
-        effective_input,
-        predicate_members,
-    )?;
-    if references != full.0 || bare_references != full.0 {
+    if references != full.0 {
         return None;
     }
     let model = crate::CommitModel::new(catalog);
     let keys = canonical_slice_keys(catalog, action, effective_input)?;
-    let key_of = |entry: &str| keys.get(entry).cloned();
-    let keyed = |pairs: &BTreeSet<Pair>| -> BTreeSet<(FactKey, String)> {
-        pairs
-            .iter()
-            .filter_map(|(entry, property)| Some((key_of(entry)?, property.clone())))
-            .collect()
-    };
-    let presence_keys: BTreeSet<(FactKey, String)> = keyed(&presence)
-        .difference(&keyed(&program_counter))
-        .cloned()
-        .collect();
-    let bare: BTreeSet<(FactKey, String)> = bare_reads
-        .iter()
-        .flat_map(|(read, props)| {
-            let canonical = model.canonical(&read.key);
-            props
-                .iter()
-                .map(move |property| (canonical.clone(), property.clone()))
-        })
-        .collect();
-    let only_keys: BTreeSet<(FactKey, String)> = presence_keys.difference(&bare).cloned().collect();
-    let mut property_reads = Vec::with_capacity(counter_reads.len());
-    let mut presence_reads = Vec::new();
-    for (read, props) in counter_reads {
-        let canonical = model.canonical(&read.key);
-        let props: BTreeSet<(FactKey, String)> = props
-            .into_iter()
-            .map(|property| (canonical.clone(), property))
-            .collect();
-        let only: Vec<String> = props
-            .intersection(&only_keys)
-            .map(|(_, property)| property.clone())
-            .collect();
-        if !only.is_empty() {
-            presence_reads.push((read.clone(), only));
-        }
-        let kept = props.difference(&only_keys);
-        property_reads.push((read, kept.map(|(_, property)| property.clone()).collect()));
-    }
-    let sources = total_sources(action, &total)?;
+    let sources = total_sources(action, &free)?;
     let mut write_reads = Vec::new();
     for (property, field) in set_fields {
         let Some(pairs) = sources.get(field) else {
@@ -226,11 +143,11 @@ pub(super) fn split<E, C, I>(
         };
         let mut reads = Vec::new();
         for (entry, operand) in pairs {
-            let key = key_of(entry)?;
+            let key = keys.get(entry)?;
             for (read, _) in full
                 .1
                 .iter()
-                .filter(|(read, _)| model.canonical(&read.key) == key)
+                .filter(|(read, _)| model.canonical(&read.key) == *key)
             {
                 reads.push((read.clone(), vec![operand.clone()]));
             }
@@ -240,8 +157,7 @@ pub(super) fn split<E, C, I>(
         }
     }
     Some(ActionWriteLineage {
-        counter: property_reads,
-        presence: presence_reads,
+        counter,
         values: write_reads,
     })
 }

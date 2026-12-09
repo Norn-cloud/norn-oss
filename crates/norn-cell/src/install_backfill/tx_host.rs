@@ -689,12 +689,6 @@ impl<S: SqlEngine> CellHost for BackfillTxHost<'_, S> {
         crate::link_lineage::fact_property_markings(&self.reader(), key, version, properties)
     }
 
-    fn presence_preserving_markings(
-        &self,
-    ) -> Result<std::collections::BTreeSet<String>, CellError> {
-        crate::disclosure::presence_preserving(&self.reader())
-    }
-
     fn link_markings(
         &self,
         key: &LinkKey,

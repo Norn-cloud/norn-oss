@@ -18,6 +18,7 @@ use crate::cell_host::{CellHost, FactKey, FactVersion, LinkKey};
 use super::types::{ActionCallRecord, ActionRefusal, ClaimBinding};
 use super::v2_claims::{ClaimRead, claim_delta_digest};
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw, check_v2_commit};
+use super::v2_labels::{HostSnapshot, clear};
 
 /// A v2 action contract resolved for one call: its IFC summary and label
 /// lattice, the caller's clearance and every sink's bound, the snapshot rows
@@ -62,8 +63,28 @@ impl V2Contract {
     }
 }
 
-/// Bind `record` to the contract's claim-delta digest; an empty delta keeps
+/// The claim binding a call under `contract` records; an empty delta keeps
 /// a v1 call unclaimed.
+///
+/// # Errors
+/// The delta does not encode canonically.
+pub(super) fn claim_binding<X>(
+    contract: Option<&V2Contract>,
+) -> Result<ClaimBinding, ActionRefusal<X>> {
+    match contract {
+        Some(contract) if contract.delta != ClaimDelta::default() => {
+            claim_delta_digest(&contract.delta)
+                .map(ClaimBinding::Delta)
+                .map_err(|error| ActionRefusal::V2Refused {
+                    reason: format!("claim delta: {error}"),
+                })
+        }
+        Some(_) | None => Ok(ClaimBinding::Unclaimed),
+    }
+}
+
+/// Bind `record` to the contract's claim-delta digest, before any replay
+/// compares it with the recorded call.
 ///
 /// # Errors
 /// The delta does not encode canonically.
@@ -71,16 +92,49 @@ pub(super) fn bind_record<X>(
     mut record: ActionCallRecord,
     contract: Option<&V2Contract>,
 ) -> Result<ActionCallRecord, ActionRefusal<X>> {
-    if let Some(contract) = contract
-        && contract.delta != ClaimDelta::default()
-    {
-        let digest =
-            claim_delta_digest(&contract.delta).map_err(|error| ActionRefusal::V2Refused {
-                reason: format!("claim delta: {error}"),
-            })?;
-        record.claim_binding = ClaimBinding::Delta(digest);
-    }
+    record.claim_binding = claim_binding(contract)?;
     Ok(record)
+}
+
+/// Clear a v2 contract's labels against the current snapshot before the
+/// turn evaluates a derivation, precondition or guard over it, so a caller
+/// the contract does not clear learns nothing from which of them refuses.
+///
+/// # Errors
+/// A contract on a host without v2 support, or `TargetNotFound` when the
+/// caller's clearance does not bound the contract's labels.
+pub(super) fn clear_before_evaluation<H: CellHost + ?Sized>(
+    host: &H,
+    contract: Option<&V2Contract>,
+) -> Result<(), ActionRefusal<H::Error>> {
+    let Some(contract) = contract else {
+        return Ok(());
+    };
+    if !host.supports_v2_commit() {
+        return Err(refusal(V2Stop::Unwired));
+    }
+    let snapshot = HostSnapshot {
+        host,
+        rows: &contract.rows,
+        links: &contract.links,
+    };
+    clear(
+        &contract.summary,
+        &snapshot,
+        &contract.catalog,
+        &contract.clearance,
+        &contract.sinks,
+    )
+    .map(drop)
+    .map_err(|refused| refusal(V2Stop::Labels(Box::new(refused))))
+}
+
+/// Refuse a v2 contract on an effect the live v2 path does not commit.
+///
+/// # Errors
+/// `contract` is `Some`.
+pub(super) fn refuse_unwired<X>(contract: Option<&V2Contract>) -> Result<(), ActionRefusal<X>> {
+    contract.map_or(Ok(()), |_| Err(refusal(V2Stop::Unwired)))
 }
 
 /// Admit one action turn through every v2 check. `None` on a host that does

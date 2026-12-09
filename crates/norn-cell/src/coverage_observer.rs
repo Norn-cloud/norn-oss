@@ -911,9 +911,6 @@ where
     ) -> Result<Option<BTreeSet<String>>, CellError> {
         self.inner.fact_property_markings(key, version, properties)
     }
-    fn presence_preserving_markings(&self) -> Result<BTreeSet<String>, CellError> {
-        self.inner.presence_preserving_markings()
-    }
     fn link_markings(&self, key: &LinkKey) -> Result<LinkMarkingsLookup, CellError> {
         self.inner.link_markings(key)
     }

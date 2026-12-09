@@ -261,5 +261,9 @@ mod tests {
         ];
         for (wired, recorded, rec, laws, ok, want) in cases { assert_eq!(run(wired, recorded, rec, laws, if ok { &allow } else { &deny }), Err(want)); }
         assert_eq!(run(true, None, &bound, &[], &allow).expect("admitted").fences.iter().map(|f| f.expected_version).collect::<Vec<_>>(), [0]);
+        let (live, uncleared) = (super::super::v2_live::V2Contract { delta: delta.clone(), ..super::super::v2_live::V2Contract::v1() }, IfcSummary { commit_pc: LabelExpr::Static { label: LabelSet { level: 1, ..LabelSet::default() } }, ..summary.clone() });
+        let slot = crate::cell_host::FactState { version: crate::cell_host::FactVersion(1), values: Some(bound.to_values()) };
+        assert!(matches!(super::super::replay::<E>(&slot, &super::super::v2_live::bind_record::<E>(unbound.clone(), Some(&live)).expect("bind"), "k"), Ok(Some(super::super::ActionOutcome::Replayed { .. }))));
+        for (wired, contract, ok) in [(true, None, true), (true, Some(live.clone()), true), (false, Some(live.clone()), false), (true, Some(super::super::v2_live::V2Contract { summary: uncleared, ..live }), false)] { assert_eq!((super::super::v2_live::clear_before_evaluation(&Host(wired), contract.as_ref()).is_ok(), super::super::v2_live::refuse_unwired::<E>(contract.as_ref()).is_ok()), (ok, contract.is_none())); }
     }
 }

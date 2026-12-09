@@ -1001,14 +1001,10 @@ fn replay_refuses_a_deleted_call_record() -> Result<(), serde_json::Error> {
         r#"{"actionId":"test.close","object":{"objectType":"test.Item","key":"one"},
             "input":{},"actor":"operator","turn":"one","transition":"close","from":"open","to":"closed"}"#,
     )?;
-    let deleted = FactState {
-        version: crate::cell_host::FactVersion(2),
+    let [deleted, absent] = [2, 0].map(|version| FactState {
+        version: crate::cell_host::FactVersion(version),
         values: None,
-    };
-    let absent = FactState {
-        version: crate::cell_host::FactVersion::ABSENT,
-        values: None,
-    };
+    });
     assert!(replay_slot_occupied(&deleted));
     assert!(!replay_slot_occupied(&absent));
     assert!(

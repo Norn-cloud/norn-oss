@@ -1427,10 +1427,6 @@ pub struct CommitBatch {
     /// Kernel-proven property operands of exact-version action inputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marking_property_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
-    /// Kernel-proven operands compared only against null: they add only
-    /// the markings whose mask hides presence.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marking_presence_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
     /// Kernel-proven value operands of one written property. With these,
     /// `marking_property_reads` hold only the operands every changed
     /// property inherits; every other write keeps the whole union.

@@ -1068,17 +1068,6 @@ pub trait CellHost {
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         Ok(None)
     }
-    /// Installed marking ids whose mask keeps null apart from non-null
-    /// (`redacted`, `pseudonym`, `last-n`), so a masked read already shows
-    /// presence. Hosts without a marking catalog report none.
-    ///
-    /// # Errors
-    /// A host storage error.
-    fn presence_preserving_markings(
-        &self,
-    ) -> Result<std::collections::BTreeSet<String>, Self::Error> {
-        Ok(std::collections::BTreeSet::new())
-    }
     /// Whether this host enforces the v2 commit pipeline end to end: claim
     /// fences on its CAS, snapshot markings, and the commit-recorded clock.
     /// Hosts that do not refuse every v2 call.

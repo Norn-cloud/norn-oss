@@ -1035,7 +1035,6 @@ where
             marking_reads,
             marking_reference_reads: Vec::new(),
             marking_property_reads: Vec::new(),
-            marking_presence_reads: Vec::new(),
             marking_write_reads: Vec::new(),
             marking_predicate_reads,
             marking_historical_reads,
@@ -1563,7 +1562,6 @@ where
         batch.marking_property_reads = property_reads.to_vec();
         if let Some(lineage) = write_lineage {
             batch.marking_property_reads = lineage.counter_reads().to_vec();
-            batch.marking_presence_reads = lineage.presence_reads().to_vec();
             batch.marking_write_reads = lineage.value_reads().to_vec();
         }
         batch
@@ -1959,12 +1957,6 @@ where
         properties: Option<&[&str]>,
     ) -> Result<Option<std::collections::BTreeSet<String>>, CellError> {
         crate::link_lineage::fact_property_markings(&self.store.read(), key, version, properties)
-    }
-
-    fn presence_preserving_markings(
-        &self,
-    ) -> Result<std::collections::BTreeSet<String>, CellError> {
-        crate::disclosure::presence_preserving(&self.store.read())
     }
 
     fn supports_v2_commit(&self) -> bool {

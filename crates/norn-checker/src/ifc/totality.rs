@@ -1,8 +1,7 @@
-//! Which action derivations cannot refuse, and which precondition reads
-//! decide only presence. The checker's information-flow analysis and the
-//! kernel's reveal enforcement both read these two answers, so a derive the
-//! checker admits without joining `action.pc` is exactly a derive the kernel
-//! evaluates for a caller without reveal clearance.
+//! Which action derivations cannot refuse. The checker's information-flow
+//! analysis and the kernel's reveal enforcement both read this answer, so a
+//! derive the checker admits without joining `action.pc` is exactly a derive
+//! the kernel evaluates for a caller without reveal clearance.
 //!
 //! A derive is total when its expression lowers to a v2 core program over
 //! its declared slice and input types, core admission finds no reachable
@@ -11,22 +10,19 @@
 //! and `integer` constraints make `+` and `-` total; division, unbounded
 //! arithmetic, functions, aggregates and any write the target's invariants,
 //! laws, keys, computed properties, guards or effects can still refuse stay
-//! fallible.
+//! fallible, as does a text result, whose length a receipt would disclose.
 //!
-//! A read decides only presence when every occurrence of it is `x == null`
-//! or `x != null`. A marking whose mask keeps null apart from non-null
-//! (`redacted`, `pseudonym`, `last-n`) already discloses that presence on
-//! every masked read, so such a check adds nothing beyond the mask.
+//! A total derive leaves the program counter only while no precondition and
+//! no derive on the program counter reads its field ([`pc_free_derives`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{Abs, CoreEnv, Totality, admit_core};
-use norn_expr::{RowComparison, RowExpr};
+use norn_expr::RowExpr;
 use norn_ir::v2::core::ReadSource;
 use norn_ir::v2::ty::{CoreType, DecimalTy, IntRange};
 use norn_ir::{
-    ActionEffectProgram, ActionRoot, DecimalLiteral, JsonValue, MaskPolicy, PropertyConstraints,
-    PropertyType,
+    ActionEffectProgram, ActionRoot, DecimalLiteral, JsonValue, PropertyConstraints, PropertyType,
 };
 
 use crate::entity_instance::{EffectiveKind, EffectiveObjectType, EffectiveProperty};
@@ -42,16 +38,6 @@ pub trait DeriveTypes {
     fn variants(&self, declared: &str) -> Vec<&EffectiveObjectType>;
     /// Whether a governing law or invariant may refuse a write to `object`.
     fn governed(&self, object: &EffectiveObjectType) -> bool;
-}
-
-/// Whether a masked read of a marked value still shows null apart from
-/// non-null.
-#[must_use]
-pub const fn preserves_presence(mask: &MaskPolicy) -> bool {
-    matches!(
-        mask,
-        MaskPolicy::Redacted {} | MaskPolicy::Pseudonym { .. } | MaskPolicy::LastN { .. }
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,61 +144,6 @@ fn aliased(source: &str) -> Option<Aliased> {
     Some(Aliased { expr, columns })
 }
 
-/// The slice reads `(entry, property)` of `expression` whose every
-/// occurrence is a `== null` or `!= null` test. Empty when the expression
-/// is outside the analyzed subset: then every read decides values.
-#[must_use]
-pub fn presence_only_reads(expression: &str) -> BTreeSet<(String, String)> {
-    let Some(aliased) = aliased(expression) else {
-        return BTreeSet::new();
-    };
-    let mut presence = BTreeSet::new();
-    let mut values = BTreeSet::new();
-    occurrences(&aliased.expr, &mut presence, &mut values);
-    presence
-        .difference(&values)
-        .filter_map(|column| match aliased.columns.get(column) {
-            Some(Origin::Slice { entry, property }) => Some((entry.clone(), property.clone())),
-            Some(Origin::Input(_)) | None => None,
-        })
-        .collect()
-}
-
-fn occurrences(expr: &RowExpr, presence: &mut BTreeSet<String>, values: &mut BTreeSet<String>) {
-    match expr {
-        RowExpr::Compare(RowComparison::Equal | RowComparison::NotEqual, lhs, rhs)
-            if matches!(
-                (lhs.as_ref(), rhs.as_ref()),
-                (RowExpr::Column(_), RowExpr::Null) | (RowExpr::Null, RowExpr::Column(_))
-            ) =>
-        {
-            for side in [lhs, rhs] {
-                if let RowExpr::Column(name) = side.as_ref() {
-                    presence.insert(name.clone());
-                }
-            }
-        }
-        RowExpr::Column(name) => {
-            values.insert(name.clone());
-        }
-        RowExpr::Null | RowExpr::Bool(_) | RowExpr::Number(_) | RowExpr::Text(_) => {}
-        RowExpr::Not(inner) | RowExpr::Negate(inner) => occurrences(inner, presence, values),
-        RowExpr::Arithmetic(_, lhs, rhs)
-        | RowExpr::Compare(_, lhs, rhs)
-        | RowExpr::And(lhs, rhs)
-        | RowExpr::Or(lhs, rhs)
-        | RowExpr::Coalesce(lhs, rhs) => {
-            occurrences(lhs, presence, values);
-            occurrences(rhs, presence, values);
-        }
-        RowExpr::Conditional(cond, then, otherwise) => {
-            occurrences(cond, presence, values);
-            occurrences(then, presence, values);
-            occurrences(otherwise, presence, values);
-        }
-    }
-}
-
 /// The indices of `action.derive` that cannot refuse.
 #[must_use]
 pub fn total_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<usize> {
@@ -233,6 +164,46 @@ pub fn total_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<u
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// The total derives that may stay off the program counter: those whose
+/// field no precondition and no other program-counter derive reads,
+/// transitively. A read of `input.<field>` and of the bare `<field>` both
+/// count, since every input field is also bound at the expression root.
+#[must_use]
+pub fn pc_free_derives(action: &ActionRoot, types: &dyn DeriveTypes) -> BTreeSet<usize> {
+    let total = total_derives(action, types);
+    let all: BTreeSet<usize> = (0..action.derive.len()).collect();
+    let mut pending: Vec<&str> = action
+        .preconditions
+        .iter()
+        .map(norn_ir::ZenExpression::as_str)
+        .chain(
+            all.difference(&total)
+                .filter_map(|index| action.derive.get(*index))
+                .map(|step| step.expression.as_str()),
+        )
+        .collect();
+    let mut consumed = BTreeSet::new();
+    while let Some(expression) = pending.pop() {
+        for (index, step) in action.derive.iter().enumerate() {
+            if reads_field(expression, &step.field) && consumed.insert(index) {
+                pending.push(step.expression.as_str());
+            }
+        }
+    }
+    total.difference(&consumed).copied().collect()
+}
+
+/// Whether `expression` may read input `field`, as `input.<field>`, as the
+/// bare `<field>` or through a whole-input read; `true` when unparsed.
+fn reads_field(expression: &str, field: &str) -> bool {
+    norn_expr::expression_read_paths(expression, "input").map_or(true, |paths| {
+        paths
+            .iter()
+            .any(|path| path.first().is_none_or(|first| first == field))
+    }) || norn_expr::expression_read_paths(expression, field)
+        .map_or(true, |paths| !paths.is_empty())
 }
 
 fn derive_is_total(
@@ -332,6 +303,10 @@ fn writes_fit(
                 return matches!(effect, ActionEffectProgram::UpsertInputObject { .. });
             };
             !types.governed(object)
+                && !property.protected()
+                && !property.immutable_after_create()
+                && property.origin().is_none()
+                && object.lifecycle(name).is_none()
                 && !keyed(object, name)
                 && !feeds_computed(object, name)
                 && property_type(property, true).is_some_and(|ty| fits(range, expr, &ty))
@@ -423,12 +398,9 @@ fn property_type(property: &EffectiveProperty, write: bool) -> Option<CoreType> 
         }
         PropertyType::Integer { .. } => {
             let (lo, hi) = bounds(constraints, 0)?;
-            let clamp = |value: i128| {
-                i64::try_from(value.clamp(i128::from(i64::MIN), i128::from(i64::MAX))).ok()
-            };
             CoreType::Int(IntRange {
-                lo: clamp(lo)?,
-                hi: clamp(hi)?,
+                lo: i64::try_from(lo).ok()?,
+                hi: i64::try_from(hi).ok()?,
             })
         }
         PropertyType::Boolean {} => CoreType::Bool,
@@ -436,10 +408,7 @@ fn property_type(property: &EffectiveProperty, write: bool) -> Option<CoreType> 
             values: values.iter().map(|value| value.value.clone()).collect(),
         },
         PropertyType::Text { .. } => {
-            let constrained = constraints.iter().any(|set| {
-                set.min_length.is_some() || set.max_length.is_some() || set.pattern.is_some()
-            });
-            if write && constrained {
+            if write {
                 return None;
             }
             let max_bytes = constraints
@@ -533,9 +502,11 @@ fn literal(mantissa: i128, scale: u8) -> Option<DecimalLiteral> {
     }))
 }
 
-/// The core type the action input schema validates `field` at. A field
-/// outside `required` may be absent. `validated` refuses schema keywords
-/// this analysis does not model, since each could refuse a value.
+/// The core type the action input schema validates `field` at. A read field
+/// outside `required` may be absent; a validated one may be null only when
+/// its schema admits null. `validated` refuses schema keywords this analysis
+/// does not model, since each could refuse a value, and text, whose length a
+/// receipt would disclose.
 fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreType> {
     let JsonValue::Object(properties) = action.input_schema.get("properties")? else {
         return None;
@@ -562,7 +533,17 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
     let (kind, nullable) = match schema.get("type")? {
         JsonValue::String(kind) => (kind.as_str(), false),
         JsonValue::Array(kinds) => {
-            let names: Vec<&str> = kinds.iter().filter_map(JsonValue::as_str).collect();
+            let names: Vec<&str> = kinds
+                .iter()
+                .filter_map(|kind| match kind {
+                    JsonValue::String(text) => Some(text.as_str()),
+                    JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_)
+                    | JsonValue::Array(_)
+                    | JsonValue::Object(_) => None,
+                })
+                .collect();
             match names.as_slice() {
                 [kind, "null"] | ["null", kind] => (*kind, true),
                 _ => return None,
@@ -595,10 +576,17 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
         ("string", None, Some(JsonValue::Array(values))) => CoreType::Enum {
             values: values
                 .iter()
-                .map(|value| value.as_str().map(str::to_owned))
+                .map(|value| match value {
+                    JsonValue::String(text) => Some(text.clone()),
+                    JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_)
+                    | JsonValue::Array(_)
+                    | JsonValue::Object(_) => None,
+                })
                 .collect::<Option<BTreeSet<_>>>()?,
         },
-        ("string", None, None) => CoreType::Text {
+        ("string", None, None) if !validated => CoreType::Text {
             max_bytes: DEFAULT_TEXT_BYTES,
         },
         ("integer", None, None) => CoreType::Int(IntRange {
@@ -608,7 +596,7 @@ fn input_type(action: &ActionRoot, field: &str, validated: bool) -> Option<CoreT
         ("boolean", None, None) => CoreType::Bool,
         _ => return None,
     };
-    Some(if nullable || !required {
+    Some(if nullable || (!validated && !required) {
         optional(ty)
     } else {
         ty
@@ -698,20 +686,38 @@ fn literal_leaves(expr: &RowExpr, leaves: &mut BTreeSet<String>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    struct Untyped;
+    impl super::DeriveTypes for Untyped {
+        fn variants(&self, _: &str) -> Vec<&crate::EffectiveObjectType> {
+            Vec::new()
+        }
+        fn governed(&self, _: &crate::EffectiveObjectType) -> bool {
+            true
+        }
+    }
+
     #[test]
-    fn presence_reads_are_null_tests_and_never_value_operands() {
-        for (source, expected) in [
-            (
-                "slice.n.s != null and slice.n.w > 1 and input.a == slice.n.a",
-                "n.s",
-            ),
-            ("(slice.c.x != null) and (slice.c.x > 0)", ""),
-            ("slice.c.x != null and 'slice.c.y' == null", "c.x"),
-            ("len(slice.c.x) > 0 or slice.c.x.y != null", ""),
+    fn total_derives_leave_the_pc_only_while_no_counter_read_consumes_them() {
+        let d = |field: &str, expr: &str| format!(r#"{{"field":"{field}","expression":"{expr}"}}"#);
+        let (f, g) = (d("f", "input.a > 0"), d("g", "input.f"));
+        for (derive, precondition, free) in [
+            (vec![f.clone()], "input.a > 1", "0"),
+            (vec![f.clone()], "f", ""),
+            (vec![f.clone()], "input.f", ""),
+            (vec![f.clone(), g.clone()], "input.a > 1", "0 1"),
+            (vec![f, g], "g", ""),
+            (vec![d("g", "input.c")], "true", ""),
+            (vec![d("n", "input.c")], "true", "0"),
+            (vec![d("t", "input.t")], "true", ""),
         ] {
-            let found = super::presence_only_reads(source).into_iter();
-            let found: Vec<_> = found.map(|(entry, field)| entry + "." + &field).collect();
-            assert_eq!(found.join(" "), expected, "{source}");
+            let derive = derive.join(",");
+            let action: norn_ir::ActionRoot = serde_json::from_str(&format!(
+                r#"{{"actionId":"t.a","scopeRequired":[],"idempotent":true,"ledgered":true,"outputSchema":{{}},"derive":[{derive}],"preconditions":["{precondition}"],"inputSchema":{{"type":"object","required":["a","f"],"properties":{{"a":{{"type":"integer"}},"c":{{"type":"boolean"}},"f":{{"type":"boolean"}},"g":{{"type":"boolean"}},"n":{{"type":["boolean","null"]}},"t":{{"type":"string"}}}}}}}}"#
+            ))
+            .expect("action");
+            let found = super::pc_free_derives(&action, &Untyped);
+            let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+            assert_eq!(found.join(" "), free, "{derive} {precondition}");
         }
         assert_eq!(super::parse_at("-1.5", 2), Some(-150));
     }

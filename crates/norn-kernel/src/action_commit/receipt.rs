@@ -297,12 +297,11 @@ pub(super) fn precondition_read_refusal<X>(
 pub type WriteValueReads = (FactKey, String, Vec<(FactExpectation, Vec<String>)>);
 
 /// [`ActionReferenceReads::property_reads`] split by target property: the
-/// program-counter operands every changed property inherits, the operands
-/// compared only against null, and each patched property's value operands.
+/// program-counter operands every changed property inherits and each patched
+/// property's value operands.
 #[derive(Debug)]
 pub struct ActionWriteLineage {
     pub(super) counter: Vec<(FactExpectation, Vec<String>)>,
-    pub(super) presence: Vec<(FactExpectation, Vec<String>)>,
     pub(super) values: Vec<WriteValueReads>,
 }
 
@@ -311,13 +310,6 @@ impl ActionWriteLineage {
     #[must_use]
     pub fn counter_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.counter
-    }
-
-    /// Program-counter operands compared only against null: they add only
-    /// the markings whose mask hides presence.
-    #[must_use]
-    pub fn presence_reads(&self) -> &[(FactExpectation, Vec<String>)] {
-        &self.presence
     }
 
     /// Value operands of one target property, beyond the counter reads.

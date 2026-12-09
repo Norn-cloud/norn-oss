@@ -7,7 +7,7 @@ use norn_ir::{
 };
 
 use super::analysis::{
-    Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels_except,
+    Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels,
 };
 use super::{ClassificationLabel, ClearanceIndex, declassify, intersect_clauses};
 use crate::Diagnostic;
@@ -119,7 +119,7 @@ pub(super) fn check(
         flow: Dependencies::default(),
         inputs: BTreeMap::new(),
     };
-    let total = super::totality::total_derives(action, &CheckerTypes { catalog, laws });
+    let total = super::totality::pc_free_derives(action, &CheckerTypes { catalog, laws });
     for (index, step) in action.derive.iter().enumerate() {
         let node = format!("/payload/derive/{index}");
         analysis.expression(step.expression.as_str(), &node);
@@ -130,8 +130,7 @@ pub(super) fn check(
         analysis.flow.edge(&format!("/payload/derive/{index}"), PC);
     }
     for condition in &action.preconditions {
-        let presence = super::totality::presence_only_reads(condition.as_str());
-        analysis.expression_except(condition.as_str(), PC, &presence);
+        analysis.expression(condition.as_str(), PC);
     }
     analysis.local_effect();
     analysis.outbound_effects();
@@ -169,15 +168,6 @@ struct ActionAnalysis<'a> {
 
 impl ActionAnalysis<'_> {
     fn expression(&mut self, expression: &str, node: &str) {
-        self.expression_except(expression, node, &BTreeSet::new());
-    }
-
-    fn expression_except(
-        &mut self,
-        expression: &str,
-        node: &str,
-        presence: &BTreeSet<(String, String)>,
-    ) {
         if self.action.slice.is_empty()
             && self.action.aggregates.is_empty()
             && self.inputs.is_empty()
@@ -186,12 +176,7 @@ impl ActionAnalysis<'_> {
         }
         self.flow.seed(
             node,
-            slice_labels_except(
-                expression,
-                &self.action.slice,
-                self.catalog,
-                (presence, self.markings),
-            ),
+            slice_labels(expression, &self.action.slice, self.catalog),
         );
         if let Ok(paths) = norn_expr::expression_read_paths(expression, "input") {
             for path in paths {

@@ -16,7 +16,7 @@ use super::slice::{
 };
 use super::types::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionCall, ActionCallRecord, ActionInputPreparation,
-    ActionOutcome, ActionRefusal, EnvelopePolicy, Pending,
+    ActionOutcome, ActionRefusal, ClaimBinding, EnvelopePolicy, Pending,
 };
 use super::upsert::{creator_stamp, upsert_stored_input};
 use super::{authorize_target, commit_effect, host_failure, recorded_call};
@@ -58,12 +58,14 @@ where
         ACTION_CALL_TYPE,
         format!("{}/{}", call.action.action_id, call.idempotency_key),
     );
+    let contract = authorizer.v2_contract(call);
+    let binding = super::v2_live::claim_binding(contract.as_ref())?;
+    super::v2_live::clear_before_evaluation(&*host, contract.as_ref())?;
     for _attempt in 0..MAX_NAMING_SERIES_RETRIES {
         let recorded = host.load(&record_key).map_err(host_failure)?;
         if let Some(record) = recorded_generated_call(
             &recorded,
-            &call.action.action_id,
-            object_type,
+            (&call.action.action_id, object_type, &binding),
             &call.input,
             &call.actor,
             call.trace.as_ref(),
@@ -168,7 +170,7 @@ where
             to: String::new(),
             trace: call.trace.clone(),
             principal_inputs: None,
-            claim_binding: super::types::ClaimBinding::Unclaimed,
+            claim_binding: binding.clone(),
         };
         check_action_record_size::<H::Error>(call.action, &record, limits)?;
         let values = upsert_stored_input(catalog, call.action, object_type, &generated_input);
@@ -214,8 +216,7 @@ where
                 let raced = host.load(&record_key).map_err(host_failure)?;
                 if let Some(record) = recorded_generated_call(
                     &raced,
-                    &call.action.action_id,
-                    object_type,
+                    (&call.action.action_id, object_type, &binding),
                     &call.input,
                     &call.actor,
                     call.trace.as_ref(),
@@ -298,8 +299,7 @@ fn validate_generated_replay_input<H: CellHost + ?Sized>(
 
 fn recorded_generated_call<X>(
     recorded: &FactState,
-    action_id: &str,
-    object_type: &ObjectTypeName,
+    (action_id, object_type, binding): (&str, &ObjectTypeName, &ClaimBinding),
     input: &JsonObject,
     actor: &str,
     trace: Option<&TraceContext>,
@@ -308,7 +308,14 @@ fn recorded_generated_call<X>(
     match recorded_call(recorded) {
         Recorded::Empty => Ok(None),
         Recorded::Record(record)
-            if record.binds_same_generated_call(action_id, object_type, input, actor, trace) =>
+            if record.claim_binding == *binding
+                && record.binds_same_generated_call(
+                    action_id,
+                    object_type,
+                    input,
+                    actor,
+                    trace,
+                ) =>
         {
             Ok(Some(record))
         }

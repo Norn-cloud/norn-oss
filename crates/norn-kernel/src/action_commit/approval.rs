@@ -319,11 +319,6 @@ where
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         self.0.fact_property_markings(key, version, properties)
     }
-    fn presence_preserving_markings(
-        &self,
-    ) -> Result<std::collections::BTreeSet<String>, Self::Error> {
-        self.0.presence_preserving_markings()
-    }
     fn link_markings(
         &self,
         key: &crate::LinkKey,

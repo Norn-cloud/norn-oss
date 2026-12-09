@@ -19,33 +19,18 @@ pub(super) struct SplitLineage {
 }
 
 impl<E: SqlEngine> Writer<'_, E> {
-    /// Add the presence-only and written-value labels to `inherited`, the
-    /// whole-commit lineage, and keep the program counter apart.
+    /// Add the written-value labels to `inherited`, the whole-commit
+    /// lineage, and keep the program counter apart.
     pub(super) fn split_lineage(
         &self,
         inherited: &mut BTreeSet<String>,
     ) -> Result<SplitLineage, CellError> {
-        inherited.extend(self.presence_lineage_markings()?);
         let counter = inherited.clone();
         let values = self.write_value_markings()?;
         for labels in values.values() {
             inherited.extend(labels.iter().cloned());
         }
         Ok(SplitLineage { counter, values })
-    }
-
-    /// Labels of the kernel-proven presence-only operands, without the
-    /// markings whose mask already shows null apart from non-null.
-    fn presence_lineage_markings(&self) -> Result<BTreeSet<String>, CellError> {
-        let mut labels = BTreeSet::new();
-        if self.batch.marking_presence_reads.is_empty() {
-            return Ok(labels);
-        }
-        for (read, properties) in &self.batch.marking_presence_reads {
-            labels.extend(self.property_lineage_markings(read, properties)?);
-        }
-        let preserving = crate::disclosure::presence_preserving(&self.reader())?;
-        Ok(labels.difference(&preserving).cloned().collect())
     }
 
     /// Resolve each written property's kernel-proven value operands before
@@ -67,10 +52,29 @@ impl<E: SqlEngine> Writer<'_, E> {
         Ok(values)
     }
 
+    /// The properties of `(object_type, key)` whose value the kernel split
+    /// from the program counter; empty when it split none of them.
+    pub(super) fn split_targets(
+        &self,
+        split: &SplitLineage,
+        object_type: &str,
+        key: &str,
+    ) -> Result<BTreeSet<String>, CellError> {
+        let root = self.reader().root_type(object_type)?.to_owned();
+        Ok(split
+            .values
+            .keys()
+            .filter(|(target_root, target_key, _)| *target_root == root && target_key == key)
+            .map(|(_, _, property)| property.clone())
+            .collect())
+    }
+
     /// Apply `whole` to `properties` of a snapshot, unless the kernel split
-    /// its target's lineage: then each changed property inherits the
-    /// program counter plus only its own value operands, and derived
-    /// properties keep `whole`.
+    /// its target's lineage: then each changed property, and each split one
+    /// whether or not its value changed, inherits the program counter plus
+    /// only its own value operands, and derived properties keep `whole`.
+    /// Labelling every split property keeps an unchanged secret-derived value
+    /// from labelling differently than a changed one.
     pub(super) fn apply_split_lineage(
         &self,
         (object_type, key, version): (&str, &str, u64),
@@ -78,12 +82,8 @@ impl<E: SqlEngine> Writer<'_, E> {
         whole: &BTreeSet<String>,
         (split, destinations): (&SplitLineage, &DestinationMarkings),
     ) -> Result<(), CellError> {
-        let root = self.reader().root_type(object_type)?.to_owned();
-        let targeted = split
-            .values
-            .keys()
-            .any(|(target_root, target_key, _)| *target_root == root && target_key == key);
-        if !targeted || properties.is_empty() {
+        let targets = self.split_targets(split, object_type, key)?;
+        if targets.is_empty() {
             return self.apply_read_lineage_to_version(
                 object_type,
                 key,
@@ -92,6 +92,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 whole,
             );
         }
+        let root = self.reader().root_type(object_type)?.to_owned();
         let counter =
             self.destination_value_lineage(&split.counter, destinations, object_type, key)?;
         if !whole.is_empty() {
@@ -99,7 +100,7 @@ impl<E: SqlEngine> Writer<'_, E> {
                 self.extend_marking_snapshot(object_type, key, property, version, whole)?;
             }
         }
-        for property in properties.difference(derived) {
+        for property in &labelled(properties, derived, &targets) {
             let mut labels = counter.clone();
             if let Some(values) =
                 split
@@ -113,5 +114,31 @@ impl<E: SqlEngine> Writer<'_, E> {
             }
         }
         Ok(())
+    }
+}
+
+/// The properties a split write labels with the program counter and their
+/// own value operands: every changed and every split one, whether or not
+/// its value changed, but never a derived one.
+fn labelled(
+    changed: &BTreeSet<String>,
+    derived: &BTreeSet<String>,
+    targets: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let touched: BTreeSet<String> = changed.union(targets).cloned().collect();
+    touched.difference(derived).cloned().collect()
+}
+
+#[cfg(test)]
+#[test]
+fn split_writes_label_unchanged_split_properties_but_never_derived_ones() {
+    let set = |names: &str| names.split_whitespace().map(str::to_owned).collect();
+    for (changed, derived, targets, want) in [
+        ("status", "", "flag", "flag status"),
+        ("status flag", "", "flag", "flag status"),
+        ("status total", "total", "flag total", "flag status"),
+    ] {
+        let got = labelled(&set(changed), &set(derived), &set(targets));
+        assert_eq!(got, set(want), "{changed} / {targets}");
     }
 }

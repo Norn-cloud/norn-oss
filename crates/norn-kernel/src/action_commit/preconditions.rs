@@ -163,19 +163,11 @@ fn collect_aggregate_markings<H: CellHost + ?Sized>(
     Ok(())
 }
 
-/// Whether `entry.prop` is read only against null in one precondition.
-fn presence_only(
-    presence: &BTreeSet<(String, String)>,
-    entry: &SliceDeclaration,
-    prop: Option<&str>,
-) -> bool {
-    prop.is_some_and(|property| presence.contains(&(entry.name.clone(), property.to_owned())))
-}
-
 /// Enforce that the verified caller holds `norn.reveal` authority for every
 /// schema or dynamic marking on slice and aggregate properties read by
-/// `action.preconditions` or by any `action.derive` step, referenced or not,
-/// since every derivation can refuse. Fails closed with opaque
+/// `action.preconditions` or by any `action.derive` step but a total one no
+/// precondition or fallible derive reads, transitively
+/// ([`norn_checker::ifc::totality::pc_free_derives`]). Fails closed with opaque
 /// `TargetNotFound` BEFORE evaluating any of them so uncleared callers gain
 /// no commit-or-refusal oracle.
 pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
@@ -199,28 +191,20 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
         .map(|aggregate| (aggregate.name.as_str(), aggregate))
         .collect();
     let mut markings = BTreeSet::new();
-    let mut presence_markings = BTreeSet::new();
-    let total = norn_checker::ifc::totality::total_derives(
+    let free = norn_checker::ifc::totality::pc_free_derives(
         ctx.action,
         &super::write_lineage::KernelTypes(ctx.catalog),
     );
-    let fallible: BTreeSet<usize> = (0..ctx.action.derive.len())
-        .collect::<BTreeSet<_>>()
-        .difference(&total)
-        .copied()
-        .collect();
-    let derivations = fallible
-        .iter()
+    let all: BTreeSet<usize> = (0..ctx.action.derive.len()).collect();
+    let derivations = all
+        .difference(&free)
         .filter_map(|index| ctx.action.derive.get(*index))
-        .map(|step| (step.expression.as_str(), BTreeSet::new()));
-    for (expr, presence) in ctx
+        .map(|step| step.expression.as_str());
+    for expr in ctx
         .action
         .preconditions
         .iter()
-        .map(|condition| {
-            let expr = condition.as_str();
-            (expr, norn_checker::ifc::totality::presence_only_reads(expr))
-        })
+        .map(norn_ir::ZenExpression::as_str)
         .chain(derivations)
     {
         if !ctx.action.slice.is_empty() {
@@ -234,12 +218,7 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
                                 } else {
                                     path.get(1).map(String::as_str)
                                 };
-                                let into = if presence_only(&presence, entry, prop) {
-                                    &mut presence_markings
-                                } else {
-                                    &mut markings
-                                };
-                                collect_entry_markings(ctx, entry, prop, into)?;
+                                collect_entry_markings(ctx, entry, prop, &mut markings)?;
                             }
                         } else {
                             for entry in &ctx.action.slice {
@@ -273,13 +252,6 @@ pub(super) fn enforce_action_reveal_clearance<H: CellHost + ?Sized>(
                 }
             }
         }
-    }
-    if !presence_markings.is_subset(&markings) {
-        let preserving = ctx
-            .host
-            .presence_preserving_markings()
-            .map_err(host_failure)?;
-        markings.extend(presence_markings.difference(&preserving).cloned());
     }
     for marking_id in &markings {
         if !ctx.authorizer.reveals_marking(ctx.actor, marking_id) {
