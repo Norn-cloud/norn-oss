@@ -237,14 +237,17 @@ impl HostedCell {
         C: Serialize + DeserializeOwned,
         I: Serialize + DeserializeOwned,
     {
-        let Some(rest) = path.strip_prefix(ROUTE_PREFIX) else {
+        let Some((action_id, verb)) = path
+            .strip_prefix(ROUTE_PREFIX)
+            .map(|rest| rest.split_once('/').unwrap_or((rest, "")))
+            .filter(|(_, verb)| matches!(*verb, "capability" | "preflight" | ""))
+        else {
             return refused(&refusal(
                 "route.not_found",
                 RefusalCategory::Visibility,
                 "no such route",
             ));
         };
-        let (action_id, verb) = rest.split_once('/').unwrap_or((rest, ""));
         let msg = match message(action_id, verb, body) {
             Ok(msg) => msg,
             Err(error) => return refused(&error),
