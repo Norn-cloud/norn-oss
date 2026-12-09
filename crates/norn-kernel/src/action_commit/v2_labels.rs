@@ -391,7 +391,7 @@ mod tests {
     use norn_ir::v2::label::{DeclassifySite, IfcSummary, ImplicitRead, LabelExpr, LabelSet, WriteSite};
     use serde_json::{from_value, json};
     use super::super::{stub::Stub, v2_exec::V2Policy};
-    use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, instantiate, release, visited};
+    use super::{ClearanceStage as S, HostSnapshot, LabelRefusal, SnapshotMarkings, clear, clear_with_declassify, instantiate, visited};
     use crate::cell_host::{FactKey, FactVersion};
 
     struct Snap(Option<BTreeSet<String>>);

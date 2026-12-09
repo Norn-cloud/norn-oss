@@ -364,36 +364,48 @@ where
     let mut events = Vec::new();
     let mut pending: BTreeMap<FactKey, JsonObject> = BTreeMap::new();
     let mut written_props: BTreeMap<FactKey, BTreeSet<String>> = BTreeMap::new();
-    let mut write_index: BTreeMap<FactKey, usize> = BTreeMap::new();
+    let mut grouped: Vec<(FactKey, Vec<&Bound>)> = Vec::new();
+    let mut group_index: BTreeMap<FactKey, usize> = BTreeMap::new();
     for row in written.iter().copied() {
         let delta_props = changed.remove(&row.name).unwrap_or_default();
         let props = written_props.entry(row.key.clone()).or_default();
         if delta_props.keys().any(|key| !props.insert(key.clone())) {
             return Err(invalid("$ids"));
         }
-        let mut after = pending
-            .get(&row.key)
-            .cloned()
-            .unwrap_or_else(|| row.state.values.clone().unwrap_or_default());
+        let after = pending
+            .entry(row.key.clone())
+            .or_insert_with(|| row.state.values.clone().unwrap_or_default());
         after.extend(delta_props);
-        let moved = transitions(policy, call, row, &mut after)?;
-        gate.check(&row.name, &row.key, Some(&authorized(row, &after, &moved)))?;
-        events.extend(moved);
-        pending.insert(row.key.clone(), after.clone());
-        if let Some(existing) = write_index
+        if let Some(rows) = group_index
             .get(&row.key)
             .copied()
-            .and_then(|idx| fact_writes.get_mut(idx))
+            .and_then(|idx| grouped.get_mut(idx))
         {
-            existing.mutation = FactMutation::Put { values: after };
+            rows.1.push(row);
         } else {
-            write_index.insert(row.key.clone(), fact_writes.len());
-            fact_writes.push(FactWrite {
-                key: row.key.clone(),
-                expected: row.state.version,
-                mutation: FactMutation::Put { values: after },
-            });
+            group_index.insert(row.key.clone(), grouped.len());
+            grouped.push((row.key.clone(), vec![row]));
         }
+    }
+    for (key, rows) in grouped {
+        let Some(first) = rows.first().copied() else {
+            continue;
+        };
+        let Some(after) = pending.get_mut(&key) else {
+            continue;
+        };
+        let moved = transitions(policy, call, first, after)?;
+        for row in rows {
+            gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
+        }
+        events.extend(moved);
+        fact_writes.push(FactWrite {
+            key,
+            expected: first.state.version,
+            mutation: FactMutation::Put {
+                values: after.clone(),
+            },
+        });
     }
     let access = effects::TargetGate {
         gate: &gate,

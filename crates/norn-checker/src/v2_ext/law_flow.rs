@@ -15,9 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::Dec;
-use norn_ir::v2::core::{BinOp, Block, CoreProgram, Literal, Op, ReadPath, UnOp};
+use norn_ir::v2::core::{BinOp, Block, CoreProgram, Let, Literal, Op, ReadPath, UnOp};
 use norn_ir::v2::idx::ValueId;
 use norn_ir::v2::label::LabelSet;
+use norn_ir::v2::ty::{CoreType, DecimalTy};
 use serde_json::Value;
 
 use super::{array, at};
@@ -379,11 +380,100 @@ fn linear(
     }
 }
 
+fn ty_of(block: &Block, id: ValueId) -> Option<&CoreType> {
+    block
+        .lets
+        .iter()
+        .find(|binding| binding.id == id)
+        .map(|binding| &binding.ty)
+}
+
+fn dec_covers(outer: &DecimalTy, inner: &DecimalTy) -> bool {
+    let Some(((olo, ohi), (ilo, ihi))) = Dec::parse(outer.lo.as_str())
+        .zip(Dec::parse(outer.hi.as_str()))
+        .zip(Dec::parse(inner.lo.as_str()).zip(Dec::parse(inner.hi.as_str())))
+    else {
+        return false;
+    };
+    let cmp = |a: Dec, b: Dec| {
+        let scale = a.scale().max(b.scale());
+        rescale(a.mantissa(), a.scale(), scale)
+            .zip(rescale(b.mantissa(), b.scale(), scale))
+            .map(|(x, y)| x.cmp(&y))
+    };
+    outer.scale == inner.scale
+        && cmp(olo, ilo).is_some_and(|ord| !ord.is_gt())
+        && cmp(ohi, ihi).is_some_and(|ord| !ord.is_lt())
+}
+
+fn ty_covers(outer: &CoreType, inner: &CoreType) -> bool {
+    if outer == inner {
+        return true;
+    }
+    match (outer, inner) {
+        (CoreType::Option { inner: o }, i) => {
+            let target = match i {
+                CoreType::Option { inner } => inner,
+                other => other,
+            };
+            ty_covers(o, target)
+        }
+        (CoreType::Int(o), CoreType::Int(i)) => o.lo <= i.lo && o.hi >= i.hi,
+        (CoreType::Decimal(o), CoreType::Decimal(i)) => dec_covers(o, i),
+        (CoreType::Quantity(o), CoreType::Quantity(i)) => {
+            o.unit == i.unit && dec_covers(&o.amount, &i.amount)
+        }
+        (CoreType::Text { max_bytes: o }, CoreType::Text { max_bytes: i }) => o >= i,
+        (CoreType::Enum { values: o }, CoreType::Enum { values: i }) => i.is_subset(o),
+        _ => false,
+    }
+}
+
+fn each_let<'a>(core: &'a CoreProgram, visit: &mut impl FnMut(&'a Let)) {
+    fn walk<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Let)) {
+        for binding in &block.lets {
+            visit(binding);
+            match &binding.op {
+                Op::If {
+                    then, otherwise, ..
+                } => {
+                    walk(then, visit);
+                    walk(otherwise, visit);
+                }
+                Op::Fold { step, .. } => walk(step, visit),
+                Op::Const { .. }
+                | Op::Param { .. }
+                | Op::Read { .. }
+                | Op::Exists { .. }
+                | Op::Un { .. }
+                | Op::Bin { .. }
+                | Op::Div { .. }
+                | Op::DateAddMonths { .. }
+                | Op::Match { .. }
+                | Op::Unwrap { .. }
+                | Op::Field { .. }
+                | Op::Declassify { .. }
+                | Op::ReadSetting { .. } => {}
+            }
+        }
+    }
+    walk(&core.body, visit);
+    for table in core.tables.iter() {
+        for arm in table.arms.iter() {
+            walk(&arm.body, visit);
+            if let Some(guard) = &arm.guard {
+                walk(guard, visit);
+            }
+        }
+    }
+}
+
 /// Whether `law`, evaluated on the row `binding` names, holds on every
 /// post-state of an action writing `writes`: every `Op` anywhere in it
 /// (including unreferenced `lets`, nested blocks and match tables) reads a
-/// post-state value `shape` resolves, with no parameters, settings or
-/// existence probes, and its result is a conjunction of `==`, `<=` or `>=`
+/// post-state value `shape` resolves with `CoreType` covering the write
+/// program's output or participating read type, with no parameters, settings
+/// or existence probes, and its result is a conjunction of `==`, `<=` or `>=`
 /// comparisons whose sides are equal linear forms once each read is replaced
 /// by the program that writes it or its unchanged pre-state read. A write
 /// that traps never commits, so only the law itself must be total.
@@ -395,21 +485,36 @@ pub fn holds(
     shape: &Bindings,
 ) -> bool {
     let mut accounted = law.params.is_empty();
-    let mut unchanged_reads = Vec::new();
-    let mut covered_reads = BTreeSet::new();
-    super::each_op(law, &mut |op| match op {
+    let mut unchanged_reads: Vec<(ReadPath, &CoreType)> = Vec::new();
+    let mut covered_reads: BTreeMap<ReadPath, Vec<&CoreType>> = BTreeMap::new();
+    each_let(law, &mut |let_binding| match &let_binding.op {
         Op::Param { .. } | Op::Exists { .. } | Op::ReadSetting { .. } => accounted = false,
         Op::Read { path } => match shape.source(path, (trigger, binding), writes) {
             Some(Source::Written(written)) => {
-                if let Some(program) = written.program.as_ref() {
-                    super::each_op(program, &mut |inner| {
-                        if let Op::Read { path } = inner {
-                            covered_reads.insert(path.clone());
-                        }
-                    });
+                let Some(program) = written.program.as_ref() else {
+                    accounted = false;
+                    return;
+                };
+                let Some(result_ty) = ty_of(&program.body, program.body.result) else {
+                    accounted = false;
+                    return;
+                };
+                if !ty_covers(&let_binding.ty, result_ty) {
+                    accounted = false;
+                    return;
                 }
+                each_let(program, &mut |inner| {
+                    if let Op::Read { path } = &inner.op {
+                        covered_reads
+                            .entry(path.clone())
+                            .or_default()
+                            .push(&inner.ty);
+                    }
+                });
             }
-            Some(Source::Unchanged(canonical)) => unchanged_reads.push(canonical),
+            Some(Source::Unchanged(canonical)) => {
+                unchanged_reads.push((canonical, &let_binding.ty));
+            }
             None => accounted = false,
         },
         Op::Const { .. }
@@ -424,9 +529,11 @@ pub fn holds(
         | Op::Field { .. }
         | Op::Declassify { .. } => {}
     });
-    accounted &= unchanged_reads
-        .iter()
-        .all(|path| covered_reads.contains(path));
+    accounted &= unchanged_reads.iter().all(|(path, law_ty)| {
+        covered_reads
+            .get(path)
+            .is_some_and(|tys| tys.iter().any(|write_ty| ty_covers(law_ty, write_ty)))
+    });
     let read = |path: &ReadPath| match shape.source(path, (trigger, binding), writes)? {
         Source::Written(written) => {
             let program = written.program.as_ref()?;
