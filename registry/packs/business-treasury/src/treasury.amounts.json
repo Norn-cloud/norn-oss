@@ -1,0 +1,32 @@
+{
+  "artifactId": "treasury.amounts.entity",
+  "dependencies": [],
+  "irVersion": "0.1",
+  "kind": "entity",
+  "lifecycle": "draft",
+  "name": "Treasury cash amounts",
+  "namespace": "treasury",
+  "payload": {
+    "entityVersion": "2.0",
+    "propertyTypes": [
+      {
+        "constraints": { "max": "1000000000000", "min": "0" },
+        "description": "A counted or expected cash amount at micro-unit scale, from zero to one trillion.",
+        "name": "treasury.cash_amount",
+        "type": { "kind": "decimal", "scale": 6 }
+      },
+      {
+        "constraints": { "max": "1000000000000", "min": "-1000000000000" },
+        "description": "The difference of two cash amounts at micro-unit scale.",
+        "name": "treasury.cash_variance",
+        "type": { "kind": "decimal", "scale": 6 }
+      }
+    ]
+  },
+  "provenance": {
+    "source": "authoring_sdk",
+    "sourcePath": "registry/packs/business-treasury/src/treasury.amounts.json"
+  },
+  "scope": { "environmentId": "env_test", "orgId": "org_demo" },
+  "version": "1.0.0"
+}

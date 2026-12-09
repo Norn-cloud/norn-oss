@@ -54,7 +54,9 @@ pub mod v2_commit;
 pub mod v2_labels;
 pub mod v2_lcwa;
 mod v2_lcwa_core;
+pub mod v2_live;
 pub mod v2_witness;
+mod write_lineage;
 
 use std::collections::BTreeSet;
 
@@ -85,8 +87,8 @@ pub use types::{
     ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallAttribution, ActionCallRecord,
     ActionDenial, ActionDerivedValue, ActionInputPreparation, ActionOutcome, ActionParameterPin,
     ActionPreconditionOutcome, ActionReadAuthzRequest, ActionReadTypeAuthzRequest,
-    ActionReferenceReads, ActionRefusal, ClaimBinding, NamingSeriesInspectionRequest,
-    OWNED_ROWS_TYPE, owned_rows_manifest_key,
+    ActionReferenceReads, ActionRefusal, ActionWriteLineage, ClaimBinding,
+    NamingSeriesInspectionRequest, OWNED_ROWS_TYPE, WriteValueReads, owned_rows_manifest_key,
 };
 
 use input::{build_action_commands, check_action_record_size};
@@ -537,7 +539,11 @@ where
             limits,
         },
     )?;
-    let record = action_record_with_transition(record, &prepared.events);
+    let contract = authorizer.v2_contract(call);
+    let record = v2_live::bind_record(
+        action_record_with_transition(record, &prepared.events),
+        contract.as_ref(),
+    )?;
     check_action_record_size::<H::Error>(call.action, &record, limits)?;
     let mut events = prepared.events;
     if let Some(candidate) = &series_candidate {
@@ -627,14 +633,16 @@ where
     );
     let stamp =
         creator_stamp.map(|stamp| crate::CreatorStampProof::new(stamp, &commit, limits.max_events));
-    let result = host.commit_action_with_quantity_mode(
-        commit,
-        stamp,
-        reference_reads,
-        quantity
-            .as_ref()
-            .map(|(request, key, mode)| (request, key.as_str(), *mode)),
-    );
+    let admitted = v2_live::admit(host, call.turn.now.as_millis(), &record, contract.as_ref())?;
+    let quantity_mode = quantity
+        .as_ref()
+        .map(|(request, key, mode)| (request, key.as_str(), *mode));
+    let result = match &admitted {
+        Some(admitted) => host.commit_v2(commit, admitted, stamp, reference_reads, quantity_mode),
+        None => {
+            host.commit_action_with_quantity_mode(commit, stamp, reference_reads, quantity_mode)
+        }
+    };
     match result {
         Ok(receipt) => {
             if let Some(meter) = meter {

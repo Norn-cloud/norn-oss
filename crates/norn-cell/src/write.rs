@@ -1,5 +1,6 @@
 //! The writes of one commit, inside its transaction.
 
+mod lineage;
 mod replay_compat;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -293,6 +294,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
             &self.batch.marking_predicate_reads,
         )?);
         inherited.extend(self.link_context.extra_read_markings.iter().cloned());
+        let split = self.split_lineage(&mut inherited)?;
         let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
         let destination_markings = self.value_lineage_markings()?;
         self.link_read_markings.clone_from(&occurrence_inherited);
@@ -362,12 +364,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &write_inherited,
                 )?;
             } else {
-                self.apply_read_lineage_to_version(
-                    &row.object_type,
-                    &row.key,
-                    row.version,
-                    &lineage_properties,
+                self.apply_split_lineage(
+                    (&row.object_type, &row.key, row.version),
+                    (&lineage_properties, &derived),
                     &write_inherited,
+                    (&split, &destination_markings),
                 )?;
             }
             crate::link_lineage::apply_created_occurrence_lineage(
@@ -440,12 +441,11 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     &occurrence_inherited,
                 )?;
             } else {
-                self.apply_read_lineage_to_version(
-                    &row.object_type,
-                    &row.key,
-                    row.version,
-                    &changed,
+                self.apply_split_lineage(
+                    (&row.object_type, &row.key, row.version),
+                    (&changed, &BTreeSet::new()),
                     &write_inherited,
+                    (&split, &destination_markings),
                 )?;
             }
             crate::link_lineage::apply_created_occurrence_lineage(

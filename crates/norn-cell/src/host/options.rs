@@ -29,6 +29,7 @@ pub(crate) struct CommitOptions<'a> {
     pub(crate) derived: &'a [(FactKey, Vec<String>)],
     pub(crate) references: &'a [norn_kernel::FactExpectation],
     pub(crate) property_reads: &'a [(norn_kernel::FactExpectation, Vec<String>)],
+    pub(crate) write_lineage: Option<&'a norn_kernel::action_commit::ActionWriteLineage>,
     pub(crate) cleared_link_markings: Option<&'a BTreeSet<String>>,
     pub(crate) mapped: &'a [crate::mapping_bundle::MappingBundle],
     pub(crate) mode: crate::function_receipt::ReceiptCommitMode,
@@ -100,6 +101,7 @@ impl<'a> CommitOptions<'a> {
         };
         if p.matches_governing_laws_and_settings(model.law_artifacts(), model.setting_artifacts()) {
             (self.references, self.property_reads) = (p.reference_reads(), p.property_reads());
+            self.write_lineage = p.write_lineage();
         }
         if !p.cleared_link_markings().is_empty() {
             self.cleared_link_markings = Some(p.cleared_link_markings());

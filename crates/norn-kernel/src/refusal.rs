@@ -729,7 +729,8 @@ impl<X> ActionRefusal<X> {
             Self::IdempotencyConflict { .. }
             | Self::ApprovedIntentChanged
             | Self::StalePreconditionRead { .. }
-            | Self::StaleAggregateRead { .. } => RefusalCategory::Conflict,
+            | Self::StaleAggregateRead { .. }
+            | Self::V2Refused { .. } => RefusalCategory::Conflict,
             Self::ReceiptRefused { reason } => reason.category(),
             Self::InputBoundExceeded { .. }
             | Self::ExpressionBudgetExceeded { .. }

@@ -1068,6 +1068,17 @@ pub trait CellHost {
     ) -> Result<Option<std::collections::BTreeSet<String>>, Self::Error> {
         Ok(None)
     }
+    /// Installed marking ids whose mask keeps null apart from non-null
+    /// (`redacted`, `pseudonym`, `last-n`), so a masked read already shows
+    /// presence. Hosts without a marking catalog report none.
+    ///
+    /// # Errors
+    /// A host storage error.
+    fn presence_preserving_markings(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, Self::Error> {
+        Ok(std::collections::BTreeSet::new())
+    }
     /// Whether this host enforces the v2 commit pipeline end to end: claim
     /// fences on its CAS, snapshot markings, and the commit-recorded clock.
     /// Hosts that do not refuse every v2 call.
@@ -1204,6 +1215,30 @@ pub trait CellHost {
         } else {
             self.commit(commit)
         }
+    }
+
+    /// Commit an action turn [`crate::action_commit::v2_commit::check_v2_commit`]
+    /// admitted, holding every claim fence of `admitted` in the commit's own
+    /// transaction. The default holds no fence, so it refuses any.
+    ///
+    /// # Errors
+    /// A commit refusal; nothing was applied.
+    fn commit_v2(
+        &mut self,
+        commit: CellCommit<Self::Event, Self::Command, Self::Input>,
+        admitted: &crate::action_commit::v2_commit::V2Admitted,
+        stamp: Option<crate::CreatorStampProof>,
+        references: Option<crate::action_commit::ActionReferenceReads>,
+        quantity: Option<(
+            &norn_ir::quantity_ledger::QuantityRequest,
+            &str,
+            QuantityFenceMode,
+        )>,
+    ) -> Result<CommitReceipt, CommitError<Self::Error>> {
+        if !admitted.fences.is_empty() {
+            return Err(CommitError::ObservationAuthorization);
+        }
+        self.commit_action_with_quantity_mode(commit, stamp, references, quantity)
     }
 
     /// Commit a snapshot prepared by the kernel's observation reconciler.

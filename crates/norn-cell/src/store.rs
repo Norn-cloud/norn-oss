@@ -1380,6 +1380,13 @@ impl fmt::Display for Consumption {
 
 /// Everything one commit writes, atomically, in this order: consumption,
 /// object writes, fact changes, link changes, events, effects, receipt.
+/// One written property and the exact operands its value was computed from.
+pub type WriteRead = (
+    norn_kernel::FactKey,
+    String,
+    Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+);
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitBatch {
@@ -1420,6 +1427,15 @@ pub struct CommitBatch {
     /// Kernel-proven property operands of exact-version action inputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marking_property_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+    /// Kernel-proven operands compared only against null: they add only
+    /// the markings whose mask hides presence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marking_presence_reads: Vec<(norn_kernel::FactExpectation, Vec<String>)>,
+    /// Kernel-proven value operands of one written property. With these,
+    /// `marking_property_reads` hold only the operands every changed
+    /// property inherits; every other write keeps the whole union.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marking_write_reads: Vec<WriteRead>,
     /// Predicate filter and window property dependencies evaluated by this turn
     /// (covers schema and per-row candidate markings even on empty results).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

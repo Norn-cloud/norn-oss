@@ -110,6 +110,16 @@ fn catalog<E: SqlEngine>(reader: &StoreReader<'_, E>) -> Result<MarkingCatalog, 
     Ok(norn_checker::marking_catalog_from_artifacts(&artifacts))
 }
 
+pub(crate) fn presence_preserving<E: SqlEngine>(
+    reader: &StoreReader<'_, E>,
+) -> Result<std::collections::BTreeSet<String>, CellError> {
+    Ok(catalog(reader)?
+        .into_iter()
+        .filter(|(_, marking)| norn_checker::ifc::totality::preserves_presence(&marking.mask))
+        .map(|(id, _)| id.0)
+        .collect())
+}
+
 fn label<'a>(
     catalog: &MarkingCatalog,
     markings: impl IntoIterator<Item = &'a str>,

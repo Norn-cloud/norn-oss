@@ -293,6 +293,40 @@ pub(super) fn precondition_read_refusal<X>(
     })
 }
 
+/// One patched `(target, property)` and the operands its value reads.
+pub type WriteValueReads = (FactKey, String, Vec<(FactExpectation, Vec<String>)>);
+
+/// [`ActionReferenceReads::property_reads`] split by target property: the
+/// program-counter operands every changed property inherits, the operands
+/// compared only against null, and each patched property's value operands.
+#[derive(Debug)]
+pub struct ActionWriteLineage {
+    pub(super) counter: Vec<(FactExpectation, Vec<String>)>,
+    pub(super) presence: Vec<(FactExpectation, Vec<String>)>,
+    pub(super) values: Vec<WriteValueReads>,
+}
+
+impl ActionWriteLineage {
+    /// Operands every changed property of the commit inherits.
+    #[must_use]
+    pub fn counter_reads(&self) -> &[(FactExpectation, Vec<String>)] {
+        &self.counter
+    }
+
+    /// Program-counter operands compared only against null: they add only
+    /// the markings whose mask hides presence.
+    #[must_use]
+    pub fn presence_reads(&self) -> &[(FactExpectation, Vec<String>)] {
+        &self.presence
+    }
+
+    /// Value operands of one target property, beyond the counter reads.
+    #[must_use]
+    pub fn value_reads(&self) -> &[WriteValueReads] {
+        &self.values
+    }
+}
+
 /// Kernel-owned attribution for direct reference validation. It cannot cross a
 /// serialized commit boundary or be constructed by an action caller.
 #[derive(Debug)]
@@ -300,6 +334,7 @@ pub struct ActionReferenceReads {
     pub(super) reads: Vec<FactExpectation>,
     pub(super) references: Vec<FactExpectation>,
     pub(super) property_reads: Vec<(FactExpectation, Vec<String>)>,
+    pub(super) lineage: Option<ActionWriteLineage>,
     pub(super) writes: Vec<FactWrite>,
     pub(super) links: Vec<LinkWrite>,
     pub(super) link_reads: Vec<LinkReadExpectation>,
@@ -338,6 +373,13 @@ impl ActionReferenceReads {
     #[must_use]
     pub fn property_reads(&self) -> &[(FactExpectation, Vec<String>)] {
         &self.property_reads
+    }
+
+    /// The per-property split of [`Self::property_reads`], when the kernel
+    /// proved one. A host that ignores it keeps the sound whole-target union.
+    #[must_use]
+    pub const fn write_lineage(&self) -> Option<&ActionWriteLineage> {
+        self.lineage.as_ref()
     }
 
     /// Known classification markings that the verified caller holds
@@ -404,6 +446,7 @@ impl ActionReferenceReads {
             self.references.retain(|read| read.key != guard.key);
             self.property_reads
                 .retain(|(read, _)| read.key != guard.key);
+            self.lineage = None;
         }
         self.reads.clone_from(&commit.reads);
         Some(self)

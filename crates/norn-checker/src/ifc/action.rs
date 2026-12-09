@@ -7,7 +7,7 @@ use norn_ir::{
 };
 
 use super::analysis::{
-    Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels,
+    Dependencies, Labels, Markings, guards_labels, lattice, property_labels, slice_labels_except,
 };
 use super::{ClassificationLabel, ClearanceIndex, declassify, intersect_clauses};
 use crate::Diagnostic;
@@ -65,10 +65,49 @@ fn permitted_action_callers(
     })
 }
 
+/// The checker's [`super::totality::DeriveTypes`]: a law governs a type
+/// when its payload names the type, a supertype or an interface it
+/// implements.
+struct CheckerTypes<'a> {
+    catalog: &'a EffectiveCatalog,
+    laws: &'a [String],
+}
+
+impl super::totality::DeriveTypes for CheckerTypes<'_> {
+    fn variants(&self, declared: &str) -> Vec<&EffectiveObjectType> {
+        let Some(names) = self.catalog.target_types(declared) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for name in names {
+            match self.catalog.object_type_named(&name) {
+                Some(Ok(object)) => found.push(object),
+                Some(Err(_)) | None => return Vec::new(),
+            }
+        }
+        found
+    }
+
+    fn governed(&self, object: &EffectiveObjectType) -> bool {
+        matches!(
+            object.invariants,
+            crate::entity_instance::InvariantPresence::Declared
+        ) || self.laws.iter().any(|law| {
+            object
+                .lineage
+                .iter()
+                .map(norn_ir::ObjectTypeName::as_str)
+                .chain(object.interfaces.iter().map(norn_ir::InterfaceName::as_str))
+                .chain(std::iter::once(object.name.as_str()))
+                .any(|name| law.contains(&format!("\"{name}\"")))
+        })
+    }
+}
+
 pub(super) fn check(
     artifact: &ArtifactEnvelope,
     action: &ActionRoot,
-    catalog: &EffectiveCatalog,
+    (catalog, laws): (&EffectiveCatalog, &[String]),
     markings: &Markings,
     clearance: &ClearanceIndex,
 ) -> Vec<Diagnostic> {
@@ -80,14 +119,19 @@ pub(super) fn check(
         flow: Dependencies::default(),
         inputs: BTreeMap::new(),
     };
+    let total = super::totality::total_derives(action, &CheckerTypes { catalog, laws });
     for (index, step) in action.derive.iter().enumerate() {
         let node = format!("/payload/derive/{index}");
         analysis.expression(step.expression.as_str(), &node);
-        analysis.flow.edge(&node, PC);
         analysis.inputs.insert(step.field.as_str(), node);
     }
+    let all: BTreeSet<usize> = (0..action.derive.len()).collect();
+    for index in all.difference(&total) {
+        analysis.flow.edge(&format!("/payload/derive/{index}"), PC);
+    }
     for condition in &action.preconditions {
-        analysis.expression(condition.as_str(), PC);
+        let presence = super::totality::presence_only_reads(condition.as_str());
+        analysis.expression_except(condition.as_str(), PC, &presence);
     }
     analysis.local_effect();
     analysis.outbound_effects();
@@ -125,6 +169,15 @@ struct ActionAnalysis<'a> {
 
 impl ActionAnalysis<'_> {
     fn expression(&mut self, expression: &str, node: &str) {
+        self.expression_except(expression, node, &BTreeSet::new());
+    }
+
+    fn expression_except(
+        &mut self,
+        expression: &str,
+        node: &str,
+        presence: &BTreeSet<(String, String)>,
+    ) {
         if self.action.slice.is_empty()
             && self.action.aggregates.is_empty()
             && self.inputs.is_empty()
@@ -133,7 +186,12 @@ impl ActionAnalysis<'_> {
         }
         self.flow.seed(
             node,
-            slice_labels(expression, &self.action.slice, self.catalog),
+            slice_labels_except(
+                expression,
+                &self.action.slice,
+                self.catalog,
+                (presence, self.markings),
+            ),
         );
         if let Ok(paths) = norn_expr::expression_read_paths(expression, "input") {
             for path in paths {

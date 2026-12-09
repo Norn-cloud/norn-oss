@@ -116,7 +116,11 @@ impl<'id, H: CellHost + ?Sized> CommitChecks<'id> for Checks<'_, '_, H> {
 
     fn replay(&mut self, _snap: Snap<'id>) -> Result<(), Self::Refusal> {
         let bound = claim_delta_digest(self.plan.delta).ok();
-        if bound.is_none() || self.plan.record.claim_binding.digest() != bound.as_ref() {
+        let binds = match self.plan.record.claim_binding.digest() {
+            None => *self.plan.delta == ClaimDelta::default(),
+            digest => bound.is_some() && digest == bound.as_ref(),
+        };
+        if !binds {
             return Err(V2Stop::DeltaDigestUnbound);
         }
         match self.plan.recorded {

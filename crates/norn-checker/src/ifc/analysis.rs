@@ -248,12 +248,31 @@ pub(super) fn slice_labels(
     slice: &[SliceDeclaration],
     catalog: &EffectiveCatalog,
 ) -> Labels {
+    slice_labels_except(
+        expression,
+        slice,
+        catalog,
+        (&BTreeSet::new(), &Markings::new()),
+    )
+}
+
+/// [`slice_labels`], where a read in `presence` (tested only against null)
+/// drops each marking whose mask already discloses presence.
+pub(super) fn slice_labels_except(
+    expression: &str,
+    slice: &[SliceDeclaration],
+    catalog: &EffectiveCatalog,
+    (presence, markings): (&BTreeSet<(String, String)>, &Markings),
+) -> Labels {
     let mut labels = Labels::new();
     if slice.is_empty() || expression.trim().is_empty() {
         return labels;
     }
     let Ok(paths) = norn_expr::expression_read_paths(expression, "slice") else {
         return [MarkingId(UNKNOWN.to_owned())].into_iter().collect();
+    };
+    let presence_read = |entry: &SliceDeclaration, field: Option<&str>| {
+        field.is_some_and(|property| presence.contains(&(entry.name.clone(), property.to_owned())))
     };
     for path in paths {
         for entry in slice
@@ -265,13 +284,19 @@ pub(super) fn slice_labels(
             } else {
                 path.get(1).map(String::as_str)
             };
+            let presence_only = presence_read(entry, field);
             for resolved in catalog
                 .target_types(entry.object_type.as_str())
                 .into_iter()
                 .flatten()
             {
                 if let Some(Ok(object)) = catalog.object_type_named(&resolved) {
-                    labels.extend(property_labels(object, field));
+                    labels.extend(property_labels(object, field).into_iter().filter(|id| {
+                        !presence_only
+                            || !markings.get(id).is_some_and(|marking| {
+                                super::totality::preserves_presence(&marking.mask)
+                            })
+                    }));
                 }
             }
         }

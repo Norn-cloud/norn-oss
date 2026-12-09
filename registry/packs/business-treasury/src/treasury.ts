@@ -8,6 +8,8 @@ const access = { artifactId: "treasury.access.policy", version }
 const Id = Schema.Struct({ id: Schema.String })
 const Empty = Schema.Struct({})
 const Money = Norn.decimal(6)
+const CashAmount = Norn.ref("treasury.cash_amount")
+const CashVariance = Norn.ref("treasury.cash_variance")
 const Currency = Norn.ref("iso4217.currency_code")
 const accountKinds = ["bank", "cash_till", "petty_cash", "collection", "owner_current", "vault"] as const
 const shiftStatuses = ["open", "counted", "closed"] as const
@@ -36,7 +38,7 @@ const AccountFields = Schema.Struct({
   unit: Schema.NullOr(Norn.ref("ucum.unit_code")),
   valuation_method: Schema.NullOr(Schema.Literals(["fifo", "moving_average"])),
   assigned_cashier_id: Schema.NullOr(Schema.String),
-  expected_balance: Money,
+  expected_balance: CashAmount,
   shift_number: Schema.Int,
   shift_status: Schema.Literals(shiftStatuses),
 })
@@ -197,9 +199,9 @@ const CashCountFields = Schema.Struct({
   inspector_principal: Schema.String,
   reconciler_principal: Schema.NullOr(Schema.String),
   target_ref: Schema.String,
-  counted_amount: Money,
-  expected_amount_snapshot: Schema.NullOr(Money),
-  variance_amount: Schema.NullOr(Money),
+  counted_amount: CashAmount,
+  expected_amount_snapshot: Schema.NullOr(CashAmount),
+  variance_amount: Schema.NullOr(CashVariance),
   currency: Currency,
   outcome: Schema.Literals(outcomes),
   count_status: Schema.Literals(["submitted", "reconciled", "closed"]),
@@ -211,7 +213,7 @@ export const CashCountInspection = Norn.type({
   protected: ["inspector_principal", "assigned_cashier_id"],
   origins: { reconciler_principal: "actor" },
   propertyMarkings: { expected_amount_snapshot: ["treasury_secret"], variance_amount: ["treasury_secret"],
-    counted_amount: ["treasury_secret"] },
+    counted_amount: ["treasury_secret"], outcome: ["treasury_secret"] },
   defaults: { count_status: "submitted", outcome: "conditional" },
   identity: [{ name: "account_shift_once", properties: ["financial_account_id", "shift_number"] }],
   lifecycles: [{
@@ -432,11 +434,11 @@ export const ReconcileCount = Norn.action({
 const CloseShiftInput = Schema.Struct({ id: Schema.String, inspection_id: Schema.String })
 const CloseShiftSlice = Schema.Struct({
   account: Shift,
+  // Only the fields the close reads: the decision's declared slice is its
+  // read lineage, so declaring treasury_secret fields would stamp them on
+  // the account's shift_status.
   inspection: Schema.Struct({
-    id: Schema.String, financial_account_id: Schema.String, facility_id: Schema.String, shift_number: Schema.Int,
-    assigned_cashier_id: Schema.String, inspector_principal: Schema.String, reconciler_principal: Schema.String,
-    target_ref: Schema.String, counted_amount: Money, expected_amount_snapshot: Money, variance_amount: Money,
-    currency: Schema.String, outcome: Schema.Literals(outcomes), count_status: Schema.String,
+    id: Schema.String, financial_account_id: Schema.String, shift_number: Schema.Int, count_status: Schema.String,
   }),
 })
 const CloseCountedAccount = Norn.decision({
