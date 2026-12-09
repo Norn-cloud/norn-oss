@@ -10,6 +10,7 @@ use norn_api::intelligence_routes::{
     NornIntelligenceResponse, authorize_intelligence,
 };
 use norn_api::mining_routes::{MiningDiscoverRequest, authorize_mining, discover_conservation};
+use norn_api::process_mining_routes::ProcessMiningRoute;
 use norn_api::refusal::{Refusal, RefusalCategory};
 use norn_api::route_table;
 use norn_api::science_routes::{SCIENCE_PREFIX, ScienceOp, ScienceRequest, authorize_science};
@@ -22,7 +23,7 @@ use norn_projections::intelligence::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Request, Route, document_json, entities, parse, science};
+use super::{Request, Route, document_json, entities, parse, process_mining, science};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ComputeTarget {
@@ -127,7 +128,7 @@ pub(super) fn science_op(path: &str) -> Option<&str> {
         .filter(|segment| !segment.is_empty() && !segment.contains('/'))
 }
 
-fn check_body_size(body: &str, max_bytes: usize) -> Result<(), Refusal> {
+pub(super) fn check_body_size(body: &str, max_bytes: usize) -> Result<(), Refusal> {
     if body.len() > max_bytes {
         return Err(Refusal::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -140,7 +141,7 @@ fn check_body_size(body: &str, max_bytes: usize) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn map_intelligence_error(error: IntelligenceError) -> Refusal {
+pub(super) fn map_intelligence_error(error: IntelligenceError) -> Refusal {
     match error {
         IntelligenceError::InvalidInput(detail) => Refusal::invalid(detail),
         IntelligenceError::Arithmetic => Refusal::new(
@@ -161,7 +162,7 @@ fn map_intelligence_error(error: IntelligenceError) -> Refusal {
     }
 }
 
-fn default_snapshot<E: SqlEngine>(host: &DevHost<E>) -> Result<Snapshot, Refusal> {
+pub(super) fn default_snapshot<E: SqlEngine>(host: &DevHost<E>) -> Result<Snapshot, Refusal> {
     let head = host.verified_head()?;
     let digest = host
         .active_definitions()?
@@ -387,6 +388,10 @@ pub(super) fn dispatch<E: SqlEngine>(
     let max_bytes = route_table::max_body_bytes(request.method, request.path);
     match target {
         ComputeTarget::Intelligence => {
+            if let Some(route) = ProcessMiningRoute::parse(request.path) {
+                let body = (request.body, max_bytes);
+                return document_json(&process_mining::run(host, &scope, actor, route, body)?);
+            }
             drop(authorize_intelligence(host, &scope, actor)?);
             check_body_size(request.body, max_bytes)?;
             let segment = intelligence_compiler(request.path)

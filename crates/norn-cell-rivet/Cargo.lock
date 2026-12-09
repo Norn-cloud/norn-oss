@@ -3694,6 +3694,7 @@ dependencies = [
  "norn-cell",
  "norn-checker",
  "norn-ir",
+ "norn-projections",
  "parquet",
  "redb",
  "serde",
