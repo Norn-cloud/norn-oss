@@ -41,6 +41,9 @@ pub(super) const fn target(route: Route) -> Option<Target> {
         | Route::DefinitionsPlan
         | Route::DefinitionsApply
         | Route::Action
+        | Route::V2Capability
+        | Route::V2Preflight
+        | Route::V2Commit
         | Route::DefinitionsCatalog
         | Route::DefinitionsAdmit
         | Route::DefinitionsInstall
