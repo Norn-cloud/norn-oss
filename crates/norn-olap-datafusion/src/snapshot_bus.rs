@@ -57,14 +57,23 @@ impl ColumnValues {
                 precision,
                 scale,
                 values,
-            } => Arc::new(
-                values
-                    .iter()
-                    .copied()
-                    .collect::<Decimal128Array>()
-                    .with_precision_and_scale(*precision, *scale)
-                    .map_err(|err| BusError::Arrow(err.to_string()))?,
-            ),
+            } => {
+                for value in values.iter().flatten() {
+                    if !fits_decimal_precision(*value, *precision) {
+                        return Err(BusError::Arrow(format!(
+                            "decimal value {value} exceeds precision {precision}"
+                        )));
+                    }
+                }
+                Arc::new(
+                    values
+                        .iter()
+                        .copied()
+                        .collect::<Decimal128Array>()
+                        .with_precision_and_scale(*precision, *scale)
+                        .map_err(|err| BusError::Arrow(err.to_string()))?,
+                )
+            }
             Self::Text(values) => Arc::new(
                 values
                     .iter()
@@ -184,7 +193,6 @@ pub struct GovernedSlice {
     pub batches: Arc<[RecordBatch]>,
     pub label: LabelSet,
     pub withheld_columns: BTreeSet<ReadPath>,
-    pub withheld_rows: usize,
 }
 
 impl GovernedSlice {
@@ -406,7 +414,6 @@ fn project(
         batches: Arc::default(),
         label: LabelSet::default(),
         withheld_columns: BTreeSet::new(),
-        withheld_rows: 0,
     };
     let mut batches = Vec::with_capacity(by_alias.len());
     for (alias, reads) in by_alias {
@@ -468,7 +475,6 @@ fn project_table(
         {
             rows_label = label_join(&rows_label, row);
         }
-        slice.withheld_rows = slice.withheld_rows.saturating_add(keep.false_count());
         batch =
             filter_record_batch(&batch, &keep).map_err(|err| BusError::Arrow(err.to_string()))?;
     }
@@ -478,6 +484,19 @@ fn project_table(
     metadata.insert(TABLE_METADATA_KEY.to_owned(), alias.to_owned());
     metadata.insert(ROWS_LABEL_METADATA_KEY.to_owned(), rows_json);
     Ok(batch)
+}
+
+fn fits_decimal_precision(value: i128, precision: u8) -> bool {
+    const MAX_38: i128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+    if precision == 0 || precision > 38 {
+        return false;
+    }
+    if precision == 38 {
+        return (-MAX_38..=MAX_38).contains(&value);
+    }
+    10_i128
+        .checked_pow(u32::from(precision))
+        .is_some_and(|limit| value > -limit && value < limit)
 }
 
 fn typed<'a, T: Array + 'static>(

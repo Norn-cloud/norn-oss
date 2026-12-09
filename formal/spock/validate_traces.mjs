@@ -175,6 +175,9 @@ export function checkTrace(text) {
     if (findings.length > 0) break;
     prev = event;
   }
+  if (prev === null && findings.length === 0) {
+    fail(1, "empty", "trace has no events");
+  }
   return { protocol, findings };
 }
 

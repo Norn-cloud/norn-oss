@@ -206,6 +206,7 @@ pub fn discover_directly_follows(
     let events = view.events();
     let mut rows = relation_rows(events, view.relations())?;
     rows.sort_unstable();
+    rows.dedup_by(|left, right| left.0 == right.0 && left.1 == right.1 && left.3 == right.3);
     let mut samples = Vec::new();
     let mut variants = BTreeMap::<(&str, Vec<&str>), usize>::new();
     let mut current = Vec::new();
@@ -440,6 +441,7 @@ pub fn check_conformance(
 ) -> ConformanceReport {
     let roles = state_roles(model);
     let mut states = BTreeMap::<&ObjectRef, (&str, &str)>::new();
+    let mut produced = BTreeMap::<&ObjectRef, &str>::new();
     let mut consumed = BTreeMap::<&ObjectRef, Vec<&str>>::new();
     let mut refused = BTreeMap::<(&str, &str), Vec<&str>>::new();
     let mut violations = Vec::new();
@@ -452,6 +454,9 @@ pub fn check_conformance(
                 .or_default()
                 .push(call);
             continue;
+        }
+        for object in &trace.produced_objects {
+            produced.entry(object).or_insert(call);
         }
         for object in &trace.consumed_objects {
             consumed.entry(object).or_default().push(call);
@@ -490,6 +495,25 @@ pub fn check_conformance(
             violations.push(violation(
                 Deviation::StrandedLinear {
                     state: (*state).to_owned(),
+                },
+                object,
+                &[*call],
+            ));
+        }
+    }
+    for (object, call) in &produced {
+        if states.contains_key(object) || consumed.contains_key(object) {
+            continue;
+        }
+        let mode = model
+            .consumption
+            .get(&object.object_type)
+            .copied()
+            .unwrap_or_default();
+        if mode == ConsumptionMode::Linear {
+            violations.push(violation(
+                Deviation::StrandedLinear {
+                    state: "produced".to_owned(),
                 },
                 object,
                 &[*call],
@@ -764,10 +788,6 @@ fn kpis(ordered: &[&CellActionTrace]) -> Result<TraceKpis, IntelligenceError> {
     })
 }
 
-fn columnar(error: ColumnarError) -> IntelligenceError {
-    invalid(error.to_string())
-}
-
 fn discovery(
     traces: &[CellActionTrace],
     model: &ConformanceModel,
@@ -775,10 +795,13 @@ fn discovery(
 ) -> Result<TraceDiscovery, IntelligenceError> {
     let (ordered, markings) = admit(traces, clearance)?;
     let columns = TraceColumns::from_traces(&ordered)?;
-    let view = columns.view(markings.clone()).map_err(columnar)?;
+    let view = columns
+        .view(markings.clone())
+        .map_err(|error| invalid(error.to_string()))?;
     Ok(TraceDiscovery {
         log: ocel_log(&ordered)?,
-        directly_follows: discover_directly_follows(&view).map_err(columnar)?,
+        directly_follows: discover_directly_follows(&view)
+            .map_err(|error| invalid(error.to_string()))?,
         conformance: check_conformance(&ordered, model),
         kpis: kpis(&ordered)?,
         markings,

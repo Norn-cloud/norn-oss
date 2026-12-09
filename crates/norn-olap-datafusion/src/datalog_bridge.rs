@@ -126,24 +126,36 @@ pub fn evaluate_recursive(
             .or_default()
             .push(relation);
     }
-    let relations = needed
-        .iter()
-        .filter_map(|predicate| by_predicate.get(predicate.as_str()))
-        .flatten();
-    for relation in relations {
-        input_facts = input_facts.saturating_add(relation.batch.num_rows());
-        if input_facts > budget.max_input_facts {
-            return Err(BridgeError::InputBudget {
-                limit: budget.max_input_facts,
-            });
+    for predicate in &needed {
+        let Some(predicate_relations) = by_predicate.get(predicate.as_str()) else {
+            continue;
+        };
+        let mut combined_tuples = Vec::new();
+        let mut require_acyclic = false;
+        for relation in predicate_relations {
+            input_facts = input_facts.saturating_add(relation.batch.num_rows());
+            if input_facts > budget.max_input_facts {
+                return Err(BridgeError::InputBudget {
+                    limit: budget.max_input_facts,
+                });
+            }
+            if relation.acyclic {
+                if relation.columns.len() < 2 {
+                    return Err(BridgeError::Program(format!(
+                        "acyclic relation {:?} requires at least 2 columns",
+                        relation.predicate
+                    )));
+                }
+                require_acyclic = true;
+            }
+            label = label_join(&label, &relation_label(relation)?);
+            combined_tuples.extend(relation_tuples(relation)?);
         }
-        label = label_join(&label, &relation_label(relation)?);
-        let tuples = relation_tuples(relation)?;
-        if relation.acyclic {
-            check_acyclic(relation.predicate, &tuples)?;
+        if require_acyclic {
+            check_acyclic(predicate.as_str(), &combined_tuples)?;
         }
-        for tuple in tuples {
-            storage.insert(relation.predicate, tuple);
+        for tuple in combined_tuples {
+            storage.insert(predicate.as_str(), tuple);
         }
     }
     let wanted = [output.predicate];
@@ -243,7 +255,9 @@ fn check_acyclic(predicate: &str, tuples: &[Vec<Value>]) -> Result<(), BridgeErr
     let mut indegree: BTreeMap<&Value, usize> = BTreeMap::new();
     for tuple in tuples {
         let (Some(from), Some(to)) = (tuple.first(), tuple.get(1)) else {
-            continue;
+            return Err(BridgeError::Program(format!(
+                "acyclic relation {predicate:?} requires at least 2 columns"
+            )));
         };
         indegree.entry(from).or_insert(0);
         if successors.entry(from).or_default().insert(to) {

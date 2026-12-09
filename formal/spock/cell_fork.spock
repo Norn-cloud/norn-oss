@@ -172,7 +172,7 @@ impl State {
 
     fn tombstone_rejects_writes(self, next: State) -> Bool {
         is_closed(self.phase) ==> (is_closed(next.phase)
-            && next.fork_writes.len() <= self.fork_writes.len())
+            && (next.fork_writes == self.fork_writes || next.fork_writes == []))
     }
 }
 

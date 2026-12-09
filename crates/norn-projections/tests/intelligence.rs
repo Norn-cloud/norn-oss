@@ -80,29 +80,22 @@ fn traces(slice: &str) -> Result<Vec<ot::CellActionTrace>, Box<dyn std::error::E
     }).collect()
 }
 #[test]
+#[rustfmt::skip]
 fn columnar_plan_ocel_conformance_and_replay() -> Result<(), Box<dyn std::error::Error>> {
-    let (t, n) = ([0, 1, 2, 3, 4, 5, 6, 7], [false; 8]);
-    let ops = BTreeSet::from(["ops".to_owned()]);
+    let (t, n, ops) = ([0, 1, 2, 3, 4, 5, 6, 7], [false; 8], BTreeSet::from(["ops".to_owned()]));
     let values: &[i128] = &[1000, 1200, 1100, 1300, 1200, 1400, 1300, 1500];
     let series = Series::new(&t, &t, Col::Decimal { values, scale: 2 }, &n, ops.clone())?;
     let fc = np::forecast_from_columnar(&series, &TournamentConfig::default(), 0.2)?;
     let sup = Supply::new(&["a", "b"], &[1.0, 5.0], &[10.0, 90.0], BTreeSet::new())?;
     let receipt = plan(&fc, &sup, &ops, &SolverConfig::default())?;
     let p = &receipt.plan;
-    assert!(
-        matches!((p.status, p.forecast_bounds.as_slice(), p.decisions.as_slice(), p.markings == ops), ("optimal", [bound], [a, b], true) if bound.p50 > 10.0 && bound.upper < 25.0 && (a.quantity - 10.0).abs() < 1e-6 && (a.quantity + b.quantity - bound.upper).abs() < 1e-6)
-    );
-    assert_eq!(plan(&fc, &sup, &ops, &SolverConfig::default())?, receipt);
-    let refused = plan(&fc, &sup, &BTreeSet::new(), &SolverConfig::default());
-    assert_eq!(refused, Err(MarkingNotCleared("ops".to_owned())));
-    let (model, snapshot) = (
-        serde_json::from_str(MODEL)?,
-        serde_json::from_str(SNAPSHOT)?,
-    );
-    let (base, fork) = (traces("b")?, traces("f")?);
+    assert!(matches!((p.status, p.forecast_bounds.as_slice(), p.decisions.as_slice(), p.markings == ops), ("optimal", [bound], [a, b], true) if bound.p50 > 10.0 && bound.upper < 25.0 && (a.quantity - 10.0).abs() < 1e-6 && (a.quantity + b.quantity - bound.upper).abs() < 1e-6));
+    for (clr, want) in [(ops.clone(), Ok(receipt)), (BTreeSet::new(), Err(MarkingNotCleared("ops".to_owned())))] {
+        assert_eq!(plan(&fc, &sup, &clr, &SolverConfig::default()), want);
+    }
+    let (model, snapshot, base, fork) = (serde_json::from_str(MODEL)?, serde_json::from_str(SNAPSHOT)?, traces("b")?, traces("f")?);
     let found = ot::discover(&snapshot, &base, &model, &ops)?.evidence;
-    let (f, c) = (&found.directly_follows, &found.conformance);
-    let actual = serde_json::to_value((&f.bottleneck, f.variants.len(), &c.violations))?;
+    let actual = serde_json::to_value((&found.directly_follows.bottleneck, found.directly_follows.variants.len(), &found.conformance.violations))?;
     let expected = json!([{"object_type": "order", "from_activity": "approve", "to_activity": "ship", "count": 2, "p50_ms": 500, "p95_ms": 3000, "max_ms": 3000}, 2,
         [{"deviation": {"kind": "undeclared_transition", "from": "open", "to": "shipped"}, "object": {"object_type": "order", "object_id": "o2"}, "witness_call_ids": ["c6"]},
          {"deviation": {"kind": "stranded_linear", "state": "open"}, "object": {"object_type": "order", "object_id": "o3"}, "witness_call_ids": ["c7"]}]]);

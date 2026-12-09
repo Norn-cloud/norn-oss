@@ -12,7 +12,11 @@ pub use plan_check::check_compose_plan;
 mod tests {
     use super::compose_views;
     use norn_cell::compose::ComposeAdditivity::{Additive, NonAdditive, SemiAdditive};
-    use norn_cell::compose::*;
+    use norn_cell::compose::{
+        COMPOSE_SEMANTIC_FAN_OUT_JOIN, COMPOSE_SEMANTIC_NON_ADDITIVE_SUM,
+        COMPOSE_SEMANTIC_UNIT_MISMATCH, COMPOSE_SNAPSHOT_SKEW, COMPOSE_SQL_NOT_READ_ONLY,
+        ComposeAdditivity, ComposeColumnMeta, ComposeInputView, ComposeLimits,
+    };
     use serde_json::json;
 
     type Col<'a> = (&'a str, Option<&'a str>, ComposeAdditivity);
