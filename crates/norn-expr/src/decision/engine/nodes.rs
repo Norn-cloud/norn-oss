@@ -144,9 +144,10 @@ pub(super) fn expression(
         }
         let binding = ctx.binding(&assignment.key, &assignment.value);
         isolate.set_meter(Some(ctx.meter(binding.as_ref())));
-        let source = binding
-            .as_ref()
-            .map_or_else(|| assignment.value.as_ref(), |binding| binding.source.as_str());
+        let source = binding.as_ref().map_or_else(
+            || assignment.value.as_ref(),
+            |binding| binding.source.as_str(),
+        );
         let value = isolate.run_standard(source).map_err(|error| {
             ctx.error(format!(
                 r#"Failed to evaluate expression: "{}": {error}"#,

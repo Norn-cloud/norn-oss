@@ -273,7 +273,9 @@ impl GraphWalker {
     pub(super) fn ending_variables(&self, graph: &Topology) -> Variable {
         graph
             .node_indices()
-            .filter(|index| self.ordered.get(index).is_some() && !graph.has_successors(*index))
+            .filter(|index| {
+                BTreeSet::contains(&self.ordered, index) && !graph.has_successors(*index)
+            })
             .fold(Variable::empty_object(), |mut merged, index| {
                 match self.node_data.get(&index) {
                     None => merged,
@@ -322,13 +324,13 @@ impl GraphWalker {
             return None;
         }
         while let Some(index) = self.to_visit.pop() {
-            if self.ordered.get(&index).is_some() {
+            if BTreeSet::contains(&self.ordered, &index) {
                 continue;
             }
             let unresolved: Vec<usize> = graph
                 .neighbors(index, Direction::Incoming)
                 .into_iter()
-                .filter(|dependency| self.ordered.get(dependency).is_none())
+                .filter(|dependency| !BTreeSet::contains(&self.ordered, dependency))
                 .collect();
             if !unresolved.is_empty() {
                 self.to_visit.push(index);
@@ -341,7 +343,7 @@ impl GraphWalker {
                 collect,
                 statements,
             } = &node.kind
-                && self.visited_switches.get(&index).is_none()
+                && !BTreeSet::contains(&self.visited_switches, &index)
             {
                 let selected = match self.select(graph, index, *collect, statements) {
                     Ok(selected) => selected,
@@ -357,7 +359,7 @@ impl GraphWalker {
                         graph
                             .link(edge)
                             .and_then(|link| link.handle.as_ref())
-                            .is_none_or(|handle| selected.get(handle).is_none())
+                            .is_none_or(|handle| !BTreeSet::contains(&selected, handle))
                     })
                     .collect();
                 for &edge in &pruned {
