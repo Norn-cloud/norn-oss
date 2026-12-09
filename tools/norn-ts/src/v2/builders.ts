@@ -16,7 +16,7 @@ import {
   type Rounding,
   mint,
 } from "./brand.ts"
-import { Define, link } from "./define.ts"
+import { Define, link, marking } from "./define.ts"
 import type { DomainDef, DomainLaw, ObjectDef, ObjectView } from "./define.ts"
 
 declare const valueType: unique symbol
@@ -30,7 +30,18 @@ export type Expr<V> = { readonly op: string; readonly args: ReadonlyArray<unknow
  * act as `number`, booleans as `boolean`, enums and text as their string type. The native compiler lowers
  * `+ - * === !== < <= > >= && || ! -` and `cond ? a : b` to the same core operations as `E.*`.
  */
-export type Native<V> = Expr<V> & (V extends boolean ? boolean : V extends number | Decimal ? number : V extends string ? V : unknown)
+export type Native<V> = Expr<V> &
+  (V extends boolean
+    ? boolean
+    : V extends number | Decimal
+      ? number
+      : V extends string
+        ? V
+        : V extends ReadonlyArray<unknown> | CalendarDate
+          ? unknown
+          : V extends object
+            ? { readonly [K in keyof V]: Native<V[K]> }
+            : unknown)
 /** An expression or a literal of the same type; a native arithmetic result is a numeric operand. */
 export type Operand<V> =
   | Expr<V>
@@ -62,6 +73,8 @@ export const T = {
     type("record", members),
   /** A link property to an object definition or a qualified type name, with its cardinality. */
   link,
+  /** A property protected by `marking`: `marking(id, spec)` spelled on `T`. */
+  protected: marking,
 } as const
 
 /** Core expressions. Division and month shifts always state their rounding or overflow mode. */
@@ -99,6 +112,9 @@ export const E = {
   if: <V>(cond: Operand<boolean>, then: Operand<V>, otherwise: Operand<V>): Expr<V> => expr("if", cond, then, otherwise),
   dateAddMonths: (date: Operand<CalendarDate>, months: Operand<number>, mode: "clamp" | "reject"): Expr<CalendarDate> =>
     expr("dateAddMonths", date, months, mode),
+  /** Folds a bounded list (`Op::Fold`): `step` is a pure `(acc, elem) => expression`; record elements read as `elem.member`. */
+  fold: <A, El>(list: Expr<ReadonlyArray<El>>, init: Operand<A>, step: (acc: Native<A>, elem: Native<El>) => Operand<A>): Expr<A> =>
+    expr("fold", list, init, step),
 } as const
 
 /** One bounded object read (`norn_ir::SliceDeclaration`), keyed by the trigger or an earlier entry. */
@@ -186,6 +202,7 @@ export const Norn = {
   setting: Define.setting,
   ledger: Define.ledger,
   access: Define.access,
+  noOverlap: Define.noOverlap,
   refuseIf: Define.refuseIf,
   match: Define.match,
 } as const

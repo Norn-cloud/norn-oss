@@ -23,38 +23,22 @@ pub(super) struct Lambda {
     pub(super) result: P<Node>,
 }
 
+/// A pure two-parameter `(acc, elem) => expression` fold step.
+pub(super) struct Step {
+    /// The arrow function node.
+    pub(super) node: P<Node>,
+    /// The accumulator and element parameter names.
+    pub(super) params: [&'static str; 2],
+    /// The step expression.
+    pub(super) result: P<Node>,
+}
+
 /// Parses `input` as a pure single-parameter arrow function.
 pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileError> {
-    let node = scope.deref(input);
-    if node.kind() != Kind::ArrowFunction {
-        return Err(refused(
-            node,
-            "expected a pure arrow function such as (ctx) => ...",
-        ));
-    }
-    let is_async = node
-        .as_arrow_function()
-        .modifiers()
-        .is_some_and(|list| list.nodes().iter().any(|m| m.kind() == Kind::AsyncKeyword));
-    let [param] = node.parameters() else {
+    let (node, params, body) = arrow(scope, input, 1)?;
+    let [param] = params.as_slice() else {
         return Err(refused(node, "a lambda takes exactly one parameter"));
     };
-    let declaration = param.as_parameter_declaration();
-    let name = declaration.name();
-    if is_async
-        || name.kind() != Kind::Identifier
-        || declaration.initializer().is_some()
-        || declaration.dot_dot_dot_token().is_some()
-    {
-        return Err(refused(
-            *param,
-            "a lambda is synchronous and takes one plain identifier parameter",
-        ));
-    }
-    let Some(body) = node.body() else {
-        return Err(refused(node, "a lambda needs a body"));
-    };
-    let param = name.text();
     let mut locals = BTreeMap::new();
     let result = if body.kind() == Kind::Block {
         block(body, param, &mut locals)?
@@ -67,6 +51,69 @@ pub(super) fn lambda(scope: &Scope, input: P<Node>) -> Result<Lambda, CompileErr
         locals,
         result,
     })
+}
+
+/// Parses `input` as a pure `(acc, elem) => expression` fold step.
+pub(super) fn step(scope: &Scope, input: P<Node>) -> Result<Step, CompileError> {
+    let (node, params, body) = arrow(scope, input, 2)?;
+    let [acc, elem] = params.as_slice() else {
+        return Err(refused(node, "a fold step takes (acc, elem)"));
+    };
+    if body.kind() == Kind::Block || acc == elem {
+        return Err(refused(
+            node,
+            "a fold step is (acc, elem) => expression with two distinct parameters",
+        ));
+    }
+    Ok(Step {
+        node,
+        params: [*acc, *elem],
+        result: body,
+    })
+}
+
+type Arrow = (P<Node>, Vec<&'static str>, P<Node>);
+
+fn arrow(scope: &Scope, input: P<Node>, arity: usize) -> Result<Arrow, CompileError> {
+    let node = scope.deref(input);
+    if node.kind() != Kind::ArrowFunction {
+        return Err(refused(
+            node,
+            "expected a pure arrow function such as (ctx) => ...",
+        ));
+    }
+    let is_async = node
+        .as_arrow_function()
+        .modifiers()
+        .is_some_and(|list| list.nodes().iter().any(|m| m.kind() == Kind::AsyncKeyword));
+    if node.parameters().len() != arity {
+        let what = if arity == 1 {
+            "exactly one parameter"
+        } else {
+            "exactly two parameters"
+        };
+        return Err(refused(node, &format!("this lambda takes {what}")));
+    }
+    let mut params = Vec::new();
+    for param in node.parameters() {
+        let declaration = param.as_parameter_declaration();
+        let name = declaration.name();
+        if is_async
+            || name.kind() != Kind::Identifier
+            || declaration.initializer().is_some()
+            || declaration.dot_dot_dot_token().is_some()
+        {
+            return Err(refused(
+                *param,
+                "a lambda is synchronous and takes plain identifier parameters",
+            ));
+        }
+        params.push(name.text());
+    }
+    let Some(body) = node.body() else {
+        return Err(refused(node, "a lambda needs a body"));
+    };
+    Ok((node, params, body))
 }
 
 fn block(
@@ -84,11 +131,11 @@ fn block(
                 "a lambda block holds only const bindings and one final return",
             ));
         }
-        let list = stmt.as_variable_statement().declaration_list;
-        if !list.flags().intersects(NodeFlags::Const) {
+        let consts = stmt.as_variable_statement().declaration_list;
+        if !consts.flags().intersects(NodeFlags::Const) {
             return Err(refused(stmt, "lambda bindings are const"));
         }
-        for &decl in list.as_variable_declaration_list().declarations.nodes() {
+        for &decl in consts.as_variable_declaration_list().declarations.nodes() {
             let declaration = decl.as_variable_declaration();
             let name = declaration.name();
             let Some(init) = declaration.initializer() else {

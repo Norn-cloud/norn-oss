@@ -20,9 +20,10 @@ use norn_ir::v2::core::{BinOp, CoreProgram, Literal, Op, RulePayloadV3};
 use norn_ir::v2::ty::CoreType;
 use serde_json::{Map, Value, json};
 
+use super::envelope_ext as ext;
 use super::model::{
-    AccessDecl, ActionDecl, DomainDecl, LedgerDecl, LifecycleDecl, ObjectDecl, RefusalDecl,
-    SettingDecl,
+    AccessDecl, ActionDecl, DomainDecl, LedgerDecl, LifecycleDecl, NoOverlapDecl, ObjectDecl,
+    RefusalDecl, SettingDecl,
 };
 use super::{DefinitionKind, Output, Payload};
 use crate::compiler::types::{EnvelopeMeta, EnvelopeOptions, build_envelope};
@@ -46,6 +47,7 @@ struct Module<'a> {
     ledgers: Vec<&'a LedgerDecl>,
     access: BTreeMap<&'a str, &'a AccessDecl>,
     laws: Vec<&'a RulePayloadV3>,
+    overlaps: Vec<&'a NoOverlapDecl>,
     carried: Vec<(&'a str, Value)>,
 }
 
@@ -125,6 +127,7 @@ impl<'a> Module<'a> {
                     module.access.insert(&access.policy_id, access);
                 }
                 (Payload::Rule(rule), DefinitionKind::Law) => module.laws.push(rule),
+                (Payload::NoOverlap(law), _) => module.overlaps.push(law),
                 (Payload::Rule(rule), _) => module
                     .carried
                     .push((namespace_of(&rule.rule_id), json!({ "rule": rule }))),
@@ -218,6 +221,9 @@ impl<'a> Module<'a> {
         if !object.markings.is_empty() {
             object_type.insert("markings".to_owned(), json!(object.markings));
         }
+        if let Some(identity) = ext::identity(object) {
+            object_type.insert("identity".to_owned(), identity);
+        }
         let laws: Vec<&RulePayloadV3> = self
             .laws
             .iter()
@@ -240,6 +246,10 @@ impl<'a> Module<'a> {
         }
         if !ledgers.is_empty() {
             set(&mut extension, "ledgers", json!(ledgers));
+        }
+        let overlaps = ext::overlaps(&self.overlaps, object);
+        if !overlaps.is_empty() {
+            set(&mut extension, "noOverlap", json!(overlaps));
         }
         json!({
             "entityVersion": "2.0",
@@ -326,12 +336,17 @@ impl<'a> Module<'a> {
             if modes.get(write.binding.as_str()) != Some(&BindingMode::Produce) {
                 writes.insert((write.object_type.0.clone(), "modified"));
             }
+            if ext::transferred(action, &write.binding, &write.property.0) {
+                continue;
+            }
             for ledger in &self.ledgers {
                 if ledger.object_type == write.object_type && ledger.property == write.property {
                     effects.push(json!({ "ledger": ledger.id, "binding": write.binding, "property": write.property }));
                 }
             }
         }
+        ext::extra_writes(action, &mut writes);
+        ext::transfer_effects(action, &mut effects);
         let writes: Vec<Value> = writes
             .into_iter()
             .map(|(kind, change)| json!({ "entityKind": kind, "change": change }))
@@ -495,14 +510,17 @@ impl<'a> Module<'a> {
             if roles.is_empty() {
                 continue;
             }
+            let mut all_of = vec![json!({ "role": { "anyOf": roles } })];
+            all_of.extend(ext::maker_checker(access, action_id));
             rules.push(json!({
                 "ruleId": local_name(action_id),
                 "actions": [action_id],
                 "resourceType": resource,
                 "scope": { "dimensions": POLICY_DIMENSIONS },
-                "allOf": [{ "role": { "anyOf": roles } }],
+                "allOf": all_of,
             }));
         }
+        rules.extend(ext::abac_rules(access, &POLICY_DIMENSIONS));
         let mut granted_readers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for (role, actions) in &access.grants {
             for action in actions.iter().filter_map(|id| declared.get(id.as_str())) {

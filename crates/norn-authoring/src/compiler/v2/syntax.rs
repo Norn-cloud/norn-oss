@@ -47,6 +47,7 @@ pub(super) enum Builder {
     Setting,
     Ledger,
     Access,
+    NoOverlap,
 }
 
 /// The members of one closed object literal, in source order.
@@ -223,12 +224,16 @@ impl Scope {
             "setting" => Some(Builder::Setting),
             "ledger" => Some(Builder::Ledger),
             "access" => Some(Builder::Access),
+            "noOverlap" => Some(Builder::NoOverlap),
             _ => None,
         }
     }
 
-    /// The call node of an inline `marking(id, spec)` wrapper.
+    /// The call node of an inline `marking(id, spec)` or `T.protected(id, spec)` wrapper.
     pub(super) fn marking_call(&self, input: P<Node>) -> Option<P<Node>> {
+        if let Some((Namespace::Type, "protected", call)) = self.builder_call(input) {
+            return Some(call);
+        }
         let call = self.deref(input);
         if call.kind() != Kind::CallExpression {
             return None;

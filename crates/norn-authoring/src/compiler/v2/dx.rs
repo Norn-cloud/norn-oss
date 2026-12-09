@@ -31,8 +31,10 @@ use super::{DefinitionKind, Payload};
 use crate::compiler::types::{CompileError, is_string_literal_like};
 
 const DOMAIN_MEMBERS: [&str; 4] = ["namespace", "version", "scope", "access"];
-const OBJECT_MEMBERS: [&str; 8] = [
+const OBJECT_MEMBERS: [&str; 10] = [
     "name",
+    "extends",
+    "unique",
     "implements",
     "consumption",
     "properties",
@@ -65,6 +67,10 @@ pub(super) struct Registry {
     pub(super) actions: BTreeMap<String, String>,
     /// Setting constants by binding.
     pub(super) settings: BTreeMap<String, SettingConst>,
+    /// The claim bindings of every action, by action id.
+    pub(super) action_bindings: BTreeMap<String, Vec<norn_ir::v2::claims::ResourceBinding>>,
+    /// Ledger declarations by binding.
+    pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
 }
 
 /// One lowered declaration and the core programs it owns, by rule id.
@@ -114,6 +120,9 @@ pub(super) fn lower(
             let (id, decl, cores) =
                 super::dx_action::action(scope, registry, &domain, binding, spec, origins)?;
             registry.actions.insert(binding.to_owned(), id.clone());
+            registry
+                .action_bindings
+                .insert(id.clone(), decl.contract.bindings.clone());
             Ok(Declared {
                 kind: DefinitionKind::Action,
                 id,
@@ -140,7 +149,8 @@ pub(super) fn lower(
             })
         }
         Builder::Setting => super::dx_policy::setting_decl(scope, registry, &domain, binding, spec),
-        Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, spec),
+        Builder::Ledger => super::dx_policy::ledger_decl(scope, registry, &domain, binding, spec),
+        Builder::NoOverlap => super::dx_object::no_overlap(scope, registry, &domain, spec),
         Builder::Access => super::dx_policy::access_decl(scope, registry, &domain, spec),
         Builder::Rule | Builder::Affine | Builder::Domain => Err(CompileError::new(
             "NORN-V2-DOMAIN",
@@ -245,25 +255,39 @@ fn object(
         Some(node) => marking_ids(scope, node)?,
         None => Vec::new(),
     };
+    let parent = match record.get("extends") {
+        Some(node) => Some(super::dx_object::parent(registry, node)?),
+        None => None,
+    };
+    let implements = match (record.get("implements"), &parent) {
+        (None, Some(_)) => Vec::new(),
+        (node, _) => anchors(scope, node, spec)?,
+    };
     let mut decl = ObjectDecl {
         name: ObjectTypeName(type_name.clone()),
-        implements: anchors(scope, record.get("implements"), spec)?,
+        implements,
         consumption,
         properties: BTreeMap::new(),
         links: BTreeMap::new(),
         lifecycle: None,
         markings,
+        extends: None,
+        unique: Vec::new(),
         invariants: Vec::new(),
         version: domain.version.clone(),
         scope: domain.scope.clone(),
     };
     members(scope, registry, &mut decl, &record)?;
+    let inherited = super::dx_object::inherit(&mut decl, parent, record.get("consumption"), spec)?;
+    super::dx_object::unique(scope, &mut decl, record.get("unique"))?;
     let object_type = decl.name.clone();
     registry.objects.insert(type_name.clone(), decl);
     registry
         .object_bindings
         .insert(binding.to_owned(), object_type.clone());
-    let (invariants, cores) = invariants(scope, registry, domain, name, &object_type, &record)?;
+    let (mut invariants, mut cores) =
+        invariants(scope, registry, domain, name, &object_type, &record)?;
+    super::dx_object::rebind(inherited, &object_type, &mut invariants, &mut cores, spec)?;
     let decl = registry
         .objects
         .get_mut(&type_name)
@@ -668,8 +692,11 @@ pub(super) fn rule_payload(
     core: &CoreProgram,
     at: P<Node>,
 ) -> Result<RulePayloadV3, CompileError> {
-    let body = core_zen::render(core)
-        .map_err(|message| CompileError::new("NORN-V2-LAMBDA", message, at))?;
+    let body = match core_zen::render(core) {
+        Ok(body) => Some(ZenExpression(body)),
+        Err(_) if core_zen::has_fold(core) => None,
+        Err(message) => return Err(CompileError::new("NORN-V2-LAMBDA", message, at)),
+    };
     Ok(RulePayloadV3 {
         rule_id: rule_id.to_owned(),
         rule_version: RuleVersionV3::V3,
@@ -677,7 +704,7 @@ pub(super) fn rule_payload(
         output,
         slice,
         program: Some(core.clone()),
-        body: Some(ZenExpression(body)),
+        body,
     })
 }
 
@@ -689,7 +716,7 @@ fn is_version(text: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn snake(name: &str) -> String {
+pub(super) fn snake(name: &str) -> String {
     let mut out = String::new();
     for (index, ch) in name.chars().enumerate() {
         if ch.is_ascii_uppercase() {

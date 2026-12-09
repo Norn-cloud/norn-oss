@@ -82,5 +82,52 @@
       "/definitions/5/payload/program/body/lets/1/op/value/value": 10,
       "/definitions/5/payload/program/body/lets/1/ty/hi": 100
     }
+  },
+  {
+    "file": "dx/gaps.ts",
+    "probes": {
+      "/diagnostics/0/code": "NORN-V2-FOLD",
+      "/diagnostics/1/code": "NORN-V2-WRITE",
+      "/diagnostics/2/code": "NORN-V2-EXTENDS",
+      "/diagnostics/3/code": "NORN-V2-OVERLAP",
+      "/diagnostics/4/code": "NORN-V2-TRANSFER",
+      "/diagnostics/5/code": "NORN-V2-UNIQUE",
+      "/diagnostics/6/code": "NORN-V2-INPUT",
+      "/diagnostics/7/code": "NORN-V2-ACCESS",
+      "/diagnostics/8": null
+    }
+  },
+  {
+    "file": "../../../../../fixtures/authoring_v2/commerce/commerce.ts",
+    "probes": {
+      "/diagnostics/0": null,
+      "/definitions/3/payload/extends": "commerce.Product",
+      "/definitions/3/payload/implements/1": "commerce.Recurring",
+      "/definitions/3/payload/properties/kind/type/values": ["subscription"],
+      "/definitions/3/payload/invariants/0/ruleId": "commerce.subscription.priced",
+      "/definitions/3/payload/unique/0/0": "sku",
+      "/definitions/6/kind": "no-overlap",
+      "/definitions/6/payload/partitionBy/0": "room",
+      "/definitions/13/payload/writes/0/rule/program/body/lets/2/op/kind": "fold",
+      "/definitions/13/payload/writes/0/rule/program/body/lets/2/op/step/lets/0/op/kind": "field",
+      "/definitions/13/payload/writes/0/rule/body": null,
+      "/definitions/13/payload/inputSchema": null,
+      "/envelopes/1/payload/objectType/identity/0/properties/0": "code",
+      "/envelopes/6/payload/commands": null,
+      "/envelopes/6/payload/extensions/norn.v2~11.0.0/action/commands/0/fields/order": "ids.order",
+      "/envelopes/6/payload/extensions/norn.v2~11.0.0/action/systemParams/__norn_today/kind": "date",
+      "/envelopes/12/payload/extensions/norn.v2~11.0.0/action/systemParams/__norn_now/kind": "instant",
+      "/envelopes/5/payload/extensions/norn.v2~11.0.0/noOverlap/0/partitionBy/0": "room",
+      "/envelopes/7/payload/extensions/norn.v2~11.0.0/quantityEffects/0/transfer/from": "buyer",
+      "/envelopes/7/payload/extensions/norn.v2~11.0.0/action/acceptReceipt/referenceField": "payment_ref",
+      "/envelopes/8/payload/extensions/norn.v2~11.0.0/action/timers/0/action": "commerce.settle_order",
+      "/envelopes/9/payload/extensions/norn.v2~11.0.0/action/linkWrites/0/targetBinding": "seller",
+      "/envelopes/10/payload/extensions/norn.v2~11.0.0/action/linkWrites/0/rule/ruleId": "commerce.reassign_seller.link.order.seller",
+      "/envelopes/13/payload/rules/0/allOf/1/resource/value/principalAttribute": "subject_id",
+      "/envelopes/13/payload/rules/7/ruleId": "abac_0",
+      "/envelopes/13/payload/rules/7/allOf/1/resource/value": "approved",
+      "/envelopes/6/payload/inputSchema/properties/input/properties": {},
+      "/envelopes/7/payload/inputSchema/properties/input/properties/payment_ref/type": "string"
+    }
   }
 ]

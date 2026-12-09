@@ -27,9 +27,13 @@ mod core_ty;
 mod core_zen;
 mod defs;
 mod dx;
+mod dx_abac;
 mod dx_action;
+mod dx_effects;
+mod dx_object;
 mod dx_policy;
 mod envelope;
+mod envelope_ext;
 mod expr;
 mod guard;
 mod lambda;
@@ -53,8 +57,10 @@ use crate::{AuthoringError, AuthoringProgram, BoundedVfs, Profile, ProfileDiagno
 pub use self::client::render_client;
 pub use self::envelope::{EXTENSION_KEY, envelopes};
 pub use self::model::{
-    AccessDecl, ActionDecl, CompiledV2Rule, DomainDecl, GuardDecl, LedgerDecl, LifecycleDecl,
-    LinkDecl, ObjectDecl, PropertyDecl, RefusalDecl, SettingDecl, WriteDecl,
+    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, CommandDecl, CompiledV2Rule, DomainDecl,
+    GuardDecl, LedgerDecl, LifecycleDecl, LinkDecl, LinkWriteDecl, MakerCheckerDecl, NoOverlapDecl,
+    ObjectDecl, PropertyDecl, ReceiptDecl, RefusalDecl, SettingDecl, TimerDecl, TransferDecl,
+    WriteDecl,
 };
 use self::syntax::{Builder, Scope};
 
@@ -103,6 +109,8 @@ pub enum DefinitionKind {
     Ledger,
     /// `Norn.access`: a role, marking and reveal access policy.
     Access,
+    /// `Norn.noOverlap`: an interval exclusion law.
+    NoOverlap,
 }
 
 /// The canonical payload one definition lowers to.
@@ -127,6 +135,8 @@ pub enum Payload {
     Ledger(Box<LedgerDecl>),
     /// An access policy (`Norn.access`).
     Access(AccessDecl),
+    /// An interval exclusion law (`Norn.noOverlap`).
+    NoOverlap(NoOverlapDecl),
 }
 
 /// One lowered top-level v2 definition.
@@ -170,7 +180,8 @@ impl Output {
                 | Payload::Domain(_)
                 | Payload::Refusal(_)
                 | Payload::Setting(_)
-                | Payload::Access(_) => {}
+                | Payload::Access(_)
+                | Payload::NoOverlap(_) => {}
             }
         }
         rules
@@ -328,7 +339,8 @@ fn is_domain_form(builder: Builder, call: P<Node>) -> bool {
         | Builder::Action
         | Builder::Setting
         | Builder::Ledger
-        | Builder::Access => true,
+        | Builder::Access
+        | Builder::NoOverlap => true,
         Builder::Law => call.as_call_expression().arguments().nodes().len() == 2,
         Builder::Rule | Builder::Affine => false,
     }

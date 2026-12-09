@@ -18,6 +18,35 @@ pub(super) fn render(program: &CoreProgram) -> Result<String, String> {
     block(program, &program.body, &mut texts)
 }
 
+/// Whether `program` folds anywhere; a fold has no ZEN form.
+pub(super) fn has_fold(program: &CoreProgram) -> bool {
+    fn folds(block: &Block) -> bool {
+        block.lets.iter().any(|binding| match &binding.op {
+            Op::Fold { .. } => true,
+            Op::If {
+                then, otherwise, ..
+            } => folds(then) || folds(otherwise),
+            Op::Const { .. }
+            | Op::Param { .. }
+            | Op::Read { .. }
+            | Op::Exists { .. }
+            | Op::Un { .. }
+            | Op::Bin { .. }
+            | Op::Div { .. }
+            | Op::DateAddMonths { .. }
+            | Op::Match { .. }
+            | Op::Unwrap { .. }
+            | Op::Field { .. }
+            | Op::Declassify { .. } => false,
+        })
+    }
+    folds(&program.body)
+        || program
+            .tables
+            .iter()
+            .any(|table| table.arms.iter().any(|arm| folds(&arm.body)))
+}
+
 fn block(program: &CoreProgram, body: &Block, texts: &mut Texts) -> Result<String, String> {
     for binding in &body.lets {
         let text = op(program, &binding.op, texts)?;
@@ -117,17 +146,17 @@ fn matching(
     let table = table.ok_or("unknown match table")?;
     let mut arms = Vec::new();
     for arm in table.arms.iter() {
-        let mut tests = Vec::new();
+        let mut conditions = Vec::new();
         for (pat, subject) in arm.pats.iter().zip(subjects) {
-            tests.push(pattern(pat, subject));
+            conditions.push(pattern(pat, subject));
         }
         if let Some(guard) = &arm.guard {
-            tests.push(block(program, guard, texts)?);
+            conditions.push(block(program, guard, texts)?);
         }
-        let test = if tests.is_empty() {
+        let test = if conditions.is_empty() {
             "true".to_owned()
         } else {
-            tests.join(" and ")
+            conditions.join(" and ")
         };
         arms.push((test, block(program, &arm.body, texts)?));
     }

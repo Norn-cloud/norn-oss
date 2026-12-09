@@ -91,6 +91,12 @@ pub struct ObjectDecl {
     /// Markings on every row of the type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<MarkingId>,
+    /// The supertype whose members were merged in at compile time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<ObjectTypeName>,
+    /// Unique keys, each an ordered list of stored scalar properties.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique: Vec<Vec<PropertyId>>,
     /// Invariants, each a boolean rule over one row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<RulePayloadV3>,
@@ -165,6 +171,107 @@ pub struct ActionDecl {
     pub access: String,
     /// The domain's tenant scope.
     pub scope: Vec<String>,
+    /// Reserved runtime parameters (`__norn_*`) the programs read; never caller input.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub system_params: BTreeMap<String, CoreType>,
+    /// Links `decide` re-points, one per written link.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_writes: Vec<LinkWriteDecl>,
+    /// Ledger transfers between two bound objects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<TransferDecl>,
+    /// Outbound commands enqueued atomically with the commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandDecl>,
+    /// Follow-up actions scheduled after the commit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<TimerDecl>,
+    /// The host-authenticated Function receipt the action accepts, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_receipt: Option<ReceiptDecl>,
+}
+
+/// One link `decide` re-points: to another binding, or to the id a rule computes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkWriteDecl {
+    /// The binding whose link is written.
+    pub alias: String,
+    /// The binding's object type.
+    pub object_type: ObjectTypeName,
+    /// The written link.
+    pub link: String,
+    /// The link's target type.
+    pub target_type: ObjectTypeName,
+    /// The binding the link now points at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_binding: Option<String>,
+    /// The rule computing the target id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RulePayloadV3>,
+}
+
+/// One conserved move of `amount` between two bindings of a ledger's object type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferDecl {
+    /// The ledger id.
+    pub ledger: String,
+    /// The debited binding.
+    pub from: String,
+    /// The credited binding.
+    pub to: String,
+    /// The balance property both sides move.
+    pub property: PropertyId,
+    /// The amount rule; its output is the balance type.
+    pub amount: RulePayloadV3,
+}
+
+/// One outbound command; `name` and `fields` are `input.<field>` or `ids.<binding>` references.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandDecl {
+    /// The connector performing the command.
+    pub connector: String,
+    /// `create`, `submit`, `update` or `cancel`.
+    pub operation: String,
+    /// The source document type.
+    pub doctype: String,
+    /// The source document name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Source fields and the call members they carry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+}
+
+/// One follow-up action scheduled `after` an ISO 8601 duration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerDecl {
+    /// The timer id, unique within the action.
+    pub id: String,
+    /// The ISO 8601 duration after the commit.
+    pub after: String,
+    /// The action the timer fires.
+    pub action: String,
+}
+
+/// A host-authenticated Function receipt written onto one binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptDecl {
+    /// The binding receiving the receipt.
+    pub binding: String,
+    /// The input field naming the receipt digest.
+    pub reference_field: String,
+    /// The admitted Function manifest digest.
+    pub manifest_digest: String,
+    /// The text property receiving the checked digest.
+    pub digest_property: PropertyId,
+    /// Written property to accepted result member.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub result_bindings: BTreeMap<String, String>,
 }
 
 /// `Norn.setting`: one reviewed, effective-dated parameter of a domain.
@@ -222,7 +329,73 @@ pub struct AccessDecl {
     /// The markings each role may reveal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reveal: BTreeMap<String, Vec<MarkingId>>,
+    /// Resource-attribute rules and maker-checker separations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abac: Option<AbacDecl>,
     /// The domain version the policy was declared at.
+    pub version: String,
+}
+
+/// `abac` of `Norn.access`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbacDecl {
+    /// Actions whose runner must differ from the recorded requester.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maker_checker: Vec<MakerCheckerDecl>,
+    /// Extra permits conditioned on resource attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AbacRuleDecl>,
+}
+
+/// The runner of `action` must not be the principal recorded in `requester_field`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MakerCheckerDecl {
+    /// The checked action.
+    pub action: String,
+    /// The action's primary binding.
+    pub binding: String,
+    /// The binding's object type.
+    pub object_type: ObjectTypeName,
+    /// The text property holding the requester's subject id.
+    pub requester_field: PropertyId,
+}
+
+/// `roles` may run `actions` on a resource whose attributes equal `resource`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbacRuleDecl {
+    /// The permitted roles.
+    pub roles: Vec<String>,
+    /// The permitted action ids, sharing one primary object type.
+    pub actions: Vec<String>,
+    /// The resource type the rule governs.
+    pub resource_type: ObjectTypeName,
+    /// Property to required literal value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resource: BTreeMap<String, String>,
+}
+
+/// `Norn.noOverlap`: no two rows of one partition hold overlapping `[start, end)` intervals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoOverlapDecl {
+    /// `namespace.id`.
+    pub id: String,
+    /// The constrained object type.
+    pub object_type: ObjectTypeName,
+    /// Properties or links whose equal values share one partition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partition_by: Vec<String>,
+    /// The inclusive start property.
+    pub start: PropertyId,
+    /// The exclusive end property.
+    pub end: PropertyId,
+    /// The `date` or `instant` type of both bounds.
+    #[serde(rename = "type")]
+    pub ty: CoreType,
+    /// The domain version the law was declared at.
     pub version: String,
 }
 
@@ -240,6 +413,13 @@ pub(super) fn action_rules(action: &ActionDecl) -> Vec<&RulePayloadV3> {
         out.push(&guard.rule);
         out.extend(guard.payload.values());
     }
+    out.extend(
+        action
+            .link_writes
+            .iter()
+            .filter_map(|link| link.rule.as_ref()),
+    );
+    out.extend(action.transfers.iter().map(|transfer| &transfer.amount));
     out
 }
 

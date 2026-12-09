@@ -5,7 +5,7 @@
  * (`decide`, invariants, laws) are pure; the native compiler lowers their source to structured core
  * programs and derives each action's input schema, slice, writes and claim contract from them.
  */
-import { type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
+import { type CalendarDate, type Decimal, type DecimalString, type ObjectTypeName, type QualifiedId, mint } from "./brand.ts"
 import type { Expr, Native, Operand, TypeSpec } from "./builders.ts"
 import type { RefusalCategory } from "./hooks.ts"
 
@@ -73,7 +73,14 @@ export interface ObjectDef<
   readonly links: Links
   readonly lifecycle: Lifecycle<State> | null
   readonly markings: ReadonlyArray<string>
+  readonly extends: ObjectDef | null
+  readonly unique: ReadonlyArray<ReadonlyArray<string>>
 }
+
+type BaseProps<B> = B extends ObjectDef<string, infer Props> ? Props : NoSpecs
+type BaseLinks<B> = B extends ObjectDef<string, PropertySpecs, infer Links> ? Links : NoSpecs
+type BaseState<B> = B extends ObjectDef<string, PropertySpecs, LinkSpecs, infer State> ? State : never
+type Merged<Base, Own> = Omit<Base, keyof Own> & Own
 
 type FieldView<S> =
   S extends LinkSpec<infer Target> ? ObjectView<Target> : S extends Marked<infer Inner> ? Native<ValueOf<Inner>> : Native<ValueOf<S>>
@@ -87,11 +94,16 @@ export type ObjectView<D> =
     : Readonly<Record<string, Expr<never>>>
 
 type Writable<Props> = { readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> }
+type Relinkable<Links> = {
+  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
+    ? ObjectView<Target> | Operand<string>
+    : never
+}
 
-/** The properties an action may write on one bound object. */
+/** The properties (and single links, re-pointed to a binding or an id) an action may write on one bound object. */
 export type WriteShape<D> =
-  D extends ObjectDef<string, infer Props, LinkSpecs, infer State>
-    ? Writable<Props> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
+  D extends ObjectDef<string, infer Props, infer Links, infer State>
+    ? Writable<Props> & Relinkable<Links> & ([State] extends [never] ? unknown : { readonly status?: Operand<State> })
     : Readonly<Record<string, Operand<never>>>
 
 /** `Norn.refusal`: a structured `norn/refusal@2` refusal with typed payload operands. */
@@ -117,15 +129,63 @@ type Bindings = Readonly<Record<string, ObjectRef>>
 type NoBindings = Readonly<Record<never, ObjectRef>>
 type InputView<In> = [keyof In] extends [never] ? Readonly<Record<string, Expr<never>>> : { readonly [K in keyof In]: Native<Unmarked<In[K]>> }
 
-/** The `decide` context: `ctx.input.<name>`, and a view of every consumed or pinned binding. */
-export type ActionCtx<In, C, Pi> = { readonly input: InputView<In> } & { readonly [K in keyof C]: ObjectView<C[K]> } & {
-  readonly [K in keyof Pi]: ObjectView<Pi[K]>
+/** The runtime-injected caller: never part of an action's input schema. */
+export interface Actor {
+  readonly id: Native<string>
+  readonly roles: Expr<ReadonlyArray<string>>
 }
 
-/** What `decide` returns: refusal preconditions and the writes of a successful commit. */
+/** The `decide` context: `ctx.input.<name>`, the actor and clock, and a view of every consumed or pinned binding. */
+export type ActionCtx<In, C, Pi> = {
+  readonly input: InputView<In>
+  readonly actor: Actor
+  readonly now: Native<string>
+  readonly today: Native<CalendarDate>
+} & { readonly [K in keyof C]: ObjectView<C[K]> } & { readonly [K in keyof Pi]: ObjectView<Pi[K]> }
+
+type BindingName<B> = keyof B & string
+
+/** One conserved move of a ledger quantity from one bound object to another. */
+export interface Transfer<B> {
+  readonly ledger: LedgerDef | QualifiedId
+  readonly from: BindingName<B>
+  readonly to: BindingName<B>
+  readonly amount: Operand<Decimal> | Operand<number>
+}
+
+/** What `decide` returns: refusal preconditions, the writes of a successful commit and its ledger transfers. */
 export interface Decision<B> {
   readonly refuse?: ReadonlyArray<RefuseIf>
   readonly write?: { readonly [K in keyof B as string extends K ? never : K]?: WriteShape<B[K]> }
+  readonly transfers?: ReadonlyArray<Transfer<B>>
+}
+
+type ActionRef = Pick<ActionDef, "kind" | "actionId"> | QualifiedId
+type Reference<In, B> = `input.${keyof In & string}` | `ids.${BindingName<B>}`
+
+/** One outbox command the commit emits to a connector. */
+export interface Command<In = unknown, B = unknown> {
+  readonly connector: string
+  readonly operation: "create" | "submit" | "update" | "cancel"
+  readonly doctype: string
+  readonly name?: Reference<In, B>
+  readonly fields?: Readonly<Record<string, Reference<In, B>>>
+}
+
+/** A follow-up action scheduled an ISO 8601 duration after commit. */
+export interface Timer {
+  readonly id: string
+  readonly after: string
+  readonly action: ActionRef
+}
+
+/** Accepts an external receipt onto one binding, keyed by an input reference field. */
+export interface ReceiptSpec<B = unknown> {
+  readonly binding?: BindingName<B>
+  readonly referenceField: string
+  readonly manifestDigest: string
+  readonly digestProperty: string
+  readonly resultBindings?: Readonly<Record<string, string>>
 }
 
 /** `Norn.action`: a claim contract and a pure `decide` lambda. */
@@ -139,6 +199,9 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly refusal: ReadonlyArray<RefusalDef>
   readonly access: QualifiedId | null
   readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+  readonly commands: ReadonlyArray<Command<In, C & Pi & Pr>>
+  readonly timers: ReadonlyArray<Timer>
+  readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
 }
 
 /** `Norn.law(domain, ...)`: a universal law over every row of one object type. */
@@ -182,8 +245,30 @@ export interface AccessDef<Id extends string = string> {
   readonly roles: ReadonlyArray<string>
   readonly grants: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
   readonly reveal: Readonly<Record<string, ReadonlyArray<string>>>
+  readonly abac: Abac | null
 }
 
+/** Attribute-based access: maker-checker separation and resource-attribute permits. */
+export interface Abac {
+  readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
+  readonly rules?: ReadonlyArray<{
+    readonly roles: readonly [string, ...string[]]
+    readonly actions: readonly [ActionRef, ...ActionRef[]]
+    readonly resource?: Readonly<Record<string, string>>
+  }>
+}
+
+/** `Norn.noOverlap`: no two rows of one partition hold overlapping `[start, end)` windows. */
+export interface NoOverlapDef<Id extends string = string, D = unknown> {
+  readonly kind: "noOverlap"
+  readonly id: Id
+  readonly on: D
+  readonly partitionBy: ReadonlyArray<string>
+  readonly start: string
+  readonly end: string
+}
+
+type TemporalKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends CalendarDate | string ? K : never }[keyof Props] & string : string
 type NumericKeys<D> = D extends ObjectDef<string, infer Props> ? { [K in keyof Props]: Unmarked<Props[K]> extends number | Decimal ? K : never }[keyof Props] & string : string
 
 /** A `Norn.match` pattern: a `P.*` pattern or an exact literal. */
@@ -228,28 +313,38 @@ export const Define = {
     const Name extends string,
     const Props extends PropertySpecs,
     const Links extends LinkSpecs = NoSpecs,
-    const State extends string = never,
+    const Base extends ObjectDef | null = null,
+    const State extends string = BaseState<Base>,
   >(
     domain: DomainDef<NS>,
     spec: {
       readonly name: Name
-      readonly implements: readonly [InterfaceName, ...InterfaceName[]]
+      readonly extends?: Base
+      readonly implements?: readonly [InterfaceName, ...InterfaceName[]]
       readonly consumption?: Consumption
       readonly properties: Props
       readonly links?: Links
       readonly lifecycle?: Lifecycle<State>
       readonly markings?: ReadonlyArray<string>
-      readonly invariants?: Readonly<Record<string, (row: ObjectView<ObjectDef<`${NS}.${Name}`, Props, Links, State>>) => Operand<boolean>>>
+      readonly unique?: ReadonlyArray<readonly [keyof Merged<BaseProps<Base>, Props> & string, ...(keyof Merged<BaseProps<Base>, Props> & string)[]]>
+      readonly invariants?: Readonly<
+        Record<
+          string,
+          (row: ObjectView<ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State>>) => Operand<boolean>
+        >
+      >
     },
-  ): ObjectDef<`${NS}.${Name}`, Props, Links, State> => ({
+  ): ObjectDef<`${NS}.${Name}`, Merged<BaseProps<Base>, Props>, Merged<BaseLinks<Base>, Links>, State> => ({
     kind: "object",
     objectType: `${domain.namespace}.${spec.name}`,
-    implements: spec.implements,
-    consumption: spec.consumption ?? "unrestricted",
-    properties: spec.properties,
-    links: spec.links ?? none<Links>(),
-    lifecycle: spec.lifecycle ?? null,
-    markings: spec.markings ?? [],
+    implements: spec.implements ?? spec.extends?.implements ?? mint<readonly [InterfaceName]>([]),
+    consumption: spec.consumption ?? spec.extends?.consumption ?? "unrestricted",
+    properties: mint<Merged<BaseProps<Base>, Props>>({ ...spec.extends?.properties, ...spec.properties }),
+    links: mint<Merged<BaseLinks<Base>, Links>>({ ...spec.extends?.links, ...spec.links }),
+    lifecycle: spec.lifecycle ?? mint<Lifecycle<State> | null>(spec.extends?.lifecycle ?? null),
+    markings: [...(spec.extends?.markings ?? []), ...(spec.markings ?? [])],
+    extends: spec.extends ?? null,
+    unique: spec.unique ?? [],
   }),
   refusal: <const NS extends string, const Code extends string, const Payload extends ValueSpecs = NoSpecs>(
     domain: DomainDef<NS>,
@@ -278,6 +373,9 @@ export const Define = {
       readonly refusal?: ReadonlyArray<RefusalDef>
       readonly access?: QualifiedId
       readonly decide: (ctx: ActionCtx<In, C, Pi>) => Decision<C & Pi & Pr>
+      readonly commands?: ReadonlyArray<Command<In, C & Pi & Pr>>
+      readonly timers?: ReadonlyArray<Timer>
+      readonly acceptReceipt?: ReceiptSpec<C & Pi & Pr>
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr> => ({
     kind: "action",
@@ -289,6 +387,9 @@ export const Define = {
     refusal: spec.refusal ?? [],
     access: spec.access ?? null,
     decide: spec.decide,
+    commands: spec.commands ?? [],
+    timers: spec.timers ?? [],
+    acceptReceipt: spec.acceptReceipt ?? null,
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,
@@ -332,6 +433,7 @@ export const Define = {
       readonly roles?: readonly [string, ...string[]]
       readonly grants?: Readonly<Record<string, ReadonlyArray<Pick<ActionDef, "kind" | "actionId"> | QualifiedId>>>
       readonly reveal?: Readonly<Record<string, ReadonlyArray<string>>>
+      readonly abac?: Abac
     },
   ): AccessDef<`${NS}.${Id}`> => ({
     kind: "access",
@@ -339,6 +441,24 @@ export const Define = {
     roles: spec.roles ?? [],
     grants: spec.grants ?? {},
     reveal: spec.reveal ?? {},
+    abac: spec.abac ?? null,
+  }),
+  noOverlap: <const NS extends string, const Id extends string, const D extends ObjectDef>(
+    domain: DomainDef<NS>,
+    spec: {
+      readonly id: Id
+      readonly on: D
+      readonly partitionBy?: ReadonlyArray<(D extends ObjectDef<string, infer Props, infer Links> ? keyof Props | keyof Links : never) & string>
+      readonly start: TemporalKeys<D>
+      readonly end: TemporalKeys<D>
+    },
+  ): NoOverlapDef<`${NS}.${Id}`, D> => ({
+    kind: "noOverlap",
+    id: `${domain.namespace}.${spec.id}`,
+    on: spec.on,
+    partitionBy: spec.partitionBy ?? [],
+    start: spec.start,
+    end: spec.end,
   }),
   /** A refusal precondition: refuse with `refusal` (and its payload operands) when `when` holds. */
   refuseIf: <const R extends RefusalDef>(

@@ -29,6 +29,9 @@ use super::syntax::{Namespace, Scope, decimal_scale, is_dotted_id, is_member_id}
 use super::types::{MAX_DECIMAL_SCALE, rounding};
 use crate::compiler::types::{CompileError, is_string_literal_like};
 
+#[path = "anf_ext.rs"]
+mod ext;
+
 const MAX_DEPTH: usize = 64;
 
 /// What the names of one lambda body resolve to.
@@ -69,6 +72,7 @@ pub(super) struct Core<'a> {
     lets: Vec<Let>,
     next: u32,
     active: Vec<&'static str>,
+    folds: Vec<(&'static str, ValueId, CoreType)>,
 }
 
 impl<'a> Core<'a> {
@@ -77,6 +81,16 @@ impl<'a> Core<'a> {
         scope: &'a Scope,
         env: &'a Env<'a>,
         node: P<Node>,
+    ) -> Result<(CoreProgram, CoreType), CompileError> {
+        Self::program_with(scope, env, node, |core| core.lower(node, 0))
+    }
+
+    /// Lowers the value `build` binds to a program over every input of `env`.
+    fn program_with(
+        scope: &'a Scope,
+        env: &'a Env<'a>,
+        node: P<Node>,
+        build: impl FnOnce(&mut Self) -> Result<Lowered, CompileError>,
     ) -> Result<(CoreProgram, CoreType), CompileError> {
         let mut core = Self {
             scope,
@@ -87,6 +101,7 @@ impl<'a> Core<'a> {
             lets: Vec::new(),
             next: 0,
             active: Vec::new(),
+            folds: Vec::new(),
         };
         for (name, ty) in env.inputs {
             let id = core
@@ -98,7 +113,7 @@ impl<'a> Core<'a> {
                 .map_err(|error| unbounded(node, &error.to_string()))?;
             core.param_of.insert(name.clone(), id);
         }
-        let (result, ty) = core.lower(node, 0)?;
+        let (result, ty) = build(&mut core)?;
         let program = CoreProgram {
             params: core.params,
             tables: core.tables,
@@ -119,6 +134,11 @@ impl<'a> Core<'a> {
             ));
         }
         let next = depth.saturating_add(1);
+        if unwrapped.kind() == Kind::Identifier
+            && let Some(param) = self.fold_param(unwrapped.text())
+        {
+            return Ok(param);
+        }
         if unwrapped.kind() == Kind::Identifier
             && let Some(&init) = self.env.locals.get(unwrapped.text())
         {
@@ -250,8 +270,21 @@ impl<'a> Core<'a> {
             ));
         };
         let root_name = root.text();
+        if let Some(param) = self.fold_param(root_name) {
+            return self.fields(param, &segments, node);
+        }
         if Some(root_name) == self.env.ctx {
+            if let Some(name) = super::dx_effects::system_param(&segments) {
+                return self.input(name, node);
+            }
             return match segments.as_slice() {
+                ["input", name] if name.starts_with(super::dx_effects::RESERVED) => {
+                    Err(CompileError::new(
+                        "NORN-V2-INPUT",
+                        format!("input {name:?} uses the reserved __norn_ prefix"),
+                        node,
+                    ))
+                }
                 ["input", name] => self.input(name, node),
                 [alias, rest @ ..] if *alias != "input" => self.read(alias, rest, node, false),
                 [..] => Err(CompileError::new(
@@ -285,7 +318,7 @@ impl<'a> Core<'a> {
     fn read(
         &mut self,
         alias: &str,
-        segments: &[&'static str],
+        segments: &[&str],
         at: P<Node>,
         exists: bool,
     ) -> Result<Lowered, CompileError> {
@@ -300,7 +333,7 @@ impl<'a> Core<'a> {
     fn read_path(
         &self,
         alias: &str,
-        segments: &[&'static str],
+        segments: &[&str],
         at: P<Node>,
     ) -> Result<(ReadPath, CoreType), CompileError> {
         let Some(start) = self.env.aliases.get(alias) else {
@@ -391,6 +424,7 @@ impl<'a> Core<'a> {
             ("dateAddMonths", [date, months, mode]) => {
                 self.date_add_months(*date, *months, *mode, call, depth)
             }
+            ("fold", [list, init, step]) => self.fold(*list, *init, *step, call, depth),
             ("div", [_, _]) => Err(CompileError::new(
                 "NORN-V2-ROUNDING",
                 "a division states its result: E.div(num, den, { scale, rounding })",
@@ -558,8 +592,18 @@ impl<'a> Core<'a> {
         at: P<Node>,
         depth: usize,
     ) -> Result<Lowered, CompileError> {
-        let (lhs, lhs_ty) = self.lower(lhs, depth)?;
-        let (rhs, rhs_ty) = self.lower(rhs, depth)?;
+        let lhs = self.lower(lhs, depth)?;
+        let rhs = self.lower(rhs, depth)?;
+        self.combine(fun, lhs, rhs, at)
+    }
+
+    fn combine(
+        &mut self,
+        fun: BinOp,
+        (lhs, lhs_ty): Lowered,
+        (rhs, rhs_ty): Lowered,
+        at: P<Node>,
+    ) -> Result<Lowered, CompileError> {
         let ty = match fun {
             BinOp::Add | BinOp::Sub | BinOp::Mul => core_ty::arith(fun, &lhs_ty, &rhs_ty),
             BinOp::Min | BinOp::Max => core_ty::join(&lhs_ty, &rhs_ty),
