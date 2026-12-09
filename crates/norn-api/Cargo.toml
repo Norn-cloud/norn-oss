@@ -54,6 +54,8 @@ utoipa = "6.0.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 norn-cell-wasm = { path = "../norn-cell-wasm" }
+getrandom = "0.3.4"
+zeroize = { version = "1.9.1", default-features = false }
 arrow-array = { version = "=59.3.3", optional = true }
 arrow-cast = { version = "=59.3.3", optional = true }
 arrow-schema = { version = "=59.3.3", optional = true }

@@ -41,7 +41,7 @@ pub struct DevHost<E: SqlEngine> {
     pub(crate) scenarios: crate::scenarios::Registry<E>,
     scenario: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    hosted_v2: std::sync::OnceLock<crate::actions::v2::HostedCell>,
+    pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
 }
 
 /// A read in progress ([`DevHost::reading`]): no load commits until it ends.
@@ -204,18 +204,16 @@ impl<E: SqlEngine> DevHost<E> {
             scenarios: crate::scenarios::Registry::new(),
             scenario,
             #[cfg(not(target_arch = "wasm32"))]
-            hosted_v2: std::sync::OnceLock::new(),
+            hosted_v2: std::sync::Mutex::default(),
         })
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn mount_v2(&self, hosted: crate::actions::v2::HostedCell) -> bool {
-        self.hosted_v2.set(hosted).is_ok()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn hosted_v2(&self) -> Option<&crate::actions::v2::HostedCell> {
-        self.hosted_v2.get()
+        self.hosted_v2
+            .lock()
+            .map(|mut mount| mount.pin(hosted))
+            .is_ok()
     }
 
     #[must_use]

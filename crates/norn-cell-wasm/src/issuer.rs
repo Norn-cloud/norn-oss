@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -60,6 +60,50 @@ impl Policies {
             compiled,
             scope: scope_key(scope.clone())?,
         })
+    }
+
+    pub fn for_definitions(defs: &Definitions, access: &[AccessIr]) -> Result<Self, DefsError> {
+        let cedar = |name: &str| name.replace('.', "::");
+        let mut entities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut actions = Vec::new();
+        for (id, action) in &defs.actions {
+            let mut resources = BTreeSet::new();
+            for binding in &action.def.contract.bindings {
+                let name = binding.object_type.as_str();
+                let (namespace, entity) = name.rsplit_once('.').unwrap_or(("Norn", name));
+                entities
+                    .entry(cedar(namespace))
+                    .or_default()
+                    .insert(format!("entity {entity} = {{ scope: Norn::Scope }};"));
+                resources.insert(cedar(name));
+            }
+            let resources = resources.into_iter().collect::<Vec<_>>().join(", ");
+            actions.push(format!("action \"{id}\" appliesTo {{ principal: [Actor], resource: [{resources}], context: {{ scope: Scope }} }};"));
+        }
+        let namespaces = entities.iter().map(|(namespace, declared)| {
+            let declared = declared.iter().cloned().collect::<Vec<_>>().join(" ");
+            format!("namespace {namespace} {{ {declared} }}")
+        });
+        let schema = namespaces
+            .chain(std::iter::once(format!(
+                "namespace Norn {{ entity Actor in [Role] = {{ scope: Scope }}; {} }}",
+                actions.join(" ")
+            )))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let governed: Vec<AccessIr> = access
+            .iter()
+            .map(|policy| AccessIr {
+                rules: policy
+                    .rules
+                    .iter()
+                    .filter(|rule| rule.actions.iter().all(|id| defs.actions.contains_key(id)))
+                    .cloned()
+                    .collect(),
+                ..policy.clone()
+            })
+            .collect();
+        Self::compile(&schema, &governed, &defs.scope)
     }
 
     #[must_use]

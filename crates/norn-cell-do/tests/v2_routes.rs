@@ -51,6 +51,7 @@ fn the_dev_host_serves_issue_preflight_and_commit_and_rechecks_at_commit() {
     let (status, token) = post(&host, &live, "sam", &format!("{ROUTE}/capability"), &body("t1"));
     assert_eq!((status, token["claims"]["decision"].as_str(), token["claims"]["roles"][0].as_str()), (200, Some("allow"), Some("supervisor")), "{token}");
     assert_eq!(post(&host, &live, "sam", &format!("{ROUTE}/preflight"), &body("t1")), (200, serde_json::json!({"ok": true})));
+    assert_eq!(post(&host, &live, "sam", &format!("{ROUTE}/cancel"), &body("t1")).1["refusal"]["code"], "route.not_found");
     let (status, refused) = post(&host, &revoked, "sam", ROUTE, &body("t1"));
     assert_eq!((status, refused["refusal"]["code"].as_str()), (403, Some("authz.denied")), "{refused}");
     let (status, done) = post(&host, &live, "sam", ROUTE, &body("t1"));

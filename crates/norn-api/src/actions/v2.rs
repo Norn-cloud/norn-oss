@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_dalek::SigningKey;
 use http::StatusCode;
-use norn_cell::{SqliteCell, engine::SqlEngine};
+use norn_cell::{InstalledDefinitionSet, SqliteCell, engine::SqlEngine};
 use norn_cell_wasm::{
     ActionMsg, CapabilityToken, Ctx, Definitions, Grant, Policies, Principal, REFUSAL_FORMAT,
     RefusalV2, decide,
 };
+use norn_ir::access::AccessIr;
 use norn_ir::v2::claims::ClaimRef;
 use norn_ir::{RuntimeObject, RuntimeValue};
 use norn_kernel::{CellCommit, CellHost, CommitError, RefusalCategory};
@@ -18,8 +20,66 @@ use sha2::{Digest, Sha256};
 
 use super::MAX_ACTION_BODY_BYTES;
 use crate::host::DevHost;
+use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
+const EXTENSION_KEY: &str = "norn.v2/1.0.0";
+const TOKEN_TTL_MS: u64 = 60_000;
+
+#[derive(Default)]
+pub struct Mount {
+    pinned: Option<Arc<HostedCell>>,
+    derived: Option<(u64, Result<Arc<HostedCell>, String>)>,
+    key: Option<SigningKey>,
+}
+
+impl Mount {
+    pub(crate) fn pin(&mut self, hosted: HostedCell) {
+        self.pinned = Some(Arc::new(hosted));
+    }
+
+    fn key(&mut self) -> Result<SigningKey, String> {
+        if let Some(key) = &self.key {
+            return Ok(key.clone());
+        }
+        let mut seed = zeroize::Zeroizing::new([0_u8; 32]);
+        getrandom::fill(&mut *seed).map_err(|error| error.to_string())?;
+        let key = SigningKey::from_bytes(&seed);
+        self.key = Some(key.clone());
+        Ok(key)
+    }
+}
+
+fn mounted<E: SqlEngine>(host: &DevHost<E>) -> Result<Arc<HostedCell>, String> {
+    let mut mount = host
+        .hosted_v2
+        .lock()
+        .map_err(|_poisoned| "the hosted cell is unavailable".to_owned())?;
+    if let Some(pinned) = &mount.pinned {
+        return Ok(Arc::clone(pinned));
+    }
+    let version = host
+        .active_definitions_version()
+        .map_err(|refusal| refusal.message)?
+        .ok_or_else(|| "no definitions are installed".to_owned())?;
+    if let Some((derived, hosted)) = &mount.derived
+        && *derived == version
+    {
+        return hosted.clone();
+    }
+    let set = host
+        .active_definitions()
+        .map_err(|refusal| refusal.message)?
+        .ok_or_else(|| "no definitions are installed".to_owned())?;
+    let hosted = HostedCell::from_installed(&set, host.scope(), mount.key()?, TOKEN_TTL_MS)
+        .and_then(|hosted| {
+            hosted
+                .map(Arc::new)
+                .ok_or_else(|| "the installed definitions declare no v2 action".to_owned())
+        });
+    mount.derived = Some((set.version, hosted.clone()));
+    hosted
+}
 
 pub fn serve<E: SqlEngine>(
     host: &DevHost<E>,
@@ -36,12 +96,15 @@ pub fn serve<E: SqlEngine>(
         );
         return Some((StatusCode::METHOD_NOT_ALLOWED, json!(refused)));
     }
-    let Some(hosted) = host.hosted_v2() else {
-        return Some(refused(&refusal(
-            "route.v2_not_mounted",
-            RefusalCategory::Visibility,
-            "this host serves no browser local cell",
-        )));
+    let hosted = match mounted(host) {
+        Ok(hosted) => hosted,
+        Err(reason) => {
+            return Some(refused(&refusal(
+                "route.v2_not_mounted",
+                RefusalCategory::Visibility,
+                &format!("this host serves no v2 actions: {reason}"),
+            )));
+        }
     };
     let Some(principal) = actor.and_then(|actor| hosted.principal(host, actor)) else {
         return Some(refused(&refusal(
@@ -104,6 +167,83 @@ impl HostedCell {
             ttl_ms,
             issued: AtomicU64::new(0),
         }
+    }
+
+    pub fn from_installed(
+        set: &InstalledDefinitionSet,
+        scope: &CellScope,
+        key: SigningKey,
+        ttl_ms: u64,
+    ) -> Result<Option<Self>, String> {
+        let envelopes: Vec<Value> =
+            serde_json::from_str(&set.canonical_set).map_err(|error| error.to_string())?;
+        let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut refusals, mut rules, mut namespaces) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+        for envelope in &envelopes {
+            let Some(payload) = envelope.get("payload") else {
+                continue;
+            };
+            if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
+                markings.extend(catalog.iter().cloned());
+            }
+            let Some(extension) = payload
+                .get("extensions")
+                .and_then(|extensions| extensions.get(EXTENSION_KEY))
+            else {
+                continue;
+            };
+            if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
+                let mut policy = payload.clone();
+                if let Some(fields) = policy.as_object_mut() {
+                    fields.remove("extensions");
+                }
+                access.push(
+                    serde_json::from_value::<AccessIr>(policy)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            if let Some(object) = extension.get("object") {
+                definitions.push(json!({ "kind": "object", "payload": object }));
+            }
+            if let Some(action) = extension.get("action") {
+                let id = action.pointer("/contract/actionId").and_then(Value::as_str);
+                namespaces.extend(id.and_then(|id| id.rsplit_once('.')).map(|(ns, _)| ns));
+                declassified(action, &mut rules);
+                definitions.push(json!({ "kind": "action", "payload": action }));
+            }
+            for refusal in extension
+                .get("refusals")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(code) = refusal.get("code").and_then(Value::as_str) {
+                    refusals.insert(code.to_owned(), refusal.clone());
+                }
+            }
+        }
+        if namespaces.is_empty() {
+            return Ok(None);
+        }
+        definitions.extend(
+            refusals
+                .into_values()
+                .map(|refusal| json!({ "kind": "refusal", "payload": refusal })),
+        );
+        let ledger = namespaces.first().filter(|_| namespaces.len() == 1);
+        let wire = json!({
+            "authoring": { "definitions": definitions },
+            "markings": markings,
+            "declassify": { "ledgerCategory": ledger, "rules": rules },
+            "authz": { "key": norn_cell_wasm::hex(key.verifying_key().as_bytes()), "policies": {} },
+            "scope": { "org": scope.org_id, "environment": scope.environment_id },
+            "checkerReceipt": set.receipt_sha256,
+        });
+        let mut defs = Definitions::from_json(&wire.to_string()).map_err(|error| error.0)?;
+        let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
+        defs.authz.policies = policies.hashes();
+        Ok(Some(Self::new(defs, policies, key, ttl_ms)))
     }
 
     fn principal<E: SqlEngine>(&self, host: &DevHost<E>, actor: &str) -> Option<Principal> {
@@ -355,4 +495,19 @@ fn internal() -> Box<RefusalV2> {
         RefusalCategory::Internal,
         "the cell could not decide this request",
     )
+}
+
+fn declassified(value: &Value, rules: &mut BTreeMap<String, Vec<String>>) {
+    match value {
+        Value::Object(fields) => {
+            if fields.get("kind").and_then(Value::as_str) == Some("declassify")
+                && let Some(rule) = fields.get("rule").and_then(Value::as_str)
+            {
+                rules.insert(rule.to_owned(), Vec::new());
+            }
+            fields.values().for_each(|field| declassified(field, rules));
+        }
+        Value::Array(items) => items.iter().for_each(|item| declassified(item, rules)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
 }
