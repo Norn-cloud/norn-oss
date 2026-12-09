@@ -295,7 +295,10 @@ impl Clauses {
             decl.shape.contains_key("transfer") && !moved.contains(decl.ledger.as_str())
         });
         if let Some(decl) = unmoved {
-            return Err(unwired(&format!("{} moves no declared transfer", decl.ledger)));
+            return Err(unwired(&format!(
+                "{} moves no declared transfer",
+                decl.ledger
+            )));
         }
         let mut transfers = Vec::new();
         for decl in &self.quantity_effects {
@@ -830,7 +833,7 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn intervals_amounts_dates_clauses_and_spoofs_fail_closed() {
-        let row = |text: &str| { let RuntimeValue::Object(row) = RuntimeValue::from_json_text(text).unwrap() else { panic!() }; row };
+        use super::clauses as c; type Holds = fn(&str) -> bool; let row = |text: &str| { let RuntimeValue::Object(row) = RuntimeValue::from_json_text(text).unwrap() else { panic!() }; row };
         let spans = [(r#"{"s":"2026-01-01","e":"2026-02-01"}"#, r#"{"s":"2026-02-01"}"#, false), (r#"{"s":1,"e":5}"#, r#"{"s":4}"#, true),
             (r#"{"s":"2026-01-01","e":"2026-03-01"}"#, r#"{"s":"2026-02-01","e":"2026-02-02"}"#, true), (r#"{"s":1,"e":2}"#, r#"{"s":"x","e":"y"}"#, true)];
         for (a, b, want) in spans { let (a, b) = (row(a), row(b)); assert_eq!(overlaps(interval(&a, "s", "e").unwrap(), interval(&b, "s", "e").unwrap()), want, "{a:?} {b:?}"); }
@@ -846,13 +849,13 @@ mod tests {
             let refused = serde_json::from_str::<Clauses>(decl).ok().map(|clauses| clauses.admit::<()>(&norn_core::CoreEnv::default()).is_err());
             assert_eq!(refused, decodes.then_some(true), "{decl}");
         }
-        use super::clauses as c; let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4)));
+        let (rule, digest) = (r#"{"ruleId":"r","ruleVersion":"3","params":{},"output":{"kind":"bool"}}"#, format!("sha256:{}", "0123456789abcdef".repeat(4)));
         for (text, want) in [("PT24H", Some(86_400_000)), ("P1W2D", Some(777_600_000)), ("P1DT1M1S", Some(86_461_000)), ("PT90S", Some(90_000)), ("P1Y", None), ("P1M", None), ("PT", None), ("P1DT", None), ("P", None), ("PT1.5S", None), ("PT1M1H", None), ("24H", None), ("PTH", None), ("P1D1W", None)] { assert_eq!(c::duration_millis(text), want, "{text}"); }
         for (before, moved, after, sign, want) in [((10_000, 2), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (12_550, 2), 1, Some(true)), ((100, 0), (2_550, 2), (7_450, 2), -1, Some(true)), ((10_000, 2), (2_550, 2), (7_451, 2), -1, Some(false)), ((i128::MAX, 0), (1, 0), (0, 0), 1, None)] { assert_eq!(c::conserved(before, moved, after, sign), want, "{before:?} {moved:?} {after:?}"); }
         assert_eq!(serde_json::from_str::<c::Transfer>(&format!(r#"{{"ledger":"l","from":"a","to":"b","property":"p","amount":{rule}}}"#)).unwrap().sides(), [(&"a".to_owned(), &"p".to_owned()), (&"b".to_owned(), &"p".to_owned())]);
         let receipt = |reference: &str, digest: &str| serde_json::from_str::<c::Receipt>(&format!(r#"{{"binding":"o","referenceField":"{reference}","manifestDigest":"{digest}","digestProperty":"d","resultBindings":{{"total":"amount"}}}}"#)).unwrap().acceptance::<()>().map(|accepted| accepted.result_bindings.len()).ok();
         assert_eq!([receipt("ref", &digest), receipt("ref", "sha256:x"), receipt("__norn_now", &digest)], [Some(1), None, None]);
-        let shapes: [(&str, fn(&str) -> bool); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())];
+        let shapes: [(&str, Holds); 5] = [(r#"{"connector":"e","operation":"create","doctype":"D","fields":{"o":"ids.o"}}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_ok()), (r#"{"connector":"e","operation":"create","doctype":"D","extra":1}"#, |t| serde_json::from_str::<c::ActionCommand>(t).is_err()), (r#"{"id":"t","after":"PT24H","action":"a.b"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_ok()), (r#"{"id":"t","after":"PT1H"}"#, |t| serde_json::from_str::<c::ActionTimer>(t).is_err()), (r#"{"binding":"i","collection":"l","childType":"b.L","input":"l"}"#, |t| serde_json::from_str::<c::OwnedRows>(t).is_ok())];
         for (text, holds) in shapes { assert!(holds(text), "{text}"); }
         for (text, want) in [("PT-5H+3M", None), ("PT1H2M3.5S", Some(3_723_500_000_000)), ("-PT1S", Some(-1_000_000_000))] { assert_eq!(super::super::values::parse_duration_nanos(text), want, "{text}"); }
         for (decl, clocked) in [(r#"{"systemParams":{"__norn_today":{}}}"#, true), (r#"{"lets":[{"op":{"kind":"read-setting","key":"k"}}]}"#, true), (r#"{"systemParams":{"__norn_actor_id":{}}}"#, false)] { assert_eq!(super::super::super::post_slice::v2_reads_clock(&serde_json::from_str(decl).unwrap()), clocked); }

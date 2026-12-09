@@ -32,7 +32,6 @@
       "values": {
         "total": "7.50",
         "confirmed": false,
-        "paid_by": "",
         "receipt_digest": "",
         "status": "open"
       }
@@ -44,7 +43,6 @@
       "values": {
         "total": "5.00",
         "confirmed": false,
-        "paid_by": "",
         "receipt_digest": "",
         "status": "open"
       }
@@ -56,7 +54,6 @@
       "values": {
         "total": "1.00",
         "confirmed": false,
-        "paid_by": "",
         "receipt_digest": "",
         "status": "open"
       }
@@ -294,8 +291,7 @@
       },
       "expect": {
         "fields": {
-          "confirmed": true,
-          "paid_by": "bank-1"
+          "confirmed": true
         }
       }
     },

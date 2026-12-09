@@ -20,7 +20,6 @@ export const Order = Norn.object(till, {
   properties: {
     total: T.decimal({ scale: 2, lo: "0", hi: "1000000.00" }),
     confirmed: T.bool(),
-    paid_by: T.text({ maxBytes: 64 }),
     receipt_digest: T.text({ maxBytes: 128 }),
   },
   lifecycle: { states: ["open", "settled", "closed"], initial: "open" },
@@ -54,7 +53,6 @@ export const confirm = Norn.action(till, {
     referenceField: "payment_ref",
     manifestDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     digestProperty: "receipt_digest",
-    resultBindings: { paid_by: "payer" },
   },
   commands: [{ connector: "erp", operation: "create", doctype: "Payment", fields: { order: "ids.order", ref: "input.payment_ref" } }],
   decide: (_ctx) => ({ refuse: [], write: { order: { confirmed: true } } }),

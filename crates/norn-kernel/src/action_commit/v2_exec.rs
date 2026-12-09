@@ -359,7 +359,11 @@ where
     }
     if let Some(receipt) = &accepted {
         let row = changed.entry(receipt.binding.clone()).or_default();
-        if receipt.values.keys().any(|property| row.contains_key(property)) {
+        if receipt
+            .values
+            .keys()
+            .any(|property| row.contains_key(property))
+        {
             return Err(unwired("a receipt property is also written by the action"));
         }
         row.extend(receipt.values.clone());

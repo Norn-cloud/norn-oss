@@ -36,7 +36,7 @@ use crate::result_reconciliation::Acceptance;
 use super::super::super::receipt::resolve_receipt_effect;
 use super::super::rules::{Rule, View, admit};
 use super::super::values::{core, present};
-use super::super::{ActionCall, Bound, BindingMode, Refused, invalid, typed, unwired};
+use super::super::{ActionCall, BindingMode, Bound, Refused, invalid, typed, unwired};
 use super::{SYSTEM_PREFIX, SystemDecl, binding};
 
 const COMMAND_TYPE: &str = "norn.connector.command/v1";
