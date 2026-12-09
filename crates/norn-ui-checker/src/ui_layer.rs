@@ -530,63 +530,21 @@ pub(crate) fn host_route(operation_id: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    fn reaches(schemas: &Value, name: &str, seen: &mut BTreeSet<String>) -> bool {
-        if !seen.insert(name.to_owned()) {
-            return false;
-        }
-        matches!(name, "ActionReceipt" | "PendingAction")
-            || refs(&schemas[name])
-                .iter()
-                .any(|next| reaches(schemas, next, seen))
-    }
-
-    fn refs(value: &Value) -> Vec<String> {
-        match value {
-            Value::Object(map) => map
-                .iter()
-                .flat_map(|(key, value)| match (key.as_str(), value) {
-                    ("$ref", Value::String(target)) => target
-                        .strip_prefix("#/components/schemas/")
-                        .map(str::to_owned)
-                        .into_iter()
-                        .collect(),
-                    _ => refs(value),
-                })
-                .collect(),
-            Value::Array(items) => items.iter().flat_map(refs).collect(),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
-        }
-    }
-
     #[test]
+    #[rustfmt::skip]
     fn host_routes_are_every_openapi_commit_and_cell_read_route() {
-        let document: Value =
-            serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json"))
-                .expect("openapi");
-        let schemas = &document["components"]["schemas"];
+        let document: Value = serde_json::from_str(include_str!("../../../sdks/openapi/norn-api.openapi.json")).expect("openapi");
         let mut found = BTreeSet::new();
         for (path, operations) in document["paths"].as_object().expect("paths") {
-            let read = path.split('/').any(|segment| segment == "objects");
             for operation in operations.as_object().expect("operations").values() {
-                let Some(responses) = operation["responses"].as_object() else {
-                    continue;
-                };
-                let commits = path == "/v1/mcp"
-                    || responses
-                        .iter()
-                        .filter(|(status, _)| status.starts_with('2'))
-                        .flat_map(|(_, response)| refs(response))
-                        .any(|name| reaches(schemas, &name, &mut BTreeSet::new()));
-                if commits || read {
+                let responses = operation["responses"].as_object().into_iter().flatten();
+                let commits = responses.filter(|(status, _)| status.starts_with('2')).map(|(_, body)| body.to_string()).any(|body| ["ActionReceipt", "PendingAction"].iter().any(|name| body.contains(&format!("/schemas/{name}\""))));
+                if commits || path == "/v1/mcp" || path.split('/').any(|segment| segment == "objects") {
                     found.insert(operation["operationId"].as_str().expect("id").to_owned());
                 }
             }
         }
-        let expected: BTreeSet<String> = ACTION_OPERATIONS
-            .iter()
-            .chain(&CELL_READ_OPERATIONS)
-            .map(|id| (*id).to_owned())
-            .collect();
+        let expected: BTreeSet<String> = ACTION_OPERATIONS.iter().chain(&CELL_READ_OPERATIONS).map(|id| (*id).to_owned()).collect();
         assert_eq!(found, expected);
     }
 }

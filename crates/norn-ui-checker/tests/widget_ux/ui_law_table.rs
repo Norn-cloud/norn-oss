@@ -1,92 +1,33 @@
 use super::{
     WIDGET_ID, action_artifact, approve_machine, customer_entity, findings_with_support,
-    machine_widget, order_entity, patches, ui_sdk_laws::handled, widget_findings,
+    machine_widget, order_entity, patches, ui_sdk_laws::handled,
 };
 use crate::{JsonAt, TestMust};
 use norn_checker::Diagnostic;
 use serde_json::{Value, json};
 
 const SECTION: &str = r#"{"kind":"section","section":{"sectionId":"well","kind":"section","label":{"en":"Well"},"fields":[],"order":2}}"#;
-const DENY: &str =
-    r#" ; /payload/ux/forms/0/submit/handlers = [{"kind":"error_banner","codes":["denied"]}]"#;
 const REFUSED: &str = r#"/payload/ux/pages/0/machine/transitions/3/target = "browsing""#;
-const STATES: &str =
-    r#"/payload/ux/pages/0/root/children/0/component/states = ["loading","empty","unavailable"]"#;
 
-fn page(edits: &str) -> Vec<Diagnostic> {
-    let mut doc = machine_widget(approve_machine());
-    patches(&mut doc, edits);
-    widget_findings(doc)
-}
+#[rustfmt::skip]
+fn page(edits: &str) -> Vec<Diagnostic> { coded(edits, &[]) }
+#[rustfmt::skip]
+fn coded(edits: &str, codes: &[&str]) -> Vec<Diagnostic> { let mut doc = machine_widget(approve_machine()); patches(&mut doc, edits); supported(doc, order_entity(), codes) }
 
-fn awaits(operation: &str) -> Vec<Diagnostic> {
-    page(&format!(
-        r#"/payload/ux/pages/0/machine/states/1/awaits = {{"kind":"operation","operationId":"{operation}"}}"#
-    ))
-}
-
-fn subscribes(bindings: &[&str]) -> String {
-    bindings.iter().fold(String::new(), |edits, binding| {
-        edits + &format!(r#" ; /payload/ux/pages/0/machine/events/- = {{"eventId":"live-{binding}","source":{{"kind":"subscription","bindingId":"{binding}"}}}}"#)
-    })
-}
-
-fn elsewhere(page_index: usize) -> String {
-    format!(
-        r#"{REFUSED} ; /payload/ux/actionPlacements/- = {{"placementId":"approve-banner","bindingId":"approve","label":{{"en":"Approve"}},"location":"toolbar","order":2,"selectionInputMapping":{{}},"confirmation":{{"severity":"safe","strength":"none"}},"handlers":[{{"kind":"error_banner","codes":["denied"]}}]}} ; /payload/ux/pages/{page_index}/root/children/- = {{"nodeId":"approve-banner-node","component":{{"kind":"action","placementId":"approve-banner"}},"children":[]}}"#
-    )
-}
-
+#[rustfmt::skip]
 fn supported(widget: Value, order: Value, codes: &[&str]) -> Vec<Diagnostic> {
     let mut action = action_artifact();
-    action.at_mut("payload").set(
-        "uiEffects",
-        json!({"effectsVersion": "0.1", "errorCodes": codes}),
-    );
-    findings_with_support(widget, vec![order, customer_entity(), action], &[])
-        .into_iter()
-        .filter(|f| f.artifact_id.as_deref() == Some(WIDGET_ID))
-        .collect()
+    if !codes.is_empty() { action.at_mut("payload").set("uiEffects", json!({"effectsVersion": "0.1", "errorCodes": codes})); }
+    findings_with_support(widget, vec![order, customer_entity(), action], &[]).into_iter().filter(|f| f.artifact_id.as_deref() == Some(WIDGET_ID)).collect()
 }
 
-fn coded(edits: &str) -> Vec<Diagnostic> {
-    let mut doc = machine_widget(approve_machine());
-    patches(&mut doc, edits);
-    supported(doc, order_entity(), &["denied"])
-}
-
+#[rustfmt::skip]
 fn wide(count: usize) -> Vec<Diagnostic> {
-    let mut order = order_entity();
-    let mut doc = machine_widget(approve_machine());
-    let names: Vec<String> = (0..count).map(|i| format!("wide_{i:04}")).collect();
-    order
-        .at_mut("payload")
-        .at_mut("objectType")
-        .at_mut("properties")
-        .as_array_mut()
-        .req("properties")
-        .extend(
-            names
-                .iter()
-                .map(|id| json!({"id": id, "type": {"kind": "text"}})),
-        );
-    doc.pointer_mut("/payload/ux/pages/0/root/children/0/component/fields")
-        .req("list fields")
-        .as_array_mut()
-        .req("fields")
-        .extend(
-            names
-                .iter()
-                .map(|id| json!({"bindingId": "orders", "propertyId": id})),
-        );
-    doc.pointer_mut("/payload/ux/fields")
-        .req("field presentations")
-        .as_array_mut()
-        .req("fields")
-        .extend((0..count).map(|i| {
-            json!({"control": "text", "fieldId": format!("wide-{i:04}"), "label": {"en": format!("Wide {i}")},
-                "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": format!("wide_{i:04}")}}})
-        }));
+    let (mut order, mut doc) = (order_entity(), machine_widget(approve_machine()));
+    let ids: Vec<String> = (0..count).map(|i| format!("wide_{i:04}")).collect();
+    order.at_mut("payload").at_mut("objectType").at_mut("properties").as_array_mut().req("properties").extend(ids.iter().map(|id| json!({"id": id, "type": {"kind": "text"}})));
+    doc.pointer_mut("/payload/ux/pages/0/root/children/0/component/fields").and_then(Value::as_array_mut).req("fields").extend(ids.iter().map(|id| json!({"bindingId": "orders", "propertyId": id})));
+    doc.pointer_mut("/payload/ux/fields").and_then(Value::as_array_mut).req("fields").extend(ids.iter().enumerate().map(|(i, id)| json!({"control": "text", "fieldId": format!("wide-{i:04}"), "label": {"en": format!("Wide {i}")}, "target": {"kind": "property", "property": {"bindingId": "orders", "propertyId": id}}})));
     let found = supported(doc, order, &[]);
     assert!(found.is_empty(), "{found:#?}");
     found
@@ -98,6 +39,9 @@ fn each_ui_law_refuses_its_witness_and_admits_the_clean_page() {
     let well = |inner: &str| format!(r#"/payload/ux/pages/0/root/children/- = {{"nodeId":"well","component":{SECTION},"children":[{inner}]}}"#);
     let inner = format!(r#"{{"nodeId":"inner","component":{SECTION},"children":[]}}"#);
     let entry = r#"/payload/ux/catalog = [{"entryId":"money","label":{"en":"Money"},"trust":"contract_checked","renders":"number"DENSITY}]"#;
+    let awaits = |operation: &str| page(&format!(r#"/payload/ux/pages/0/machine/states/1/awaits = {{"kind":"operation","operationId":"{operation}"}}"#));
+    let subscribes = |bindings: &[&str]| bindings.iter().fold(String::new(), |edits, binding| edits + &format!(r#" ; /payload/ux/pages/0/machine/events/- = {{"eventId":"live-{binding}","source":{{"kind":"subscription","bindingId":"{binding}"}}}}"#));
+    let elsewhere = |page_index: usize| format!(r#"{REFUSED} ; /payload/ux/actionPlacements/- = {{"placementId":"approve-banner","bindingId":"approve","label":{{"en":"Approve"}},"location":"toolbar","order":2,"selectionInputMapping":{{}},"confirmation":{{"severity":"safe","strength":"none"}},"handlers":[{{"kind":"error_banner","codes":["denied"]}}]}} ; /payload/ux/pages/{page_index}/root/children/- = {{"nodeId":"approve-banner-node","component":{{"kind":"action","placementId":"approve-banner"}},"children":[]}}"#);
     let banner = |codes: &str| format!(r#"{REFUSED} ; /payload/ux/forms/0/submit/handlers = [{{"kind":"error_banner","codes":{codes}}}]"#);
     for (code, found, refused) in [
         ("ui.ifc.unmasked_secret", handled(json!(["exact"]), json!([])), true),
@@ -109,11 +53,11 @@ fn each_ui_law_refuses_its_witness_and_admits_the_clean_page() {
         ("ui.action.unwired", page(r#"/payload/ux/actionPlacements/0/bindingId = "gone""#), true),
         ("ui.action.unwired", page(""), false),
         ("ui.action.missing_refusal_surface", page(REFUSED), true),
-        ("ui.action.missing_refusal_surface", page(&format!("{REFUSED}{DENY}")), false),
-        ("ui.action.missing_refusal_surface", coded(&elsewhere(1)), true),
-        ("ui.action.missing_refusal_surface", coded(&elsewhere(0)), false),
-        ("ui.action.missing_refusal_surface", coded(&banner(r#"["other"]"#)), true),
-        ("ui.action.missing_refusal_surface", coded(&banner(r#"["denied"]"#)), false),
+        ("ui.action.missing_refusal_surface", page(&banner(r#"["denied"]"#)), false),
+        ("ui.action.missing_refusal_surface", coded(&elsewhere(1), &["denied"]), true),
+        ("ui.action.missing_refusal_surface", coded(&elsewhere(0), &["denied"]), false),
+        ("ui.action.missing_refusal_surface", coded(&banner(r#"["other"]"#), &["denied"]), true),
+        ("ui.action.missing_refusal_surface", coded(&banner(r#"["denied"]"#), &["denied"]), false),
         ("ui.claim.unconfirmed_consume", page(r#"/payload/ux/forms/0/submit/confirmation = {"severity":"irreversible","strength":"click"}"#), true),
         ("ui.claim.unconfirmed_consume", page(""), false),
         ("ui.copy.no_raw_ids", page(r#"/payload/ux/fields/1/label = {"en":"order_status"}"#), true),
@@ -124,7 +68,7 @@ fn each_ui_law_refuses_its_witness_and_admits_the_clean_page() {
         ("ui.chrome.nested_cards", page(&well(&inner)), true),
         ("ui.chrome.nested_cards", page(&well("")), false),
         ("ui.empty.missing_state", page(&subscribes(&["orders"])), true),
-        ("ui.empty.missing_state", page(&format!("{STATES}{}", subscribes(&["orders", "customer-detail"]))), false),
+        ("ui.empty.missing_state", page(&format!(r#"/payload/ux/pages/0/root/children/0/component/states = ["loading","empty","unavailable"]{}"#, subscribes(&["orders", "customer-detail"]))), false),
         ("ui.empty.missing_state", page(&subscribes(&["customer-detail"])), false),
         ("ui.tier.custom_contract", page(&entry.replace("DENSITY", "")), true),
         ("ui.tier.custom_contract", page(&entry.replace("DENSITY", r#","density":"scan""#)), false),

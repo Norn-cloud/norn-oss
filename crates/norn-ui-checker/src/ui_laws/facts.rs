@@ -11,11 +11,23 @@ use norn_ir::widget_ux::{
 use super::LawFacts;
 use crate::ui_layer::host_route;
 
-const LIST_STATES: [(WidgetListState, &str); 3] = [
-    (WidgetListState::Loading, "loading"),
-    (WidgetListState::Empty, "empty"),
-    (WidgetListState::Unavailable, "unavailable"),
+const LIST_STATES: [WidgetListState; 3] = [
+    WidgetListState::Loading,
+    WidgetListState::Empty,
+    WidgetListState::Unavailable,
 ];
+
+const fn list_state(state: WidgetListState) -> &'static str {
+    match state {
+        WidgetListState::Loading => "loading",
+        WidgetListState::Empty => "empty",
+        WidgetListState::Unavailable => "unavailable",
+    }
+}
+
+fn shows_failure(states: &[WidgetOutcomeState]) -> bool {
+    states.contains(&WidgetOutcomeState::Failure)
+}
 
 const TOO_WEAK: [(&str, &str); 4] = [
     ("none", "confirm"),
@@ -28,8 +40,8 @@ pub(super) fn collect(ux: &WidgetUx, facts: &mut LawFacts) {
     for (weak, severity) in TOO_WEAK {
         facts.add("too_weak", [weak, severity]);
     }
-    for (_, state) in LIST_STATES {
-        facts.add("list_state_kind", [state]);
+    for state in LIST_STATES {
+        facts.add("list_state_kind", [list_state(state)]);
     }
     let records = bindings(ux, facts);
     for (index, page) in ux.pages.iter().enumerate() {
@@ -257,10 +269,9 @@ impl<'a> Walk<'a> {
         let site = format!("{pointer}/component/dataBindingId");
         self.facts
             .add("list_view", [self.page, binding, site.as_str()]);
-        for (state, name) in LIST_STATES {
-            if states.contains(&state) {
-                self.facts.add("list_state", [site.as_str(), name]);
-            }
+        for state in states {
+            self.facts
+                .add("list_state", [site.as_str(), list_state(*state)]);
         }
     }
 
@@ -301,9 +312,7 @@ impl<'a> Walk<'a> {
                         self.facts.add("surface", [page, binding, code.as_str()]);
                     }
                 }
-                WidgetEffectHandler::OutcomeSurface { states, .. }
-                    if states.contains(&WidgetOutcomeState::Failure) =>
-                {
+                WidgetEffectHandler::OutcomeSurface { states, .. } if shows_failure(states) => {
                     self.facts.add("surface_any", [page, binding]);
                     self.facts.add("surface_all", [page, binding]);
                 }
