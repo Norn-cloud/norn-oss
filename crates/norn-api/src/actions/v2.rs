@@ -100,11 +100,7 @@ impl HostedCell {
         let decided = self.decide(cell, caller, msg);
         let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
         else {
-            return Err(decided
-                .preflight
-                .refusal
-                .map(Box::new)
-                .unwrap_or_else(internal));
+            return Err(decided.preflight.refusal.map_or_else(internal, Box::new));
         };
         let writes = CellCommit {
             writes: commit.writes,
