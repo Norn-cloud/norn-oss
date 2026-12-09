@@ -22,7 +22,7 @@ const DECLASSIFY: &str = "ifc.declassify";
 
 #[allow(clippy::expect_used, reason = "the fixture JSON is static")]
 #[rustfmt::skip]
-fn definitions(key: &SigningKey) -> (String, Policies) {
+fn fixture(key: &SigningKey) -> (String, Policies) {
     let cedar = r#"namespace treasury { entity CashShift = { scope: Norn::Scope }; }
 namespace Norn {
   entity Actor in [Role] = { scope: Scope };
@@ -43,7 +43,7 @@ namespace Norn {
 }
 
 #[rustfmt::skip]
-fn cell() -> Result<Cell, Box<dyn std::error::Error>> {
+fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let (text, money) = (json!({"kind": "text"}), json!({"kind": "decimal", "scale": 2}));
     let prop = |id: &str, ty: &Value, marked: bool| json!({"id": id, "type": ty, "constraints": {"nullable": true}, "markings": if marked { vec![BLIND] } else { vec![] }});
     let types = [
@@ -96,9 +96,9 @@ fn keys() -> Vec<FactKey> {
 #[test]
 #[rustfmt::skip]
 fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Result<(), Box<dyn std::error::Error>> {
-    let (key, mut cell, consumed) = (SigningKey::from_bytes(&[7; 32]), cell()?, BTreeSet::new());
-    let (definitions, policies) = definitions(&key);
-    let (defs, hosted) = (Definitions::from_json(&definitions)?, HostedCell::new(Definitions::from_json(&definitions)?, definitions(&key).1, key.clone(), 10));
+    let (key, mut cell, consumed) = (SigningKey::from_bytes(&[7; 32]), seeded()?, BTreeSet::new());
+    let (definitions, policies) = fixture(&key);
+    let (defs, hosted) = (Definitions::from_json(&definitions)?, HostedCell::new(Definitions::from_json(&definitions)?, fixture(&key).1, key.clone(), 10));
     let (supervisor, revoked, mut cases) = (principal("sam", &["supervisor"], true), principal("sam", &[], true), Vec::new());
     let at = |who: &Principal, now_ms: u64| Caller { principal: who.clone(), consumed: BTreeSet::new(), now_ms };
     let issue = |who: &Principal, action: &str, now_ms: u64| hosted.capability(&at(who, now_ms), &msg(action, "t1")).map_err(|r| r.code);
@@ -146,7 +146,7 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     }
     let (Some(dir), Some(pkg)) = (std::env::var_os("NORN_CELL_WASM_PARITY_OUT"), std::env::var_os("NORN_CELL_WASM_DEMO")) else { return Ok(()) };
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join("cases.json"), json!({"definitions": definitions, "cases": cases}).to_string()))?;
-    let (mut served, demo) = (cell()?, "../../crates/norn-cell-wasm/tests/parity/demo.ts");
+    let (mut served, demo) = (seeded()?, "../../crates/norn-cell-wasm/tests/parity/demo.ts");
     let mut child = Command::new("bun").current_dir("../../tools/norn-ts").arg(demo).arg(pkg).arg(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let (mut to_demo, from_demo) = (child.stdin.take().ok_or("stdin")?, BufReader::new(child.stdout.take().ok_or("stdout")?));
     for line in from_demo.lines().map_while(Result::ok) {
