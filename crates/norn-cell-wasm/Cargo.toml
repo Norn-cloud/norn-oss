@@ -10,6 +10,9 @@ autotests = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+conformance = []
+
 [dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
 norn-checker = { path = "../norn-checker" }

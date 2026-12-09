@@ -107,8 +107,8 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         cases.push(json!({"name": name, "snapshot": snapshot, "msg": msg(action, turn), "token": token, "preflight": preflight}));
         Ok(preflight)
     };
-    let mut both = |cell: &Cell, who: &Principal, action: &str, turn: &str| -> Result<norn_cell_wasm::Decided, Box<dyn std::error::Error>> {
-        let preflight = local(&mut cases, cell, who, action, turn, Some(issue(who, action, 60_000)?))?;
+    let both = |cases: &mut Vec<Value>, cell: &Cell, who: &Principal, action: &str, turn: &str| -> Result<norn_cell_wasm::Decided, Box<dyn std::error::Error>> {
+        let preflight = local(cases, cell, who, action, turn, Some(issue(who, action, 60_000)?))?;
         let server = decide(&Ctx { defs: &defs, host: cell, principal: who, consumed: &consumed, now_ms: 10, authz: &policies }, &msg(action, turn));
         assert_eq!(preflight, server.preflight, "{action}/{turn}: local and server preflights differ");
         Ok(server)
@@ -120,13 +120,16 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
         (principal("ivy", &[], true), "start_count", "authz.denied", None),
     ];
     for (who, action, code, masked) in &table {
-        let refused = both(&cell, who, action, "t1")?.preflight;
+        let refused = both(&mut cases, &cell, who, action, "t1")?.preflight;
         let refusal = refused.refusal.ok_or("refused")?;
         assert_eq!((refused.can_run, refusal.format.as_str(), refusal.code.as_str()), (false, "norn/refusal@2", *code), "{refusal:?}");
         assert_eq!(refused.reveal_prompt.map(|p| p.pointer), masked.map(str::to_owned));
         assert_ne!(refusal.explanation, "");
     }
-    let admitted = both(&cell, &supervisor, "start_count", "t1")?;
+    let stale = local(&mut cases, &cell, &supervisor, "start_count", "t1", Some(issue(&supervisor, "start_count", 5)?))?;
+    let revoked = decide(&Ctx { defs: &defs, host: &cell, principal: &principal("sam", &[], true), consumed: &consumed, now_ms: 20, authz: &policies }, &msg("start_count", "t1"));
+    assert_eq!((stale.can_run, revoked.preflight.refusal.map(|r| r.code), revoked.commit.is_none()), (true, Some("authz.denied".to_owned()), true));
+    let admitted = both(&mut cases, &cell, &supervisor, "start_count", "t1")?;
     let preview = admitted.preflight.optimistic_preview.clone().ok_or("preview")?;
     let commit = admitted.commit.ok_or("commit")?;
     let receipt = cell.commit_v2(CellCommit { writes: commit.writes, ..CellCommit::empty() }, &commit.admitted)?;
@@ -134,9 +137,9 @@ fn local_preflight_equals_the_server_and_its_preview_equals_the_commit() -> Resu
     let output = json!({"shift": {"status": stored.get("status")}});
     assert_eq!(output, serde_json::to_value(&preview.output)?);
     assert_eq!(preview.changes.iter().map(|c| (c.property.as_str(), &c.after)).collect::<Vec<_>>(), [("status", &RuntimeValue::String("counting".into()))]);
-    let replay = both(&cell, &supervisor, "start_count", "t1")?.preflight.refusal.ok_or("replayed")?;
+    let replay = both(&mut cases, &cell, &supervisor, "start_count", "t1")?.preflight.refusal.ok_or("replayed")?;
     assert_eq!(replay.code, "commit.v2.replayed");
-    let refused = both(&cell, &supervisor, "start_count", "t2")?.preflight.refusal.ok_or("not open")?;
+    let refused = both(&mut cases, &cell, &supervisor, "start_count", "t2")?.preflight.refusal.ok_or("not open")?;
     let fix = (refused.code.as_str(), refused.reason.as_ref().map(|r| r.law.as_str()), refused.explanation.as_str());
     assert_eq!(fix, ("treasury.shift_not_open", Some("treasury.start_count.refuse.shift_not_open"), "shift.status must be open."));
     let mut bad = issue(&supervisor, "start_count", 60_000)?;

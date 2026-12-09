@@ -3,20 +3,29 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-const [pkgDir, nativeDir] = process.argv.slice(2);
-if (!pkgDir || !nativeDir) {
-  console.error("usage: node parity.mjs <cell-pkg-dir> <native-out-dir>");
+const [pkgDir, nativeDir, conformanceDir] = process.argv.slice(2);
+if (!pkgDir || !nativeDir || !conformanceDir) {
+  console.error("usage: node parity.mjs <cell-pkg-dir> <native-out-dir> <cell-conformance-pkg-dir>");
   process.exit(2);
 }
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const cell = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).href);
-cell.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) });
+const load = async (dir) => {
+  const pkg = await import(`${pathToFileURL(resolve(dir, "norn_cell_wasm.js")).href}?${dir}`);
+  pkg.initSync({ module: readFileSync(resolve(dir, "norn_cell_wasm_bg.wasm")) });
+  return pkg;
+};
+const cell = await load(pkgDir);
+const tested = await load(conformanceDir);
+if ("conformance" in cell) {
+  console.error("cell parity: the shipped package exports conformance");
+  process.exit(1);
+}
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 const differ = [];
 const manifest = readFileSync(resolve(repoRoot, "fixtures/v2_conformance/manifest.json"), "utf8");
 const native = read(resolve(nativeDir, "conformance.json"));
-const wasm = JSON.parse(cell.conformance(manifest));
+const wasm = JSON.parse(tested.conformance(manifest));
 let rows = 0;
 for (const section of ["parity", "unsupported"]) {
   if (native[section].length !== wasm[section].length) differ.push({ section, native: native[section].length, wasm: wasm[section].length });

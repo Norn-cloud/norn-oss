@@ -69,6 +69,20 @@ tasks:
       mutex: wasm-cargo
       priority: high
       runFromWorkspaceRoot: true
+  cell-conformance:
+    command: "bash scripts/ci/wasm-build.sh cell-conformance"
+    inputs:
+      - "group://wasm-shared"
+      - "group://crates-wasm-pkg"
+      - "/scripts/ci/wasm-build.sh"
+    deps:
+      - "rust:refresh"
+      - "~:cell"
+    outputs:
+      - "/target/moon/wasm/cell-conformance/**/*"
+    options:
+      mutex: wasm-cargo
+      runFromWorkspaceRoot: true
   parity:
     command: "bash scripts/ci/wasm-parity.sh"
     inputs:
@@ -86,5 +100,6 @@ tasks:
       - "~:checker"
       - "~:engine"
       - "~:cell"
+      - "~:cell-conformance"
     options:
       runFromWorkspaceRoot: true

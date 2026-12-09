@@ -38,6 +38,7 @@ pub fn explain(refusal_json: &str) -> Result<String, JsError> {
     crate::explain_json(refusal_json).map_err(JsError::from)
 }
 
+#[cfg(feature = "conformance")]
 #[wasm_bindgen]
 pub fn conformance(manifest_json: &str) -> Result<String, JsError> {
     crate::conformance_json(manifest_json).map_err(JsError::from)

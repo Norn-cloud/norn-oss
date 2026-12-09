@@ -11,6 +11,12 @@ if [[ "${NORN_WASM_TARGET:-checker}" == "cell" ]]; then
   description="Norn browser local cell: the v2 preflight over a pinned snapshot; it never issues a receipt"
   stamp_name=cell-clean
   out="${1:-${target_dir}/norn-cell-wasm/pkg}"
+elif [[ "${NORN_WASM_TARGET:-checker}" == "cell-conformance" ]]; then
+  crate=norn-cell-wasm lib=norn_cell_wasm
+  name="norn_cell_wasm" package="@norn/cell-wasm-conformance" features=(--features conformance)
+  description="Test-only build of the Norn browser local cell with the conformance export for the native/WASM parity run"
+  stamp_name=cell-conformance-clean
+  out="${1:-${target_dir}/norn-cell-wasm/conformance}"
 elif [[ "${engine}" == "1" ]]; then
   name="norn_engine_wasm" package="@norn/checker-engine" features=(--no-default-features)
   description="The ZEN engine alone: the checker ABI evaluateExpression, the same function as @norn/checker-wasm"
