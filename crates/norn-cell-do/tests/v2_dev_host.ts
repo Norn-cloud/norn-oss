@@ -18,10 +18,15 @@ const wasm = await import(pathToFileURL(resolve(pkgDir, "norn_cell_wasm.js")).hr
 wasm.initSync({ module: readFileSync(resolve(pkgDir, "norn_cell_wasm_bg.wasm")) })
 const fixture = readFileSync(resolve(import.meta.dir, "../../../fixtures/authoring_v2/treasury/treasury.ts"), "utf8")
 const seeds = `
+export const Float = Norn.object(treasury, {
+  name: "Float",
+  implements: ["finance.CashContainer"],
+  properties: { expected_balance: marking("treasury.blind_count", T.decimal({ scale: 2, lo: "0", hi: "1000000.00" })), currency: T.enum(["EGP", "USD"]) },
+})
 export const openDrawer = Norn.action(treasury, {
   id: "open_drawer",
-  produces: { drawer: CashDrawer },
-  input: { currency: CashDrawer.properties.currency },
+  produces: { drawer: Float },
+  input: { currency: Float.properties.currency },
   decide: (ctx) => ({ write: { drawer: { expected_balance: E.dec("1000.00"), currency: ctx.input.currency } } }),
 })
 `
@@ -80,7 +85,7 @@ try {
   const call = { ids: { drawer: "d2" }, input: { currency: "USD" } }
   const snapshot = await post("sam", route("open_drawer", "snapshot"), { ids: call.ids, idempotencyKey: "o2" })
   expect("d2 snapshot", snapshot.status === 200, snapshot)
-  const openDrawer = actionCaller<typeof call, unknown>("treasury.open_drawer", { drawer: "treasury.CashDrawer" }, {
+  const openDrawer = actionCaller<typeof call, unknown>("treasury.open_drawer", { drawer: "treasury.Float" }, {
     currency: { kind: "enum", values: ["EGP", "USD"] },
   })
   const client = createNornClient(hostedTransport(ready.url, as("sam")), { local: wasmLocalCell(wasm, definitions.body, snapshot.body), nextTurn: () => "o2" })
