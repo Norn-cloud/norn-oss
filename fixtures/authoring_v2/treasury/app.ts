@@ -1,5 +1,5 @@
 import { type NornTransport, createNornClient, parseDecimal } from "@norn/authoring/client"
-import { CashDrawer, CashShift, reconcileCount, CashCount } from "./generated/norn.ts"
+import { CashDrawer, CashShift, reconcileCount, CashCount, type ReconcileCountRefusal } from "./generated/norn.ts"
 
 /** A blind count: the cashier submits what they counted and never sees the expected balance. */
 export async function submitBlindCount(transport: NornTransport, shiftRaw: string, drawerRaw: string, counted: string): Promise<string> {
@@ -22,4 +22,14 @@ export function shiftStatus(transport: NornTransport, shiftRaw: string): string 
   if (shift === null) return "invalid id"
   const view = createNornClient(transport).useNornObject(CashShift.decoder, shift)
   return view.status === "ready" ? view.row.status : view.status
+}
+
+/** What the cashier sees for each refusal `reconcile_count` may raise; the switch is exhaustive over the generated union. */
+export function refusalNote(refusal: ReconcileCountRefusal): string {
+  switch (refusal.code) {
+    case "treasury.shift_not_counting":
+      return "start the count first"
+    case "treasury.variance_out_of_band":
+      return `a ${refusal.payload.band} variance needs a supervisor`
+  }
 }

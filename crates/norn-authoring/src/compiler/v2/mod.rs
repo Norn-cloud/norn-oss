@@ -417,22 +417,22 @@ fn statement_error(node: P<Node>) -> ProfileDiagnostic {
 mod tests {
     use serde_json::Value;
 
-    /// Each `probes.json` case compiles one module and matches a golden file
-    /// or JSON-pointer probes (`null` probes an absent value).
+    /// Each `probes.json` case compiles one module and matches a golden file or JSON-pointer
+    /// probes (`null` probes an absent value; `/envelopes/…` probes the lowered envelopes).
     #[test]
     #[rustfmt::skip]
     fn fixtures_lower_to_golden_payloads_probes_or_source_mapped_refusals() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2");
         for manifest_file in ["probes.json"] {
-            let manifest = std::fs::read_to_string(dir.join(manifest_file)).unwrap();
-            for case in serde_json::from_str::<Vec<Value>>(&manifest).unwrap() {
+            for case in serde_json::from_str::<Vec<Value>>(&std::fs::read_to_string(dir.join(manifest_file)).unwrap()).unwrap() {
                 let file = case["file"].as_str().unwrap();
                 let name = file.rsplit('/').next().unwrap();
                 let text = std::fs::read_to_string(dir.join(file)).unwrap();
                 let out = super::compile_source(&format!("/{name}"), &text, &super::Options::default()).unwrap();
-                if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); }
-                let actual = serde_json::to_value(out).unwrap();
+                let envelopes = if let super::Outcome::Ok(output) = &out { assert_eq!(output.compiled_rules().len(), output.core_programs.len(), "{name}"); super::envelopes(output, &crate::compiler::types::EnvelopeOptions::default()).unwrap() } else { Vec::new() };
+                let mut actual = serde_json::to_value(out).unwrap();
                 if let Some(golden) = case["golden"].as_str() { assert_eq!(crate::canonical_json(&actual).unwrap(), std::fs::read_to_string(dir.join(golden)).unwrap(), "{name}"); }
+                actual["envelopes"] = Value::from(envelopes);
                 for (pointer, expected) in case["probes"].as_object().into_iter().flatten() { assert_eq!(actual.pointer(pointer).unwrap_or(&Value::Null), expected, "{name} {pointer}"); }
             }
         }

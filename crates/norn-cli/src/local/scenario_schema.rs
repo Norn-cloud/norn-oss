@@ -235,6 +235,7 @@ fn action_step_schema() -> Value {
             ("objectId", json!({ "type": "string" })),
             ("version", json!({ "type": "integer", "minimum": 0 })),
             ("outputContains", json!({ "type": "object" })),
+            ("refusalPayload", json!({ "type": "object" })),
         ],
     )
 }

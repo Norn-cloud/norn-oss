@@ -97,7 +97,7 @@ guards! {
     TomlFirst, "toml-first", WorkspaceFiles;
     RouteAuthz, "route-authz-coverage", FullScan;
     V2RuntimeReachability, crate::v2_reachability::GUARD, FullScan;
-    DatalogLaws, "datalog-laws";
+    DatalogLaws, "datalog-laws", FullScan;
     ActorLinkReadBoundary, crate::soundness_guards::ACTOR_LINK_READ_GUARD, WorkspaceFiles;
     NoPreconditionErrorCoercion, crate::soundness_guards::NO_PRECONDITION_COERCION_GUARD;
     ObligationsSubtypeWriterMatch, crate::soundness_guards::OBLIGATIONS_SUBTYPE_GUARD, WorkspaceFiles;
@@ -520,7 +520,7 @@ impl Workspace<'_> {
         match id {
             Guard::WorkspacePolicy => policy::guard_workspace(guard, inputs.members, metadata),
             Guard::MachineBoundaries => Ok(policy::machine_boundaries(self.root)),
-            Guard::DatalogLaws => crate::datalog_laws::check(self.root),
+            Guard::DatalogLaws => crate::datalog_laws::check(self.root, inputs.graph()),
             _ => Ok(Vec::new()),
         }
     }

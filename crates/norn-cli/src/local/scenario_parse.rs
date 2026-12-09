@@ -450,6 +450,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, 
         "objectId",
         "version",
         "outputContains",
+        "refusalPayload",
     ];
     Ok(Box::new(ActionStep {
         action_id: req_string(obj, "actionId", ctx)?,
@@ -735,6 +736,7 @@ fn parse_expect(obj: &RuntimeObject, allowed: &[&str], ctx: &str) -> Result<Step
             ok: opt_bool(exp, "ok", &expect_ctx)?,
             refusal_code: opt_string(exp, "refusalCode", &expect_ctx)?,
             diagnostic_code: opt_string(exp, "diagnosticCode", &expect_ctx)?,
+            refusal_payload: opt_object(exp, "refusalPayload", &expect_ctx)?.unwrap_or_default(),
         },
         definitions: super::scenario_assert::ExpectedDefinitions {
             min_definitions: opt_usize(exp, "minDefinitions", &expect_ctx)?,

@@ -206,3 +206,53 @@ crate_dep_used(C, D) :- crate_ident_ref(C, D).
 crate_dep_used(C, D) :- dep_lib_alias(D, Alias), crate_ident_ref(C, Alias).
 unused_crate_dep(C, D) :- crate_normal_dep(C, D), !crate_dep_used(C, D).
 """
+
+[[datalog_law]]
+id = "extension-slot-consumed"
+rule = "datalog-orphan-extension-slot"
+predicate = "orphan_extension_slot"
+statement = "Every versioned \"norn.<ident>/<x>.<y>.<z>\" extension slot a producer crate writes in production code must be read in production code by both norn-checker and norn-kernel; shrink-only ext_slot_consumer_waived facts name the known gaps."
+program = """
+ext_slot_producer_crate("norn-authoring").
+ext_slot_producer_crate("norn-ir").
+ext_slot_producer_crate("norn-cli").
+required_slot_consumer("norn-checker").
+required_slot_consumer("norn-kernel").
+ext_slot_consumer_waived("norn.normative/1.0.0", "norn-kernel").
+ext_slot_producer(C, S) :- ext_slot_literal(C, S), ext_slot_producer_crate(C).
+ext_slot_consumer(C, S) :- ext_slot_literal(C, S), required_slot_consumer(C).
+orphan_extension_slot(S, C) :- ext_slot_producer(_, S), required_slot_consumer(C), !ext_slot_consumer(C, S), !ext_slot_consumer_waived(S, C).
+"""
+
+[[datalog_law]]
+id = "trait-hook-live-override"
+rule = "datalog-dead-trait-hook"
+predicate = "dead_trait_hook"
+statement = "A Ring-0 trait method with a trivial default body (None, false, Ok(trivial), Default::default(), an empty collection) that production code calls must have a production override outside test-support and tooling crates; shrink-only trait_hook_waived facts name the known gaps."
+program = """
+non_runtime_support_crate(C) :- crate_ring(C, "Tooling").
+non_runtime_support_crate(C) :- crate_ring(C, "TestSupport").
+non_runtime_support_crate("norn-kpi-bench").
+trait_hook_waived("ActionAuthorizer", "can_inspect_naming_series").
+trait_hook_waived("ActionAuthorizer", "supports_reference_lineage").
+trait_hook_waived("ActionAuthorizer", "v2_contract").
+hook_called(M) :- trait_hook_called(C, M), !non_runtime_support_crate(C).
+hook_overridden(T, M) :- trait_prod_override(C, T, M), !non_runtime_support_crate(C).
+dead_trait_hook(T, M) :- trait_default_hook(C, T, M), crate_ring(C, "Zero"), hook_called(M), !hook_overridden(T, M), !trait_hook_waived(T, M).
+"""
+
+[[datalog_law]]
+id = "engine-crate-live-reachable"
+rule = "datalog-unreachable-engine-crate"
+predicate = "unreachable_engine_crate"
+statement = "Every workspace crate other than test-support, tooling and bench crates must be reachable from a runtime entry crate through production-code references (use, paths, macros), not Cargo.toml entries or test code; shrink-only shelfware_crate_waived facts name the known gaps."
+program = """
+non_runtime_support_crate(C) :- crate_ring(C, "Tooling").
+non_runtime_support_crate(C) :- crate_ring(C, "TestSupport").
+non_runtime_support_crate("norn-kpi-bench").
+shelfware_crate_waived("norn-formats").
+shelfware_crate_waived("norn-mc").
+prod_reachable(C) :- runtime_entry(C).
+prod_reachable(To) :- prod_reachable(From), prod_code_uses_crate(From, To).
+unreachable_engine_crate(C) :- norn_crate(C), !runtime_entry(C), !non_runtime_support_crate(C), !prod_reachable(C), !shelfware_crate_waived(C).
+"""

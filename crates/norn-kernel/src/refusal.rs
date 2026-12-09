@@ -737,6 +737,7 @@ impl<X> ActionRefusal<X> {
             | Self::AggregateBoundExceeded { .. }
             | Self::AggregateBytesExceeded { .. } => RefusalCategory::Limit,
             Self::Command(rejection) => rejection.category(),
+            Self::V2Domain { category, .. } => *category,
             Self::MissingScope { .. }
             | Self::UnsupportedEffect { .. }
             | Self::UncheckedWriter { .. }
@@ -754,6 +755,9 @@ impl<X> Refusable for ActionRefusal<X> {
     fn refusal(&self) -> Refusal {
         if let Self::Decision(refusal) = self {
             return refusal.refusal();
+        }
+        if let Self::V2Domain { refusal, .. } = self {
+            return (**refusal).clone();
         }
         let mut refusal = Refusal::new(self.code(), self.category(), self);
         refusal.retryable = matches!(

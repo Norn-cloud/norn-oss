@@ -2150,6 +2150,18 @@
     "ui.tier.custom_contract": {
       "message": "a custom catalog entry renders data without a declared contract: {$detail}"
     },
+    "v2.core.admit": {
+      "message": "{$rule}: core admission refused the v2 program: {$reason}"
+    },
+    "v2.ifc.flow": {
+      "message": "{$rule}: {$source} flows into {$sink} without an approved, audited Norn.declassify"
+    },
+    "v2.match.non_exhaustive": {
+      "message": "{$rule}: a Norn.match may find no arm ({$uncovered}); add a final P.any() arm or cover every value"
+    },
+    "v2.match.overlap": {
+      "message": "{$rule}: arms {$arms} of a unique Norn.match both match some value"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "an exact decimal property is rendered by a catalog component that does not declare it handles exact values: {$detail}"
     },

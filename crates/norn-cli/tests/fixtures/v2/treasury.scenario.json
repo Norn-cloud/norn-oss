@@ -1,0 +1,226 @@
+{
+  "name": "v2 treasury count",
+  "org": "org_demo",
+  "env": "dev",
+  "pack": {
+    "source": "../../../../../fixtures/authoring_v2/treasury/treasury.ts"
+  },
+  "steps": [
+    {
+      "op": "seed",
+      "type": "treasury.CashDrawer",
+      "id": "d1",
+      "values": {
+        "expected_balance": "1000.00",
+        "currency": "EGP"
+      }
+    },
+    {
+      "op": "seed",
+      "type": "treasury.CashShift",
+      "id": "s1",
+      "values": {
+        "status": "open",
+        "opened_on": "2026-12-01"
+      },
+      "links": {
+        "drawer": "d1"
+      }
+    },
+    {
+      "op": "defs",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "expect": {
+        "minDefinitions": 1
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.begin_count",
+      "idempotencyKey": "b1",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "input": {
+        "ids": {
+          "shift": "s1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashShift",
+      "id": "s1",
+      "actor": {
+        "userId": "o1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "status": "counting"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "r0",
+      "actor": {
+        "userId": "c1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "input": {
+        "ids": {
+          "shift": "s1",
+          "count": "c0"
+        },
+        "input": {
+          "counted": "990.00"
+        }
+      },
+      "expect": {
+        "refusalCode": "ifc.v2.uncleared"
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "r1",
+      "actor": {
+        "userId": "s1",
+        "roles": [
+          "cashier",
+          "supervisor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "shift": "s1",
+          "count": "c1"
+        },
+        "input": {
+          "counted": "800.00"
+        }
+      },
+      "expect": {
+        "refusalCode": "treasury.variance_out_of_band",
+        "refusalPayload": {
+          "band": "major"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "r2",
+      "actor": {
+        "userId": "s1",
+        "roles": [
+          "cashier",
+          "supervisor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "shift": "s1",
+          "count": "c2"
+        },
+        "input": {
+          "counted": "990.00"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashCount",
+      "id": "c2",
+      "actor": {
+        "userId": "o1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "counted": 990,
+          "band": "minor"
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "treasury.CashCount",
+      "id": "c2",
+      "property": "variance",
+      "purpose": "variance_review",
+      "idempotencyKey": "rv1",
+      "actor": {
+        "userId": "s2",
+        "roles": [
+          "cashier",
+          "supervisor"
+        ]
+      },
+      "expectValue": -10
+    },
+    {
+      "op": "get_object",
+      "type": "treasury.CashShift",
+      "id": "s1",
+      "actor": {
+        "userId": "o1",
+        "roles": [
+          "cashier"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "status": "closed"
+        }
+      }
+    },
+    {
+      "op": "action",
+      "actionId": "treasury.reconcile_count",
+      "idempotencyKey": "r3",
+      "actor": {
+        "userId": "s1",
+        "roles": [
+          "cashier",
+          "supervisor"
+        ]
+      },
+      "input": {
+        "ids": {
+          "shift": "s1",
+          "count": "c3"
+        },
+        "input": {
+          "counted": "990.00"
+        }
+      },
+      "expect": {
+        "refusalCode": "claim.already_consumed"
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@ path = "tests/suites.rs"
 norn-decisions = { path = "../norn-decisions" }
 norn-authz = { path = "../norn-authz" }
 norn-checker = { path = "../norn-checker" }
+norn-core = { path = "../norn-core" }
 norn-expr = { path = "../norn-expr" }
 norn-ir = { path = "../norn-ir" }
 serde = { version = "1.0.228", features = ["derive"] }

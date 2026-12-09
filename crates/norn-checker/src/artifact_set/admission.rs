@@ -194,6 +194,9 @@ impl<'a> SetPasses<'a> {
         early.extend(observe.run(CheckPhase::ReferenceScopes, || {
             scope_findings(artifacts, base)
         }));
+        early.extend(observe.run(CheckPhase::V2Programs, || {
+            crate::v2_ext::check(artifacts, base)
+        }));
         early.extend(observe.when(
             self.kinds.contains(&ArtifactKind::BusinessPack)
                 || base.iter().any(|a| a.kind() == ArtifactKind::BusinessPack),

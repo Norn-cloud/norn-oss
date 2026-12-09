@@ -268,7 +268,9 @@ impl Authorizer for LocalPolicy {
             return DenyAll.authorize(request);
         };
         let allowed = match &request.operation {
-            Operation::ReadDefinitions => actor.has_any(&STANDARD_ROLES),
+            Operation::ReadDefinitions => {
+                actor.has_any(&STANDARD_ROLES) || self.snapshot().grants_domain_role(&actor)
+            }
             Operation::WriteDefinitions
             | Operation::SyncSource(_)
             | Operation::ManageConnection(_)

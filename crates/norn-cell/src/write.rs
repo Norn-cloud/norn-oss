@@ -297,8 +297,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         let split = self.split_lineage(&mut inherited)?;
         let occurrence_inherited = self.occurrence_lineage_markings(&inherited)?;
         let destination_markings = self.value_lineage_markings()?;
-        self.link_read_markings.clone_from(&occurrence_inherited);
         if !self.batch.links.is_empty() {
+            self.link_read_markings = self.occurrence_lineage_markings(split.counter())?;
             self.link_read_markings
                 .extend(crate::link_lineage::endpoint_markings(self)?);
         }
@@ -376,7 +376,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                &write_inherited,
+                split.occurrence(has_split, &write_inherited),
             )?;
             if let Some(labels) = source.filter(|labels| !labels.is_empty()) {
                 for property in &from_source {
@@ -454,7 +454,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                 self,
                 created,
                 &row,
-                &write_inherited,
+                split.occurrence(has_split, &write_inherited),
             )?;
             if !changed.is_empty() {
                 self.propagate_computed_markings(&row.object_type, key)?;

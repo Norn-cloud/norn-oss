@@ -7,3 +7,7 @@ pub(super) fn render(violations: &[Violation]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
+    violations.iter().map(|v| v.rule).collect()
+}

@@ -5,6 +5,9 @@
   "pack": {
     "artifacts": "tenant.json"
   },
+  "basePacks": [
+    "events.ts"
+  ],
   "steps": [
     {
       "op": "action",

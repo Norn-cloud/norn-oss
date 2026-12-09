@@ -177,7 +177,7 @@ pub(super) fn admit<H: CellHost + ?Sized>(
     .map_err(refusal)
 }
 
-fn refusal<X>(stop: V2Stop<X>) -> ActionRefusal<X> {
+pub(super) fn refusal<X>(stop: V2Stop<X>) -> ActionRefusal<X> {
     match stop {
         V2Stop::Host(error) => super::host_failure(error),
         V2Stop::Labels(_) => ActionRefusal::TargetNotFound,

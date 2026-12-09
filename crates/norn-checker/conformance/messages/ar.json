@@ -2865,6 +2865,22 @@
       "message": "مدخل فهرس مخصص يعرض البيانات دون عقد معلن: {$detail}",
       "review": "needs_review"
     },
+    "v2.core.admit": {
+      "message": "{$rule}: رفض قبول النواة برنامج v2: {$reason}",
+      "review": "needs_review"
+    },
+    "v2.ifc.flow": {
+      "message": "{$rule}: تتدفق {$source} إلى {$sink} دون Norn.declassify معتمد ومدقق",
+      "review": "needs_review"
+    },
+    "v2.match.non_exhaustive": {
+      "message": "{$rule}: قد لا يجد Norn.match أي فرع ({$uncovered})؛ أضف فرع P.any() أخيراً أو غطِّ كل قيمة",
+      "review": "needs_review"
+    },
+    "v2.match.overlap": {
+      "message": "{$rule}: الفرعان {$arms} في Norn.match فريد يطابقان قيمة واحدة",
+      "review": "needs_review"
+    },
     "widget.binding.exact_value_unhandled": {
       "message": "خاصية عشرية دقيقة يعرضها مكوّن فهرس لا يصرّح بأنه يعالج القيم الدقيقة: {$detail}",
       "review": "needs_review"

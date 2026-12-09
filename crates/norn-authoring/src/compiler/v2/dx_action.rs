@@ -98,6 +98,7 @@ pub(super) fn action(
         locals: &decide.locals,
         inputs: &inputs,
         objects: &registry.objects,
+        settings: &registry.settings,
     };
     let lowered = lower(scope, &env, &action_id, targets, refuses)?;
     let mut read = BTreeSet::new();
@@ -202,34 +203,50 @@ fn lower(
     targets: Vec<Target>,
     refuses: Vec<Refuse>,
 ) -> Result<Lowered, CompileError> {
-    let program =
-        |rule_id: String, output: Option<CoreType>, at: P<Node>| -> Result<Pending, CompileError> {
-            let (core, ty) = Core::program(scope, env, at)?;
-            let output = match output {
-                Some(declared) if core_ty::fits(&ty, &declared) => declared,
-                Some(_) => {
-                    return Err(CompileError::new(
-                        "NORN-V2-TYPE",
-                        "this value does not fit the declared property or payload type",
-                        at,
-                    ));
-                }
-                None if ty == CoreType::Bool => ty,
-                None => {
-                    return Err(CompileError::new(
-                        "NORN-V2-TYPE",
-                        "a refusal condition computes a boolean",
-                        at,
-                    ));
-                }
+    let program = |rule_id: String,
+                   output: Option<CoreType>,
+                   at: P<Node>|
+     -> Result<Pending, CompileError> {
+        let (core, ty) = Core::program(scope, env, at)?;
+        if let Some(declared) = &output
+            && let Some((from, to)) = core_ty::rescaled(&ty, declared)
+        {
+            let message = if core_ty::is_int(declared) {
+                format!(
+                    "this value is a decimal of scale {from} but the property is an integer; a decimal never narrows into an integer, so declare the property T.decimal({{ scale: {from} }}) or compute an integer"
+                )
+            } else {
+                format!(
+                    "this value has scale {from} but is stored at scale {to}; state the rounding with E.round(value, {to}, mode) or E.div(num, den, {{ scale: {to}, rounding }})"
+                )
             };
-            Ok(Pending {
-                rule_id,
-                output,
-                core,
-                at,
-            })
+            return Err(CompileError::new("NORN-V2-SCALE", message, at));
+        }
+        let output = match output {
+            Some(declared) if core_ty::fits(&ty, &declared) => declared,
+            Some(_) => {
+                return Err(CompileError::new(
+                    "NORN-V2-TYPE",
+                    "this value does not fit the declared property or payload type",
+                    at,
+                ));
+            }
+            None if ty == CoreType::Bool => ty,
+            None => {
+                return Err(CompileError::new(
+                    "NORN-V2-TYPE",
+                    "a refusal condition computes a boolean",
+                    at,
+                ));
+            }
         };
+        Ok(Pending {
+            rule_id,
+            output,
+            core,
+            at,
+        })
+    };
     let mut writes = Vec::new();
     for target in targets {
         let rule_id = format!("{action_id}.write.{}.{}", target.binding, target.property);

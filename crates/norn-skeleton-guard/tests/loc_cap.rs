@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -18,15 +18,10 @@ use norn_skeleton_guard::loc_cap::{
 use norn_skeleton_guard::markdown::{MARKDOWN_BASELINE, check_markdown_docs};
 use norn_skeleton_guard::test_loc::TEST_LOC_BASELINE;
 use norn_skeleton_guard::{
-    Violation,
     config::Config,
     workspace::{Options, run},
 };
 use serde_json::{Value, json};
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
-}
 
 fn repeat_lines(count: usize) -> String {
     let mut out = String::new();

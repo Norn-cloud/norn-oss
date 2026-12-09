@@ -31,6 +31,11 @@ pub(crate) struct FileFacts {
     pub(crate) route_dispatches: Vec<crate::route_authz::Dispatch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) v2_calls: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::datalog_wiring::Wiring::is_empty"
+    )]
+    pub(crate) wiring: crate::datalog_wiring::Wiring,
 }
 
 pub(crate) fn namespace(path: &Path) -> String {
@@ -72,6 +77,7 @@ impl FileFacts {
             if crate::route_authz::scans(krate) {
                 facts.route_dispatches = crate::route_authz::summarize(text, syntax)?;
             }
+            facts.wiring = crate::datalog_wiring::summarize(syntax);
             if crate::v2_reachability::scans(krate) {
                 facts.v2_calls = crate::v2_reachability::summarize(syntax);
             }

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::render;
+use common::{render, rules_of};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,10 +34,6 @@ fn resolved_metadata() -> Metadata {
         .manifest_path(workspace_root().join("Cargo.toml"))
         .exec()
         .expect("cargo metadata")
-}
-
-fn rules_of(violations: &[Violation]) -> Vec<&'static str> {
-    violations.iter().map(|v| v.rule).collect()
 }
 
 fn with_dep(base: &Metadata, from: &str, to: &str, kind: Option<&str>) -> Metadata {

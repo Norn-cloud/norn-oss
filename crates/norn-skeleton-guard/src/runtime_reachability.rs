@@ -41,7 +41,7 @@ fn tracked_ident_for_crate(krate: &str) -> Option<&'static str> {
         .find_map(|(name, ident)| (*name == krate).then_some(*ident))
 }
 
-const RUNTIMES: [&str; 5] = [
+pub(crate) const RUNTIMES: [&str; 5] = [
     "norn-api",
     "norn-cell-do",
     "norn-cell-rivet",

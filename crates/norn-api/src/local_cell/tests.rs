@@ -13,16 +13,13 @@ use norn_ir::access::{
     ResourceCompareOp, ResourceCondition, ResourceOperand, RoleCondition, ScopeDimension,
 };
 use norn_ir::{ObjectTypeName, RuntimeObject, RuntimeValue};
-use norn_kernel::{ActionAuthzRequest, ActionDenial, FactKey};
+use norn_kernel::{ActionAuthzRequest, ActionDenial, CellHost as _, FactKey};
 use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, RwLock};
 type TestResult = Result<(), Box<dyn Error>>;
-fn refusal_err(r: &Refusal) -> String {
-    format!("{}: {} ({}) {r:?}", r.code, r.message, r.explanation)
-}
 fn rerr(r: Refusal) -> String {
     let d = format!("{r:?}");
     let Refusal {
@@ -214,7 +211,7 @@ fn normal_api_declared_till_reads_allow_manager_and_refuse_standard_roles() -> T
     for role in ["viewer", "member", "cashier", "admin", "owner"] {
         let who = actor("cashier", &[role]);
         for refusal in [pt(&sq, &who).err(), ls(&who).err()] {
-            let pl = refusal_err(&refusal.ok_or("declared read policy must refuse")?);
+            let pl = rerr(refusal.ok_or("declared read policy must refuse")?);
             assert!(
                 ["expected", "12345", "gold", "synthetic-till"]
                     .iter()
@@ -950,7 +947,7 @@ fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResu
             .call_action(&aq, Some(&member), "demo.item.upsert", &upsert(&key))
             .err()
             .ok_or("stale")?;
-        assert_eq!(r.code, "defs.stale", "{}", refusal_err(&r));
+        assert_eq!(r.code, "defs.stale", "{r:?}");
         assert_eq!(
             first.active_definitions_version().map_err(rerr)?,
             Some(next)
@@ -967,7 +964,7 @@ fn action_authority_and_commit_fence_share_one_definitions_version() -> TestResu
 }
 fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
     let canonical = json!({"action":action,"decider":{"roles":["admin"]},"question":"Approve this synthetic call?","risk":"high"}).to_string();
-    let mut held = cell.host.cell().map_err(|e| refusal_err(&e))?;
+    let mut held = cell.host.cell().map_err(rerr)?;
     let active = held
         .store()
         .read()
@@ -984,20 +981,9 @@ fn seed_approval_gate(cell: &LocalCell, id: &str, action: &str) -> TestResult {
         installed_at: active.installed_at.saturating_add(1),
         layout: None,
     };
-    let change = norn_cell::retained::RetainedDefinitionChange {
-        definition: norn_cell::retained::RetainedDefinition {
-            kind: "approval".into(),
-            id: id.into(),
-            revision: 1,
-            lifecycle: norn_cell::retained::RetainedLifecycle::Active,
-            title: action.into(),
-            payload_sha256: norn_cell::retained::payload_sha256(&canonical),
-            payload: canonical,
-            signoff: None,
-            authority: None,
-        },
-        expected_revision: None,
-    };
+    let definition = json!({"kind": "approval", "id": id, "revision": 1, "lifecycle": "active", "title": action, "payloadSha256": norn_cell::retained::payload_sha256(&canonical), "payload": canonical});
+    let change: norn_cell::retained::RetainedDefinitionChange =
+        serde_json::from_value(json!({"definition": definition, "expectedRevision": null}))?;
     held.install_retained_definition(model, &input, Some(active.version), &change)?;
     Ok(())
 }
@@ -1023,6 +1009,27 @@ fn unrelated_install_keeps_an_unpinned_parked_call_identity() -> TestResult {
     seed_approval_gate(&cell, "gate.item.other", "demo.item.other")?;
     assert_ne!(before, cell.active_definitions_version().map_err(rerr)?);
     assert_eq!(parked(&cell)?, first);
+    Ok(())
+}
+#[test]
+#[rustfmt::skip]
+fn a_gated_v2_call_parks_then_commits_once_on_approval() -> TestResult {
+    let cell = open_cell(&serde_json::from_str::<Vec<_>>(include_str!("../../../norn-checker/tests/fixtures/v2/stock.json"))?)?;
+    let (bin, mut commit, values) = (FactKey::new("stock.Bin", "b1"), norn_kernel::CellCommit::empty(), serde_json::from_value(json!({"on_hand":10,"reserved":2,"blocked":false}))?);
+    commit.writes.push(norn_kernel::FactWrite { key: bin.clone(), expected: norn_kernel::FactVersion(0), mutation: norn_kernel::FactMutation::Put { values } });
+    cell.host.cell().map_err(rerr)?.commit(commit).map_err(|e| format!("{e:?}"))?;
+    seed_approval_gate(&cell, "gate.stock.pick", "stock.pick")?;
+    let (picker, pick) = (actor("p1", &["picker"]), json!({"ids":{"bin":"b1"},"input":{"qty":3}}));
+    let on_hand = |c: &LocalCell| -> Result<_, Box<dyn Error>> { Ok(c.host.cell().map_err(rerr)?.load(&bin).map_err(|e| format!("{e:?}"))?.values.and_then(|v| v.get("on_hand").cloned())) };
+    let ActionAnswer::Pending(parked) = call_in(&cell, &picker, "stock.pick", "k1", pick.clone()).map_err(rerr)? else { return Err("a gated v2 call parks".into()) };
+    let ((_, snapshot), scope, body) = (cell.prepare_read().map_err(rerr)?, scope_query(), crate::decisions::DecideRequest { choice: crate::approvals::APPROVE.into(), note: None, idempotency_key: "d1".into() });
+    let decide = crate::decisions::DecideCall { scope: &scope, actor: Some("boss"), id: &parked.decision.id, body: &body, now: cell.clock.now() };
+    super::policy::with_authority(Some(&actor("boss", &["admin"])), &cell.policies, &snapshot, || crate::decisions::decide(&cell.host, &decide, &|_, _| unreachable!("a call decision reads no run"), &cell.disclosure, &|_, _| None)).map_err(|r| rerr(r.refusal))?;
+    assert_eq!(on_hand(&cell)?, Some(RuntimeValue::from(10)), "parking and deciding run nothing");
+    for outcome in [ActionCallOutcome::Committed, ActionCallOutcome::Replayed] {
+        let ActionAnswer::Receipt(rc) = call_in(&cell, &picker, "stock.pick", "k1", pick.clone()).map_err(rerr)? else { return Err("an approved v2 call commits on retry".into()) };
+        assert_eq!((rc.outcome, on_hand(&cell)?), (outcome, Some(RuntimeValue::from(7))));
+    }
     Ok(())
 }
 const RECEIPT_MANIFEST: &str =
@@ -1111,13 +1118,7 @@ fn a_receipt_cell_installed_before_function_commands_reopens_and_then_accepts_a_
     let (path, set) = (dir.path().join("cell.sqlite"), receipt_set()?);
     install_without_function_commands(&path, &set)?;
     let reopened = open_scoped_file(&path, &set)?;
-    assert!(
-        reopened
-            .host
-            .serving()
-            .map_err(|e| refusal_err(&e))?
-            .function_commands
-    );
+    assert!(reopened.host.serving().map_err(rerr)?.function_commands);
     let eng = NativeEngine::open(&path, norn_cell::StoreOptions::default())?;
     let active = norn_cell::CellStore::read_active_definitions(&eng)?.ok_or("installed")?;
     let ret = crate::kernel_set::retained_artifacts(&active.canonical_set)?;

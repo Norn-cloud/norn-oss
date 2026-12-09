@@ -393,46 +393,13 @@ pub(super) fn check_action_preconditions<H: CellHost + ?Sized>(
     reason = "unit tests construct fixtures with known-valid literals"
 )]
 mod tests {
+    use super::super::stub::{NULL, Stub};
     use super::*;
     use crate::action_commit::types::{ActionAuthzRequest, ActionDenial, ActionRefusal as AR};
-    use crate::cell_host::{
-        CellCommit, CommitError, CommitReceipt, DueTimer, FactKey, FactState, JsonValue, LinkKey,
-        LinkState, Observed, Performed,
-    };
+    use crate::cell_host::JsonValue;
     use crate::refusal::{Refusable, RefusalCategory as RC};
     use norn_ir::{Decimal, RuntimeValue};
     use serde_json::{Value as SV, json};
-    struct StubHost;
-    impl CellHost for StubHost {
-        type Event = ();
-        type Command = ();
-        type Input = ();
-        type Error = std::io::Error;
-        fn load(&self, _: &FactKey) -> Result<FactState, Self::Error> {
-            Ok(FactState::default())
-        }
-        fn load_link(&self, _: &LinkKey) -> Result<LinkState, Self::Error> {
-            Ok(LinkState::default())
-        }
-        fn commit(
-            &mut self,
-            _: CellCommit<(), (), ()>,
-        ) -> Result<CommitReceipt, CommitError<Self::Error>> {
-            Err(CommitError::ObservationAuthorization)
-        }
-        fn perform(&mut self) -> Result<Option<Performed<()>>, Self::Error> {
-            Ok(None)
-        }
-        fn observe(&mut self) -> Result<Option<Observed<()>>, Self::Error> {
-            Ok(None)
-        }
-        fn clock(&mut self) -> Result<Option<DueTimer<()>>, Self::Error> {
-            Ok(None)
-        }
-        fn publish(&mut self, _: &CommitReceipt) -> Result<(), Self::Error> {
-            Ok(())
-        }
-    }
     struct AllowAll;
     impl ActionAuthorizer for AllowAll {
         fn authorize(&self, _: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
@@ -481,9 +448,9 @@ mod tests {
         catalog: &'a TypeCatalog<'a>,
         input: &'a JsonObject,
         slice: &'a LoadedActionSlice,
-    ) -> PreconditionContext<'a, StubHost> {
+    ) -> PreconditionContext<'a, Stub> {
         PreconditionContext {
-            host: &StubHost,
+            host: &NULL,
             catalog,
             action,
             actor: "user:t",
@@ -506,7 +473,7 @@ mod tests {
             let ctx = context(&action, &catalog, &input, &slice);
             let call = super::super::types::ActionCall { action: &action, action_artifact_id: "a", action_version: "1", scope: BTreeMap::new(), actor: "user:t".into(), approved_intent: None, input: input.clone(), idempotency_key: "k".into(), object_type: None, turn: crate::decision_commit::DecisionTurn { id: "t".into(), now: crate::observations::LogicalTime::from_millis(1), world: crate::observations::World::Main, consumes: None }, trace: None };
             let mut prep = super::super::input::prepare_action_input::<&'static str>(&action, &input).expect("prep");
-            let post = super::super::post_slice::apply_post_slice_derivations((&StubHost, &AllowAll), &catalog, &call, &mut prep, &slice, 65_536);
+            let post = super::super::post_slice::apply_post_slice_derivations((&NULL, &AllowAll), &catalog, &call, &mut prep, &slice, 65_536);
             assert_eq!(matches!(enforce_action_reveal_clearance(&ctx), Err(ActionRefusal::TargetNotFound)), refused, "{expr}");
             assert_eq!(matches!(post, Err(ActionRefusal::TargetNotFound)), refused, "post:{expr}");
             assert_eq!(post.is_ok(), !refused, "ok:{expr}");

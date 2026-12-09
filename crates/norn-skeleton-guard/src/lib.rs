@@ -37,6 +37,7 @@ pub mod ci {
 pub mod config;
 mod constructed_variants;
 pub mod datalog_laws;
+mod datalog_wiring;
 mod dead_enum_variants;
 mod disclosure_boundary;
 mod laws;

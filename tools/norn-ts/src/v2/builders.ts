@@ -79,6 +79,8 @@ export const E = {
   mul: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<Numeric>): Expr<V> => expr("mul", lhs, rhs),
   div: (num: Operand<Numeric>, den: Operand<Numeric>, spec: { readonly scale: number; readonly rounding: Rounding }): Expr<Decimal> =>
     expr("div", num, den, spec),
+  /** `value` at `scale` fraction digits, rounded by `mode`: a division by one. */
+  round: (value: Operand<Numeric>, scale: number, mode: Rounding): Expr<Decimal> => expr("round", value, scale, mode),
   min: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("min", lhs, rhs),
   max: <V extends Numeric>(lhs: Operand<V>, rhs: Operand<V>): Expr<V> => expr("max", lhs, rhs),
   neg: <V extends Numeric>(value: Operand<V>): Expr<V> => expr("neg", value),

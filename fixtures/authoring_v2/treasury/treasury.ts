@@ -81,10 +81,10 @@ export const reconcileCount = Norn.action(treasury, {
   },
 })
 
-export const cashConservation = Norn.law(treasury, {
-  id: "cash_conservation",
+export const noMajorVariance = Norn.law(treasury, {
+  id: "no_major_variance",
   on: CashCount,
-  invariant: (count) => E.eq(E.add(count.shift.drawer.expected_balance, count.variance), count.counted),
+  invariant: (count) => E.ne(count.band, "major"),
 })
 
 export const ShiftNotOpen = Norn.refusal(treasury, { code: "shift_not_open", status: "conflict" })
